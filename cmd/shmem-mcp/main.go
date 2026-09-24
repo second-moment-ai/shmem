@@ -76,7 +76,7 @@ func main() {
 
 	mcpserver.ValidateLLMConfig()
 	l := mcpserver.GetLLM()
-	server := mcpserver.NewServer(l, version)
+	server := mcpserver.NewServer(l, version, *transport != "stdio")
 
 	// Telemetry: daily anonymous heartbeat
 	telemetry.Version = version

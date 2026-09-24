@@ -180,7 +180,7 @@ func newE2EWorld(t *testing.T, perms string) e2eWorld {
 	mcpserver.SetServerRoot(serverRoot)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	handler := mcpserver.NewHTTPHandler(ctx, mcpserver.NewServer(llm.NewMockLLM(), "test"), "streamable-http", "", keysPath, "test")
+	handler := mcpserver.NewHTTPHandler(ctx, mcpserver.NewServer(llm.NewMockLLM(), "test", true), "streamable-http", "", keysPath, "test")
 	w.failDeletes, w.hideTotals, w.failFullListings = &atomic.Bool{}, &atomic.Bool{}, &atomic.Bool{}
 	w.fullListings = &atomic.Int64{}
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -775,7 +775,7 @@ func TestDelete_LocalMCPReadRevokesSubscriberCopy(t *testing.T) {
 	defer mcpserver.EnableLocalSync()()
 	ctx := context.Background()
 	serverT, clientT := mcp.NewInMemoryTransports()
-	if _, err := mcpserver.NewServer(llm.NewMockLLM(), "test").Connect(ctx, serverT, nil); err != nil {
+	if _, err := mcpserver.NewServer(llm.NewMockLLM(), "test", false).Connect(ctx, serverT, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "agent", Version: "test"}, nil).Connect(ctx, clientT, nil)

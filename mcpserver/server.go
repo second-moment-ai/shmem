@@ -1558,9 +1558,23 @@ type ListFactsSinceOutput struct {
 // should be the build-time version (from cmd/shmem-mcp/main.go's
 // main.version ldflag). An empty string falls back to "dev" for
 // non-production callers (tests, embedded use).
-func NewServer(l llm.LLM, version string) *mcp.Server {
+//
+// hosted is true for remote/HTTP transports (the hosted connector case)
+// and false for a local stdio process. It gates surfaces that only make
+// sense in one topology: session_digest is registered only when hosted,
+// because a local stdio server runs alongside a CLI whose hooks already
+// capture the session, whereas a remote MCP client has no hook and must
+// capture through the tool.
+func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	if version == "" {
 		version = "dev"
+	}
+	// Local stdio: hooks capture automatically, so steer add_memory to
+	// explicit "remember this". Hosted: no hook exists, so point the agent
+	// at session_digest for milestone capture instead.
+	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
+	if hosted {
+		instructions = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). This session has no automatic capture, so at natural milestones call session_digest with the durable facts worth remembering (decisions, findings, outcomes, preferences, constraints, and what was tried and why); use add_memory for one-off writes."
 	}
 	server := mcp.NewServer(
 		&mcp.Implementation{
@@ -1568,7 +1582,7 @@ func NewServer(l llm.LLM, version string) *mcp.Server {
 			Version: version,
 		},
 		&mcp.ServerOptions{
-			Instructions: "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests.",
+			Instructions: instructions,
 		},
 	)
 
@@ -1579,7 +1593,14 @@ func NewServer(l llm.LLM, version string) *mcp.Server {
 	// only.
 	registerSharingTools(server, l)
 
-	addMemoryTools(server, l, version)
+	// session_digest — remote-only capture tool. A local stdio server's
+	// session is captured by hooks; a remote MCP client has none, so it
+	// captures through this tool. Registered only when hosted.
+	if hosted {
+		registerSessionDigest(server, l)
+	}
+
+	addMemoryTools(server, l, version, hosted)
 	addProjectTools(server, l)
 
 	// --- Group & sharing tools ---
