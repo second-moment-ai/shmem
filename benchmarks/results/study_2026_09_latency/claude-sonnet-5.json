@@ -1,0 +1,1052 @@
+{
+  "model_name": "claude-sonnet-5",
+  "provider": "anthropic",
+  "model_id": "claude-sonnet-5",
+  "overall_accuracy": 0.9702970297029703,
+  "avg_qa_latency_ms": 3514.5022871287133,
+  "total_time_s": 76.789638167,
+  "by_type": {
+    "knowledge-update": {
+      "count": 16,
+      "accuracy": 1,
+      "avg_latency_ms": 1266.9724375
+    },
+    "multi-session": {
+      "count": 27,
+      "accuracy": 0.9259259259259259,
+      "avg_latency_ms": 5962.066037037039
+    },
+    "single-session-assistant": {
+      "count": 11,
+      "accuracy": 1,
+      "avg_latency_ms": 1471.052727272727
+    },
+    "single-session-preference": {
+      "count": 6,
+      "accuracy": 1,
+      "avg_latency_ms": 8622.645333333334
+    },
+    "single-session-user": {
+      "count": 14,
+      "accuracy": 0.9285714285714286,
+      "avg_latency_ms": 1207.5290714285713
+    },
+    "temporal-reasoning": {
+      "count": 27,
+      "accuracy": 1,
+      "avg_latency_ms": 3292.39
+    }
+  },
+  "per_question": [
+    {
+      "question_id": "gpt4_2655b836",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "GPS system not functioning correctly",
+      "generated_answer": "The GPS system malfunctioned (on 3/22), requiring a full system replacement at the dealership — this was the first issue after the car's first service on 3/15.",
+      "qa_correct": true,
+      "qa_latency_ms": 4038.05,
+      "judge_latency_ms": 1656.965,
+      "recall": 1
+    },
+    {
+      "question_id": "0bb5a684",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7 days (workshop on January 10th, team meeting on January 17th)",
+      "qa_correct": true,
+      "qa_latency_ms": 1864.649,
+      "judge_latency_ms": 1273.401,
+      "recall": 1
+    },
+    {
+      "question_id": "2a1811e2",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "21 days. 22 days (including the last day) is also acceptable.",
+      "generated_answer": "21 days (from February 26 to March 19, 2023)",
+      "qa_correct": true,
+      "qa_latency_ms": 1907.972,
+      "judge_latency_ms": 1567.238,
+      "recall": 1
+    },
+    {
+      "question_id": "f0853d11",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "14 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "14 days (from February 21 to March 7, 2023)",
+      "qa_correct": true,
+      "qa_latency_ms": 2091.934,
+      "judge_latency_ms": 1242.132,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_93159ced",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4 years and 9 months",
+      "generated_answer": "About 4 years and 9 months (9 years total professional experience minus 4 years 3 months at NovaTech).",
+      "qa_correct": true,
+      "qa_latency_ms": 2886.596,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b9cfe692",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "5.5 weeks",
+      "generated_answer": "5.5 weeks (2.5 weeks for \"The Seven Husbands of Evelyn Hugo\" + 3 weeks for \"The Nightingale\")",
+      "qa_correct": true,
+      "qa_latency_ms": 1792.188,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e4e14d04",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Two weeks",
+      "generated_answer": "About 2 weeks (joined ~3 weeks before 5/24, meetup was ~1 week before 5/24, so roughly 14 days of membership at the time of the meetup).",
+      "qa_correct": true,
+      "qa_latency_ms": 2892.368,
+      "judge_latency_ms": 1225.345,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_b4a80587",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The arrival of the new prime lens",
+      "generated_answer": "The new 50mm f/1.8 prime lens arrived first (around late April 2023), before the coastal road trip took place (around May 21–23, 2023) — consistent with the user using that lens during the trip.",
+      "qa_correct": true,
+      "qa_latency_ms": 7285.365,
+      "judge_latency_ms": 1780.035,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d9af6064",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "new router",
+      "generated_answer": "The new router (set up January 15th), before the smart thermostat (set up February 10th).",
+      "qa_correct": true,
+      "qa_latency_ms": 1560.013,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a3045048",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7 days",
+      "qa_correct": true,
+      "qa_latency_ms": 1407.024,
+      "judge_latency_ms": 1227.503,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4cd9eba1",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "one week",
+      "generated_answer": "1 week (accepted March 20, started orientation sessions March 27 — exactly 7 days later).",
+      "qa_correct": true,
+      "qa_latency_ms": 2841.02,
+      "judge_latency_ms": 1218.054,
+      "recall": 1
+    },
+    {
+      "question_id": "6613b389",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "2",
+      "generated_answer": "About 2 months (roughly 2 months and 1 week) before the anniversary.",
+      "qa_correct": true,
+      "qa_latency_ms": 4104.806,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2f584639",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "the photo album for my mom",
+      "generated_answer": "The photo album for the mom was bought first (around May 8), before the necklace for the sister (bought last weekend, around May 20–21).",
+      "qa_correct": true,
+      "qa_latency_ms": 5572.415,
+      "judge_latency_ms": 1131.462,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_fe651585",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Alex",
+      "generated_answer": "Rachel became a parent first (twins born Feb 12, 2022), before Alex adopted in January 2023.",
+      "qa_correct": true,
+      "qa_latency_ms": 4177.514,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "982b5123_abs",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The information provided is not enough. You only mentioned booking Airbnb in San Francisco.",
+      "generated_answer": "There is no mention of a Sacramento Airbnb booking anywhere in the conversation—the only Airbnb booking discussed is for Haight-Ashbury, San Francisco, booked three months in advance for the wedding. Sacramento does not appear in this context at all.",
+      "qa_correct": true,
+      "qa_latency_ms": 6729.819,
+      "judge_latency_ms": 2328.683,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_59149c77",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7 days",
+      "qa_correct": true,
+      "qa_latency_ms": 1680.488,
+      "judge_latency_ms": 1265.884,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_fa19884c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "6 days. 7 days (including the last day) is also acceptable.",
+      "generated_answer": "6 days",
+      "qa_correct": true,
+      "qa_latency_ms": 1323.029,
+      "judge_latency_ms": 1284.001,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_b5700ca9",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4 days.",
+      "generated_answer": "4 days ago (Maundy Thursday service was on 2023/04/06, and today is 2023/04/10).",
+      "qa_correct": true,
+      "qa_latency_ms": 2319.483,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0db4c65d",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "18 days. 19 days (including the last day) is also acceptable.",
+      "generated_answer": "18 days",
+      "qa_correct": true,
+      "qa_latency_ms": 2122.616,
+      "judge_latency_ms": 1211.867,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_8279ba02",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "10 days ago. 11 days (including the last day) is also acceptable.",
+      "generated_answer": "10 days ago (purchased on 2023/03/15, today is 2023/03/25).",
+      "qa_correct": true,
+      "qa_latency_ms": 1858.404,
+      "judge_latency_ms": 1239.509,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7a0daae1",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "1 week",
+      "generated_answer": "1 week (7 days) passed between March 10, 2023 (purchase) and March 17, 2023 (receipt).",
+      "qa_correct": true,
+      "qa_latency_ms": 2359.505,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4fc4f797",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "38 days. 39 days (including the last day) is also acceptable.",
+      "generated_answer": "38 days (from March 17, 2023, when the suspension feedback was received, to April 24, 2023, the track day when the new setup was tested).",
+      "qa_correct": true,
+      "qa_latency_ms": 3030.773,
+      "judge_latency_ms": 1139.317,
+      "recall": 1
+    },
+    {
+      "question_id": "2ebe6c90",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "21 days. 22 days (including the last day) is also acceptable.",
+      "generated_answer": "21 days (started January 10, 2023 and finished January 31, 2023)",
+      "qa_correct": true,
+      "qa_latency_ms": 1614.029,
+      "judge_latency_ms": 1719.629,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4ef30696",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "1 day. 2 days (including the last day) is also acceptable.",
+      "generated_answer": "1 day",
+      "qa_correct": true,
+      "qa_latency_ms": 1529.66,
+      "judge_latency_ms": 1375.262,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_f420262c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "JetBlue, Delta, United, American Airlines",
+      "generated_answer": "JetBlue → Delta → United Airlines → American Airlines",
+      "qa_correct": true,
+      "qa_latency_ms": 11445.855,
+      "judge_latency_ms": 2097.115,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_21adecb5",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "6 months",
+      "generated_answer": "About 6 months (approximately 5 months and 28 days) passed between completing the undergraduate degree (2022/11/17) and submitting the master's thesis (2023/05/15).",
+      "qa_correct": true,
+      "qa_latency_ms": 4843.802,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "eac54adc",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "19 days ago. 20 days (including the last day) is also acceptable.",
+      "generated_answer": "19 days",
+      "qa_correct": true,
+      "qa_latency_ms": 3615.153,
+      "judge_latency_ms": 1312.121,
+      "recall": 1
+    },
+    {
+      "question_id": "0a995998",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "You have 2 items to pick up/return from a store: your navy blue blazer from the dry cleaner, and your exchanged boots from Zara (picking up the new larger size).",
+      "qa_correct": false,
+      "qa_latency_ms": 5278.738,
+      "judge_latency_ms": 1361.263,
+      "recall": 1
+    },
+    {
+      "question_id": "e831120c",
+      "question_type": "multi-session",
+      "ground_truth": "3.5 weeks",
+      "generated_answer": "It took 3.5 weeks in total — 2 weeks for all 22 MCU movies plus 1.5 weeks (a week and a half) for the main Star Wars films.",
+      "qa_correct": true,
+      "qa_latency_ms": 3934.276,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_f2262a51",
+      "question_type": "multi-session",
+      "ground_truth": "I visited three different doctors: a primary care physician, an ENT specialist, and a dermatologist.",
+      "generated_answer": "You visited 3 different doctors — Dr. Patel (ENT specialist), Dr. Lee (dermatologist), and Dr. Smith (primary care physician).",
+      "qa_correct": true,
+      "qa_latency_ms": 6646.864,
+      "judge_latency_ms": 1802.601,
+      "recall": 1
+    },
+    {
+      "question_id": "6cb6f249",
+      "question_type": "multi-session",
+      "ground_truth": "17 days",
+      "generated_answer": "17 days (a 7-day break in mid-January and a 10-day break in mid-February)",
+      "qa_correct": true,
+      "qa_latency_ms": 2674.864,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2f8be40d",
+      "question_type": "multi-session",
+      "ground_truth": "I attended three weddings. The couples were Rachel and Mike, Emily and Sarah, and Jen and Tom.",
+      "generated_answer": "= 3 weddings Answer: You have attended 3 weddings this year — your cousin Rachel's vineyard wedding in August, your friend Jen's rustic barn wedding in the countryside, and Emily's rooftop garden wedding in the city (where she married her partner Sarah).",
+      "qa_correct": true,
+      "qa_latency_ms": 15364.348,
+      "judge_latency_ms": 1634.936,
+      "recall": 1
+    },
+    {
+      "question_id": "80ec1f4f",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "= 2 unique museums/galleries visited in February. Answer: 2",
+      "qa_correct": true,
+      "qa_latency_ms": 5231.569,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7024f17c",
+      "question_type": "multi-session",
+      "ground_truth": "0.5 hours",
+      "generated_answer": "Based on the conversations, you logged only a 30-minute (0.5-hour) jog last week, and no completed yoga sessions were recorded — yoga was only discussed as a plan or past habit, not an actual logged session for that week.",
+      "qa_correct": true,
+      "qa_latency_ms": 11637.119,
+      "judge_latency_ms": 1451.107,
+      "recall": 1
+    },
+    {
+      "question_id": "2ce6a0f2",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "You attended 4 different art-related events in the past month: the guided tour at the History Museum (Feb 24), the \"Women in Art\" exhibition featuring Rachel Lee (Feb 10), the \"Art Afternoon\" volunteering event at the Children's Museum (Feb 17), and the lecture on \"The Evolution of Street Art\" at the Art Gallery (March 3).",
+      "qa_correct": true,
+      "qa_latency_ms": 6576.023,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_31ff4165",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "= 4 devices, matching the list above. Answer: You use 4 health-related devices in a day: (1) your Fitbit Versa 3 (for guided breathing sessions, step tracking, and sleep tracking), (2) your Phonak BTE hearing aids, (3) your Accu-Chek Aviva Nano blood glucose monitor (used 3 times daily), and (4) your nebulizer machine (used for inhalation treatments, 2–3 times daily).",
+      "qa_correct": true,
+      "qa_latency_ms": 7525.056,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "9d25d4e0",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "You acquired 3 pieces of jewelry in the last two months: a silver necklace with a pendant (mid-April), an engagement ring (late April), and a pair of emerald earrings (mid-to-late May).",
+      "qa_correct": true,
+      "qa_latency_ms": 9150.085,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a9f6b44c",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "unique bikes = 2 Answer: 2 bikes — the road bike (serviced multiple times in March, including chain lubrication and a Pedal Power tune-up with new brake pads/cables) and the commuter bike (planned front tire replacement before April).",
+      "qa_correct": true,
+      "qa_latency_ms": 8871.831,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e05b82a6",
+      "question_type": "multi-session",
+      "ground_truth": "10 times",
+      "generated_answer": "10",
+      "qa_correct": true,
+      "qa_latency_ms": 6178.594,
+      "judge_latency_ms": 1124.238,
+      "recall": 1
+    },
+    {
+      "question_id": "e3038f8c",
+      "question_type": "multi-session",
+      "ground_truth": "99",
+      "generated_answer": "You have 100 rare items in total — 5 rare books, 1 antique vase, 25 rare coins, 12 rare figurines, and 57 rare records.",
+      "qa_correct": false,
+      "qa_latency_ms": 7691.423,
+      "judge_latency_ms": 1603.148,
+      "recall": 1
+    },
+    {
+      "question_id": "bf659f65",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "unique albums/EPs purchased or downloaded: 3 Answer: 3",
+      "qa_correct": true,
+      "qa_latency_ms": 6705.979,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "88432d0a_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention baking egg tarts.",
+      "generated_answer": "0 times — egg tarts are not mentioned in any of the conversations provided.",
+      "qa_correct": true,
+      "qa_latency_ms": 5503.316,
+      "judge_latency_ms": 1699.398,
+      "recall": 1
+    },
+    {
+      "question_id": "edced276_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You mentioned traveling for 10 days in Hawaii but did not mention abything about the trip to Seattle.",
+      "generated_answer": "10 days (all from the Hawaii trip; no Seattle trip appears in the conversation history).",
+      "qa_correct": true,
+      "qa_latency_ms": 7553.778,
+      "judge_latency_ms": 1377.516,
+      "recall": 1
+    },
+    {
+      "question_id": "cc06de0d",
+      "question_type": "multi-session",
+      "ground_truth": "$6",
+      "generated_answer": "The taxi ride was $6 more expensive than the daily train fare ($12 vs. $6).",
+      "qa_correct": true,
+      "qa_latency_ms": 2581.686,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "9aaed6a3",
+      "question_type": "multi-session",
+      "ground_truth": "$0.75",
+      "generated_answer": "You earned $0.75 in cashback on your $75 SaveMart purchase last Thursday (based on the 1% cashback rate for your SaveMart membership).",
+      "qa_correct": true,
+      "qa_latency_ms": 4925.579,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d905b33f",
+      "question_type": "multi-session",
+      "ground_truth": "20%",
+      "generated_answer": "You got a 20% discount on the book ($30 original price, paid $24).",
+      "qa_correct": true,
+      "qa_latency_ms": 2933.316,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a4996e51",
+      "question_type": "multi-session",
+      "ground_truth": "50",
+      "generated_answer": "During peak campaign seasons, you work about 50 hours per week (your usual 40-hour week plus a 10-hour increase).",
+      "qa_correct": true,
+      "qa_latency_ms": 7429.07,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e25c3b8d",
+      "question_type": "multi-session",
+      "ground_truth": "$300",
+      "generated_answer": "You saved $300 on the designer handbag (originally $500, purchased for $200 at TK Maxx).",
+      "qa_correct": true,
+      "qa_latency_ms": 4433.16,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5025383b",
+      "question_type": "multi-session",
+      "ground_truth": "photography and cooking",
+      "generated_answer": "The two hobbies are cooking (recipe techniques, food discussions) and photography (specifically photo editing in Lightroom).",
+      "qa_correct": true,
+      "qa_latency_ms": 3497.447,
+      "judge_latency_ms": 1203.048,
+      "recall": 1
+    },
+    {
+      "question_id": "91b15a6e",
+      "question_type": "multi-session",
+      "ground_truth": "$5,150",
+      "generated_answer": "If you sold both items at their minimum estimated values, you could expect at least $5,150 total — $5,000 for the vintage diamond necklace and $150 for the restored antique vanity.",
+      "qa_correct": true,
+      "qa_latency_ms": 3856.663,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8979f9ec",
+      "question_type": "multi-session",
+      "ground_truth": "8 meals",
+      "generated_answer": "8 total lunch meals (3 from chicken fajitas + 5 from lentil soup).",
+      "qa_correct": true,
+      "qa_latency_ms": 3763.924,
+      "judge_latency_ms": 1865.641,
+      "recall": 1
+    },
+    {
+      "question_id": "3fe836c9",
+      "question_type": "multi-session",
+      "ground_truth": "$25,000",
+      "generated_answer": "The pre-approval amount ($350,000) was $25,000 more than the final sale price ($325,000).",
+      "qa_correct": true,
+      "qa_latency_ms": 2970.918,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0ea62687",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "Your car was getting 2 more miles per gallon a few months ago (30 mpg) compared to now (28 mpg).",
+      "qa_correct": true,
+      "qa_latency_ms": 4295.467,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "61f8c8f8",
+      "question_type": "multi-session",
+      "ground_truth": "10 minutes",
+      "generated_answer": "You finished the 5K 10 minutes faster than your previous year's time (45 minutes last year vs. 35 minutes recently).",
+      "qa_correct": true,
+      "qa_latency_ms": 3764.69,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6a1eabeb",
+      "question_type": "knowledge-update",
+      "ground_truth": "25 minutes and 50 seconds (or 25:50)",
+      "generated_answer": "25:50",
+      "qa_correct": true,
+      "qa_latency_ms": 1185.013,
+      "judge_latency_ms": 1262.297,
+      "recall": 1
+    },
+    {
+      "question_id": "945e3d21",
+      "question_type": "knowledge-update",
+      "ground_truth": "Three times a week.",
+      "generated_answer": "Three times a week.",
+      "qa_correct": true,
+      "qa_latency_ms": 1148.684,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ce6d2d27",
+      "question_type": "knowledge-update",
+      "ground_truth": "Friday",
+      "generated_answer": "Friday",
+      "qa_correct": true,
+      "qa_latency_ms": 1111.527,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "184da446",
+      "question_type": "knowledge-update",
+      "ground_truth": "220",
+      "generated_answer": "220 pages",
+      "qa_correct": true,
+      "qa_latency_ms": 1131.468,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "08e075c7",
+      "question_type": "knowledge-update",
+      "ground_truth": "9 months",
+      "generated_answer": "9 months.",
+      "qa_correct": true,
+      "qa_latency_ms": 1267.535,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b6019101",
+      "question_type": "knowledge-update",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 1413.168,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e493bb7c",
+      "question_type": "knowledge-update",
+      "ground_truth": "in my bedroom",
+      "generated_answer": "Above the user's bed in their bedroom.",
+      "qa_correct": true,
+      "qa_latency_ms": 1323.121,
+      "judge_latency_ms": 1387.943,
+      "recall": 1
+    },
+    {
+      "question_id": "01493427",
+      "question_type": "knowledge-update",
+      "ground_truth": "25",
+      "generated_answer": "25",
+      "qa_correct": true,
+      "qa_latency_ms": 1370.601,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "db467c8c",
+      "question_type": "knowledge-update",
+      "ground_truth": "nine months",
+      "generated_answer": "Nine months.",
+      "qa_correct": true,
+      "qa_latency_ms": 1131.556,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ed4ddc30",
+      "question_type": "knowledge-update",
+      "ground_truth": "20",
+      "generated_answer": "20 dozen",
+      "qa_correct": true,
+      "qa_latency_ms": 1145.869,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0e4e4c46",
+      "question_type": "knowledge-update",
+      "ground_truth": "132 points",
+      "generated_answer": "132 points",
+      "qa_correct": true,
+      "qa_latency_ms": 1807.429,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "59524333",
+      "question_type": "knowledge-update",
+      "ground_truth": "6:00 pm",
+      "generated_answer": "6:00 pm",
+      "qa_correct": true,
+      "qa_latency_ms": 1272.582,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "50635ada",
+      "question_type": "knowledge-update",
+      "ground_truth": "Premier Silver",
+      "generated_answer": "Premier Silver",
+      "qa_correct": true,
+      "qa_latency_ms": 1384.028,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "cc5ded98",
+      "question_type": "knowledge-update",
+      "ground_truth": "about two hours",
+      "generated_answer": "Two hours each day.",
+      "qa_correct": true,
+      "qa_latency_ms": 1157.03,
+      "judge_latency_ms": 1262.052,
+      "recall": 1
+    },
+    {
+      "question_id": "cf22b7bf",
+      "question_type": "knowledge-update",
+      "ground_truth": "10 pounds",
+      "generated_answer": "10 pounds since starting 3 months ago.",
+      "qa_correct": true,
+      "qa_latency_ms": 1250.64,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3ba21379",
+      "question_type": "knowledge-update",
+      "ground_truth": "Ford F-150 pickup truck",
+      "generated_answer": "Ford F-150 pickup truck",
+      "qa_correct": true,
+      "qa_latency_ms": 1171.308,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8a2466db",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that suggest resources specifically tailored to Adobe Premiere Pro, especially those that delve into its advanced settings. They might not prefer general video editing resources or resources related to other video editing software.",
+      "generated_answer": "The user would prefer a resource recommendation that specifically emphasizes Adobe Premiere Pro and color grading/Lumetri Color Panel content (e.g., channels like Premiere Bro, Video Copilot, Adobe Creative Cloud's official channel, courses on Skillshare/Udemy/LinkedIn Learning focused on color grading and cinematic looks, and communities like r/premierepro or Adobe's Premiere Pro forum), since their entire conversation history centers on mastering Lumetri Color Panel features (Color Match, Creative panel, Curves panel, Toe/Shoulder controls, Color Wheels) for cinematic color grading rather than general video editing basics. They would want the response formatted as a detailed, organized list (numbered or bulleted with bolded headers) offering concrete platform names, specific channels, and actionable next steps—mirroring the thorough, structured style of prior answers—rather than a short, generic, or vague suggestion to \"search online\" or \"watch some YouTube videos.\" They would likely appreciate resources that go deeper into technical/advanced color grading techniques (e.g., advanced curves work, professional colorist workflows) rather than beginner-level editing tutorials on basic cuts/transitions, since they've already shown they're past the fundamentals and are building specialized color grading skills.",
+      "qa_correct": true,
+      "qa_latency_ms": 8225.247,
+      "judge_latency_ms": 1613.759,
+      "recall": 1
+    },
+    {
+      "question_id": "32260d93",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer recommendations for stand-up comedy specials on Netflix, especially those that are known for their storytelling. They may not prefer recommendations for other genres or platforms.",
+      "generated_answer": "The user would prefer a recommendation for a stand-up comedy special (rather than an unrelated movie/show genre) that emphasizes strong storytelling and narrative craft—similar in spirit to John Mulaney's \"Kid Gorgeous,\" Hasan Minhaj's \"Homecoming King,\" Ali Wong's \"Hard Knock Wife,\" or Hannah Gadsby's \"Nanette,\" which were already suggested to them. Since they're an aspiring stand-up comedian actively working on their craft (attending workshops, studying comedy writing books/podcasts, planning to record their own YouTube sets), they would want the recommendation framed as something they can study and learn from—e.g., noting the comedian's techniques in pacing, structure, or narrative arc—rather than just a casual entertainment pick. They'd likely appreciate a few options presented (perhaps 2-3) with brief explanations of what makes each notable for storytelling technique, similar to the detailed, list-based format used in prior responses.",
+      "qa_correct": true,
+      "qa_latency_ms": 8007.11,
+      "judge_latency_ms": 2044.852,
+      "recall": 1
+    },
+    {
+      "question_id": "06f04340",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer dinner suggestions that incorporate their homegrown cherry tomatoes and herbs like basil and mint, highlighting recipes that showcase their garden produce. They might not prefer suggestions that do not utilize these specific ingredients or do not emphasize the use of homegrown elements.",
+      "generated_answer": "The user would prefer a dinner suggestion that specifically incorporates the fresh basil, mint, and cherry tomatoes they've mentioned growing and harvesting from their own garden (and possibly their peppers, which they're also cultivating), rather than a generic recipe list unrelated to their homegrown produce. Given their past interest in dishes like Caprese salad, pesto pasta, Middle Eastern-style salads with bulgur/feta, mint-yogurt sauces, and herb-infused drinks, they'd likely appreciate a meal idea that combines these fresh herbs and cherry tomatoes in a similar Mediterranean/Italian or Thai-inspired style (e.g., a Caprese-style dish with cherry tomatoes and basil, or a fresh mint-basil salad/chimichurri paired with grilled protein). They would also likely appreciate the response being organized into clear categories or step-by-step suggestions, consistent with the structured, detailed format used in prior responses, rather than a brief, unstructured answer. They would not prefer a suggestion that ignores their specific garden harvest (basil, mint, cherry tomatoes, peppers) or that assumes store-bought ingredients instead of highlighting ways to use what they've grown themselves.",
+      "qa_correct": true,
+      "qa_latency_ms": 7565.575,
+      "judge_latency_ms": 1642.689,
+      "recall": 1
+    },
+    {
+      "question_id": "d24813b1",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer baking suggestions that take into account their previous success with the lemon poppyseed cake, such as variations of that recipe or other desserts that share similar qualities. They might prefer suggestions that balance impressiveness with manageability, considering their previous experience. The user may not prefer overly complex or unfamiliar recipes, or suggestions that do not build upon their existing baking experience.",
+      "generated_answer": "The user would prefer detailed, structured baking suggestions for their colleague gathering that build on their demonstrated repertoire — recipes involving lemon-based cakes (having successfully made lemon poppyseed cake for a colleague's going-away party and currently working on a lemon lavender pound cake), chocolate desserts (chocolate cake with caramel ganache, chocolate chip cookies), and other options that fit an office/work-friendly gathering. They would want the response formatted like previous answers: precise ingredient measurements (cups/grams), step-by-step instructions, and practical tips (e.g., texture tricks like using brown sugar for chewiness, storage/freshness guidance, make-ahead advice) since they've shown they value being able to prep and store items in advance for events. They'd likely appreciate a few varied options to choose from (e.g., a citrus-based cake, a chocolate treat, and easy-to-transport cookies) rather than a single generic suggestion, and would want subtle, sophisticated flavor twists (like lavender pairing) offered as optional upgrades rather than mandatory complex techniques (they already declined lavender syrup and infused milk in favor of the simpler dried lavender buds method).",
+      "qa_correct": true,
+      "qa_latency_ms": 11072.816,
+      "judge_latency_ms": 2202.492,
+      "recall": 1
+    },
+    {
+      "question_id": "d6233ab6",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that draw upon their personal experiences and memories, specifically their positive high school experiences such as being part of the debate team and taking advanced placement courses. They would prefer suggestions that highlight the potential benefits of attending the reunion, such as reconnecting with old friends and revisiting favorite subjects like history and economics. The user might not prefer generic or vague responses that do not take into account their individual experiences and interests.",
+      "generated_answer": "The user would prefer a thoughtful, structured response that validates their nostalgia about high school (referencing their fond memories of debate team and AP Economics courses) and frames the reunion decision with clear, organized reasoning—similar to the detailed, itemized pro/con lists and step-by-step guidance they've received for other decisions (like evaluating grad school readiness). They would likely appreciate the assistant connecting the reunion to their current life trajectory (e.g., reconnecting with old friends who are now navigating post-graduation work/career decisions, which could tie into their own uncertainty about pursuing a Master's in Data Science vs. entering the workforce). They would prefer concrete suggestions (e.g., \"consider reconnecting with debate team friends,\" \"use it as an opportunity to reflect on how far you've come since AP Economics\") rather than a generic one-line answer of \"yes, reunions are fun.\"",
+      "qa_correct": true,
+      "qa_latency_ms": 9017.517,
+      "judge_latency_ms": 1960.815,
+      "recall": 1
+    },
+    {
+      "question_id": "b0479f84",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer documentary recommendations that are similar in style and theme to 'Our Planet', 'Free Solo', and 'Tiger King', which they have previously enjoyed. They might not prefer recommendations of documentaries that are vastly different in tone or subject matter from these titles. The preferred response utilizes the user's previously mentioned viewing history to suggest documentaries that cater to their tastes.",
+      "generated_answer": "The user would prefer a documentary recommendation that builds on their demonstrated interest in nature/wildlife and environmental themes (having already enjoyed \"Our Planet,\" \"Free Solo,\" and \"Tiger King,\" and shown deep curiosity about \"Dynasties\" and especially \"Chasing Coral\" and coral reef conservation). Given they specifically gravitated toward nature/wildlife content over true crime or adventure genres in the earlier list, they'd likely want tonight's suggestion to lean toward nature, ocean/marine life, or environmental/conservation documentaries (e.g., \"Blue Planet,\" \"Mission Blue,\" \"A Plastic Ocean,\" \"Seaspiracy,\" or similar reef/ocean-focused films) rather than unrelated genres like true crime or celebrity-driven content. They would appreciate a response formatted with organized categories and brief context on what makes each pick unique (mirroring the assistant's earlier style with headers and bullet points), along with a short explanation of why it connects to their known interests (e.g., \"since you loved the coral reef info, you might enjoy...\"). They would NOT prefer a bare, unstructured list with no explanation, nor recommendations skewed toward crime/mystery or unrelated genres they haven't shown interest in (like true crime), since their explicit follow-up questions focused solely on nature, wildlife, and conservation topics rather than the true crime titles mentioned earlier (e.g., \"The Keepers,\" \"The Staircase\").",
+      "qa_correct": true,
+      "qa_latency_ms": 7847.607,
+      "judge_latency_ms": 2355.543,
+      "recall": 1
+    },
+    {
+      "question_id": "7161e7e2",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Admon was assigned to the 8 am - 4 pm (Day Shift) on Sundays.",
+      "generated_answer": "8 am - 4 pm (Day Shift)",
+      "qa_correct": true,
+      "qa_latency_ms": 2370.238,
+      "judge_latency_ms": 1491.9,
+      "recall": 1
+    },
+    {
+      "question_id": "6ae235be",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Atmospheric distillation, fluid catalytic cracking (FCC), alkylation, and hydrotreating.",
+      "generated_answer": "At the Lake Charles Refinery, the processes used include Atmospheric distillation, Fluid catalytic cracking (FCC), Alkylation, and Hydrotreating.",
+      "qa_correct": true,
+      "qa_latency_ms": 1445.724,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0e5e2d1a",
+      "question_type": "single-session-assistant",
+      "ground_truth": "38 subjects",
+      "generated_answer": "38",
+      "qa_correct": true,
+      "qa_latency_ms": 1721.254,
+      "judge_latency_ms": 1219.923,
+      "recall": 1
+    },
+    {
+      "question_id": "488d3006",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The GR-90 trail.",
+      "generated_answer": "GR-90",
+      "qa_correct": true,
+      "qa_latency_ms": 1991.209,
+      "judge_latency_ms": 1240.812,
+      "recall": 1
+    },
+    {
+      "question_id": "8aef76bc",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Mod Podge or another sealant",
+      "generated_answer": "Mod Podge",
+      "qa_correct": true,
+      "qa_latency_ms": 1032.756,
+      "judge_latency_ms": 1339.736,
+      "recall": 1
+    },
+    {
+      "question_id": "3249768e",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Absinthe",
+      "generated_answer": "Absinthe",
+      "qa_correct": true,
+      "qa_latency_ms": 1051.004,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d596882b",
+      "question_type": "single-session-assistant",
+      "ground_truth": "By Chloe",
+      "generated_answer": "By Chloe",
+      "qa_correct": true,
+      "qa_latency_ms": 1201.2,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "352ab8bd",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The average improvement in framerate was approximately 20% when using the Hardware-Aware Modular Training (HAMT) agent.",
+      "generated_answer": "Approximately 20%.",
+      "qa_correct": true,
+      "qa_latency_ms": 2093.772,
+      "judge_latency_ms": 1195.492,
+      "recall": 1
+    },
+    {
+      "question_id": "5809eb10",
+      "question_type": "single-session-assistant",
+      "ground_truth": "2014.",
+      "generated_answer": "2014",
+      "qa_correct": true,
+      "qa_latency_ms": 933.024,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b759caee",
+      "question_type": "single-session-assistant",
+      "ground_truth": "@jessica_poole_jewellery",
+      "generated_answer": "@jessica_poole_jewellery",
+      "qa_correct": true,
+      "qa_latency_ms": 1171.613,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "eaca4986",
+      "question_type": "single-session-assistant",
+      "ground_truth": "C D E F G A B A G F E D C",
+      "generated_answer": "C D E F G A B A G F E D C",
+      "qa_correct": true,
+      "qa_latency_ms": 1169.786,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e47becba",
+      "question_type": "single-session-user",
+      "ground_truth": "Business Administration",
+      "generated_answer": "Business Administration",
+      "qa_correct": true,
+      "qa_latency_ms": 1202.328,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c5e8278d",
+      "question_type": "single-session-user",
+      "ground_truth": "Johnson",
+      "generated_answer": "Johnson",
+      "qa_correct": true,
+      "qa_latency_ms": 1419.698,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5d3d2817",
+      "question_type": "single-session-user",
+      "ground_truth": "Marketing specialist at a small startup",
+      "generated_answer": "Marketing specialist at a small startup.",
+      "qa_correct": true,
+      "qa_latency_ms": 1574.766,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "94f70d80",
+      "question_type": "single-session-user",
+      "ground_truth": "4 hours",
+      "generated_answer": "4 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 1107.773,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c8c3f81d",
+      "question_type": "single-session-user",
+      "ground_truth": "Nike",
+      "generated_answer": "Nike",
+      "qa_correct": true,
+      "qa_latency_ms": 1096.959,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "95bcc1c8",
+      "question_type": "single-session-user",
+      "ground_truth": "10",
+      "generated_answer": "10",
+      "qa_correct": true,
+      "qa_latency_ms": 1044.087,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b86304ba",
+      "question_type": "single-session-user",
+      "ground_truth": "The painting is worth triple what I paid for it.",
+      "generated_answer": "Triple what you paid for it.",
+      "qa_correct": true,
+      "qa_latency_ms": 1043.825,
+      "judge_latency_ms": 1371.48,
+      "recall": 1
+    },
+    {
+      "question_id": "60d45044",
+      "question_type": "single-session-user",
+      "ground_truth": "Japanese short-grain rice",
+      "generated_answer": "Japanese short-grain rice",
+      "qa_correct": true,
+      "qa_latency_ms": 943.65,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "15745da0",
+      "question_type": "single-session-user",
+      "ground_truth": "three months",
+      "generated_answer": "Three months.",
+      "qa_correct": true,
+      "qa_latency_ms": 1217.291,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b320f3f8",
+      "question_type": "single-session-user",
+      "ground_truth": "a blue Snaggletooth",
+      "generated_answer": "A rare blue Snaggletooth action figure.",
+      "qa_correct": true,
+      "qa_latency_ms": 1212.951,
+      "judge_latency_ms": 1490.829,
+      "recall": 1
+    },
+    {
+      "question_id": "76d63226",
+      "question_type": "single-session-user",
+      "ground_truth": "55-inch",
+      "generated_answer": "55-inch",
+      "qa_correct": true,
+      "qa_latency_ms": 1133.271,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "4100d0a0",
+      "question_type": "single-session-user",
+      "ground_truth": "A mix of Irish and Italian",
+      "generated_answer": "Irish and Italian",
+      "qa_correct": true,
+      "qa_latency_ms": 1081.908,
+      "judge_latency_ms": 1332.185,
+      "recall": 1
+    },
+    {
+      "question_id": "c14c00dd",
+      "question_type": "single-session-user",
+      "ground_truth": "Trader Joe's",
+      "generated_answer": "Lavender scented shampoo from Trader Joe's",
+      "qa_correct": true,
+      "qa_latency_ms": 1435.397,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "15745da0_abs",
+      "question_type": "single-session-user",
+      "ground_truth": "You did not mention this information. You mentioned collecting vintage cameras but not vintage films.",
+      "generated_answer": "I don't have any information indicating you collect vintage films — based on our conversation, you've been collecting vintage cameras for three months.",
+      "qa_correct": false,
+      "qa_latency_ms": 1391.503,
+      "judge_latency_ms": 4509.768,
+      "recall": 1
+    }
+  ]
+}

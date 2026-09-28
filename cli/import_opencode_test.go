@@ -1,0 +1,514 @@
+package cli
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// --- Test fixtures ---
+
+// openCodeFixture builds a synthetic OpenCode DB layout under a temp dir.
+// Uses the current schema: message + part tables (not the legacy session_message).
+type openCodeFixture struct {
+	dir    string
+	dbPath string
+	dbConn *sql.DB
+}
+
+// openCodeFixturePart represents one part of a message in the fixture.
+type openCodeFixturePart struct {
+	partType string // "text", "tool", "step-start", etc.
+	text     string // only used for type="text"
+}
+
+// openCodeFixtureMessage represents a message to insert into the fixture DB.
+type openCodeFixtureMessage struct {
+	role   string
+	parts  []openCodeFixturePart
+	timeMs int64
+}
+
+func newOpenCodeFixture(t *testing.T) *openCodeFixture {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "opencode.db")
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExecDB(t, conn,
+		`CREATE TABLE session (
+			id TEXT PRIMARY KEY,
+			title TEXT,
+			directory TEXT,
+			time_created INTEGER,
+			time_updated INTEGER
+		)`)
+	mustExecDB(t, conn,
+		`CREATE TABLE message (
+			id TEXT PRIMARY KEY,
+			session_id TEXT,
+			time_created INTEGER,
+			time_updated INTEGER,
+			data TEXT
+		)`)
+	mustExecDB(t, conn,
+		`CREATE TABLE part (
+			id TEXT PRIMARY KEY,
+			message_id TEXT,
+			session_id TEXT,
+			time_created INTEGER,
+			time_updated INTEGER,
+			data TEXT
+		)`)
+	return &openCodeFixture{dir: dir, dbPath: dbPath, dbConn: conn}
+}
+
+func (f *openCodeFixture) addSession(t *testing.T, id, title string, timeMs int64) {
+	f.addSessionWithDir(t, id, title, "", timeMs)
+}
+
+func (f *openCodeFixture) addSessionWithDir(t *testing.T, id, title, directory string, timeMs int64) {
+	t.Helper()
+	mustExecDB(t, f.dbConn,
+		"INSERT INTO session (id, title, directory, time_created, time_updated) VALUES (?, ?, ?, ?, ?)",
+		id, title, directory, timeMs, timeMs)
+}
+
+// addMessage inserts a message row and one part row per part in msg.parts.
+// Part IDs are deterministic: "<msgID>-p<n>".
+func (f *openCodeFixture) addMessage(t *testing.T, sessionID string, msg openCodeFixtureMessage) {
+	t.Helper()
+	msgID := fmt.Sprintf("msg-%s-%d", sessionID, msg.timeMs)
+	msgData := fmt.Sprintf(`{"role":%q}`, msg.role)
+	mustExecDB(t, f.dbConn,
+		"INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)",
+		msgID, sessionID, msg.timeMs, msg.timeMs, msgData)
+
+	for i, p := range msg.parts {
+		partID := fmt.Sprintf("%s-p%d", msgID, i)
+		var partData string
+		if p.text != "" {
+			partData = fmt.Sprintf(`{"type":%q,"text":%q}`, p.partType, p.text)
+		} else {
+			partData = fmt.Sprintf(`{"type":%q}`, p.partType)
+		}
+		mustExecDB(t, f.dbConn,
+			"INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)",
+			partID, msgID, sessionID, msg.timeMs+int64(i), msg.timeMs+int64(i), partData)
+	}
+}
+
+func (f *openCodeFixture) close() { f.dbConn.Close() }
+
+func mustExecDB(t *testing.T, conn *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := conn.Exec(query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
+}
+
+// textMessage is a convenience constructor for a message with only text parts.
+func textMessage(role string, timeMs int64, texts ...string) openCodeFixtureMessage {
+	parts := make([]openCodeFixturePart, len(texts))
+	for i, t := range texts {
+		parts[i] = openCodeFixturePart{partType: "text", text: t}
+	}
+	return openCodeFixtureMessage{role: role, parts: parts, timeMs: timeMs}
+}
+
+// --- Tests ---
+
+func TestDiscoverOpenCodeSessions(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "sess-1", "first session", 1745619523000)
+	f.addSession(t, "sess-2", "second session", 1745619600000)
+	f.addSession(t, "sess-3", "third session", 1745619700000)
+
+	f.dbConn.Close()
+
+	sessions, err := discoverOpenCodeSessions(f.dbPath, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 3 {
+		t.Fatalf("expected 3 sessions, got %d", len(sessions))
+	}
+	if sessions[0].ID != "sess-1" {
+		t.Errorf("expected sess-1 first, got %s", sessions[0].ID)
+	}
+	if sessions[1].Title != "second session" {
+		t.Errorf("expected 'second session' title, got %s", sessions[1].Title)
+	}
+}
+
+func TestDiscoverOpenCodeSessions_SinceFilter(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "old-sess", "old", 1735689600000) // 2025-01-01
+	f.addSession(t, "new-sess", "new", 1745619523000) // 2025-04-25
+	f.dbConn.Close()
+
+	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	sessions, err := discoverOpenCodeSessions(f.dbPath, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 0 {
+		t.Errorf("expected 0 sessions past the since filter, got %d", len(sessions))
+	}
+}
+
+func TestParseOpenCodeSession_UserAndAssistant(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "sess-1", "test chat", 1745619523000)
+	f.addMessage(t, "sess-1", textMessage("user", 1745619530000, "What is the architecture of this project?"))
+	f.addMessage(t, "sess-1", textMessage("assistant", 1745619540000, "The project uses a multi-index retrieval architecture with SQLite storage."))
+	sess := openCodeSession{ID: "sess-1", Title: "test chat", TimeCreated: 1745619523000}
+	f.dbConn.Close()
+
+	facts, err := parseOpenCodeSession(f.dbPath, sess, time.Time{}, &ignore.Matcher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 2 {
+		t.Fatalf("expected 2 facts, got %d", len(facts))
+	}
+
+	if facts[0].Source != types.SourceUser {
+		t.Errorf("expected user source first, got %s", facts[0].Source)
+	}
+	if !strings.Contains(facts[0].Content, "architecture") {
+		t.Errorf("user content lost: %q", facts[0].Content)
+	}
+	if facts[0].CallerAgent != "opencode" {
+		t.Errorf("expected caller_agent=opencode, got %q", facts[0].CallerAgent)
+	}
+	if facts[0].Metadata["imported_from"] != "opencode" {
+		t.Errorf("expected imported_from=opencode, got %q", facts[0].Metadata["imported_from"])
+	}
+	if facts[0].Metadata["session_id"] != "sess-1" {
+		t.Errorf("expected session_id=sess-1, got %q", facts[0].Metadata["session_id"])
+	}
+
+	if facts[1].Source != types.SourceLLM {
+		t.Errorf("expected llm source second, got %s", facts[1].Source)
+	}
+	expectedTS := time.UnixMilli(1745619540000).UTC()
+	if !facts[1].Timestamp.Equal(expectedTS) {
+		t.Errorf("assistant ts = %v, want %v", facts[1].Timestamp, expectedTS)
+	}
+}
+
+func TestParseOpenCodeSession_ToolPartsSkipped(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "sess-1", "", 1745619523000)
+	// Assistant message: one text part + one tool part. Only text should land.
+	f.addMessage(t, "sess-1", openCodeFixtureMessage{
+		role: "assistant",
+		parts: []openCodeFixturePart{
+			{partType: "text", text: "I will read the file for you now."},
+			{partType: "tool"},
+		},
+		timeMs: 1745619530000,
+	})
+	sess := openCodeSession{ID: "sess-1", TimeCreated: 1745619523000}
+	f.dbConn.Close()
+
+	facts, err := parseOpenCodeSession(f.dbPath, sess, time.Time{}, &ignore.Matcher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 {
+		t.Fatalf("expected 1 fact (only text part), got %d", len(facts))
+	}
+	if facts[0].Source != types.SourceLLM {
+		t.Errorf("expected llm source, got %s", facts[0].Source)
+	}
+	if !strings.Contains(facts[0].Content, "read the file") {
+		t.Errorf("expected text content preserved, got %q", facts[0].Content)
+	}
+}
+
+func TestParseOpenCodeSession_SkipsShortContent(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "sess-1", "", 1745619523000)
+	f.addMessage(t, "sess-1", textMessage("user", 1745619530000, "hi"))      // <10 chars
+	f.addMessage(t, "sess-1", textMessage("assistant", 1745619540000, "ok")) // <20 chars
+	f.addMessage(t, "sess-1", textMessage("user", 1745619550000, "This message is long enough to be saved."))
+	f.addMessage(t, "sess-1", textMessage("assistant", 1745619560000, "And this assistant message also has plenty of length to pass the floor."))
+	sess := openCodeSession{ID: "sess-1", TimeCreated: 1745619523000}
+	f.dbConn.Close()
+
+	facts, err := parseOpenCodeSession(f.dbPath, sess, time.Time{}, &ignore.Matcher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 2 {
+		t.Fatalf("expected 2 facts (short ones skipped), got %d", len(facts))
+	}
+}
+
+func TestParseOpenCodeSession_SinceFilter(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "sess-1", "", 1745619523000)
+	f.addMessage(t, "sess-1", textMessage("user", 1735689600000, "An old message that should be filtered out."))   // 2025-01-01
+	f.addMessage(t, "sess-1", textMessage("user", 1745619530000, "A newer message that passes the since filter.")) // 2025-04-25
+	sess := openCodeSession{ID: "sess-1", TimeCreated: 1745619523000}
+	f.dbConn.Close()
+
+	since := time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC)
+	facts, err := parseOpenCodeSession(f.dbPath, sess, since, &ignore.Matcher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 {
+		t.Fatalf("expected 1 fact (old one filtered), got %d", len(facts))
+	}
+	if !strings.Contains(facts[0].Content, "newer message") {
+		t.Errorf("expected newer message, got %q", facts[0].Content)
+	}
+}
+
+func TestParseOpenCodeSession_MultipleTextParts(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "sess-1", "", 1745619523000)
+	// Assistant message with two text parts — should be joined into one fact.
+	f.addMessage(t, "sess-1", openCodeFixtureMessage{
+		role: "assistant",
+		parts: []openCodeFixturePart{
+			{partType: "text", text: "Here is the summary."},
+			{partType: "step-finish"},
+			{partType: "text", text: "And here is the detail."},
+		},
+		timeMs: 1745619530000,
+	})
+	sess := openCodeSession{ID: "sess-1", TimeCreated: 1745619523000}
+	f.dbConn.Close()
+
+	facts, err := parseOpenCodeSession(f.dbPath, sess, time.Time{}, &ignore.Matcher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 {
+		t.Fatalf("expected 1 merged fact, got %d", len(facts))
+	}
+	if !strings.Contains(facts[0].Content, "summary") || !strings.Contains(facts[0].Content, "detail") {
+		t.Errorf("expected both text parts joined, got %q", facts[0].Content)
+	}
+}
+
+func TestRunImportOpenCode_DryRun(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("SHMEM_ROOT", filepath.Join(tmpHome, ".shmem"))
+	xdgData := filepath.Join(tmpHome, ".local", "share")
+	t.Setenv("XDG_DATA_HOME", xdgData)
+
+	openCodeDir := filepath.Join(xdgData, "opencode")
+	if err := os.MkdirAll(openCodeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newOpenCodeFixture(t)
+	defer f.close()
+	f.addSession(t, "sess-1", "Test Session", 1745619523000)
+	f.addMessage(t, "sess-1", textMessage("user", 1745619530000, "What does this codebase do?"))
+	f.addMessage(t, "sess-1", textMessage("assistant", 1745619540000, "It is a memory tool for LLMs with multi-index retrieval."))
+
+	dbDest := filepath.Join(openCodeDir, "opencode.db")
+	data, _ := os.ReadFile(f.dbPath)
+	f.dbConn.Close()
+	if err := os.WriteFile(dbDest, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	output := captureStderr(t, func() {
+		if err := runImportOpenCode(time.Time{}, true, ""); err != nil {
+			t.Fatalf("runImportOpenCode (dry run): %v", err)
+		}
+	})
+
+	if !strings.Contains(output, "Dry run") {
+		t.Errorf("expected dry run summary in output, got:\n%s", output)
+	}
+	if !strings.Contains(output, "would import") {
+		t.Errorf("expected 'would import' in output, got:\n%s", output)
+	}
+
+	if _, err := os.Stat(filepath.Join(tmpHome, ".shmem", "projects", "default")); err == nil {
+		t.Errorf("dry run should not have created the project directory")
+	}
+}
+
+func TestRunImportOpenCode_DedupOnRerun(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("SHMEM_ROOT", filepath.Join(tmpHome, ".shmem"))
+	xdgData := filepath.Join(tmpHome, ".local", "share")
+	t.Setenv("XDG_DATA_HOME", xdgData)
+
+	openCodeDir := filepath.Join(xdgData, "opencode")
+	if err := os.MkdirAll(openCodeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newOpenCodeFixture(t)
+	defer f.close()
+	f.addSession(t, "sess-1", "Dedup Session", 1745619523000)
+	f.addMessage(t, "sess-1", textMessage("user", 1745619530000, "What does this codebase do exactly?"))
+	f.addMessage(t, "sess-1", textMessage("assistant", 1745619540000, "It is a memory tool with multi-index retrieval and ranking."))
+
+	dbDest := filepath.Join(openCodeDir, "opencode.db")
+	data, _ := os.ReadFile(f.dbPath)
+	f.dbConn.Close()
+	if err := os.WriteFile(dbDest, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	withSilencedStderr(t, func() {
+		if err := runImportOpenCode(time.Time{}, false, "default"); err != nil {
+			t.Fatalf("first import: %v", err)
+		}
+	})
+
+	count1 := openCodeUnifiedDBProjectCount(t, "default")
+	if count1 == 0 {
+		t.Fatalf("expected facts to be imported, got 0")
+	}
+
+	withSilencedStderr(t, func() {
+		if err := runImportOpenCode(time.Time{}, false, "default"); err != nil {
+			t.Fatalf("second import: %v", err)
+		}
+	})
+
+	count2 := openCodeUnifiedDBProjectCount(t, "default")
+	if count2 != count1 {
+		t.Errorf("expected count to stay at %d after re-import, got %d", count1, count2)
+	}
+}
+
+func TestOpenCodeSessionProject(t *testing.T) {
+	tests := []struct {
+		name      string
+		directory string
+		want      string
+	}{
+		{"empty directory falls back to default", "", "default"},
+		{"directory with valid git-root basename", "/home/user/myproject", "myproject"},
+		{"path with trailing slash", "/home/user/myproject/", "myproject"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := openCodeSession{ID: "x", Directory: tc.directory}
+			got := openCodeSessionProject(sess)
+			if got != tc.want {
+				t.Errorf("openCodeSessionProject(%q) = %q, want %q", tc.directory, got, tc.want)
+			}
+		})
+	}
+}
+
+func openCodeUnifiedDBProjectCount(t *testing.T, project string) int {
+	t.Helper()
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		return 0
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.AllByProject(project)
+	if err != nil {
+		t.Fatalf("AllByProject: %v", err)
+	}
+	return len(facts)
+}
+
+func TestOpenCodeDBPath_XDGOverride(t *testing.T) {
+	customXDG := "/custom/xdg/data"
+	t.Setenv("XDG_DATA_HOME", customXDG)
+
+	path, err := openCodeDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "/custom/xdg/data/opencode/opencode.db"
+	if path != want {
+		t.Errorf("path = %q, want %q", path, want)
+	}
+}
+
+func TestOpenCodeDBPath_DefaultFallback(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", "")
+
+	path, err := openCodeDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := os.UserHomeDir()
+	want := filepath.Join(home, ".local", "share", "opencode", "opencode.db")
+	if path != want {
+		t.Errorf("path = %q, want %q", path, want)
+	}
+}
+
+func TestOpenCodeMillisToTime(t *testing.T) {
+	if z := openCodeMillisToTime(0); !z.IsZero() {
+		t.Errorf("expected zero time for ms=0, got %v", z)
+	}
+	if z := openCodeMillisToTime(-1); !z.IsZero() {
+		t.Errorf("expected zero time for ms=-1, got %v", z)
+	}
+	ts := openCodeMillisToTime(1745619523000)
+	expected := time.UnixMilli(1745619523000).UTC()
+	if !ts.Equal(expected) {
+		t.Errorf("got %v, want %v", ts, expected)
+	}
+}
+
+func TestParseOpenCodeSession_SessionTitleInMetadata(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+
+	f.addSession(t, "sess-1", "My Architecture Chat", 1745619523000)
+	f.addMessage(t, "sess-1", textMessage("user", 1745619530000, "How does the indexing work in this system?"))
+	sess := openCodeSession{ID: "sess-1", Title: "My Architecture Chat", TimeCreated: 1745619523000}
+	f.dbConn.Close()
+
+	facts, err := parseOpenCodeSession(f.dbPath, sess, time.Time{}, &ignore.Matcher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) == 0 {
+		t.Fatal("expected at least 1 fact")
+	}
+	if facts[0].Metadata["session_title"] != "My Architecture Chat" {
+		t.Errorf("expected session_title='My Architecture Chat', got %q", facts[0].Metadata["session_title"])
+	}
+}

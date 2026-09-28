@@ -1,0 +1,724 @@
+// Package benchmarks provides LongMemEval benchmark for shmem-go.
+//
+// Retrieval-only (MockLLM):
+//
+//	go test -v -timeout 600s ./benchmarks/ -run TestLongMemEvalRetrieval
+//
+// Full QA pipeline (requires ANTHROPIC_API_KEY):
+//
+//	go test -v -timeout 3600s ./benchmarks/ -run TestLongMemEvalQA
+package benchmarks
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// --- LongMemEval data structures ---
+
+type longMemEvalItem struct {
+	QuestionID         string          `json:"question_id"`
+	QuestionType       string          `json:"question_type"`
+	Question           string          `json:"question"`
+	Answer             json.RawMessage `json:"answer"`
+	QuestionDate       string          `json:"question_date"`
+	HaystackSessions   [][]lmeTurn     `json:"haystack_sessions"`
+	HaystackDates      []string        `json:"haystack_dates"`
+	HaystackSessionIDs []string        `json:"haystack_session_ids"`
+	AnswerSessionIDs   []string        `json:"answer_session_ids"`
+}
+
+func (item longMemEvalItem) answerString() string {
+	var s string
+	if err := json.Unmarshal(item.Answer, &s); err == nil {
+		return s
+	}
+	var n float64
+	if err := json.Unmarshal(item.Answer, &n); err == nil {
+		return fmt.Sprintf("%g", n)
+	}
+	return string(item.Answer)
+}
+
+type lmeTurn struct {
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+	HasAnswer bool   `json:"has_answer"`
+}
+
+// --- Result types ---
+
+type lmeResult struct {
+	QuestionID          string
+	QuestionType        string
+	RetrievedSessionIDs []string
+	AnswerSessionIDs    []string
+	Recall              float64
+	LatencyMs           float64
+	BuildMs             float64
+	NumFacts            int
+	// QA fields
+	GeneratedAnswer string
+	GroundTruth     string
+	QACorrect       *bool // nil = not evaluated
+	QALatencyMs     float64
+	JudgeLatencyMs  float64
+}
+
+// --- LongMemEval date parser ---
+
+func parseLMEDate(dateStr string) time.Time {
+	// Format: "2023/04/10 (Mon) 17:50"
+	parts := strings.Fields(dateStr)
+	if len(parts) < 3 {
+		return time.Now()
+	}
+	datePart := parts[0]
+	timePart := parts[len(parts)-1]
+
+	t, err := time.Parse("2006/01/02 15:04", datePart+" "+timePart)
+	if err != nil {
+		return time.Now()
+	}
+	return t
+}
+
+// --- Build and evaluate ---
+
+func buildDBForItem(t *testing.T, item longMemEvalItem, tmpDir string) (*db.MemoryDB, int, time.Duration) {
+	config := db.DefaultMemoryConfig()
+	config.FullScanThreshold = 10000
+
+	memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), config)
+	if err != nil {
+		t.Fatalf("Create MemoryDB: %v", err)
+	}
+
+	factCount := 0
+	buildStart := time.Now()
+
+	for i, sessionID := range item.HaystackSessionIDs {
+		if i >= len(item.HaystackSessions) || i >= len(item.HaystackDates) {
+			break
+		}
+		session := item.HaystackSessions[i]
+		timestamp := parseLMEDate(item.HaystackDates[i])
+
+		for turnIdx, turn := range session {
+			content := fmt.Sprintf("[%s] %s", turn.Role, turn.Content)
+			source := types.SourceUser
+			if turn.Role == "assistant" {
+				source = types.SourceLLM
+			}
+			metadata := map[string]string{
+				"session_id": sessionID,
+				"turn_idx":   fmt.Sprintf("%d", turnIdx),
+			}
+
+			_, err := memDB.Insert(content, source, timestamp, metadata)
+			if err != nil {
+				t.Fatalf("Insert: %v", err)
+			}
+			factCount++
+		}
+	}
+
+	buildDuration := time.Since(buildStart)
+	return memDB, factCount, buildDuration
+}
+
+func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (lmeResult, types.RecallResult) {
+	// For small haystacks, retrieve ALL facts (matching Python behavior)
+	storeLen, _ := memDB.Len()
+	effectiveMax := maxFacts
+	if storeLen <= 200 && storeLen > effectiveMax {
+		effectiveMax = storeLen
+	}
+
+	start := time.Now()
+	recallResult, err := memDB.Recall(item.Question, effectiveMax, 0)
+	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
+
+	if err != nil {
+		return lmeResult{
+			QuestionID:       item.QuestionID,
+			QuestionType:     item.QuestionType,
+			AnswerSessionIDs: item.AnswerSessionIDs,
+			LatencyMs:        latencyMs,
+		}, recallResult
+	}
+
+	// Collect unique session IDs from retrieved facts
+	retrievedSessions := make(map[string]bool)
+	for _, fact := range recallResult.Facts {
+		if sid, ok := fact.Metadata["session_id"]; ok && sid != "" {
+			retrievedSessions[sid] = true
+		}
+	}
+
+	retrievedList := make([]string, 0, len(retrievedSessions))
+	for sid := range retrievedSessions {
+		retrievedList = append(retrievedList, sid)
+	}
+
+	// Calculate recall: fraction of answer sessions retrieved
+	answerSessions := make(map[string]bool)
+	for _, sid := range item.AnswerSessionIDs {
+		answerSessions[sid] = true
+	}
+
+	var recall float64
+	if len(answerSessions) > 0 {
+		hits := 0
+		for sid := range answerSessions {
+			if retrievedSessions[sid] {
+				hits++
+			}
+		}
+		recall = float64(hits) / float64(len(answerSessions))
+	} else {
+		if len(retrievedSessions) == 0 {
+			recall = 1.0
+		}
+	}
+
+	return lmeResult{
+		QuestionID:          item.QuestionID,
+		QuestionType:        item.QuestionType,
+		RetrievedSessionIDs: retrievedList,
+		AnswerSessionIDs:    item.AnswerSessionIDs,
+		Recall:              recall,
+		LatencyMs:           latencyMs,
+		NumFacts:            len(recallResult.Facts),
+	}, recallResult
+}
+
+// --- QA evaluation ---
+
+// mapQuestionType maps LongMemEval question type to Go QA question type.
+// This matches the Python benchmark's prompt selection logic.
+func mapQuestionType(lmeType string) qa.QuestionType {
+	switch lmeType {
+	case "temporal-reasoning":
+		return qa.QuestionTemporal
+	case "multi-session":
+		return qa.QuestionAggregative
+	case "knowledge-update":
+		return qa.QuestionKnowledgeUpdate
+	case "single-session-preference":
+		return qa.QuestionPreference
+	default:
+		// single-session-user, single-session-assistant
+		return qa.QuestionDefault
+	}
+}
+
+// answerQuestion generates an answer using the Go QA pipeline components.
+// answerQuestion returns the model's answer, the QA call latency, and an
+// error if the LLM call itself failed.
+//
+// The error is separate from the answer on purpose. This used to return the
+// sentinel string "NOT FOUND" on a failed call, which is indistinguishable
+// from a model that genuinely answered "NOT FOUND" — and callers persisted it
+// as a normal result. During the 2026-09 refresh the OpenAI account ran out of
+// credit mid-run and every subsequent call 429'd; the harness wrote 110
+// "NOT FOUND" rows for gpt-5.6-sol and 30 for gpt-6-astra. Those rows do not
+// merely lose accuracy, they move it in BOTH directions: on the abstention
+// questions (question_id suffix _abs) the expected answer IS an abstention, so
+// an outage scores CORRECT there and wrong everywhere else. And because resume
+// skips any question already present in the results file, a poisoned row is
+// permanent — re-running the model never revisits it.
+//
+// A failed call must therefore never reach the results file. Callers drop it
+// and let resume retry the question on the next run.
+func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
+	lmeType string, questionDate string) (string, float64, error) {
+
+	questionType := mapQuestionType(lmeType)
+
+	// Format context (matching Python's format_facts_as_context)
+	context := qa.FormatContext(facts, 0)
+
+	// Use question date for temporal reasoning, not today's date
+	dateForPrompt := questionDate
+	if dateForPrompt == "" {
+		dateForPrompt = time.Now().Format("2006/01/02")
+	}
+
+	// Build type-specific prompt
+	prompt := qa.BuildPrompt(question, context, questionType, dateForPrompt, true)
+
+	// Generate answer
+	start := time.Now()
+	rawResponse, err := qaLLM.Generate(prompt)
+	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
+
+	if err != nil {
+		return "", latencyMs, fmt.Errorf("QA call: %w", err)
+	}
+
+	// Extract answer
+	answer := qa.ExtractAnswer(rawResponse, questionType)
+	return answer, latencyMs, nil
+}
+
+// buildJudgePrompt constructs the LLM judge prompt for evaluating answer correctness.
+// Extracted so it can be reused by both synchronous and batch judge paths.
+func buildJudgePrompt(question, generated, groundTruth, lmeType string) string {
+	generated = strings.ReplaceAll(generated, `\`, "")
+	groundTruth = strings.ReplaceAll(groundTruth, `\`, "")
+
+	if lmeType == "single-session-preference" {
+		return fmt.Sprintf(`You are evaluating whether a generated preference statement captures the same core preferences as the ground truth. Ground truths are natural-language rubrics describing a STYLE/THEME of preference, not an exact-match checklist.
+
+Question: %s
+
+Generated Answer: %s
+
+Ground Truth: %s
+
+Mark as CORRECT if:
+- The core recommendation TYPE/theme matches (e.g., both mention the same product category, hobby, or activity)
+- If the ground truth says preferences are "similar in style/theme to X, Y, Z", an answer citing DIFFERENT but thematically-equivalent examples (e.g. different nature documentaries, different guitar models in the same category) should be marked CORRECT — exact title/brand match is NOT required, only thematic fit
+- Key personal details/experiences referenced in the ground truth are present OR the answer demonstrates equivalent personalization from the user's history
+- Additional details or context beyond the ground truth are acceptable
+- More specific items within the same category are acceptable
+
+Mark as INCORRECT if:
+- The generated answer misses the key personal details from the ground truth
+- The core preference topic is different
+- The answer contradicts the ground truth preferences
+- The answer is generic without referencing user-specific context
+
+Respond with JSON: {"correct": true or false, "explanation": "brief reason"}`, question, generated, groundTruth)
+	}
+
+	return fmt.Sprintf(`You are evaluating whether a generated answer is correct compared to the ground truth.
+
+Question: %s
+
+Generated Answer: %s
+
+Ground Truth: %s
+
+Evaluate if the generated answer contains the correct information from the ground truth.
+
+Mark as CORRECT if:
+- The key information/facts from the ground truth are present in the generated answer
+- The answer includes the ground truth information plus additional details (supersets are fine)
+- Numbers match (even with minor format differences like "$270" vs "270" vs "$270+")
+- Equivalent phrasings, rephrasings, or different grammatical person (e.g. "my sister" and "her sister" referring to the same person are EQUIVALENT — don't penalize first-person vs third-person phrasing)
+- The generated answer provides component figures that correctly sum/compute to the ground truth's total (e.g. "$416 + $440" is CORRECT for a ground truth of "$856", since 416+440=856) — do the arithmetic yourself before marking incorrect
+- IMPORTANT: Both answers indicate the information is NOT available, NOT mentioned, or NOT in the context — even if phrased differently. For example, "You don't see Dr. Johnson, you see Dr. Smith" is equivalent to "Not enough information, you mentioned Dr. Smith not Dr. Johnson." Both convey the same thing: no info about the asked entity.
+- The answer correctly identifies that the question asks about entity X but only entity Y is mentioned (same conclusion as ground truth), even when phrased as directly answering with entity Y — including a comparative question resolved using only the confirmed entity while explicitly noting the other entity/event isn't mentioned or hasn't occurred (e.g. "X happened first; Y was never mentioned as completed" is equivalent to "not enough info, Y not mentioned")
+
+Mark as INCORRECT if:
+- The core facts/numbers are wrong (e.g., different count, wrong name, wrong date) with no reconciling arithmetic
+- The answer is "I don't know" when the ground truth has a specific answer
+- The answer contradicts the ground truth
+- One answer says info IS available while the other says it is NOT
+- The answer confidently asserts unstated information as fact (e.g. assumes an unmentioned duration/value) while the ground truth says that information was never provided
+
+Respond with JSON: {"correct": true or false, "explanation": "brief reason"}`, question, generated, groundTruth)
+}
+
+// quickJudgeMatch checks if the generated answer matches ground truth via normalization.
+// Returns (matched, explanation). If matched, no LLM judge call is needed.
+func quickJudgeMatch(generated, groundTruth string) (bool, string) {
+	generated = strings.ReplaceAll(generated, `\`, "")
+	groundTruth = strings.ReplaceAll(groundTruth, `\`, "")
+
+	nonAlphaNum := regexp.MustCompile(`[^a-z0-9 ]`)
+	genClean := nonAlphaNum.ReplaceAllString(strings.ToLower(generated), "")
+	gtClean := nonAlphaNum.ReplaceAllString(strings.ToLower(groundTruth), "")
+	if genClean != "" && gtClean != "" && (genClean == gtClean || strings.Contains(genClean, gtClean)) {
+		return true, "exact match after normalization"
+	}
+	return false, ""
+}
+
+// parseJudgeResponse parses a judge LLM response into a correctness verdict.
+func parseJudgeResponse(response, generated, groundTruth string) (bool, string) {
+	jsonRe := regexp.MustCompile(`\{[^}]+\}`)
+	jsonMatch := jsonRe.FindString(response)
+	if jsonMatch != "" {
+		var data struct {
+			Correct     bool   `json:"correct"`
+			Explanation string `json:"explanation"`
+		}
+		if err := json.Unmarshal([]byte(jsonMatch), &data); err == nil {
+			return data.Correct, data.Explanation
+		}
+	}
+
+	lower := strings.ToLower(response)
+	if strings.Contains(lower, `"correct": true`) || strings.Contains(lower, `"correct":true`) || strings.Contains(lower, "is correct") {
+		return true, response[:min(100, len(response))]
+	}
+	return false, response[:min(100, len(response))]
+}
+
+// llmJudgeAnswer uses LLM as judge to evaluate answer correctness.
+// Returns (is_correct, explanation, latency_ms).
+func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
+	lmeType string) (bool, string, float64) {
+
+	if matched, explanation := quickJudgeMatch(generated, groundTruth); matched {
+		return true, explanation, 0
+	}
+
+	prompt := buildJudgePrompt(question, generated, groundTruth, lmeType)
+
+	start := time.Now()
+	response, err := judgeLLM.Generate(prompt)
+	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
+
+	if err != nil {
+		// Fallback to string matching
+		return evaluateAnswerStringMatch(generated, groundTruth), fmt.Sprintf("fallback: %v", err), latencyMs
+	}
+
+	correct, explanation := parseJudgeResponse(response, generated, groundTruth)
+	return correct, explanation, latencyMs
+}
+
+// evaluateAnswerStringMatch is a simple string-matching fallback.
+func evaluateAnswerStringMatch(generated, groundTruth string) bool {
+	genLower := strings.ToLower(strings.TrimSpace(generated))
+	truthLower := strings.ToLower(strings.TrimSpace(groundTruth))
+
+	if genLower == truthLower {
+		return true
+	}
+	if strings.Contains(genLower, truthLower) {
+		return true
+	}
+	if len(genLower) > 3 && strings.Contains(truthLower, genLower) {
+		return true
+	}
+	return false
+}
+
+// --- Dataset loader ---
+
+func loadLongMemEval(t *testing.T) []longMemEvalItem {
+	dataPath := os.Getenv("LONGMEMEVAL_PATH")
+	if dataPath == "" {
+		candidates := []string{
+			"../data/longmemeval/longmemeval_oracle.json",
+		}
+		for _, p := range candidates {
+			if _, err := os.Stat(p); err == nil {
+				dataPath = p
+				break
+			}
+		}
+	}
+	if dataPath == "" {
+		t.Skip("LongMemEval dataset not found. Set LONGMEMEVAL_PATH.")
+	}
+
+	data, err := os.ReadFile(dataPath)
+	if err != nil {
+		t.Fatalf("Read dataset: %v", err)
+	}
+
+	var items []longMemEvalItem
+	if err := json.Unmarshal(data, &items); err != nil {
+		t.Fatalf("Parse dataset: %v", err)
+	}
+
+	typeCounts := make(map[string]int)
+	for _, item := range items {
+		typeCounts[item.QuestionType]++
+	}
+	t.Logf("Loaded %d questions", len(items))
+	for qtype, count := range typeCounts {
+		t.Logf("  %s: %d", qtype, count)
+	}
+
+	return items
+}
+
+// --- Test: Retrieval only (no LLM needed) ---
+
+func TestLongMemEvalRetrieval(t *testing.T) {
+	items := loadLongMemEval(t)
+
+	maxFacts := 50
+	resultsByType := make(map[string][]lmeResult)
+	var totalFacts int
+	totalStart := time.Now()
+
+	for i, item := range items {
+		tmpDir := t.TempDir()
+		memDB, nFacts, buildDur := buildDBForItem(t, item, tmpDir)
+		totalFacts += nFacts
+
+		result, _ := evaluateRetrieval(memDB, item, maxFacts)
+		result.BuildMs = float64(buildDur.Microseconds()) / 1000.0
+
+		resultsByType[item.QuestionType] = append(resultsByType[item.QuestionType], result)
+		memDB.Close()
+
+		if (i+1)%50 == 0 {
+			elapsed := time.Since(totalStart)
+			var totalRecall float64
+			var count int
+			for _, results := range resultsByType {
+				for _, r := range results {
+					totalRecall += r.Recall
+					count++
+				}
+			}
+			t.Logf("  [%d/%d] %.1fs elapsed, recall: %.1f%%",
+				i+1, len(items), elapsed.Seconds(), totalRecall/float64(count)*100)
+		}
+	}
+
+	totalTime := time.Since(totalStart)
+	printRetrievalResults(t, items, resultsByType, totalFacts, totalTime)
+}
+
+// --- Test: Full QA pipeline (requires ANTHROPIC_API_KEY) ---
+
+func TestLongMemEvalQA(t *testing.T) {
+	if os.Getenv("ANTHROPIC_API_KEY") == "" {
+		t.Skip("ANTHROPIC_API_KEY not set. Required for QA benchmark.")
+	}
+
+	items := loadLongMemEval(t)
+
+	// Get QA model from env or default to Opus
+	qaModel := os.Getenv("LONGMEMEVAL_QA_MODEL")
+	if qaModel == "" {
+		qaModel = "claude-opus-4-6"
+	}
+	t.Logf("QA model: %s", qaModel)
+
+	qaLLM, err := llm.NewAnthropicLLM(qaModel, 2048)
+	if err != nil {
+		t.Fatalf("Create QA LLM: %v", err)
+	}
+
+	// Judge uses default routing LLM (Haiku for cost efficiency)
+	judgeLLM, err := llm.NewAnthropicLLM("claude-haiku-4-5-20251001", 512)
+	if err != nil {
+		t.Fatalf("Create judge LLM: %v", err)
+	}
+
+	maxFacts := 50
+	resultsByType := make(map[string][]lmeResult)
+	var totalFacts int
+	totalStart := time.Now()
+
+	for i, item := range items {
+		tmpDir := t.TempDir()
+		memDB, nFacts, buildDur := buildDBForItem(t, item, tmpDir)
+		totalFacts += nFacts
+
+		// Retrieval
+		result, recallResult := evaluateRetrieval(memDB, item, maxFacts)
+		result.BuildMs = float64(buildDur.Microseconds()) / 1000.0
+		memDB.Close()
+
+		groundTruth := item.answerString()
+		result.GroundTruth = groundTruth
+
+		// QA: generate answer
+		generated, qaLatency, qaErr := answerQuestion(
+			item.Question, recallResult.Facts, qaLLM,
+			item.QuestionType, item.QuestionDate,
+		)
+		if qaErr != nil {
+			// Drop the question rather than score a failed call. See
+			// answerQuestion's doc comment.
+			fmt.Fprintf(os.Stderr, "    q%d dropped: %v\n", i, qaErr)
+			continue
+		}
+		result.GeneratedAnswer = generated
+		result.QALatencyMs = qaLatency
+
+		// Judge
+		correct, _, judgeLatency := llmJudgeAnswer(
+			item.Question, generated, groundTruth, judgeLLM, item.QuestionType,
+		)
+		result.QACorrect = &correct
+		result.JudgeLatencyMs = judgeLatency
+
+		resultsByType[item.QuestionType] = append(resultsByType[item.QuestionType], result)
+
+		if (i+1)%10 == 0 {
+			elapsed := time.Since(totalStart)
+			var totalRecall float64
+			qaCorrect := 0
+			count := 0
+			for _, results := range resultsByType {
+				for _, r := range results {
+					totalRecall += r.Recall
+					if r.QACorrect != nil && *r.QACorrect {
+						qaCorrect++
+					}
+					count++
+				}
+			}
+			// Use fmt to stderr for real-time progress (t.Logf is buffered until test end)
+			fmt.Fprintf(os.Stderr, "  [%d/%d] %.1fs, recall=%.1f%%, QA=%d/%d (%.1f%%)\n",
+				i+1, len(items), elapsed.Seconds(),
+				totalRecall/float64(count)*100,
+				qaCorrect, count, float64(qaCorrect)/float64(count)*100)
+		}
+	}
+
+	totalTime := time.Since(totalStart)
+
+	// Print retrieval results
+	printRetrievalResults(t, items, resultsByType, totalFacts, totalTime)
+
+	// Print QA results
+	t.Logf("\n=== QA ACCURACY ===")
+	t.Logf("QA model: %s", qaModel)
+
+	overallCorrect := 0
+	overallTotal := 0
+
+	qtypes := make([]string, 0, len(resultsByType))
+	for qt := range resultsByType {
+		qtypes = append(qtypes, qt)
+	}
+	sort.Strings(qtypes)
+
+	for _, qtype := range qtypes {
+		results := resultsByType[qtype]
+		correct := 0
+		var qaLatency, judgeLatency float64
+		for _, r := range results {
+			if r.QACorrect != nil && *r.QACorrect {
+				correct++
+			}
+			qaLatency += r.QALatencyMs
+			judgeLatency += r.JudgeLatencyMs
+		}
+		n := len(results)
+		t.Logf("  %-30s: QA=%.1f%% (%d/%d) avg_qa=%.0fms avg_judge=%.0fms",
+			qtype, float64(correct)/float64(n)*100, correct, n,
+			qaLatency/float64(n), judgeLatency/float64(n))
+		overallCorrect += correct
+		overallTotal += n
+	}
+
+	t.Logf("\n  Overall QA accuracy: %.1f%% (%d/%d)",
+		float64(overallCorrect)/float64(overallTotal)*100, overallCorrect, overallTotal)
+	t.Logf("  Total time: %.1fs", totalTime.Seconds())
+
+	// Save results to JSON
+	outputPath := os.Getenv("LONGMEMEVAL_OUTPUT")
+	if outputPath != "" {
+		saveQAResults(t, outputPath, qaModel, resultsByType, totalFacts, totalTime)
+	}
+}
+
+func saveQAResults(t *testing.T, path, qaModel string, resultsByType map[string][]lmeResult, totalFacts int, totalTime time.Duration) {
+	byType := make(map[string]interface{})
+	var perQuestion []interface{}
+
+	for qtype, results := range resultsByType {
+		correct := 0
+		for _, r := range results {
+			if r.QACorrect != nil && *r.QACorrect {
+				correct++
+			}
+			qaC := false
+			if r.QACorrect != nil {
+				qaC = *r.QACorrect
+			}
+			perQuestion = append(perQuestion, map[string]interface{}{
+				"question_id":      r.QuestionID,
+				"question_type":    r.QuestionType,
+				"ground_truth":     r.GroundTruth,
+				"generated_answer": r.GeneratedAnswer,
+				"qa_correct":       qaC,
+				"recall":           r.Recall,
+			})
+		}
+		byType[qtype] = map[string]interface{}{
+			"count":       len(results),
+			"qa_accuracy": float64(correct) / float64(len(results)),
+		}
+	}
+
+	output := map[string]interface{}{
+		"benchmark":    "LongMemEval",
+		"qa_model":     qaModel,
+		"max_facts":    50,
+		"total_facts":  totalFacts,
+		"total_time_s": totalTime.Seconds(),
+		"by_type":      byType,
+		"per_question": perQuestion,
+	}
+
+	data, _ := json.MarshalIndent(output, "", "  ")
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Logf("WARN: failed to save results: %v", err)
+	} else {
+		t.Logf("Results saved to %s", path)
+	}
+}
+
+// --- Shared reporting ---
+
+func printRetrievalResults(t *testing.T, items []longMemEvalItem, resultsByType map[string][]lmeResult, totalFacts int, totalTime time.Duration) {
+	t.Logf("\n=== LONGMEMEVAL RETRIEVAL RESULTS ===")
+	t.Logf("Total questions: %d", len(items))
+	t.Logf("Total facts processed: %d", totalFacts)
+
+	var overallRecall, overallLatency, overallBuild float64
+	var overallCount int
+
+	qtypes := make([]string, 0, len(resultsByType))
+	for qt := range resultsByType {
+		qtypes = append(qtypes, qt)
+	}
+	sort.Strings(qtypes)
+
+	t.Logf("\n--- Per-type ---")
+	for _, qtype := range qtypes {
+		results := resultsByType[qtype]
+		var sumRecall, sumLatency, sumBuild float64
+		perfectRecall := 0
+		for _, r := range results {
+			sumRecall += r.Recall
+			sumLatency += r.LatencyMs
+			sumBuild += r.BuildMs
+			if r.Recall == 1.0 {
+				perfectRecall++
+			}
+		}
+		n := len(results)
+		t.Logf("  %-30s: recall=%.1f%% perfect=%.1f%% n=%d avg_latency=%.1fms avg_build=%.1fms",
+			qtype, sumRecall/float64(n)*100, float64(perfectRecall)/float64(n)*100,
+			n, sumLatency/float64(n), sumBuild/float64(n))
+
+		overallRecall += sumRecall
+		overallLatency += sumLatency
+		overallBuild += sumBuild
+		overallCount += n
+	}
+
+	t.Logf("\n--- Overall ---")
+	t.Logf("Recall:       %.1f%%", overallRecall/float64(overallCount)*100)
+	t.Logf("Avg latency:  %.1fms", overallLatency/float64(overallCount))
+	t.Logf("Avg build:    %.1fms", overallBuild/float64(overallCount))
+	t.Logf("Total time:   %.1fs", totalTime.Seconds())
+}

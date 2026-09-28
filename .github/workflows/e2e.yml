@@ -1,0 +1,93 @@
+name: E2E Smoke Test
+
+on:
+  # Run after every release deploy
+  workflow_run:
+    workflows: ["Release & Deploy"]
+    types: [completed]
+
+  # Weekly canary — catches silent regressions (expired certs, removed taps, etc.)
+  schedule:
+    - cron: '0 14 * * 1'  # Monday 14:00 UTC
+
+  # Manual trigger for debugging
+  workflow_dispatch:
+
+jobs:
+  # Test the real install path: brew tap + brew install from the public repo
+  e2e-homebrew:
+    runs-on: macos-latest
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install shmem via Homebrew
+        run: |
+          brew tap second-moment-ai/tap
+          brew install second-moment-ai/tap/shmem
+
+      - name: Verify binaries installed
+        run: |
+          which shmem
+          which shmem-mcp
+          shmem --version
+          shmem-mcp --version
+
+      - name: Run E2E smoke test
+        run: .github/scripts/e2e-smoke.sh shmem
+
+  # Test the tarball install path on Linux
+  e2e-tarball:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download latest release tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Download the linux_amd64 tarball from the public homebrew-tap repo
+          gh release download --repo second-moment-ai/homebrew-tap \
+            --pattern 'shmem_*_linux_amd64.tar.gz' \
+            --dir /tmp/shmem-release
+
+      - name: Extract and install
+        run: |
+          cd /tmp/shmem-release
+          tar xzf shmem_*_linux_amd64.tar.gz
+          # Find and install binaries
+          find . -name 'shmem' -type f -executable | head -1 | xargs -I{} sudo cp {} /usr/local/bin/shmem
+          find . -name 'shmem-mcp' -type f -executable | head -1 | xargs -I{} sudo cp {} /usr/local/bin/shmem-mcp
+          sudo chmod +x /usr/local/bin/shmem /usr/local/bin/shmem-mcp
+
+      - name: Verify binaries installed
+        run: |
+          shmem --version
+          shmem-mcp --version
+
+      - name: Run E2E smoke test
+        run: .github/scripts/e2e-smoke.sh shmem
+
+  # Test from source — runs on every push/PR via the CI workflow calling this
+  e2e-from-source:
+    runs-on: ubuntu-latest
+    # Always run for workflow_dispatch and schedule; skip for workflow_run (use tarball/homebrew instead)
+    if: ${{ github.event_name != 'workflow_run' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Generate docs
+        run: go run docs/generate.go
+
+      - name: Build binaries
+        run: |
+          go build -o bin/shmem ./cmd/shmem
+          go build -o bin/shmem-mcp ./cmd/shmem-mcp
+
+      - name: Run E2E smoke test
+        run: .github/scripts/e2e-smoke.sh ./bin/shmem

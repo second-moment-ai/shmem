@@ -1,0 +1,267 @@
+// Package llm — AnthropicLLM: LLM interface using the Anthropic API.
+package llm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	anthropic "github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
+)
+
+// AnthropicLLM implements LLM using the Anthropic Messages API.
+type AnthropicLLM struct {
+	BaseLLM
+	Model      string
+	MaxTokens  int
+	MaxRetries int
+	client     anthropic.Client
+
+	// Provider distinguishes first-party Anthropic from Bedrock, which
+	// reuses this type wholesale. It only affects diagnostics, but
+	// "anthropic rejected your model" points a Bedrock user at the wrong
+	// console — and on Bedrock the fix (an inference-profile prefix) is
+	// different from the first-party one.
+	Provider string
+	// Role is which shmem slot this client fills (QA vs routing).
+	Role Role
+}
+
+// identity bundles the fields the error constructors need.
+func (a *AnthropicLLM) identity() providerIdentity {
+	p := a.Provider
+	if p == "" {
+		p = "anthropic"
+	}
+	return providerIdentity{
+		provider: p,
+		model:    a.Model,
+		role:     a.Role,
+		apiKey:   anthropicKey(),
+	}
+}
+
+// NewAnthropicLLM creates a new AnthropicLLM client.
+// model defaults to "claude-haiku-4-5-20251001". maxTokens defaults to 512.
+// Reads API key from SHMEM_ANTHROPIC_KEY first, then falls back to ANTHROPIC_API_KEY.
+func NewAnthropicLLM(model string, maxTokens int) (*AnthropicLLM, error) {
+	if model == "" {
+		model = DefaultAnthropicModel
+	}
+	if maxTokens <= 0 {
+		maxTokens = DefaultRoutingMaxTokens
+	}
+
+	opts := []option.RequestOption{option.WithMaxRetries(3)}
+	if key := os.Getenv("SHMEM_ANTHROPIC_KEY"); key != "" {
+		opts = append(opts, option.WithAPIKey(key))
+	}
+
+	client := anthropic.NewClient(opts...)
+
+	a := &AnthropicLLM{
+		Model:      model,
+		MaxTokens:  maxTokens,
+		MaxRetries: 3,
+		Provider:   "anthropic",
+		client:     client,
+	}
+	a.BaseLLM = BaseLLM{
+		Call:             a.call,
+		SummaryChunkSize: 25,
+		SummaryTruncate:  200,
+	}
+	return a, nil
+}
+
+// call makes a single request to the Anthropic API with retry logic.
+func (a *AnthropicLLM) call(prompt string, _ bool) (string, error) {
+	var lastErr error
+	for attempt := range a.MaxRetries {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		msg, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
+			Model:     anthropic.Model(a.Model),
+			MaxTokens: int64(a.MaxTokens),
+			// Some Anthropic models (opus-4-7 and presumably future
+			// extended-thinking models) reject explicit temperature with
+			// a 400. anthropicTemperature returns the SDK's zero-value
+			// Opt for those, which omits the field from the wire request.
+			Temperature: anthropicTemperature(a.Model, 0.0),
+			Messages: []anthropic.MessageParam{
+				anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
+			},
+		})
+		cancel()
+
+		if err != nil {
+			pe := a.classify(err)
+			// Only retry transient failures. A deterministic 4xx (a 400
+			// "prompt is too long", a 401 bad key, a 422 bad request) will
+			// fail identically every time — retrying it just triples the
+			// latency before surfacing the same error. This loop also sits
+			// on top of the SDK's own 3 retries, so a dead model name cost
+			// up to 9 requests before surfacing an answer that was never
+			// going to change.
+			//
+			// Two independent signals say "stop", and we honor either:
+			// the classified kind (dead model, bad key, exhausted quota —
+			// which also covers Bedrock's AWS-shaped errors, where there
+			// is no HTTP status to read) and the raw status check (any
+			// deterministic 4xx). Returning pe rather than the bare error
+			// means the caller gets the remediation attached.
+			if pe.Kind.Terminal() || !anthropicRetryable(err) {
+				return "", pe
+			}
+			lastErr = pe
+			if attempt < a.MaxRetries-1 {
+				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
+				continue
+			}
+			return "", fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
+		}
+
+		return strings.TrimSpace(FirstTextBlock(msg.Content)), nil
+	}
+	return "", fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
+}
+
+// classify converts an SDK error into a ProviderError.
+//
+// Two shapes arrive here. First-party Anthropic returns *anthropic.Error
+// with an HTTP status and a JSON body, which classifies like any other
+// provider. Bedrock surfaces AWS API errors (ValidationException,
+// ResourceNotFoundException, AccessDeniedException) with no status we can
+// read, so fall back to matching the message — which is also how the
+// "bare foundation-model ID instead of an inference profile" mistake
+// shows up.
+func (a *AnthropicLLM) classify(err error) *ProviderError {
+	id := a.identity()
+
+	var apiErr *anthropic.Error
+	if errors.As(err, &apiErr) {
+		pe := httpProviderError(id, apiErr.StatusCode, apiErr.RawJSON(), "")
+		pe.Err = err
+		return pe
+	}
+
+	lower := strings.ToLower(err.Error())
+	kind := KindUnknown
+	switch {
+	case strings.Contains(lower, "validationexception"),
+		strings.Contains(lower, "resourcenotfound"),
+		strings.Contains(lower, "model identifier is invalid"),
+		strings.Contains(lower, "on-demand throughput isn't supported"):
+		kind = KindModelNotFound
+	case strings.Contains(lower, "accessdenied"),
+		strings.Contains(lower, "expiredtoken"),
+		strings.Contains(lower, "unrecognizedclient"),
+		strings.Contains(lower, "no valid credential"):
+		kind = KindAuth
+	case strings.Contains(lower, "throttling"):
+		kind = KindRateLimit
+	}
+	pe := &ProviderError{
+		Provider: id.provider,
+		Model:    id.model,
+		Role:     id.role,
+		Kind:     kind,
+		Detail:   err.Error(),
+		Err:      err,
+	}
+	if kind == KindModelNotFound {
+		pe.Alt = suggestAlternatives(id)
+	}
+	return pe
+}
+
+// anthropicRetryable reports whether an API error is worth retrying. HTTP 429
+// (rate limit) and 5xx (server-side) are transient; a network/timeout error
+// (no HTTP status attached) is also transient. Any other 4xx is deterministic
+// — the same request will fail the same way — so we fail fast.
+func anthropicRetryable(err error) bool {
+	var apiErr *anthropic.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == 429 || apiErr.StatusCode >= 500
+	}
+	// Non-API error (dial/timeout/EOF): transient, retry.
+	return true
+}
+
+// FirstTextBlock returns the text of the first "text"-typed block in an
+// Anthropic response's content array. Content[0] is NOT always the answer:
+// models that run extended thinking unconditionally (Claude Fable/Mythos)
+// always emit a leading "thinking" block before the "text" block. Content is
+// a flattened union type, so a thinking block's .Text field is the zero
+// value (empty string) — blindly reading Content[0].Text silently returns ""
+// for these models instead of erroring, which looks like a model failure
+// rather than the response-parsing bug it actually is.
+func FirstTextBlock(content []anthropic.ContentBlockUnion) string {
+	for _, block := range content {
+		if block.Type == "text" {
+			return block.Text
+		}
+	}
+	return ""
+}
+
+// anthropicTemperature wraps a float64 in the SDK's Opt type for normal
+// models, or returns the zero Opt (which serializes to omitted) for models
+// that reject explicit `temperature`. This started as an extended-thinking-
+// only quirk (opus-4-7, fable-5, mythos-5) but opus-4-8 and sonnet-5 — not
+// extended-thinking models themselves — now 400 on it too, with the API
+// error "`temperature` is deprecated for this model" (confirmed live via a
+// failed batch run, 2026-07-21). Anthropic appears to be deprecating the
+// parameter more broadly across newest-generation models, not just
+// extended-thinking ones, so expect this list to need bumping again.
+//
+// It needed bumping again on 2026-09-14: opus-5 rejects it too (confirmed
+// live against the Messages API). fable-5-1 needs no entry — the
+// "claude-fable-5" prefix already covers it. Read the list as "every model
+// from opus-4-7 onward", not as a set of individual quirks.
+func anthropicTemperature(model string, value float64) param.Opt[float64] {
+	if anthropicSupportsTemperature(model) {
+		return param.NewOpt(value)
+	}
+	return param.Opt[float64]{}
+}
+
+// SupportsTemperature reports whether an Anthropic model accepts an explicit
+// `temperature`. Exported because the benchmarks package needs the same
+// answer and cannot see the unexported name: it used to keep a hand-copied
+// deny-list instead, the two drifted, and on 2026-09-14 that cost a full
+// 500-request Opus 5 batch — 50 minutes of Batch API latency, every request
+// 400ing, because this list had been updated and the copy had not. One list.
+func SupportsTemperature(model string) bool {
+	return anthropicSupportsTemperature(model)
+}
+
+func anthropicSupportsTemperature(model string) bool {
+	// Normalize Bedrock model IDs to the bare first-party ID so the deny-list
+	// matches: strip a cross-region inference-profile prefix (us./eu./apac.)
+	// then the `anthropic.` provider prefix. A first-party ID is unchanged.
+	m := model
+	for _, rp := range []string{"us.", "eu.", "apac."} {
+		m = strings.TrimPrefix(m, rp)
+	}
+	m = strings.TrimPrefix(m, "anthropic.")
+
+	deniedPrefixes := []string{
+		"claude-opus-4-7",
+		"claude-opus-4-8",
+		"claude-opus-5",
+		"claude-sonnet-5",
+		"claude-fable-5",
+		"claude-mythos-5",
+	}
+	for _, p := range deniedPrefixes {
+		if strings.HasPrefix(m, p) {
+			return false
+		}
+	}
+	return true
+}

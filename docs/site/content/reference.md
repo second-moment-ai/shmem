@@ -1,0 +1,1036 @@
+# Reference
+
+The `shmem` and `shmem-mcp` binaries expose the same memory system through two interfaces: a shell-callable CLI (for Claude Code, Gemini CLI, scripts) and an MCP server (for Claude Desktop, Cursor, hosted teams). This page covers both, then the environment variables and transports that configure them.
+
+For which of these surfaces we promise not to break — and what happens when we have to — see [compatibility](../compatibility/).
+
+---
+
+## CLI
+
+All commands below are invoked as `shmem <subcommand>` unless noted. Run any command with `-h` for inline help.
+
+### shmem init
+
+Set up shmem in the current project. Interactive wizard that configures everything in one step.
+
+```bash
+cd your-project
+shmem init
+```
+
+By default writes hooks and memory rules without an MCP server (CLI mode). Flags:
+
+| Flag | What it does |
+|------|--------------|
+| `--mcp` | Also write `.mcp.json` that spawns a local `shmem-mcp` over stdio. For clients without shell access (Claude Desktop, Cursor). |
+| `--global` | Install hooks at `~/.claude/settings.json` instead of the current project. For multi-directory agents (Cowork). Does not write a `.shmem/project` marker; routing is decided per-directory at hook-call time. Mutually exclusive with `--mcp`. |
+| `--gemini` | Install hooks at `~/.gemini/settings.json` for Gemini CLI. Captures `BeforeAgent` (user prompt) and `AfterAgent` (model response). User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--codex` / `--mcp`. |
+| `--codex` | Install hooks at `~/.codex/hooks.json` for OpenAI Codex CLI and set `[features] hooks = true` in `~/.codex/config.toml`. Captures `UserPromptSubmit`, `PostToolUse`, and `Stop`. User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--gemini` / `--mcp`. |
+
+To wire this client to a remote shmem server, first run `shmem remote add origin <url> --token <token>` and then run `shmem init` — the hosted-sync layer activates automatically when a default remote is configured.
+
+### `shmem remote add | list | remove | show | set-default`
+
+Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.
+
+```bash
+shmem remote add origin https://shmem.example.com/mcp --token sk-...
+shmem remote list           # marker * shows default
+shmem remote show origin    # full details including token
+shmem remote set-default staging
+shmem remote remove origin  # promotes the next remote to default
+```
+
+### `shmem push [remote]`
+
+Manually push local writes to a remote. Default mode drains the pending-write queue (writes that haven't yet made it because the client was offline). With `--all`, uploads every local fact, idempotent by `dedup_key`:
+
+```bash
+shmem push                # drain queue to default
+shmem push --stranded     # list own facts that never reached the queue, confirm, push (--yes skips the prompt)
+shmem push --all          # full upload of facts written here (never replicas)
+shmem push staging --all  # explicit remote
+```
+
+### `shmem pull [remote]`
+
+Pulls remote writes into the local DB. Default mode is delta-since-cursor, then a sweep of the projects shared with you; `--all` walks the entire remote dataset from time 0 (use after restoring from a backup or bootstrapping a fresh machine). You rarely need it: CLI reads, a local `shmem-mcp`'s read tools and background ticker, and the prompt hook all run the same pull automatically (see [Sharing: when a machine syncs](/docs/sharing#when-a-machine-syncs)). If another sync is already running, `shmem pull` waits for it to finish.
+
+```bash
+shmem pull           # delta-since-cursor from default
+shmem pull --all     # bootstrap a fresh machine
+```
+
+### `shmem config show`
+
+One-shot diagnostic that prints every effective shmem setting with **provenance** (where each value came from). Useful when answers seem off and you need to see what shmem is actually using — provider, model, API key presence, caller identity, project route, DB path, remote sync state, cursor age, reachability. Pass `--json` for machine-readable output.
+
+```bash
+shmem config show          # human-readable, every dimension with source
+shmem config show --json   # for monitoring / dashboards
+```
+
+Every value line shows the source — `~/.shmem/.env`, `shell env`, `auto-detect from API key`, `default`, or `cwd .shmem/project walk-up`. Provenance is the load-bearing piece: knowing the QA provider is "anthropic" isn't enough — knowing it came from auto-detect vs explicit .env is what lets you reason about config drift between machines.
+
+### `shmem ignore defaults | install`
+
+Inspect or regenerate the default `~/.shmem/.shmemignore`. `shmem init` writes one with credential-redaction rules on first run; these subcommands let you regenerate it or seed per-project ignores:
+
+```bash
+shmem ignore defaults                                              # print the default rules
+shmem ignore defaults > ~/.shmem/projects/myproj/.shmemignore      # seed per-project rules
+shmem ignore install --force                                       # restore the global ignore to factory defaults
+```
+
+See [Get Started — filtering secrets](../get-started/#filtering-secrets-shmemignore) for the file format.
+
+See [Get Started](../get-started/) for the full walkthrough and the "[Agents that span multiple directories](../get-started/#agents-that-span-multiple-directories)" section for the `--global` flow.
+
+#### Per-directory hook routing
+
+`shmem hook user-message` / `response` / `tool-use` / `gemini-response` resolve the target project in this order on every invocation:
+
+1. Walk up from the `cwd` field in the hook's JSON payload looking for a `.shmem/project` marker file.
+2. If none is found, use `SHMEM_DEFAULT_PROJECT` (set in `~/.shmem/.env` or your shell).
+3. Then `SHMEM_PROJECT` (deprecated for the `shmem` CLI; still honored for one release with a one-shot warning. Continues to be the canonical config mechanism for `shmem-mcp`).
+4. Otherwise, fall back to the `default` project.
+
+This means globally-installed hooks route correctly even across many directories in one session — create per-directory routing by running `shmem init` inside each project you want tracked separately.
+
+#### Duplicate hook registrations
+
+Claude Code merges hook configs from every settings level (`~/.claude/settings.json`, the project's `.claude/settings.json`, and `.claude/settings.local.json`) and runs **all** of them per event — so shmem hooks installed both globally and in a project would capture every fact twice. shmem dedupes this at runtime: only the **most specific** registration captures. When the registered commands differ, the less specific invocation detects the more specific one and exits; when they're identical, sibling invocations race for an atomic per-event claim marker (under `~/.shmem/hook-dedup/`) and only the first captures. Set `SHMEM_HOOK_DEDUP=off` to disable — e.g. if two registrations intentionally write to different databases via env wrappers.
+
+### shmem ask
+
+Ask a question and get a grounded answer from memory. Runs the full question-answering pipeline.
+
+```bash
+shmem ask "What auth approach did we choose?"
+```
+
+```
+[temporal | 8 facts | 0.6s]
+
+On February 12, you chose JWT over sessions because the API
+needed to be stateless.
+```
+
+#### Default scope
+
+When you run `shmem ask` from inside a project directory — one with a `.shmem/project` marker reachable by walking up from `cwd` — retrieval is automatically scoped to that project. If the project has zero matches, `shmem ask` auto-broadens to all projects and prints `(no facts in project=<X> — broadened to all projects)` on stderr before answering. From a directory without a marker, ask searches every project.
+
+This matches the way `git`, `npm`, and most other CLI tools behave: operate on the local thing unless told otherwise.
+
+Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=ALL` in your environment / `~/.shmem/.env`.
+
+#### Flags
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `-t, --tree` | Path to MemoryDB directory | Active project |
+| `-n, --max-facts` | Max facts to retrieve | `50` |
+| `--now` | Override current time for temporal reasoning (RFC3339 or `YYYY/MM/DD`) | — |
+| `-p, --project NAME` | Restrict to a specific project tag (explicit; no auto-broaden) | — |
+| `--here` | Same as the auto-default but explicit; disables auto-broaden when empty | `false` |
+| `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
+| `--mine` | Restrict to facts the calling user authored (uses `SHMEM_CALLER_USER`) | `false` |
+| `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
+
+Requires an LLM provider for answer synthesis. Set `SHMEM_PROVIDER` (covers both roles), or `SHMEM_QA_PROVIDER` for synthesis alone.
+
+### shmem query
+
+Search facts directly with multi-index keyword matching. Lower-level than `ask` — returns raw facts without LLM synthesis. Same auto-default and auto-broaden behavior as `shmem ask`.
+
+```bash
+shmem query auth jwt                              # auto-scopes to current project; broadens if empty
+shmem query --global auth jwt                     # search every project explicitly
+shmem query -s user -p my-project database
+shmem query --since 7d "deployment"
+shmem query --ids secret | shmem delete --stdin
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `-s, --source` | Filter by source type (`user`, `llm`, `tool`) | All |
+| `-n, --limit` | Max results | `20` |
+| `-p, --project NAME` | Restrict to a specific project tag (explicit; no auto-broaden) | — |
+| `--here` | Same as the auto-default but explicit; disables auto-broaden when empty | `false` |
+| `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
+| `--mine` | Restrict to facts the calling user authored | `false` |
+| `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
+| `--since` | Only include facts after this time (RFC3339 or relative: `1h`, `30m`, `7d`, `2w`) | — |
+| `--before` | Only include facts before this time | — |
+| `--full` | Show full fact content | Truncated |
+| `--ids` | Output only fact IDs, one per line | `false` |
+
+### shmem add
+
+Add a memory to the database. Usually invoked by hooks; call directly only when the user explicitly asks to remember something.
+
+Each `shmem add` should store one atomic fact — a single self-contained statement carrying its own names and keywords. Retrieval is keyword-based, so a paragraph that packs several facts together buries its entities where search can't rank them. To store many facts at once, use `--batch` with one fact per NDJSON line rather than concatenating them into one blob.
+
+```bash
+shmem add "The deploy key is in 1Password under 'prod-deploy'"
+echo "User prefers dark mode" | shmem add -s user
+shmem add -s llm "Suggested using connection pooling for the DB layer"
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `-t, --tree` | Path to MemoryDB directory | Active project |
+| `-s, --source` | Source type (`user`, `llm`, `tool`) | `user` |
+
+Caller identity is stamped from `SHMEM_CALLER_USER` and `SHMEM_CALLER_AGENT` environment variables.
+
+### shmem whoami
+
+Show the two identities shmem tracks and whether they agree.
+
+```bash
+shmem whoami
+```
+
+```
+author stamp:  alice@laptop
+author agent:  claude-code
+account:       alice
+
+facts owned by "alice": 12043
+facts owned by another identity: 6001  (not shareable)
+```
+
+Exits non-zero when the two disagree, so scripts can gate on it. See
+[Author stamp vs. account identity](#author-stamp-vs-account-identity).
+
+### shmem delete
+
+Delete facts by ID. Accepts IDs as arguments or from stdin.
+
+A fact in a shared space is first retracted from every space you can write to, so its readers drop their copies on their next sync. A fact still held by a space you can only read is kept, and the space's owner has to remove it. Retraction removes the fact itself, not what readers already learned from it.
+
+```bash
+shmem delete abc123 def456
+shmem query --ids secret | shmem delete --stdin
+shmem delete --project my-app abc123
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `-p, --project` | Project name | Current project |
+| `--stdin` | Read fact IDs from stdin (one per line) | `false` |
+
+### shmem import
+
+Import conversation history or local files into shmem. Seven sources today:
+
+| `--from` | What it imports |
+|----------|-----------------|
+| `claude-code` | JSONL transcripts from `~/.claude/projects/` |
+| `cursor` | Cursor IDE chat history from `~/Library/Application Support/Cursor/User/` |
+| `codex-cli` | OpenAI Codex CLI rollouts from `~/.codex/sessions/` (or `$CODEX_HOME`) |
+| `cline` | Cline VS Code extension + Cline CLI conversation history |
+| `chatgpt` | One-shot import from a ChatGPT export `.zip` (auto-detected under `~/Downloads/`) |
+| `github` | The auth'd user's PRs, issues, and review comments via the `gh` CLI |
+| `files` | One fact per paragraph from `.md` / `.txt` (or anything via `--include`) files and directories. Pipe-friendly — accepts paths via positional args or stdin. |
+| `agentgateway` | LLM conversations from an [agentgateway](https://agentgateway.dev) request-log database (`--db`) |
+
+Common flags:
+
+| Flag | Description | Default | Applies to |
+|------|-------------|---------|------------|
+| `-p, --project` | Target shmem project (creates if missing) | Current project (via `.shmem/project` walk-up), then `default` | all |
+| `--dry-run` | Show what would be imported without writing | — | all |
+| `--since YYYY-MM-DD` | Only import items after this date | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `chatgpt`, `github`, `agentgateway` |
+
+#### `--from agentgateway`
+
+Backfills conversations an [agentgateway](https://agentgateway.dev) proxy has
+already recorded, so a team that runs one has memory on day zero instead of
+after a month of capture.
+
+```bash
+shmem import --from agentgateway --db ./agw-logs.db --dry-run     # preview
+shmem import --from agentgateway --db ./agw-logs.db --since 2026-08-10
+shmem import --from agentgateway --db ./agw-logs.db --include-system
+```
+
+| Flag | Description |
+|------|-------------|
+| `--db` | Path to the agentgateway request-log SQLite file (required) |
+| `--limit` | Stop after this many rows (0 = all) |
+| `--include-system` | Also import system-role prompts, which repeat on every call |
+
+Requires the gateway to be persisting requests, with content capture on:
+
+```yaml
+config:
+  database:      { url: /var/lib/agentgateway/logs.db }
+  logging:
+    database:    { url: /var/lib/agentgateway/logs.db }
+frontendPolicies:
+  accessLog:
+    database:
+      llm: full          # without this, rows carry metadata but no conversation
+```
+
+Two limits worth knowing before you plan around this:
+
+- **Conversations only.** agentgateway writes this table for LLM (`ai`
+  backend) traffic. MCP tool calls never reach it, so historical tool
+  activity is not recoverable — only `shmem gateway serve` sees those, live.
+- **Postgres is not supported yet.** agentgateway treats a `postgres://` URL
+  as Postgres and anything else as SQLite; shmem reads the SQLite form.
+
+Identity comes from the gateway's `agentgateway_user` and `agentgateway_group`
+columns, which are populated only when an auth policy (`apiKey`, `jwtAuth`,
+`basicAuth`) is attached to the route carrying the traffic. A route with no
+auth policy yields anonymous facts.
+
+#### `--from claude-code`
+
+```bash
+shmem import --from claude-code                      # one shmem project per Claude project dir (default)
+shmem import --from claude-code --project mywork     # all Claude history into one shmem project
+shmem import --from claude-code --dry-run            # preview
+shmem import --from claude-code --since 2026-01-01   # only sessions after this date
+shmem import --from claude-code --claude-project "-Users-me-repos-myrepo"  # filter
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--claude-project` | Filter to a specific Claude project directory name | — |
+
+Without `--project`, each Claude project directory becomes its own shmem project. With `--project`, all sessions land in one project. Parse-and-insert — no LLM calls, so it's fast.
+
+#### `--from cursor`
+
+```bash
+shmem import --from cursor                      # one shmem project per Cursor workspace (default)
+shmem import --from cursor --project mywork     # all Cursor history into one shmem project
+shmem import --from cursor --since 2026-01-01   # only sessions after this date
+shmem import --from cursor --dry-run            # preview
+```
+
+Reads Cursor's local chat database under `~/Library/Application Support/Cursor/User/`. Without `--project`, each workspace folder becomes its own shmem project (named from the workspace path). With `--project`, all sessions land in one project.
+
+#### `--from codex-cli`
+
+```bash
+shmem import --from codex-cli                       # all rollouts, routed per-cwd into shmem projects (default)
+shmem import --from codex-cli --project mywork      # all rollouts into one shmem project
+shmem import --from codex-cli --since 2026-04-21    # only sessions after this date
+shmem import --from codex-cli --dry-run             # preview
+```
+
+Walks `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`) for rollout JSONL files. Without `--project`, each session is routed into a shmem project derived from the session's recorded `cwd`. With `--project`, all sessions land in one project.
+
+#### `--from chatgpt`
+
+```bash
+shmem import --from chatgpt                                # auto-detect chat-data*.zip in ~/Downloads/
+shmem import --from chatgpt ~/Downloads/chat-data.zip      # explicit path
+shmem import --from chatgpt ~/Downloads/chat-data.zip --project mywork
+shmem import --from chatgpt --since 2026-01-01
+shmem import --from chatgpt --dry-run
+```
+
+One-shot import (not realtime) of a ChatGPT export archive. Get the archive at [chat.openai.com/settings → Data Controls → Export](https://chat.openai.com/settings) — OpenAI emails you a download link to a `.zip` containing `conversations.json`. The importer reads that file and emits one fact per user / assistant text turn on the main thread of each conversation (forks abandoned via the in-app edit button are skipped via `current_node` walk).
+
+| What's imported | What's skipped (counted, not failed) |
+|---|---|
+| Text turns from `user` and `assistant` authors | `system` / `tool` author turns |
+| `content_type=text` content | `multimodal_text` (images), code interpreter output, `tether_quote`, etc. |
+
+Without `--project`, facts land in the current project (via the `.shmem/project` walk-up, then `default`); there's no per-conversation routing because ChatGPT exports carry no cwd / workspace hint. With `--project`, every fact gets that tag.
+
+Auto-detection scans `~/Downloads/` for `chat-data*.zip` (older OpenAI naming) and `data-*-batch-*.zip` (current naming, mid-2026); ambiguous matches fail with a list so you can pick one explicitly.
+
+#### `--from github`
+
+```bash
+shmem import --from github                      # everything you authored, into the current project
+shmem import --from github --per-repo           # one shmem project per GitHub repo
+shmem import --from github --org acme           # restrict to a single org
+shmem import --from github --repo acme/api --repo acme/web    # restrict to specific repos (repeatable)
+shmem import --from github --since 2026-01-01   # only items after this date
+shmem import --from github --dry-run            # preview
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--per-repo` | Route each GitHub repo into its own shmem project, named `owner-repo` | `false` (everything into the current project) |
+| `--org` | Restrict to all repos in a single organization | — |
+| `--repo OWNER/REPO` | Restrict to specific repos (repeatable) | — |
+
+Pulls your own GitHub writing via the [`gh` CLI](https://cli.github.com/) — you must have `gh` installed and authenticated (`gh auth login`). If `gh` is missing or logged out, the import prints a note and exits without importing anything.
+
+**What it imports.** The search is scoped to `--author=@me`, so the corpus is the PRs and issues *you opened*, plus the bodies of your own comments and reviews on them. Two consequences worth knowing before you rely on it:
+
+- **Review work on other people's PRs is not imported.** A PR someone else opened, where you left a detailed review, never enters the corpus — the search never surfaces it.
+- **Only your side of a thread is kept.** Replies from other people are filtered out, so an issue you filed imports your question but not the maintainer's answer.
+
+Facts carry no diffs, patch content, or commit messages — titles and prose only. Each is tagged `imported_from=github` with the repo, item number, and URL in metadata, and timestamped with the item's GitHub creation time. Re-running is safe: imports dedupe on content, so unchanged items are skipped.
+
+Note that `--since` filters on when an item was *created*, not when you last touched it — a long-running issue opened before the cutoff is excluded even if you commented on it yesterday.
+
+#### `--from files`
+
+```bash
+shmem import --from files ~/notes ~/docs                          # walk dirs into the current project
+shmem import --from files --project notes ~/notes                 # into a named project
+find ~/notes -name '*.md' | xargs shmem import --from files -p notes
+find ~/notes -name '*.md' | shmem import --from files -p notes    # or via stdin (no positionals)
+shmem import --from files --include .md,.org ~/notes              # custom extensions
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--include` | Comma-separated extensions for directory walks. Explicitly-named files are always ingested regardless. | `.md,.txt` |
+
+One fact per paragraph (paragraphs separated by blank lines). Paragraphs shorter than 10 characters are skipped. Each fact carries `source_file=<path>` metadata. Timestamps come from each file's mtime so re-importing the same file dedupes correctly.
+
+If no positional args are given, `shmem import --from files` reads newline-separated paths from stdin until EOF — designed for `find ... | xargs ...` and `find ... | shmem import ...` workflows.
+
+### shmem gateway serve
+
+Receives OTLP access logs from an agent gateway and stores them as memories,
+capturing agent traffic centrally instead of installing a hook on every
+machine.
+
+```bash
+shmem gateway serve                                   # listen on 127.0.0.1:4318
+shmem gateway serve --addr 0.0.0.0:4318 --token "$T"  # accept remote exporters
+shmem gateway serve --project acme-api                # force a project tag
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--addr` | Address to listen on | `127.0.0.1:4318` |
+| `--path` | OTLP logs path | `/v1/logs` |
+| `--token` | Required bearer token (else `$SHMEM_INGEST_TOKEN`); unauthenticated if unset | — |
+| `-p, --project` | Force a project tag on every ingested fact | — |
+| `--include-system` | Store system-role prompt messages too | off |
+| `--verbose` | Log every stored fact | off |
+
+`GET /healthz` returns running counts of records, facts, duplicates and
+skips.
+
+Point agentgateway at it — no OpenTelemetry Collector is needed, though one
+still works if you already fan out to other backends:
+
+```yaml
+frontendPolicies:
+  accessLog:
+    otlp:
+      host: shmem-ingest.internal:4318
+      protocol: http
+      path: /v1/logs
+    add:
+      shmem_identity:   'coalesce(apiKey.user, apiKey.user_id, apiKey.owner, apiKey.name, jwt.sub, jwt.email, basicAuth.username, "")'
+      shmem_team:       'coalesce(apiKey.group, apiKey.team, jwt.groups[0], "")'
+      shmem_project:    'coalesce(request.headers["x-shmem-project"], apiKey.project, jwt.project, "")'
+      shmem_client:     'coalesce(request.headers["x-title"], request.headers["user-agent"], "")'
+      shmem_tool:       'mcp.tool.name'
+      shmem_tool_args:  'mcp.tool.arguments'
+      shmem_tool_res:   'mcp.tool.result'
+      shmem_prompt:     'llm.prompt'       # content tier — opt in per route
+      shmem_completion: 'llm.completion'
+```
+
+The identity expression coalesces deliberately rather than reading
+`apiKey.user` alone. Deployments differ in where they put identity, and
+agentgateway's own default chain misses some of them — Solo's reference
+Helm chart, for instance, issues one key per team carrying
+`metadata.user_id`, which is not in that chain. `coalesce` and `default` are
+built-in CEL functions, so unset fields fall through instead of erroring.
+
+On Kubernetes the same fields go in an `AgentgatewayPolicy`, which takes a
+list rather than a map:
+
+```yaml
+spec:
+  frontend:
+    accessLog:
+      attributes:
+        add:
+          - name: shmem_identity
+            expression: coalesce(apiKey.user, jwt.sub, jwt.email, "")
+```
+
+##### Tagging traffic with a project
+
+A gateway knows who is calling, never which codebase — so the project tag
+has to come from the client, which does know. Every major agent runtime can
+attach a custom header when pointed at a gateway, and
+`request.headers["x-shmem-project"]` above picks it up.
+
+Claude Code reads `ANTHROPIC_CUSTOM_HEADERS`, and honors it from a project
+settings file — so the tag lives in the repo it describes, restoring the
+directory-to-project mapping that hooks get from `cwd`:
+
+```json
+// .claude/settings.json, committed alongside the code
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://llm-gateway.example.com",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Shmem-Project: acme-api"
+  }
+}
+```
+
+opencode takes the same idea in its provider config:
+
+```jsonc
+{
+  "provider": {
+    "gateway": {
+      "options": { "baseURL": "https://llm-gateway.example.com/v1" },
+      "headers": { "X-Shmem-Project": "acme-api" }
+    }
+  }
+}
+```
+
+Clients routed through OpenRouter already send `HTTP-Referer` and `X-Title`
+app-attribution headers; `shmem_client` above captures the latter, which
+identifies the tool (`opencode`, `Continue`) rather than the project. Note
+that agentgateway reaches OpenRouter as an OpenAI-compatible backend, so
+`llm.provider` reports `openAI` — read `gw.endpoint` to tell them apart.
+
+Facts arrive untagged when no header is set, which is the intended
+behaviour: an untagged fact is honest, a guessed one is misfiled.
+
+Notes:
+
+- **Identity is the gateway's.** `shmem_identity` becomes the fact's caller
+  and owner, `shmem_team` its group, and every other attribute is kept under
+  a `gw.*` metadata key. Attach the auth policy to *every* route you want
+  attributed — including the LLM route, which is easy to miss and is the one
+  carrying the conversations.
+- **Projects are asserted, never inferred.** A gateway knows who is calling
+  and where in the network, never which codebase. If a fact should carry a
+  project, put it in API-key or JWT metadata and map it to `shmem_project`;
+  otherwise facts are stored untagged.
+- **Re-sent turns collapse.** Every agent call re-sends the whole
+  conversation, so messages are keyed on content and stored once, dated when
+  first seen.
+- **shmem ignores its own MCP tools**, so memory reads and writes made
+  through the same gateway are not re-recorded as facts.
+- Content only arrives if your CEL bundle exports it. The default tier
+  captures models, tokens and tool names but no conversation text.
+
+### shmem admin
+
+Administrative commands.
+
+**Hosted vs local routing.** When a default remote is configured in `~/.shmem/remotes.json`, every `shmem admin group …` and `shmem admin project …` command transparently routes to the server's authoritative state via the matching MCP tool (`create_group`, `share_project`, etc.) — the local `~/.shmem/groups.json` and `~/.shmem/projects/` are not touched. Without a configured remote, the same commands run against local files as before. This is the only correct behavior for a multi-machine team: pre-routing, `shmem admin group create` on a hosted client silently updated only the local file, and the server never saw the group.
+
+#### shmem admin status
+
+```
+Project: my-project
+Path:    /Users/you/.shmem/projects/my-project
+Facts:   247
+Sources: llm=98, user=142, tool=7
+Last:    2026-02-28 14:30 (5h ago)
+WAW:     3/4 active weeks (last 28 days)
+QA LLM:  anthropic/claude-haiku-4-5-20251001 (OK — provider serves this model)
+Config:  /Users/you/.shmem/.env
+
+Setup: OK — CLI mode (hooks configured, no MCP server)
+```
+
+The QA line verifies the configured model against the provider's live
+catalog — not just that an API key is present. Presence in the catalog
+alone isn't enough either: OpenAI keeps retired models in `/v1/models`
+with a past `shutdown_date` even though invoking them 404s, so the check
+requires the model to be listed *and* not past its retirement date. A
+model the provider has retired breaks reads while leaving writes working,
+so the summary line reflects it:
+
+```
+QA LLM:  openai/gpt-5.3-chat-latest (MODEL NOT AVAILABLE — openai does not serve "gpt-5.3-chat-latest"; reads will fail)
+
+openai rejected model "gpt-5.3-chat-latest": no such model — it does not exist, has been retired, or this API key has no access to it
+  fix: SHMEM_QA_MODEL is set to a model openai does not serve — edit SHMEM_QA_MODEL in ~/.shmem/.env, or unset it to use shmem's default (gpt-5.6-terra)
+  openai currently serves: gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra
+  see the full live list: `shmem admin models openai`
+
+Setup: DEGRADED — writes work, reads will fail (QA model unavailable)
+```
+
+A model that still works but has a published retirement date is
+reported without failing the setup, so there's time to act on it:
+
+```
+QA LLM:  openai/gpt-4.1-nano (OK for now — openai retires this model on 2026-10-23 (59 days); pick a replacement before then)
+
+Setup: OK — hooks and MCP server configured
+```
+
+| Flag | Description |
+|------|-------------|
+| `--no-probe` | Skip the live model verification (no network calls) |
+| `--json` | Machine-readable probe; adds `qa_model` and `qa_model_status` (`ok` / `expiring` / `dead` / `unverified` / `skipped`) |
+
+#### shmem admin models
+
+Lists the models a provider serves right now, marking the one shmem is
+configured to use. Run this when a model string needs replacing — the
+provider's own catalog is the authority, so there's nothing to guess at.
+
+```
+$ shmem admin models openai
+openai lists 124 models:
+  gpt-5.6-sol
+  gpt-5.6-terra  <- shmem is configured to use this
+  gpt-5.6-luna
+  gpt-4.1-nano  <- retires 2026-10-23
+  gpt-5.3-chat-latest  <- RETIRED 2026-08-10 — not invokable
+  ...
+```
+
+Retirement state is part of the listing, not a footnote: OpenAI keeps
+retired models in its catalog, so an unannotated list would show a dead
+model as if it were a valid choice. When the configured model is retired
+or scheduled for retirement, that's called out explicitly at the end.
+
+With no argument it uses the configured QA provider. `--json` emits the
+list (with `shutdown_date` and `retired` per entry) for scripting.
+Bedrock is not listable here — its catalog needs separate AWS
+permissions.
+
+#### shmem admin project
+
+| Subcommand | Description |
+|------------|-------------|
+| `list` | List all projects with fact counts |
+| `create <name>` | Create a new project (optional `-d` description) |
+| `info <name>` | Show project path, fact count, and sharing info |
+| `delete <name>` | Delete a project and its facts; each fact is deleted as `shmem delete` would, so shared facts are retracted first (requires confirmation or `-y`) |
+| `share <project>` | Share a project with a group (`-g group -p r\|rw`) |
+| `unshare <project>` | Remove group access from a project; its readers drop their copies on their next sync |
+| `shared` | List projects shared with you via your groups |
+
+#### shmem admin group
+
+Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `alice/team-a`). Requires `SHMEM_CALLER_USER` to be set.
+
+| Subcommand | Description |
+|------------|-------------|
+| `create <name>` | Create a new group (created as `<your-user>/name`) |
+| `delete <owner/name>` | Delete a group you own |
+| `invite <owner/name> <user>` | Invite a user |
+| `accept <owner/name>` | Accept a pending invitation |
+| `list` | List groups you own, belong to, and pending invitations |
+| `members <owner/name>` | Show members of a group |
+
+#### shmem admin migrate-owner-identity
+
+Repoint `owner_user` at your account identity on facts written before that
+account was known. Rewrites `owner_user` only — authorship (`caller_user`,
+including its device suffix) is left untouched.
+
+Only **locally-authored** facts are eligible. Facts replicated into your store
+from other accounts (swept or pulled from shared projects) keep their real
+owner and are reported as skipped.
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--to NAME` | Account identity to set as owner | Discovered via `whoami` |
+| `--from NAME` | Only rewrite facts with this owner | Every owner that isn't `--to` |
+| `--execute` | Actually rewrite (otherwise dry-run) | `false` |
+
+```bash
+shmem admin migrate-owner-identity                      # dry-run, target from the server
+shmem admin migrate-owner-identity --to alice --execute
+```
+
+#### shmem admin telemetry
+
+Enable or disable anonymous usage telemetry. See [Telemetry](#telemetry) for what is collected.
+
+| Subcommand | Description |
+|------------|-------------|
+| `off` | Disable telemetry (writes `~/.shmem/telemetry`) |
+| `on` | Re-enable telemetry (removes the opt-out file) |
+
+You can also set `SHMEM_TELEMETRY=off` in your environment.
+
+### shmem docs
+
+Open the shmem documentation in your browser. Serves the embedded docs site on localhost.
+
+```bash
+shmem docs
+```
+
+### Global flags
+
+Available on all commands:
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--model` | LLM model name | Provider-specific |
+| `--ollama-url` | Ollama server URL | `http://localhost:11434` |
+| `-v, --verbose` | Enable verbose output | `false` |
+| `--version` | Print version | — |
+
+---
+
+## MCP server
+
+`shmem-mcp` exposes the same memory system to MCP clients. Sixteen tools split into core operations, project management, and multi-user group/sharing primitives.
+
+### recall_memory
+
+Use when you need raw facts from past conversations — e.g. scanning recent entries, finding specific decisions, or building context for a task. Returns timestamped facts ranked by relevance.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `query` | string | yes | Natural language search query |
+| `max_facts` | int | no | Maximum facts to return |
+| `token_budget` | int | no | Maximum tokens to return; uses greedy packing (default: 8000) |
+| `max_fact_tokens` | int | no | Maximum tokens per fact before truncation (default: 500) |
+| `since` | string | no | Only include facts after this time (RFC3339 or relative: `1h`, `30m`, `7d`, `2w`) |
+| `before` | string | no | Only include facts before this time (RFC3339 or relative) |
+| `caller_user` | string | no | Filter by user (e.g. "alice@macbook") |
+| `caller_agent` | string | no | Filter by agent (e.g. "claude-code") |
+| `project` | string | no | Project name or cross-user reference like "alice/my-app". When omitted, uses the effective-project default (see below). |
+
+**Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely.
+
+Uses multi-index retrieval (keyword BM25 + temporal recency, plus an opt-in dense-embedding index).
+
+### ask_memory
+
+Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over `recall_memory` for most questions.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `question` | string | yes | Natural language question |
+| `now` | string | no | Override current time for temporal reasoning (RFC3339 or `YYYY/MM/DD`) |
+| `caller_user` | string | no | Filter context by user |
+| `caller_agent` | string | no | Filter context by agent |
+| `project` | string | no | Project name or cross-user reference. When omitted, uses the effective-project default — same shape as `recall_memory`. |
+
+The pipeline classifies the question type, extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs a type-specific prompt, and returns a clean answer.
+
+Auto-broaden also applies: a question that returns zero facts under the auto-default project triggers a second pipeline run against all projects, with the broaden note prepended to the answer.
+
+### add_memory
+
+Preserve information across sessions. Usually saved automatically by hooks; call directly only when the user explicitly asks to remember something.
+
+Facts are atomic: store one self-contained statement per call, with the names and keywords it should be found by. Retrieval is keyword-based (BM25), so an entity buried mid-paragraph in a multi-fact blob becomes unfindable — the write succeeds, but reads quietly miss. Never concatenate several facts into one write; split them into separate calls, or use `add_memory_batch` with one fact per entry.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `content` | string | yes | One atomic fact — a single self-contained statement (max 1MB) |
+| `source` | string | no | Origin: "user", "llm", or "tool" (default: "user") |
+| `project` | string | no | Project name or cross-user reference |
+
+Caller identity is stamped automatically from the auth token (HTTP) or environment variables (stdio). Content is filtered through `.shmemignore` rules before storage.
+
+### delete_memory
+
+Use when the user asks to forget something or correct stored information. Find fact IDs with `recall_memory` first.
+
+For a local agent, a fact in a shared space is first retracted from every space you can write to, so its readers drop their copies on their next sync. A fact still held by a space you can only read is kept, and the space's owner has to remove it. Retraction removes the fact itself, not what readers already learned from it. On an authenticated hosted server, the server retracts the fact from every shared project of yours that holds it, and a grantee's delete retracts it from the one space their grant reaches.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `fact_ids` | string[] | yes | List of fact IDs to delete |
+| `project` | string | no | Project name |
+
+### get_stats
+
+Fact count, index sizes, storage details, operation counts. No parameters.
+
+### list_sources
+
+Breakdown by source type (user, llm, tool). No parameters.
+
+### list_projects
+
+Available projects with fact counts, descriptions, and a marker for the current project. No parameters.
+
+### current_project
+
+The active project name and path for this session. No parameters.
+
+### whoami
+
+The account identity your token authenticates as on this server. No parameters.
+
+This is the canonical identity that owns your facts and that every share is
+authorized against. It is not necessarily the same string as your local
+`SHMEM_CALLER_USER` author stamp — see
+[Author stamp vs. account identity](#author-stamp-vs-account-identity).
+
+### Group & sharing tools (multi-user HTTP only)
+
+These tools are available on multi-user HTTP servers (authenticated via bearer tokens). They enable unix-style project sharing: create groups, invite collaborators, grant read or read-write access to projects.
+
+| Tool | Purpose |
+|------|---------|
+| `create_group` | Create a new group (you become the owner; created as `<your-user>/name`) |
+| `delete_group` | Delete a group you own |
+| `invite_to_group` | Invite a user to a group you own |
+| `accept_invitation` | Accept a pending invitation |
+| `list_groups` | List groups you own, belong to, and pending invitations |
+| `members_of_group` | List members of a group you own or belong to |
+| `share_project` | Grant a group `r` or `rw` access to one of your projects |
+| `unshare_project` | Revoke group access from a project; its readers drop their copies on their next sync |
+| `list_shared_projects` | List projects others have shared with you |
+| `create_project` | Register a project tag in your data root (config dir for per-tag `.shmemignore`) |
+| `delete_project` | Permanently delete every fact tagged with the project from your data (irreversible). A deleted fact that is also in another of your shared projects is retracted from it first |
+| `rename_project` | Rename a project tag — UPDATEs every matching fact in your data |
+| `project_info` | Show fact count and sharing info for one of your projects |
+
+Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.
+
+**Cross-user project references**: once a project is shared with you, access it by prefixing the owner's username:
+
+```
+recall_memory(query="auth decisions", project="alice/my-app")
+```
+
+The server resolves `alice/my-app` to Alice's project directory, checks your group membership and permissions, then executes against her project.
+
+### Author stamp vs. account identity
+
+shmem tracks two identities per fact, and they answer different questions.
+
+| Field | Question | Where it comes from | Typical value |
+|-------|----------|---------------------|---------------|
+| `caller_user` | Who wrote this? | `SHMEM_CALLER_USER` on the writing machine | `alice@laptop` |
+| `owner_user` | Whose is it? | the account your token authenticates as | `alice` |
+
+The author stamp is commonly **device-qualified**, because knowing which
+machine produced a fact is useful provenance. The account identity is the one
+the server can verify, so it is what authorization — including every share —
+is checked against.
+
+On a single machine with no remote the two are the same: shmem applies a
+"writer is owner" default. Once you add a hosted remote whose account name is
+spelled differently, they diverge, and two things follow:
+
+- **Shares still work.** The author is canonicalized to your account on push,
+  and the original stamp is preserved in the shared copy under an
+  `author_stamp` metadata key. Nothing is re-attributed — it names the same
+  person by the identity the server knows. This applies **only to facts this
+  machine authored**: a fact someone else wrote (a replica pulled from a shared
+  project) is pushed with its author untouched, so re-sharing it can never
+  restate its authorship as yours.
+- **Local owner filters will disagree.** `--mine` matches on `owner_user`, so
+  facts still owned by the device-qualified spelling won't match your account.
+  Fix that with
+  [`shmem admin migrate-owner-identity`](#shmem-admin-migrate-owner-identity),
+  which rewrites `owner_user` and leaves authorship alone.
+
+Run [`shmem whoami`](#shmem-whoami) to see both identities and whether they
+agree. Note that the two cannot be reconciled automatically: an account
+identity may itself contain `@` (an email address), so there is no safe rule
+for splitting a device suffix off a name.
+
+---
+
+## Transports
+
+`shmem-mcp --transport <mode>` selects one of three transports.
+
+### stdio (default)
+
+Spawned as a subprocess by the MCP client. No auth — process-level isolation. Used by Claude Code, Claude Desktop, Cursor when running locally.
+
+```json
+{
+  "mcpServers": {
+    "shmem": {
+      "command": "shmem-mcp",
+      "env": {
+        "SHMEM_PROJECT": "my-project",
+        "SHMEM_QA_PROVIDER": "anthropic",
+        "SHMEM_CALLER_AGENT": "claude-code"
+      }
+    }
+  }
+}
+```
+
+API keys go in `~/.shmem/.env`, not in `.mcp.json` (which may be committed to
+git). Caller identity belongs there too: `shmem init` writes
+`SHMEM_CALLER_USER` to `~/.shmem/.env`, and values in a committed `.mcp.json`
+`env` block take precedence over it — so hardcoding one would stamp a single
+developer's identity on every collaborator's facts.
+
+### sse / streamable-http
+
+Long-lived HTTP. Used for shared team servers and remote/hosted deploys.
+
+```bash
+# Single-user HTTP with bearer token
+SHMEM_API_KEY=my-secret shmem-mcp --transport streamable-http --port 8705
+
+# Multi-user HTTP with per-user keys
+shmem-mcp --transport streamable-http --port 8705
+#   reads ~/.shmem/keys.json (override with SHMEM_KEYS_FILE)
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--transport` | `stdio`, `sse`, or `streamable-http` | `stdio` |
+| `--host` | Bind address (HTTP transports) | `127.0.0.1` |
+| `--port` | Bind port (HTTP transports) | `8705` |
+
+**Multi-user keys.json**:
+
+```json
+{
+  "keys": {
+    "sk-alice-abc123": { "user": "alice@macbook", "agent": "claude-code" },
+    "sk-bob-def456":   { "user": "bob@workstation", "agent": "claude-code" }
+  }
+}
+```
+
+The server stamps facts with the authenticated caller — callers cannot impersonate each other.
+
+Client side (`.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "shmem": {
+      "type": "streamable-http",
+      "url": "https://shmem.example.com/mcp",
+      "headers": { "Authorization": "Bearer sk-alice-abc123" }
+    }
+  }
+}
+```
+
+---
+
+## Environment variables
+
+Consumed by both `shmem` and `shmem-mcp`.
+
+### Project and data
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_DEFAULT_PROJECT` | Which project reads default to when no `.shmem/project` marker is found in cwd's walk-up. Set in `~/.shmem/.env` or your shell. The reserved value **`ALL`** means "do not auto-scope at all" and overrides a marker. It is uppercase because project names are lowercase-only, so `ALL` can never collide with a real project — unlike `global`, which is a perfectly valid project name. Replaces the deprecated `SHMEM_PROJECT` for the `shmem` CLI. | — |
+| `SHMEM_DEFAULT_SCOPE` | **Deprecated** — set `SHMEM_DEFAULT_PROJECT=ALL` instead, so one variable answers "which project do reads default to". Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. | — |
+| `SHMEM_PROJECT` | **Deprecated for the `shmem` CLI** — prints a one-shot warning when consulted. Use `SHMEM_DEFAULT_PROJECT` (or a `.shmem/project` marker) instead. **Still the canonical config mechanism for `shmem-mcp`** — set per server instance in `.mcp.json`. | — |
+| `SHMEM_ROOT` | Root data directory | `~/.shmem` |
+| `SHMEM_DB_PATH` | Explicit DB path (advanced, overrides project system) | — |
+| `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
+| `SHMEM_EMBED_MODEL` | Enable the opt-in dense-embedding index by naming an embedding model (e.g. `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. Off by default — keyword + temporal indexes are the zero-config default. | — |
+| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `ollama` or `openai`. Set this when your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …) — without it the embedder falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` and embeddings stay disabled on those providers. `shmem admin status` reports the embedding index state on its `Embeds:` line. | falls back to `SHMEM_QA_PROVIDER`, then `SHMEM_LLM_PROVIDER`, then `ollama` |
+
+**Project resolution order** (used by all CLI commands and hooks):
+
+1. `.shmem/project` marker file (walk-up from cwd; per-directory routing wins)
+2. `SHMEM_DEFAULT_PROJECT`
+3. `SHMEM_PROJECT` (deprecated for CLI; honored for one release with warning)
+4. `default`
+
+### LLM provider
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_PROVIDER` | Provider for **both** roles — QA synthesis and routing. The simplest way to configure shmem: one choice, both jobs. A role-specific variable below overrides it for that role. | auto-detect |
+| `SHMEM_MODEL` | Model for **both** roles. Overridden per role by `SHMEM_QA_MODEL` / `SHMEM_LLM_MODEL`. | provider default |
+| `SHMEM_LLM_PROVIDER` | Routing/summarization provider: `ollama`, `anthropic`, `bedrock`, `vertex`, `openai`, `gemini`, `openrouter`, or `mock` | `ollama` |
+| `SHMEM_LLM_MODEL` | Routing model | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
+| `SHMEM_QA_PROVIDER` | Provider for `ask_memory` synthesis. If unset, falls back to `SHMEM_LLM_PROVIDER`, then auto-detects from available API keys (anthropic > openai > gemini > openrouter), then `ollama`. `shmem init` writes this on first run so the resolved value is visible at the `.env` layer rather than only at runtime. | auto-detect |
+| `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`, or the `eu.`/`apac.` prefix in those partitions) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 4.5 profile for your region. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
+| `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
+| `SHMEM_AWS_REGION` | AWS region for the `bedrock` provider. Falls back to the AWS chain (`AWS_REGION` / profile region) if unset. | — |
+| `SHMEM_AWS_AUTH_REFRESH` | Command run once before each Bedrock client build to refresh AWS credentials (e.g. an `aws sso login` wrapper). Runs per invocation — keep it fast and non-interactive. | — |
+| `SHMEM_VERTEX_PROJECT` | GCP project ID for the `vertex` provider (Gemini and Claude on Vertex AI). Falls back to `GOOGLE_CLOUD_PROJECT`. Required when the provider is `vertex`. | — |
+| `SHMEM_VERTEX_LOCATION` | Vertex region, e.g. `us-central1` (Gemini) or `us-east5` (Claude); `global` is accepted for models that support it. Falls back to `GOOGLE_CLOUD_LOCATION`. | `us-central1` |
+| `SHMEM_OPENAI_BASE_URL` | Base URL for OpenAI-compatible APIs (Together AI, Groq, Fireworks) | `https://api.openai.com/v1` |
+| `SHMEM_QA_MAX_FACTS` | Positive integer override for the per-call retrieval cap inside `ask_memory`. Wins over class-aware routing and over the caller-supplied `--max-facts`. Invalid values are ignored (with a stderr warning) and the caller's value is used. | unset (use caller arg or routing verdict) |
+| `SHMEM_NO_MODEL_PROBE` | Set to any non-empty value to disable the live model-list lookup. shmem otherwise asks the provider what it serves in order to name replacements when a configured model is dead, and to verify the model in `shmem admin status` / `shmem config show`. Set this in offline or egress-restricted environments. | unset (probing on) |
+| `SHMEM_VERBOSE` | Set to any non-empty value to surface the per-`ask_memory` routing decision (question type + chosen max_facts) on stderr. Useful for debugging "why didn't shmem cite anything for X?". | unset |
+| `SHMEM_QUIET` | Set to any non-empty value to silence **all** `shmem: warning [...]` diagnostics on stderr. These warnings are how shmem reports provider fallbacks, deprecated variables, and retrieval surprises — so quieting them trades noise for the chance of missing a real problem. Scripts parsing `--json` do not need it; warnings go to stderr, never stdout. | unset |
+
+### API keys (put in `~/.shmem/.env`, not `.mcp.json`)
+
+| Variable | Description |
+|----------|-------------|
+| `ANTHROPIC_API_KEY` / `SHMEM_ANTHROPIC_KEY` | Anthropic key (second form avoids collisions with other tools) |
+| `OPENAI_API_KEY` / `SHMEM_OPENAI_API_KEY` | OpenAI key |
+| `GEMINI_API_KEY` / `SHMEM_GEMINI_API_KEY` | Google Gemini key |
+| `OPENROUTER_API_KEY` / `SHMEM_OPENROUTER_API_KEY` | OpenRouter key |
+| Amazon Bedrock (`bedrock`) | No shmem key — uses the standard AWS credential chain (env vars, shared profile, **SSO**, assumed role, IMDS). Run `aws sso login` and select the profile via `AWS_PROFILE`; or set `AWS_BEARER_TOKEN_BEDROCK`. Set the region with `SHMEM_AWS_REGION`/`AWS_REGION`. |
+| Google Vertex AI (`vertex`) | No shmem key — uses Google Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS` service-account key, `gcloud auth application-default login`, or GCE/GKE workload identity). Set `SHMEM_VERTEX_PROJECT` and `SHMEM_VERTEX_LOCATION`. The model name selects the family: `gemini-*` or `claude-*`. |
+
+### Caller identity and HTTP auth
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_CALLER_USER` | Caller user identity (stamped on facts) | — |
+| `SHMEM_CALLER_AGENT` | Caller agent identity | — |
+| `SHMEM_API_KEY` | Bearer token for HTTP transports (single-user) | — |
+| `SHMEM_KEYS_FILE` | Path to multi-user keys file | `~/.shmem/keys.json` |
+
+### Incognito mode
+
+Set `SHMEM_INCOGNITO=1` to suppress all hook writes for the duration of a session. Useful for benchmark runs, demos, or any time you want to use shmem tools without the conversation being captured.
+
+```bash
+SHMEM_INCOGNITO=1 shmem ask "what was the last thing we worked on?"
+```
+
+When set, `shmem hook` subcommands return immediately without writing. `shmem ask`, `shmem query`, and MCP reads are unaffected — reads always work. Only writes are suppressed.
+
+### Telemetry
+
+shmem sends anonymous usage metrics to help guide development. They are **opt-out** and easy to disable.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_TELEMETRY` | Set to `off` to disable all usage telemetry | on |
+
+To opt out:
+
+```bash
+shmem admin telemetry off    # persistent — writes ~/.shmem/telemetry
+# or, per environment:
+export SHMEM_TELEMETRY=off
+```
+
+Re-enable with `shmem admin telemetry on`. `SHMEM_TELEMETRY=off` takes precedence over the persistent setting.
+
+Telemetry is also disabled automatically when a CI environment is detected (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `TEAMCITY_VERSION`, or `JENKINS_URL` set to anything other than `false` or `0`). Ephemeral runners would otherwise register as new installs, since the anonymous ID derives from the machine's hostname.
+
+Two kinds of event are sent:
+
+**Heartbeat** (at most once per ~20h, from either `shmem` or `shmem-mcp` — whichever you run): a hashed anonymous machine ID, shmem version, OS/arch, fact count, rolling 7-day activity counts (recalls / asks / inserts, distinct callers), active weeks, the configured QA provider/model, and a hashed project name (for cardinality only). The last-sent timestamp lives at `~/.shmem/.last_heartbeat`.
+
+**Activation milestones** (at most once each, ever): a hashed anonymous machine ID, shmem version, OS/arch, and which milestone was reached — `installed` (first run of any command), `configured` (an agent was wired up via `shmem init` / `shmem install`), `imported` (an import first stored facts), and `first_read` (a successful `ask` or `query`). These record whether setup actually completed; the heartbeat alone cannot, because it only starts once `shmem-mcp` is running. Fired milestones are recorded in `~/.shmem/.activation`, which may be deleted safely.
+
+**What is never sent**: fact content, queries, answers, project names in the clear, API keys, or any personal identity. Sends are best-effort with a 3-second timeout and never block a command.
+
+### Update check
+
+shmem checks the GitHub Releases API at most once per ~20 hours and prints a small notice on stderr when the running binary is behind. The fetch is anonymous (no auth, no machine ID) and runs in a background goroutine after the command finishes — it never adds latency to your workflow.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_NO_UPDATE_CHECK` | Set to any value to disable the update-check nag | unset |
+
+The check is also suppressed when:
+- `SHMEM_TELEMETRY=off` is set (master kill switch — also disables the heartbeat above)
+- stderr is not a TTY (CI, pipes, hook subprocesses)
+- the binary is a development build (`shmem --version` shows `dev`)
+- the command is `init`, `install`, `hook`, `docs`, `version`, or `help`
+
+State (last-check timestamp + cached latest version) lives at `~/.shmem/.update-check.json` and may be deleted safely at any time. When you upgrade, the next invocation refreshes the cache automatically.

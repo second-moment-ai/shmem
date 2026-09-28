@@ -1,0 +1,77 @@
+
+Å
+Ú
+
+service.name
+agentgateway
+!
+telemetry.sdk.version
+0.32.1
+%
+telemetry.sdk.name
+opentelemetry
+ 
+telemetry.sdk.language
+rust
+0
+	host.name#
+!default.default.svc.cluster.local
+
+service.version
+1.5.0å
+	
+request×	INFO2
+gateway
+default/default2
+listener
+llm2
+route
+internal/llm:request2
+endpoint
+localhost:114342
+src.addr
+[::1]:556322
+http.method
+POST2
+	http.host
+	localhost2#
+	http.path
+/v1/chat/completions2
+http.version
+
+HTTP/1.12
+http.statusÈ2
+protocol
+llm2
+gen_ai.operation.name
+chat2 
+gen_ai.provider.name
+ollama2&
+gen_ai.request.model
+qwen2.5:1.5b2'
+gen_ai.response.model
+qwen2.5:1.5b2
+gen_ai.usage.input_tokens2 
+gen_ai.usage.output_tokens2
+gen_ai.request.max_tokens2
+duration
+552ms2!
+shmem_llm_model
+qwen2.5:1.5b2
+shmem_llm_prov
+ollama2
+shmem_llm_intok2
+shmem_llm_outtok2
+shmem_route
+llm:request2
+shmem_listener
+llm2
+shmem_gateway	
+default2
+
+shmem_bind
+	bind/40062!
+shmem_backend
+/llm:model:*:02
+shmem_btype
+aiYÕgB¿Ó

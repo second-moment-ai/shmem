@@ -1,0 +1,14 @@
+## Memory (shmem)
+
+This project uses shmem for long-term memory across sessions. Conversations are saved automatically via hooks — you do not need to call `add_memory`.
+
+### Querying past conversations
+
+Prefer `ask_memory` — it retrieves facts, formats them with timestamps, and generates a grounded answer.
+
+- **Start of session**: `ask_memory` — "What was the last thing we worked on?"
+- **User references past work**: `ask_memory` — "What approach did we try for...?"
+- **Before architectural decisions**: `ask_memory` — "What trade-offs did we consider?"
+- **When debugging**: `ask_memory` — "Have we seen this error before?"
+
+Use `recall_memory` when you need raw facts (e.g., scanning recent entries).

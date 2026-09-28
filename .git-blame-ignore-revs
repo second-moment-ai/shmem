@@ -1,0 +1,6 @@
+# Style-only mass reformats. git blame skips these with
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# (GitHub's blame view honors this file automatically.)
+
+# ci: gofmt + go vet gate, with a one-time tree reformat (#448, squash-merged)
+a4df4198a86709e15220db7a164feea7d3af575d

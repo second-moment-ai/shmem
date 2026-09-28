@@ -1,0 +1,392 @@
+// Package remotedb is an HTTP-MCP client for the hosted-mode sync
+// architecture (issue #113). Speaks streamable HTTP MCP to a remote
+// shmem-mcp server; the sync orchestrator uses it as the wire to
+// push local writes and pull other-machine writes back.
+package remotedb
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+type Config struct {
+	URL   string // MCP endpoint, e.g. https://shmem.secondmoment.ai/mcp
+	Token string // bearer for Authorization header
+
+	HTTPClient    *http.Client // override; nil → default with 30s timeout
+	ClientVersion string       // reported in initialize handshake
+
+	// AuthorStamp is this machine's local author identity
+	// (SHMEM_CALLER_USER). It is the ONLY value a push will canonicalize
+	// to the account identity — see canonicalAuthor. Leave it empty to
+	// send author fields verbatim and let the server arbitrate; that is
+	// the safe default for every caller that isn't sharing.
+	AuthorStamp string
+}
+
+// RemoteMemoryDB owns one MCP session against a remote shmem-mcp.
+// Must be Closed when done.
+type RemoteMemoryDB struct {
+	session *mcp.ClientSession
+
+	// authorStamp is this machine's local author identity, from
+	// Config.AuthorStamp. Empty means "canonicalize nothing".
+	authorStamp string
+
+	// Account identity this session authenticates as, resolved lazily
+	// by Account() and cached: it derives from the bearer token and so
+	// cannot change mid-session, while pushes need it per fact.
+	accountOnce sync.Once
+	account     string
+	accountErr  error
+}
+
+// New opens an MCP session (full initialize handshake; 100–500ms WAN).
+// Long-lived per process — don't construct per call.
+func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
+	if cfg.URL == "" {
+		return nil, fmt.Errorf("remotedb: URL is required")
+	}
+	if cfg.Token == "" {
+		return nil, fmt.Errorf("remotedb: bearer token is required")
+	}
+
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	// RoundTripper wrapper keeps bearer auth composable across
+	// httptest (default transport) and production (custom transports).
+	httpClient = &http.Client{
+		Timeout:   httpClient.Timeout,
+		Transport: &bearerTransport{token: cfg.Token, base: httpClient.Transport},
+	}
+
+	version := cfg.ClientVersion
+	if version == "" {
+		version = "shmem-remotedb"
+	}
+
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:   cfg.URL,
+		HTTPClient: httpClient,
+		// Hooks are short-lived; no need for a long-lived SSE stream.
+		DisableStandaloneSSE: true,
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{
+		Name:    "shmem-remotedb",
+		Version: version,
+	}, nil)
+
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		return nil, fmt.Errorf("remotedb: connect: %w", err)
+	}
+
+	return &RemoteMemoryDB{session: session, authorStamp: cfg.AuthorStamp}, nil
+}
+
+// Close terminates the MCP session and releases server-side state.
+// Safe to call on a nil receiver (no-op) so deferred Close patterns
+// don't need to nil-check at every site.
+func (r *RemoteMemoryDB) Close() error {
+	if r == nil || r.session == nil {
+		return nil
+	}
+	err := r.session.Close()
+	r.session = nil
+	return err
+}
+
+// Insert writes a fact via the `add_memory` MCP tool. Mirrors
+// db.MemoryDB.Insert's signature. metadata fields propagate as:
+//   - dedup_key → server-side idempotency check
+//   - project → top-level project tag
+//   - ts (non-zero) → preserves original write time
+//
+// caller_user / caller_agent are NOT sent — the server derives them
+// from the bearer token (clients can't spoof identity).
+//
+// The server returns the fact ID in human-readable text; we parse it
+// with a regex. Brittle but the write path only needs "did it land"
+// semantics.
+func (r *RemoteMemoryDB) Insert(content string, source types.Source, ts time.Time, metadata map[string]string) (types.FactID, error) {
+	if r == nil || r.session == nil {
+		return "", fmt.Errorf("remotedb: Insert on closed session")
+	}
+
+	args := map[string]any{
+		"content": content,
+		"source":  string(source),
+	}
+	if p, ok := metadata["project"]; ok && p != "" {
+		args["project"] = p
+	}
+	if dk, ok := metadata["dedup_key"]; ok && dk != "" {
+		args["dedup_key"] = dk
+	}
+	if !ts.IsZero() {
+		args["timestamp"] = ts.Format(time.RFC3339Nano)
+	}
+	// Fact identity rides the push: the server keeps this id so the
+	// fact stays one fact across every database it reaches.
+	if id, ok := metadata["id"]; ok && id != "" {
+		args["id"] = id
+	}
+	if cleaned := cleanClientMetadata(metadata); len(cleaned) > 0 {
+		args["metadata"] = cleaned
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_memory",
+		Arguments: args,
+	})
+	if err != nil {
+		return "", fmt.Errorf("remotedb: add_memory: %w", err)
+	}
+	if result.IsError {
+		return "", fmt.Errorf("remotedb: add_memory returned error: %s", extractText(result))
+	}
+
+	return parseFactIDFromAddResult(result), nil
+}
+
+// ListFactsSince pulls facts written after cutoff. Asc-ordered;
+// hasMore signals pagination needed. Result is unmarshalled from
+// CallToolResult.StructuredContent (no text parsing). limit=0 → server
+// default (1000).
+func (r *RemoteMemoryDB) ListFactsSince(ctx context.Context, since time.Time, limit int, project string) (facts []types.Fact, hasMore bool, err error) {
+	if r == nil || r.session == nil {
+		return nil, false, fmt.Errorf("remotedb: ListFactsSince on closed session")
+	}
+	if since.IsZero() {
+		// Zero would dump the whole DB; force callers to pass
+		// time.Unix(0,0) explicitly if they really mean everything.
+		return nil, false, fmt.Errorf("remotedb: ListFactsSince needs a non-zero cutoff (pass time.Unix(0,0) for 'everything')")
+	}
+
+	args := map[string]any{
+		"since": since.Format(time.RFC3339Nano),
+	}
+	if limit > 0 {
+		args["limit"] = limit
+	}
+	if project != "" {
+		args["project"] = project
+	}
+
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_facts_since",
+		Arguments: args,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("remotedb: list_facts_since: %w", err)
+	}
+	if result.IsError {
+		return nil, false, fmt.Errorf("remotedb: list_facts_since returned error: %s", extractText(result))
+	}
+
+	// Round-trip through JSON to land the SDK's any-typed
+	// StructuredContent in our typed struct.
+	var out struct {
+		Facts     []types.Fact `json:"facts"`
+		HasMore   bool         `json:"has_more"`
+		NextSince string       `json:"next_since,omitempty"`
+	}
+	if err := decodeStructured(result.StructuredContent, &out); err != nil {
+		return nil, false, fmt.Errorf("remotedb: decode list_facts_since response: %w", err)
+	}
+	return out.Facts, out.HasMore, nil
+}
+
+// InsertFact mirrors db.MemoryDB.InsertFact, preserving the fact's id
+// and metadata across the wire.
+func (r *RemoteMemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
+	meta := make(map[string]string, len(fact.Metadata)+2)
+	for k, v := range fact.Metadata {
+		meta[k] = v
+	}
+	if fact.ID != "" {
+		meta["id"] = string(fact.ID)
+	}
+	if fact.Project != "" {
+		meta["project"] = fact.Project
+	}
+	if fact.DedupKey != "" {
+		meta["dedup_key"] = fact.DedupKey
+	}
+	return r.Insert(fact.Content, fact.Source, fact.Timestamp, meta)
+}
+
+// DeleteFact removes a fact from the remote server by ID.
+func (r *RemoteMemoryDB) DeleteFact(ctx context.Context, id types.FactID) error {
+	return r.DeleteFacts(ctx, []types.FactID{id})
+}
+
+// DeleteFacts deletes many facts in one delete_memory call.
+func (r *RemoteMemoryDB) DeleteFacts(ctx context.Context, ids []types.FactID) error {
+	if r == nil || r.session == nil {
+		return fmt.Errorf("remotedb: DeleteFacts on closed session")
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	factIDs := make([]string, len(ids))
+	for i, id := range ids {
+		factIDs[i] = string(id)
+	}
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "delete_memory",
+		// Key MUST be "fact_ids" to match the server's DeleteInput schema
+		// (mcpserver.DeleteInput `json:"fact_ids"`). Sending "ids" makes the
+		// server reject the call with "unexpected additional properties",
+		// so the remote delete silently fails and the fact lingers on the
+		// server (still visible to anyone the project is shared with).
+		Arguments: map[string]any{"fact_ids": factIDs},
+	})
+	if err != nil {
+		return fmt.Errorf("remotedb: delete_memory: %w", err)
+	}
+	if result.IsError {
+		return fmt.Errorf("remotedb: delete_memory returned error: %s", extractText(result))
+	}
+	return nil
+}
+
+// BatchInsertResult is the structured response from add_memory_batch.
+type BatchInsertResult struct {
+	Stored  int `json:"stored"`
+	Deduped int `json:"deduped"`
+	Skipped int `json:"skipped"`
+	Failed  int `json:"failed"`
+}
+
+// BatchInsert pushes many facts under one server-side transaction.
+// Per-fact behavior matches Insert (dedup_key, timestamp, project
+// propagate; caller_user / caller_agent stripped — server stamps from
+// auth). Use for bulk paths (migration, replay-large-queue); the
+// per-call cost amortization is the difference between 30-minute and
+// 30-second migrations on a 14k-fact corpus.
+func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (BatchInsertResult, error) {
+	var res BatchInsertResult
+	if r == nil || r.session == nil {
+		return res, fmt.Errorf("remotedb: BatchInsert on closed session")
+	}
+	if len(facts) == 0 {
+		return res, nil
+	}
+
+	payload := make([]map[string]any, 0, len(facts))
+	for _, f := range facts {
+		entry := map[string]any{
+			"content": f.Content,
+			"source":  string(f.Source),
+		}
+		if f.Project != "" {
+			entry["project"] = f.Project
+		}
+		key := f.DedupKey
+		if key == "" {
+			if mk, ok := f.Metadata["dedup_key"]; ok {
+				key = mk
+			}
+		}
+		if key != "" {
+			entry["dedup_key"] = key
+		}
+		if !f.Timestamp.IsZero() {
+			entry["timestamp"] = f.Timestamp.Format(time.RFC3339Nano)
+		}
+		payload = append(payload, entry)
+	}
+
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_memory_batch",
+		Arguments: map[string]any{"facts": payload},
+	})
+	if err != nil {
+		return res, fmt.Errorf("remotedb: add_memory_batch: %w", err)
+	}
+	if result.IsError {
+		return res, fmt.Errorf("remotedb: add_memory_batch returned error: %s", extractText(result))
+	}
+	if err := decodeStructured(result.StructuredContent, &res); err != nil {
+		return res, fmt.Errorf("remotedb: decode batch response: %w", err)
+	}
+	return res, nil
+}
+
+// --- internal helpers ---
+
+type bearerTransport struct {
+	token string
+	base  http.RoundTripper
+}
+
+func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Clone to avoid mutating caller's headers (the SDK may retry).
+	r2 := req.Clone(req.Context())
+	r2.Header.Set("Authorization", "Bearer "+b.token)
+	base := b.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(r2)
+}
+
+// factIDRe parses the fact ID out of add_memory's human-readable
+// response. Brittle; gone when add_memory returns StructuredContent.
+var factIDRe = regexp.MustCompile(`id=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)
+
+func parseFactIDFromAddResult(result *mcp.CallToolResult) types.FactID {
+	text := extractText(result)
+	if m := factIDRe.FindStringSubmatch(text); m != nil {
+		return types.FactID(m[1])
+	}
+	// Success but no parseable ID — write landed, caller just can't
+	// reference it later. Better than panicking.
+	return ""
+}
+
+func extractText(result *mcp.CallToolResult) string {
+	if result == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range result.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
+// decodeStructured lands the SDK's any-typed payload in a typed dst
+// via JSON round-trip (avoids depending on SDK-internal shapes).
+func decodeStructured(structured any, dst any) error {
+	if structured == nil {
+		return fmt.Errorf("server returned no structured content")
+	}
+	raw, err := json.Marshal(structured)
+	if err != nil {
+		return fmt.Errorf("re-marshal structured: %w", err)
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("unmarshal structured: %w", err)
+	}
+	return nil
+}

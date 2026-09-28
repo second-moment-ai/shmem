@@ -1,0 +1,905 @@
+// Package dashboard provides a local web dashboard for shmem data.
+package dashboard
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// Server holds the dashboard HTTP server state.
+type Server struct {
+	mux            *http.ServeMux
+	routingLLM     llm.LLM
+	qaLLM          llm.LLM
+	defaultProject string
+	cache          *insightCache
+
+	// dbCache holds the long-lived *MemoryDB so the dashboard doesn't
+	// rebuild keyword + temporal indexes on every API request. The
+	// disk-is-ground-truth contract still holds — db.Cache uses
+	// SQLite's PRAGMA data_version to invalidate when a sibling
+	// process writes (a CLI write, a shmem-mcp write, a hosted-mode
+	// pull, etc.). nil when the path can't be opened at startup; the
+	// fallback path re-opens uncached.
+	dbCache *db.Cache
+}
+
+// NewServer creates a new dashboard server.
+// defaultProject is used when no ?project= parameter is specified.
+func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
+	s := &Server{
+		mux:            http.NewServeMux(),
+		routingLLM:     routingLLM,
+		qaLLM:          qaLLM,
+		defaultProject: defaultProject,
+		cache:          newInsightCache(),
+	}
+
+	// Best-effort: build the DB cache up front. A failure here
+	// (missing data root, permissions, etc.) is non-fatal — the
+	// per-handler openMemDB falls back to an uncached Open, which is
+	// what the dashboard did before this cache existed.
+	if c, err := db.NewCache(projects.GetActiveDBPath(), routingLLM); err == nil {
+		s.dbCache = c
+	} else {
+		log.Printf("dashboard: DB cache init failed (%v); falling back to per-request Open", err)
+	}
+
+	// API routes
+	s.mux.HandleFunc("/api/config", s.handleConfig)
+	s.mux.HandleFunc("/api/overview", s.handleOverview)
+	s.mux.HandleFunc("/api/activity", s.handleActivity)
+	s.mux.HandleFunc("/api/users", s.handleUsers)
+	s.mux.HandleFunc("/api/facts", s.handleFacts)
+	s.mux.HandleFunc("/api/ask", s.handleAsk)
+	s.mux.HandleFunc("/api/projects", s.handleProjects)
+	s.mux.HandleFunc("/api/insights", s.handleInsights)
+	s.mux.HandleFunc("/api/insights/accomplishments", s.handleAccomplishments)
+	s.mux.HandleFunc("/api/insights/open-threads", s.handleOpenThreads)
+	s.mux.HandleFunc("/api/insights/decisions", s.handleDecisions)
+	s.mux.HandleFunc("/api/facts/", s.handleFactByID) // DELETE /api/facts/:id
+	s.registerSharingRoutes()
+
+	// Static files
+	staticFS, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		log.Fatalf("embed static: %v", err)
+	}
+	s.mux.Handle("/", http.FileServer(http.FS(staticFS)))
+
+	return s
+}
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+// resolveProject returns the project tag to filter by. Empty string means
+// "no project filter" — show data across all projects. Empty + server
+// defaultProject is also treated as no-filter so the dashboard's main
+// view shows the full unified DB by default.
+func (s *Server) resolveProject(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	return ""
+}
+
+// openMemDB returns a *MemoryDB for this request. When the server's
+// dbCache is healthy it returns the cached handle (sub-millisecond, no
+// index rebuild); otherwise it falls back to an uncached db.Open.
+//
+// The caller MUST NOT call Close() on the returned DB when it came
+// from the cache; the cache owns lifecycle. To keep call sites
+// uniform with the original "defer memDB.Close()" pattern, we return
+// a cleanup func that callers can defer — it's a no-op on the cached
+// path and a real Close on the fallback path. After a write through
+// this DB, callers must additionally call s.markDBDirty() so the
+// next read reloads (same-connection writes don't bump
+// PRAGMA data_version).
+func (s *Server) openMemDB() (*db.MemoryDB, func(), error) {
+	if s.dbCache != nil {
+		d, err := s.dbCache.Get()
+		if err == nil {
+			return d, func() {}, nil
+		}
+		// Cache load failed — fall through to uncached.
+	}
+	d, err := db.Open(projects.GetActiveDBPath(), s.routingLLM, nil)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return d, func() { _ = d.Close() }, nil
+}
+
+// markDBDirty flags the cache so the next openMemDB reload from disk.
+// No-op if the cache is unhealthy. Call this after a same-connection
+// write inside a handler.
+func (s *Server) markDBDirty() {
+	if s.dbCache != nil {
+		s.dbCache.MarkDirty()
+	}
+}
+
+// DBCache exposes the server's DB cache so callers outside this package
+// (the dashboard's hosted-mode pull loop in cli/dashboard.go) can share
+// the same long-lived MemoryDB instead of opening their own uncached
+// copy of the same file. May be nil if cache init failed at startup.
+func (s *Server) DBCache() *db.Cache {
+	return s.dbCache
+}
+
+// openStore opens the FactStore inside the unified DB for read-only
+// aggregate queries (FactsByDay, ActiveWeeks, etc.). Aggregates are
+// currently DB-wide (across all projects); per-project aggregates are
+// follow-up work — see TODO in handlers that take a project query
+// parameter.
+func (s *Server) openStore() (*store.FactStore, error) {
+	return store.Open(filepath.Join(projects.GetActiveDBPath(), "facts"))
+}
+
+func writeJSON(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"default_project": s.defaultProject,
+	})
+}
+
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r.URL.Query().Get("project"))
+
+	st, err := s.openStore()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer st.Close()
+
+	sourceCounts, _ := st.Stats(project)
+	factCount := 0
+	if project == "" {
+		factCount, _ = st.Len()
+	} else {
+		// Len() is unscoped; sum the scoped source counts for the project total.
+		for _, n := range sourceCounts {
+			factCount += n
+		}
+	}
+	callers, _ := st.DistinctCallers(project)
+	recent, _ := st.RecentFacts(10, project)
+	activity, _ := st.FactsByDay(90, project)
+	// WAW and ActiveWeeks query the activity_log table, which has no
+	// project column today — they stay unscoped. The frontend hides
+	// these cards when a project is selected so the user isn't told
+	// "your project is active 4/4 weeks" when the underlying count is
+	// actually across the whole store. TODO: add project to
+	// activity_log via migration if/when this becomes load-bearing.
+	activeWeeks, _ := st.ActiveWeeks(4)
+	waw, _ := st.WAW(4)
+
+	projectList, _ := projects.ListProjects()
+
+	writeJSON(w, map[string]any{
+		"fact_count":    factCount,
+		"user_count":    len(callers),
+		"project_count": len(projectList),
+		"sources":       sourceCounts,
+		"recent":        factsToJSON(recent),
+		"activity":      activity,
+		"active_weeks":  activeWeeks,
+		"waw":           waw,
+		"project_scope": project, // "" when global; tag when scoped
+	})
+}
+
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r.URL.Query().Get("project"))
+	daysStr := r.URL.Query().Get("days")
+	days := 90
+	if daysStr != "" {
+		fmt.Sscanf(daysStr, "%d", &days)
+	}
+
+	st, err := s.openStore()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer st.Close()
+
+	activity, _ := st.FactsByDay(days, project)
+	recent, _ := st.RecentFacts(20, project)
+
+	writeJSON(w, map[string]any{
+		"activity":      activity,
+		"recent":        factsToJSON(recent),
+		"days":          days,
+		"project_scope": project,
+	})
+}
+
+func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r.URL.Query().Get("project"))
+
+	st, err := s.openStore()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer st.Close()
+
+	users, err := st.UserStats(project)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]any{
+		"users":         users,
+		"project_scope": project,
+	})
+}
+
+func (s *Server) handleFacts(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodDelete {
+		s.handleFactsBulkDelete(w, r)
+		return
+	}
+
+	project := r.URL.Query().Get("project")
+	query := r.URL.Query().Get("q")
+	limitStr := r.URL.Query().Get("limit")
+	limit := 20
+	if limitStr != "" {
+		fmt.Sscanf(limitStr, "%d", &limit)
+	}
+
+	memDB, closeMemDB, err := s.openMemDB()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer closeMemDB()
+
+	if query == "" {
+		// No query — return recent facts (optionally project-filtered).
+		// This is passive browsing of the most-recent feed, not a reach
+		// for memory in response to a question, so we don't log
+		// activity. Only the keyword-search branch below counts.
+		var recent []types.Fact
+		if project != "" {
+			recent, _ = memDB.Store.AllByFilter(store.FactFilter{Project: project})
+			if len(recent) > limit {
+				recent = recent[len(recent)-limit:] // tail = most recent in chrono order
+			}
+		} else {
+			recent, _ = memDB.Store.RecentFacts(limit, project)
+		}
+		writeJSON(w, map[string]any{
+			"facts": factsToJSON(recent),
+			"total": len(recent),
+		})
+		return
+	}
+
+	// User searched for something — that's a real reach for memory.
+	// Mirror the CLI's defer-log-with-outcome pattern (PR #104): start
+	// as "attempted", upgrade along the success path. Caller_agent is
+	// "dashboard" so downstream analysis can distinguish dashboard
+	// reaches from CLI / MCP / agent-issued ones.
+	status := "attempted"
+	defer func() {
+		_ = memDB.Store.LogActivityWithStatus("recall", status, "", "dashboard")
+	}()
+
+	// Keyword search via Recall, then project-tag post-filter.
+	recallLimit := limit
+	if project != "" {
+		recallLimit = limit * 10 // over-fetch to compensate for filter
+	}
+	start := time.Now()
+	result, err := memDB.Recall(query, recallLimit, 0)
+	elapsed := time.Since(start)
+	if err != nil {
+		status = "failed"
+		writeError(w, 500, err.Error())
+		return
+	}
+	facts := result.Facts
+	if project != "" {
+		filtered := facts[:0]
+		for _, f := range facts {
+			if f.Project == project {
+				filtered = append(filtered, f)
+			}
+		}
+		facts = filtered
+		if len(facts) > limit {
+			facts = facts[:limit]
+		}
+	}
+	if len(facts) == 0 {
+		status = "no_facts"
+	} else {
+		status = "succeeded"
+	}
+
+	writeJSON(w, map[string]any{
+		"facts":      factsToJSON(facts),
+		"total":      len(facts),
+		"query":      query,
+		"elapsed_ms": elapsed.Milliseconds(),
+	})
+}
+
+func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+
+	var req struct {
+		Question string `json:"question"`
+		Project  string `json:"project"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, 400, "invalid JSON body")
+		return
+	}
+	if strings.TrimSpace(req.Question) == "" {
+		writeError(w, 400, "question is required")
+		return
+	}
+
+	memDB, closeMemDB, err := s.openMemDB()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer closeMemDB()
+
+	// Defer-log every dashboard ask, regardless of outcome. Same shape
+	// as cli/ask.go (PR #104): status upgrades along the success path
+	// so downstream analysis can separate "user asked but LLM was
+	// unavailable" from "user asked and got an answer." caller_agent
+	// is "dashboard" so this traffic is distinguishable from CLI / MCP
+	// reaches.
+	status := "attempted"
+	defer func() {
+		_ = memDB.Store.LogActivityWithStatus("ask", status, "", "dashboard")
+	}()
+
+	pipeline, err := qa.NewPipeline(memDB, s.qaLLM)
+	if err != nil {
+		status = "llm_unavailable"
+		writeError(w, 503, fmt.Sprintf("QA unavailable: %v", err))
+		return
+	}
+
+	// Apply the project filter the user picked from the selector. The
+	// dashboard's cwd isn't meaningful (it's the shmem-mcp/dashboard
+	// process cwd, not a user "project dir"), so there's no auto-
+	// default and no auto-broaden — explicit project from req or
+	// nothing.
+	project := s.resolveProject(req.Project)
+	var filter qa.FactFilter
+	if project != "" {
+		filter = func(f types.Fact) bool { return f.Project == project }
+	}
+
+	start := time.Now()
+	result, err := pipeline.Ask(req.Question, 50, filter, qa.AskOptions{Asker: dashboardAsker()})
+	elapsed := time.Since(start)
+	if err != nil {
+		status = "llm_unavailable"
+		writeError(w, 500, err.Error())
+		return
+	}
+	if result.FactsConsulted == 0 {
+		status = "no_facts"
+	} else {
+		status = "succeeded"
+	}
+
+	writeJSON(w, map[string]any{
+		"answer":           result.RawResponse,
+		"answer_extracted": result.Answer,
+		"question_type":    string(result.QuestionType),
+		"facts_consulted":  result.FactsConsulted,
+		"retrieval_ms":     result.RetrievalMs,
+		"synthesis_ms":     result.SynthesisMs,
+		"total_ms":         elapsed.Milliseconds(),
+		"project_scope":    project,
+	})
+}
+
+func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
+	// Project tags + fact counts come from the unified DB (DISTINCT
+	// project, COUNT(*) FROM facts), not from the legacy projects.json
+	// listing. The registry is unioned in so registered-but-empty tags
+	// still appear in the dropdown.
+	st, err := s.openStore()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer st.Close()
+
+	counts, err := st.FactCountsByProject()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+
+	type projectJSON struct {
+		Name        string `json:"name"`
+		FactCount   int    `json:"fact_count"`
+		Description string `json:"description"`
+		CreatedAt   string `json:"created_at"`
+		IsCurrent   bool   `json:"is_current"`
+	}
+
+	current := projects.GetCurrentProject()
+	descByName := make(map[string]string)
+	createdByName := make(map[string]time.Time)
+	registry, _ := projects.ListProjects()
+	for _, p := range registry {
+		descByName[p.Name] = p.Description
+		createdByName[p.Name] = p.CreatedAt
+	}
+
+	// Union of "has facts" and "registered" — either source contributes a tag.
+	seen := make(map[string]bool)
+	var result []projectJSON
+	for tag, n := range counts {
+		seen[tag] = true
+		result = append(result, projectJSON{
+			Name:        tag,
+			FactCount:   n,
+			Description: descByName[tag],
+			CreatedAt:   createdByName[tag].Format(time.RFC3339),
+			IsCurrent:   tag == current,
+		})
+	}
+	for _, p := range registry {
+		if seen[p.Name] {
+			continue
+		}
+		result = append(result, projectJSON{
+			Name:        p.Name,
+			FactCount:   0,
+			Description: p.Description,
+			CreatedAt:   p.CreatedAt.Format(time.RFC3339),
+			IsCurrent:   p.Name == current,
+		})
+	}
+
+	writeJSON(w, map[string]any{"projects": result})
+}
+
+func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {
+	// Extract fact ID from path: /api/facts/{id}
+	id := strings.TrimPrefix(r.URL.Path, "/api/facts/")
+	if id == "" {
+		writeError(w, 400, "fact ID required")
+		return
+	}
+
+	// project param is ignored — DELETE by ID is unambiguous in the
+	// unified DB regardless of project tag.
+	_ = r.URL.Query().Get("project")
+
+	if r.Method != http.MethodDelete {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+
+	// Same-process delete: PRAGMA data_version won't bump on our own
+	// connection, so we mark the cache dirty manually.
+	defer s.markDBDirty()
+
+	// Through the sharing layer, so a fact in a shared space is
+	// retracted from every space the user can write (its readers drop
+	// their copies) and the delete reaches the hosted root.
+	res, err := sharing.NewPublisher().Delete([]string{id})
+	if err != nil {
+		retracted, _ := res.Notes()
+		writeError(w, 500, strings.Join(append([]string{err.Error()}, retracted...), " "))
+		return
+	}
+	if len(res.NotFound) > 0 {
+		writeError(w, 404, "fact not found")
+		return
+	}
+	if kept := res.Kept[id]; len(kept) > 0 {
+		writeError(w, 409, fmt.Sprintf("still in %s, which you can only read — ask the space's owner to remove it", strings.Join(kept, ", ")))
+		return
+	}
+
+	writeJSON(w, map[string]any{"deleted": id, "retracted_from": retractedSpaces(res)})
+}
+
+// handleFactsBulkDelete handles DELETE /api/facts?before=YYYY-MM-DD[&project=name]
+// and DELETE /api/facts?project=name. At least one filter is required.
+func (s *Server) handleFactsBulkDelete(w http.ResponseWriter, r *http.Request) {
+	beforeStr := r.URL.Query().Get("before")
+	project := r.URL.Query().Get("project")
+
+	if beforeStr == "" && project == "" {
+		writeError(w, 400, "requires ?before=YYYY-MM-DD or ?project=<name>")
+		return
+	}
+
+	var before time.Time
+	if beforeStr != "" {
+		var err error
+		if before, err = time.Parse(time.DateOnly, beforeStr); err != nil {
+			writeError(w, 400, "before must be YYYY-MM-DD")
+			return
+		}
+	}
+
+	memDB, closeMemDB, err := s.openMemDB()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	var facts []types.Fact
+	if beforeStr != "" {
+		facts, err = memDB.Store.AllBefore(before, project)
+	} else {
+		facts, err = memDB.Store.AllByFilter(store.FactFilter{Project: project})
+	}
+	closeMemDB()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer s.markDBDirty()
+
+	// Through the sharing layer, like the single-fact delete: shared
+	// facts are retracted from every space the user can write, and the
+	// delete reaches the hosted root.
+	ids := make([]string, len(facts))
+	for i, f := range facts {
+		ids[i] = string(f.ID)
+	}
+	res, err := sharing.NewPublisher().Delete(ids)
+	if err != nil {
+		retracted, _ := res.Notes()
+		writeError(w, 500, strings.Join(append([]string{err.Error()}, retracted...), " "))
+		return
+	}
+	// not_found: matched facts another writer (a tab, the CLI) deleted
+	// between the listing and the delete — gone either way, but counted
+	// so deleted+kept+not_found always adds up to what was matched.
+	writeJSON(w, map[string]any{
+		"deleted":        len(res.Deleted),
+		"kept":           len(res.Kept),
+		"not_found":      len(res.NotFound),
+		"retracted_from": retractedSpaces(res),
+	})
+}
+
+func (s *Server) handleInsights(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r.URL.Query().Get("project"))
+	days := 7
+	if d := r.URL.Query().Get("days"); d != "" {
+		fmt.Sscanf(d, "%d", &days)
+	}
+	if days < 1 || days > 365 {
+		days = 7
+	}
+
+	st, err := s.openStore()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer st.Close()
+
+	// Activity patterns (hour × day-of-week)
+	hourCounts, err := st.FactsByHour(days, project)
+	if err != nil {
+		hourCounts = nil
+	}
+
+	// Growth by day and source
+	daySource, err := st.FactsByDayAndSource(days, project)
+	if err != nil {
+		daySource = nil
+	}
+	// Reshape into per-day objects with user/llm/tool counts
+	type growthDay struct {
+		Date string `json:"date"`
+		User int    `json:"user"`
+		LLM  int    `json:"llm"`
+		Tool int    `json:"tool"`
+	}
+	growthMap := make(map[string]*growthDay)
+	for _, ds := range daySource {
+		gd, ok := growthMap[ds.Date]
+		if !ok {
+			gd = &growthDay{Date: ds.Date}
+			growthMap[ds.Date] = gd
+		}
+		switch types.Source(ds.Source) {
+		case types.SourceUser:
+			gd.User = ds.Count
+		case types.SourceLLM:
+			gd.LLM = ds.Count
+		case types.SourceTool:
+			gd.Tool = ds.Count
+		}
+	}
+	var growth []growthDay
+	for _, gd := range growthMap {
+		growth = append(growth, *gd)
+	}
+	// Sort by date
+	sort.Slice(growth, func(i, j int) bool { return growth[i].Date < growth[j].Date })
+
+	// Tool usage — parse [ToolName] prefix from tool-source facts
+	toolFacts, _ := st.FactsBySourceSince(days, types.SourceTool, project)
+	toolCounts := make(map[string]int)
+	for _, f := range toolFacts {
+		if name := extractToolName(f.Content); name != "" {
+			toolCounts[name]++
+		}
+	}
+	type toolCount struct {
+		Name  string `json:"name"`
+		Count int    `json:"count"`
+	}
+	var tools []toolCount
+	for name, count := range toolCounts {
+		tools = append(tools, toolCount{Name: name, Count: count})
+	}
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Count > tools[j].Count })
+
+	// Recent questions — user-source facts containing '?'
+	userFacts, _ := st.FactsBySourceSince(days, types.SourceUser, project)
+	type questionItem struct {
+		Content    string `json:"content"`
+		Timestamp  string `json:"timestamp"`
+		CallerUser string `json:"caller_user"`
+	}
+	var questions []questionItem
+	for _, f := range userFacts {
+		if len(f.Content) > 20 && strings.Contains(f.Content, "?") {
+			q := f.Content
+			if len(q) > 300 {
+				q = q[:300] + "..."
+			}
+			questions = append(questions, questionItem{
+				Content:    q,
+				Timestamp:  f.Timestamp.Format(time.RFC3339),
+				CallerUser: f.CallerUser,
+			})
+			if len(questions) >= 15 {
+				break
+			}
+		}
+	}
+
+	// Daily activity for contribution heatmap
+	dailyActivity, _ := st.FactsByDay(days, project)
+
+	writeJSON(w, map[string]any{
+		"tools":            tools,
+		"activity_pattern": hourCounts,
+		"activity":         dailyActivity,
+		"growth":           growth,
+		"questions":        questions,
+		"days":             days,
+		"project_scope":    project,
+	})
+}
+
+// insightRequest is the JSON body for POST /api/insights/* endpoints.
+type insightRequest struct {
+	Days       int    `json:"days"`
+	Project    string `json:"project"`
+	Regenerate bool   `json:"regenerate"`
+}
+
+func (s *Server) handleAccomplishments(w http.ResponseWriter, r *http.Request) {
+	s.serveInsight(w, r, "accomplishments", []types.Source{types.SourceUser, types.SourceLLM}, accomplishmentsPrompt)
+}
+
+func (s *Server) handleOpenThreads(w http.ResponseWriter, r *http.Request) {
+	s.serveInsight(w, r, "open-threads", []types.Source{types.SourceUser}, openThreadsPrompt)
+}
+
+func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
+	s.serveInsight(w, r, "decisions", []types.Source{types.SourceUser, types.SourceLLM}, decisionsPrompt)
+}
+
+func (s *Server) serveInsight(w http.ResponseWriter, r *http.Request, section string, sources []types.Source, buildPrompt func(string, string, int) string) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+
+	var req insightRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, 400, "invalid JSON body")
+		return
+	}
+	if req.Days < 1 || req.Days > 365 {
+		req.Days = 7
+	}
+
+	project := s.resolveProject(req.Project)
+
+	// Check cache unless regenerate requested
+	if !req.Regenerate {
+		if ci, ok := s.cache.Get(project, section, req.Days, insightTTL(req.Days)); ok {
+			writeJSON(w, map[string]any{
+				"content":      ci.Content,
+				"generated_at": ci.GeneratedAt,
+				"fact_count":   ci.FactCount,
+				"synthesis_ms": ci.SynthesisMs,
+				"cached":       true,
+			})
+			return
+		}
+	}
+
+	// Check LLM availability
+	if s.qaLLM == nil || !s.qaLLM.CanGenerate() {
+		writeError(w, 503, "QA LLM not configured — set SHMEM_QA_PROVIDER to enable insights")
+		return
+	}
+
+	// Retrieve facts
+	st, err := s.openStore()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer st.Close()
+
+	var allFacts []types.Fact
+	for _, src := range sources {
+		facts, err := st.FactsBySourceSince(req.Days, src, project)
+		if err != nil {
+			// A scan error here means the per-source query itself
+			// broke (e.g. schema drift). Surfacing it is far more
+			// useful than silently degrading to "no facts found".
+			writeError(w, 500, fmt.Sprintf("FactsBySourceSince(%s): %v", src, err))
+			return
+		}
+		allFacts = append(allFacts, facts...)
+	}
+
+	if len(allFacts) == 0 {
+		writeJSON(w, map[string]any{
+			"content":    "No facts found for this time period.",
+			"fact_count": 0,
+			"cached":     false,
+		})
+		return
+	}
+
+	// Sort by timestamp and take most recent 50
+	sort.Slice(allFacts, func(i, j int) bool {
+		return allFacts[i].Timestamp.Before(allFacts[j].Timestamp)
+	})
+	if len(allFacts) > 50 {
+		allFacts = allFacts[len(allFacts)-50:]
+	}
+
+	// Format and synthesize
+	context := qa.FormatContextFor(allFacts, 0, dashboardAsker())
+	today := time.Now().UTC().Format("2006/01/02")
+	prompt := buildPrompt(context, today, req.Days)
+
+	start := time.Now()
+	response, err := s.qaLLM.Generate(prompt)
+	synthesisMs := float64(time.Since(start).Microseconds()) / 1000.0
+
+	if err != nil {
+		writeError(w, 500, fmt.Sprintf("LLM synthesis failed: %v", err))
+		return
+	}
+
+	// Cache result
+	ci := cachedInsight{
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		Content:     response,
+		FactCount:   len(allFacts),
+		SynthesisMs: synthesisMs,
+	}
+	s.cache.Set(project, section, req.Days, ci)
+
+	writeJSON(w, map[string]any{
+		"content":      ci.Content,
+		"generated_at": ci.GeneratedAt,
+		"fact_count":   ci.FactCount,
+		"synthesis_ms": ci.SynthesisMs,
+		"cached":       false,
+	})
+}
+
+// extractToolName parses the tool name from a "[ToolName] ..." formatted fact.
+func extractToolName(content string) string {
+	if len(content) < 3 || content[0] != '[' {
+		return ""
+	}
+	end := strings.IndexByte(content, ']')
+	if end < 2 {
+		return ""
+	}
+	return content[1:end]
+}
+
+// factJSON is a JSON-friendly fact representation.
+type factJSON struct {
+	ID          string `json:"id"`
+	Content     string `json:"content"`
+	Source      string `json:"source"`
+	Timestamp   string `json:"timestamp"`
+	CallerUser  string `json:"caller_user"`
+	CallerAgent string `json:"caller_agent"`
+}
+
+func factsToJSON(facts []types.Fact) []factJSON {
+	result := make([]factJSON, 0, len(facts))
+	for _, f := range facts {
+		result = append(result, factJSON{
+			ID:          string(f.ID),
+			Content:     f.Content,
+			Source:      string(f.Source),
+			Timestamp:   f.Timestamp.Format(time.RFC3339),
+			CallerUser:  f.CallerUser,
+			CallerAgent: f.CallerAgent,
+		})
+	}
+	return result
+}
+
+// retractedSpaces lists, sorted, the shared spaces a delete retracted
+// facts from.
+func retractedSpaces(res sharing.DeleteResult) []string {
+	out := make([]string, 0, len(res.Retracted))
+	for space := range res.Retracted {
+		out = append(out, space)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dashboardAsker lists the identities that mean "the person asking" for the
+// dashboard's syntheses: the local author stamp, then the cached account.
+func dashboardAsker() []string {
+	return []string{os.Getenv("SHMEM_CALLER_USER"), sync.CachedAccount("")}
+}

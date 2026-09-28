@@ -1,0 +1,89 @@
+package sync
+
+import (
+	"fmt"
+
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// OwnFact reports whether f was written in this root by its own user:
+// no via marker (a replica pulled or shared in already lives on a
+// server under its owner) and owned by account or the author stamp
+// (or by no one). A fact owned by anyone else is a teammate's replica
+// from before the via marker. With neither identity known, only an
+// owner-less fact counts. Only own facts may be uploaded as the
+// pusher's: uploading any other would file it under their account.
+func OwnFact(f types.Fact, account, stamp string) bool {
+	if f.Metadata[store.ViaKey] != "" {
+		return false
+	}
+	if f.OwnerUser == "" {
+		return true
+	}
+	return f.OwnerUser == account || f.OwnerUser == stamp
+}
+
+// Unpushed returns this root's own facts (OwnFact) that carry no
+// dedup key — written before a remote was configured, imported, or by
+// a path that bypassed the sync layer — the candidates QueueFacts
+// delivers. A fact written through InsertFact carries a dedup key and
+// is not a candidate.
+//
+// No dedup key does not prove a fact never reached the server: a full
+// push (push --all, migrate-to-hosted) uploaded such facts under the
+// server's own ids, and an older queue sent them without storing the
+// key locally. Every one of those paths sent ComputeDedupKey over the
+// same stored content, author, and timestamp QueueFacts computes, and
+// the server folds a dedup key or fact id it already holds, so a
+// re-send never duplicates.
+func (s *SyncedMemoryDB) Unpushed(stamp string) ([]types.Fact, error) {
+	facts, err := s.local.Store.All()
+	if err != nil {
+		return nil, fmt.Errorf("sync: read local facts: %w", err)
+	}
+	var out []types.Fact
+	for _, f := range facts {
+		if f.DedupKey == "" && OwnFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// QueueFacts queues local facts for push the way InsertFact queues a
+// write: id, metadata, and a dedup key computed as InsertFact would.
+// The local facts are immutable and stay as they are. The queue folds
+// a key it already holds; returns how many facts were newly queued.
+func (s *SyncedMemoryDB) QueueFacts(facts []types.Fact) (int, error) {
+	queued := 0
+	for _, f := range facts {
+		meta := make(map[string]string, len(f.Metadata)+5)
+		for k, v := range f.Metadata {
+			meta[k] = v
+		}
+		if f.CallerUser != "" {
+			meta["caller_user"] = f.CallerUser
+		}
+		if f.CallerAgent != "" {
+			meta["caller_agent"] = f.CallerAgent
+		}
+		if f.Project != "" {
+			meta["project"] = f.Project
+		}
+		if f.DedupKey == "" {
+			f.DedupKey = ComputeDedupKey(f.Content, f.CallerUser, f.Timestamp)
+		}
+		meta["dedup_key"] = f.DedupKey
+		meta["id"] = string(f.ID)
+		f.Metadata = meta
+		id, err := s.queue.Append(f)
+		if err != nil {
+			return queued, fmt.Errorf("sync: queue %s: %w", f.ID, err)
+		}
+		if id > 0 {
+			queued++
+		}
+	}
+	return queued, nil
+}

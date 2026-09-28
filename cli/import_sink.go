@@ -1,0 +1,134 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// unifiedImportSink batches imports from multiple source-projects (Claude
+// dirs, Cursor workspaces, Codex sessions, GitHub repos) into the single
+// unified shmem DB. Dedup is global across all source-projects so repeat
+// imports — and accidental cross-source duplicates — are no-ops.
+//
+// Lifecycle:
+//
+//	sink, dbPath, err := openUnifiedImportSink(dryRun)
+//	defer sink.Close()
+//	for each source-project:
+//	    new, dupes, err := sink.AddBatch(projectTag, facts, dryRun)
+//	sink.Close()  // Save() once on real runs; no-op on dry-run
+type unifiedImportSink struct {
+	memDB *db.MemoryDB // nil on dry-run
+	dedup map[uint64]bool
+}
+
+// openUnifiedImportSink opens the unified DB and seeds the dedup set from
+// existing facts. On dry-run the DB handle is closed before returning (and
+// not opened at all if the DB doesn't yet exist, so we don't materialize a
+// fresh DB as a dry-run side effect). Either way the dedup set is seeded
+// from whatever facts are already on disk — that way `would import N facts`
+// reflects what the real run would actually persist against the current DB
+// state, not the pre-dedup raw count.
+// Returns the resolved DB path so importers can show users where the data
+// is going.
+func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
+	dbPath := projects.GetActiveDBPath()
+	if dryRun && !unifiedDBExists(dbPath) {
+		// Fresh root: nothing to seed; don't create the DB as a dry-run side effect.
+		return &unifiedImportSink{dedup: make(map[uint64]bool)}, dbPath, nil
+	}
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return nil, dbPath, fmt.Errorf("open unified db at %s: %w", dbPath, err)
+	}
+	dedup, err := buildDedupSet(memDB)
+	if err != nil {
+		memDB.Close()
+		return nil, dbPath, fmt.Errorf("build dedup set: %w", err)
+	}
+	if dryRun {
+		// Close immediately; dry-run never writes.
+		memDB.Close()
+		return &unifiedImportSink{dedup: dedup}, dbPath, nil
+	}
+	return &unifiedImportSink{memDB: memDB, dedup: dedup}, dbPath, nil
+}
+
+// AddBatch inserts (and dedupes) facts for one source-project, tagging any
+// untagged fact with projectTag. Returns (newlyImported, deduplicated).
+// On a dry-run sink this only updates the dedup set and returns counts;
+// nothing is written.
+func (s *unifiedImportSink) AddBatch(projectTag string, facts []types.Fact, dryRun bool) (int, int, error) {
+	var unique []types.Fact
+	dupes := 0
+	for _, f := range facts {
+		key := dedupHash(f.Content, f.Timestamp)
+		if s.dedup[key] {
+			dupes++
+			continue
+		}
+		s.dedup[key] = true
+		if f.Project == "" {
+			f.Project = projectTag
+		}
+		unique = append(unique, f)
+	}
+	if dryRun || len(unique) == 0 {
+		return len(unique), dupes, nil
+	}
+	const batchSize = 5000
+	for i := 0; i < len(unique); i += batchSize {
+		end := i + batchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		if _, err := s.memDB.InsertBatch(unique[i:end]); err != nil {
+			return 0, dupes, fmt.Errorf("batch insert (project=%s): %w", projectTag, err)
+		}
+	}
+	return len(unique), dupes, nil
+}
+
+// Counts returns the unified-DB project tag → fact-count map. Used by
+// importers to drive the post-import orientation hint, which should source
+// project candidates from the unified DB rather than the legacy
+// projects.ListProjects() registry. Returns an empty map on a dry-run sink
+// or on query error (orientation is best-effort).
+func (s *unifiedImportSink) Counts() map[string]int {
+	if s.memDB == nil {
+		return map[string]int{}
+	}
+	counts, err := s.memDB.Store.FactCountsByProject()
+	if err != nil {
+		return map[string]int{}
+	}
+	return counts
+}
+
+// Close saves and closes the underlying MemoryDB. Safe to call on a
+// dry-run sink (no-op).
+func (s *unifiedImportSink) Close() error {
+	if s.memDB == nil {
+		return nil
+	}
+	saveErr := s.memDB.Save()
+	closeErr := s.memDB.Close()
+	if saveErr != nil {
+		return saveErr
+	}
+	return closeErr
+}
+
+// unifiedDBExists reports whether a unified shmem.db already lives at the
+// canonical path (<root>/facts/shmem.db). Used to keep a dry-run read-only on
+// a fresh install rather than creating the DB as a side effect.
+func unifiedDBExists(unifiedPath string) bool {
+	_, err := os.Stat(filepath.Join(unifiedPath, "facts", "shmem.db"))
+	return err == nil
+}

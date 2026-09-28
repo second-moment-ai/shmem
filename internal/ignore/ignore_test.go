@@ -1,0 +1,392 @@
+package ignore
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseRedact(t *testing.T) {
+	m, err := Parse([]string{`sk-ant-api03-[A-Za-z0-9_-]+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Rules) != 1 || m.Rules[0].Kind != RuleRedact {
+		t.Fatalf("expected 1 redact rule, got %d", len(m.Rules))
+	}
+
+	result, err := m.Apply("my key is sk-ant-api03-abc123XYZ and more text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "my key is  and more text"
+	if result != expected {
+		t.Errorf("got %q, want %q", result, expected)
+	}
+}
+
+func TestParseSubstitute(t *testing.T) {
+	m, err := Parse([]string{`s/Bearer [A-Za-z0-9_.-]+/Bearer [REDACTED]/g`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Rules) != 1 || m.Rules[0].Kind != RuleSubstitute {
+		t.Fatalf("expected 1 substitute rule, got %v", m.Rules)
+	}
+
+	result, err := m.Apply("Authorization: Bearer eyJhbGci.abc123.xyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "Authorization: Bearer [REDACTED]"
+	if result != expected {
+		t.Errorf("got %q, want %q", result, expected)
+	}
+}
+
+func TestParseDrop(t *testing.T) {
+	m, err := Parse([]string{`d/BEGIN.*PRIVATE KEY/`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Rules) != 1 || m.Rules[0].Kind != RuleDrop {
+		t.Fatalf("expected 1 drop rule, got %v", m.Rules)
+	}
+
+	_, err = m.Apply("-----BEGIN RSA PRIVATE KEY-----\nMIIEpA...")
+	if err != ErrFactDropped {
+		t.Errorf("expected ErrFactDropped, got %v", err)
+	}
+
+	// Non-matching content should pass through
+	result, err := m.Apply("just some normal text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result != "just some normal text" {
+		t.Errorf("got %q", result)
+	}
+}
+
+func TestCommentsAndBlankLines(t *testing.T) {
+	m, err := Parse([]string{
+		"# This is a comment",
+		"",
+		"  ",
+		"secret-[0-9]+",
+		"# Another comment",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Rules) != 1 {
+		t.Fatalf("expected 1 rule, got %d", len(m.Rules))
+	}
+}
+
+func TestMultipleRulesAppliedInOrder(t *testing.T) {
+	m, err := Parse([]string{
+		`d/DROP_ME/`,
+		`s/password=\S+/password=[REDACTED]/g`,
+		`AKIA[A-Z0-9]{16}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Drop rule triggers
+	_, err = m.Apply("this has DROP_ME in it")
+	if err != ErrFactDropped {
+		t.Errorf("expected drop, got %v", err)
+	}
+
+	// Substitute + redact
+	result, err := m.Apply("password=hunter2 key=AKIAIOSFODNN7EXAMPLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "password=[REDACTED] key="
+	if result != expected {
+		t.Errorf("got %q, want %q", result, expected)
+	}
+}
+
+func TestInvalidRegex(t *testing.T) {
+	_, err := Parse([]string{`[invalid`})
+	if err == nil {
+		t.Error("expected error for invalid regex")
+	}
+}
+
+func TestInvalidSubstitution(t *testing.T) {
+	_, err := Parse([]string{`s/missing-end`})
+	if err == nil {
+		t.Error("expected error for invalid substitution syntax")
+	}
+}
+
+func TestEmptyMatcher(t *testing.T) {
+	m := &Matcher{}
+	result, err := m.Apply("anything")
+	if err != nil || result != "anything" {
+		t.Errorf("empty matcher should pass through: got %q, err=%v", result, err)
+	}
+}
+
+func TestNilMatcher(t *testing.T) {
+	var m *Matcher
+	result, err := m.Apply("anything")
+	if err != nil || result != "anything" {
+		t.Errorf("nil matcher should pass through: got %q, err=%v", result, err)
+	}
+}
+
+func TestLoadNonexistent(t *testing.T) {
+	m, err := Load("/nonexistent/.shmemignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Rules) != 0 {
+		t.Errorf("expected empty rules, got %d", len(m.Rules))
+	}
+}
+
+func TestLoadFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".shmemignore")
+	err := os.WriteFile(path, []byte("# comment\nsecret-[0-9]+\nd/DROP/\n"), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Rules) != 2 {
+		t.Fatalf("expected 2 rules, got %d", len(m.Rules))
+	}
+}
+
+func TestLoadForProject(t *testing.T) {
+	// Set up a temp shmem root
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+
+	// Global .shmemignore
+	err := os.WriteFile(filepath.Join(root, ".shmemignore"), []byte("GLOBAL_SECRET_[0-9]+\n"), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Project dir with its own .shmemignore
+	projectDir := filepath.Join(root, "projects", "test-proj")
+	if err := os.MkdirAll(projectDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	err = os.WriteFile(filepath.Join(projectDir, ".shmemignore"), []byte("PROJECT_KEY_[A-Z]+\n"), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := LoadForProject(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Should have 2 rules: project first, then global
+	if len(m.Rules) != 2 {
+		t.Fatalf("expected 2 rules, got %d", len(m.Rules))
+	}
+	if m.Rules[0].Raw != "PROJECT_KEY_[A-Z]+" {
+		t.Errorf("first rule should be project rule, got %q", m.Rules[0].Raw)
+	}
+	if m.Rules[1].Raw != "GLOBAL_SECRET_[0-9]+" {
+		t.Errorf("second rule should be global rule, got %q", m.Rules[1].Raw)
+	}
+
+	// Both rules should work
+	result, err := m.Apply("keys: PROJECT_KEY_ABC and GLOBAL_SECRET_123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "keys:  and "
+	if result != expected {
+		t.Errorf("got %q, want %q", result, expected)
+	}
+}
+
+func TestSedEscapedSlash(t *testing.T) {
+	m, err := Parse([]string{`s/path\/to\/secret/[REDACTED]/g`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.Apply("found at path/to/secret here")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "found at [REDACTED] here"
+	if result != expected {
+		t.Errorf("got %q, want %q", result, expected)
+	}
+}
+
+// --- LoadForProjectTag (unified-memory model) ---
+
+func TestLoadForProjectTag_PerTagAndGlobalMerge(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+
+	// Per-tag rules: redact "alpha-secret"
+	tagDir := root + "/projects/alpha"
+	if err := os.MkdirAll(tagDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tagDir+"/.shmemignore", []byte("alpha-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Global rules: redact "global-secret"
+	if err := os.WriteFile(root+"/.shmemignore", []byte("global-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	matcher, err := LoadForProjectTag("alpha")
+	if err != nil {
+		t.Fatalf("LoadForProjectTag: %v", err)
+	}
+
+	// Both rules should apply.
+	got, err := matcher.Apply("contains alpha-secret and global-secret here")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "contains  and  here" {
+		t.Errorf("merged rules: got %q", got)
+	}
+}
+
+func TestLoadForProjectTag_DifferentTagsHaveDifferentRules(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+
+	os.MkdirAll(root+"/projects/work", 0700)
+	os.MkdirAll(root+"/projects/personal", 0700)
+	os.WriteFile(root+"/projects/work/.shmemignore", []byte("client-name\n"), 0600)
+	os.WriteFile(root+"/projects/personal/.shmemignore", []byte("home-address\n"), 0600)
+
+	work, _ := LoadForProjectTag("work")
+	personal, _ := LoadForProjectTag("personal")
+
+	// work matcher redacts client-name but not home-address
+	got, _ := work.Apply("met client-name today, address home-address")
+	if got != "met  today, address home-address" {
+		t.Errorf("work matcher: got %q", got)
+	}
+
+	// personal matcher redacts home-address but not client-name
+	got, _ = personal.Apply("met client-name today, address home-address")
+	if got != "met client-name today, address " {
+		t.Errorf("personal matcher: got %q", got)
+	}
+}
+
+func TestLoadForProjectTag_EmptyTagOnlyGlobal(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	os.WriteFile(root+"/.shmemignore", []byte("global-only\n"), 0600)
+
+	matcher, err := LoadForProjectTag("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := matcher.Apply("contains global-only stuff")
+	if got != "contains  stuff" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestLoadForProjectTag_MissingPerTagFileIsNoOp(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+
+	matcher, err := LoadForProjectTag("nonexistent-project")
+	if err != nil {
+		t.Fatalf("missing per-tag file should not error: %v", err)
+	}
+	if matcher == nil || len(matcher.Rules) != 0 {
+		t.Errorf("expected empty matcher, got %v rules", len(matcher.Rules))
+	}
+}
+
+// --- EnsureGlobalDefault ---
+
+func TestEnsureGlobalDefault_CreatesWhenMissing(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+
+	created, path, err := EnsureGlobalDefault()
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if !created {
+		t.Error("first call should report created=true")
+	}
+	if path != root+"/.shmemignore" {
+		t.Errorf("path = %q, want %s/.shmemignore", path, root)
+	}
+	body, _ := os.ReadFile(path)
+	if !strings.Contains(string(body), "REDACTED-ANTHROPIC") {
+		t.Error("default body should mention REDACTED-ANTHROPIC marker")
+	}
+	info, _ := os.Stat(path)
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Errorf("file perm = %o, want 0600", perm)
+	}
+}
+
+func TestEnsureGlobalDefault_NoopWhenPresent(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+
+	// User-written content stays put — shmem must not clobber.
+	custom := "# my custom rules\nsk-ant-stay/[KEEP]/g\n"
+	if err := os.WriteFile(root+"/.shmemignore", []byte(custom), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	created, _, err := EnsureGlobalDefault()
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if created {
+		t.Error("with existing file, created should be false")
+	}
+	got, _ := os.ReadFile(root + "/.shmemignore")
+	if string(got) != custom {
+		t.Errorf("ensure clobbered user content; got %q", string(got))
+	}
+}
+
+// Defaults actually do what they advertise — paranoia check that the
+// rules parse and redact a known-shape key.
+func TestDefaultGlobalRules_RedactsAnthropicKey(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	if _, _, err := EnsureGlobalDefault(); err != nil {
+		t.Fatal(err)
+	}
+
+	matcher, err := LoadForProjectTag("")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	in := "leaked: sk-ant-api03-" + strings.Repeat("a", 90) + " end"
+	out, _ := matcher.Apply(in)
+	if !strings.Contains(out, "[REDACTED-ANTHROPIC]") {
+		t.Errorf("expected redaction marker in %q", out)
+	}
+	if strings.Contains(out, strings.Repeat("a", 90)) {
+		t.Error("raw key body should not survive Apply")
+	}
+}

@@ -1,0 +1,63 @@
+# Paths excluded from the public shmem repository (#392).
+#
+# One entry per line. A trailing slash means a directory and everything under
+# it; anything else is an exact tracked path. Blank lines and # comments are
+# ignored.
+#
+# This file is the single definition of the open/closed boundary. CI builds,
+# vets, and tests the tree with these removed on every push, so the boundary
+# is checked rather than asserted — and the eventual snapshot is produced by
+# the same script that CI runs, so the thing we publish is the thing we
+# tested.
+#
+# Adding an entry is a product decision, not a cleanup: under the ratchet in
+# private/design/product-boundary.md, anything that has already shipped open
+# cannot be moved here later.
+
+# Hosted-service infrastructure. Carries a real AWS account id, an S3 bucket
+# name, a DLM policy id, and a named IAM user.
+deploy/
+
+# Product-usage analytics over Segment/BigQuery telemetry — internal tooling,
+# never shipped, and it carries a GCP connection config. Distinct from
+# internal/dashboard/, which is the local web UI users run and IS open.
+dashboard/
+
+# Internal decision records: tier/pricing strategy and the reasoning behind
+# the compatibility policy. The user-facing half is
+# docs/site/content/compatibility.md.
+private/
+
+# Per repo policy the changelog is internal; it references internal issue and
+# PR numbers throughout. NOTE: the release skill edits this file as step 2 of
+# every release, so releasing from the public repo needs that resolved first.
+CHANGELOG.md
+
+# Workflows that authenticate to our infrastructure — AWS OIDC, SSM, the
+# CloudFront distribution, the Segment write key, the Homebrew tap token.
+# ci.yml, security.yml, docs.yml and e2e.yml are portable and stay.
+.github/workflows/deploy.yml
+.github/workflows/docs-deploy.yml
+.github/workflows/redeploy-binary.yml
+.github/workflows/verify-homebrew-token.yml
+.github/workflows/healthcheck.yml
+
+# Cutover tooling — the seeding script, the release workflow it installs, and
+# the checklist. Temporary: deleted once the split is done. Excluded because
+# it describes our AWS trust policy and the mechanics of a move the public
+# repo is the OUTPUT of, not a participant in.
+cutover/
+
+# Internal-only agent tooling. These stay in the repo because we use them;
+# none is something a community member needs or could act on.
+#
+# `release` is here because only maintainers cut releases, and the skill is
+# specific to how we do it: it names our Slack channel by id, drives our
+# deploy pipeline, and edits CHANGELOG.md, which is itself closed.
+#
+# `sandbox` is the one that stays public — it sets up a throwaway instance for
+# testing a branch, which is exactly what a contributor needs.
+.claude/skills/add-group-members/
+.claude/skills/capture-feedback/
+.claude/skills/demo-video/
+.claude/skills/release/

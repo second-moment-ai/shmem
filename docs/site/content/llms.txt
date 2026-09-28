@@ -1,0 +1,16 @@
+# shmem — persistent memory for AI agents
+
+> Single-binary memory system with multi-index retrieval. MCP-native. Works with Claude Code, Claude Desktop, Cursor, Gemini CLI, and any MCP client. 95% QA accuracy on LongMemEval.
+
+Install: `curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh`
+Setup: `cd your-project && shmem init`
+
+## Docs
+
+- [Get Started](https://shmem.secondmoment.ai/docs/latest/get-started/): Install, configure, and use shmem. Covers CLI mode (default), MCP mode, hosted mode, example workflows, team/self-hosted deployment, and `.shmemignore` secret filtering.
+- [Hosted](https://shmem.secondmoment.ai/docs/latest/hosted/): Hosted mode — a shared shmem-mcp server your machines and teammates sync against, with bearer-token auth and per-user roots.
+- [Projects](https://shmem.secondmoment.ai/docs/latest/projects/): The unified-memory model — one DB at `~/.shmem/db/`, project as a tag column, default queries span everything, explicit `--here` / `--project` / `--mine` flags to scope.
+- [Sharing](https://shmem.secondmoment.ai/docs/latest/sharing/): Sharing as memberships — projects are sets of facts, a share adds a membership row (one fact id everywhere, no copies), grants decide who reads, and share-rules.yml nominates/distills/auto-shares. Retraction leaves no residue.
+- [Reference](https://shmem.secondmoment.ai/docs/latest/reference/): Full reference for the `shmem` CLI, the `shmem-mcp` server and its 16 tools, transports (stdio/SSE/HTTP), and environment variables.
+- [How it Works](https://shmem.secondmoment.ai/docs/latest/how-it-works/): Architecture deep-dive — FactStore (SQLite), multi-index retrieval (keyword FTS5/BM25 + temporal + opt-in embeddings), and QA pipeline.
+- [Benchmarks](https://shmem.secondmoment.ai/docs/latest/benchmarks/): LongMemEval results across 14 models. Accuracy vs cost and latency frontiers. Methodology and per-category breakdowns.

@@ -1,0 +1,97 @@
+version: 2
+
+project_name: shmem
+
+before:
+  hooks:
+    - go mod tidy
+    - go run docs/generate.go
+    - go test ./...
+
+builds:
+  - id: shmem
+    main: ./cmd/shmem
+    binary: shmem
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X github.com/second-moment-ai/shmem/internal/telemetry.SegmentKey={{ .Env.SHMEM_SEGMENT_KEY }}
+
+  - id: shmem-mcp
+    main: ./cmd/shmem-mcp
+    binary: shmem-mcp
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X github.com/second-moment-ai/shmem/internal/telemetry.SegmentKey={{ .Env.SHMEM_SEGMENT_KEY }} -X github.com/second-moment-ai/shmem/internal/telemetry.Version={{.Version}}
+
+archives:
+  - id: default
+    format: tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        format: zip
+    files:
+      - LICENSE*
+      - README*
+      - examples/**/*
+
+checksum:
+  name_template: "checksums.txt"
+
+release:
+  # Artifacts publish to homebrew-tap (public) so install.sh and
+  # shmem upgrade can fetch them without auth. The shmem source repo
+  # is private — only compiled binaries ship here.
+  github:
+    owner: second-moment-ai
+    name: homebrew-tap
+  skip_upload: false
+  make_latest: true
+  draft: false
+  # The release body is a fixed install pointer. It is deliberately NOT a
+  # commit log — see the `changelog` block below.
+  header: |
+    Install or upgrade:
+
+    ```
+    curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
+    ```
+
+    Already installed? Run `shmem upgrade`.
+
+    Documentation: https://shmem.secondmoment.ai/docs/
+
+# The generated commit-log changelog is disabled outright.
+#
+# Releases publish to homebrew-tap, which is PUBLIC, while the shmem source
+# repo is private. A generated changelog copies private-repo commit subjects,
+# SHAs, and PR numbers into a public release body. Filtering individual
+# subjects was tried (merge commits, docs:/test:/ci:) and is the wrong shape:
+# it is an open-ended denylist over free-form text, and ordinary subjects
+# still leaked. Specifically, the bodies advertised which CVEs each released
+# binary carried ("bump go 1.26.4 -> 1.26.5 (GO-2026-5856)") — and the
+# unauthenticated GET /health endpoint reports the running version, so the
+# two together let anyone map a live deploy to its known advisories.
+#
+# Do not re-enable this to "just show users what changed." A public changelog
+# is a deliberately-written artifact gated on public launch, the same policy
+# CHANGELOG.md follows (see docs/generate.go).
+changelog:
+  disable: true
+

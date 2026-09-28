@@ -1,0 +1,74 @@
+{
+  "permissions": {
+    "defaultMode": "auto",
+    "allow": [
+      "Bash(*)",
+      "mcp__claude_ai_Slack"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "enableWeakerNetworkIsolation": true,
+    "network": {
+      "allowedDomains": [
+        "github.com",
+        "*.github.com",
+        "*.githubusercontent.com",
+        "shmem.secondmoment.ai",
+        "api.anthropic.com",
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+        "openrouter.ai",
+        "*.amazonaws.com"
+      ],
+      "allowLocalBinding": true
+    },
+    "filesystem": {
+      "allowWrite": [
+        "~/Library/Caches/go-build",
+        "~/repos/shmem-worktrees",
+        "~/.shmem"
+      ]
+    },
+    "excludedCommands": [
+      "open https://*"
+    ]
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shmem hook user-message --caller-agent claude-code",
+            "timeout": 10,
+            "statusMessage": "Saving to memory..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shmem hook tool-use --caller-agent claude-code",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shmem hook response --caller-agent claude-code",
+            "timeout": 10,
+            "statusMessage": "Saving response to memory..."
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,452 @@
+// Package update implements a polite once-per-day version-check nag.
+//
+// On every shmem command invocation, MaybeNotify is called with the
+// running binary's version. It compares against the latest released
+// version cached in ~/.shmem/.update-check.json and prints a small
+// notice to stderr when the binary is behind. If the cache is stale
+// (older than 20h) it spawns a background goroutine to refresh the
+// cache; the refresh result is surfaced on the next invocation, not
+// this one. Network I/O therefore never blocks command latency.
+//
+// Source of truth: the GitHub Releases API for the public homebrew-tap
+// repo (second-moment-ai/homebrew-tap). We use this repo because the
+// main shmem repo is private; the tap is public and goreleaser publishes
+// every release there. The API is unauthenticated and the once-per-20h
+// cadence keeps us well under GitHub's 60 req/hour anonymous limit.
+//
+// Honored opt-outs (any one suppresses the check entirely):
+//   - SHMEM_TELEMETRY=off, or ~/.shmem/telemetry == "off"
+//     (master kill switch; also disables Segment heartbeat)
+//   - SHMEM_NO_UPDATE_CHECK=1 (finer-grained: leaves telemetry alone)
+//   - current version is "dev" or empty (unreleased build)
+//
+// Display is gated separately from the check, and skipped entirely for
+// init/install/hook/docs/version/help/upgrade. On a TTY, a behind binary gets
+// the full multi-line notice on every non-excluded command. When stderr
+// is a pipe — which is every agent-mediated invocation (Claude Code
+// Bash calls, wrappers, CI) — a compact single-line nudge is printed
+// instead, at most once per 24h per machine, so an agent driving shmem
+// learns an upgrade exists without scripts drowning in repeats.
+//
+// The background cache refresh is gated only by the opt-outs above,
+// never by the display rules. This matters: on machines where shmem
+// runs solely under an agent (hooks and piped CLI calls), the old
+// TTY-gated design never even fetched the latest version, so those
+// machines sat releases behind with no state file at all.
+//
+// No identifying information is sent. The fetch is anonymous (no auth,
+// no anonymousId, no machine fingerprint).
+package update
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mattn/go-isatty"
+
+	"github.com/second-moment-ai/shmem/internal/telemetry"
+)
+
+// releasesAPIURL is the GitHub API endpoint for the latest release in
+// the public homebrew-tap repo. Returns JSON with a "tag_name" field
+// (e.g. "v0.2.25"). Unauthenticated; 60 req/hour limit is fine for
+// a once-per-20h background check. A var so tests can point it at an
+// unroutable address and stay hermetic.
+var releasesAPIURL = "https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest"
+
+const (
+	// tapReleasesURL is the public download surface for users who want
+	// to grab a tarball manually.
+	tapReleasesURL = "https://github.com/second-moment-ai/homebrew-tap/releases"
+
+	stateFileName = ".update-check.json"
+	// minCheckGap matches telemetry.Heartbeat's 20h cadence — one
+	// network call per ~day per machine, regardless of how many
+	// shmem invocations happen in between.
+	minCheckGap = 20 * time.Hour
+	// minNudgeGap rate-limits the single-line non-TTY nudge. Agent
+	// sessions can invoke shmem dozens of times an hour; one line per
+	// day is enough for the agent to notice and relay.
+	minNudgeGap = 24 * time.Hour
+	httpTimeout = 3 * time.Second
+)
+
+type cachedState struct {
+	LastCheck     time.Time `json:"last_check"`
+	LatestVersion string    `json:"latest_version"`
+	// LastNudge is when the non-TTY (agent-facing) nudge last printed.
+	// The TTY notice is deliberately not rate-limited — a human at a
+	// terminal sees it only when they run a command anyway.
+	LastNudge time.Time `json:"last_nudge,omitempty"`
+}
+
+// MaybeNotify is the only public entry point. It prints a notice when
+// the running binary is behind the cached latest release and
+// (independently) kicks off a background refresh when the cache is
+// stale. Both branches are best-effort: any error along either path is
+// silently swallowed.
+//
+// currentVersion is the build-tagged version (e.g. "v0.2.10"; may carry
+// a trailing " (commit)" — stripped during comparison).
+//
+// calledCmd is the resolved cobra command name (root.CalledAs returns
+// "" for the root command itself, which we treat as a no-op surface).
+//
+// stderr is the writer the notice prints to; pass os.Stderr in
+// production. Tests pass a *os.File backed by a pipe so we can capture.
+func MaybeNotify(currentVersion string, stderr io.Writer, calledCmd string) {
+	if !shouldCheck(currentVersion) {
+		return
+	}
+	state, _ := readState()
+	behind := state.LatestVersion != "" && compareVersions(currentVersion, state.LatestVersion) < 0
+	if behind && displayAllowed(calledCmd) {
+		if isTTY(stderr) {
+			printNotice(stderr, currentVersion, state.LatestVersion)
+		} else if time.Since(state.LastNudge) >= minNudgeGap {
+			// Non-TTY: agent-mediated invocation, pipe, or CI. One
+			// compact line, at most once per day. Best-effort state
+			// write; losing it to a race just means one extra line.
+			printAgentNudge(stderr, currentVersion, state.LatestVersion)
+			state.LastNudge = time.Now().UTC()
+			_ = writeState(state)
+		}
+	}
+	if time.Since(state.LastCheck) >= minCheckGap {
+		// Background refresh; the result lands in the state file
+		// for the next invocation. We deliberately don't wait for
+		// it — adding 0-3s of latency to every shmem command for a
+		// nice-to-have nag is the wrong trade.
+		refreshers.Add(1)
+		go func() {
+			defer refreshers.Done()
+			refreshLatest()
+		}()
+	}
+}
+
+// refreshers tracks in-flight background refresh goroutines. Production
+// code never waits on it (process exit abandons a refresh by design);
+// tests drain it at test boundaries because a leaked refresh resolves
+// $HOME when it runs and would write stale state into a later test's
+// scratch home.
+var refreshers sync.WaitGroup
+
+// shouldCheck gates the version check itself — the explicit opt-outs
+// and unreleased builds, nothing else. Display is gated separately so
+// that machines used only through agents and hooks still refresh the
+// cache.
+func shouldCheck(currentVersion string) bool {
+	if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" {
+		return false
+	}
+	// Master kill switch — if the user opted out of telemetry, also
+	// suppress the version check. They explicitly said "no phone
+	// home"; the GitHub release fetch is also a phone home.
+	if !telemetry.Enabled() {
+		return false
+	}
+	if currentVersion == "" || currentVersion == "dev" {
+		return false
+	}
+	return true
+}
+
+// displayAllowed reports whether a notice may print for this command.
+// Self-referential or noise-prone commands stay silent:
+//
+// init/install: the user is mid-setup; nagging them to upgrade a
+// binary they just installed is rude.
+// hook: runs as a subprocess of every Claude Code turn; must stay
+// silent to avoid spamming the agent. (The background refresh still
+// runs on hook invocations — display and check are independent.)
+// docs/version/help: informational; the user isn't doing work.
+// upgrade: the just-upgraded process is still the pre-upgrade build, so
+// a notice here reports a stale current version and nags the user to
+// install the release they just installed.
+func displayAllowed(calledCmd string) bool {
+	switch calledCmd {
+	case "init", "install", "hook", "docs", "version", "help", "upgrade", "":
+		return false
+	}
+	return true
+}
+
+func isTTY(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && isatty.IsTerminal(f.Fd())
+}
+
+func readState() (cachedState, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return cachedState{}, err
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".shmem", stateFileName))
+	if err != nil {
+		return cachedState{}, err
+	}
+	var s cachedState
+	if err := json.Unmarshal(data, &s); err != nil {
+		return cachedState{}, err
+	}
+	return s, nil
+}
+
+// writeState persists the state atomically: temp file + rename. A plain
+// WriteFile here gets torn in practice — the refresh goroutine is never
+// waited on, and a capture-hook process exiting mid-write leaves a
+// 0-byte state file (observed in the wild) that reads as zero state
+// forever after, so the cache never heals and every invocation
+// re-spawns the refresh.
+func writeState(s cachedState) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, ".shmem")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, stateFileName+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, stateFileName))
+}
+
+// RecordCheck stamps a successfully-determined latest version into the
+// cached state, exactly as the background refresh would. Callers that
+// fetch the latest release themselves (e.g. `admin status`'s live probe)
+// use it so one probe heals an empty or torn cache for every other
+// surface — the nudge, the MCP get_stats notice.
+func RecordCheck(latest string) {
+	state, _ := readState()
+	state.LastCheck = time.Now().UTC()
+	state.LatestVersion = latest
+	_ = writeState(state)
+}
+
+func refreshLatest() {
+	// Stamp the attempt before fetching, not after. This goroutine is
+	// never waited on, and short-lived processes (the capture hook
+	// especially, which fires every agent turn) can exit mid-fetch; if
+	// the stamp only landed on completion, every one of those
+	// invocations would start a fresh network call — a request per
+	// agent turn against GitHub's 60/hour anonymous limit. Stamping up
+	// front bounds it to one attempt per minCheckGap no matter what;
+	// LatestVersion just waits for the first invocation that lives the
+	// ~half second the fetch takes.
+	state, _ := readState()
+	state.LastCheck = time.Now().UTC()
+	_ = writeState(state)
+
+	tag, err := fetchLatestFromAPI()
+	if err != nil {
+		return
+	}
+	state, _ = readState()
+	state.LatestVersion = tag
+	_ = writeState(state)
+}
+
+// fetchLatestFromAPI calls the GitHub Releases API and returns the
+// latest tag_name (e.g. "v0.2.25"). The tap repo is public so no auth
+// is required.
+func fetchLatestFromAPI() (string, error) {
+	client := &http.Client{Timeout: httpTimeout}
+	req, err := http.NewRequest("GET", releasesAPIURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "shmem-update-check")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch releases API: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("fetch releases API: HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return "", fmt.Errorf("read releases API: %w", err)
+	}
+	return parseReleaseTag(body)
+}
+
+// parseReleaseTag extracts the "tag_name" field from a GitHub Releases
+// API JSON response. Returns a v-prefixed tag (e.g. "v0.2.25").
+func parseReleaseTag(body []byte) (string, error) {
+	var r struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		return "", fmt.Errorf("parse releases JSON: %w", err)
+	}
+	if r.TagName == "" {
+		return "", fmt.Errorf("releases API returned empty tag_name")
+	}
+	tag := r.TagName
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	return tag, nil
+}
+
+// printAgentNudge is the non-TTY form of the notice: a single line an
+// agent reading piped stderr can notice and relay to its user, compact
+// enough not to pollute scripts and CI logs (and rate-limited to once
+// per minNudgeGap by the caller).
+func printAgentNudge(w io.Writer, current, latest string) {
+	fmt.Fprintf(w, "shmem %s installed, %s available — run 'shmem upgrade' (daily notice; silence: SHMEM_NO_UPDATE_CHECK=1)\n",
+		trimVersion(current), latest)
+}
+
+func printNotice(w io.Writer, current, latest string) {
+	fmt.Fprintf(w, "\nshmem %s → %s available\n", trimVersion(current), latest)
+	fmt.Fprintln(w, "Upgrade: shmem upgrade")
+	fmt.Fprintf(w, "  or:    %s/tag/%s\n", tapReleasesURL, latest)
+	fmt.Fprintln(w, "(silence: SHMEM_NO_UPDATE_CHECK=1)")
+}
+
+// InstalledViaBrew returns true if the running executable lives under a
+// Homebrew prefix on macOS (Apple Silicon or Intel) or Linuxbrew.
+func InstalledViaBrew() bool {
+	return installedViaBrew()
+}
+
+// CompareVersions is the public form of the version-comparator used
+// by MaybeNotify. Returns -1/0/+1 if a is older/equal/newer than b.
+// Pre-release suffixes are ignored (compares on major.minor.patch only).
+func CompareVersions(a, b string) int {
+	return compareVersions(a, b)
+}
+
+// CachedStatus reports the latest release recorded by the background
+// update check and whether currentVersion is behind it. It reads only
+// the on-disk state file — never the network — so it is safe on hot
+// paths (MCP tool handlers, status lines). latest is "" when no check
+// has completed on this machine yet.
+func CachedStatus(currentVersion string) (latest string, behind bool) {
+	state, _ := readState()
+	if state.LatestVersion == "" {
+		return "", false
+	}
+	return state.LatestVersion, compareVersions(currentVersion, state.LatestVersion) < 0
+}
+
+// FetchLatestVersion performs a fresh HTTP GET against the GitHub
+// Releases API and returns the latest released version as a "vX.Y.Z"
+// string. Bypasses the once-per-day cache used by MaybeNotify — callers
+// (e.g. `shmem upgrade`) want the current truth.
+func FetchLatestVersion() (string, error) {
+	return fetchLatestFromAPI()
+}
+
+// installedViaBrew returns true if the running executable lives under a
+// Homebrew prefix on macOS (Apple Silicon or Intel) or Linuxbrew.
+// Symlinks are resolved because `brew install` puts the real binary in
+// Cellar/ and symlinks it into bin/.
+func installedViaBrew() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		resolved = exe
+	}
+	prefixes := []string{
+		"/opt/homebrew/",              // Apple Silicon
+		"/usr/local/Cellar/",          // Intel macOS
+		"/usr/local/Homebrew/",        // Intel macOS (older layout)
+		"/home/linuxbrew/.linuxbrew/", // Linuxbrew
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(resolved, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// trimVersion strips a trailing " (commit)" suffix that Execute appends
+// when a commit hash is present, so the notice reads "v0.2.6 → v0.2.10"
+// not "v0.2.6 (abc1234) → v0.2.10".
+func trimVersion(v string) string {
+	if i := strings.Index(v, " "); i >= 0 {
+		return v[:i]
+	}
+	return v
+}
+
+// compareVersions returns -1/0/+1 if a is older/equal/newer than b.
+// Leading "v" and trailing " (...)" are stripped. Pre-release suffixes
+// (-rc1, -beta) are ignored — we compare on major.minor.patch only.
+// This is sufficient for the nag's purpose; we are not implementing
+// full semver.
+func compareVersions(a, b string) int {
+	pa, pb := versionParts(a), versionParts(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1
+		}
+		if pa[i] > pb[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
+func versionParts(s string) [3]int {
+	s = trimVersion(s)
+	s = strings.TrimPrefix(s, "v")
+	// Strip pre-release / build suffixes at the first non-digit-dot.
+	cleaned := strings.Builder{}
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || r == '.' {
+			cleaned.WriteRune(r)
+		} else {
+			break
+		}
+	}
+	var out [3]int
+	for i, p := range strings.SplitN(cleaned.String(), ".", 3) {
+		if i >= 3 {
+			break
+		}
+		n := 0
+		for _, r := range p {
+			if r >= '0' && r <= '9' {
+				n = n*10 + int(r-'0')
+			}
+		}
+		out[i] = n
+	}
+	return out
+}

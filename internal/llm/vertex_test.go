@@ -1,0 +1,136 @@
+package llm
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"golang.org/x/oauth2"
+)
+
+func TestVertexFamily(t *testing.T) {
+	cases := map[string]string{
+		"claude-haiku-4-5-20251001": "anthropic",
+		"Claude-Opus-4-8":           "anthropic", // case-insensitive
+		"gemini-2.5-flash":          "gemini",
+		"gemini-2.5-pro":            "gemini",
+		"":                          "gemini", // default family
+		"llama-3.1-70b":             "gemini", // non-claude → gemini encoder
+	}
+	for model, want := range cases {
+		if got := vertexFamily(model); got != want {
+			t.Errorf("vertexFamily(%q) = %q, want %q", model, got, want)
+		}
+	}
+}
+
+// NewVertexLLM must fail fast with a clear error when no GCP project is
+// configured — before it ever reaches credential resolution, so the message
+// points at the right fix regardless of ADC state.
+func TestNewVertexLLM_NoProject(t *testing.T) {
+	t.Setenv("SHMEM_VERTEX_PROJECT", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+
+	_, err := NewVertexLLM("gemini-2.5-flash", 100, "", "")
+	if err == nil {
+		t.Fatal("expected an error when no GCP project is set, got nil")
+	}
+	if !strings.Contains(err.Error(), "SHMEM_VERTEX_PROJECT") {
+		t.Errorf("error should name SHMEM_VERTEX_PROJECT, got: %v", err)
+	}
+}
+
+// The Gemini-on-Vertex path reuses GeminiLLM.call but must hit the regional
+// aiplatform endpoint (project/location in the path, no ?key=) and carry a GCP
+// bearer token. Construct the struct directly to inject a static token source,
+// bypassing ADC.
+func TestGeminiLLM_VertexEndpointAndAuth(t *testing.T) {
+	var gotPath, gotAuth, gotKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotKey = r.URL.Query().Get("key")
+		_, _ = w.Write([]byte(`{
+			"candidates": [{
+				"content": {
+					"parts": [{"text": "  hi from vertex  "}]
+				}
+			}]
+		}`))
+	}))
+	defer srv.Close()
+
+	g := &GeminiLLM{
+		Model:          "gemini-2.5-flash",
+		MaxTokens:      100,
+		MaxRetries:     2,
+		client:         &http.Client{},
+		tokenSource:    oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test-token"}),
+		vertexProject:  "my-proj",
+		vertexLocation: "us-central1",
+		BaseURL:        srv.URL, // stand in for the regional aiplatform host
+	}
+	g.BaseLLM = BaseLLM{Call: g.call, SummaryChunkSize: 25, SummaryTruncate: 200}
+
+	got, err := g.Generate("ping")
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if got != "hi from vertex" {
+		t.Errorf("got %q, want trimmed canned response", got)
+	}
+
+	wantPath := "/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
+	if gotPath != wantPath {
+		t.Errorf("request path = %q, want %q", gotPath, wantPath)
+	}
+	if gotAuth != "Bearer test-token" {
+		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer test-token")
+	}
+	if gotKey != "" {
+		t.Errorf("Vertex must not send an ?key= API key, got %q", gotKey)
+	}
+
+	// identity() must report the vertex provider so error remediation points
+	// at the right console/env vars.
+	if id := g.identity(); id.provider != "vertex" {
+		t.Errorf("identity().provider = %q, want vertex", id.provider)
+	}
+}
+
+// TestGeminiLLM_RequestIncludesRole pins the fix for the Vertex 400 "Please
+// use a valid role" — every content sent must carry role:"user". Vertex's
+// generateContent rejects a roleless content; AI Studio tolerated it, which is
+// why the original httptest (a permissive stub) missed the bug. This asserts on
+// the actual outgoing body so it can't regress on either provider.
+func TestGeminiLLM_RequestIncludesRole(t *testing.T) {
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	g, err := NewGeminiLLM("test-model", "test-key", 100)
+	if err != nil {
+		t.Fatalf("NewGeminiLLM: %v", err)
+	}
+	g.BaseURL = srv.URL
+	if _, err := g.Generate("ping"); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	var req geminiRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("unmarshal request body: %v", err)
+	}
+	if len(req.Contents) == 0 {
+		t.Fatal("request had no contents")
+	}
+	if req.Contents[0].Role != "user" {
+		t.Errorf("contents[0].role = %q, want \"user\" (Vertex 400s without it)", req.Contents[0].Role)
+	}
+}

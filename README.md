@@ -1,0 +1,230 @@
+# shmem
+
+Long-term memory for LLMs. Ask questions about past conversations and get grounded answers.
+
+```
+You: "When did I last go to the dentist?"
+
+shmem: "You visited the dentist on March 15th for a routine cleaning.
+        They recommended scheduling a follow-up in 6 months."
+```
+
+shmem stores every conversation turn as a fact, indexes it for fast retrieval, and answers natural language questions with a grounded QA pipeline — no hallucination, because every answer is backed by stored facts.
+
+## Results
+
+**96.2% QA accuracy** on [LongMemEval](https://arxiv.org/abs/2410.10813) — 500
+questions, 50 max facts, judged by Claude Sonnet 5 (run 2026-09-14, Claude Fable 5.1).
+
+Twenty-four models were measured on the same retrieved facts, so the comparison
+isolates reasoning over context rather than retrieval quality. Retrieval itself is
+keyword + temporal (no LLM calls during search). Full leaderboard, per-question-type
+breakdown, and accuracy-vs-cost frontiers: **[benchmarks](https://shmem.secondmoment.ai/docs/latest/benchmarks/)**.
+
+Those numbers are regenerated from the run data on every refresh — the benchmarks
+page is the source, not this README.
+
+## Key properties
+
+- **LLM-native**: Uses LLM calls for semantic operations (summarization, QA). No vector database or embedding service required — default retrieval is keyword (FTS5/BM25) + temporal recency. A dense-embedding index exists as an optional extra, off by default.
+- **Single binary**: Go, zero runtime dependencies, cross-platform.
+- **CLI-first, MCP-capable**: `shmem ask` and `shmem query` are first-class for clients with shell access (Claude Code, Gemini CLI). An MCP server with 36 tools covers clients without shell access (Claude Desktop, Cursor) and remote/hosted deployments.
+- **Fast**: SQLite-backed storage. Sub-millisecond recall on 6K facts. Batch insert 1K facts in 17ms.
+- **Scalable**: Direct scoring below 10K facts for optimal accuracy; capped index-based retrieval above that.
+
+## Install
+
+```bash
+# macOS / Linux
+brew install second-moment-ai/tap/shmem
+```
+
+Or download the latest release tarball for your platform:
+
+```bash
+tar xzf shmem_*.tar.gz
+cp shmem_*/shmem shmem_*/shmem-mcp /usr/local/bin/   # or anywhere on your PATH
+```
+
+Or build from source:
+
+```bash
+git clone https://github.com/second-moment-ai/shmem && cd shmem
+make install    # installs to $GOPATH/bin
+```
+
+## Getting started
+
+Two commands set up everything for Claude Code:
+
+```bash
+cd your-project
+shmem init                          # configure hooks + memory rules (CLI mode, default)
+shmem import --from claude-code     # import existing Claude Code conversations (optional)
+```
+
+`shmem init` defaults to CLI mode: your agent calls `shmem ask` / `shmem query` via Bash, and hooks in `.claude/settings.json` auto-save every turn. No MCP server involved. The import step pulls in your existing conversation history from `~/.claude/projects/`, so shmem is useful immediately — no need to wait for new conversations.
+
+If you're using a client without shell access (Claude Desktop, Cursor) or connecting to a remote server, use one of:
+
+```bash
+shmem init --mcp        # configure a local MCP server (stdio) for Desktop/Cursor
+shmem init --hosted     # connect to a remote shmem server (prompts for URL + token)
+```
+
+**First-run note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database — so `shmem ask "..."` searches across everything by default. Use `--here` to scope to your current directory's project, `--project NAME` to scope to any tag, or `--mine` to filter to facts you authored. After `shmem import --from claude` you'll have years of agent context queryable in seconds. See [docs/site/content/projects.md](docs/site/content/projects.md) for the full model.
+
+For detailed setup options (local Ollama, Anthropic API, team server), see [**Get Started**](docs/site/content/get-started.md).
+
+## CLI
+
+The primary interface for Claude Code and other shell-capable clients:
+
+```bash
+shmem ask "When did I last have coffee?"               # Ask a question (QA pipeline)
+shmem ask -v "What have I been working on?"            # Verbose: shows timing + fact count
+shmem query coffee -n 5                                # Search memories (multi-index retrieval)
+shmem query -s user --full                             # Filter by source, show full content
+shmem query --since 7d "deployment"                    # Time-filtered search
+shmem add "I had coffee with Sarah today"              # Add a memory (user source)
+shmem add --source llm "User prefers dark mode"        # Add with explicit source tag
+shmem query --ids "old mistake" | shmem delete --stdin # Delete matching facts
+shmem admin status                                     # Project, fact count, setup check
+shmem admin project list                               # List memory projects
+shmem admin project share my-app -g alice/team -p rw   # Share a project with a group
+shmem admin group create team                          # Create a group
+shmem admin group invite alice/team bob                # Invite a user
+shmem import --from files --project notes ~/notes/     # Import a directory of files
+```
+
+See [docs/site/content/reference.md](docs/site/content/reference.md) for the full command reference.
+
+## MCP server
+
+For clients without shell access (Claude Desktop, Cursor) or for remote/team deployments, `shmem-mcp` exposes 36 tools over stdio or HTTP. The core set:
+
+| Tool | Description |
+|------|-------------|
+| `add_memory` | Store a fact with source (user, llm, tool) and optional caller identity |
+| `recall_memory` | Search for facts by keyword relevance, with optional caller/source filters |
+| `ask_memory` | Grounded QA — retrieves facts, formats context, generates a synthesized answer |
+| `delete_memory` | Delete facts by ID |
+| `get_stats` | Fact count, index sizes, operation counts |
+| `list_sources` | Count facts by source type |
+| `list_projects` | List all memory projects |
+| `current_project` | Get the active project name and path |
+| `whoami` | The account identity your token authenticates as (what shares are authorized against) |
+| `create_group` | Create a group for project sharing |
+| `delete_group` | Delete a group you own |
+| `invite_to_group` | Invite a user to your group |
+| `accept_invitation` | Accept a pending group invitation |
+| `list_groups` | List your groups and pending invitations |
+| `share_project` | Share a project with a group (read or read-write) |
+| `unshare_project` | Remove group access from a project |
+| `list_shared_projects` | List projects shared with you |
+
+`shmem init --mcp` writes a `.mcp.json` like this for stdio:
+
+```json
+{
+  "mcpServers": {
+    "shmem": {
+      "command": "shmem-mcp",
+      "env": {
+        "SHMEM_PROJECT": "my-project",
+        "SHMEM_QA_PROVIDER": "anthropic",
+        "SHMEM_CALLER_AGENT": "claude-desktop"
+      }
+    }
+  }
+}
+```
+
+API keys go in `~/.shmem/.env`, not in `.mcp.json`. Caller identity
+(`SHMEM_CALLER_USER`) also lives in `~/.shmem/.env` — `shmem init` writes it
+there, so a committed `.mcp.json` doesn't stamp one developer's identity on
+everyone else's facts. For HTTP transports (`--transport sse` or `--transport streamable-http`) set `SHMEM_API_KEY` for bearer token auth. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
+
+## How it works
+
+```
+┌────────────────────────────────────────────────┐
+│             MCP / CLI Interface                │
+│    (add_memory, recall_memory, ask_memory)     │
+└───────────────────┬────────────────────────────┘
+                    │
+┌───────────────────▼────────────────────────────┐
+│                MemoryDB                        │
+│   (coordinates storage + indexes + QA pipeline)│
+└───────────────────┬────────────────────────────┘
+                    │
+       ┌────────────┼────────────┐
+       │            │            │
+┌──────▼──────┐ ┌───▼───┐ ┌─────▼───────┐
+│KeywordIndex │ │Tempor.│ │EmbeddingIdx │
+│(FTS5, BM25) │ │ Index │ │ (opt-in)    │
+│             │ │       │ │             │
+└─────────────┘ └───────┘ └─────────────┘
+                    │
+┌───────────────────▼────────────────────────────┐
+│             FactStore (SQLite)                 │
+│        (WAL mode, pure Go, no CGO)             │
+└────────────────────────────────────────────────┘
+```
+
+**Retrieval**: For databases under 10K facts, all facts are scored directly (sub-millisecond). For larger databases, retrieval uses the persisted keyword (FTS5/BM25) and temporal indexes, plus the optional dense-embedding index when enabled.
+
+**Embeddings are optional and off by default.** A fresh install runs keyword + temporal retrieval only — that's the intended zero-config setup, not a broken one. Enable the embedding index by setting `SHMEM_EMBED_MODEL` (and `SHMEM_EMBED_PROVIDER=ollama` or `openai` if your QA/LLM provider has no embeddings API, e.g. `anthropic`). `shmem admin status` reports the index's state on its `Embeds:` line.
+
+**QA pipeline** (`ask_memory`): Classifies the question type (temporal, knowledge-update, multi-session, etc.), retrieves relevant facts, formats them with timestamps and session structure, then generates a grounded answer using a type-specific prompt.
+
+## Configuration
+
+| Variable | Description | Default |
+|---|---|---|
+| `SHMEM_DEFAULT_PROJECT` | Project tag stamped on writes when no `.shmem/project` marker is found in cwd's walk-up. | — |
+| `SHMEM_PROJECT` | **Deprecated for the `shmem` CLI** — replaced by `SHMEM_DEFAULT_PROJECT` (or a `.shmem/project` marker). Still the canonical config mechanism for `shmem-mcp` server instances in `.mcp.json`. | — |
+| `SHMEM_ROOT` | Root data directory | `~/.shmem` |
+| `SHMEM_LLM_PROVIDER` | `ollama`, `anthropic`, `openai`, `gemini`, or `mock` | `ollama` |
+| `SHMEM_LLM_MODEL` | Model for routing/summarization | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
+| `SHMEM_QA_PROVIDER` | Override provider for QA synthesis | same as `SHMEM_LLM_PROVIDER` |
+| `SHMEM_QA_MODEL` | Override model for QA synthesis | same as `SHMEM_LLM_MODEL` |
+| `SHMEM_EMBED_MODEL` | Enable the **opt-in** dense-embedding index by naming an embedding model (e.g. `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Unset = embeddings off (the default). | — (off) |
+| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `ollama` or `openai`. Required when the QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …). | falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
+| `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
+| `SHMEM_OPENAI_BASE_URL` | Base URL for OpenAI-compatible APIs (Together AI, Groq, etc.) | `https://api.openai.com/v1` |
+| `SHMEM_NO_MODEL_PROBE` | Disable the live provider model-list lookup used for model verification and replacement suggestions | unset (probing on) |
+| `ANTHROPIC_API_KEY` | Anthropic API key | — |
+| `SHMEM_ANTHROPIC_KEY` | Alternative Anthropic key (avoids env var collisions) | — |
+| `OPENAI_API_KEY` | OpenAI API key | — |
+| `SHMEM_OPENAI_API_KEY` | Alternative OpenAI key | — |
+| `GEMINI_API_KEY` | Google Gemini API key | — |
+| `SHMEM_GEMINI_API_KEY` | Alternative Gemini key | — |
+| `SHMEM_API_KEY` | Bearer token for HTTP transports | — |
+| `SHMEM_KEYS_FILE` | Path to multi-user keys file | `~/.shmem/keys.json` |
+| `SHMEM_CALLER_USER` | Caller identity (user) | — |
+| `SHMEM_CALLER_AGENT` | Caller identity (agent) | — |
+
+The MCP server supports three transports: `--transport stdio` (default), `--transport sse`, and `--transport streamable-http`. HTTP transports bind to `--host` / `--port` (default `127.0.0.1:8705`). Set `SHMEM_API_KEY` for bearer token auth on HTTP transports.
+
+## Development
+
+```bash
+make build             # Build bin/shmem and bin/shmem-mcp
+make test              # Run all tests
+make install           # Install to $GOPATH/bin
+go test -bench=. -benchmem ./internal/store/ ./benchmarks/  # Benchmarks
+```
+
+## License
+
+Copyright 2026 Second Moment AI, Inc.
+
+Licensed under the Apache License, Version 2.0. You may obtain a copy of the
+License at [http://www.apache.org/licenses/LICENSE-2.0](http://www.apache.org/licenses/LICENSE-2.0),
+or see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Third-party dependencies are all permissive (Apache-2.0, MIT, BSD-3-Clause);
+the full inventory is in [licenses.csv](licenses.csv).
+
+For licensing inquiries: legal@secondmoment.ai

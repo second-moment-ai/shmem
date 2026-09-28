@@ -1,0 +1,1293 @@
+// Package benchmarks — Multi-model LongMemEval study.
+//
+// Runs the LongMemEval QA benchmark across multiple LLM providers/models,
+// producing per-model JSON results for accuracy vs latency comparison.
+//
+// Usage:
+//
+//	go test -v -timeout 0 ./benchmarks/ -run TestLongMemEvalStudy
+//
+// Configuration via benchmarks/study_config.json (see StudyConfig).
+// Each model's results are saved to results/study/<model_name>.json with
+// resume support — already-answered questions are skipped on restart.
+package benchmarks
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	anthropic "github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// judgeModel is the single source of truth for which model judges QA answers,
+// used by both the sync and batch paths. Previously hardcoded separately in
+// three places (sync judge LLM, batch judge request's Model, batch judge
+// request's Temperature check) — that duplication is exactly what caused the
+// judge-temperature bug (2026-07-21): the Temperature check was accidentally
+// wired to the QA model instead of this one. One constant, one place to
+// change it.
+//
+// claude-sonnet-5 chosen over claude-haiku-4-5 (2026-07-21): more capable,
+// and already on Anthropic's temperature deny-list (rejects explicit
+// temperature outright), so we never attempt to set it — sidesteps the whole
+// class of "did we send the right temperature to the judge" bugs rather than
+// just fixing this instance of it. Verified empirically stable: two
+// independent judge passes over the same 500 answers agreed 499/500 (99.8%),
+// vs. GPT-4o (the LongMemEval paper's own judge) at 98.0% self-agreement on
+// the same test.
+const judgeModel = "claude-sonnet-5"
+
+// --- Study configuration ---
+
+type StudyConfig struct {
+	MaxFacts     int          `json:"max_facts"`
+	MaxQuestions int          `json:"max_questions"` // 0 = all questions
+	Concurrency  int          `json:"concurrency"`   // default parallel QA+judge workers (0 = 1)
+	OutputDir    string       `json:"output_dir"`
+	Models       []ModelEntry `json:"models"`
+}
+
+type ModelEntry struct {
+	Name        string                 `json:"name"`        // human-readable name (used in output filename)
+	Provider    string                 `json:"provider"`    // "anthropic", "openai", "gemini", "ollama"
+	Model       string                 `json:"model"`       // model ID for the provider
+	BaseURL     string                 `json:"base_url"`    // for openai-compatible providers
+	APIKey      string                 `json:"api_key"`     // env var name (e.g., "OPENAI_API_KEY")
+	MaxRPM      int                    `json:"max_rpm"`     // optional: max requests per minute (0 = unlimited)
+	Concurrency int                    `json:"concurrency"` // per-model override (0 = use StudyConfig default)
+	Batch       bool                   `json:"batch"`       // use Anthropic Batch API (50% cheaper, Anthropic only)
+	ExtraBody   map[string]interface{} `json:"extra_body"`  // extra fields in LLM request (e.g., OpenRouter provider routing)
+	// MaxTokens overrides the QA call's max_tokens budget (0 = use the
+	// harness default). Reasoning-capable models called through an
+	// OpenAI-compatible endpoint (Together/OpenRouter) bill and count
+	// reasoning tokens against this SAME budget — unlike Anthropic's
+	// extended thinking, which has a separate allocation — so a model with
+	// long reasoning traces can exhaust the budget before emitting any
+	// final-answer text, silently producing an empty generated_answer.
+	// Confirmed live 2026-07-21: qwen3.5-397b-a17b returned empty answers on
+	// 22.6% of questions at the 2048 default; every other sync/reasoning
+	// model in the same study showed a smaller but nonzero rate (3-10%).
+	MaxTokens int `json:"max_tokens"`
+}
+
+// --- Per-model output ---
+
+type StudyModelResult struct {
+	ModelName       string                     `json:"model_name"`
+	Provider        string                     `json:"provider"`
+	ModelID         string                     `json:"model_id"`
+	OverallAccuracy float64                    `json:"overall_accuracy"`
+	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
+	TotalTimeS      float64                    `json:"total_time_s"`
+	ByType          map[string]StudyTypeResult `json:"by_type"`
+	PerQuestion     []StudyQuestionResult      `json:"per_question"`
+}
+
+type StudyTypeResult struct {
+	Count        int     `json:"count"`
+	Accuracy     float64 `json:"accuracy"`
+	AvgLatencyMs float64 `json:"avg_latency_ms"`
+}
+
+type StudyQuestionResult struct {
+	QuestionID      string  `json:"question_id"`
+	QuestionType    string  `json:"question_type"`
+	GroundTruth     string  `json:"ground_truth"`
+	GeneratedAnswer string  `json:"generated_answer"`
+	QACorrect       bool    `json:"qa_correct"`
+	QALatencyMs     float64 `json:"qa_latency_ms"`
+	JudgeLatencyMs  float64 `json:"judge_latency_ms"`
+	Recall          float64 `json:"recall"`
+}
+
+// shmemOffMode reports whether the harness should bypass retrieval and pass
+// empty context to the QA model. Used to compute the shmem-off baseline:
+// "what does Claude score on LongMemEval with NO memory at all?"
+//
+// Set SHMEM_TEST_STUDY_NO_CONTEXT=1 to enable. The model still sees the question,
+// the question date, and the standard QA system prompt — only the retrieved
+// facts slot is empty. This isolates "value of retrieval" from "value of the
+// QA prompt / scoring harness."
+func shmemOffMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_NO_CONTEXT")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// --- Prebuilt DB cache ---
+
+type prebuiltDB struct {
+	DBPath   string
+	NumFacts int
+}
+
+// buildAllDBs creates a MemoryDB for each question (model-independent, uses MockLLM).
+func buildAllDBs(t *testing.T, items []longMemEvalItem) []prebuiltDB {
+	t.Logf("Pre-building %d MemoryDBs...", len(items))
+	start := time.Now()
+
+	result := make([]prebuiltDB, len(items))
+	for i, item := range items {
+		tmpDir := t.TempDir()
+		config := db.DefaultMemoryConfig()
+		config.FullScanThreshold = 10000
+
+		memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), config)
+		if err != nil {
+			t.Fatalf("Create MemoryDB for q%d: %v", i, err)
+		}
+
+		factCount := 0
+		for si, sessionID := range item.HaystackSessionIDs {
+			if si >= len(item.HaystackSessions) || si >= len(item.HaystackDates) {
+				break
+			}
+			session := item.HaystackSessions[si]
+			timestamp := parseLMEDate(item.HaystackDates[si])
+
+			for turnIdx, turn := range session {
+				content := fmt.Sprintf("[%s] %s", turn.Role, turn.Content)
+				source := types.SourceUser
+				if turn.Role == "assistant" {
+					source = types.SourceLLM
+				}
+				metadata := map[string]string{
+					"session_id": sessionID,
+					"turn_idx":   fmt.Sprintf("%d", turnIdx),
+				}
+				if _, err := memDB.Insert(content, source, timestamp, metadata); err != nil {
+					t.Fatalf("Insert q%d: %v", i, err)
+				}
+				factCount++
+			}
+		}
+
+		if err := memDB.Save(); err != nil {
+			t.Fatalf("Save q%d: %v", i, err)
+		}
+		memDB.Close()
+
+		result[i] = prebuiltDB{DBPath: tmpDir, NumFacts: factCount}
+
+		if (i+1)%100 == 0 {
+			t.Logf("  built %d/%d DBs (%.1fs)", i+1, len(items), time.Since(start).Seconds())
+		}
+	}
+
+	t.Logf("  built %d DBs in %.1fs", len(items), time.Since(start).Seconds())
+	return result
+}
+
+// --- Resume support ---
+
+func loadExistingResults(path string) map[string]StudyQuestionResult {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+
+	var existing StudyModelResult
+	if err := json.Unmarshal(data, &existing); err != nil {
+		return nil
+	}
+
+	results := make(map[string]StudyQuestionResult, len(existing.PerQuestion))
+	for _, q := range existing.PerQuestion {
+		results[q.QuestionID] = q
+	}
+	return results
+}
+
+// --- Main study test ---
+
+func TestLongMemEvalStudy(t *testing.T) {
+	// Load config
+	configPath := os.Getenv("STUDY_CONFIG")
+	if configPath == "" {
+		configPath = "study_config.json"
+		if _, err := os.Stat(configPath); err != nil {
+			configPath = filepath.Join("..", "benchmarks", "study_config.json")
+		}
+	}
+
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("Read study config %s: %v", configPath, err)
+	}
+
+	var cfg StudyConfig
+	if err := json.Unmarshal(configData, &cfg); err != nil {
+		t.Fatalf("Parse study config: %v", err)
+	}
+
+	if cfg.MaxFacts <= 0 {
+		cfg.MaxFacts = 50
+	}
+	if cfg.OutputDir == "" {
+		cfg.OutputDir = "results/study"
+	}
+
+	// Create output dir
+	if err := os.MkdirAll(cfg.OutputDir, 0755); err != nil {
+		t.Fatalf("Create output dir: %v", err)
+	}
+
+	// Load dataset
+	items := loadLongMemEval(t)
+	if cfg.MaxQuestions > 0 && cfg.MaxQuestions < len(items) {
+		t.Logf("Limiting to %d/%d questions", cfg.MaxQuestions, len(items))
+		items = items[:cfg.MaxQuestions]
+	}
+
+	// Pre-build all DBs once — skipped in shmem-off mode (no retrieval needed).
+	var dbs []prebuiltDB
+	if shmemOffMode() {
+		t.Logf("SHMEM_TEST_STUDY_NO_CONTEXT=1: skipping DB prebuild (no retrieval)")
+		dbs = make([]prebuiltDB, len(items))
+	} else {
+		dbs = buildAllDBs(t, items)
+	}
+
+	// Create judge LLM — see the judgeModel constant doc for why.
+	// 1024, not 512: the Sonnet-5 judge auto-engages reasoning on hard
+	// LongMemEval prompts; 512 can be consumed by thinking tokens, producing
+	// an empty/truncated verdict that gets dropped as an error.
+	judgeLLM, err := llm.NewAnthropicLLM(judgeModel, 1024)
+	if err != nil {
+		t.Fatalf("Create judge LLM: %v", err)
+	}
+
+	// Run each model
+	for _, model := range cfg.Models {
+		t.Run(model.Name, func(t *testing.T) {
+			runStudyModel(t, model, items, dbs, judgeLLM, cfg)
+		})
+	}
+
+	// Generate comparison summary
+	generateComparison(t, cfg)
+}
+
+// Design choice: the LongMemEval harness calls qa.FormatContext +
+// qa.BuildPrompt + db.Recall directly instead of qa.Pipeline.Ask, and
+// it never wired qa.Pipeline.Classifier. Keeping the benchmark on the
+// fixed-cap path lets us regression-check production wiring against a
+// stable floor (May 2026 Sonnet 4.6 = 89.0%).
+//
+// A consequence worth stating plainly, because it was easy to misread:
+// this harness never exercised the memory-relevance classifier, so no
+// LongMemEval number has ever measured that gate — including the 93.4%
+// in PR #174, which was read at the time as validating the wiring.
+// Removing the gate likewise cannot move this benchmark; its value here
+// is proving the removal disturbed nothing else.
+// completedOnly filters a pre-allocated, concurrently-written results slice
+// down to entries a goroutine has actually written (QuestionID != ""). It
+// must NOT be replaced with a results[:n] prefix slice: goroutines complete
+// out of order (up to `concurrency` in flight), so an atomic completion
+// COUNT does not guarantee indices [0,n) are all filled — a slow straggler
+// can leave a gap while faster later-index goroutines have already written
+// past it.
+func completedOnly(results []StudyQuestionResult) []StudyQuestionResult {
+	out := make([]StudyQuestionResult, 0, len(results))
+	for _, r := range results {
+		if r.QuestionID != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
+	dbs []prebuiltDB, judgeLLM llm.LLM, cfg StudyConfig) {
+
+	// Resolve API key from env var name
+	apiKey := ""
+	if model.APIKey != "" {
+		apiKey = os.Getenv(model.APIKey)
+		if apiKey == "" {
+			t.Skipf("Skipping %s: env var %s not set", model.Name, model.APIKey)
+		}
+	}
+
+	outputPath := filepath.Join(cfg.OutputDir, model.Name+".json")
+
+	// Resume: load existing results
+	existingResults := loadExistingResults(outputPath)
+	resumeCount := len(existingResults)
+	if resumeCount > 0 {
+		t.Logf("Resuming %s: %d questions already done", model.Name, resumeCount)
+	}
+
+	modelStart := time.Now()
+
+	// Batch API path (Anthropic only)
+	if model.Batch && model.Provider == "anthropic" {
+		runStudyModelBatch(t, model, items, dbs, cfg,
+			outputPath, existingResults, resumeCount, modelStart, apiKey)
+		return
+	}
+
+	// Create QA LLM
+	qaMaxTokens := model.MaxTokens
+	if qaMaxTokens <= 0 {
+		qaMaxTokens = 2048
+	}
+	qaLLM, err := llm.NewLLM(llm.ProviderConfig{
+		Provider:  model.Provider,
+		Model:     model.Model,
+		BaseURL:   model.BaseURL,
+		APIKey:    apiKey,
+		MaxTokens: qaMaxTokens,
+		ExtraBody: model.ExtraBody,
+	})
+	if err != nil {
+		t.Fatalf("Create QA LLM for %s: %v", model.Name, err)
+	}
+
+	// Determine concurrency
+	concurrency := 1
+	if model.Concurrency > 0 {
+		concurrency = model.Concurrency
+	} else if cfg.Concurrency > 0 {
+		concurrency = cfg.Concurrency
+	}
+
+	if concurrency <= 1 {
+		// Sequential path (original behavior)
+		runStudyModelSequential(t, model, items, dbs, qaLLM, judgeLLM, cfg,
+			outputPath, existingResults, resumeCount, modelStart)
+		return
+	}
+
+	// --- Parallel path ---
+	t.Logf("Running %s with concurrency=%d", model.Name, concurrency)
+
+	// Phase 1: Pre-compute retrieval serially (fast, needs MemoryDB per question)
+	type workItem struct {
+		idx         int
+		item        longMemEvalItem
+		facts       []types.Fact
+		recall      float64
+		groundTruth string
+	}
+
+	var work []workItem
+	var skippedResults []StudyQuestionResult
+
+	noCtx := shmemOffMode()
+	if noCtx {
+		t.Logf("  SHMEM_TEST_STUDY_NO_CONTEXT=1: bypassing retrieval, sending empty context to QA")
+	}
+
+	for i, item := range items {
+		if existing, ok := existingResults[item.QuestionID]; ok {
+			skippedResults = append(skippedResults, existing)
+			continue
+		}
+
+		if noCtx {
+			// shmem-off baseline: no retrieval at all. Facts is empty, recall is 0.
+			work = append(work, workItem{
+				idx:         i,
+				item:        item,
+				facts:       nil,
+				recall:      0,
+				groundTruth: item.answerString(),
+			})
+			continue
+		}
+
+		dbConfig := db.DefaultMemoryConfig()
+		dbConfig.FullScanThreshold = 10000
+		memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+		if err != nil {
+			t.Logf("WARN: skip q%d (load failed: %v)", i, err)
+			continue
+		}
+
+		result, recallResult := evaluateRetrieval(memDB, item, cfg.MaxFacts)
+		memDB.Close()
+
+		work = append(work, workItem{
+			idx:         i,
+			item:        item,
+			facts:       recallResult.Facts,
+			recall:      result.Recall,
+			groundTruth: item.answerString(),
+		})
+	}
+
+	t.Logf("  Retrieval done: %d questions to process, %d resumed", len(work), len(skippedResults))
+
+	// Phase 2: Parallel QA + judge
+	results := make([]StudyQuestionResult, len(work))
+	var completed int64
+	var consecutiveFailures int64
+
+	sem := make(chan struct{}, concurrency)
+
+	// Rate limiting: token-bucket style with minimum interval
+	var rateLimiter <-chan time.Time
+	if model.MaxRPM > 0 {
+		interval := time.Minute / time.Duration(model.MaxRPM)
+		rateLimiter = time.Tick(interval)
+		t.Logf("  Rate limiting to %d RPM", model.MaxRPM)
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex // protects incremental saves
+
+	for i, w := range work {
+		if atomic.LoadInt64(&consecutiveFailures) >= 20 {
+			fmt.Fprintf(os.Stderr, "  [%s] ABORTING: 20+ consecutive failures\n", model.Name)
+			break
+		}
+
+		// Rate limit
+		if rateLimiter != nil {
+			<-rateLimiter
+		}
+
+		wg.Add(1)
+		go func(i int, w workItem) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			// QA
+			generated, qaLatency, qaErr := answerQuestion(
+				w.item.Question, w.facts, qaLLM,
+				w.item.QuestionType, w.item.QuestionDate,
+			)
+
+			if qaErr != nil {
+				// Leave results[i] zero-valued. completedOnly filters on
+				// QuestionID != "", so an unwritten slot is simply absent
+				// from the saved file and resume retries it — which is the
+				// point: a scored failure would be permanent. See
+				// answerQuestion's doc comment.
+				atomic.AddInt64(&consecutiveFailures, 1)
+				fmt.Fprintf(os.Stderr, "    [%s] q%d dropped: %v\n", model.Name, w.idx, qaErr)
+				return
+			}
+			atomic.StoreInt64(&consecutiveFailures, 0)
+
+			// Judge
+			correct, _, judgeLatency := llmJudgeAnswer(
+				w.item.Question, generated, w.groundTruth, judgeLLM, w.item.QuestionType,
+			)
+
+			results[i] = StudyQuestionResult{
+				QuestionID:      w.item.QuestionID,
+				QuestionType:    w.item.QuestionType,
+				GroundTruth:     w.groundTruth,
+				GeneratedAnswer: generated,
+				QACorrect:       correct,
+				QALatencyMs:     qaLatency,
+				JudgeLatencyMs:  judgeLatency,
+				Recall:          w.recall,
+			}
+
+			done := atomic.AddInt64(&completed, 1)
+			if done%10 == 0 {
+				// completedOnly filters results by QuestionID != "" rather than
+				// slicing results[:done] — goroutines complete out of order (up
+				// to `concurrency` in flight), so the atomic completion COUNT
+				// does not guarantee indices [0,done) are all filled. A slow
+				// straggler can leave a gap (zero-value placeholder, silently
+				// counted as an incorrect answer) while faster later-index
+				// goroutines have already written past it. Confirmed live
+				// 2026-07-21: a mid-run save showed accuracy craters to 0-15%
+				// over a stretch of the array that was actually just unfilled,
+				// not really answered wrong — self-corrected only because the
+				// FINAL save (after wg.Wait(), below) always uses the complete
+				// results slice.
+				completedResults := completedOnly(results)
+
+				correct := 0
+				for _, r := range skippedResults {
+					if r.QACorrect {
+						correct++
+					}
+				}
+				for _, r := range completedResults {
+					if r.QACorrect {
+						correct++
+					}
+				}
+				total := len(skippedResults) + len(completedResults)
+				fmt.Fprintf(os.Stderr, "  [%s] %d/%d done (+%d new), QA=%.1f%%, elapsed=%.0fs\n",
+					model.Name, total, len(items), done,
+					float64(correct)/float64(max(total, 1))*100,
+					time.Since(modelStart).Seconds())
+
+				// Incremental save
+				mu.Lock()
+				allSoFar := append(append([]StudyQuestionResult{}, skippedResults...), completedResults...)
+				saveStudyResults(t, outputPath, model, allSoFar, time.Since(modelStart))
+				mu.Unlock()
+			}
+		}(i, w)
+	}
+
+	wg.Wait()
+	totalTime := time.Since(modelStart)
+
+	// Combine resumed + new results.
+	//
+	// completedOnly is NOT optional here, and the incremental save above
+	// already knew that. `results` is pre-allocated at full length and
+	// written by index, so any slot whose goroutine returned early — a
+	// dropped QA call — is still a zero-valued struct. Writing the raw
+	// slice persists those as rows with an empty question_id, which the
+	// judge counts as wrong and resume counts as done.
+	//
+	// This was latent until QA failures started dropping questions:
+	// previously every goroutine filled its slot unconditionally (with a
+	// "NOT FOUND" result), so the raw slice was always complete. The first
+	// run after that change put 267 empty rows in gemini-3.1-pro.json and
+	// reported 40.4% for a model that was scoring 86.7% on the questions it
+	// actually answered.
+	allResults := append(skippedResults, completedOnly(results)...)
+
+	// Final save
+	saveStudyResults(t, outputPath, model, allResults, totalTime)
+
+	// Print summary
+	qaCorrect := 0
+	var totalQALatency float64
+	for _, r := range allResults {
+		if r.QACorrect {
+			qaCorrect++
+		}
+		totalQALatency += r.QALatencyMs
+	}
+	t.Logf("%s: accuracy=%.1f%% (%d/%d), avg_qa_latency=%.0fms, total=%.0fs",
+		model.Name,
+		float64(qaCorrect)/float64(len(allResults))*100, qaCorrect, len(allResults),
+		totalQALatency/float64(max(len(allResults), 1)),
+		totalTime.Seconds())
+}
+
+// runStudyModelSequential is the original sequential path for concurrency=1.
+func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEvalItem,
+	dbs []prebuiltDB, qaLLM llm.LLM, judgeLLM llm.LLM, cfg StudyConfig,
+	outputPath string, existingResults map[string]StudyQuestionResult,
+	resumeCount int, modelStart time.Time) {
+
+	allResults := make([]StudyQuestionResult, 0, len(items))
+	consecutiveFailures := 0
+	const maxConsecutiveFailures = 20
+
+	noCtx := shmemOffMode()
+	if noCtx {
+		t.Logf("Sequential %s: SHMEM_TEST_STUDY_NO_CONTEXT=1, bypassing retrieval (empty context)", model.Name)
+	}
+
+	// Rate limiting: enforce minimum interval between QA calls
+	var minInterval time.Duration
+	if model.MaxRPM > 0 {
+		minInterval = time.Minute / time.Duration(model.MaxRPM)
+		t.Logf("Rate limiting %s to %d RPM (%.1fs between requests)", model.Name, model.MaxRPM, minInterval.Seconds())
+	}
+	lastQACall := time.Time{}
+
+	for i, item := range items {
+		// Check resume
+		if existing, ok := existingResults[item.QuestionID]; ok {
+			allResults = append(allResults, existing)
+			continue
+		}
+
+		var result lmeResult
+		var recallResult types.RecallResult
+		if noCtx {
+			// shmem-off baseline: no retrieval, no facts.
+			result = lmeResult{
+				QuestionID:       item.QuestionID,
+				QuestionType:     item.QuestionType,
+				AnswerSessionIDs: item.AnswerSessionIDs,
+				Recall:           0,
+			}
+		} else {
+			// Load prebuilt DB
+			dbConfig := db.DefaultMemoryConfig()
+			dbConfig.FullScanThreshold = 10000
+			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+			if err != nil {
+				t.Logf("WARN: skip q%d (load failed: %v)", i, err)
+				continue
+			}
+
+			// Retrieval
+			result, recallResult = evaluateRetrieval(memDB, item, cfg.MaxFacts)
+			memDB.Close()
+		}
+
+		groundTruth := item.answerString()
+
+		// Rate limit: wait if needed before QA call
+		if minInterval > 0 && !lastQACall.IsZero() {
+			elapsed := time.Since(lastQACall)
+			if elapsed < minInterval {
+				time.Sleep(minInterval - elapsed)
+			}
+		}
+
+		// QA
+		lastQACall = time.Now()
+		generated, qaLatency, qaErr := answerQuestion(
+			item.Question, recallResult.Facts, qaLLM,
+			item.QuestionType, item.QuestionDate,
+		)
+
+		if qaErr != nil {
+			// Do NOT fall through and score this question — see
+			// answerQuestion's doc comment. The question is left absent
+			// from the results file so resume retries it next run.
+			consecutiveFailures++
+			fmt.Fprintf(os.Stderr, "  [%s] q%d dropped: %v\n", model.Name, i, qaErr)
+			if consecutiveFailures >= maxConsecutiveFailures {
+				fmt.Fprintf(os.Stderr, "  [%s] ABORTING: %d consecutive failures, skipping remaining questions\n",
+					model.Name, maxConsecutiveFailures)
+				break
+			}
+			continue
+		}
+		consecutiveFailures = 0
+
+		// Judge
+		correct, _, judgeLatency := llmJudgeAnswer(
+			item.Question, generated, groundTruth, judgeLLM, item.QuestionType,
+		)
+
+		qr := StudyQuestionResult{
+			QuestionID:      item.QuestionID,
+			QuestionType:    item.QuestionType,
+			GroundTruth:     groundTruth,
+			GeneratedAnswer: generated,
+			QACorrect:       correct,
+			QALatencyMs:     qaLatency,
+			JudgeLatencyMs:  judgeLatency,
+			Recall:          result.Recall,
+		}
+		allResults = append(allResults, qr)
+
+		// Progress (every 10 new questions)
+		newCount := len(allResults) - resumeCount
+		if newCount%10 == 0 {
+			qaCorrect := 0
+			for _, r := range allResults {
+				if r.QACorrect {
+					qaCorrect++
+				}
+			}
+			fmt.Fprintf(os.Stderr, "  [%s] %d/%d done (+%d new), QA=%.1f%%, elapsed=%.0fs\n",
+				model.Name, len(allResults), len(items), newCount,
+				float64(qaCorrect)/float64(len(allResults))*100,
+				time.Since(modelStart).Seconds())
+
+			// Incremental save
+			saveStudyResults(t, outputPath, model, allResults, time.Since(modelStart))
+		}
+	}
+
+	totalTime := time.Since(modelStart)
+
+	// Final save
+	saveStudyResults(t, outputPath, model, allResults, totalTime)
+
+	// Print summary
+	qaCorrect := 0
+	var totalQALatency float64
+	for _, r := range allResults {
+		if r.QACorrect {
+			qaCorrect++
+		}
+		totalQALatency += r.QALatencyMs
+	}
+	t.Logf("%s: accuracy=%.1f%% (%d/%d), avg_qa_latency=%.0fms, total=%.0fs",
+		model.Name,
+		float64(qaCorrect)/float64(len(allResults))*100, qaCorrect, len(allResults),
+		totalQALatency/float64(max(len(allResults), 1)),
+		totalTime.Seconds())
+}
+
+// --- Batch API path ---
+
+// batchState persists batch IDs for crash recovery.
+type batchState struct {
+	QABatchID    string `json:"qa_batch_id,omitempty"`
+	JudgeBatchID string `json:"judge_batch_id,omitempty"`
+}
+
+func loadBatchState(path string) batchState {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return batchState{}
+	}
+	var s batchState
+	json.Unmarshal(data, &s)
+	return s
+}
+
+func saveBatchState(path string, s batchState) {
+	data, _ := json.MarshalIndent(s, "", "  ")
+	os.WriteFile(path, data, 0644)
+}
+
+// batchWorkItem holds pre-computed retrieval results for a question.
+type batchWorkItem struct {
+	idx         int
+	item        longMemEvalItem
+	facts       []types.Fact
+	recall      float64
+	groundTruth string
+	qaPrompt    string
+}
+
+// runStudyModelBatch runs a model using the Anthropic Batch API (50% cheaper).
+// Submits all QA prompts as a batch, polls for completion, then submits judge prompts.
+func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
+	dbs []prebuiltDB, cfg StudyConfig,
+	outputPath string, existingResults map[string]StudyQuestionResult,
+	resumeCount int, modelStart time.Time, apiKey string) {
+
+	t.Logf("Running %s in BATCH mode (Anthropic Batch API)", model.Name)
+
+	// Create Anthropic client
+	opts := []option.RequestOption{option.WithMaxRetries(3)}
+	if apiKey != "" {
+		opts = append(opts, option.WithAPIKey(apiKey))
+	} else if key := os.Getenv("SHMEM_ANTHROPIC_KEY"); key != "" {
+		opts = append(opts, option.WithAPIKey(key))
+	}
+	client := anthropic.NewClient(opts...)
+
+	batchStatePath := outputPath + ".batch"
+	state := loadBatchState(batchStatePath)
+
+	// Phase 1: Serial retrieval + prompt building
+	var work []batchWorkItem
+	var skippedResults []StudyQuestionResult
+
+	noCtx := shmemOffMode()
+	if noCtx {
+		t.Logf("  SHMEM_TEST_STUDY_NO_CONTEXT=1: batch path bypassing retrieval (empty context)")
+	}
+
+	for i, item := range items {
+		if existing, ok := existingResults[item.QuestionID]; ok {
+			skippedResults = append(skippedResults, existing)
+			continue
+		}
+
+		var facts []types.Fact
+		var recallScore float64
+
+		if noCtx {
+			facts = nil
+			recallScore = 0
+		} else {
+			dbConfig := db.DefaultMemoryConfig()
+			dbConfig.FullScanThreshold = 10000
+			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+			if err != nil {
+				t.Logf("WARN: skip q%d (load failed: %v)", i, err)
+				continue
+			}
+
+			result, recallResult := evaluateRetrieval(memDB, item, cfg.MaxFacts)
+			memDB.Close()
+			facts = recallResult.Facts
+			recallScore = result.Recall
+		}
+
+		questionType := mapQuestionType(item.QuestionType)
+		factContext := qa.FormatContext(facts, 0)
+		dateForPrompt := item.QuestionDate
+		if dateForPrompt == "" {
+			dateForPrompt = time.Now().Format("2006/01/02")
+		}
+		prompt := qa.BuildPrompt(item.Question, factContext, questionType, dateForPrompt, true)
+
+		work = append(work, batchWorkItem{
+			idx:         i,
+			item:        item,
+			facts:       facts,
+			recall:      recallScore,
+			groundTruth: item.answerString(),
+			qaPrompt:    prompt,
+		})
+	}
+
+	if len(work) == 0 {
+		t.Logf("  All questions already answered, skipping batch")
+		saveStudyResults(t, outputPath, model, skippedResults, time.Since(modelStart))
+		return
+	}
+
+	t.Logf("  Retrieval done: %d questions to batch, %d resumed", len(work), len(skippedResults))
+
+	// Phase 2: QA batch
+	qaAnswers := make(map[string]string, len(work)) // questionID → answer
+
+	if state.QABatchID != "" {
+		t.Logf("  Resuming QA batch %s", state.QABatchID)
+	} else {
+		// Build QA batch requests
+		qaMaxTokens := model.MaxTokens
+		if qaMaxTokens <= 0 {
+			qaMaxTokens = 2048
+		}
+		qaRequests := make([]anthropic.MessageBatchNewParamsRequest, len(work))
+		for i, w := range work {
+			qaRequests[i] = anthropic.MessageBatchNewParamsRequest{
+				CustomID: "qa-" + w.item.QuestionID,
+				Params: anthropic.MessageBatchNewParamsRequestParams{
+					Model:     anthropic.Model(model.Model),
+					MaxTokens: int64(qaMaxTokens),
+					// Some Anthropic models (e.g. opus-4-7) reject explicit
+					// temperature. anthropicSupportsTemperature returns false
+					// for those; we omit the field and the server uses its default.
+					Temperature: anthropicTemperature(model.Model, 0.0),
+					Messages: []anthropic.MessageParam{
+						anthropic.NewUserMessage(anthropic.NewTextBlock(w.qaPrompt)),
+					},
+				},
+			}
+		}
+
+		t.Logf("  Submitting QA batch (%d requests)...", len(qaRequests))
+		batch, err := client.Messages.Batches.New(context.Background(), anthropic.MessageBatchNewParams{
+			Requests: qaRequests,
+		})
+		if err != nil {
+			t.Fatalf("Submit QA batch: %v", err)
+		}
+		state.QABatchID = batch.ID
+		saveBatchState(batchStatePath, state)
+		t.Logf("  QA batch submitted: %s", batch.ID)
+	}
+
+	// Poll QA batch
+	qaBatch := pollBatch(t, client, state.QABatchID, model.Name, "QA")
+
+	// Collect QA results
+	t.Logf("  Streaming QA results...")
+	stream := client.Messages.Batches.ResultsStreaming(context.Background(), qaBatch.ID)
+	for stream.Next() {
+		entry := stream.Current()
+		if entry.Result.Type == "succeeded" {
+			result := entry.Result.AsSucceeded()
+			// Content[0] is not always the answer — see llm.FirstTextBlock.
+			text := strings.TrimSpace(llm.FirstTextBlock(result.Message.Content))
+			qaAnswers[entry.CustomID] = text
+		} else {
+			t.Logf("  WARN: QA request %s: %s", entry.CustomID, entry.Result.Type)
+		}
+	}
+	if err := stream.Err(); err != nil {
+		t.Fatalf("Stream QA results: %v", err)
+	}
+	t.Logf("  QA batch complete: %d/%d succeeded", len(qaAnswers), len(work))
+
+	// Extract answers
+	qaExtracted := make(map[string]string, len(qaAnswers))
+	for customID, rawResponse := range qaAnswers {
+		qid := strings.TrimPrefix(customID, "qa-")
+		// Find the question type for extraction
+		for _, w := range work {
+			if w.item.QuestionID == qid {
+				questionType := mapQuestionType(w.item.QuestionType)
+				qaExtracted[qid] = qa.ExtractAnswer(rawResponse, questionType)
+				break
+			}
+		}
+	}
+
+	// Phase 3: Judge batch
+	// First, check which questions need LLM judging (quick match skips them)
+	type judgeItem struct {
+		questionID string
+		prompt     string
+	}
+	var judgeWork []judgeItem
+	judgeResults := make(map[string]bool) // questionID → correct
+
+	// A question missing from qaExtracted is one whose batch request errored
+	// or expired. Drop it from `work` rather than judging a synthesised
+	// "NOT FOUND" — the same trap the sync path had. Scoring it would be
+	// permanent (resume skips anything already in the results file) and on
+	// the _abs questions an abstention scores CORRECT, so a batch of
+	// failures would read as a batch of right answers.
+	kept := work[:0]
+	for _, w := range work {
+		if _, ok := qaExtracted[w.item.QuestionID]; !ok {
+			t.Logf("  WARN: %s dropped (no batch result); resume will retry", w.item.QuestionID)
+			continue
+		}
+		kept = append(kept, w)
+	}
+	if len(kept) < len(work) {
+		t.Logf("  %d/%d questions dropped from this batch", len(work)-len(kept), len(work))
+	}
+	work = kept
+
+	for _, w := range work {
+		answer := qaExtracted[w.item.QuestionID]
+
+		if matched, _ := quickJudgeMatch(answer, w.groundTruth); matched {
+			judgeResults[w.item.QuestionID] = true
+			continue
+		}
+
+		judgeWork = append(judgeWork, judgeItem{
+			questionID: w.item.QuestionID,
+			prompt:     buildJudgePrompt(w.item.Question, answer, w.groundTruth, w.item.QuestionType),
+		})
+	}
+
+	t.Logf("  Judge: %d quick matches, %d need LLM judge", len(judgeResults), len(judgeWork))
+
+	if len(judgeWork) > 0 {
+		if state.JudgeBatchID != "" {
+			t.Logf("  Resuming judge batch %s", state.JudgeBatchID)
+		} else {
+			judgeRequests := make([]anthropic.MessageBatchNewParamsRequest, len(judgeWork))
+			for i, j := range judgeWork {
+				judgeRequests[i] = anthropic.MessageBatchNewParamsRequest{
+					CustomID: "judge-" + j.questionID,
+					Params: anthropic.MessageBatchNewParamsRequestParams{
+						Model:     anthropic.Model(judgeModel),
+						MaxTokens: 1024, // 512 starves the Sonnet-5 judge's reasoning; see line ~269
+						// Must check the JUDGE model's own temperature support,
+						// not model.Model (the QA model under test) — reusing
+						// the wrong one here is exactly the bug fixed
+						// 2026-07-21 (see judgeModel's doc comment).
+						Temperature: anthropicTemperature(judgeModel, 0.0),
+						Messages: []anthropic.MessageParam{
+							anthropic.NewUserMessage(anthropic.NewTextBlock(j.prompt)),
+						},
+					},
+				}
+			}
+
+			t.Logf("  Submitting judge batch (%d requests)...", len(judgeRequests))
+			batch, err := client.Messages.Batches.New(context.Background(), anthropic.MessageBatchNewParams{
+				Requests: judgeRequests,
+			})
+			if err != nil {
+				t.Fatalf("Submit judge batch: %v", err)
+			}
+			state.JudgeBatchID = batch.ID
+			saveBatchState(batchStatePath, state)
+			t.Logf("  Judge batch submitted: %s", batch.ID)
+		}
+
+		// Poll judge batch
+		judgeBatch := pollBatch(t, client, state.JudgeBatchID, model.Name, "judge")
+
+		// Collect judge results
+		t.Logf("  Streaming judge results...")
+		jStream := client.Messages.Batches.ResultsStreaming(context.Background(), judgeBatch.ID)
+		for jStream.Next() {
+			entry := jStream.Current()
+			qid := strings.TrimPrefix(entry.CustomID, "judge-")
+			if entry.Result.Type == "succeeded" {
+				result := entry.Result.AsSucceeded()
+				// Content[0] is not always the answer — see llm.FirstTextBlock.
+				response := strings.TrimSpace(llm.FirstTextBlock(result.Message.Content))
+				correct, _ := parseJudgeResponse(response, qaExtracted[qid], "")
+				judgeResults[qid] = correct
+			} else {
+				// Fallback to string matching
+				if answer, ok := qaExtracted[qid]; ok {
+					for _, w := range work {
+						if w.item.QuestionID == qid {
+							judgeResults[qid] = evaluateAnswerStringMatch(answer, w.groundTruth)
+							break
+						}
+					}
+				}
+			}
+		}
+		if err := jStream.Err(); err != nil {
+			t.Fatalf("Stream judge results: %v", err)
+		}
+	}
+
+	// Phase 4: Combine results
+	var newResults []StudyQuestionResult
+	for _, w := range work {
+		answer := qaExtracted[w.item.QuestionID]
+		correct := judgeResults[w.item.QuestionID]
+
+		newResults = append(newResults, StudyQuestionResult{
+			QuestionID:      w.item.QuestionID,
+			QuestionType:    w.item.QuestionType,
+			GroundTruth:     w.groundTruth,
+			GeneratedAnswer: answer,
+			QACorrect:       correct,
+			Recall:          w.recall,
+		})
+	}
+
+	allResults := append(skippedResults, newResults...)
+	totalTime := time.Since(modelStart)
+
+	saveStudyResults(t, outputPath, model, allResults, totalTime)
+
+	// Clean up batch state file
+	os.Remove(batchStatePath)
+
+	// Print summary
+	qaCorrect := 0
+	for _, r := range allResults {
+		if r.QACorrect {
+			qaCorrect++
+		}
+	}
+	t.Logf("%s (batch): accuracy=%.1f%% (%d/%d), total=%.0fs",
+		model.Name,
+		float64(qaCorrect)/float64(len(allResults))*100, qaCorrect, len(allResults),
+		totalTime.Seconds())
+	t.Logf("  QA batch: %s, Judge batch: %s",
+		state.QABatchID, state.JudgeBatchID)
+	t.Logf("  Succeeded: %d/%d QA, %d/%d judge",
+		len(qaAnswers), len(work),
+		len(judgeResults), len(work))
+	t.Logf("  Batch API saves ~50%% vs synchronous pricing")
+}
+
+// pollBatch polls an Anthropic batch until it reaches "ended" status.
+func pollBatch(t *testing.T, client anthropic.Client, batchID, modelName, phase string) *anthropic.MessageBatch {
+	pollInterval := 30 * time.Second
+	start := time.Now()
+
+	for {
+		batch, err := client.Messages.Batches.Get(context.Background(), batchID)
+		if err != nil {
+			t.Fatalf("Poll %s batch %s: %v", phase, batchID, err)
+		}
+
+		counts := batch.RequestCounts
+		total := counts.Processing + counts.Succeeded + counts.Errored + counts.Canceled + counts.Expired
+
+		fmt.Fprintf(os.Stderr, "  [%s] %s batch %s: %s (processing=%d, succeeded=%d, errored=%d, elapsed=%.0fs)\n",
+			modelName, phase, batchID[:12], batch.ProcessingStatus,
+			counts.Processing, counts.Succeeded, counts.Errored,
+			time.Since(start).Seconds())
+
+		if batch.ProcessingStatus == anthropic.MessageBatchProcessingStatusEnded {
+			if counts.Errored > 0 || counts.Expired > 0 {
+				t.Logf("  WARN: %s batch had %d errored, %d expired out of %d",
+					phase, counts.Errored, counts.Expired, total)
+			}
+			return batch
+		}
+
+		time.Sleep(pollInterval)
+	}
+}
+
+func saveStudyResults(t *testing.T, path string, model ModelEntry,
+	results []StudyQuestionResult, totalTime time.Duration) {
+
+	// Compute aggregates
+	qaCorrect := 0
+	var totalQALatency float64
+	byType := make(map[string]*struct {
+		correct int
+		total   int
+		latency float64
+	})
+
+	for _, r := range results {
+		if r.QACorrect {
+			qaCorrect++
+		}
+		totalQALatency += r.QALatencyMs
+
+		bt, ok := byType[r.QuestionType]
+		if !ok {
+			bt = &struct {
+				correct int
+				total   int
+				latency float64
+			}{}
+			byType[r.QuestionType] = bt
+		}
+		bt.total++
+		if r.QACorrect {
+			bt.correct++
+		}
+		bt.latency += r.QALatencyMs
+	}
+
+	btMap := make(map[string]StudyTypeResult, len(byType))
+	for qtype, bt := range byType {
+		btMap[qtype] = StudyTypeResult{
+			Count:        bt.total,
+			Accuracy:     float64(bt.correct) / float64(bt.total),
+			AvgLatencyMs: bt.latency / float64(bt.total),
+		}
+	}
+
+	output := StudyModelResult{
+		ModelName:       model.Name,
+		Provider:        model.Provider,
+		ModelID:         model.Model,
+		OverallAccuracy: float64(qaCorrect) / float64(len(results)),
+		AvgQALatencyMs:  totalQALatency / float64(len(results)),
+		TotalTimeS:      totalTime.Seconds(),
+		ByType:          btMap,
+		PerQuestion:     results,
+	}
+
+	data, _ := json.MarshalIndent(output, "", "  ")
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Logf("WARN: save %s: %v", path, err)
+	}
+}
+
+// --- Comparison summary ---
+
+func generateComparison(t *testing.T, cfg StudyConfig) {
+	entries, err := os.ReadDir(cfg.OutputDir)
+	if err != nil {
+		t.Logf("WARN: cannot read output dir: %v", err)
+		return
+	}
+
+	type ComparisonEntry struct {
+		ModelName       string                     `json:"model_name"`
+		Provider        string                     `json:"provider"`
+		ModelID         string                     `json:"model_id"`
+		OverallAccuracy float64                    `json:"overall_accuracy"`
+		AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
+		TotalTimeS      float64                    `json:"total_time_s"`
+		ByType          map[string]StudyTypeResult `json:"by_type"`
+	}
+
+	var comparison []ComparisonEntry
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == "comparison.json" {
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join(cfg.OutputDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+
+		var result StudyModelResult
+		if err := json.Unmarshal(data, &result); err != nil {
+			continue
+		}
+
+		comparison = append(comparison, ComparisonEntry{
+			ModelName:       result.ModelName,
+			Provider:        result.Provider,
+			ModelID:         result.ModelID,
+			OverallAccuracy: result.OverallAccuracy,
+			AvgQALatencyMs:  result.AvgQALatencyMs,
+			TotalTimeS:      result.TotalTimeS,
+			ByType:          result.ByType,
+		})
+	}
+
+	// Sort by accuracy descending
+	sort.Slice(comparison, func(i, j int) bool {
+		return comparison[i].OverallAccuracy > comparison[j].OverallAccuracy
+	})
+
+	compPath := filepath.Join(cfg.OutputDir, "comparison.json")
+	data, _ := json.MarshalIndent(comparison, "", "  ")
+	if err := os.WriteFile(compPath, data, 0644); err != nil {
+		t.Logf("WARN: save comparison: %v", err)
+		return
+	}
+
+	// Print leaderboard
+	t.Logf("\n=== MODEL COMPARISON (sorted by accuracy) ===")
+	t.Logf("%-25s %-12s %8s %12s %10s", "Model", "Provider", "Accuracy", "Avg QA ms", "Total s")
+	t.Logf("%s", strings.Repeat("-", 75))
+	for _, c := range comparison {
+		t.Logf("%-25s %-12s %7.1f%% %12.0f %10.0f",
+			c.ModelName, c.Provider, c.OverallAccuracy*100, c.AvgQALatencyMs, c.TotalTimeS)
+	}
+	t.Logf("\nComparison saved to %s", compPath)
+}
+
+// anthropicTemperature returns a temperature param wrapper safe for the
+// given model. Opus 4.7 (and presumably future "extended thinking"
+// models) reject explicit `temperature` with a 400 — the SDK's omit-when-
+// missing semantics mean returning param.Opt[float64]{} (zero value)
+// drops the field from the request body. For other models we send the
+// caller-supplied value normally.
+func anthropicTemperature(model string, value float64) param.Opt[float64] {
+	if llm.SupportsTemperature(model) {
+		return param.NewOpt(value)
+	}
+	return param.Opt[float64]{}
+}
+
+// The deny-list itself lives in internal/llm and is tested there. What this
+// pins is that the batch path actually consults it — the failure that cost an
+// Opus 5 batch was not a wrong list, it was a second list. A model on the
+// deny-list must produce an omitted temperature field, which for the SDK
+// means the zero-valued Opt.
+func TestAnthropicTemperature_DelegatesToSharedDenyList(t *testing.T) {
+	for _, model := range []string{"claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-fable-5-1"} {
+		if got := anthropicTemperature(model, 0.0); got.Valid() {
+			t.Errorf("anthropicTemperature(%q) = set, want omitted — the batch "+
+				"path would 400 on every request", model)
+		}
+	}
+	for _, model := range []string{"claude-haiku-4-5-20251001", "claude-sonnet-4-6"} {
+		if got := anthropicTemperature(model, 0.0); !got.Valid() {
+			t.Errorf("anthropicTemperature(%q) = omitted, want set", model)
+		}
+	}
+}
+
+// TestCompletedOnly guards against the incremental-save race condition
+// fixed 2026-07-22: a results[:done] prefix slice is unsafe because
+// goroutines complete out of order, so a filled entry can sit past an
+// unfilled gap left by a slower straggler at a lower index.
+func TestCompletedOnly(t *testing.T) {
+	results := make([]StudyQuestionResult, 5)
+	results[0] = StudyQuestionResult{QuestionID: "q0", QACorrect: true}
+	// results[1] left unfilled: simulates a straggler goroutine still in flight.
+	results[2] = StudyQuestionResult{QuestionID: "q2", QACorrect: false}
+	results[3] = StudyQuestionResult{QuestionID: "q3", QACorrect: true}
+	// results[4] left unfilled.
+
+	got := completedOnly(results)
+
+	wantIDs := []string{"q0", "q2", "q3"}
+	if len(got) != len(wantIDs) {
+		t.Fatalf("completedOnly returned %d entries, want %d: %+v", len(got), len(wantIDs), got)
+	}
+	for i, want := range wantIDs {
+		if got[i].QuestionID != want {
+			t.Errorf("completedOnly()[%d].QuestionID = %q, want %q", i, got[i].QuestionID, want)
+		}
+	}
+}

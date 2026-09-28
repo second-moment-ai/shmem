@@ -1,0 +1,144 @@
+// Package cli implements CLI subcommands for the shmem binary.
+package cli
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/update"
+)
+
+// GlobalFlags holds flags shared by all subcommands.
+type GlobalFlags struct {
+	Model     string
+	OllamaURL string
+	Verbose   bool
+}
+
+var globalFlags GlobalFlags
+
+// NewRootCmd creates the root cobra command.
+func NewRootCmd(version string) *cobra.Command {
+	root := &cobra.Command{
+		Use:           "shmem",
+		Short:         "LLM memory system with multi-index retrieval",
+		Long:          "shmem is an external memory system for LLMs with multi-index retrieval.\nSingle-binary distribution for portable, human-readable long-term memory.",
+		Version:       version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+
+	root.PersistentFlags().StringVar(&globalFlags.Model, "model", "", "LLM model name (default: provider-specific)")
+	root.PersistentFlags().StringVar(&globalFlags.OllamaURL, "ollama-url", "", "Ollama server URL (default: http://localhost:11434 or SHMEM_OLLAMA_URL)")
+	root.PersistentFlags().BoolVarP(&globalFlags.Verbose, "verbose", "v", false, "Enable verbose output")
+
+	// Polite once-per-day version-check nag. Honors SHMEM_TELEMETRY=off
+	// as the master kill switch, plus SHMEM_NO_UPDATE_CHECK=1 as the
+	// finer-grained opt-out. Skips non-TTY stderr, dev builds, and
+	// setup/hook commands. See internal/update for the full gating
+	// matrix.
+	root.PersistentPostRun = func(cmd *cobra.Command, args []string) {
+		update.MaybeNotify(version, os.Stderr, cmd.Name())
+	}
+
+	// Core memory operations (top-level)
+	root.AddCommand(
+		newInitCmd(),
+		newInstallCmd(),
+		newUpgradeCmd(),
+		newAskCmd(),
+		newQueryCmd(),
+		newAddCmd(),
+		newDeleteCmd(),
+		newAdminCmd(),
+		newImportCmd(),
+		newGatewayCmd(),
+		newHookCmd(),
+		newDocsCmd(),
+		newDashboardCmd(),
+		newRemoteCmd(),
+		newPushCmd(),
+		newPullCmd(),
+		newIgnoreCmd(),
+		newConfigCmd(),
+		newShareCmd(),
+		newUnshareCmd(),
+		newWhoamiCmd(),
+	)
+
+	// Hidden aliases for backward compatibility (shmem status, shmem project, etc.)
+	for _, mkCmd := range []func() *cobra.Command{newStatusCmd, newProjectCmd, newGroupCmd} {
+		alias := mkCmd()
+		alias.Hidden = true
+		root.AddCommand(alias)
+	}
+
+	return root
+}
+
+// Execute runs the root command.
+func Execute(version, commit string) {
+	// Record the running binary's version so commands like
+	// `shmem upgrade` can read it without re-threading through every
+	// constructor.
+	binaryVersion = version
+
+	// Fire deprecation warning eagerly at startup, BEFORE any command
+	// runs. This guarantees the warning lands on stderr cleanly without
+	// interleaving with command stdout (which can trip pipe-sensitive
+	// usage like `shmem query --ids X | head -1` under SIGPIPE).
+	projects.WarnIfShmemProjectDeprecated()
+
+	// The CLI reports its own version on activation events; the MCP
+	// server sets this separately in cmd/shmem-mcp.
+	telemetry.Version = version
+
+	versionStr := version
+	if commit != "" && commit != "none" {
+		versionStr = fmt.Sprintf("%s (%s)", version, commit)
+	}
+	err := NewRootCmd(versionStr).Execute()
+
+	// Fire the install milestone after the command runs, on both the
+	// success and failure paths. A first-ever invocation that errors
+	// out still installed shmem — and is the most interesting case in
+	// the funnel, since it's someone who may never come back.
+	telemetry.Activation(telemetry.MilestoneInstalled)
+	sendHeartbeat()
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// sendHeartbeat reports the daily usage heartbeat from the CLI.
+//
+// Only shmem-mcp did this before, so an install whose contact with shmem
+// is hooks and the CLI reported nothing at all — which is exactly the
+// population that breaks quietly, and the one whose reads we need in
+// order to measure retention.
+//
+// Gated on telemetry.Due() so the database is opened only on the one
+// invocation per day that will actually send. `shmem hook` runs on every
+// agent turn, so that gate is load-bearing, not a micro-optimisation.
+func sendHeartbeat() {
+	if !telemetry.Due() {
+		return
+	}
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		return
+	}
+	defer memDB.Close()
+
+	qaProvider, _ := llm.FirstEnv(llm.QAProviderChain...)
+	qaModel, _ := llm.FirstEnv(llm.QAModelChain...)
+	telemetry.Heartbeat(projects.GetCurrentProject(), memDB.Store, qaProvider, qaModel)
+}

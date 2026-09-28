@@ -1,0 +1,80 @@
+package staging
+
+import (
+	"fmt"
+
+	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// Preview is the reviewable content of a staged nomination: the metadata
+// a reviewer needs, plus the exact fact(s) sharing it would publish — the
+// distilled fact, or the verbatim span. Author review is the whole safety
+// story for distillation, so this is the pre-share read every surface
+// exposes (CLI `share show <n-id>`, the share_show agent tool) instead of
+// forcing a trip through staging.db.
+type Preview struct {
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Rule        string       `json:"rule"`
+	Target      string       `json:"target"` // pre-aimed target, "" = default at share time
+	Status      string       `json:"status"` // staged / shared / discarded / auto_shared
+	Distilled   bool         `json:"distilled"`
+	SourceCount int          `json:"source_count"`
+	Facts       []types.Fact `json:"facts"`             // what would ship, post-redaction
+	Dropped     []string     `json:"dropped,omitempty"` // fact ids a drop rule would block from shipping
+}
+
+// PreviewNomination resolves a staged nomination to what sharing it would
+// publish. It reuses the same resolution as sharing (distilled fact when
+// present, else the source span) so the preview is exactly what ships.
+func PreviewNomination(root, dbPath, nomID, actorUser, actorAgent string) (Preview, error) {
+	ib, err := Open(root)
+	if err != nil {
+		return Preview{}, err
+	}
+	it, err := ib.Get(nomID)
+	ib.Close()
+	if err != nil {
+		return Preview{}, err
+	}
+
+	ids := it.SourceIDs
+	if it.DistilledID != "" {
+		ids = []string{it.DistilledID}
+	}
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}
+	facts, err := pub.LoadFacts(ids)
+	if err != nil {
+		return Preview{}, fmt.Errorf("loading nomination content: %w", err)
+	}
+
+	// Show what would actually SHIP, not the raw facts: apply the same
+	// share-filters Share would, against the target this nomination is
+	// aimed at (its pre-aimed target, else the default). Redactions then
+	// appear in the preview and a fact a drop rule would block is flagged
+	// rather than shown as shippable. Best-effort: if the filters can't be
+	// loaded we fall back to the raw facts rather than hide the content.
+	target := it.Target
+	if target == "" {
+		if cfg, cerr := LoadRulesConfig(root); cerr == nil {
+			target = cfg.DefaultTarget()
+		}
+	}
+	var dropped []string
+	if shipped, drops, ferr := pub.PreviewShip(facts, target); ferr == nil {
+		facts, dropped = shipped, drops
+	}
+
+	return Preview{
+		ID:          it.ID,
+		Title:       it.Title,
+		Rule:        it.Rule,
+		Target:      it.Target,
+		Status:      it.Status,
+		Distilled:   it.DistilledID != "",
+		SourceCount: len(it.SourceIDs),
+		Facts:       facts,
+		Dropped:     dropped,
+	}, nil
+}

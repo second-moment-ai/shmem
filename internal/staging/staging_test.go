@@ -1,0 +1,200 @@
+package staging
+
+import (
+	"database/sql"
+	"fmt"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+func TestAddListStatus(t *testing.T) {
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	ok, err := d.Add(Item{Title: "t", Summary: "s", Rule: "default", SourceIDs: []string{"f1", "f2"}})
+	if err != nil || !ok {
+		t.Fatalf("add: %v %v", ok, err)
+	}
+
+	// Same fact span (any order) is deduped, not duplicated.
+	ok, err = d.Add(Item{Title: "t2", Summary: "s2", Rule: "r", SourceIDs: []string{"f2", "f1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Error("same span must dedup")
+	}
+
+	items, err := d.List(StatusStaged)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("list: %v %d", err, len(items))
+	}
+	id := items[0].ID
+
+	if err := d.SetStatus(id, StatusShared, "fact-x"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.Get(id)
+	if err != nil || got.Status != StatusShared || got.DistilledID != "fact-x" {
+		t.Errorf("status update: %+v %v", got, err)
+	}
+	if n, _ := d.StagedCount(); n != 0 {
+		t.Errorf("pending count: %d", n)
+	}
+
+	if err := d.SetStatus("n-nope", StatusDiscarded, ""); err == nil {
+		t.Error("missing item must error")
+	}
+}
+
+func TestAddRequiresSources(t *testing.T) {
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Add(Item{Title: "t"}); err == nil {
+		t.Error("item without sources must be rejected")
+	}
+}
+
+func TestRefreshState(t *testing.T) {
+	root := t.TempDir()
+	if !LastEval(root).IsZero() {
+		t.Error("no state must mean zero time")
+	}
+	now := time.Now()
+	if err := SetLastEval(root, now); err != nil {
+		t.Fatal(err)
+	}
+	got := LastEval(root)
+	if got.IsZero() || got.Sub(now.UTC()) > time.Second || now.UTC().Sub(got) > time.Second {
+		t.Errorf("round-trip: %v vs %v", got, now)
+	}
+}
+
+// scriptedLLM returns a canned Generate response.
+type scriptedLLM struct{ out string }
+
+func (s scriptedLLM) GenerateSummary([]string) (string, error)       { return "", nil }
+func (s scriptedLLM) FindClosest(string, []string) (int, error)      { return 0, nil }
+func (s scriptedLLM) FindRelevant(string, []string) ([]int, error)   { return nil, nil }
+func (s scriptedLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
+func (s scriptedLLM) Generate(string) (string, error)                { return s.out, nil }
+func (s scriptedLLM) CanGenerate() bool                              { return true }
+
+func testFacts(n int) []types.Fact {
+	facts := make([]types.Fact, n)
+	for i := range facts {
+		facts[i] = types.Fact{
+			ID:        types.FactID(fmt.Sprintf("fact-%d", i)),
+			Content:   fmt.Sprintf("content %d", i),
+			Source:    types.SourceUser,
+			Timestamp: time.Now(),
+		}
+	}
+	return facts
+}
+
+func TestEvaluate(t *testing.T) {
+	out := `Here you go:
+[{"title": "Benchmark decision", "summary": "FTS5 won.", "rule": "default", "fact_indices": [0, 2]}]`
+	rules := []Rule{{Title: "benchmarks", Criteria: "benchmark results"}}
+	noms, err := Evaluate(scriptedLLM{out}, testFacts(3), rules, nil, []string{"Existing memory title"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noms) != 1 {
+		t.Fatalf("nominations: %d", len(noms))
+	}
+	if noms[0].SourceIDs[0] != "fact-0" || noms[0].SourceIDs[1] != "fact-2" {
+		t.Errorf("index resolution: %v", noms[0].SourceIDs)
+	}
+}
+
+func TestEvaluateDropsHallucinatedIndices(t *testing.T) {
+	out := `[{"title": "Ghost", "summary": "s", "rule": "r", "fact_indices": [99]}]`
+	noms, err := Evaluate(scriptedLLM{out}, testFacts(2), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noms) != 0 {
+		t.Errorf("hallucinated indices must drop the nomination: %v", noms)
+	}
+}
+
+func TestEvaluateEmptyAnswer(t *testing.T) {
+	noms, err := Evaluate(scriptedLLM{"[]"}, testFacts(2), nil, nil, nil)
+	if err != nil || len(noms) != 0 {
+		t.Errorf("empty nomination set: %v %v", noms, err)
+	}
+}
+
+func TestEvaluateUnparseable(t *testing.T) {
+	if _, err := Evaluate(scriptedLLM{"I decline to answer."}, testFacts(1), nil, nil, nil); err == nil {
+		t.Error("unparseable output must error, not silently nominate nothing")
+	}
+}
+
+// The staging store stamps its schema version on a fresh open and
+// refuses a store stamped by a newer shmem, mirroring the fact store and
+// the shares ledger.
+func TestStagingSchemaVersionGuard(t *testing.T) {
+	root := t.TempDir()
+
+	d, err := Open(root)
+	if err != nil {
+		t.Fatalf("open fresh: %v", err)
+	}
+	d.Close()
+
+	setUV := func(v int) {
+		conn, err := sql.Open("sqlite", Path(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readUV := func() int {
+		conn, err := sql.Open("sqlite", Path(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var v int
+		if err := conn.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	if got := readUV(); got != CurrentSchemaVersion {
+		t.Fatalf("fresh store user_version = %d, want %d", got, CurrentSchemaVersion)
+	}
+
+	setUV(CurrentSchemaVersion + 1)
+	if _, err := Open(root); err == nil {
+		t.Fatal("expected Open to refuse a newer-stamped store")
+	} else if !contains(err.Error(), "newer version of shmem") {
+		t.Fatalf("wrong refusal: %v", err)
+	}
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

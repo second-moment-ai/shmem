@@ -1,0 +1,19 @@
+{
+  "max_facts": 50,
+  "max_questions": 5,
+  "output_dir": "results/study_smoke",
+  "models": [
+    {
+      "name": "claude-haiku",
+      "provider": "anthropic",
+      "model": "claude-haiku-4-5-20251001",
+      "api_key": "ANTHROPIC_API_KEY"
+    },
+    {
+      "name": "gpt-4.1-mini",
+      "provider": "openai",
+      "model": "gpt-4.1-mini",
+      "api_key": "OPENAI_API_KEY"
+    }
+  ]
+}

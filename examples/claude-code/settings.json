@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shmem hook user-message",
+            "timeout": 10,
+            "statusMessage": "Saving to memory..."
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shmem hook response",
+            "timeout": 10,
+            "statusMessage": "Saving response to memory..."
+          }
+        ]
+      }
+    ]
+  }
+}

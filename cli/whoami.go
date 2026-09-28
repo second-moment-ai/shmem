@@ -1,0 +1,111 @@
+package cli
+
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+)
+
+func newWhoamiCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "whoami",
+		Short: "Show your author identity, your account identity, and whether they agree",
+		Long: `Prints the two identities shmem tracks and whether they line up.
+
+  author stamp   SHMEM_CALLER_USER — stamped on every fact this machine
+                 writes. Often device-qualified ("alice@laptop"), which
+                 is useful provenance.
+  account        who your token authenticates as on the hosted server.
+                 Authorization — including every share — is checked
+                 against this.
+
+They may legitimately differ, but a fact can only be shared when its
+owner_user names the ACCOUNT. When they disagree, this command prints
+the backfill that fixes it.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r := resolveIdentity(cmd.Context())
+
+			fmt.Printf("author stamp:  %s\n", orUnset(r.LocalUser))
+			fmt.Printf("author agent:  %s\n", orUnset(r.LocalAgent))
+
+			switch {
+			case !r.Hosted:
+				fmt.Println("account:       (local only — no remote configured)")
+			case r.Unsupported:
+				fmt.Println("account:       (unknown — remote predates `whoami`)")
+			case r.Err != nil:
+				fmt.Printf("account:       (unknown — %v)\n", r.Err)
+			default:
+				fmt.Printf("account:       %s\n", r.Account)
+			}
+
+			// Report the DB state too: the author stamp is only a proxy
+			// for what is actually stored, and after a partial backfill
+			// the two can disagree.
+			drift := -1 // facts owned by the author stamp; -1 = unknown
+			if r.Account != "" {
+				counts, replicas, err := ownerCounts()
+				if err == nil && len(counts) > 0 {
+					stale := 0
+					for owner, n := range counts {
+						if owner != r.Account {
+							stale += n
+						}
+					}
+					drift = counts[r.LocalUser]
+					fmt.Printf("\nfacts owned by %q: %d\n", r.Account, counts[r.Account])
+					if stale > 0 {
+						fmt.Printf("facts owned by another identity: %d  (owner filters won't match them)\n", stale)
+					}
+					// Replicas are other accounts' facts by design, not
+					// a backlog to fix — call them out separately so
+					// they don't read as a problem.
+					if n := totalOf(replicas); n > 0 {
+						fmt.Printf("replicated from other accounts: %d  (left as-is)\n", n)
+					}
+				}
+			}
+
+			if r.Mismatch() {
+				fmt.Println()
+				// A differing stamp is expected device provenance; what
+				// makes it ACTIONABLE is facts still owned by the stamp.
+				// After a completed backfill, report done and exit zero
+				// so scripts can gate on real drift, not the permanent
+				// spelling difference.
+				if drift == 0 {
+					fmt.Printf("Author stamp and account differ — that's expected device provenance.\nowner_user is fully backfilled (no facts owned by the stamp); nothing to do.\n")
+					return nil
+				}
+				fmt.Print(r.explain())
+				// Unresolved drift (or an unreadable store) is a real
+				// misconfiguration — exit non-zero for scripts.
+				return ErrIdentityMismatch
+			}
+			if r.Account != "" {
+				fmt.Println("\nIdentities agree — shares will attribute correctly.")
+			}
+			return nil
+		},
+		SilenceUsage: true,
+	}
+	return cmd
+}
+
+func orUnset(s string) string {
+	if s == "" {
+		return "(unset)"
+	}
+	return s
+}
+
+// ownerCounts tallies facts by owner_user in the active database,
+// separating locally-authored facts from replicas of other accounts'.
+func ownerCounts() (local, replica map[string]int, err error) {
+	s, err := openActiveFactStore()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer s.Close()
+	return s.OwnerCounts()
+}

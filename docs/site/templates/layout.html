@@ -1,0 +1,174 @@
+{{define "layout.html"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{.Title}}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{.Base}}css/style.css">
+  <script>
+    // Analytics consent. GA is not loaded until the visitor has either
+    // opted in explicitly, or let the 15s grace period on the banner
+    // lapse. The choice is remembered in localStorage.
+    (function () {
+      var KEY = 'shmem-analytics-consent';
+      var GA_ID = 'G-SW1H56ZLVS';
+      var GRACE_MS = 15000;
+
+      window.shmemAnalytics = {
+        key: KEY,
+        graceMs: GRACE_MS,
+        read: read,
+        accept: accept,
+        optOut: optOut,
+        clear: clear
+      };
+
+      function read() {
+        try { return localStorage.getItem(KEY); } catch (e) { return null; }
+      }
+
+      function write(v) {
+        try { localStorage.setItem(KEY, v); } catch (e) { /* private mode */ }
+      }
+
+      function clear() {
+        try { localStorage.removeItem(KEY); } catch (e) { /* private mode */ }
+      }
+
+      function loadGA() {
+        if (window.shmemAnalytics.loaded) return;
+        window.shmemAnalytics.loaded = true;
+        var s = document.createElement('script');
+        s.async = true;
+        s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA_ID;
+        document.head.appendChild(s);
+        window.dataLayer = window.dataLayer || [];
+        window.gtag = function () { dataLayer.push(arguments); };
+        gtag('js', new Date());
+        gtag('config', GA_ID);
+      }
+
+      function accept() {
+        write('granted');
+        // Clear a disable flag left over from an opt-out earlier in this
+        // pageview, otherwise gtag would load but never send anything.
+        window['ga-disable-' + GA_ID] = false;
+        loadGA();
+      }
+
+      function optOut() {
+        write('denied');
+        // Belt-and-braces: if GA already loaded in this pageview (the
+        // visitor opted out on a later visit), stop it sending hits and
+        // drop the cookies it set on this origin.
+        window['ga-disable-' + GA_ID] = true;
+        document.cookie.split(';').forEach(function (c) {
+          var name = c.split('=')[0].trim();
+          if (name !== '_ga' && name.indexOf('_ga_') !== 0 && name.indexOf('_gid') !== 0) return;
+          var expiry = '=; Max-Age=0; path=/';
+          document.cookie = name + expiry;
+          document.cookie = name + expiry + '; domain=' + location.hostname;
+          document.cookie = name + expiry + '; domain=.' + location.hostname;
+        });
+      }
+
+      if (read() === 'granted') loadGA();
+      if (read() === 'denied') window['ga-disable-' + GA_ID] = true;
+    })();
+  </script>
+</head>
+<body>
+  <nav class="navbar">
+    <div class="nav-inner">
+      <div class="nav-brand">
+        <a href="{{.Base}}" class="nav-logo">shmem</a>{{if version}}<span class="nav-version">{{version}}</span>{{end}}
+      </div>
+      <input type="checkbox" id="nav-toggle" class="nav-toggle-input" aria-label="Toggle navigation">
+      <label for="nav-toggle" class="nav-hamburger"><span></span><span></span><span></span></label>
+      <div class="nav-links">
+        {{range nav}}<a href="{{.Href}}" class="nav-link{{if eq .Slug $.Active}} active{{end}}">{{.Title}}</a>{{end}}
+      </div>
+    </div>
+  </nav>
+  <main>
+    {{template "content" .}}
+  </main>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-links">
+        {{range nav}}<a href="{{.Href}}">{{.Title}}</a>{{end}}
+      </div>
+      <div class="footer-links footer-legal">
+        <a href="/docs/privacy">Privacy</a>
+        <a href="/docs/self-hosted-terms">Software Terms</a>
+        <a href="/docs/hosted-terms">Hosted Terms</a>
+        <a href="#" id="cookie-prefs">Cookie Preferences</a>
+      </div>
+      <p>shmem by <a href="https://secondmoment.ai">Second Moment AI, Inc.</a></p>
+    </div>
+  </footer>
+
+  <div class="consent-banner" id="consent-banner" role="region" aria-label="Analytics consent" hidden>
+    <div class="consent-inner">
+      <p class="consent-text">
+        This website uses Google Analytics to count visitors. You may opt out if you like.
+        See our <a href="/docs/privacy#tracking-opt-out">privacy policy</a>.
+      </p>
+      <div class="consent-actions">
+        <button type="button" class="btn btn-secondary" id="consent-optout">Opt out</button>
+        <button type="button" class="btn btn-primary" id="consent-accept">OK</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.querySelectorAll('.prose h1[id], .prose h2[id], .prose h3[id]').forEach(function(h) {
+      var a = document.createElement('a');
+      a.href = '#' + h.id;
+      a.className = 'anchor-link';
+      a.textContent = '#';
+      a.setAttribute('aria-label', 'Link to this section');
+      h.appendChild(a);
+    });
+  </script>
+  <script>
+    (function () {
+      var a = window.shmemAnalytics;
+      var banner = document.getElementById('consent-banner');
+      var grace = null;
+
+      function hide() {
+        if (grace) { clearTimeout(grace); grace = null; }
+        banner.hidden = true;
+      }
+
+      function show() {
+        banner.hidden = false;
+        // No visible countdown — the grace period lapses silently and the
+        // banner stays put until the visitor dismisses it either way.
+        grace = setTimeout(function () { a.accept(); }, a.graceMs);
+      }
+
+      document.getElementById('consent-accept').addEventListener('click', function () {
+        a.accept();
+        hide();
+      });
+
+      document.getElementById('consent-optout').addEventListener('click', function () {
+        a.optOut();
+        hide();
+      });
+
+      document.getElementById('cookie-prefs').addEventListener('click', function (e) {
+        e.preventDefault();
+        a.clear();
+        if (banner.hidden) show();
+      });
+
+      if (!a.read()) show();
+    })();
+  </script>
+</body>
+</html>{{end}}

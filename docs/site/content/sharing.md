@@ -1,0 +1,231 @@
+# Sharing
+
+shmem's sharing model lets a team exchange *facts* — the unit of memory —
+without ever giving up control of their private stores. This page is the
+system overview: the data model, what each verb does, and the invariants
+every surface (CLI, agent tools, dashboard) maintains. The rules engine
+that automates nomination has its own page: [sharing rules](../sharing-rules/).
+
+## The model in one paragraph
+
+A **project is a set of facts**. Membership in that set is a row in a
+`memberships` relation — `(fact_id, project, actor, timestamp)` — not a
+column on the fact. **Sharing a fact adds a membership; unsharing removes
+it.** A fact keeps **one id across every database it reaches**: there are
+no copies, no origin pointers, no forks. Your private capture stream is
+simply the facts with *no* memberships (the "default" project — absence
+means default). Capturing into a marked directory is a share-to-self: the
+hook writes the fact and its membership in one step.
+
+## Identity and replication (the invariant)
+
+Every fact has exactly one id, minted where it was authored, carried
+verbatim through every replication. A database holds **at most one row
+per fact, ever**. What replicates between machines is:
+
+1. **Membership rows** — the authoritative record of what belongs to a
+   space, cursored on *membership* time (sharing an old fact creates a
+   new membership; fact-time cursors would miss it).
+2. **Fact bytes** — fetched only when a membership references a fact the
+   local database lacks, stored under the fact's own id with its
+   original author preserved.
+
+Foreign facts are **refcounted by membership**: when the last membership
+that brought a teammate's fact to your machine is retracted, the bytes
+are deleted too. Your own facts are never deleted by membership changes —
+unsharing returns them to your private default project.
+
+## Spaces, targets, and audiences
+
+A **target** is where a share goes:
+
+- A **bare name** (`team-memories`) is a project in your own root. It
+  becomes an *audience-bearing space* when you grant a group access:
+  `shmem project share team-memories -g dan/demo-team -p r`. The grant
+  IS the standing share — captures and shares into a granted project are
+  visible to the group as they land. `r` grants read; `rw` also lets
+  members share into and retract from the project.
+- An **owner-qualified ref** (`dan/team-wiki`) is a project in another
+  user's root that you hold a write grant on — a *co-writable space*.
+  Shares into it go over the wire to the owner's root, gated server-side.
+
+Who can *read* a space is always the project's grants, managed separately
+from the act of sharing into it.
+
+## The verbs
+
+| Verb | What it does |
+|---|---|
+| `shmem share <ids> [--to <target>]` | Adds memberships placing the facts in the target. A span of ids shares together and is remembered as a span. |
+| `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact (provenance stays private) and shares that. |
+| `shmem share <id> --edit` | Opens $EDITOR; the saved revision is minted as a new fact and that is what ships. |
+| `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. |
+| `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
+| `shmem unshare <id>` | Removes the membership. Retracts the whole span by default (`--only` for one fact); `--from` picks a space, `--everywhere` retracts from all. Warns when other granted spaces still hold the fact. |
+| `shmem share log` | The audience-visible history: share/unshare events across every space you can see. |
+| `shmem share` (bare) | Status: nominations awaiting a decision, recent auto-shares, project grants, rules summary. |
+
+## Events carry no content
+
+Every share and unshare also places a small **event fact**
+(`kind=share-event`) into the space. Events carry **ids, counts, and the
+actor only — never content snippets**. The log renders titles by joining
+each event to the *live* fact; when the fact has been retracted, the log
+shows `(retracted)`. That closes the redaction hole: pulling a fact back
+leaves no residue of its content in the history the audience can see.
+Your **private ledger** (`shares.db`, never replicated) keeps snippets,
+provenance, and your discard decisions.
+
+Unshare events double as **tombstones**: when a syncing client pulls an
+unshare event, it removes its local membership and refcount-deletes
+foreign orphans. Retraction propagates at sync speed; bytes a machine
+never re-syncs are, honestly, already theirs.
+
+### When a machine syncs
+
+A machine with a hosted remote pulls its own new facts and sweeps the
+spaces shared with it — new facts in, unshared and deleted ones out —
+at each of these points:
+
+- **CLI reads**: `shmem ask`, `shmem query`, and the dashboard pull
+  before answering (up to 10 seconds; on timeout or error the read
+  answers from local data).
+- **Local MCP reads**: a local `shmem-mcp` (the one an agent host runs
+  over STDIO) pulls before `ask_memory`, `recall_memory`, `get_facts`,
+  and `list_facts_since`, with the same 10-second budget, and also
+  syncs in the background every sweep interval while it runs.
+- **Prompts**: each captured user message starts a detached
+  `shmem pull --background` when a sweep is due, so the prompt never
+  waits on the network.
+- **`shmem pull`**: on demand.
+
+The shared-space sweep runs at most once per `SHMEM_SWEEP_INTERVAL`
+(default 2 minutes), and only one sync runs at a time on a machine:
+a read that finds another sync in progress answers from local data,
+and an explicit `shmem pull` waits for it. The hosted server itself
+never syncs from anywhere.
+
+## Deleting a shared fact
+
+Deleting a fact that sits in a shared space retracts it first. `shmem
+delete`, `shmem admin project delete`, the local dashboard's delete and
+prune, and a local agent's `delete_memory` all unshare the fact from
+every space you can **write** to, then delete it. Each unshare writes
+the usual tombstone, so readers drop their copies on their next sync.
+
+- A space you can only **read** is left alone. If such a space still
+  holds the fact, it is retracted from your writable spaces but kept,
+  and the delete says so: deleting it locally would be undone by the
+  next sync of that space. Ask the space's owner to remove it.
+- Authorship doesn't matter, write access does: you can delete a
+  teammate's fact out of a space you have `rw` on, and you cannot pull
+  your own fact out of a space you can only read.
+- With a hosted server, the server does the retracting from your own
+  projects, because that is where their grants live. Its
+  `delete_memory` and `delete_project` write the tombstone into every
+  shared project of yours that holds the fact before deleting it, so a
+  project shared from another machine, or by an agent talking to the
+  server directly, is covered too.
+- As a backstop, a sync re-reads a shared space in full when you hold
+  more of its facts than the server says it has, and drops the local
+  copies the space no longer holds. This clears facts deleted before
+  the server wrote tombstones. Against an older server that doesn't
+  report the count, the full re-read runs every few hours instead.
+- In hosted mode `shmem delete` deletes on the server first. If the
+  server can't be reached or refuses, the delete fails and nothing is
+  deleted, so you can simply retry.
+
+## Losing access to a space
+
+When you lose read access to a space, because its owner deleted it,
+revoked the grant, or removed you from the group, your next sync drops
+what it brought in. Every local membership in that space goes, and a
+teammate's fact left with no membership is deleted. Your own facts
+leave the space but stay in your store. If access comes back, the
+space is pulled again from the start.
+
+The drop only happens on a complete answer from the server. If the
+server is unreachable, or could not read some projects while building
+the list, nothing is dropped that sync.
+
+## Concurrency: loud, first-writer-wins
+
+The server arbitrates concurrent cross-user writes under its write lock
+with one rule: *the membership row either exists or it doesn't*.
+
+- A second writer sharing the same fact into the same space is rejected:
+  `already in project` — pull and re-check.
+- A second writer retracting an already-retracted fact is rejected:
+  `not in project (already retracted?)`.
+
+Nothing forks silently; the loser of a race finds out immediately.
+
+## Trust model
+
+Sharing is built for **trusted groups**. Anyone with `rw` on a space can
+share into it and retract *any* fact from it — including yours. The
+counterweight is attribution: every membership row and every event is
+stamped with the actor's identity. The accountability mechanism is the
+record, not a permission wall.
+
+Unsharing removes the fact from the space you control. It does **not**
+chase copies a reader may have re-shared onward into spaces you cannot
+see. Nobody acts across an access boundary, and that includes a fact's
+author: reaching into a space you have no access to would make
+authorship a second, unaccountable permission. Instead, `unshare` warns you which visible spaces
+still hold the fact, and `--everywhere` retracts from all of them.
+
+## Safety layers (defense in depth)
+
+1. **Never rules** (natural language, in `share-rules.yml`): what must
+   not be shared. Global rules are content-sensitivity policy;
+   per-project `never:` rules protect a *target* — they apply to
+   everything shared INTO that project. The scan skips matching moments
+   or distills a version that omits the protected content; never
+   criteria ride into every distillation as strict omissions. A manual
+   single-fact share deliberately bypasses this screening — you named
+   the fact; the system doesn't second-guess you.
+2. **Deterministic share filters** (`.shmemignore`: redact / substitute /
+   drop) run at the boundary on every share, fail closed. A
+   redact/substitute hit mints the cleaned content as a new private fact
+   and ships that — every shared fact is byte-identical to a fact in
+   your store. A drop hit blocks the share loudly.
+3. **The ledger**: every act — shares, unshares, grants, discards — in an
+   append-only private record.
+
+## Turning sharing on
+
+Sharing is **off by default** (opt-in): until you enable it, every
+sharing surface — verbs, agent tools, ambient scans, notices — refuses
+with a clear error, and nothing about your capture-only workflow
+changes. To enable it:
+
+```bash
+# ~/.shmem/.env (or your shell)
+SHMEM_SHARING=on       # enable sharing (verbs, tools, scans, notices)
+# once on, to keep the verbs but silence the ambient scan/nudges:
+SHMEM_SCAN=off
+```
+
+Once sharing is on, its *nomination* machinery runs without further
+setup: after a working session, a background scan proposes share-worthy
+moments and your agent may offer them. It only ever NOMINATES — nothing
+leaves the machine without an explicit share or a share-mode rule you
+wrote — but it does spend an LLM call per scan. `SHMEM_SCAN=off` is the
+narrower dial that silences just the ambient scan and its notices while
+leaving the explicit verbs working.
+
+## For agents
+
+The MCP server exposes the same flows, so an agent never needs the
+shell: `scan_shares` and `distill_facts` are always safe (nothing leaves
+the machine); `share_status` shows what's waiting, `share_log` is the
+shared history, and `share_show <fact-id>` digs into where one fact is
+visible right now; `share_facts` requires the user's explicit agreement
+in conversation (or a share-mode rule); `unshare_facts` pulls things
+back.
+The conversation is the editor: user refinements arrive as
+`share_facts`' `edited_content`, which mints the fact that ships.
+Re-sharing with changes is `unshare_facts` followed by `share_facts`
+with `edited_content`. See [sharing rules](../sharing-rules/) for the
+rules file agents may be asked to configure.

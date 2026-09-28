@@ -1,0 +1,168 @@
+package staging
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/distill"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// defaultRule is the built-in nomination standard, applied even with no
+// user rules: the things a teammate would plainly want to know.
+var defaultRule = Rule{
+	Title:    "default",
+	Criteria: "completed outcomes a teammate would benefit from hearing about: finished work with its key decisions and rationale, discovered gotchas, or dead-ends that cost real time",
+}
+
+// evaluatePromptTemplate frames nomination. The evaluator proposes; the
+// human (or an explicit share rule) disposes — precision over recall,
+// an over-eager scanner trains users to bulk-discard.
+const evaluatePromptTemplate = `You review an agent-work activity log and nominate moments worth sharing with the user's team.
+
+Nominate a moment ONLY if it clearly matches one of these rules:
+%s%s%s
+Requirements:
+- Be selective: at most 3 nominations, and 0 is a normal answer. Nominate only clearly-complete, clearly-valuable moments — not routine activity, not work still in progress.
+- Do NOT re-nominate anything in the "already captured" list unless the log contains meaningfully NEW information about it.
+- For each nomination, list the fact indices (the [N] markers below) that constitute the moment: the outcome plus the decisions/failures that led to it.
+- Set "distill": false when the facts are clean, self-contained, and readable as-is — they will be shared VERBATIM. Set "distill": true when the span is long, messy (tool noise, fragments), or when sharing it verbatim would violate a NEVER rule — a cleaned summary will be generated instead.
+- If a moment matches a NEVER rule and cannot be usefully shared even as a cleaned summary, do not nominate it at all.
+- The summary is one sentence a busy teammate reads to decide interest.
+- "rule" must be the exact rule title that matched.
+
+Respond with ONLY a JSON array (no prose, no code fences):
+[{"title": "<headline, under 10 words>", "summary": "<one sentence>", "rule": "<matching rule title>", "fact_indices": [3, 5, 8], "distill": false}]
+
+Respond with [] if nothing qualifies.
+
+ACTIVITY LOG:
+%s`
+
+// Nomination is the evaluator's raw output before storage.
+type Nomination struct {
+	Title       string `json:"title"`
+	Summary     string `json:"summary"`
+	Rule        string `json:"rule"` // rule title
+	FactIndices []int  `json:"fact_indices"`
+	// Distill true = the span must be summarized before sharing (messy,
+	// or contains never-rule content the summary must omit).
+	Distill bool `json:"distill"`
+	// Resolved by Evaluate from FactIndices:
+	SourceIDs []string `json:"-"`
+	Project   string   `json:"-"`
+	// CrossProject is set when the cited facts belong to more than one
+	// project. Such a span has no single project to route by, so the scan
+	// must never auto-share it under one project's share-mode rule — it
+	// falls back to a draft for review (see Scan).
+	CrossProject bool `json:"-"`
+}
+
+// Evaluate asks the LLM which moments in facts (chronological) deserve
+// nomination under the given rules, respecting the never rules
+// (skip, or mark for a laundering distillation). coverage lists
+// headlines already nominated or shared — the evaluator must not
+// re-nominate them without new information.
+func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []string) ([]Nomination, error) {
+	if len(facts) == 0 {
+		return nil, nil
+	}
+	if !l.CanGenerate() {
+		return nil, fmt.Errorf("configured LLM does not support generation; set SHMEM_QA_PROVIDER")
+	}
+
+	ruleBlock := ""
+	for _, r := range append([]Rule{defaultRule}, rules...) {
+		ruleBlock += fmt.Sprintf("- %s: %s\n", r.Title, r.Criteria)
+	}
+	neverBlock := ""
+	if len(never) > 0 {
+		neverBlock = "\nNEVER share (skip the moment, or set distill=true so the summary omits this content):\n"
+		for _, r := range never {
+			neverBlock += fmt.Sprintf("- %s: %s\n", r.Title, r.Criteria)
+		}
+	}
+	coverageBlock := ""
+	if len(coverage) > 0 {
+		coverageBlock = "\nAlready captured (skip unless meaningfully NEW information appears in the log):\n"
+		for _, t := range coverage {
+			coverageBlock += "- " + t + "\n"
+		}
+	}
+
+	out, err := l.Generate(fmt.Sprintf(evaluatePromptTemplate, ruleBlock, neverBlock, coverageBlock, formatNumberedFacts(facts)))
+	if err != nil {
+		return nil, fmt.Errorf("scan evaluate: %w", err)
+	}
+	noms, err := parseNominations(out)
+	if err != nil {
+		return nil, fmt.Errorf("scan evaluate: unparseable model output: %w", err)
+	}
+
+	var valid []Nomination
+	for _, n := range noms {
+		// Collect the cited facts' projects. Deriving n.Project from the
+		// first index alone lets a span whose facts mostly belong to a
+		// stricter (draft-only) project inherit a laxer project's tag by
+		// index order, and that tag then drives auto-share routing — a
+		// policy bypass. So set Project only when the span is unambiguous;
+		// a mixed span is flagged CrossProject and never auto-shared.
+		projectsSeen := map[string]bool{}
+		for _, idx := range n.FactIndices {
+			if idx >= 0 && idx < len(facts) {
+				n.SourceIDs = append(n.SourceIDs, string(facts[idx].ID))
+				if p := facts[idx].Project; p != "" {
+					projectsSeen[p] = true
+				}
+			}
+		}
+		if len(n.SourceIDs) == 0 || n.Title == "" {
+			continue // hallucinated indices or empty nomination: drop
+		}
+		switch len(projectsSeen) {
+		case 0:
+			n.Project = ""
+		case 1:
+			for p := range projectsSeen {
+				n.Project = p
+			}
+		default:
+			n.Project = ""
+			n.CrossProject = true
+		}
+		valid = append(valid, n)
+	}
+	return valid, nil
+}
+
+// formatNumberedFacts renders facts with [N] index markers the model
+// cites back. Reuses the distillation clipping budgets.
+func formatNumberedFacts(facts []types.Fact) string {
+	var b strings.Builder
+	for i, f := range facts {
+		single := distill.FormatFactsForDistill([]types.Fact{f})
+		fmt.Fprintf(&b, "[%d] %s", i, single)
+		if b.Len() > 120000 {
+			b.WriteString("…[budget reached]\n")
+			break
+		}
+	}
+	return b.String()
+}
+
+// parseNominations tolerantly extracts the JSON array from model output
+// (some models wrap JSON in fences or prose despite instructions).
+func parseNominations(out string) ([]Nomination, error) {
+	start := strings.Index(out, "[")
+	end := strings.LastIndex(out, "]")
+	if start < 0 || end <= start {
+		return nil, fmt.Errorf("no JSON array found")
+	}
+	var noms []Nomination
+	if err := json.Unmarshal([]byte(out[start:end+1]), &noms); err != nil {
+		return nil, err
+	}
+	return noms, nil
+}

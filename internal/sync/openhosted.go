@@ -1,0 +1,128 @@
+package sync
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/remotes"
+)
+
+// OpenHosted wraps local with a SyncedMemoryDB targeting the named
+// remote ("" = default). Returns (nil, no-op closer) when no remote is
+// configured or setup fails — hosted mode is never required. When the
+// remote is configured but unreachable, returns a usable orchestrator
+// with a nil remote: writes still queue for later.
+//
+// The pending queue and sync-cursor state live under the shmem root
+// (honoring SHMEM_ROOT), so sandboxed roots never share a queue with
+// the production ~/.shmem — a sandbox write must not be drainable
+// toward a production remote.
+func OpenHosted(local *db.MemoryDB, remoteName string) (*SyncedMemoryDB, func()) {
+	return openHosted(local, remoteName, true)
+}
+
+// OpenHostedQueue is OpenHosted without dialing the remote: writes
+// through it land locally and join the pending queue, and nothing
+// waits on the network. For a caller that drains the queue elsewhere
+// (the local shmem-mcp's background drain) rather than in line.
+func OpenHostedQueue(local *db.MemoryDB, remoteName string) (*SyncedMemoryDB, func()) {
+	return openHosted(local, remoteName, false)
+}
+
+func openHosted(local *db.MemoryDB, remoteName string, dial bool) (*SyncedMemoryDB, func()) {
+	store, err := remotes.Load()
+	if err != nil {
+		return nil, func() {}
+	}
+	r, ok := store.Get(remoteName)
+	if !ok {
+		return nil, func() {}
+	}
+
+	root, ok := hostedRoot()
+	if !ok {
+		return nil, func() {}
+	}
+	mkdir := func(sub string) (string, bool) {
+		dir := filepath.Join(root, sub)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", false
+		}
+		return dir, true
+	}
+
+	queueDir, ok := mkdir("pending")
+	if !ok {
+		return nil, func() {}
+	}
+	queue, err := pending.Open(queueDir)
+	if err != nil {
+		return nil, func() {}
+	}
+	syncDir, ok := mkdir(".sync")
+	if !ok {
+		queue.Close()
+		return nil, func() {}
+	}
+	state, err := LoadState(syncDir, r.URL)
+	if err != nil {
+		queue.Close()
+		return nil, func() {}
+	}
+
+	var remote *remotedb.RemoteMemoryDB
+	if dial {
+		// Tight connect budget — hooks run synchronously.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		remote, _ = remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token})
+	}
+
+	synced, err := New(Config{Local: local, Remote: remote, Queue: queue, State: state, Account: state.Account})
+	if err != nil {
+		if remote != nil {
+			remote.Close()
+		}
+		queue.Close()
+		return nil, func() {}
+	}
+	closer := func() {
+		if remote != nil {
+			remote.Close()
+		}
+		queue.Close()
+	}
+	return synced, closer
+}
+
+// CachedAccount returns the account identity cached for the named
+// remote ("" = default), read from the sync state without dialing.
+// Empty when no remote is configured or the account was never learned
+// — callers keep the store's writer-is-owner fallback in that case.
+// For writes that cannot go through InsertFact (which stamps this
+// itself), such as the sharing flow's event facts placed remotely by
+// their own path.
+func CachedAccount(remoteName string) string {
+	store, err := remotes.Load()
+	if err != nil {
+		return ""
+	}
+	r, ok := store.Get(remoteName)
+	if !ok {
+		return ""
+	}
+	root, ok := hostedRoot()
+	if !ok {
+		return ""
+	}
+	state, err := LoadState(filepath.Join(root, ".sync"), r.URL)
+	if err != nil {
+		return ""
+	}
+	return state.Account
+}

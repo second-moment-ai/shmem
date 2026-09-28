@@ -1,0 +1,217 @@
+package staging
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func writeRules(t *testing.T, root, content string) {
+	t.Helper()
+	if err := os.WriteFile(RulesPath(root), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadRulesConfigYAML(t *testing.T) {
+	root := t.TempDir()
+	writeRules(t, root, `
+settings:
+  status-window: 48h
+rules:
+  - title: gotchas
+    criteria: bugs that cost real time
+    mode: share
+    target: dan/demo-team
+  - title: decisions
+    criteria: decisions with lasting consequences
+projects:
+  - project: shmem-perf
+    mode: share
+    target: dan/demo-team
+    rules:
+      - title: benchmarks
+        criteria: benchmark results and their decisions
+        mode: share
+        target: dan/demo-team
+`)
+	cfg, err := LoadRulesConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatusWindow() != 48*time.Hour {
+		t.Errorf("window: %v", cfg.StatusWindow())
+	}
+	if len(cfg.Rules) != 2 || cfg.Rules[0].Title != "gotchas" || cfg.Rules[0].Mode != ModeShare || cfg.Rules[0].Target != "dan/demo-team" {
+		t.Errorf("rules: %+v", cfg.Rules)
+	}
+	if cfg.Rules[1].Mode != "" {
+		t.Errorf("unmarked rule should have empty mode: %+v", cfg.Rules[1])
+	}
+	if len(cfg.Projects) != 1 || len(cfg.Projects[0].Rules) != 1 {
+		t.Fatalf("projects: %+v", cfg.Projects)
+	}
+
+	// Project-scoped rules only apply to their project's scans.
+	if got := cfg.RulesFor("shmem-perf"); len(got) != 3 {
+		t.Errorf("RulesFor(shmem-perf): %d rules", len(got))
+	}
+	if got := cfg.RulesFor("other"); len(got) != 2 {
+		t.Errorf("RulesFor(other): %d rules", len(got))
+	}
+	if got := cfg.RulesFor(""); len(got) != 3 {
+		t.Errorf("RulesFor(''): %d rules", len(got))
+	}
+
+}
+
+func TestModeFor(t *testing.T) {
+	cfg := RulesConfig{
+		Rules: []Rule{
+			{Title: "gotchas", Criteria: "c", Mode: ModeShare, Target: "g/auto"},
+			{Title: "decisions", Criteria: "c", Mode: ModeDraft},
+			{Title: "plain", Criteria: "c"},
+		},
+		Projects: []ProjectRule{{Project: "proj", Mode: ModeShare, Target: "g/proj"}},
+	}
+
+	if mode, target := cfg.ModeFor("gotchas", ""); mode != ModeShare || target != "g/auto" {
+		t.Errorf("share rule: %s %s", mode, target)
+	}
+	// Explicit draft pins review even under a project share default.
+	if mode, _ := cfg.ModeFor("decisions", "proj"); mode != ModeDraft {
+		t.Errorf("draft pin must beat project default: %s", mode)
+	}
+	// A draft rule's target pre-aims its nominations.
+	aimed := RulesConfig{Rules: []Rule{{Title: "perf", Criteria: "c", Mode: ModeDraft, Target: "perf-notes"}}}
+	if mode, target := aimed.ModeFor("perf", ""); mode != ModeDraft || target != "perf-notes" {
+		t.Errorf("draft pre-aim: %s %s", mode, target)
+	}
+	// A rule with a target: but NO explicit mode still pre-aims there —
+	// the target must survive the fall-through to the (draft) default,
+	// not be dropped to "".
+	untyped := RulesConfig{Rules: []Rule{{Title: "perf", Criteria: "c", Target: "perf-notes"}}}
+	if mode, target := untyped.ModeFor("perf", ""); mode != ModeDraft || target != "perf-notes" {
+		t.Errorf("unset-mode rule must keep its target: %s %s", mode, target)
+	}
+	// Under a project share default, an unset-mode rule inherits share
+	// but its own target still wins over the project's target.
+	overProj := RulesConfig{
+		Projects: []ProjectRule{{Project: "proj", Mode: ModeShare, Target: "g/proj"}},
+		Rules:    []Rule{{Title: "perf", Criteria: "c", Target: "perf-notes"}},
+	}
+	if mode, target := overProj.ModeFor("perf", "proj"); mode != ModeShare || target != "perf-notes" {
+		t.Errorf("rule target must win over project target: %s %s", mode, target)
+	}
+	// Unmarked rule inherits the project default.
+	if mode, target := cfg.ModeFor("plain", "proj"); mode != ModeShare || target != "g/proj" {
+		t.Errorf("project default: %s %s", mode, target)
+	}
+	// The built-in default rule inherits the project default too.
+	if mode, target := cfg.ModeFor("default", "proj"); mode != ModeShare || target != "g/proj" {
+		t.Errorf("default rule under project share: %s %s", mode, target)
+	}
+	if mode, _ := cfg.ModeFor("plain", "other"); mode != ModeDraft {
+		t.Errorf("no default elsewhere: %s", mode)
+	}
+
+	// Share-mode entries without a target fall back to the default target.
+	fallback := RulesConfig{
+		Settings: Settings{DefaultTarget: "notes"},
+		Rules:    []Rule{{Title: "bare-share", Criteria: "c", Mode: ModeShare}},
+		Projects: []ProjectRule{{Project: "p2", Mode: ModeShare}},
+	}
+	if mode, target := fallback.ModeFor("bare-share", ""); mode != ModeShare || target != "notes" {
+		t.Errorf("rule default-target fallback: %s %s", mode, target)
+	}
+	if mode, target := fallback.ModeFor("default", "p2"); mode != ModeShare || target != "notes" {
+		t.Errorf("project default-target fallback: %s %s", mode, target)
+	}
+	if (RulesConfig{}).DefaultTarget() != "team-memories" {
+		t.Error("built-in default target must be team-memories")
+	}
+}
+
+func TestDefaultTemplateParses(t *testing.T) {
+	root := t.TempDir()
+	if err := EnsureRulesFile(root); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadRulesConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules) != 4 {
+		t.Errorf("template rules: %d", len(cfg.Rules))
+	}
+	for _, r := range cfg.Rules {
+		if r.Mode == ModeShare {
+			t.Errorf("template must not auto-share by default: %+v", r)
+		}
+	}
+	if cfg.StatusWindow() != 7*24*time.Hour {
+		t.Errorf("template window: %v", cfg.StatusWindow())
+	}
+}
+
+func TestStatusWindowParsing(t *testing.T) {
+	cases := map[string]time.Duration{
+		"":    7 * 24 * time.Hour,
+		"48h": 48 * time.Hour,
+		"3d":  72 * time.Hour,
+		"1w":  7 * 24 * time.Hour,
+		"bad": 7 * 24 * time.Hour,
+	}
+	for in, want := range cases {
+		cfg := RulesConfig{Settings: Settings{StatusWindow: in}}
+		if got := cfg.StatusWindow(); got != want {
+			t.Errorf("window(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestNeverForMergesTargetScoped(t *testing.T) {
+	cfg := RulesConfig{
+		Never: []Rule{{Title: "credentials", Criteria: "secrets"}},
+		Projects: []ProjectRule{
+			{Project: "perf-notes", Never: []Rule{{Title: "off-topic", Criteria: "anything unrelated to performance"}}},
+			{Project: "other", Never: []Rule{{Title: "x", Criteria: "y"}}},
+		},
+	}
+	if got := cfg.NeverFor("perf-notes"); len(got) != 2 {
+		t.Errorf("NeverFor(perf-notes): %d rules, want global+target = 2", len(got))
+	}
+	if got := cfg.NeverFor("elsewhere"); len(got) != 1 {
+		t.Errorf("NeverFor(elsewhere): %d rules, want just global = 1", len(got))
+	}
+}
+
+func TestTargetsEnumeratesEveryAim(t *testing.T) {
+	cfg := RulesConfig{
+		Settings: Settings{DefaultTarget: "team-memories"},
+		Rules: []Rule{
+			{Title: "perf", Target: "dan/shmem-team"},
+			{Title: "untargeted"},
+		},
+		Projects: []ProjectRule{
+			{Project: "proj", Target: "eve/notes", Rules: []Rule{
+				{Title: "scoped", Target: "dan/perf"},
+			}},
+		},
+	}
+	got := cfg.Targets()
+	want := map[string]string{
+		"settings.default-target":        "team-memories",
+		`rule "perf"`:                    "dan/shmem-team",
+		`project "proj"`:                 "eve/notes",
+		`rule "scoped" (project "proj")`: "dan/perf",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("Targets() = %+v, want %d entries", got, len(want))
+	}
+	for _, rt := range got {
+		if want[rt.Where] != rt.Target {
+			t.Errorf("Targets() entry %q → %q, want %q", rt.Where, rt.Target, want[rt.Where])
+		}
+	}
+}

@@ -1,0 +1,1717 @@
+// Package mcpserver provides the shmem MCP server with tool functions.
+//
+// The tool functions are exported as plain Go functions so they can be tested
+// directly without MCP infrastructure.
+package mcpserver
+
+import (
+	"context"
+	"crypto/subtle"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/update"
+)
+
+// --- LLM provider selection ---
+
+// GetLLM creates an LLM based on environment variables.
+// Uses the centralized registry in internal/llm.
+func GetLLM() llm.LLM {
+	l, err := llm.NewLLMFromEnv()
+	if err != nil {
+		log.Printf("shmem: LLM unavailable (%v), falling back to MockLLM", err)
+		return llm.NewMockLLM()
+	}
+	return l
+}
+
+// ValidateLLMConfig logs startup warnings if the QA LLM is misconfigured.
+// Never fatal — add_memory/recall_memory should still work.
+func ValidateLLMConfig() {
+	resolved, _ := llm.FirstEnv(llm.QAProviderChain...)
+	provider := strings.ToLower(resolved)
+
+	switch provider {
+	case "anthropic":
+		if os.Getenv("SHMEM_ANTHROPIC_KEY") == "" && os.Getenv("ANTHROPIC_API_KEY") == "" {
+			log.Printf("WARNING: QA provider is anthropic but no API key found")
+			log.Printf("  ask_memory will not work until a key is configured")
+			log.Printf("  Run 'shmem init' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
+		}
+	case "openai":
+		if os.Getenv("SHMEM_OPENAI_API_KEY") == "" && os.Getenv("OPENAI_API_KEY") == "" {
+			log.Printf("WARNING: QA provider is openai but no API key found")
+			log.Printf("  Set SHMEM_OPENAI_API_KEY or OPENAI_API_KEY in ~/.shmem/.env")
+		}
+	case "gemini":
+		if os.Getenv("SHMEM_GEMINI_API_KEY") == "" && os.Getenv("GEMINI_API_KEY") == "" {
+			log.Printf("WARNING: QA provider is gemini but no API key found")
+			log.Printf("  Set SHMEM_GEMINI_API_KEY or GEMINI_API_KEY in ~/.shmem/.env")
+		}
+	case "mock":
+		log.Printf("INFO: QA provider is mock — ask_memory will not synthesize answers")
+	case "ollama", "":
+		baseURL := os.Getenv("SHMEM_OLLAMA_URL")
+		if baseURL == "" {
+			baseURL = "http://localhost:11434"
+		}
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Get(baseURL + "/api/tags")
+		if err != nil {
+			log.Printf("WARNING: Ollama not reachable at %s", baseURL)
+			log.Printf("  ask_memory will not work until Ollama is running")
+			log.Printf("  Start Ollama: ollama serve")
+		} else {
+			resp.Body.Close()
+		}
+	}
+}
+
+// SendHeartbeat sends a daily anonymous telemetry heartbeat.
+// Best-effort, non-blocking — errors are silently ignored.
+func SendHeartbeat(l llm.LLM) {
+	// Due() subsumes the enabled/key checks and additionally skips the
+	// database open on startups that would be dropped by the 20h gate.
+	if !telemetry.Due() {
+		return
+	}
+
+	projectName := projects.GetCurrentProject()
+	dbPath := projects.GetActiveDBPath()
+	memDB, err := db.Open(dbPath, l, nil)
+	if err != nil {
+		return
+	}
+	defer memDB.Close()
+
+	qaProvider, _ := llm.FirstEnv(llm.QAProviderChain...)
+	qaModel, _ := llm.FirstEnv(llm.QAModelChain...)
+
+	telemetry.Heartbeat(projectName, memDB.Store, qaProvider, qaModel)
+}
+
+// --- Request scoping (multi-tenant) ---
+
+// RequestScope carries per-request overrides for path resolution.
+// When Root is set, the user's data root replaces the global SHMEM_ROOT.
+// When Project is set, it overrides SHMEM_PROJECT.
+// Zero value falls through to env vars (backward compatible).
+type RequestScope struct {
+	Root    string // per-user data root (from auth token)
+	User    string // authenticated user name (from auth token)
+	Project string // per-request project (from tool param)
+	// CrossUser is set by permission resolution when the request
+	// targets another user's project; Owner then names that user.
+	// Cross-user membership writes are conflict-checked under the
+	// write lock — the server is the arbiter when two foreign
+	// writers race.
+	CrossUser bool
+	Owner     string // owner of the resolved root (= User when not cross-user)
+}
+
+// scopeFromRequest builds a RequestScope from an MCP request's auth token.
+func scopeFromRequest(request *mcp.CallToolRequest) RequestScope {
+	if request == nil || request.Extra == nil || request.Extra.TokenInfo == nil {
+		return RequestScope{}
+	}
+	return RequestScope{
+		Root: RootFromTokenInfo(request.Extra.TokenInfo),
+		User: request.Extra.TokenInfo.UserID,
+	}
+}
+
+// --- Permissions ---
+
+// Package-level state for cross-user project resolution. serverRoot is
+// set once via SetServerRoot at startup; userRegistry is rebuilt on
+// every keys.json reload via rebuildUserRegistry, so adding/removing
+// users does not require a shmem-mcp restart.
+//
+// userRegistry is an atomic.Pointer so the swap-on-reload is race-free
+// against concurrent in-flight requests — each tool handler that needs
+// it calls Load() exactly once and operates on the snapshot.
+var (
+	userRegistry atomic.Pointer[permissions.UserRegistry]
+	serverRoot   string // shmem root directory (for groups.json)
+)
+
+// SetServerRoot sets the shmem root used to locate groups.json. Called
+// once at startup; the value is constant for the life of the process.
+func SetServerRoot(root string) {
+	serverRoot = root
+}
+
+// InitPermissions configures the permissions system with user mappings.
+// Called from NewHTTPHandler after loading keys.json.
+//
+// Deprecated: pre-hot-reload entry point. SetServerRoot plus the
+// KeyRegistry's Reload (which calls rebuildUserRegistry) cover the
+// same job and stay live across rotations. Retained because tests and
+// a few external callers still hand a static keys map.
+func InitPermissions(shmemRoot string, keys map[string]KeyEntry) {
+	SetServerRoot(shmemRoot)
+	users := make(map[string]string, len(keys))
+	for _, entry := range keys {
+		if entry.User != "" && entry.Root != "" {
+			users[entry.User] = entry.Root
+		}
+	}
+	rebuildUserRegistry(users)
+}
+
+// rebuildUserRegistry atomically swaps the package-level userRegistry
+// for a fresh one built from the given user → root map. Called by
+// KeyRegistry.Reload on every keys.json change so cross-user resolution
+// (share_project, list_shared_projects, members_of_group, etc.) sees
+// the same set of users as the auth path.
+func rebuildUserRegistry(users map[string]string) {
+	userRegistry.Store(permissions.NewUserRegistry(users))
+}
+
+// callerPermsOn resolves a (possibly cross-user) project reference and
+// returns the permission letters the caller holds on it: "rw" for own
+// projects, STDIO mode, and project owners; the union of the caller's
+// group grants for cross-user references. Rewrites scope.Root /
+// scope.Project (and sets scope.CrossUser / scope.Owner) for
+// cross-user references.
+func callerPermsOn(scope *RequestScope) (string, error) {
+	// STDIO mode or no user — skip all checks (backward compat).
+	if scope.User == "" {
+		return permissions.PermRW, nil
+	}
+	scope.Owner = scope.User
+
+	project := scope.Project
+	if project == "" {
+		return permissions.PermRW, nil // own default project
+	}
+
+	owner, projectName, isCrossUser := permissions.ParseProjectRef(project)
+	if !isCrossUser {
+		return permissions.PermRW, nil // own project
+	}
+
+	// Resolve cross-user project path. Snapshot once; a reload mid-call
+	// shouldn't tear the read.
+	reg := userRegistry.Load()
+	if reg == nil {
+		return "", fmt.Errorf("%w: no user registry configured", permissions.ErrPermissionDenied)
+	}
+	ownerRoot := reg.LookupRoot(owner)
+	if ownerRoot == "" {
+		return "", fmt.Errorf("%w: unknown user %q", permissions.ErrPermissionDenied, owner)
+	}
+
+	projectPath := filepath.Join(ownerRoot, "projects", projectName)
+	if _, err := os.Stat(projectPath); os.IsNotExist(err) {
+		return "", fmt.Errorf("%w: project %q not found", permissions.ErrPermissionDenied, project)
+	}
+
+	granted := permissions.PermRW
+	if owner != scope.User {
+		var err error
+		granted, err = permissions.GrantedPerms(serverRoot, projectPath, scope.User)
+		if err != nil {
+			return "", err
+		}
+		if granted == "" {
+			return "", fmt.Errorf("%w: not a member of any group with access to %q", permissions.ErrPermissionDenied, project)
+		}
+	}
+
+	// Rewrite scope to point at the owner's project directory.
+	scope.Root = ownerRoot
+	scope.Project = projectName
+	scope.CrossUser = owner != scope.User
+	scope.Owner = owner
+	return granted, nil
+}
+
+// checkPermission verifies access for cross-user project references.
+// Returns nil for own projects, STDIO mode, and authorized cross-user access.
+// Populates scope.Root and scope.Project for cross-user references.
+func checkPermission(scope *RequestScope, requiredPerm string) error {
+	granted, err := callerPermsOn(scope)
+	if err != nil {
+		return err
+	}
+	if !permissions.PermsAllow(granted, requiredPerm) {
+		if requiredPerm == permissions.PermWrite {
+			return permissions.ReadOnlyError(granted)
+		}
+		return fmt.Errorf("%w: your grant (%s) does not allow %q", permissions.ErrPermissionDenied, granted, requiredPerm)
+	}
+	return nil
+}
+
+// --- Path resolution ---
+
+// GetDBPath returns the path to the unified shmem database.
+//
+// Priority:
+//  1. SHMEM_DB_PATH env var (explicit override; advanced).
+//  2. ~/.shmem/db (the unified DB).
+//
+// In the unified-memory model the DB path no longer depends on the
+// current project — the project is a column on each fact, not a
+// directory partition. SHMEM_PROJECT continues to be honored as the
+// project TAG for writes (canonical for MCP server config in
+// .mcp.json), but does not change which file is opened.
+func GetDBPath() (string, error) {
+	return GetDBPathScoped(RequestScope{})
+}
+
+// GetDBPathScoped returns the DB path, using scope overrides when available.
+//
+// When scope.Root is set (cross-user access), resolves the unified DB
+// inside that user's data root: <scope.Root>/db. When SHMEM_DB_PATH
+// is set, it wins. scope.Project does NOT change the path — it's a
+// tag, applied at write time and as a filter at read time.
+func GetDBPathScoped(scope RequestScope) (string, error) {
+	if scope.Root == "" {
+		if explicit := projects.DBPathOverride(); explicit != "" {
+			return explicit, nil
+		}
+		return projects.GetActiveDBPath(), nil
+	}
+	// Cross-user: open the owner's unified DB at <root>/db.
+	// Auto-create the directory; the FactStore creates the SQLite file lazily.
+	dbPath := filepath.Join(scope.Root, "db")
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		if err := os.MkdirAll(filepath.Join(dbPath, "facts"), 0700); err != nil {
+			return "", fmt.Errorf("auto-create user unified db: %w", err)
+		}
+	}
+	return dbPath, nil
+}
+
+// ResolveProjectTagScoped returns the project name to apply as a tag on
+// writes and as a filter on reads. scope.Project (from the MCP tool
+// param) wins; otherwise falls back to the env-resolved tag (marker
+// walk-up → SHMEM_DEFAULT_PROJECT → SHMEM_PROJECT, which is the
+// canonical config mechanism for MCP server instances).
+func ResolveProjectTagScoped(scope RequestScope) string {
+	if scope.Project != "" {
+		return scope.Project
+	}
+	return projects.GetCurrentProject()
+}
+
+// --- Storage lifecycle (disk is ground truth) ---
+
+// LoadDB loads a MemoryDB from the current project path.
+// Called on every operation — no in-memory cache.
+func LoadDB(l llm.LLM) (*db.MemoryDB, string, error) {
+	return LoadDBScoped(l, RequestScope{})
+}
+
+// LoadDBScoped loads a MemoryDB using scoped path resolution.
+func LoadDBScoped(l llm.LLM, scope RequestScope) (*db.MemoryDB, string, error) {
+	path, err := GetDBPathScoped(scope)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to resolve project path: %w — check SHMEM_PROJECT is set correctly and run 'shmem admin status' to list projects", err)
+	}
+
+	memDB, err := db.Open(path, l, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to open memory database at %s: %w — check file permissions and that the directory is not corrupted", path, err)
+	}
+
+	return memDB, path, nil
+}
+
+// --- Caller identity ---
+
+// GetCallerIdentity returns the caller identity from env vars.
+func GetCallerIdentity() types.CallerIdentity {
+	return types.CallerIdentity{
+		User:  os.Getenv("SHMEM_CALLER_USER"),
+		Agent: os.Getenv("SHMEM_CALLER_AGENT"),
+	}
+}
+
+// MatchesCaller checks if a fact's caller fields match the given filters.
+func MatchesCaller(fact types.Fact, callerUser, callerAgent string) bool {
+	if callerUser != "" && fact.CallerUser != callerUser {
+		return false
+	}
+	if callerAgent != "" && fact.CallerAgent != callerAgent {
+		return false
+	}
+	return true
+}
+
+// --- Tool implementations ---
+
+// RecallMemory recalls facts from memory relevant to a query.
+// parseTimeRef parses a time reference that can be either RFC3339 or a relative
+// duration like "1h", "30m", "7d", "2w". Relative durations are subtracted from now.
+var relativeTimeRe = regexp.MustCompile(`^(\d+)\s*(m|min|minutes?|h|hours?|d|days?|w|weeks?)$`)
+
+func parseTimeRef(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+
+	// Try RFC3339 first
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+
+	// Try relative duration
+	m := relativeTimeRe.FindStringSubmatch(strings.TrimSpace(strings.ToLower(s)))
+	if m != nil {
+		n, _ := strconv.Atoi(m[1])
+		var d time.Duration
+		switch m[2][0] {
+		case 'm':
+			d = time.Duration(n) * time.Minute
+		case 'h':
+			d = time.Duration(n) * time.Hour
+		case 'd':
+			d = time.Duration(n) * 24 * time.Hour
+		case 'w':
+			d = time.Duration(n) * 7 * 24 * time.Hour
+		}
+		return time.Now().Add(-d), nil
+	}
+
+	return time.Time{}, fmt.Errorf("cannot parse time %q (use RFC3339 or relative like 1h, 7d, 2w)", s)
+}
+
+func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
+	// Apply defaults
+	if tokenBudget <= 0 {
+		tokenBudget = DefaultMaxResultTokens
+	}
+	if maxFactTokens <= 0 {
+		maxFactTokens = DefaultMaxFactTokens
+	}
+
+	// Read path — borrow the cached *MemoryDB. Do NOT Close it (the
+	// cache owns its lifecycle). External writers bump
+	// PRAGMA data_version, which Get() observes and reloads on.
+	memDB, _, err := cachedDB(l, scope)
+	if err != nil {
+		return "", err
+	}
+
+	// Activity logging via defer: every recall_memory call gets
+	// logged, regardless of outcome. Mirrors the CLI fix —
+	// pre-instrumentation, ~73% of real reaches went unrecorded
+	// because LogActivity sat after the success-only return.
+	status := "attempted"
+	defer func() {
+		_ = memDB.Store.LogActivityWithStatus("recall", status, callerUser, callerAgent)
+		if status == "succeeded" {
+			telemetry.Activation(telemetry.MilestoneFirstRead)
+		}
+	}()
+
+	// Parse time filters
+	var recallOpts []db.RecallOptions
+	sinceTime, err := parseTimeRef(since)
+	if err != nil {
+		status = "failed"
+		return "", err
+	}
+	beforeTime, err := parseTimeRef(before)
+	if err != nil {
+		status = "failed"
+		return "", err
+	}
+	if !sinceTime.IsZero() || !beforeTime.IsZero() {
+		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime})
+	}
+
+	result, err := memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
+	if err != nil {
+		status = "failed"
+		return "", fmt.Errorf("recall failed: %w", err)
+	}
+
+	// Post-retrieval filters. Project filter precedence (mirrors the CLI
+	// in cli/scoping.go): explicit scope.Project → cwd .shmem/project
+	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
+	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
+	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	applyFilters := func(in []types.Fact, project string) []types.Fact {
+		if project == "" && callerUser == "" && callerAgent == "" {
+			return in
+		}
+		out := make([]types.Fact, 0, len(in))
+		for _, f := range in {
+			if project != "" && f.Project != project {
+				continue
+			}
+			if !MatchesCaller(f, callerUser, callerAgent) {
+				continue
+			}
+			out = append(out, f)
+		}
+		return out
+	}
+	filtered := applyFilters(result.Facts, wantProject)
+
+	// Auto-broaden: if the cwd-driven auto-scope produced zero matches,
+	// retry without the project filter and prepend a one-line note so
+	// the calling agent can tell its user what scope it ended up using.
+	broadenedFrom := ""
+	if len(filtered) == 0 && autoScoped {
+		broadenedFrom = wantProject
+		filtered = applyFilters(result.Facts, "")
+	}
+	result.Facts = filtered
+
+	if len(result.Facts) == 0 {
+		status = "no_facts"
+		// A miss on a populated store is ordinary and stays quiet; a miss
+		// on an empty store that has legacy per-project databases beside
+		// it is an unmigrated install, and the agent should be told so
+		// rather than reporting "no memories" forever.
+		if n, lenErr := memDB.Len(); lenErr == nil {
+			if hint := legacyMigrationNotice(n); hint != "" {
+				return "No relevant memories found.\n\n" + hint, nil
+			}
+		}
+		return "No relevant memories found.", nil
+	}
+	status = "succeeded"
+
+	// Per-fact retrieval telemetry. One row per fact returned.
+	// Strict superset of activity_log: tells us which facts shmem
+	// actually surfaced, not just that a recall happened. Best-effort —
+	// a telemetry-write failure must not break the user's read.
+	{
+		ids := make([]string, 0, len(result.Facts))
+		for _, f := range result.Facts {
+			ids = append(ids, string(f.ID))
+		}
+		_ = memDB.Store.LogRetrievals("recall", ids, query, callerUser, callerAgent)
+	}
+
+	// Build header
+	headerParts := []string{fmt.Sprintf("Found %d memories", len(result.Facts))}
+	if result.TokenBudget > 0 {
+		utilization := result.TokenUtilization() * 100
+		headerParts = append(headerParts,
+			fmt.Sprintf("%d/%d tokens (%.0f%%)", result.TokensUsed, result.TokenBudget, utilization))
+	}
+
+	var lines []string
+	if broadenedFrom != "" {
+		lines = append(lines, fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n", broadenedFrom))
+	}
+	if len(headerParts) > 1 {
+		lines = append(lines, fmt.Sprintf("%s (%s):", headerParts[0], strings.Join(headerParts[1:], ", ")))
+	} else {
+		lines = append(lines, headerParts[0]+":")
+	}
+
+	maxFactChars := int(float64(maxFactTokens) * 3.5) // reverse of EstimateTokens
+	for i, fact := range result.Facts {
+		ts := fact.Timestamp.Format("2006-01-02 15:04")
+		content := fact.Content
+		if len(content) > maxFactChars {
+			content = content[:maxFactChars] + " ...[truncated]"
+		}
+		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, fact.Source, content))
+	}
+
+	return strings.Join(lines, "\n"), nil
+}
+
+// MaxFactSize is the maximum allowed size for a single fact (1MB).
+// Shared with the local write path and pending queue via types.MaxFactSize
+// so clients never accept or enqueue what the server will reject.
+const MaxFactSize = types.MaxFactSize
+
+// AddMemory stores a new memory with the given caller identity.
+func AddMemory(l llm.LLM, scope RequestScope, content string, source string, identity types.CallerIdentity) (string, error) {
+	return AddMemoryFull(l, scope, content, source, identity, nil, "", "", time.Time{})
+}
+
+// AddMemoryFull is the full-surface write path. It accepts an optional
+// dedupKey (for hosted-mode idempotent replay) and an optional
+// timestamp (for replay of facts that were originally written some
+// time ago, e.g. from a pending queue). Both empty fall through to
+// today's behavior — a fresh insert with server-now timestamp and
+// no idempotency check.
+//
+// When dedupKey is non-empty AND a fact with that key already exists,
+// AddMemoryFull is a no-op write: it returns a "Memory already stored"
+// message containing the existing fact's ID. Callers retrying queued
+// writes get a stable success either way.
+// A non-empty factID preserves the client's fact identity: a fact keeps
+// ONE id across every database it reaches (replication never re-mints).
+// When a fact with that id already exists, the write is a no-op success.
+func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string, identity types.CallerIdentity, clientMeta map[string]string, factID, dedupKey string, ts time.Time) (string, error) {
+	if strings.TrimSpace(content) == "" {
+		return "", fmt.Errorf("fact content is empty")
+	}
+	if err := types.CheckFactSize(content); err != nil {
+		return "", err
+	}
+	if factID != "" && !types.ValidFactID(factID) {
+		return "", fmt.Errorf("invalid fact id %q", factID)
+	}
+
+	src := types.ParseSource(source)
+
+	// Client-supplied metadata (kind, title, event markers, …) survives
+	// replication — the sharing data plane depends on these. Identity
+	// keys are server-stamped and never client-asserted.
+	var meta map[string]string
+	if len(clientMeta) > 0 {
+		meta = make(map[string]string, len(clientMeta)+2)
+		for k, v := range clientMeta {
+			switch k {
+			case "caller_user", "caller_agent", store.ViaKey:
+				continue // identity + the replica marker are server-only, never client-asserted
+			}
+			meta[k] = v
+		}
+	}
+	if identity.User != "" || identity.Agent != "" {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		if identity.User != "" {
+			meta["caller_user"] = identity.User
+		}
+		if identity.Agent != "" {
+			meta["caller_agent"] = identity.Agent
+		}
+	}
+
+	projectTag := ResolveProjectTagScoped(scope)
+
+	// Apply .shmemignore filtering — per-project tag rules
+	// (~/.shmem/projects/<tag>/.shmemignore) merged with global rules.
+	if matcher, mErr := ignore.LoadForProjectTag(projectTag); mErr == nil {
+		filtered, fErr := matcher.Apply(content)
+		if fErr != nil {
+			return "Fact rejected by .shmemignore rule.", nil
+		}
+		if strings.TrimSpace(filtered) == "" {
+			return "Fact empty after .shmemignore filtering.", nil
+		}
+		content = filtered
+	}
+
+	var result string
+	var queued bool
+	err := withWriteLockScoped(scope, func() error {
+		// Write path — borrow the cached DB and mark dirty on return
+		// so the next read reloads. Same-connection writes don't bump
+		// PRAGMA data_version, so the explicit MarkDirty is required.
+		memDB, path, err := cachedDB(l, scope)
+		if err != nil {
+			return err
+		}
+		defer markCacheDirty(path)
+
+		// Idempotency check: if a fact with this dedup_key already
+		// exists, return it instead of inserting a duplicate. Empty
+		// dedup_key skips this check (the pure-agent path), so this
+		// branch is only reached for hosted-sync replays.
+		if dedupKey != "" {
+			if existing, qErr := memDB.Store.FindByDedupKey(dedupKey); qErr == nil && existing != nil {
+				result = fmt.Sprintf("Memory already stored (id=%s, dedup_key=%s).", existing.ID, dedupKey)
+				return nil
+			}
+		}
+
+		// Identity-preserving replication: same id, same fact. An
+		// existing row is a replay — succeed without inserting.
+		id := types.FactID(factID)
+		if id != "" {
+			if existing, qErr := memDB.Store.Get(id); qErr == nil && existing != nil {
+				result = fmt.Sprintf("Memory already stored (id=%s).", existing.ID)
+				return nil
+			}
+		} else {
+			id = types.NewFactID()
+		}
+
+		factTime := ts
+		if factTime.IsZero() {
+			factTime = time.Now()
+		}
+
+		fact := types.Fact{
+			ID:          id,
+			Content:     content,
+			Source:      src,
+			Timestamp:   factTime,
+			CallerUser:  meta["caller_user"],
+			CallerAgent: meta["caller_agent"],
+			Metadata:    meta,
+			Project:     projectTag,
+			DedupKey:    dedupKey,
+		}
+		insert := memDB.InsertFact
+		if synced, closeSync := queueLocalWrites(scope, memDB); synced != nil {
+			defer closeSync()
+			insert, queued = synced.InsertFact, true
+		}
+		factID, err := insert(fact)
+		if err != nil {
+			return fmt.Errorf("failed to store memory: %w", err)
+		}
+
+		if err := memDB.Save(); err != nil {
+			return fmt.Errorf("memory stored but failed to persist to disk: %w — the fact may be lost on restart", err)
+		}
+
+		dbLen, _ := memDB.Len()
+		result = fmt.Sprintf("Memory stored (id=%s, facts=%d).", factID, dbLen)
+		return nil
+	})
+	if queued {
+		drainSoon()
+	}
+	return result, err
+}
+
+// BatchAddInput is the request schema for the `add_memory_batch`
+// tool — bulk-insert path used by `shmem push --all` and any
+// future bulk-write client. Amortizes the expensive load-DB /
+// save-DB round trips that dominate per-call latency on the
+// single-add path; on a 14k-fact corpus this turns a ~30-min
+// migration into ~30 seconds.
+type BatchAddInput struct {
+	Facts []BatchAddFact `json:"facts" jsonschema:"Facts to insert in a single transaction"`
+}
+
+// BatchAddFact mirrors the relevant subset of AddInput. Caller
+// fields stay absent (server stamps from auth, same as the
+// single-add path).
+type BatchAddFact struct {
+	ID        string            `json:"id,omitempty"` // preserve client fact identity; empty = mint
+	Content   string            `json:"content"`
+	Source    string            `json:"source,omitempty"`
+	Project   string            `json:"project,omitempty"`
+	DedupKey  string            `json:"dedup_key,omitempty"`
+	Timestamp string            `json:"timestamp,omitempty"`
+	Metadata  map[string]string `json:"metadata,omitempty"` // identity keys ignored (server-stamped)
+}
+
+// BatchAddOutput is the structured response. Stored/Deduped/Skipped
+// tally what happened to each input fact; the client uses the
+// counts to compute progress + retry, not the per-fact ID list
+// (which would balloon the payload for large batches).
+type BatchAddOutput struct {
+	Stored  int `json:"stored"`  // newly written
+	Deduped int `json:"deduped"` // dedup_key matched an existing row
+	Skipped int `json:"skipped"` // empty / oversized / shmemignore-filtered
+	Failed  int `json:"failed"`  // server-side error mid-batch
+}
+
+// AddMemoryBatch inserts every fact in inputs under one flock + one
+// LoadDBScoped + one Save. The per-fact overhead drops from
+// "load-all-indexes + write-all-indexes" to just "index.Add(fact)",
+// which is what makes bulk migration tractable.
+//
+// Per-fact semantics match AddMemoryFull: dedup_key check before
+// insert, .shmemignore filtering, timestamp preservation, and the
+// caller identity stamped on every fact. Failures
+// on a single fact don't abort the batch — they're counted in
+// out.Failed and the rest continue.
+func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identity types.CallerIdentity) (BatchAddOutput, error) {
+	var out BatchAddOutput
+	if len(inputs) == 0 {
+		return out, nil
+	}
+
+	projectTag := ResolveProjectTagScoped(scope)
+	matcher, _ := ignore.LoadForProjectTag(projectTag)
+
+	var queued bool
+	err := withWriteLockScoped(scope, func() error {
+		memDB, path, err := cachedDB(l, scope)
+		if err != nil {
+			return err
+		}
+		defer markCacheDirty(path)
+		insert := memDB.InsertFact
+		if synced, closeSync := queueLocalWrites(scope, memDB); synced != nil {
+			defer closeSync()
+			insert, queued = synced.InsertFact, true
+		}
+
+		for _, in := range inputs {
+			content := in.Content
+			if strings.TrimSpace(content) == "" {
+				out.Skipped++
+				continue
+			}
+			if len(content) > MaxFactSize {
+				out.Skipped++
+				continue
+			}
+			if matcher != nil {
+				filtered, fErr := matcher.Apply(content)
+				if fErr != nil || strings.TrimSpace(filtered) == "" {
+					out.Skipped++
+					continue
+				}
+				content = filtered
+			}
+
+			// Idempotency: existing dedup_key wins. The whole point
+			// of the migration retry story rides on this branch.
+			if in.DedupKey != "" {
+				if existing, qErr := memDB.Store.FindByDedupKey(in.DedupKey); qErr == nil && existing != nil {
+					out.Deduped++
+					continue
+				}
+			}
+
+			factTime := time.Now()
+			if in.Timestamp != "" {
+				if parsed, perr := time.Parse(time.RFC3339Nano, in.Timestamp); perr == nil {
+					factTime = parsed
+				} else if parsed, perr := time.Parse(time.RFC3339, in.Timestamp); perr == nil {
+					factTime = parsed
+				}
+			}
+
+			// Identity-preserving replication: a valid client id is
+			// kept; an existing row with that id is a replay.
+			id := types.NewFactID()
+			if in.ID != "" {
+				if !types.ValidFactID(in.ID) {
+					out.Skipped++
+					continue
+				}
+				if existing, qErr := memDB.Store.Get(types.FactID(in.ID)); qErr == nil && existing != nil {
+					out.Deduped++
+					continue
+				}
+				id = types.FactID(in.ID)
+			}
+
+			var meta map[string]string
+			if len(in.Metadata) > 0 {
+				meta = make(map[string]string, len(in.Metadata)+2)
+				for k, v := range in.Metadata {
+					switch k {
+					case "caller_user", "caller_agent", store.ViaKey:
+						continue // identity + the replica marker are server-only, never client-asserted
+					}
+					meta[k] = v
+				}
+			}
+			if identity.User != "" || identity.Agent != "" {
+				if meta == nil {
+					meta = make(map[string]string, 2)
+				}
+				if identity.User != "" {
+					meta["caller_user"] = identity.User
+				}
+				if identity.Agent != "" {
+					meta["caller_agent"] = identity.Agent
+				}
+			}
+			fact := types.Fact{
+				ID:          id,
+				Content:     content,
+				Source:      types.ParseSource(in.Source),
+				Timestamp:   factTime,
+				CallerUser:  meta["caller_user"],
+				CallerAgent: meta["caller_agent"],
+				Project:     firstNonEmpty(in.Project, projectTag),
+				DedupKey:    in.DedupKey,
+				Metadata:    meta,
+			}
+			if _, ierr := insert(fact); ierr != nil {
+				out.Failed++
+				continue
+			}
+			out.Stored++
+		}
+
+		// One Save covers the whole batch. This is the win.
+		if err := memDB.Save(); err != nil {
+			return fmt.Errorf("batch stored but failed to persist: %w", err)
+		}
+		return nil
+	})
+	if queued && out.Stored > 0 {
+		drainSoon()
+	}
+	return out, err
+}
+
+// firstNonEmpty returns its first non-empty argument. Tiny helper
+// for the per-fact project-tag resolution in AddMemoryBatch.
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// ListFactsSince returns facts whose timestamp is strictly after the
+// given cutoff. Hosted-mode clients call this on the sync-pull hot
+// path; the structured response (ListFactsSinceOutput) round-trips
+// through the MCP tool result's StructuredContent so clients get
+// typed Fact values without parsing free-form text.
+//
+// limit caps the batch size — server-side hardcap is 5000, default
+// 1000. The HasMore flag signals there are more facts after the last
+// one returned; NextSince echoes the last-returned timestamp so
+// pagination cursors are obvious to clients.
+func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (ListFactsSinceOutput, error) {
+	var out ListFactsSinceOutput
+	if strings.TrimSpace(since) == "" {
+		return out, fmt.Errorf("since timestamp required")
+	}
+	cutoff, err := time.Parse(time.RFC3339Nano, since)
+	if err != nil {
+		// Allow plain RFC3339 too for callers that don't include nanos.
+		cutoff, err = time.Parse(time.RFC3339, since)
+		if err != nil {
+			return out, fmt.Errorf("parse since timestamp %q: %w", since, err)
+		}
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+
+	memDB, _, err := cachedDB(l, scope)
+	if err != nil {
+		return out, err
+	}
+
+	// Sync-pull semantics: empty Project means "all projects for
+	// this user" (the user is implied by the auth scope). The
+	// per-call ResolveProjectTagScoped fallback to the server's
+	// cwd-walked project doesn't apply here — clients pulling for
+	// hosted-mode sync want their whole dataset, not just whatever
+	// project the server happens to think it's in.
+	projectFilter := scope.Project // empty → no filter
+	// Over-fetch by one to detect has_more cheaply.
+	facts, err := memDB.Store.FactsSince(cutoff, limit+1, projectFilter)
+	if err != nil {
+		return out, err
+	}
+	if len(facts) > limit {
+		out.HasMore = true
+		facts = facts[:limit]
+	}
+	out.Facts = facts
+	if len(facts) > 0 {
+		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
+	}
+	return out, nil
+}
+
+// DeleteMemory deletes facts by ID. Every shared project holding a
+// deleted fact that the caller can write gets an unshare event, so
+// subscribers drop their copies on their next sweep: the owner
+// retracts from all of their shared projects; a cross-user caller only
+// from the one project their grant reaches. Retractions are planned
+// before the delete (it removes the memberships they are read from)
+// and published after it, only for ids actually removed.
+func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
+	if len(factIDs) == 0 {
+		return "", fmt.Errorf("no fact IDs provided")
+	}
+
+	var result string
+	err := withWriteLockScoped(scope, func() error {
+		memDB, path, err := cachedDB(l, scope)
+		if err != nil {
+			return err
+		}
+		defer markCacheDirty(path)
+
+		ids := make([]types.FactID, len(factIDs))
+		for i, id := range factIDs {
+			ids[i] = types.FactID(id)
+		}
+		allow := func(string) bool { return true } // the owner writes every own project
+		if scope.CrossUser {
+			// Refuse the whole request up front when any id is outside
+			// the granted project, so no retraction is published for a
+			// delete that then fails.
+			inProject, err := memDB.Store.FactIDsInProjects([]string{scope.Project})
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if inProject[id] {
+					continue
+				}
+				if existing, gerr := memDB.Store.Get(id); gerr == nil && existing != nil {
+					return fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, id, scope.Project)
+				}
+			}
+			allow = func(p string) bool { return p == scope.Project }
+		}
+		plan, err := planRetractions(memDB, scope, ids, allow)
+		if err != nil {
+			return err
+		}
+
+		deleted := 0
+		done := map[types.FactID]bool{}
+		var delErr error
+		for _, id := range ids {
+			if scope.CrossUser {
+				// A grant reaches exactly one project, so a cross-user
+				// "delete" is an UNSHARE from that project — remove the
+				// membership and refcount replica bytes — never a
+				// root-wide deletion: the fact may live in the owner's
+				// other projects, and owner-authored bytes are theirs.
+				removed, rerr := memDB.Store.RemoveMembership(id, scope.Project)
+				if rerr != nil {
+					delErr = rerr
+					break
+				}
+				if !removed {
+					continue // absent: nothing to delete (idempotent)
+				}
+				_, _ = memDB.Store.DeleteIfOrphanReplica(id)
+				done[id] = true
+				deleted++
+				continue
+			}
+			ok, err := deleteFact(memDB, id)
+			if err != nil {
+				delErr = fmt.Errorf("failed to delete fact %s: %w", id, err)
+				break
+			}
+			if ok {
+				done[id] = true
+				deleted++
+			}
+		}
+		retracted, perr := publishRetractions(memDB, scope, plan, done)
+		if delErr == nil && perr != nil {
+			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
+		}
+
+		if deleted > 0 || len(retracted) > 0 {
+			if err := memDB.Save(); err != nil {
+				return fmt.Errorf("facts deleted but failed to persist to disk: %w — deleted facts may reappear on restart", err)
+			}
+		}
+
+		if scope.CrossUser {
+			// Name the space the way the caller addressed it.
+			refs := make(map[string][]string, len(retracted))
+			for p, rids := range retracted {
+				refs[scope.Owner+"/"+p] = rids
+			}
+			retracted = refs
+		}
+		if delErr != nil {
+			return delErr
+		}
+		result = fmt.Sprintf("Deleted %d of %d requested facts.", deleted, len(factIDs)) + retractionNotes(retracted)
+		return nil
+	})
+	return result, err
+}
+
+// deleteLocal is delete_memory for a local (unauthenticated) caller:
+// it deletes through the sharing layer, so a fact in a shared space is
+// retracted from every space the user can write — its audience drops
+// their copies — and in hosted mode the delete reaches the server root.
+func deleteLocal(scope RequestScope, factIDs []string) (string, error) {
+	if len(factIDs) == 0 {
+		return "", fmt.Errorf("no fact IDs provided")
+	}
+	path, err := GetDBPathScoped(scope)
+	if err != nil {
+		return "", err
+	}
+	p := sharing.NewPublisher()
+	p.DBPath = path
+	var res sharing.DeleteResult
+	err = withWriteLockScoped(scope, func() error {
+		defer markCacheDirty(path)
+		var derr error
+		res, derr = p.Delete(factIDs)
+		return derr
+	})
+	retracted, kept := res.Notes()
+	notes := strings.Join(append(retracted, kept...), "\n")
+	if err != nil {
+		if notes != "" {
+			return "", fmt.Errorf("%w\nAlready done before the failure:\n%s", err, notes)
+		}
+		return "", err
+	}
+	result := fmt.Sprintf("Deleted %d of %d requested facts.", len(res.Deleted), len(factIDs))
+	if notes != "" {
+		result += "\n" + notes
+	}
+	return result, nil
+}
+
+// callerFromRequest extracts caller identity from the MCP request's auth token.
+// Falls back to env vars (for STDIO transport or unauthenticated HTTP).
+func callerFromRequest(request *mcp.CallToolRequest) types.CallerIdentity {
+	if request != nil && request.Extra != nil && request.Extra.TokenInfo != nil {
+		id := CallerFromTokenInfo(request.Extra.TokenInfo)
+		if id.User != "" {
+			return id
+		}
+	}
+	return GetCallerIdentity()
+}
+
+// testQALLMHook lets tests substitute the QA LLM resolution without
+// re-plumbing AskMemory's signature. Production code leaves this nil
+// and GetQALLM reads from env as before. The classifier-wiring tests
+// (server_ask_classifier_test.go) use it to inject a recording LLM
+// that counts classify vs synthesis Generate calls.
+var testQALLMHook func() llm.LLM
+
+// GetQALLM returns the LLM for QA synthesis, which may differ from the routing LLM.
+// Uses the centralized registry in internal/llm.
+func GetQALLM() llm.LLM {
+	if testQALLMHook != nil {
+		return testQALLMHook()
+	}
+	l, err := llm.NewQALLMFromEnv()
+	if err != nil {
+		log.Printf("shmem: QA LLM unavailable (%v), falling back to routing LLM", err)
+		return GetLLM()
+	}
+	return l
+}
+
+// AskMemory answers a question using the grounded QA pipeline.
+func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, error) {
+	memDB, _, err := cachedDB(l, scope)
+	if err != nil {
+		return "", err
+	}
+
+	// Activity logging via defer: every ask_memory call gets recorded,
+	// regardless of outcome. Mirrors the CLI fix.
+	status := "attempted"
+	defer func() {
+		_ = memDB.Store.LogActivityWithStatus("ask", status, callerUser, callerAgent)
+		if status == "succeeded" {
+			telemetry.Activation(telemetry.MilestoneFirstRead)
+		}
+	}()
+
+	qaLLM := GetQALLM()
+	pipeline, err := qa.NewPipeline(memDB, qaLLM)
+	if err != nil {
+		status = "llm_unavailable"
+		return "", err
+	}
+
+	// Build a FactFilter combining caller identity with the effective
+	// project tag (explicit scope.Project → cwd marker → env →
+	// nothing). Project filter precedence and auto-broaden semantics
+	// mirror RecallMemory and the CLI's `shmem ask`.
+	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	buildFilter := func(project string) qa.FactFilter {
+		if project == "" && callerUser == "" && callerAgent == "" {
+			return nil
+		}
+		return func(f types.Fact) bool {
+			if project != "" && f.Project != project {
+				return false
+			}
+			return MatchesCaller(f, callerUser, callerAgent)
+		}
+	}
+
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope)}}
+	if nowStr != "" {
+		nowTime, err := parseTimeRef(nowStr)
+		if err == nil && !nowTime.IsZero() {
+			askOpts[0].Now = nowTime
+		}
+	}
+
+	result, err := pipeline.Ask(question, 50, buildFilter(wantProject), askOpts...)
+	if err != nil {
+		status = "llm_unavailable"
+		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
+	}
+
+	// Auto-broaden if the cwd-driven default returned no facts. Worst
+	// case is two pipeline runs, but the empty-scope synthesis is fast
+	// and only happens when the user asked something out-of-project
+	// from inside a project dir.
+	broadenedFrom := ""
+	if result.FactsConsulted == 0 && autoScoped {
+		broadenedFrom = wantProject
+		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
+		if err != nil {
+			status = "llm_unavailable"
+			return "", fmt.Errorf("ask_memory broaden failed: %w", err)
+		}
+	}
+
+	if result.FactsConsulted == 0 {
+		status = "no_facts"
+	} else {
+		status = "succeeded"
+	}
+
+	// Per-fact retrieval telemetry. One row per fact the pipeline
+	// actually fed to the LLM. Best-effort — telemetry failure must
+	// not break the user's read.
+	_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
+
+	// Format response. Use the raw LLM response, not result.Answer —
+	// Answer goes through ExtractAnswer which is tuned for the
+	// LongMemEval judge (flattens numbered lists, strips markdown).
+	// Chat clients (Claude Desktop, Cursor, etc.) want the model's
+	// natural format.
+	header := fmt.Sprintf("[%s, %d facts, retrieval=%.0fms, synthesis=%.0fms]",
+		result.QuestionType, result.FactsConsulted, result.RetrievalMs, result.SynthesisMs)
+
+	body := result.RawResponse
+	if broadenedFrom != "" {
+		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
+	}
+	return fmt.Sprintf("%s\n\n%s", header, body), nil
+}
+
+// resolveEffectiveProject returns the project tag to filter retrievals by
+// and whether that tag came from the auto-default (cwd marker or env)
+// vs an explicit request. autoScoped=true signals to the caller that
+// it should retry with project="" if the initial filter yields zero
+// matches. Mirrors cli/scoping.go's effectiveProject + autoScoped.
+func resolveEffectiveProject(explicit string) (project string, autoScoped bool) {
+	if explicit != "" {
+		return explicit, false
+	}
+	if projects.GlobalScopeRequested() {
+		return "", false
+	}
+	if tag, ok := projects.FindProjectMarker(); ok {
+		return tag, true
+	}
+	if v := os.Getenv("SHMEM_DEFAULT_PROJECT"); v != "" {
+		return v, true
+	}
+	return "", false
+}
+
+// temporalIndexStatus renders the temporal index size, distinguishing the
+// three states a bare "0" collapses together. The index is built in memory
+// on first recall, so a process that has only ever served get_stats reports
+// an unbuilt index — which reads as data loss to anyone who doesn't know the
+// build is lazy.
+func temporalIndexStatus(stats db.MemoryStats) string {
+	switch {
+	case !stats.TemporalIndexEnabled:
+		return "disabled"
+	case !stats.TemporalIndexBuilt:
+		return "not built yet (builds on first recall)"
+	default:
+		return strconv.Itoa(stats.TemporalIndexSize)
+	}
+}
+
+// embeddingIndexStatus renders the embedding index size. Unlike the temporal
+// index there is no lazy-build state — it is either opt-in-enabled or off.
+func embeddingIndexStatus(stats db.MemoryStats) string {
+	if !stats.EmbeddingIndexEnabled {
+		return "disabled (set SHMEM_EMBED_MODEL to enable)"
+	}
+	return strconv.Itoa(stats.EmbeddingIndexSize)
+}
+
+// legacyMigrationNotice warns when the resolved store is empty and legacy
+// per-project databases are still on disk. Both halves are required: an empty
+// store alone is a new install, and legacy dirs alone mean the data was already
+// consolidated. Together they mean the binary moved forward and the data did
+// not, and the agent would otherwise report an empty memory as fact.
+//
+// The in-place migration was removed once the pre-v0.1.33 layout aged out; the
+// detection stays, because a silent empty store reads as data loss.
+func legacyMigrationNotice(factCount int) string {
+	if factCount != 0 || !projects.HasLegacyPerProjectDBs() {
+		return ""
+	}
+	return "Notice: this store is empty, but databases from a pre-v0.1.33 shmem exist\n" +
+		"under ~/.shmem/projects/. Those facts are still there, but this version\n" +
+		"cannot read that layout. Start fresh, or open an issue to recover them."
+}
+
+// GetStats returns memory statistics.
+func GetStats(l llm.LLM, scope RequestScope) (string, error) {
+	memDB, path, err := cachedDB(l, scope)
+	if err != nil {
+		return "", err
+	}
+
+	stats, err := memDB.Stats()
+	if err != nil {
+		return "", fmt.Errorf("failed to load project stats: %w", err)
+	}
+
+	// WAW metrics
+	activeWeeks, _ := memDB.Store.ActiveWeeks(4)
+	waw, _ := memDB.Store.WAW(4)
+	var thisWeekRecalls, thisWeekAsks int
+	if len(waw) > 0 {
+		latest := waw[len(waw)-1]
+		thisWeekRecalls = latest.Recalls
+		thisWeekAsks = latest.AskMemory
+	}
+
+	lines := []string{
+		fmt.Sprintf("Path: %s", path),
+		fmt.Sprintf("Facts: %d", stats.FactCount),
+		fmt.Sprintf("Indexes: keyword=%d, temporal=%s, embedding=%s",
+			stats.KeywordIndexSize,
+			temporalIndexStatus(stats),
+			embeddingIndexStatus(stats)),
+		fmt.Sprintf("Inserts: %d", stats.Inserts),
+		fmt.Sprintf("Deletes: %d", stats.Deletes),
+		fmt.Sprintf("Recalls: %d", stats.Recalls),
+		fmt.Sprintf("Active weeks (last 4): %d/4", activeWeeks),
+		fmt.Sprintf("This week: %d recalls, %d asks", thisWeekRecalls, thisWeekAsks),
+	}
+	if hint := legacyMigrationNotice(stats.FactCount); hint != "" {
+		lines = append(lines, "", hint)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// updateNotice returns a trailing note for get_stats when the running
+// server binary is behind the latest release. It reads only the update
+// check's cached state — never the network — so the tool stays fast;
+// empty when current, unknown, or a dev build. get_stats is the MCP
+// diagnostic surface, and agent-driven machines have sat five releases
+// behind with nothing in-band to say so (#389).
+func updateNotice(version string) string {
+	if version == "" || version == "dev" {
+		return ""
+	}
+	latest, behind := update.CachedStatus(version)
+	if !behind {
+		return ""
+	}
+	return fmt.Sprintf("\n\nUpdate: v%s installed, %s available — run 'shmem upgrade'",
+		strings.TrimPrefix(version, "v"), latest)
+}
+
+// ListSources counts memories by source type.
+func ListSources(l llm.LLM, scope RequestScope) (string, error) {
+	memDB, _, err := cachedDB(l, scope)
+	if err != nil {
+		return "", err
+	}
+
+	stats, err := memDB.Stats()
+	if err != nil {
+		return "", fmt.Errorf("failed to load source stats: %w", err)
+	}
+
+	if len(stats.SourceCounts) == 0 {
+		return "No memories stored.", nil
+	}
+
+	total := 0
+	for _, n := range stats.SourceCounts {
+		total += n
+	}
+
+	// Sort by count descending
+	type srcCount struct {
+		Source types.Source
+		Count  int
+	}
+	var sorted []srcCount
+	for s, n := range stats.SourceCounts {
+		sorted = append(sorted, srcCount{s, n})
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Count > sorted[j].Count
+	})
+
+	lines := []string{fmt.Sprintf("Memories by source (total=%d):", total)}
+	for _, sc := range sorted {
+		lines = append(lines, fmt.Sprintf("  %s: %d", sc.Source, sc.Count))
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// ListAllProjects lists all available memory projects.
+func ListAllProjects(scope RequestScope) (string, error) {
+	if scope.Root != "" {
+		return listProjectsScoped(scope)
+	}
+	projectList, err := projects.ListProjects()
+	if err != nil {
+		return "", fmt.Errorf("failed to list projects: %w — check that ~/.shmem/projects/ exists and is readable", err)
+	}
+
+	current := projects.GetCurrentProject()
+
+	if len(projectList) == 0 {
+		return "No projects found.", nil
+	}
+
+	lines := []string{"Available projects:"}
+	for _, p := range projectList {
+		marker := ""
+		if p.Name == current {
+			marker = " *"
+		}
+		desc := ""
+		if p.Description != "" {
+			desc = " - " + p.Description
+		}
+		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s", p.Name, p.FactCount, desc, marker))
+	}
+	lines = append(lines, "\n* = current project")
+	return strings.Join(lines, "\n"), nil
+}
+
+// listProjectsScoped lists projects within a user's scoped root.
+func listProjectsScoped(scope RequestScope) (string, error) {
+	projectsRoot := filepath.Join(scope.Root, "projects")
+	entries, err := os.ReadDir(projectsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "No projects found.", nil
+		}
+		return "", fmt.Errorf("read projects dir: %w", err)
+	}
+
+	current := scope.Project
+	if current == "" {
+		current = projects.DefaultProject
+	}
+
+	var lines []string
+	lines = append(lines, "Available projects:")
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if projects.ValidateProjectName(name) != nil {
+			continue
+		}
+		marker := ""
+		if name == current {
+			marker = " *"
+		}
+		lines = append(lines, fmt.Sprintf("  %s%s", name, marker))
+	}
+
+	if len(lines) == 1 {
+		return "No projects found.", nil
+	}
+	lines = append(lines, "\n* = current project")
+	return strings.Join(lines, "\n"), nil
+}
+
+// CurrentProjectScoped returns info about the currently active project.
+func CurrentProjectScoped(scope RequestScope) (string, error) {
+	path, err := GetDBPathScoped(scope)
+	if err != nil {
+		name := scope.Project
+		if name == "" {
+			name = projects.GetCurrentProject()
+		}
+		return fmt.Sprintf("Current project: %s (error: %v)", name, err), nil
+	}
+
+	name := scope.Project
+	if name == "" {
+		if scope.Root != "" {
+			name = projects.DefaultProject
+		} else {
+			name = projects.GetCurrentProject()
+		}
+	}
+	return fmt.Sprintf("Current project: %s\nPath: %s", name, path), nil
+}
+
+// --- MCP server setup ---
+
+// Default token limits for recall_memory responses.
+const (
+	DefaultMaxResultTokens = 8000 // total response budget
+	DefaultMaxFactTokens   = 500  // per-fact truncation limit
+)
+
+// RecallInput is the input schema for recall_memory.
+type RecallInput struct {
+	Query         string `json:"query" jsonschema:"Natural language search query"`
+	MaxFacts      int    `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
+	TokenBudget   int    `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
+	MaxFactTokens int    `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
+	Since         string `json:"since,omitempty" jsonschema:"Only include facts after this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
+	Before        string `json:"before,omitempty" jsonschema:"Only include facts before this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
+	CallerUser    string `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
+	CallerAgent   string `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
+	Project       string `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+}
+
+// AddInput is the input schema for add_memory.
+type AddInput struct {
+	Content string `json:"content" jsonschema:"The memory content to store"`
+	Source  string `json:"source,omitempty" jsonschema:"Origin — one of user, llm, or tool (default: user)"`
+	Project string `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+
+	// DedupKey is the idempotency key used by hosted-mode sync. When
+	// set, the server checks for an existing fact with the same
+	// dedup_key and folds the call into that row (returns its ID
+	// without re-inserting). Empty for pure-agent calls; required
+	// for client-side replay from the pending queue. See issue #113.
+	DedupKey string `json:"dedup_key,omitempty" jsonschema:"Idempotency key for replicated inserts; agents should leave empty"`
+
+	// Timestamp lets the client preserve original write time when
+	// replaying queued facts. Empty (or unset) means "use server
+	// time". Format: RFC3339 nanosecond.
+	Timestamp string `json:"timestamp,omitempty" jsonschema:"Original write time (RFC3339); empty means now"`
+
+	// ID preserves the client's fact identity on replication — a fact
+	// keeps one id across every database it reaches. Empty means the
+	// server mints one. An existing row with this id is a replay
+	// (no-op success).
+	ID string `json:"id,omitempty" jsonschema:"Fact id to preserve on replication; agents should leave empty"`
+
+	// Metadata carries client fact markers (kind, title, event
+	// fields, …) so the sharing data plane survives replication.
+	// Identity keys are ignored — the server stamps
+	// caller_user/caller_agent from the bearer token.
+	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored"`
+}
+
+// DeleteInput is the input schema for delete_memory.
+type DeleteInput struct {
+	FactIDs []string `json:"fact_ids" jsonschema:"List of fact IDs to delete"`
+	Project string   `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+}
+
+// AskInput is the input schema for ask_memory.
+type AskInput struct {
+	Question    string `json:"question" jsonschema:"Natural language question about past conversations"`
+	Now         string `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning (RFC3339 or YYYY/MM/DD). Useful for debugging."`
+	CallerUser  string `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
+	CallerAgent string `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
+	Project     string `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+}
+
+// ListFactsSinceInput is the input schema for list_facts_since. Used by
+// hosted-mode clients to pull "what's new on the server since I last
+// synced" — paginated by timestamp + limit. Not an agent-facing tool;
+// surface area is structured for client code, not natural-language
+// callers.
+type ListFactsSinceInput struct {
+	Since   string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
+	Project string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+}
+
+// ListFactsSinceOutput is the StructuredContent shape returned by
+// list_facts_since. Clients unmarshal CallToolResult.StructuredContent
+// into this type. The Facts slice is ordered by timestamp ascending so
+// the client can advance its last_sync cursor with Facts[len-1].Timestamp
+// for the next pull.
+type ListFactsSinceOutput struct {
+	Facts     []types.Fact `json:"facts"`
+	HasMore   bool         `json:"has_more"`
+	NextSince string       `json:"next_since,omitempty"`
+}
+
+// NewServer creates a configured MCP server with all shmem tools
+// registered. `version` is reported on the MCP initialize handshake and
+// should be the build-time version (from cmd/shmem-mcp/main.go's
+// main.version ldflag). An empty string falls back to "dev" for
+// non-production callers (tests, embedded use).
+func NewServer(l llm.LLM, version string) *mcp.Server {
+	if version == "" {
+		version = "dev"
+	}
+	server := mcp.NewServer(
+		&mcp.Implementation{
+			Name:    "shmem",
+			Version: version,
+		},
+		&mcp.ServerOptions{
+			Instructions: "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests.",
+		},
+	)
+
+	addMembershipTools(server, l)
+
+	// Agent sharing tools (scan_shares, distill_facts, share_facts,
+	// share_status, discard_nomination, unshare_facts) — local-agent
+	// only.
+	registerSharingTools(server, l)
+
+	addMemoryTools(server, l, version)
+	addProjectTools(server, l)
+
+	// --- Group & sharing tools ---
+	addGroupTools(server, l)
+	addProjectAdminTools(server, l)
+
+	return server
+}
+
+// RunSTDIO starts the MCP server on stdin/stdout.
+func RunSTDIO(ctx context.Context, server *mcp.Server) error {
+	transport := &mcp.StdioTransport{}
+	session, err := server.Connect(ctx, transport, nil)
+	if err != nil {
+		return fmt.Errorf("connect STDIO: %w", err)
+	}
+	return session.Wait()
+}
+
+// NewHTTPHandler creates an http.Handler for the given transport type.
+// Supports "streamable-http" and "sse".
+//
+// Auth priority:
+//  1. keysFile (multi-key, each key maps to a user identity)
+//  2. apiKey (single shared key, identity from env vars)
+//  3. No auth (logs warning)
+//
+// When keysFile is set, the file is read into a KeyRegistry whose
+// auto-reload (mtime poll + SIGHUP) is started against ctx. Subsequent
+// keys.json edits are picked up without a server restart; ctx
+// cancellation is the only way to stop the watcher (typically tied to
+// the same signal context the HTTP server uses).
+func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, apiKey string, keysFile string, version string) http.Handler {
+	getServer := func(_ *http.Request) *mcp.Server { return server }
+
+	var handler http.Handler
+	switch transport {
+	case "streamable-http":
+		// JSONResponse=true makes tools/call responses come back as a
+		// single `application/json` body instead of the SSE default.
+		// shmem-mcp's tools all return atomic results — there's nothing
+		// to stream progressively — and large SSE frames (multi-MB
+		// list_facts_since responses) trip the Go MCP SDK's SSE
+		// scanner / Cloudflare's response buffer / WARP route framing,
+		// surfacing as "request terminated without response" on the
+		// client. Jon's debugging workaround was a localhost proxy
+		// that did exactly this SSE→JSON conversion; flipping the
+		// flag here makes the proxy unnecessary. Backward-compatible:
+		// the MCP spec mandates clients accept either content type.
+		handler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+			JSONResponse: true,
+		})
+	case "sse":
+		handler = mcp.NewSSEHandler(getServer, nil)
+	default:
+		// Should not happen — caller validates.
+		panic("unsupported transport: " + transport)
+	}
+
+	// Try multi-key auth first. The registry owns the keys map and the
+	// auto-reload machinery; the verifier just routes Lookup calls to
+	// it, so a rotation that updates keys.json on disk takes effect on
+	// the next request without restarting shmem-mcp.
+	if keysFile != "" {
+		reg, err := NewKeyRegistry(keysFile)
+		if err != nil {
+			log.Printf("WARNING: Failed to load keys file %s: %v", keysFile, err)
+		} else {
+			reg.Watch(ctx)
+			handler = auth.RequireBearerToken(NewRegistryVerifier(reg), nil)(handler)
+			log.Printf("Multi-key auth enabled for %s transport (%d keys, hot-reload on)", transport, reg.Count())
+			return withHealthEndpoint(handler, version)
+		}
+	}
+
+	// Fall back to single shared key
+	if apiKey != "" {
+		verifier := newStaticTokenVerifier(apiKey)
+		handler = auth.RequireBearerToken(verifier, nil)(handler)
+		log.Printf("Bearer token auth enabled for %s transport", transport)
+	} else {
+		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
+	}
+
+	return withHealthEndpoint(handler, version)
+}
+
+// withHealthEndpoint wraps h in a mux that serves GET /health without
+// authentication. External monitors probe this; everything else routes
+// to h unchanged (which enforces auth as normal).
+func withHealthEndpoint(h http.Handler, version string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, "{\"status\":\"ok\",\"version\":%q}\n", version)
+	})
+	mux.Handle("/", h)
+	return mux
+}
+
+// newStaticTokenVerifier returns a TokenVerifier that checks against a fixed
+// API key using constant-time comparison. Sets UserID from SHMEM_CALLER_USER
+// env var for backward compatibility.
+func newStaticTokenVerifier(expectedKey string) auth.TokenVerifier {
+	expected := []byte(expectedKey)
+	callerUser := os.Getenv("SHMEM_CALLER_USER")
+	callerAgent := os.Getenv("SHMEM_CALLER_AGENT")
+	return func(_ context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
+		if subtle.ConstantTimeCompare(expected, []byte(token)) != 1 {
+			logAuthFailure(r, token)
+			return nil, auth.ErrInvalidToken
+		}
+		return &auth.TokenInfo{
+			UserID:     callerUser,
+			Expiration: time.Now().Add(24 * time.Hour),
+			Extra: map[string]any{
+				"caller_agent": callerAgent,
+			},
+		}, nil
+	}
+}
+
+// Tool behaviour annotations (MCP hints). Clients use these to streamline
+// tool-call approvals — e.g. auto-allowing read-only tools and only prompting
+// on writes or destructive deletes — which matters most for GUI clients like
+// Claude Desktop where every un-annotated tool otherwise needs manual approval.
+// Every shmem tool operates on a closed world (the caller's own memory), never
+// an open/external one, so OpenWorldHint is always false.
+func annBoolPtr(b bool) *bool { return &b }
+
+var (
+	annReadOnly    = &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: annBoolPtr(false)}
+	annAdditive    = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(false), OpenWorldHint: annBoolPtr(false)}
+	annDestructive = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(true), OpenWorldHint: annBoolPtr(false)}
+)

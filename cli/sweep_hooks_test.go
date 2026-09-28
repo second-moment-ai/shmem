@@ -1,0 +1,124 @@
+package cli
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/sync"
+)
+
+// recordSpawns replaces the detached-pull spawner with a counter.
+func recordSpawns(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	orig := spawnBackgroundPull
+	spawnBackgroundPull = func() error { n.Add(1); return nil }
+	t.Cleanup(func() { spawnBackgroundPull = orig })
+	return &n
+}
+
+// The prompt hook never waits on the network for the sweep: against a
+// remote that never answers, deciding and spawning is immediate.
+func TestMaybeSpawnSweep_DoesNotBlockOnRemote(t *testing.T) {
+	hang := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hang }))
+	t.Cleanup(func() { close(hang); srv.Close() })
+	configureRemote(t, srv.URL)
+	spawns := recordSpawns(t)
+
+	start := time.Now()
+	maybeSpawnSweep()
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("maybeSpawnSweep took %s against an unresponsive remote", d)
+	}
+	if spawns.Load() != 1 {
+		t.Errorf("spawns = %d, want 1", spawns.Load())
+	}
+}
+
+// One spawn per sweep interval, whatever the prompt rate; none when no
+// remote is configured or a sweep just ran.
+func TestMaybeSpawnSweep_Debounced(t *testing.T) {
+	t.Setenv("SHMEM_SWEEP_INTERVAL", "1h")
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	spawns := recordSpawns(t)
+	maybeSpawnSweep()
+	if spawns.Load() != 0 {
+		t.Fatalf("spawned with no remote configured")
+	}
+
+	const url = "http://127.0.0.1:1"
+	configureRemote(t, url)
+	for range 5 {
+		maybeSpawnSweep()
+	}
+	if spawns.Load() != 1 {
+		t.Errorf("five prompts spawned %d pulls, want 1", spawns.Load())
+	}
+
+	// A fresh root whose last sweep just completed: not due.
+	configureRemote(t, url)
+	dir, err := hostedDir(".sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sync.LoadState(dir, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.LastSharedSweep = time.Now()
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	maybeSpawnSweep()
+	if spawns.Load() != 1 {
+		t.Errorf("spawned although a sweep just ran (spawns=%d)", spawns.Load())
+	}
+}
+
+// The user-message hook is what triggers it.
+func TestHookUserMessage_SpawnsBackgroundSweep(t *testing.T) {
+	configureRemote(t, "http://127.0.0.1:1")
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	t.Setenv(hookDedupDisableEnv, "off")
+	spawns := recordSpawns(t)
+
+	restore := withStdin(t, `{"prompt":"what did we decide about the burst clamp?","session_id":"s1","cwd":"`+t.TempDir()+`"}`)
+	defer restore()
+	cmd := newHookUserMessageCmd()
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("hook user-message: %v", err)
+	}
+	if spawns.Load() != 1 {
+		t.Errorf("user-message hook spawned %d background pulls, want 1", spawns.Load())
+	}
+}
+
+// A spawn that fails is not recorded: the next prompt tries again
+// rather than going quiet for a sweep interval.
+func TestMaybeSpawnSweep_FailedSpawnRetriesNextPrompt(t *testing.T) {
+	t.Setenv("SHMEM_SWEEP_INTERVAL", "1h")
+	configureRemote(t, "http://127.0.0.1:1")
+	var attempts atomic.Int32
+	orig := spawnBackgroundPull
+	spawnBackgroundPull = func() error {
+		if attempts.Add(1) == 1 {
+			return errors.New("exec: no such file")
+		}
+		return nil
+	}
+	t.Cleanup(func() { spawnBackgroundPull = orig })
+
+	maybeSpawnSweep() // fails
+	maybeSpawnSweep() // retried, succeeds
+	maybeSpawnSweep() // debounced
+	if n := attempts.Load(); n != 2 {
+		t.Errorf("spawn attempts = %d, want 2 (failed one retried, then debounced)", n)
+	}
+}

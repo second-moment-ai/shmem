@@ -1,0 +1,363 @@
+// Package staging is the staging area for sharing: a scan proposes
+// NOMINATIONS — share-worthy moments surfaced by the user's
+// natural-language rules plus a built-in default prompt — which are
+// STAGED here until they are shared or discarded. A nomination is either
+// a SPAN of existing facts (shared as-is) or points at a DISTILLED fact
+// the scan minted (a new fact with distilled_from provenance). Rules
+// nominate; only rules the user explicitly set to share mode publish —
+// loudly. Discards are recorded and the same span never re-nominates.
+package staging
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+)
+
+// Item statuses.
+const (
+	StatusStaged    = "staged"
+	StatusShared    = "shared" // the nomination was shared (manually or by rule)
+	StatusDiscarded = "discarded"
+	// StatusAutoShared marks a nomination a share-mode rule published
+	// without review.
+	StatusAutoShared = "auto_shared"
+)
+
+// Item is one nomination: a span of existing facts, or (when
+// DistilledID is set) a distilled fact minted from them.
+type Item struct {
+	ID      string    `json:"id"` // "n-" + 8 hex
+	Created time.Time `json:"created"`
+	// Modified is bumped whenever the item's span or status changes (a
+	// merge grew it, a re-distill replaced its fact). The ambient agent
+	// delivery cursor (DeltaSince) compares against this, not Created, so
+	// a draft that GROWS after its first delivery is re-offered rather
+	// than going silently stale.
+	Modified  time.Time `json:"modified,omitempty"`
+	Title     string    `json:"title"`   // suggested headline
+	Summary   string    `json:"summary"` // why this is worth sharing, one sentence
+	Rule      string    `json:"rule"`    // the rule text that matched ("default" for the built-in prompt)
+	Project   string    `json:"project"`
+	SourceIDs []string  `json:"source_ids"`
+	Status    string    `json:"status"`
+	// DistilledID names the distilled fact the scan minted for this
+	// nomination ("" = share the span as-is). Sharing a nomination
+	// shares the distilled fact when set, else the span. Stored in the
+	// legacy memory_id column.
+	DistilledID string `json:"distilled_id,omitempty"`
+	// Target pre-aims the nomination at a project (from the matched
+	// rule's target:). "" = the default target at share time.
+	Target string `json:"target,omitempty"`
+	Note   string `json:"note,omitempty"` // e.g. "blocked by rule" on a failed auto-share
+}
+
+// DB is an open staging.
+type DB struct {
+	db *sql.DB
+}
+
+// Path returns the staging store file path under root.
+func Path(root string) string { return filepath.Join(root, "staging.db") }
+
+// CurrentSchemaVersion is the on-disk schema this binary writes to
+// staging.db, stamped via PRAGMA user_version. Open refuses a store
+// stamped higher — it was migrated by a newer shmem, so running our own
+// schema against a shape we don't understand could corrupt it.
+//
+// Bump this ONLY when a release changes the schema in a way an older
+// binary cannot safely operate on (a dropped/renamed column, a new table
+// older code's migrations would fight). A plain IF-NOT-EXISTS addition an
+// older binary ignores does not warrant a bump. A bump is a one-way gate:
+// once a store is stamped vN, no shmem older than vN opens it. Stamped
+// from the first release (mirroring the fact store and the shares ledger)
+// so the gate exists before the first non-additive migration needs it.
+const CurrentSchemaVersion = 1
+
+// Open opens (creating if needed) the staging store under a shmem root.
+func Open(root string) (*DB, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	d, err := sql.Open("sqlite", Path(root)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+
+	// Schema-version guard, mirroring the fact store and the shares
+	// ledger. A store stamped by a newer shmem may have a shape our DDL
+	// would fight, so refuse it rather than migrate it into an
+	// inconsistent state. A fresh store reads 0, which is never newer, and
+	// stamps up below.
+	var onDisk int
+	if err := d.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("read staging schema version: %w", err)
+	}
+	if onDisk > CurrentSchemaVersion {
+		d.Close()
+		return nil, fmt.Errorf(
+			"staging store at %s was created by a newer version of shmem "+
+				"(on-disk schema v%d, this binary understands v%d) — "+
+				"upgrade shmem to open it: shmem upgrade",
+			Path(root), onDisk, CurrentSchemaVersion)
+	}
+
+	if _, err := d.Exec(schema); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("init staging schema: %w", err)
+	}
+
+	// Stamp only when it changed: PRAGMA user_version = N is a real write
+	// (it bumps data_version), so a store already at the current version
+	// is left untouched. A fresh store reads 0 and gets stamped here.
+	if onDisk != CurrentSchemaVersion {
+		if _, err := d.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
+			d.Close()
+			return nil, fmt.Errorf("stamp staging schema version: %w", err)
+		}
+	}
+
+	os.Chmod(Path(root), 0600)
+	return &DB{db: d}, nil
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS items (
+	id         TEXT PRIMARY KEY,
+	created    TEXT NOT NULL,           -- RFC3339Nano UTC
+	modified   TEXT NOT NULL DEFAULT '', -- RFC3339Nano UTC; bumped on span/status change
+	title      TEXT NOT NULL DEFAULT '',
+	summary    TEXT NOT NULL DEFAULT '',
+	rule       TEXT NOT NULL DEFAULT '',
+	project    TEXT NOT NULL DEFAULT '',
+	source_ids TEXT NOT NULL DEFAULT '', -- JSON array
+	span_hash  TEXT NOT NULL,            -- dedup: hash of the sorted source set
+	status     TEXT NOT NULL DEFAULT 'staged',
+	memory_id  TEXT NOT NULL DEFAULT '', -- the distilled fact id ("" = span nomination)
+	note       TEXT NOT NULL DEFAULT '',
+	target     TEXT NOT NULL DEFAULT ''  -- pre-aimed target project from the matched rule
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span ON items(span_hash);
+CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
+`
+
+// Close closes the staging.
+func (d *DB) Close() error { return d.db.Close() }
+
+// NewID mints a nomination ID.
+func NewID() string {
+	return "n-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+}
+
+// nowStamp is the storage form for a modified timestamp.
+func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// Touched is when the item last changed: Modified if set, else Created.
+// The ambient delivery cursor compares against this so a grown draft is
+// re-offered; items written before Modified existed fall back to Created.
+func (it Item) Touched() time.Time {
+	if !it.Modified.IsZero() {
+		return it.Modified
+	}
+	return it.Created
+}
+
+// spanHash fingerprints the recommendation's fact set so re-running the
+// evaluator over an overlapping window doesn't duplicate items.
+func spanHash(sourceIDs []string) string {
+	sorted := append([]string(nil), sourceIDs...)
+	sort.Strings(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\x00")))
+	return hex.EncodeToString(sum[:16])
+}
+
+// Add inserts a recommendation. Returns (false, nil) when an item with
+// the same fact span already exists (idempotent refresh).
+func (d *DB) Add(it Item) (bool, error) {
+	if it.ID == "" {
+		it.ID = NewID()
+	}
+	if it.Created.IsZero() {
+		it.Created = time.Now()
+	}
+	if it.Status == "" {
+		it.Status = StatusStaged
+	}
+	if len(it.SourceIDs) == 0 {
+		return false, fmt.Errorf("recommendation needs source fact IDs")
+	}
+	src, err := json.Marshal(it.SourceIDs)
+	if err != nil {
+		return false, err
+	}
+	created := it.Created.UTC().Format(time.RFC3339Nano)
+	_, err = d.db.Exec(
+		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		it.ID, created, created, it.Title, it.Summary, it.Rule,
+		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target,
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// List returns items, newest first. status "" = all.
+func (d *DB) List(status string) ([]Item, error) {
+	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target FROM items`
+	var args []any
+	if status != "" {
+		q += ` WHERE status = ?`
+		args = append(args, status)
+	}
+	q += ` ORDER BY created DESC`
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Item
+	for rows.Next() {
+		var it Item
+		var created, modified, src string
+		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target); err != nil {
+			return nil, err
+		}
+		it.Created, _ = time.Parse(time.RFC3339Nano, created)
+		if modified != "" {
+			it.Modified, _ = time.Parse(time.RFC3339Nano, modified)
+		}
+		if src != "" {
+			json.Unmarshal([]byte(src), &it.SourceIDs)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// Get returns one item by ID.
+func (d *DB) Get(id string) (Item, error) {
+	items, err := d.List("")
+	if err != nil {
+		return Item{}, err
+	}
+	for _, it := range items {
+		if it.ID == id {
+			return it, nil
+		}
+	}
+	return Item{}, fmt.Errorf("nomination %s not found", id)
+}
+
+// SetNote annotates an item (e.g. "blocked by rule" on a failed
+// auto-publish) without touching its status.
+func (d *DB) SetNote(id, note string) error {
+	res, err := d.db.Exec(`UPDATE items SET note = ? WHERE id = ?`, note, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("nomination %s not found", id)
+	}
+	return nil
+}
+
+// UpdateSpan replaces an item's source-fact set (a merged draft grew).
+func (d *DB) UpdateSpan(id string, sourceIDs []string) error {
+	src, err := json.Marshal(sourceIDs)
+	if err != nil {
+		return err
+	}
+	_, err = d.db.Exec(`UPDATE items SET source_ids = ?, span_hash = ?, modified = ? WHERE id = ?`,
+		string(src), spanHash(sourceIDs), nowStamp(), id)
+	return err
+}
+
+// UpdateSpanDistilled atomically replaces an item's source set, its
+// distilled fact id, and its title (the distilled fact's heading) in
+// one write. A merge that both widens the span and
+// re-distills must not persist the two independently: committing a wider
+// source_ids while memory_id still points at the narrower distillation
+// would make status report the full fact count as distilled while
+// sharing ships the stale fact, silently dropping the merged facts.
+func (d *DB) UpdateSpanDistilled(id string, sourceIDs []string, distilledID, title string) error {
+	src, err := json.Marshal(sourceIDs)
+	if err != nil {
+		return err
+	}
+	res, err := d.db.Exec(`UPDATE items SET source_ids = ?, span_hash = ?, memory_id = ?, title = ?, modified = ? WHERE id = ?`,
+		string(src), spanHash(sourceIDs), distilledID, title, nowStamp(), id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("nomination %s not found", id)
+	}
+	return nil
+}
+
+// SetStatus updates an item's status (and its distilled fact, if any).
+func (d *DB) SetStatus(id, status, distilledID string) error {
+	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, modified = ? WHERE id = ?`, status, distilledID, nowStamp(), id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("nomination %s not found", id)
+	}
+	return nil
+}
+
+// StagedCount is a cheap badge count for surfaces (dashboard, nudges).
+func (d *DB) StagedCount() (int, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM items WHERE status = 'staged'`).Scan(&n)
+	return n, err
+}
+
+// Rules-file parsing (YAML) lives in rules.go.
+
+// --- Scan cursor state ---
+
+type refreshState struct {
+	LastEval time.Time `json:"last_eval"`
+}
+
+func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
+
+// LastEval returns the last evaluation time (zero when never evaluated).
+func LastEval(root string) time.Time {
+	data, err := os.ReadFile(statePath(root))
+	if err != nil {
+		return time.Time{}
+	}
+	var st refreshState
+	if json.Unmarshal(data, &st) != nil {
+		return time.Time{}
+	}
+	return st.LastEval
+}
+
+// SetLastEval records an evaluation time.
+func SetLastEval(root string, t time.Time) error {
+	data, _ := json.Marshal(refreshState{LastEval: t.UTC()})
+	return os.WriteFile(statePath(root), data, 0600)
+}

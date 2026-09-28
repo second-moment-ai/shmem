@@ -1,0 +1,212 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# All jobs only read the repo; the Slack notification authenticates with
+# its webhook secret, not the GITHUB_TOKEN.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting (gofmt)
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "::error::Files are not gofmt-formatted — run 'make fmt' and commit:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Generate docs
+        run: go run docs/generate.go
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Generate docs
+        run: go run docs/generate.go
+
+      - name: Build binaries
+        run: |
+          go build -o bin/shmem ./cmd/shmem
+          go build -o bin/shmem-mcp ./cmd/shmem-mcp
+
+      - name: Run E2E smoke test
+        run: .github/scripts/e2e-smoke.sh ./bin/shmem
+
+  plugin-manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate marketplace JSON
+        run: |
+          # Verify marketplace.json is valid JSON and has required fields
+          python3 -c "
+          import json, sys
+          with open('.claude-plugin/marketplace.json') as f:
+              data = json.load(f)
+          required = ['name', 'description', 'plugins']
+          for field in required:
+              if field not in data:
+                  print(f'::error::Missing required field: {field}')
+                  sys.exit(1)
+          for plugin in data['plugins']:
+              for pf in ['name', 'description', 'source']:
+                  if pf not in plugin:
+                      print(f'::error::Plugin missing required field: {pf}')
+                      sys.exit(1)
+          print(f'Marketplace manifest OK: {len(data[\"plugins\"])} plugin(s)')
+          "
+
+      - name: Validate SKILL.md exists
+        run: |
+          for dir in skills/*/; do
+            if [ ! -f "${dir}SKILL.md" ]; then
+              echo "::error::Missing SKILL.md in ${dir}"
+              exit 1
+            fi
+            echo "Skill found: ${dir}SKILL.md"
+          done
+
+  public-snapshot:
+    # Builds the tree with the closed set removed (scripts/public-exclude.txt)
+    # and runs the full suite against it. R2's measurable outcome is that the
+    # public repo builds and tests on its own; this checks that on every push
+    # rather than discovering it at the split. The same script produces the
+    # real snapshot, so what we publish is what this tested.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Materialize the public tree
+        run: scripts/public-snapshot.sh "$RUNNER_TEMP/public"
+
+      - name: Build, vet and test it
+        working-directory: ${{ runner.temp }}/public
+        run: |
+          go run docs/generate.go
+          go build ./...
+          go vet ./...
+          go test ./...
+
+      - name: Assert the closed set is absent
+        working-directory: ${{ runner.temp }}/public
+        run: |
+          status=0
+          while IFS= read -r entry; do
+            entry=${entry%%#*}
+            entry=$(printf '%s' "$entry" | tr -d '[:space:]')
+            [ -z "$entry" ] && continue
+            if [ -e "$entry" ]; then
+              echo "::error::$entry is excluded but present in the public tree"
+              status=1
+            fi
+          done < "$GITHUB_WORKSPACE/scripts/public-exclude.txt"
+          exit $status
+
+  release-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify release targets public repo
+        run: |
+          # Binaries must be released to the PUBLIC homebrew-tap repo.
+          # Releasing to the private shmem repo makes downloads inaccessible
+          # to unauthenticated users, breaking `brew install`.
+          RELEASE_REPO=$(grep -A10 '^release:' .goreleaser.yaml | grep 'name:' | head -1 | awk '{print $2}')
+          if [ "$RELEASE_REPO" != "homebrew-tap" ]; then
+            echo "::error::CRITICAL: .goreleaser.yaml release.github.name is '$RELEASE_REPO' but MUST be 'homebrew-tap'"
+            echo "::error::Releasing to the private shmem repo breaks unauthenticated brew install."
+            exit 1
+          fi
+          echo "Release target OK: $RELEASE_REPO (public)"
+
+  # shmem ships under Apache 2.0, so every dependency we redistribute has to
+  # be compatible. The tree is entirely Apache-2.0 / MIT / BSD-3-Clause today;
+  # this gate is here so a future `go get` cannot quietly introduce something
+  # copyleft after we have published.
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Pinned, and note the /v2 module path. `go-licenses@latest` without it
+      # resolves to the v1 line, whose classifier reports a different result
+      # for the same dependency — modernc.org/mathutil comes back Unknown on
+      # v1 and BSD-3-Clause on v2. An unpinned tool also means a classifier
+      # change can turn this gate red on an unrelated PR.
+      - name: Install go-licenses
+        run: go install github.com/google/go-licenses/v2@v2.0.1
+
+      - name: Verify dependency licenses
+        run: scripts/license-check.sh --check
+
+  # A red main is an expected occasional event once merges no longer
+  # require being up to date with main, so make it loud: post to
+  # #eng-notifs (via the SLACK_WEBHOOK_URL incoming-webhook secret,
+  # which determines the channel) whenever CI fails on a push to main.
+  notify-failure:
+    runs-on: ubuntu-latest
+    needs: [test, e2e, plugin-manifest, public-snapshot, release-config, licenses]
+    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Post failure to Slack
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "::warning::SLACK_WEBHOOK_URL secret not set; skipping Slack notification"
+            exit 0
+          fi
+          python3 - <<'PY' > /tmp/payload.json
+          import json, os
+          title = os.environ["COMMIT_MSG"].splitlines()[0] if os.environ["COMMIT_MSG"] else os.environ["SHA"][:9]
+          print(json.dumps({"text": (
+              f":rotating_light: *CI failed on main*: {title}\n"
+              f"<{os.environ['RUN_URL']}|View run> · `{os.environ['SHA'][:9]}`"
+          )}))
+          PY
+          curl -sf -X POST -H 'Content-type: application/json' \
+            --data @/tmp/payload.json "$SLACK_WEBHOOK_URL"

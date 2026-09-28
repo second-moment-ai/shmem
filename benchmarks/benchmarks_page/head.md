@@ -1,0 +1,40 @@
+# Benchmarks
+
+![LongMemEval efficient frontier: accuracy vs cost](../img/cost_frontier.png)
+
+![LongMemEval efficient frontier: accuracy vs average latency](../img/efficient_frontier.png)
+
+![LongMemEval efficient frontier: accuracy vs p90 latency](../img/efficient_frontier_p90.png)
+
+## The task
+
+[LongMemEval](https://arxiv.org/abs/2410.10813) is a benchmark for evaluating long-term memory in conversational AI. It tests whether a system can answer questions about past conversations spanning thousands of facts across multiple sessions.
+
+The benchmark contains **500 questions** across six categories:
+
+| Category | Count | Tests |
+|----------|-------|-------|
+| Temporal reasoning | 133 | "When did we last discuss caching?" — requires reasoning about dates and ordering |
+| Multi-session | 133 | "What approaches have we tried for auth?" — spans multiple conversations |
+| Knowledge update | 78 | "What's our current rate limit?" — most recent info should override earlier |
+| Single-session (user) | 70 | "What did I say about the API design?" — retrieving specific user statements |
+| Single-session (assistant) | 56 | "What code did you suggest for parsing?" — retrieving agent responses |
+| Single-session (preference) | 30 | "What testing framework do I prefer?" — inferring preferences from patterns |
+
+Each question has a ground-truth answer. The system retrieves up to 50 facts, then a QA model generates an answer from them. An independent judge (Claude Sonnet 5) scores correctness.
+
+## Setup
+
+**Retrieval**: shmem's multi-index retrieval (keyword + temporal + semantic) with `max_facts=50`. The memory database is built once per question set using a mock LLM, so retrieval is identical for every model — what varies is only the model reading the retrieved context.
+
+**QA model**: each model answers from the same retrieved facts, so the comparison isolates reasoning over context rather than retrieval quality. Prompts average **10,400 input tokens**; answers are short, typically under 300 characters.
+
+**Judge**: Claude Sonnet 5, with type-specific judging (preference questions accept superset answers; knowledge-update questions check for the most recent value). Anthropic models are judged via the Batch API; other providers run synchronously.
+
+**Token budget**: every non-Anthropic model runs with a 16,384-token output budget. This matters more than it sounds. Models that reason before answering bill those reasoning tokens against the same budget as the answer, so too small a budget produces an empty answer rather than a wrong one — and an empty answer scores as wrong without ever looking like a failure. A handful of models still exhaust it (noted below).
+
+**Infrastructure**: Anthropic and OpenAI models via their own APIs, Gemini via the Gemini API, and every open-weight model via OpenRouter — one provider for that whole group, so a single rate card covers the cost axis.
+
+## Results
+
+500 questions per model, 50 max facts, Claude Sonnet 5 judge, run 2026-09-14.

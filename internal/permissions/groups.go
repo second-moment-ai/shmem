@@ -1,0 +1,246 @@
+// Package permissions implements unix-style group and project permissions
+// for multi-user shmem servers.
+package permissions
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+)
+
+// Sentinel errors for group operations.
+var (
+	ErrGroupNotFound    = errors.New("group not found")
+	ErrGroupExists      = errors.New("group already exists")
+	ErrNotGroupOwner    = errors.New("only the group owner can perform this action")
+	ErrUserNotInGroup   = errors.New("user is not a member of this group")
+	ErrNoPendingInvite  = errors.New("no pending invitation for this user")
+	ErrAlreadyMember    = errors.New("user is already a member")
+	ErrAlreadyPending   = errors.New("user already has a pending invitation")
+	ErrInvalidGroupName = errors.New("invalid group name")
+)
+
+// Group represents a user-created group with members and pending invitations.
+type Group struct {
+	Owner   string   `json:"owner"`
+	Members []string `json:"members"`
+	Pending []string `json:"pending,omitempty"`
+}
+
+// GroupsFile is the on-disk format for groups.json.
+type GroupsFile struct {
+	Groups map[string]*Group `json:"groups"`
+}
+
+// groupNameRe validates the local part of a group name (after owner/).
+var groupNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
+
+const maxGroupNameLength = 64
+
+// ValidateGroupName validates a fully-qualified group name ("owner/name").
+func ValidateGroupName(fullName string) (owner, name string, err error) {
+	parts := strings.SplitN(fullName, "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", fmt.Errorf("%w: must be owner/name format: %q", ErrInvalidGroupName, fullName)
+	}
+	owner, name = parts[0], parts[1]
+	if len(name) > maxGroupNameLength {
+		return "", "", fmt.Errorf("%w: name exceeds %d characters", ErrInvalidGroupName, maxGroupNameLength)
+	}
+	if !groupNameRe.MatchString(name) {
+		return "", "", fmt.Errorf("%w: must be lowercase alphanumeric with hyphens: %q", ErrInvalidGroupName, name)
+	}
+	return owner, name, nil
+}
+
+// loadGroups reads groups.json. Returns empty GroupsFile if file does not exist.
+func loadGroups(path string) (*GroupsFile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &GroupsFile{Groups: make(map[string]*Group)}, nil
+		}
+		return nil, fmt.Errorf("read groups file: %w", err)
+	}
+	var gf GroupsFile
+	if err := json.Unmarshal(data, &gf); err != nil {
+		return nil, fmt.Errorf("parse groups file: %w", err)
+	}
+	if gf.Groups == nil {
+		gf.Groups = make(map[string]*Group)
+	}
+	return &gf, nil
+}
+
+// saveGroups writes groups.json atomically (write to .tmp, rename).
+func saveGroups(path string, gf *GroupsFile) error {
+	data, err := json.MarshalIndent(gf, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal groups: %w", err)
+	}
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, append(data, '\n'), 0600); err != nil {
+		return fmt.Errorf("write groups tmp: %w", err)
+	}
+	return os.Rename(tmpPath, path)
+}
+
+// CreateGroup creates a new group. The caller becomes the owner and first member.
+func CreateGroup(shmemRoot, callerUser, localName string) error {
+	fullName := callerUser + "/" + localName
+	if _, _, err := ValidateGroupName(fullName); err != nil {
+		return err
+	}
+	return withGroupsLock(shmemRoot, func(path string) error {
+		gf, err := loadGroups(path)
+		if err != nil {
+			return err
+		}
+		if _, exists := gf.Groups[fullName]; exists {
+			return fmt.Errorf("%w: %q", ErrGroupExists, fullName)
+		}
+		gf.Groups[fullName] = &Group{
+			Owner:   callerUser,
+			Members: []string{callerUser},
+		}
+		return saveGroups(path, gf)
+	})
+}
+
+// DeleteGroup deletes a group. Only the owner can delete.
+func DeleteGroup(shmemRoot, callerUser, fullName string) error {
+	return withGroupsLock(shmemRoot, func(path string) error {
+		gf, err := loadGroups(path)
+		if err != nil {
+			return err
+		}
+		g, exists := gf.Groups[fullName]
+		if !exists {
+			return fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+		}
+		if g.Owner != callerUser {
+			return ErrNotGroupOwner
+		}
+		delete(gf.Groups, fullName)
+		return saveGroups(path, gf)
+	})
+}
+
+// InviteToGroup adds a user to the pending list. Only the owner can invite.
+func InviteToGroup(shmemRoot, callerUser, fullName, targetUser string) error {
+	return withGroupsLock(shmemRoot, func(path string) error {
+		gf, err := loadGroups(path)
+		if err != nil {
+			return err
+		}
+		g, exists := gf.Groups[fullName]
+		if !exists {
+			return fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+		}
+		if g.Owner != callerUser {
+			return ErrNotGroupOwner
+		}
+		if sliceContains(g.Members, targetUser) {
+			return ErrAlreadyMember
+		}
+		if sliceContains(g.Pending, targetUser) {
+			return ErrAlreadyPending
+		}
+		g.Pending = append(g.Pending, targetUser)
+		return saveGroups(path, gf)
+	})
+}
+
+// AcceptInvitation moves a user from pending to members.
+func AcceptInvitation(shmemRoot, callerUser, fullName string) error {
+	return withGroupsLock(shmemRoot, func(path string) error {
+		gf, err := loadGroups(path)
+		if err != nil {
+			return err
+		}
+		g, exists := gf.Groups[fullName]
+		if !exists {
+			return fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+		}
+		if !sliceContains(g.Pending, callerUser) {
+			return ErrNoPendingInvite
+		}
+		g.Pending = sliceRemove(g.Pending, callerUser)
+		g.Members = append(g.Members, callerUser)
+		return saveGroups(path, gf)
+	})
+}
+
+// ListGroupsForUser returns groups the user owns, belongs to, and has pending invites for.
+func ListGroupsForUser(shmemRoot, callerUser string) (owned, member, pending []string, err error) {
+	path := groupsPath(shmemRoot)
+	gf, err := loadGroups(path)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for name, g := range gf.Groups {
+		if g.Owner == callerUser {
+			owned = append(owned, name)
+		} else if sliceContains(g.Members, callerUser) {
+			member = append(member, name)
+		}
+		if sliceContains(g.Pending, callerUser) {
+			pending = append(pending, name)
+		}
+	}
+	return
+}
+
+// GetGroupMembers returns the members and pending invitations of a group.
+// Caller must be a member of the group.
+func GetGroupMembers(shmemRoot, callerUser, fullName string) (members, pendingUsers []string, err error) {
+	path := groupsPath(shmemRoot)
+	gf, err := loadGroups(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	g, exists := gf.Groups[fullName]
+	if !exists {
+		return nil, nil, fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+	}
+	if !sliceContains(g.Members, callerUser) {
+		return nil, nil, ErrUserNotInGroup
+	}
+	return g.Members, g.Pending, nil
+}
+
+// IsGroupMember checks if a user is a member (not pending) of a group.
+func IsGroupMember(shmemRoot, user, fullName string) (bool, error) {
+	path := groupsPath(shmemRoot)
+	gf, err := loadGroups(path)
+	if err != nil {
+		return false, err
+	}
+	g, exists := gf.Groups[fullName]
+	if !exists {
+		return false, nil
+	}
+	return sliceContains(g.Members, user), nil
+}
+
+func sliceContains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func sliceRemove(s []string, v string) []string {
+	out := make([]string, 0, len(s))
+	for _, x := range s {
+		if x != v {
+			out = append(out, x)
+		}
+	}
+	return out
+}

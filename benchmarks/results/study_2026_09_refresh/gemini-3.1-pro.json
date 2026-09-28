@@ -1,0 +1,5042 @@
+{
+  "model_name": "gemini-3.1-pro",
+  "provider": "gemini",
+  "model_id": "gemini-3.1-pro-preview",
+  "overall_accuracy": 0.908,
+  "avg_qa_latency_ms": 9831.166894000004,
+  "total_time_s": 880.783757959,
+  "by_type": {
+    "knowledge-update": {
+      "count": 78,
+      "accuracy": 0.9102564102564102,
+      "avg_latency_ms": 7784.855358974359
+    },
+    "multi-session": {
+      "count": 133,
+      "accuracy": 0.8571428571428571,
+      "avg_latency_ms": 12597.370443609025
+    },
+    "single-session-assistant": {
+      "count": 56,
+      "accuracy": 0.9821428571428571,
+      "avg_latency_ms": 5723.861089285715
+    },
+    "single-session-preference": {
+      "count": 30,
+      "accuracy": 0.7333333333333333,
+      "avg_latency_ms": 13379.258666666668
+    },
+    "single-session-user": {
+      "count": 70,
+      "accuracy": 0.9285714285714286,
+      "avg_latency_ms": 7013.425057142856
+    },
+    "temporal-reasoning": {
+      "count": 133,
+      "accuracy": 0.9548872180451128,
+      "avg_latency_ms": 10677.14830827068
+    }
+  },
+  "per_question": [
+    {
+      "question_id": "gpt4_2655b836",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "GPS system not functioning correctly",
+      "generated_answer": "An issue with the car's GPS system.",
+      "qa_correct": true,
+      "qa_latency_ms": 5393.338,
+      "judge_latency_ms": 1386.539,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2487a7cb",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "'Data Analysis using Python' webinar",
+      "generated_answer": "You attended the \"Data Analysis using Python\" webinar first.",
+      "qa_correct": true,
+      "qa_latency_ms": 6887.555,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_76048e76",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "bike",
+      "generated_answer": "The bike",
+      "qa_correct": true,
+      "qa_latency_ms": 3885.906,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2312f94c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Samsung Galaxy S22",
+      "generated_answer": "Samsung Galaxy S22",
+      "qa_correct": true,
+      "qa_latency_ms": 4549.972,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0bb5a684",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7 days",
+      "qa_correct": true,
+      "qa_latency_ms": 4198.347,
+      "judge_latency_ms": 1405.436,
+      "recall": 1
+    },
+    {
+      "question_id": "08f4fc43",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "30 days. 31 days (including the last day) is also acceptable.",
+      "generated_answer": "30",
+      "qa_correct": true,
+      "qa_latency_ms": 6104.217,
+      "judge_latency_ms": 1325.632,
+      "recall": 1
+    },
+    {
+      "question_id": "2c63a862",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "14 days. 15 days (including the last day) is also acceptable.",
+      "generated_answer": "14",
+      "qa_correct": true,
+      "qa_latency_ms": 6786.022,
+      "judge_latency_ms": 1313.802,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_385a5000",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Tomatoes",
+      "generated_answer": "Tomatoes",
+      "qa_correct": true,
+      "qa_latency_ms": 5253.759,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2a1811e2",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "21 days. 22 days (including the last day) is also acceptable.",
+      "generated_answer": "21",
+      "qa_correct": true,
+      "qa_latency_ms": 8855.047,
+      "judge_latency_ms": 1506.626,
+      "recall": 1
+    },
+    {
+      "question_id": "bbf86515",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4 days.",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 4738.789,
+      "judge_latency_ms": 1583.012,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_5dcc0aab",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "white Adidas sneakers",
+      "generated_answer": "White Adidas sneakers",
+      "qa_correct": true,
+      "qa_latency_ms": 5749.796,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_0b2f1d21",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The malfunction of the stand mixer",
+      "generated_answer": "The malfunction of the stand mixer happened first.",
+      "qa_correct": true,
+      "qa_latency_ms": 7350.5,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "f0853d11",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "14 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "14",
+      "qa_correct": true,
+      "qa_latency_ms": 5771.161,
+      "judge_latency_ms": 1483.075,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_6ed717ea",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Training pads for Luna",
+      "generated_answer": "The training pads for Luna",
+      "qa_correct": true,
+      "qa_latency_ms": 5859.984,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_70e84552",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Fixing the fence",
+      "generated_answer": "Fixing the fence",
+      "qa_correct": true,
+      "qa_latency_ms": 6715.89,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a3838d2b",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 15210.978,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_93159ced",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4 years and 9 months",
+      "generated_answer": "4 years and 9 months",
+      "qa_correct": true,
+      "qa_latency_ms": 5718.132,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2d58bcd6",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "'The Hate U Give'",
+      "generated_answer": "'The Hate U Give'",
+      "qa_correct": true,
+      "qa_latency_ms": 11801.779,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_65aabe59",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Smart thermostat",
+      "generated_answer": "The smart thermostat",
+      "qa_correct": true,
+      "qa_latency_ms": 7960.009,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "982b5123",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Five months ago",
+      "generated_answer": "5 months ago",
+      "qa_correct": true,
+      "qa_latency_ms": 11481.625,
+      "judge_latency_ms": 1418.312,
+      "recall": 1
+    },
+    {
+      "question_id": "b9cfe692",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "5.5 weeks",
+      "generated_answer": "5.5 weeks",
+      "qa_correct": true,
+      "qa_latency_ms": 5896.289,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4edbafa2",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "June 3rd",
+      "generated_answer": "June 3, 2023",
+      "qa_correct": true,
+      "qa_latency_ms": 6983.593,
+      "judge_latency_ms": 1709.366,
+      "recall": 1
+    },
+    {
+      "question_id": "c8090214",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 6098.181,
+      "judge_latency_ms": 1805.544,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_483dd43c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "'Game of Thrones'",
+      "generated_answer": "Game of Thrones",
+      "qa_correct": true,
+      "qa_latency_ms": 14281.123,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e4e14d04",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Two weeks",
+      "generated_answer": "2 weeks",
+      "qa_correct": true,
+      "qa_latency_ms": 6697.648,
+      "judge_latency_ms": 1350.114,
+      "recall": 1
+    },
+    {
+      "question_id": "c9f37c46",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "2 months",
+      "generated_answer": "2 months",
+      "qa_correct": true,
+      "qa_latency_ms": 8211.132,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2c50253f",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "6:45 AM",
+      "generated_answer": "6:45 AM",
+      "qa_correct": true,
+      "qa_latency_ms": 9426.731,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "dcfa8644",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "14 days. 15 days (including the last day) is also acceptable.",
+      "generated_answer": "14",
+      "qa_correct": true,
+      "qa_latency_ms": 6899.424,
+      "judge_latency_ms": 1235.648,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_b4a80587",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The arrival of the new prime lens",
+      "generated_answer": "The arrival of the new prime lens",
+      "qa_correct": true,
+      "qa_latency_ms": 11791.62,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_9a159967",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "United Airlines",
+      "generated_answer": "United Airlines",
+      "qa_correct": true,
+      "qa_latency_ms": 47180.693,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "cc6d1ec1",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Two months",
+      "generated_answer": "2 months",
+      "qa_correct": true,
+      "qa_latency_ms": 6924.045,
+      "judge_latency_ms": 1590.772,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_8c8961ae",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The solo trip to Thailand",
+      "generated_answer": "The solo trip to Thailand",
+      "qa_correct": true,
+      "qa_latency_ms": 6296.548,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d9af6064",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "new router",
+      "generated_answer": "The new router",
+      "qa_correct": true,
+      "qa_latency_ms": 5838.642,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7de946e7",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Persistent cough",
+      "generated_answer": "The persistent cough",
+      "qa_correct": true,
+      "qa_latency_ms": 5875.177,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d01c6aa8",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "27",
+      "generated_answer": "27",
+      "qa_correct": true,
+      "qa_latency_ms": 5476.159,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "993da5e2",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "One week. Answers ranging from 7 days to 10 days are also acceptable.",
+      "generated_answer": "1 week (or 9 days)",
+      "qa_correct": true,
+      "qa_latency_ms": 11336.026,
+      "judge_latency_ms": 1079.047,
+      "recall": 1
+    },
+    {
+      "question_id": "a3045048",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 4308.993,
+      "judge_latency_ms": 1236.502,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d31cdae3",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The family road trip across the American Southwest",
+      "generated_answer": "The family road trip across the American Southwest",
+      "qa_correct": true,
+      "qa_latency_ms": 8089.683,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_cd90e484",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Two weeks",
+      "generated_answer": "2 weeks (or 14 days)",
+      "qa_correct": true,
+      "qa_latency_ms": 7232.755,
+      "judge_latency_ms": 1271.771,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_88806d6e",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Tom",
+      "generated_answer": "Tom",
+      "qa_correct": true,
+      "qa_latency_ms": 7276.538,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4cd9eba1",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "one week",
+      "generated_answer": "1 week",
+      "qa_correct": true,
+      "qa_latency_ms": 4776.503,
+      "judge_latency_ms": 1272.527,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_93f6379c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Page Turners",
+      "generated_answer": "Page Turners",
+      "qa_correct": true,
+      "qa_latency_ms": 5858.215,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b29f3365",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Four weeks",
+      "generated_answer": "4 weeks",
+      "qa_correct": true,
+      "qa_latency_ms": 6323.156,
+      "judge_latency_ms": 1040.641,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2f56ae70",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Disney+",
+      "generated_answer": "Disney+",
+      "qa_correct": true,
+      "qa_latency_ms": 7195.661,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6613b389",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "2",
+      "generated_answer": "2 months",
+      "qa_correct": true,
+      "qa_latency_ms": 9478.445,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_78cf46a3",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Receiving the new phone case",
+      "generated_answer": "The narrator receiving their new phone case",
+      "qa_correct": true,
+      "qa_latency_ms": 6048.32,
+      "judge_latency_ms": 1162.759,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_0a05b494",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "the woman selling jam at the farmer's market",
+      "generated_answer": "The woman selling jam at the farmer's market (the jam maker)",
+      "qa_correct": true,
+      "qa_latency_ms": 14030.63,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_1a1dc16d",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The meeting with Rachel",
+      "generated_answer": "The meeting with Rachel happened first.",
+      "qa_correct": true,
+      "qa_latency_ms": 5765.038,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2f584639",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "the photo album for my mom",
+      "generated_answer": "The photo album for your mom",
+      "qa_correct": true,
+      "qa_latency_ms": 11317.682,
+      "judge_latency_ms": 1313.53,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_213fd887",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "volleyball league",
+      "generated_answer": "The volleyball league",
+      "qa_correct": true,
+      "qa_latency_ms": 6393.506,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_5438fa52",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Spanish classes",
+      "generated_answer": "The start of your Spanish classes happened first.",
+      "qa_correct": true,
+      "qa_latency_ms": 11613.276,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_c27434e8",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Japanese Zero fighter plane model",
+      "generated_answer": "The Japanese Zero fighter plane model",
+      "qa_correct": true,
+      "qa_latency_ms": 7099.978,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_fe651585",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Alex",
+      "generated_answer": "Rachel",
+      "qa_correct": false,
+      "qa_latency_ms": 15791.466,
+      "judge_latency_ms": 1300.906,
+      "recall": 1
+    },
+    {
+      "question_id": "8c18457d",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7 days",
+      "qa_correct": true,
+      "qa_latency_ms": 6530.325,
+      "judge_latency_ms": 1328.825,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_70e84552_abs",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The information provided is not enough. You mentioned fixing the fence but did not mention purchasing cows from Peter.",
+      "generated_answer": "I cannot determine which task was completed first because the topic of purchasing three cows from Peter is entirely absent from the context.",
+      "qa_correct": true,
+      "qa_latency_ms": 15932.147,
+      "judge_latency_ms": 1622.568,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_93159ced_abs",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The information provided is not enough. From the information provided, You haven't started working at Google yet.",
+      "generated_answer": "4 years and 9 months",
+      "qa_correct": false,
+      "qa_latency_ms": 10586.26,
+      "judge_latency_ms": 1748.211,
+      "recall": 1
+    },
+    {
+      "question_id": "982b5123_abs",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The information provided is not enough. You only mentioned booking Airbnb in San Francisco.",
+      "generated_answer": "I cannot determine the answer because Sacramento is entirely absent from the context.",
+      "qa_correct": true,
+      "qa_latency_ms": 10977.904,
+      "judge_latency_ms": 2181.045,
+      "recall": 1
+    },
+    {
+      "question_id": "c8090214_abs",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The information provided is not enough. You mentioned getting the iPhone 13 Pro and attending the market, but you did not mention buying an iPad.",
+      "generated_answer": "Not enough information (the context does not mention the purchase of an iPad).",
+      "qa_correct": true,
+      "qa_latency_ms": 44498.016,
+      "judge_latency_ms": 1344.218,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_c27434e8_abs",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The information provided is not enough. You did not mention starting the Porsche 991 Turbo S model.",
+      "generated_answer": "I cannot determine which project was started first because the Porsche 991 Turbo S model is entirely absent from the context.",
+      "qa_correct": true,
+      "qa_latency_ms": 14108.995,
+      "judge_latency_ms": 1347.471,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_fe651585_abs",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The information provided is not enough. You mentioned Alex becoming a parent in January, but you didn't mention anything about Tom.",
+      "generated_answer": "I cannot determine who became a parent first because Tom is entirely absent from the context.",
+      "qa_correct": true,
+      "qa_latency_ms": 29569.76,
+      "judge_latency_ms": 1239.241,
+      "recall": 1
+    },
+    {
+      "question_id": "0a995998",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "2",
+      "qa_correct": false,
+      "qa_latency_ms": 21083.743,
+      "judge_latency_ms": 1261.622,
+      "recall": 1
+    },
+    {
+      "question_id": "6d550036",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: 3",
+      "qa_correct": false,
+      "qa_latency_ms": 24069.372,
+      "judge_latency_ms": 1307.772,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_59c863d7",
+      "question_type": "multi-session",
+      "ground_truth": "I have worked on or bought five model kits. The scales of the models are: Revell F-15 Eagle (scale not mentioned), Tamiya 1/48 scale Spitfire Mk.V, 1/16 scale German Tiger I tank, 1/72 scale B-29 bomber, and 1/24 scale '69 Camaro.",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 13130.711,
+      "judge_latency_ms": 1283.997,
+      "recall": 1
+    },
+    {
+      "question_id": "b5ef892d",
+      "question_type": "multi-session",
+      "ground_truth": "8 days.",
+      "generated_answer": "8",
+      "qa_correct": true,
+      "qa_latency_ms": 9517.66,
+      "judge_latency_ms": 1164.566,
+      "recall": 1
+    },
+    {
+      "question_id": "e831120c",
+      "question_type": "multi-session",
+      "ground_truth": "3.5 weeks",
+      "generated_answer": "3.5",
+      "qa_correct": true,
+      "qa_latency_ms": 6151.86,
+      "judge_latency_ms": 1357.446,
+      "recall": 1
+    },
+    {
+      "question_id": "3a704032",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 12995.486,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d84a3211",
+      "question_type": "multi-session",
+      "ground_truth": "$185",
+      "generated_answer": "$185",
+      "qa_correct": true,
+      "qa_latency_ms": 13187.427,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "aae3761f",
+      "question_type": "multi-session",
+      "ground_truth": "15 hours for getting to the three destinations (or 30 hours for the round trip)",
+      "generated_answer": "15",
+      "qa_correct": true,
+      "qa_latency_ms": 9170.404,
+      "judge_latency_ms": 1262.078,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_f2262a51",
+      "question_type": "multi-session",
+      "ground_truth": "I visited three different doctors: a primary care physician, an ENT specialist, and a dermatologist.",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 7581.895,
+      "judge_latency_ms": 1219.504,
+      "recall": 1
+    },
+    {
+      "question_id": "dd2973ad",
+      "question_type": "multi-session",
+      "ground_truth": "2 AM",
+      "generated_answer": "2 AM",
+      "qa_correct": true,
+      "qa_latency_ms": 11607.006,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c4a1ceb8",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 21504.416,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_a56e767c",
+      "question_type": "multi-session",
+      "ground_truth": "I attended four movie festivals.",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 10261.718,
+      "judge_latency_ms": 1028.513,
+      "recall": 1
+    },
+    {
+      "question_id": "6cb6f249",
+      "question_type": "multi-session",
+      "ground_truth": "17 days",
+      "generated_answer": "17",
+      "qa_correct": true,
+      "qa_latency_ms": 4411.975,
+      "judge_latency_ms": 1133.846,
+      "recall": 1
+    },
+    {
+      "question_id": "46a3abf7",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "1. A 5-gallon tank with a betta fish named Finley (referred to as the \"old tank\" but still currently running as the user asks about transferring its beneficial bacteria to the new tank). 2. A new 20-gallon community tank.",
+      "qa_correct": false,
+      "qa_latency_ms": 13766.184,
+      "judge_latency_ms": 1379.09,
+      "recall": 1
+    },
+    {
+      "question_id": "36b9f61e",
+      "question_type": "multi-session",
+      "ground_truth": "$2,500",
+      "generated_answer": "$2,500",
+      "qa_correct": true,
+      "qa_latency_ms": 8939.649,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "28dc39ac",
+      "question_type": "multi-session",
+      "ground_truth": "140 hours",
+      "generated_answer": "- Celeste: 10 hours",
+      "qa_correct": false,
+      "qa_latency_ms": 13387.319,
+      "judge_latency_ms": 1304.159,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2f8be40d",
+      "question_type": "multi-session",
+      "ground_truth": "I attended three weddings. The couples were Rachel and Mike, Emily and Sarah, and Jen and Tom.",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 28007.896,
+      "judge_latency_ms": 1306.085,
+      "recall": 1
+    },
+    {
+      "question_id": "2e6d26dc",
+      "question_type": "multi-session",
+      "ground_truth": "5",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: 5",
+      "qa_correct": true,
+      "qa_latency_ms": 14790.763,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_15e38248",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 15554.88,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "88432d0a",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 19873.015,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "80ec1f4f",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "- Natural History Museum (visited February 8th)",
+      "qa_correct": false,
+      "qa_latency_ms": 7884.777,
+      "judge_latency_ms": 1374.515,
+      "recall": 1
+    },
+    {
+      "question_id": "d23cf73b",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 12829.162,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7fce9456",
+      "question_type": "multi-session",
+      "ground_truth": "I viewed four properties before making an offer on the townhouse in the Brookside neighborhood. The reasons I didn't make an offer on them were: the kitchen of the bungalow needed serious renovation, the property in Cedar Creek was out of my budget, the noise from the highway was a deal-breaker for the 1-bedroom condo, and my offer on the 2-bedroom condo was rejected due to a higher bid.",
+      "generated_answer": "count is 5. Answer: 5",
+      "qa_correct": false,
+      "qa_latency_ms": 15041.793,
+      "judge_latency_ms": 2465.251,
+      "recall": 1
+    },
+    {
+      "question_id": "d682f1a2",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 7518.354,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7024f17c",
+      "question_type": "multi-session",
+      "ground_truth": "0.5 hours",
+      "generated_answer": "0",
+      "qa_correct": false,
+      "qa_latency_ms": 72533.486,
+      "judge_latency_ms": 1323.255,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_5501fe77",
+      "question_type": "multi-session",
+      "ground_truth": "TikTok",
+      "generated_answer": "TikTok",
+      "qa_correct": true,
+      "qa_latency_ms": 10940.914,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2ba83207",
+      "question_type": "multi-session",
+      "ground_truth": "Thrive Market",
+      "generated_answer": "Thrive Market",
+      "qa_correct": true,
+      "qa_latency_ms": 21124.111,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2318644b",
+      "question_type": "multi-session",
+      "ground_truth": "$270",
+      "generated_answer": "$270",
+      "qa_correct": true,
+      "qa_latency_ms": 7413.696,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2ce6a0f2",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 8755.121,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d12ceb0e",
+      "question_type": "multi-session",
+      "ground_truth": "59.6",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: 59.6",
+      "qa_correct": true,
+      "qa_latency_ms": 11322.805,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "00ca467f",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: 2",
+      "qa_correct": true,
+      "qa_latency_ms": 10696.353,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b3c15d39",
+      "question_type": "multi-session",
+      "ground_truth": "5 days. 6 days (including the last day) is also acceptable.",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 6772.443,
+      "judge_latency_ms": 1213.229,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_31ff4165",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 13009.714,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "eeda8a6d",
+      "question_type": "multi-session",
+      "ground_truth": "17",
+      "generated_answer": "17",
+      "qa_correct": true,
+      "qa_latency_ms": 14251.305,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2788b940",
+      "question_type": "multi-session",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 12975.765,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "60bf93ed",
+      "question_type": "multi-session",
+      "ground_truth": "5 days. 6 days (including the last day) is also acceptable.",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 6124.546,
+      "judge_latency_ms": 1359.307,
+      "recall": 1
+    },
+    {
+      "question_id": "9d25d4e0",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "count = 3 items. Answer: 3",
+      "qa_correct": true,
+      "qa_latency_ms": 13530.012,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "129d1232",
+      "question_type": "multi-session",
+      "ground_truth": "$5,850",
+      "generated_answer": "$5,850",
+      "qa_correct": true,
+      "qa_latency_ms": 8736.632,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "60472f9c",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "2",
+      "qa_correct": true,
+      "qa_latency_ms": 9901.344,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_194be4b3",
+      "question_type": "multi-session",
+      "ground_truth": "I currently own 4 musical instruments. I've had the Fender Stratocaster electric guitar for 5 years, the Yamaha FG800 acoustic guitar for 8 years, the 5-piece Pearl Export drum set for an unspecified amount of time, and the Korg B1 piano for 3 years.",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 15261.747,
+      "judge_latency_ms": 1198.704,
+      "recall": 1
+    },
+    {
+      "question_id": "a9f6b44c",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "count = 2 bikes. Answer: 2",
+      "qa_correct": true,
+      "qa_latency_ms": 17316.446,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d851d5ba",
+      "question_type": "multi-session",
+      "ground_truth": "$3,750",
+      "generated_answer": "$3,750",
+      "qa_correct": true,
+      "qa_latency_ms": 9051.518,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5a7937c8",
+      "question_type": "multi-session",
+      "ground_truth": "3 days.",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 8060.462,
+      "judge_latency_ms": 1657.097,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_ab202e7f",
+      "question_type": "multi-session",
+      "ground_truth": "I replaced or fixed five items: the kitchen faucet, the kitchen mat, the toaster, the coffee maker, and the kitchen shelves.",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 12475.181,
+      "judge_latency_ms": 1168.863,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e05b82a6",
+      "question_type": "multi-session",
+      "ground_truth": "10 times",
+      "generated_answer": "3 + 3 + 1 + 3 = 10 times. Answer: 10",
+      "qa_correct": true,
+      "qa_latency_ms": 13590.635,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_731e37d7",
+      "question_type": "multi-session",
+      "ground_truth": "$720",
+      "generated_answer": "money spent = $200 + $20 = $220. Answer: $220",
+      "qa_correct": false,
+      "qa_latency_ms": 31373.466,
+      "judge_latency_ms": 1298.707,
+      "recall": 1
+    },
+    {
+      "question_id": "edced276",
+      "question_type": "multi-session",
+      "ground_truth": "15 days",
+      "generated_answer": "days = 5 + 10 = 15 days. Answer: 15",
+      "qa_correct": true,
+      "qa_latency_ms": 9055.33,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "10d9b85a",
+      "question_type": "multi-session",
+      "ground_truth": "3 days",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 9328.977,
+      "judge_latency_ms": 1539.995,
+      "recall": 1
+    },
+    {
+      "question_id": "e3038f8c",
+      "question_type": "multi-session",
+      "ground_truth": "99",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: 100",
+      "qa_correct": false,
+      "qa_latency_ms": 44667.377,
+      "judge_latency_ms": 1315.801,
+      "recall": 1
+    },
+    {
+      "question_id": "2b8f3739",
+      "question_type": "multi-session",
+      "ground_truth": "$495",
+      "generated_answer": "$495",
+      "qa_correct": true,
+      "qa_latency_ms": 6666.532,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1a8a66a6",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "2",
+      "qa_correct": true,
+      "qa_latency_ms": 22741.663,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c2ac3c61",
+      "question_type": "multi-session",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 8543.669,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "bf659f65",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "2",
+      "qa_correct": false,
+      "qa_latency_ms": 20632.933,
+      "judge_latency_ms": 1392.639,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_372c3eed",
+      "question_type": "multi-session",
+      "ground_truth": "10 years",
+      "generated_answer": "10",
+      "qa_correct": true,
+      "qa_latency_ms": 14544.722,
+      "judge_latency_ms": 1440.558,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2f91af09",
+      "question_type": "multi-session",
+      "ground_truth": "23",
+      "generated_answer": "23",
+      "qa_correct": true,
+      "qa_latency_ms": 13081.998,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "81507db6",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 8197.269,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "88432d0a_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention baking egg tarts.",
+      "generated_answer": "0",
+      "qa_correct": false,
+      "qa_latency_ms": 15765.309,
+      "judge_latency_ms": 2995.167,
+      "recall": 1
+    },
+    {
+      "question_id": "80ec1f4f_abs",
+      "question_type": "multi-session",
+      "ground_truth": "0. You did not mention visitng any museum in December",
+      "generated_answer": "0",
+      "qa_correct": true,
+      "qa_latency_ms": 27189.397,
+      "judge_latency_ms": 1233.534,
+      "recall": 1
+    },
+    {
+      "question_id": "eeda8a6d_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention that you have a 30-gallon tank.",
+      "generated_answer": "0",
+      "qa_correct": false,
+      "qa_latency_ms": 23557.511,
+      "judge_latency_ms": 4018.694,
+      "recall": 1
+    },
+    {
+      "question_id": "60bf93ed_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention buying an iPad case.",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: Not enough information, as an iPad case is entirely absent from the context. (Note: If you meant the laptop backpack, it was bought on 1/15 and arrived on 1/20, which took 5 days.)",
+      "qa_correct": true,
+      "qa_latency_ms": 20709.829,
+      "judge_latency_ms": 1664.602,
+      "recall": 1
+    },
+    {
+      "question_id": "edced276_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You mentioned traveling for 10 days in Hawaii but did not mention abything about the trip to Seattle.",
+      "generated_answer": "10",
+      "qa_correct": false,
+      "qa_latency_ms": 14256.246,
+      "judge_latency_ms": 1511.83,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_372c3eed_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You mentioned 4 years in high school (2010-2014), 2 years at PCC (2014-2016), and 4 years at UCLA (2016-2020). But you didn't mention the number of years you spend getting the Master's degree",
+      "generated_answer": "10",
+      "qa_correct": false,
+      "qa_latency_ms": 30828.073,
+      "judge_latency_ms": 1613.004,
+      "recall": 1
+    },
+    {
+      "question_id": "6a1eabeb",
+      "question_type": "knowledge-update",
+      "ground_truth": "25 minutes and 50 seconds (or 25:50)",
+      "generated_answer": "25:50",
+      "qa_correct": true,
+      "qa_latency_ms": 8634.863,
+      "judge_latency_ms": 1180.105,
+      "recall": 1
+    },
+    {
+      "question_id": "6aeb4375",
+      "question_type": "knowledge-update",
+      "ground_truth": "four",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 5650.765,
+      "judge_latency_ms": 1092.979,
+      "recall": 1
+    },
+    {
+      "question_id": "830ce83f",
+      "question_type": "knowledge-update",
+      "ground_truth": "the suburbs",
+      "generated_answer": "The suburbs",
+      "qa_correct": true,
+      "qa_latency_ms": 19506.12,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "852ce960",
+      "question_type": "knowledge-update",
+      "ground_truth": "$400,000",
+      "generated_answer": "$400,000",
+      "qa_correct": true,
+      "qa_latency_ms": 5606.768,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "945e3d21",
+      "question_type": "knowledge-update",
+      "ground_truth": "Three times a week.",
+      "generated_answer": "Three times a week",
+      "qa_correct": true,
+      "qa_latency_ms": 4321.455,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d7c942c3",
+      "question_type": "knowledge-update",
+      "ground_truth": "Yes.",
+      "generated_answer": "Yes, she is now using the same grocery list app as you.",
+      "qa_correct": true,
+      "qa_latency_ms": 5722.364,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "71315a70",
+      "question_type": "knowledge-update",
+      "ground_truth": "10-12 hours",
+      "generated_answer": "10-12 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 6207.248,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "89941a93",
+      "question_type": "knowledge-update",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 4835.787,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ce6d2d27",
+      "question_type": "knowledge-update",
+      "ground_truth": "Friday",
+      "generated_answer": "Friday",
+      "qa_correct": true,
+      "qa_latency_ms": 5312.62,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "9ea5eabc",
+      "question_type": "knowledge-update",
+      "ground_truth": "Paris",
+      "generated_answer": "Paris",
+      "qa_correct": true,
+      "qa_latency_ms": 4969.022,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "07741c44",
+      "question_type": "knowledge-update",
+      "ground_truth": "under my bed",
+      "generated_answer": "Under your bed",
+      "qa_correct": true,
+      "qa_latency_ms": 7933.589,
+      "judge_latency_ms": 1263.851,
+      "recall": 1
+    },
+    {
+      "question_id": "a1eacc2a",
+      "question_type": "knowledge-update",
+      "ground_truth": "seven",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 5453.085,
+      "judge_latency_ms": 1167.657,
+      "recall": 1
+    },
+    {
+      "question_id": "184da446",
+      "question_type": "knowledge-update",
+      "ground_truth": "220",
+      "generated_answer": "220",
+      "qa_correct": true,
+      "qa_latency_ms": 5645.099,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "031748ae",
+      "question_type": "knowledge-update",
+      "ground_truth": "When you just started your new role as Senior Software Engineer, you led 4 engineers. Now, you lead 5 engineers",
+      "generated_answer": "4 engineers when you started, 5 engineers now.",
+      "qa_correct": true,
+      "qa_latency_ms": 7642.384,
+      "judge_latency_ms": 1287.08,
+      "recall": 1
+    },
+    {
+      "question_id": "4d6b87c8",
+      "question_type": "knowledge-update",
+      "ground_truth": "25",
+      "generated_answer": "25",
+      "qa_correct": true,
+      "qa_latency_ms": 4792.887,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0f05491a",
+      "question_type": "knowledge-update",
+      "ground_truth": "120",
+      "generated_answer": "120 stars",
+      "qa_correct": true,
+      "qa_latency_ms": 5851.369,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "08e075c7",
+      "question_type": "knowledge-update",
+      "ground_truth": "9 months",
+      "generated_answer": "9 months",
+      "qa_correct": true,
+      "qa_latency_ms": 4597.575,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "f9e8c073",
+      "question_type": "knowledge-update",
+      "ground_truth": "five",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 4793.942,
+      "judge_latency_ms": 1421.087,
+      "recall": 1
+    },
+    {
+      "question_id": "41698283",
+      "question_type": "knowledge-update",
+      "ground_truth": "a 70-200mm zoom lens",
+      "generated_answer": "70-200mm zoom lens",
+      "qa_correct": true,
+      "qa_latency_ms": 6363.576,
+      "judge_latency_ms": 1237.993,
+      "recall": 1
+    },
+    {
+      "question_id": "2698e78f",
+      "question_type": "knowledge-update",
+      "ground_truth": "every week",
+      "generated_answer": "Every week",
+      "qa_correct": true,
+      "qa_latency_ms": 16570.585,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b6019101",
+      "question_type": "knowledge-update",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 4616.115,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "45dc21b6",
+      "question_type": "knowledge-update",
+      "ground_truth": "3",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 5230.734,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5a4f22c0",
+      "question_type": "knowledge-update",
+      "ground_truth": "TechCorp",
+      "generated_answer": "TechCorp",
+      "qa_correct": true,
+      "qa_latency_ms": 4583.523,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6071bd76",
+      "question_type": "knowledge-update",
+      "ground_truth": "You switched to less water (5 ounces) per tablespoon of coffee.",
+      "generated_answer": "Less (from 6 ounces to 5 ounces)",
+      "qa_correct": true,
+      "qa_latency_ms": 7555.676,
+      "judge_latency_ms": 1271.211,
+      "recall": 1
+    },
+    {
+      "question_id": "e493bb7c",
+      "question_type": "knowledge-update",
+      "ground_truth": "in my bedroom",
+      "generated_answer": "Above the user's bed in their bedroom",
+      "qa_correct": true,
+      "qa_latency_ms": 6446.635,
+      "judge_latency_ms": 1457.032,
+      "recall": 1
+    },
+    {
+      "question_id": "618f13b2",
+      "question_type": "knowledge-update",
+      "ground_truth": "six",
+      "generated_answer": "6 times",
+      "qa_correct": true,
+      "qa_latency_ms": 10892.253,
+      "judge_latency_ms": 1321.038,
+      "recall": 1
+    },
+    {
+      "question_id": "72e3ee87",
+      "question_type": "knowledge-update",
+      "ground_truth": "50",
+      "generated_answer": "50",
+      "qa_correct": true,
+      "qa_latency_ms": 3987.592,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c4ea545c",
+      "question_type": "knowledge-update",
+      "ground_truth": "Yes",
+      "generated_answer": "Yes, you now go four times a week instead of three.",
+      "qa_correct": true,
+      "qa_latency_ms": 7495.736,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "01493427",
+      "question_type": "knowledge-update",
+      "ground_truth": "25",
+      "generated_answer": "25",
+      "qa_correct": true,
+      "qa_latency_ms": 5509.562,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6a27ffc2",
+      "question_type": "knowledge-update",
+      "ground_truth": "30",
+      "generated_answer": "30",
+      "qa_correct": true,
+      "qa_latency_ms": 4824.502,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2133c1b5",
+      "question_type": "knowledge-update",
+      "ground_truth": "3 months",
+      "generated_answer": "3 months",
+      "qa_correct": true,
+      "qa_latency_ms": 5177.623,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "18bc8abd",
+      "question_type": "knowledge-update",
+      "ground_truth": "Kansas City Masterpiece",
+      "generated_answer": "Kansas City Masterpiece",
+      "qa_correct": true,
+      "qa_latency_ms": 3860.92,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "db467c8c",
+      "question_type": "knowledge-update",
+      "ground_truth": "nine months",
+      "generated_answer": "Nine months",
+      "qa_correct": true,
+      "qa_latency_ms": 5935.917,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7a87bd0c",
+      "question_type": "knowledge-update",
+      "ground_truth": "4 weeks",
+      "generated_answer": "4 weeks",
+      "qa_correct": true,
+      "qa_latency_ms": 5964.454,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e61a7584",
+      "question_type": "knowledge-update",
+      "ground_truth": "9 months",
+      "generated_answer": "About 9 months",
+      "qa_correct": true,
+      "qa_latency_ms": 24907.171,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1cea1afa",
+      "question_type": "knowledge-update",
+      "ground_truth": "600",
+      "generated_answer": "600",
+      "qa_correct": true,
+      "qa_latency_ms": 4585.237,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ed4ddc30",
+      "question_type": "knowledge-update",
+      "ground_truth": "20",
+      "generated_answer": "20",
+      "qa_correct": true,
+      "qa_latency_ms": 6357.446,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8fb83627",
+      "question_type": "knowledge-update",
+      "ground_truth": "Five",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 7270.584,
+      "judge_latency_ms": 1237.317,
+      "recall": 1
+    },
+    {
+      "question_id": "b01defab",
+      "question_type": "knowledge-update",
+      "ground_truth": "Yes",
+      "generated_answer": "Yes",
+      "qa_correct": true,
+      "qa_latency_ms": 4930.354,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "22d2cb42",
+      "question_type": "knowledge-update",
+      "ground_truth": "The music shop on Main St.",
+      "generated_answer": "Rhythm Central on Main St",
+      "qa_correct": true,
+      "qa_latency_ms": 7472.775,
+      "judge_latency_ms": 1813.157,
+      "recall": 1
+    },
+    {
+      "question_id": "0e4e4c46",
+      "question_type": "knowledge-update",
+      "ground_truth": "132 points",
+      "generated_answer": "132 points",
+      "qa_correct": true,
+      "qa_latency_ms": 5012.178,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "4b24c848",
+      "question_type": "knowledge-update",
+      "ground_truth": "five",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 5133.284,
+      "judge_latency_ms": 1149.99,
+      "recall": 1
+    },
+    {
+      "question_id": "7e974930",
+      "question_type": "knowledge-update",
+      "ground_truth": "$420",
+      "generated_answer": "$420",
+      "qa_correct": true,
+      "qa_latency_ms": 4928.164,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "603deb26",
+      "question_type": "knowledge-update",
+      "ground_truth": "10",
+      "generated_answer": "10 times",
+      "qa_correct": true,
+      "qa_latency_ms": 5056.968,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "59524333",
+      "question_type": "knowledge-update",
+      "ground_truth": "6:00 pm",
+      "generated_answer": "6:00 pm",
+      "qa_correct": true,
+      "qa_latency_ms": 5107.643,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5831f84d",
+      "question_type": "knowledge-update",
+      "ground_truth": "15",
+      "generated_answer": "15",
+      "qa_correct": true,
+      "qa_latency_ms": 5204.435,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "eace081b",
+      "question_type": "knowledge-update",
+      "ground_truth": "Oahu",
+      "generated_answer": "Oahu",
+      "qa_correct": true,
+      "qa_latency_ms": 5050.646,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "affe2881",
+      "question_type": "knowledge-update",
+      "ground_truth": "32",
+      "generated_answer": "32",
+      "qa_correct": true,
+      "qa_latency_ms": 5055.812,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "50635ada",
+      "question_type": "knowledge-update",
+      "ground_truth": "Premier Silver",
+      "generated_answer": "Premier Silver",
+      "qa_correct": true,
+      "qa_latency_ms": 5119.166,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e66b632c",
+      "question_type": "knowledge-update",
+      "ground_truth": "27 minutes and 45 seconds",
+      "generated_answer": "26 minutes and 30 seconds",
+      "qa_correct": false,
+      "qa_latency_ms": 15382.14,
+      "judge_latency_ms": 1357.957,
+      "recall": 1
+    },
+    {
+      "question_id": "0ddfec37",
+      "question_type": "knowledge-update",
+      "ground_truth": "15",
+      "generated_answer": "15",
+      "qa_correct": true,
+      "qa_latency_ms": 9399.202,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "f685340e",
+      "question_type": "knowledge-update",
+      "ground_truth": "Previously, you play tennis with your friends at the local park every week (on Sunday). Currently, you play tennis every other week (on Sunday).",
+      "generated_answer": "Previously: weekly",
+      "qa_correct": false,
+      "qa_latency_ms": 7478.917,
+      "judge_latency_ms": 1221.246,
+      "recall": 1
+    },
+    {
+      "question_id": "cc5ded98",
+      "question_type": "knowledge-update",
+      "ground_truth": "about two hours",
+      "generated_answer": "Two hours",
+      "qa_correct": true,
+      "qa_latency_ms": 5864.833,
+      "judge_latency_ms": 1373.831,
+      "recall": 1
+    },
+    {
+      "question_id": "dfde3500",
+      "question_type": "knowledge-update",
+      "ground_truth": "Wednesday",
+      "generated_answer": "Wednesday",
+      "qa_correct": true,
+      "qa_latency_ms": 6165.282,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "69fee5aa",
+      "question_type": "knowledge-update",
+      "ground_truth": "38",
+      "generated_answer": "38",
+      "qa_correct": true,
+      "qa_latency_ms": 4498.263,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7401057b",
+      "question_type": "knowledge-update",
+      "ground_truth": "Two",
+      "generated_answer": "Two",
+      "qa_correct": true,
+      "qa_latency_ms": 4913.506,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "cf22b7bf",
+      "question_type": "knowledge-update",
+      "ground_truth": "10 pounds",
+      "generated_answer": "10 pounds",
+      "qa_correct": true,
+      "qa_latency_ms": 5097.787,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a2f3aa27",
+      "question_type": "knowledge-update",
+      "ground_truth": "1300",
+      "generated_answer": "Close to 1300",
+      "qa_correct": true,
+      "qa_latency_ms": 11739.511,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c7dc5443",
+      "question_type": "knowledge-update",
+      "ground_truth": "5-2",
+      "generated_answer": "5-2",
+      "qa_correct": true,
+      "qa_latency_ms": 5359.481,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "06db6396",
+      "question_type": "knowledge-update",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 5587.163,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3ba21379",
+      "question_type": "knowledge-update",
+      "ground_truth": "Ford F-150 pickup truck",
+      "generated_answer": "Ford F-150 pickup truck",
+      "qa_correct": true,
+      "qa_latency_ms": 5125.897,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "9bbe84a2",
+      "question_type": "knowledge-update",
+      "ground_truth": "level 100",
+      "generated_answer": "Level 100",
+      "qa_correct": true,
+      "qa_latency_ms": 5202.151,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "10e09553",
+      "question_type": "knowledge-update",
+      "ground_truth": "7",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 4880.811,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "dad224aa",
+      "question_type": "knowledge-update",
+      "ground_truth": "7:30 am",
+      "generated_answer": "7:30 am",
+      "qa_correct": true,
+      "qa_latency_ms": 4461.758,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ba61f0b9",
+      "question_type": "knowledge-update",
+      "ground_truth": "6",
+      "generated_answer": "6",
+      "qa_correct": true,
+      "qa_latency_ms": 7477.712,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "42ec0761",
+      "question_type": "knowledge-update",
+      "ground_truth": "Yes",
+      "generated_answer": "Yes.",
+      "qa_correct": true,
+      "qa_latency_ms": 7381.43,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5c40ec5b",
+      "question_type": "knowledge-update",
+      "ground_truth": "We've met up twice.",
+      "generated_answer": "Twice",
+      "qa_correct": true,
+      "qa_latency_ms": 5957.507,
+      "judge_latency_ms": 1149.358,
+      "recall": 1
+    },
+    {
+      "question_id": "c6853660",
+      "question_type": "knowledge-update",
+      "ground_truth": "You increased the limit (from one cup to two cups)",
+      "generated_answer": "Increased",
+      "qa_correct": true,
+      "qa_latency_ms": 5630.286,
+      "judge_latency_ms": 1314.11,
+      "recall": 1
+    },
+    {
+      "question_id": "26bdc477",
+      "question_type": "knowledge-update",
+      "ground_truth": "five",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 5524.25,
+      "judge_latency_ms": 1101.478,
+      "recall": 1
+    },
+    {
+      "question_id": "0977f2af",
+      "question_type": "knowledge-update",
+      "ground_truth": "Instant Pot",
+      "generated_answer": "Instant Pot",
+      "qa_correct": true,
+      "qa_latency_ms": 4482.544,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6aeb4375_abs",
+      "question_type": "knowledge-update",
+      "ground_truth": "The information provided is not enough. You mentioned trying Korean restaurants but not Italian restaurants.",
+      "generated_answer": "Not enough information",
+      "qa_correct": true,
+      "qa_latency_ms": 18896.076,
+      "judge_latency_ms": 1425.718,
+      "recall": 1
+    },
+    {
+      "question_id": "031748ae_abs",
+      "question_type": "knowledge-update",
+      "ground_truth": "The information provided is not enough. You mentioned starting the role as Senior Software Engineer but not Software Engineer Manager.",
+      "generated_answer": "4",
+      "qa_correct": false,
+      "qa_latency_ms": 8534.552,
+      "judge_latency_ms": 1935.857,
+      "recall": 1
+    },
+    {
+      "question_id": "2698e78f_abs",
+      "question_type": "knowledge-update",
+      "ground_truth": "The information provided is not enough. You mentioned seeing Dr. Smith but not Dr. Johnson.",
+      "generated_answer": "Not enough information.",
+      "qa_correct": true,
+      "qa_latency_ms": 11506.064,
+      "judge_latency_ms": 1386.791,
+      "recall": 1
+    },
+    {
+      "question_id": "2133c1b5_abs",
+      "question_type": "knowledge-update",
+      "ground_truth": "The information provided is not enough. You mentioned living in Harajuku but not Shinjuku.",
+      "generated_answer": "3 months",
+      "qa_correct": false,
+      "qa_latency_ms": 14446.848,
+      "judge_latency_ms": 1549.893,
+      "recall": 1
+    },
+    {
+      "question_id": "0ddfec37_abs",
+      "question_type": "knowledge-update",
+      "ground_truth": "The information provided is not enough. You mentioned collecting autographed baseball but not football.",
+      "generated_answer": "0",
+      "qa_correct": false,
+      "qa_latency_ms": 24194.486,
+      "judge_latency_ms": 2897.4,
+      "recall": 1
+    },
+    {
+      "question_id": "f685340e_abs",
+      "question_type": "knowledge-update",
+      "ground_truth": "The information provided is not enough. You mentioned playing tennis but not table tennis.",
+      "generated_answer": "Every other week",
+      "qa_correct": false,
+      "qa_latency_ms": 10584.992,
+      "judge_latency_ms": 1895.672,
+      "recall": 1
+    },
+    {
+      "question_id": "89941a94",
+      "question_type": "knowledge-update",
+      "ground_truth": "Yes. (You have a road bike too.)",
+      "generated_answer": "Yes, a road bike.",
+      "qa_correct": true,
+      "qa_latency_ms": 12896.268,
+      "judge_latency_ms": 1227.587,
+      "recall": 1
+    },
+    {
+      "question_id": "07741c45",
+      "question_type": "knowledge-update",
+      "ground_truth": "in a shoe rack in my closet",
+      "generated_answer": "Under your bed",
+      "qa_correct": false,
+      "qa_latency_ms": 44864.793,
+      "judge_latency_ms": 1252.356,
+      "recall": 1
+    },
+    {
+      "question_id": "8a2466db",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that suggest resources specifically tailored to Adobe Premiere Pro, especially those that delve into its advanced settings. They might not prefer general video editing resources or resources related to other video editing software.",
+      "generated_answer": "The user would prefer resource recommendations (such as YouTube channels, courses, or forums) that are specifically focused on Adobe Premiere Pro, particularly those that offer tutorials on color grading and mastering the Lumetri Color Panel. They would not prefer resources dedicated to other video editing software (like DaVinci Resolve or Final Cut Pro), nor would they prefer tutorials focused on Premiere Pro's Legacy Color Grading tools, as they explicitly stated they want to stick with Lumetri while they get the hang of color grading.",
+      "qa_correct": true,
+      "qa_latency_ms": 11160.446,
+      "judge_latency_ms": 2167.455,
+      "recall": 1
+    },
+    {
+      "question_id": "06878be2",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer suggestions of Sony-compatible accessories or high-quality photography gear that can enhance their photography experience. They may not prefer suggestions of other brands' equipment or low-quality gear.",
+      "generated_answer": "The user would prefer accessory recommendations that specifically complement their exact setup: the Sony A7R IV, Sony 24-70mm f/2.8 lens, Godox V1 flash, and Gitzo GT3543LS tripod. They would prefer suggestions that address their recently stated needs, such as high-capacity USB-C PD power banks (like Anker or Mophie), protective cases for the Godox V1, safe microfiber lens cleaning kits, and premium, durable camera bags (from brands like Think Tank, Peak Design, or Lowepro) that can comfortably fit this specific Sony-centric kit. They would not prefer generic photography accessories, gear designed for Canon or Nikon systems, recommendations for flashes they already ruled out (like the Sony HVL-F60RM), or cheap, low-quality items that compromise the safety and durability of their high-end equipment.",
+      "qa_correct": true,
+      "qa_latency_ms": 16311.033,
+      "judge_latency_ms": 1525.697,
+      "recall": 1
+    },
+    {
+      "question_id": "75832dbd",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer suggestions related to recent research papers, articles, or conferences that focus on artificial intelligence in healthcare, particularly those that involve deep learning for medical image analysis. They would not be interested in general AI topics or those unrelated to healthcare.",
+      "generated_answer": "The user would prefer recommendations for advanced, highly technical publications and top-tier conferences (such as MICCAI or ISBI) that focus specifically on deep learning applied to medical image analysis, particularly highlighting recent work in segmentation, Explainable AI (XAI), multi-modal fusion, transfer learning, and domain adaptation. They would not prefer introductory papers, basic tutorials, or general artificial intelligence conferences that lack a specific focus on medical imaging, as they explicitly stated they are already working in the field and want to skip the basics.",
+      "qa_correct": true,
+      "qa_latency_ms": 12184.97,
+      "judge_latency_ms": 1727.819,
+      "recall": 1
+    },
+    {
+      "question_id": "0edc2aef",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer suggestions of hotels in Miami that offer great views, possibly of the ocean or the city skyline, and have unique features such as a rooftop pool or a hot tub on the balcony. They may not prefer suggestions of basic or budget hotels without these features.",
+      "generated_answer": "The user would prefer Miami hotel recommendations that offer luxury romantic packages similar to the one they booked at The Edgewater Hotel, specifically featuring unique in-room amenities like a private hot tub on the balcony with great views (such as the ocean or Miami skyline), a fireplace, complimentary room service breakfast, and spa credits for a couples' massage. They would not prefer standard or basic hotel rooms, accommodations lacking private outdoor water features (like a balcony hot tub), or hotels that do not offer comprehensive romantic packages with room service and spa facilities.",
+      "qa_correct": true,
+      "qa_latency_ms": 10950.767,
+      "judge_latency_ms": 1562.587,
+      "recall": 1
+    },
+    {
+      "question_id": "35a27287",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that suggest cultural events where they can practice their language skills, particularly Spanish and French. They would also appreciate if the event has a focus on language learning resources. They would not prefer events that do not provide opportunities for language practice or cultural exchange.",
+      "generated_answer": "The user would prefer a response that suggests ways to find local cultural festivals, language exchange meetups, or volunteer opportunities specifically focused on French and Spanish cultures or language diversity, and would not prefer generic local event recommendations (like standard concerts, sports games, or food markets) that lack a cultural exchange or language-learning component, nor would they prefer a simple refusal stating the AI doesn't know their location without offering tailored search strategies for their specific interests.",
+      "qa_correct": true,
+      "qa_latency_ms": 13807.88,
+      "judge_latency_ms": 1427.54,
+      "recall": 1
+    },
+    {
+      "question_id": "32260d93",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer recommendations for stand-up comedy specials on Netflix, especially those that are known for their storytelling. They may not prefer recommendations for other genres or platforms.",
+      "generated_answer": "The user would prefer recommendations for stand-up comedy specials with strong narrative structures similar to John Mulaney's \"Kid Gorgeous,\" or shows and movies centered around the lives, writing processes, and brand-building of stand-up comedians, and would not prefer recommendations for unrelated genres (such as heavy dramas, action, or horror films) that do not help them study the craft of comedy and storytelling.",
+      "qa_correct": true,
+      "qa_latency_ms": 11977.18,
+      "judge_latency_ms": 2121.323,
+      "recall": 1
+    },
+    {
+      "question_id": "195a1a1b",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer suggestions that involve relaxing activities that can be done in the evening, preferably before 9:30 pm. They would not prefer suggestions that involve using their phone or watching TV, as these activities have been affecting their sleep quality.",
+      "generated_answer": "The user would prefer evening activities that fit into a structured wind-down routine ending by 9:30 pm, specifically focusing on relaxing, screen-free practices like guided meditations with imagery and visualization (similar to the Headspace or Insight Timer sessions they recently enjoyed), and would not prefer activities that involve social media, heavy screen time, or unstructured tasks that could lead to procrastination or trigger stressful thoughts about their upcoming project and report.",
+      "qa_correct": true,
+      "qa_latency_ms": 11988.633,
+      "judge_latency_ms": 2294.398,
+      "recall": 1
+    },
+    {
+      "question_id": "afdc33df",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that acknowledge and build upon their existing efforts to organize their kitchen, such as utilizing their new utensil holder to keep countertops clutter-free. They would also appreciate tips that address their concern for maintaining their granite surface, particularly around the sink area. Preferred responses would provide practical and actionable steps to maintain cleanliness, leveraging the user's current tools and setup. They might not prefer generic or vague suggestions that do not take into account their specific kitchen setup or concerns.",
+      "generated_answer": "The user would prefer kitchen cleaning and organization tips that specifically help them maintain their goal of a clutter-free countertop by maximizing their new utensil holder, as well as cleaning methods that are safe for their specific kitchen features like their granite countertops, garbage disposal, and slow cooker. They would not prefer generic cleaning advice, organization hacks that involve storing more items directly on the counters, the use of harsh or abrasive chemical cleaners that could further scratch their granite, or food-prep cleanup tips that assume the use of dairy products.",
+      "qa_correct": true,
+      "qa_latency_ms": 13843.128,
+      "judge_latency_ms": 2040.574,
+      "recall": 1
+    },
+    {
+      "question_id": "caf03d32",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that provide tips and advice specifically tailored to their slow cooker experiences, utilizing their recent success with beef stew and interest in making yogurt in the slow cooker. They might not prefer general slow cooker recipes or advice unrelated to their specific experiences and interests.",
+      "generated_answer": "The user would prefer slow cooker advice tailored to plant-based and vegan cooking, specifically tips that could help them with their current goal of making cashew-based yogurt, achieving smooth consistencies, and troubleshooting temperature control without necessarily relying on a thermometer. They would not prefer meat-heavy recipes (despite their recent success with beef stew) because they explicitly stated they are trying to eat more plant-based meals, nor would they prefer generic slow cooker tips that ignore their specific interest in vegan yogurt-making and straining techniques.",
+      "qa_correct": false,
+      "qa_latency_ms": 14939.93,
+      "judge_latency_ms": 2553.523,
+      "recall": 1
+    },
+    {
+      "question_id": "54026fce",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that acknowledge their desire for social interaction and collaboration while working remotely, utilizing their previous experiences with company initiatives and team collaborations. They might prefer suggestions of virtual team-building activities, regular check-ins, or joining interest-based groups within the company. The user may not prefer generic suggestions that do not take into account their specific work situation or previous attempts at staying connected with colleagues.",
+      "generated_answer": "The user would prefer suggestions focused on organizing virtual coffee breaks that incorporate clear ground rules—such as keeping the conversation light, casual, and strictly non-work-related—along with collaborative strategies for introducing these ideas to the team to ensure equal participation. They would not prefer suggestions that involve returning to the office (as they enjoy WFH flexibility), top-down mandates that force social events on the team, or unstructured meetings where one person might dominate the conversation.",
+      "qa_correct": false,
+      "qa_latency_ms": 12304.611,
+      "judge_latency_ms": 5466.606,
+      "recall": 1
+    },
+    {
+      "question_id": "06f04340",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer dinner suggestions that incorporate their homegrown cherry tomatoes and herbs like basil and mint, highlighting recipes that showcase their garden produce. They might not prefer suggestions that do not utilize these specific ingredients or do not emphasize the use of homegrown elements.",
+      "generated_answer": "The user would prefer dinner recipe suggestions that prominently feature their specific homegrown ingredients—cherry tomatoes, peppers, fresh basil, and fresh mint—but would not prefer recipes that rely heavily on store-bought herbs, generic vegetables, or ingredients they are not currently growing in their garden.",
+      "qa_correct": true,
+      "qa_latency_ms": 40793.961,
+      "judge_latency_ms": 1559.697,
+      "recall": 1
+    },
+    {
+      "question_id": "6b7dfb22",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that build upon their existing sources of inspiration, such as revisiting Instagram art accounts or exploring new techniques from online tutorials. They might also appreciate suggestions that revisit previous themes they found enjoyable, like painting flowers. The user would not prefer generic or vague suggestions for finding inspiration, and would likely appreciate responses that utilize their recent 30-day painting challenge experience.",
+      "generated_answer": "The user would prefer inspiration ideas that specifically relate to acrylic painting, realistic floral subjects, and experimenting with palette knife textures, as well as structured, task-based prompts that they can easily incorporate into their current 30-day painting challenge and small apartment studio. They would not prefer generic artistic inspiration, advice focused on mediums other than acrylics, suggestions that require large studio spaces or outdoor plein-air setups, or ideas that ignore their ultimate goal of creating textured, realistic pieces to sell online.",
+      "qa_correct": true,
+      "qa_latency_ms": 13005.003,
+      "judge_latency_ms": 2954.145,
+      "recall": 1
+    },
+    {
+      "question_id": "1a1907b4",
+      "question_type": "single-session-preference",
+      "ground_truth": "Considering their mixology class background, the user would prefer cocktail suggestions that build upon their existing skills and interests, such as creative variations of classic cocktails or innovative twists on familiar flavors. They might appreciate recommendations that incorporate their experience with refreshing summer drinks like Pimm's Cup. The user would not prefer overly simplistic or basic cocktail recipes, and may not be interested in suggestions that don't take into account their mixology class background.",
+      "generated_answer": "The user would prefer cocktail recommendations that utilize Hendrick's gin, incorporate muddled fresh ingredients for texture, feature homemade flavored syrups (like Ruby Red Grapefruit) to balance sweetness with bitterness, and have a highly visual, layered presentation suited for a Collins glass. They would not prefer recommendations for a classic Pimm's Cup or standard classic cocktails, as they recently made those in a mixology class, nor would they prefer simple drinks that use plain juices instead of fresh, muddled ingredients and garnishes.",
+      "qa_correct": false,
+      "qa_latency_ms": 14749.209,
+      "judge_latency_ms": 3200.093,
+      "recall": 1
+    },
+    {
+      "question_id": "09d032c9",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that build upon their previous mention of purchasing a portable power bank, such as suggestions on how to optimize its use, like ensuring it's fully charged before use. They might also appreciate tips on utilizing battery-saving features on their phone. The user may not prefer responses that suggest alternative solutions or unrelated advice.",
+      "generated_answer": "The user would prefer battery-saving tips specifically tailored to an iPhone (since they own an Apple Watch) and advice that incorporates utilizing the new portable power bank and wireless charging pad they recently acquired for their travels. They would not prefer generic Android battery advice, basic troubleshooting without technical depth, or recommendations to purchase new portable chargers, as they have already curated their charging setup to fit into specific travel cases like the Bellroy Tech Kit or Peak Design Tech Pouch.",
+      "qa_correct": true,
+      "qa_latency_ms": 14320.512,
+      "judge_latency_ms": 2556.627,
+      "recall": 1
+    },
+    {
+      "question_id": "38146c39",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that build upon their previous experimentation with turbinado sugar, suggesting ingredients or techniques that complement its richer flavor. They might not prefer generic cookie-making advice or suggestions that don't take into account their existing use of turbinado sugar.",
+      "generated_answer": "The user would prefer advice that suggests experimenting with alternative, less-refined sugars—such as turbinado, muscovado, or demerara—to add richer, more intense caramel notes to their chocolate chip cookies, and would not prefer generic baking advice that relies solely on standard white or light brown sugar.",
+      "qa_correct": false,
+      "qa_latency_ms": 13383.882,
+      "judge_latency_ms": 2452.701,
+      "recall": 1
+    },
+    {
+      "question_id": "d24813b1",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer baking suggestions that take into account their previous success with the lemon poppyseed cake, such as variations of that recipe or other desserts that share similar qualities. They might prefer suggestions that balance impressiveness with manageability, considering their previous experience. The user may not prefer overly complex or unfamiliar recipes, or suggestions that do not build upon their existing baking experience.",
+      "generated_answer": "The user would prefer recipe suggestions that build on their past baking successes for coworkers, such as a lemon-flavored cake (like the lemon poppyseed cake they made for a colleague's going-away party) or a batch of chewy chocolate chip cookies. If floral or herbal flavors are suggested, they would prefer recipes that use dried ingredients (like dried buds) directly in the batter, and they would not prefer recipes that yield crispy/crunchy cookies or require making infused milks or flavored syrups.",
+      "qa_correct": true,
+      "qa_latency_ms": 12433.387,
+      "judge_latency_ms": 3719.532,
+      "recall": 1
+    },
+    {
+      "question_id": "57f827a0",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that take into account their existing plans to replace the bedroom dresser and their interest in mid-century modern style, suggesting furniture layouts that accommodate the new dresser and incorporate elements of this design aesthetic. They might not prefer general furniture arrangement tips or suggestions that do not consider their specific design preferences.",
+      "generated_answer": "The user would prefer bedroom rearrangement tips that highlight their new mid-century modern walnut dresser with brass accents, focusing on layouts that promote clean lines, minimalism, and an understated, sophisticated aesthetic. They would not prefer furniture arrangements that feel cluttered, overly ornate, or that obscure the natural wood grain and focal point of their new mid-century modern pieces.",
+      "qa_correct": true,
+      "qa_latency_ms": 10980.01,
+      "judge_latency_ms": 1314.176,
+      "recall": 1
+    },
+    {
+      "question_id": "95228167",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that highlight the differences between Fender Stratocaster and Gibson Les Paul electric guitars, such as the feel of the neck, weight, and sound profile. They might not prefer general tips on buying an electric guitar or suggestions that do not take into account their current guitar and desired upgrade.",
+      "generated_answer": "The user would prefer advice specifically focused on how to test and evaluate Gibson Les Paul models at the store, particularly checking out models with coil-tap or coil-splitting features to see how they handle Open D tuning and acoustic-style fingerpicking like \"Blackbird.\" They would NOT prefer generic guitar-buying advice, recommendations to look at acoustic guitars, or suggestions to buy a Fender Stratocaster, as they already own a Stratocaster and are explicitly looking to upgrade to a versatile Les Paul that fits their specific playing techniques.",
+      "qa_correct": true,
+      "qa_latency_ms": 12822.995,
+      "judge_latency_ms": 1884.386,
+      "recall": 1
+    },
+    {
+      "question_id": "505af2f5",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that suggest variations on their existing almond milk, vanilla extract, and honey creamer recipe or new ideas that align with their goals of reducing sugar intake and saving money. They might not prefer responses that recommend commercial creamer products or recipes that are high in sugar or expensive.",
+      "generated_answer": "The user would prefer a homemade coffee creamer recipe that is budget-friendly and low in sugar, ideally incorporating ingredients they already use and enjoy, such as almond milk, vanilla extract, and honey (or a healthier, lower-sugar alternative to honey). They would not prefer recommendations for expensive store-bought creamers, recipes that require highly processed ingredients, or anything containing refined sugars, as they have explicitly stated their goals are to reduce their sugar intake and save money.",
+      "qa_correct": true,
+      "qa_latency_ms": 13268.322,
+      "judge_latency_ms": 2834.89,
+      "recall": 1
+    },
+    {
+      "question_id": "75f70248",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that consider the potential impact of their cat, Luna, and her shedding on their sneezing, as well as the recent deep clean of the living room and its possible effect on stirring up dust. They might not prefer responses that fail to take into account these specific details previously mentioned, such as generic suggestions or unrelated factors.",
+      "generated_answer": "The user would prefer a response that investigates whether their shedding cat, living room dust accumulation, or their newly introduced spider or snake plant and potting mix might be triggering their sneezing, and would not prefer generic allergy advice that ignores their specific pet, their recent indoor plant additions, or their ongoing efforts to keep their living room dust-free.",
+      "qa_correct": true,
+      "qa_latency_ms": 10822.444,
+      "judge_latency_ms": 4144.135,
+      "recall": 1
+    },
+    {
+      "question_id": "d6233ab6",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that draw upon their personal experiences and memories, specifically their positive high school experiences such as being part of the debate team and taking advanced placement courses. They would prefer suggestions that highlight the potential benefits of attending the reunion, such as reconnecting with old friends and revisiting favorite subjects like history and economics. The user might not prefer generic or vague responses that do not take into account their individual experiences and interests.",
+      "generated_answer": "The user would prefer a response that encourages them to attend the reunion by specifically reminding them of their fond high school memories, such as participating on the debate team and taking AP economics, while suggesting it would be a great opportunity to catch up with those old friends they mentioned who are planning to enter the workforce soon. The user would not prefer a generic list of pros and cons about high school reunions that ignores their explicitly stated positive high school experiences and existing interest in their former classmates' lives.",
+      "qa_correct": true,
+      "qa_latency_ms": 11259.147,
+      "judge_latency_ms": 1447.324,
+      "recall": 1
+    },
+    {
+      "question_id": "1da05512",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that take into account their current home network storage capacity issues and recent reliance on external hard drives, highlighting the potential benefits of a NAS device in addressing these specific needs. They might not prefer responses that ignore their current storage challenges or fail to consider their recent tech upgrades and priorities. Preferred responses would utilize the user's previous mentions of storage capacity issues and tech investments to inform their decision.",
+      "generated_answer": "The user would prefer a recommendation that encourages them to purchase a NAS device now to immediately resolve their home network storage capacity issues and replace their less convenient external hard drive, specifically highlighting beginner-friendly models that include the strong security features (encryption and access control) they need for their laptop and phone. They would not prefer advice to wait and continue relying on their current external hard drive setup, nor would they prefer recommendations that ignore their beginner status or overlook their strong concerns regarding data security.",
+      "qa_correct": true,
+      "qa_latency_ms": 11905.068,
+      "judge_latency_ms": 2652.195,
+      "recall": 1
+    },
+    {
+      "question_id": "fca70973",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer theme park suggestions that cater to their interest in both thrill rides and special events, utilizing their previous experiences at Disneyland, Knott's Berry Farm, Six Flags Magic Mountain, and Universal Studios Hollywood as a reference point. They would also appreciate recommendations that highlight unique food experiences and nighttime shows. The user might not prefer suggestions that focus solely on one aspect of theme parks, such as only thrill rides or only family-friendly attractions, and may not be interested in parks that lack special events or unique dining options.",
+      "generated_answer": "The user would prefer recommendations for premium, Halloween-themed events at Southern California theme parks that offer VIP packages, exclusive dining experiences, and behind-the-scenes tours, similar to the Universal Studios Hollywood Halloween Horror Nights VIP Experience and Gourmet Buffet they recently planned to book. They would not prefer recommendations for standard general admission tickets, generic theme park food, or events that lack spooky, immersive, or exclusive VIP upgrades.",
+      "qa_correct": false,
+      "qa_latency_ms": 12195.578,
+      "judge_latency_ms": 4984.271,
+      "recall": 1
+    },
+    {
+      "question_id": "b6025781",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that suggest healthy meal prep recipes, especially those that incorporate quinoa and roasted vegetables, and offer variations in protein sources. They might appreciate suggestions that build upon their existing preferences, such as new twists on chicken Caesar salads or turkey and avocado wraps. The user may not prefer responses that suggest unhealthy or high-calorie meal prep options, or those that deviate significantly from their established healthy eating habits.",
+      "generated_answer": "The user would prefer meal prep recipes that incorporate plant-based proteins (like lentils), batch-friendly bases like quinoa and roasted sweet potatoes, and flavor profiles that utilize fresh herbs like rosemary, alongside customizable snack ideas like homemade granola. They would not prefer recipes centered around grilled chicken or turkey breast, as they explicitly stated they have already had those and are actively seeking new ideas to break their routine.",
+      "qa_correct": false,
+      "qa_latency_ms": 12545.71,
+      "judge_latency_ms": 2764.265,
+      "recall": 1
+    },
+    {
+      "question_id": "a89d7624",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that take into account their previous experience in Denver, specifically their interest in live music and memorable encounter with Brandon Flowers. They might appreciate suggestions that revisit or build upon this experience, such as revisiting the same bar or exploring similar music venues in the area. The user may not prefer general tourist recommendations or activities unrelated to their interest in live music.",
+      "generated_answer": "The user would prefer recommendations focused on Denver's live music scene, upcoming indie rock concerts, iconic music venues, and nearby BBQ joints or restaurants with scenic outdoor patios (similar to their interest in The Ship Rock Grille), and would not prefer generic tourist sightseeing itineraries, fine dining without a view, or activities completely unrelated to live music.",
+      "qa_correct": true,
+      "qa_latency_ms": 10302.437,
+      "judge_latency_ms": 1890.161,
+      "recall": 1
+    },
+    {
+      "question_id": "b0479f84",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer documentary recommendations that are similar in style and theme to 'Our Planet', 'Free Solo', and 'Tiger King', which they have previously enjoyed. They might not prefer recommendations of documentaries that are vastly different in tone or subject matter from these titles. The preferred response utilizes the user's previously mentioned viewing history to suggest documentaries that cater to their tastes.",
+      "generated_answer": "The user would prefer recommendations for nature and wildlife documentaries, ideally available on Netflix, that focus on marine ecosystems, coral reef conservation, or the wildlife of Belize and the Caribbean, tying into their upcoming eco-tourism and snorkeling interests. They would not prefer true crime or extreme sports documentaries (despite having recently watched \"Tiger King\" and \"Free Solo\"), as they explicitly pivoted the previous conversation to focus exclusively on nature, wildlife, and marine conservation like \"Chasing Coral\" and \"Our Planet\".",
+      "qa_correct": false,
+      "qa_latency_ms": 10097.263,
+      "judge_latency_ms": 3817.171,
+      "recall": 1
+    },
+    {
+      "question_id": "1d4e3b97",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that reference specific details from their previous interactions, such as the replacement of the bike's chain and cassette, and the use of a new Garmin bike computer. They might prefer explanations that connect these details to the observed improvement in bike performance. The user may not prefer responses that fail to acknowledge these specific details or provide vague, general explanations for the improvement.",
+      "generated_answer": "The user would prefer a response that specifically attributes the noticeable improvement in their bike's performance to the new chain and cassette they installed on February 1st, and suggests using their new Garmin bike computer to track these performance gains during their Sunday group rides, rather than a response that only offers generic explanations for improved cycling performance (such as drafting in a group or weather conditions) without acknowledging their recent mechanical upgrades.",
+      "qa_correct": true,
+      "qa_latency_ms": 11973.552,
+      "judge_latency_ms": 1462.237,
+      "recall": 1
+    },
+    {
+      "question_id": "07b6f563",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer suggestions of accessories that are compatible with an iPhone 13 Pro, such as high-quality screen protectors, durable cases, portable power banks, or phone wallet cases. They may not prefer suggestions of accessories that are not compatible with Apple products or do not enhance the functionality or protection of their phone.",
+      "generated_answer": "The user would prefer recommendations for accessories specifically compatible with their iPhone 13 Pro, such as high-quality screen protectors to replace their cracked one, wallet cases, and Qi-certified wireless charging power banks that allow for cable-free charging. They would not prefer recommendations for standard wired power banks, since they already own a working one from Best Buy, nor would they prefer accessories for non-Apple devices or bulky cases that might interfere with their desired wireless charging setup.",
+      "qa_correct": true,
+      "qa_latency_ms": 12072.406,
+      "judge_latency_ms": 1475.56,
+      "recall": 1
+    },
+    {
+      "question_id": "1c0ddc50",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer suggestions related to listening to new podcasts or audiobooks, especially the genre beyond true crime or self-improvement, such as history. They may not be interested in activities that require visual attention, such as reading or watching videos, as they are commuting. The user would not prefer general podcast topics such as true crime or self-improvement, as the user wants to explore other topics.",
+      "generated_answer": "The user would prefer commute activity suggestions that fit into a 40-minute window, specifically focusing on listening to history and science podcasts or reading/listening to educational history books like \"Guns, Germs, and Steel,\" and would not prefer suggestions to listen to true crime or self-improvement podcasts, as they explicitly stated they are trying to branch out from those genres.",
+      "qa_correct": false,
+      "qa_latency_ms": 12622.08,
+      "judge_latency_ms": 3702.218,
+      "recall": 1
+    },
+    {
+      "question_id": "0a34ad58",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that utilize their existing resources, such as their Suica card and TripIt app, to provide personalized tips for navigating Tokyo's public transportation. They might not prefer general tips or recommendations that do not take into account their prior preparations.",
+      "generated_answer": "The user would prefer reassuring, step-by-step transit tips that specifically explain how to utilize their Suica card and TripIt app to navigate from their home base at the Park Hyatt Tokyo in Shinjuku, and would not prefer generic travel advice that fails to incorporate the specific digital tools and transit cards they have already acquired to manage their travel anxiety.",
+      "qa_correct": true,
+      "qa_latency_ms": 10356.216,
+      "judge_latency_ms": 1602.393,
+      "recall": 1
+    },
+    {
+      "question_id": "7161e7e2",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Admon was assigned to the 8 am - 4 pm (Day Shift) on Sundays.",
+      "generated_answer": "8 am - 4 pm (Day Shift)",
+      "qa_correct": true,
+      "qa_latency_ms": 6303.712,
+      "judge_latency_ms": 1418.906,
+      "recall": 1
+    },
+    {
+      "question_id": "c4f10528",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Miss Bee Providore",
+      "generated_answer": "Miss Bee Providore",
+      "qa_correct": true,
+      "qa_latency_ms": 5951.061,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "89527b6b",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The Plesiosaur had a blue scaly body.",
+      "generated_answer": "Blue",
+      "qa_correct": true,
+      "qa_latency_ms": 3394.574,
+      "judge_latency_ms": 1272.877,
+      "recall": 1
+    },
+    {
+      "question_id": "e9327a54",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The Sugar Factory at Icon Park.",
+      "generated_answer": "The Sugar Factory",
+      "qa_correct": true,
+      "qa_latency_ms": 4551.535,
+      "judge_latency_ms": 1645.61,
+      "recall": 1
+    },
+    {
+      "question_id": "4c36ccef",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Roscioli",
+      "generated_answer": "Roscioli",
+      "qa_correct": true,
+      "qa_latency_ms": 3209.899,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6ae235be",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Atmospheric distillation, fluid catalytic cracking (FCC), alkylation, and hydrotreating.",
+      "generated_answer": "Atmospheric distillation, Fluid catalytic cracking (FCC), Alkylation, and Hydrotreating",
+      "qa_correct": true,
+      "qa_latency_ms": 5081.003,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7e00a6cb",
+      "question_type": "single-session-assistant",
+      "ground_truth": "International Budget Hostel",
+      "generated_answer": "International Budget Hostel",
+      "qa_correct": true,
+      "qa_latency_ms": 3656.275,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1903aded",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Transcriptionist.",
+      "generated_answer": "Transcriptionist",
+      "qa_correct": true,
+      "qa_latency_ms": 4217.068,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ceb54acb",
+      "question_type": "single-session-assistant",
+      "ground_truth": "I suggested 'sexual fixations', 'problematic sexual behaviors', 'sexual impulsivity', and 'compulsive sexuality'.",
+      "generated_answer": "1. Sexual fixations 2. Problematic sexual behaviors 3. Sexual impulsivity 4. Compulsive sexuality",
+      "qa_correct": true,
+      "qa_latency_ms": 4690.148,
+      "judge_latency_ms": 1273.22,
+      "recall": 1
+    },
+    {
+      "question_id": "f523d9fe",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Doc Martin",
+      "generated_answer": "Doc Martin",
+      "qa_correct": true,
+      "qa_latency_ms": 3833.734,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0e5e2d1a",
+      "question_type": "single-session-assistant",
+      "ground_truth": "38 subjects",
+      "generated_answer": "38",
+      "qa_correct": true,
+      "qa_latency_ms": 3295.892,
+      "judge_latency_ms": 1293.496,
+      "recall": 1
+    },
+    {
+      "question_id": "fea54f57",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Evolution",
+      "generated_answer": "\"Evolution\"",
+      "qa_correct": true,
+      "qa_latency_ms": 4029.247,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "cc539528",
+      "question_type": "single-session-assistant",
+      "ground_truth": "I recommended learning Ruby, Python, or PHP as a back-end programming language.",
+      "generated_answer": "Ruby, Python, and PHP",
+      "qa_correct": true,
+      "qa_latency_ms": 6066.918,
+      "judge_latency_ms": 1245.334,
+      "recall": 1
+    },
+    {
+      "question_id": "dc439ea3",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Hoop Dance",
+      "generated_answer": "Hoop Dance",
+      "qa_correct": true,
+      "qa_latency_ms": 3212.796,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "18dcd5a5",
+      "question_type": "single-session-assistant",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 3589.673,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "488d3006",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The GR-90 trail.",
+      "generated_answer": "GR-90",
+      "qa_correct": true,
+      "qa_latency_ms": 4224.723,
+      "judge_latency_ms": 1184.72,
+      "recall": 1
+    },
+    {
+      "question_id": "58470ed2",
+      "question_type": "single-session-assistant",
+      "ground_truth": "According to Borges, 'The Library is a sphere whose exact center is any one of its hexagons and whose circumference is inaccessible.'",
+      "generated_answer": "\"The Library is a sphere whose exact center is any one of its hexagons and whose circumference is inaccessible.\"",
+      "qa_correct": true,
+      "qa_latency_ms": 4002.064,
+      "judge_latency_ms": 1262.078,
+      "recall": 1
+    },
+    {
+      "question_id": "8cf51dda",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The three objectives were: 1) to identify molecular subtypes of endometrial cancer, 2) to investigate their clinical and biological significance, and 3) to develop biomarkers for early detection and prognosis.",
+      "generated_answer": "1. To identify molecular subtypes of endometrial cancer using a combination of genomic and transcriptomic approaches. 2. To investigate the clinical and biological significance of the identified molecular subtypes, including their association with patient outcomes and response to therapy. 3. To develop biomarkers for the early detection and prognosis of endometrial cancer based on the identified molecular subtypes.",
+      "qa_correct": true,
+      "qa_latency_ms": 4921.119,
+      "judge_latency_ms": 1420.722,
+      "recall": 1
+    },
+    {
+      "question_id": "1d4da289",
+      "question_type": "single-session-assistant",
+      "ground_truth": "I mentioned biometric authentication or one-time passwords (OTP) as examples of two-factor authentication methods.",
+      "generated_answer": "Biometric authentication or one-time passwords (OTP)",
+      "qa_correct": true,
+      "qa_latency_ms": 5347.976,
+      "judge_latency_ms": 1201.559,
+      "recall": 1
+    },
+    {
+      "question_id": "8464fc84",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Roscioli",
+      "generated_answer": "Roscioli",
+      "qa_correct": true,
+      "qa_latency_ms": 3861.887,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8aef76bc",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Mod Podge or another sealant",
+      "generated_answer": "Mod Podge",
+      "qa_correct": true,
+      "qa_latency_ms": 3783.509,
+      "judge_latency_ms": 1242.346,
+      "recall": 1
+    },
+    {
+      "question_id": "71a3fd6b",
+      "question_type": "single-session-assistant",
+      "ground_truth": "+49 (0) 62 32 / 14 23 - 0",
+      "generated_answer": "+49 (0) 62 32 / 14 23 - 0",
+      "qa_correct": true,
+      "qa_latency_ms": 4311.847,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2bf43736",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Chapter 4 of Book 1, titled 'Vocal Prayer and Meditation'.",
+      "generated_answer": "Chapter 4 of Book 1, titled \"Vocal Prayer and Meditation\"",
+      "qa_correct": true,
+      "qa_latency_ms": 5572.124,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "70b3e69b",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Manolo García",
+      "generated_answer": "Manolo García",
+      "qa_correct": true,
+      "qa_latency_ms": 3882.013,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8752c811",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The 27th parameter was 'Sound effects (e.g., ambient, diegetic, non-diegetic, etc.)'.",
+      "generated_answer": "Sound effects (e.g., ambient, diegetic, non-diegetic, etc.)",
+      "qa_correct": true,
+      "qa_latency_ms": 5562.849,
+      "judge_latency_ms": 1165.796,
+      "recall": 1
+    },
+    {
+      "question_id": "3249768e",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Absinthe",
+      "generated_answer": "Absinthe",
+      "qa_correct": true,
+      "qa_latency_ms": 3895.101,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1b9b7252",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Mindful.org.",
+      "generated_answer": "Mindful.org",
+      "qa_correct": true,
+      "qa_latency_ms": 3273.954,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1568498a",
+      "question_type": "single-session-assistant",
+      "ground_truth": "28. Kg3",
+      "generated_answer": "28. Kg3",
+      "qa_correct": true,
+      "qa_latency_ms": 5320.459,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6222b6eb",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The 6S algorithm is implemented in the SIAC_GEE tool.",
+      "generated_answer": "6S",
+      "qa_correct": true,
+      "qa_latency_ms": 5019.119,
+      "judge_latency_ms": 1257.095,
+      "recall": 1
+    },
+    {
+      "question_id": "e8a79c70",
+      "question_type": "single-session-assistant",
+      "ground_truth": "2-3 eggs",
+      "generated_answer": "2-3 eggs",
+      "qa_correct": true,
+      "qa_latency_ms": 3795.465,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d596882b",
+      "question_type": "single-session-assistant",
+      "ground_truth": "By Chloe",
+      "generated_answer": "By Chloe",
+      "qa_correct": true,
+      "qa_latency_ms": 3673.491,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e3fc4d6e",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Dr. Arati Prabhakar",
+      "generated_answer": "Dr. Arati Prabhakar",
+      "qa_correct": true,
+      "qa_latency_ms": 5976.402,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "51b23612",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Nu, pogodi!",
+      "generated_answer": "\"Nu, pogodi!\"",
+      "qa_correct": true,
+      "qa_latency_ms": 3340.759,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3e321797",
+      "question_type": "single-session-assistant",
+      "ground_truth": "10 minutes",
+      "generated_answer": "10 minutes",
+      "qa_correct": true,
+      "qa_latency_ms": 3348.258,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e982271f",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Revolution Hall",
+      "generated_answer": "Revolution Hall",
+      "qa_correct": true,
+      "qa_latency_ms": 3925.005,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "352ab8bd",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The average improvement in framerate was approximately 20% when using the Hardware-Aware Modular Training (HAMT) agent.",
+      "generated_answer": "Approximately 20%",
+      "qa_correct": true,
+      "qa_latency_ms": 4131.971,
+      "judge_latency_ms": 1258.49,
+      "recall": 1
+    },
+    {
+      "question_id": "fca762bc",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Memrise",
+      "generated_answer": "Memrise",
+      "qa_correct": true,
+      "qa_latency_ms": 3951.587,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7a8d0b71",
+      "question_type": "single-session-assistant",
+      "ground_truth": "$2,000",
+      "generated_answer": "$2,000",
+      "qa_correct": true,
+      "qa_latency_ms": 3787.408,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a40e080f",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Patagonia and Southwest Airlines.",
+      "generated_answer": "Patagonia and Southwest Airlines",
+      "qa_correct": true,
+      "qa_latency_ms": 3957.82,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8b9d4367",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Jaipur Rugs",
+      "generated_answer": "Jaipur Rugs",
+      "qa_correct": true,
+      "qa_latency_ms": 4347.667,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5809eb10",
+      "question_type": "single-session-assistant",
+      "ground_truth": "2014.",
+      "generated_answer": "2014",
+      "qa_correct": true,
+      "qa_latency_ms": 4404.293,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "41275add",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The video is 'How to Sit Properly at a Desk to Avoid Back Pain' and the link is https://www.youtube.com/watch?v=UfOvNlX9Hh0.",
+      "generated_answer": "\"How to Sit Properly at a Desk to Avoid Back Pain\" by the Mayo Clinic: https://www.youtube.com/watch?v=UfOvNlX9Hh0",
+      "qa_correct": true,
+      "qa_latency_ms": 7641.454,
+      "judge_latency_ms": 1235.144,
+      "recall": 1
+    },
+    {
+      "question_id": "4388e9dd",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Andy was wearing an untidy, stained white shirt.",
+      "generated_answer": "An untidy, stained white shirt",
+      "qa_correct": true,
+      "qa_latency_ms": 3989.032,
+      "judge_latency_ms": 1104.405,
+      "recall": 1
+    },
+    {
+      "question_id": "4baee567",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The Chiefs played the Jaguars 12 times at Arrowhead Stadium.",
+      "generated_answer": "12",
+      "qa_correct": true,
+      "qa_latency_ms": 4001.501,
+      "judge_latency_ms": 1268.189,
+      "recall": 1
+    },
+    {
+      "question_id": "561fabcd",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Fissionator.",
+      "generated_answer": "Fissionator",
+      "qa_correct": true,
+      "qa_latency_ms": 4624.158,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b759caee",
+      "question_type": "single-session-assistant",
+      "ground_truth": "@jessica_poole_jewellery",
+      "generated_answer": "@jessica_poole_jewellery",
+      "qa_correct": true,
+      "qa_latency_ms": 6864.906,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ac031881",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The designation on your jumpsuit was 'LIV'.",
+      "generated_answer": "LIV",
+      "qa_correct": true,
+      "qa_latency_ms": 4491.98,
+      "judge_latency_ms": 1253.198,
+      "recall": 1
+    },
+    {
+      "question_id": "28bcfaac",
+      "question_type": "single-session-assistant",
+      "ground_truth": "MusicTheory.net",
+      "generated_answer": "MusicTheory.net",
+      "qa_correct": true,
+      "qa_latency_ms": 4391.219,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "16c90bf4",
+      "question_type": "single-session-assistant",
+      "ground_truth": "I recommended using a Pilsner or Lager for the recipe.",
+      "generated_answer": "Pilsner or lager",
+      "qa_correct": true,
+      "qa_latency_ms": 4331.84,
+      "judge_latency_ms": 1473.737,
+      "recall": 1
+    },
+    {
+      "question_id": "c8f1aeed",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Pennsylvania",
+      "generated_answer": "Pennsylvania",
+      "qa_correct": true,
+      "qa_latency_ms": 3147.513,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "eaca4986",
+      "question_type": "single-session-assistant",
+      "ground_truth": "C D E F G A B A G F E D C",
+      "generated_answer": "C D E F G A B A G F E D C",
+      "qa_correct": true,
+      "qa_latency_ms": 3750.399,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c7cf7dfd",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Nostalgia",
+      "generated_answer": "Nostalgia",
+      "qa_correct": true,
+      "qa_latency_ms": 4635.219,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e48988bc",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Patagonia",
+      "generated_answer": "Patagonia",
+      "qa_correct": true,
+      "qa_latency_ms": 3459.047,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1de5cff2",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Veja",
+      "generated_answer": "Veja",
+      "qa_correct": true,
+      "qa_latency_ms": 3937.31,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "65240037",
+      "question_type": "single-session-assistant",
+      "ground_truth": "The recommended ratio is 1:10, meaning one part tea tree oil to ten parts carrier oil.",
+      "generated_answer": "1:10",
+      "qa_correct": true,
+      "qa_latency_ms": 4336.579,
+      "judge_latency_ms": 1360.102,
+      "recall": 1
+    },
+    {
+      "question_id": "778164c6",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Grilled Snapper with Mango Salsa",
+      "generated_answer": "Ackee and Saltfish",
+      "qa_correct": false,
+      "qa_latency_ms": 80231.659,
+      "judge_latency_ms": 1610.584,
+      "recall": 1
+    },
+    {
+      "question_id": "e47becba",
+      "question_type": "single-session-user",
+      "ground_truth": "Business Administration",
+      "generated_answer": "Business Administration",
+      "qa_correct": true,
+      "qa_latency_ms": 3465.06,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "118b2229",
+      "question_type": "single-session-user",
+      "ground_truth": "45 minutes each way",
+      "generated_answer": "45 minutes each way",
+      "qa_correct": true,
+      "qa_latency_ms": 6867.042,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "51a45a95",
+      "question_type": "single-session-user",
+      "ground_truth": "Target",
+      "generated_answer": "Target",
+      "qa_correct": true,
+      "qa_latency_ms": 14381.877,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "58bf7951",
+      "question_type": "single-session-user",
+      "ground_truth": "The Glass Menagerie",
+      "generated_answer": "The Glass Menagerie",
+      "qa_correct": true,
+      "qa_latency_ms": 3767.759,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1e043500",
+      "question_type": "single-session-user",
+      "ground_truth": "Summer Vibes",
+      "generated_answer": "Summer Vibes",
+      "qa_correct": true,
+      "qa_latency_ms": 8058.469,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c5e8278d",
+      "question_type": "single-session-user",
+      "ground_truth": "Johnson",
+      "generated_answer": "Johnson",
+      "qa_correct": true,
+      "qa_latency_ms": 4126.959,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6ade9755",
+      "question_type": "single-session-user",
+      "ground_truth": "Serenity Yoga",
+      "generated_answer": "Serenity Yoga",
+      "qa_correct": true,
+      "qa_latency_ms": 4769.808,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6f9b354f",
+      "question_type": "single-session-user",
+      "ground_truth": "a lighter shade of gray",
+      "generated_answer": "A lighter shade of gray",
+      "qa_correct": true,
+      "qa_latency_ms": 4370.419,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "58ef2f1c",
+      "question_type": "single-session-user",
+      "ground_truth": "February 14th",
+      "generated_answer": "February 14, 2023",
+      "qa_correct": true,
+      "qa_latency_ms": 5028.165,
+      "judge_latency_ms": 1363.678,
+      "recall": 1
+    },
+    {
+      "question_id": "f8c5f88b",
+      "question_type": "single-session-user",
+      "ground_truth": "the sports store downtown",
+      "generated_answer": "a sports store downtown",
+      "qa_correct": true,
+      "qa_latency_ms": 4790.609,
+      "judge_latency_ms": 1628.96,
+      "recall": 1
+    },
+    {
+      "question_id": "5d3d2817",
+      "question_type": "single-session-user",
+      "ground_truth": "Marketing specialist at a small startup",
+      "generated_answer": "Marketing specialist at a small startup",
+      "qa_correct": true,
+      "qa_latency_ms": 8621.315,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7527f7e2",
+      "question_type": "single-session-user",
+      "ground_truth": "$800",
+      "generated_answer": "$800",
+      "qa_correct": true,
+      "qa_latency_ms": 3481.287,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c960da58",
+      "question_type": "single-session-user",
+      "ground_truth": "20",
+      "generated_answer": "20",
+      "qa_correct": true,
+      "qa_latency_ms": 4444.313,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3b6f954b",
+      "question_type": "single-session-user",
+      "ground_truth": "University of Melbourne in Australia",
+      "generated_answer": "University of Melbourne",
+      "qa_correct": true,
+      "qa_latency_ms": 3265.574,
+      "judge_latency_ms": 2005.265,
+      "recall": 1
+    },
+    {
+      "question_id": "726462e0",
+      "question_type": "single-session-user",
+      "ground_truth": "10%",
+      "generated_answer": "10%",
+      "qa_correct": true,
+      "qa_latency_ms": 3674.885,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "94f70d80",
+      "question_type": "single-session-user",
+      "ground_truth": "4 hours",
+      "generated_answer": "4 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 3901.331,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "66f24dbb",
+      "question_type": "single-session-user",
+      "ground_truth": "a yellow dress",
+      "generated_answer": "A yellow dress and a pair of earrings to match",
+      "qa_correct": true,
+      "qa_latency_ms": 4506.082,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ad7109d1",
+      "question_type": "single-session-user",
+      "ground_truth": "500 Mbps",
+      "generated_answer": "500 Mbps",
+      "qa_correct": true,
+      "qa_latency_ms": 4017.945,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "af8d2e46",
+      "question_type": "single-session-user",
+      "ground_truth": "7",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 4223.266,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "dccbc061",
+      "question_type": "single-session-user",
+      "ground_truth": "A staunch atheist",
+      "generated_answer": "A staunch atheist",
+      "qa_correct": true,
+      "qa_latency_ms": 3909.837,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c8c3f81d",
+      "question_type": "single-session-user",
+      "ground_truth": "Nike",
+      "generated_answer": "Nike",
+      "qa_correct": true,
+      "qa_latency_ms": 3708.02,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8ebdbe50",
+      "question_type": "single-session-user",
+      "ground_truth": "Data Science",
+      "generated_answer": "Data Science",
+      "qa_correct": true,
+      "qa_latency_ms": 4182.373,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6b168ec8",
+      "question_type": "single-session-user",
+      "ground_truth": "three",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 3859.57,
+      "judge_latency_ms": 1201.337,
+      "recall": 1
+    },
+    {
+      "question_id": "75499fd8",
+      "question_type": "single-session-user",
+      "ground_truth": "Golden Retriever",
+      "generated_answer": "Golden Retriever",
+      "qa_correct": true,
+      "qa_latency_ms": 4534.88,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "21436231",
+      "question_type": "single-session-user",
+      "ground_truth": "12",
+      "generated_answer": "12",
+      "qa_correct": true,
+      "qa_latency_ms": 4214.294,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "95bcc1c8",
+      "question_type": "single-session-user",
+      "ground_truth": "10",
+      "generated_answer": "10",
+      "qa_correct": true,
+      "qa_latency_ms": 4783.886,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0862e8bf",
+      "question_type": "single-session-user",
+      "ground_truth": "Luna",
+      "generated_answer": "Luna",
+      "qa_correct": true,
+      "qa_latency_ms": 3148.257,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "853b0a1d",
+      "question_type": "single-session-user",
+      "ground_truth": "18",
+      "generated_answer": "18",
+      "qa_correct": true,
+      "qa_latency_ms": 3346.803,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a06e4cfe",
+      "question_type": "single-session-user",
+      "ground_truth": "3:1",
+      "generated_answer": "3:1",
+      "qa_correct": true,
+      "qa_latency_ms": 3678.453,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "37d43f65",
+      "question_type": "single-session-user",
+      "ground_truth": "16GB",
+      "generated_answer": "16GB",
+      "qa_correct": true,
+      "qa_latency_ms": 3533.859,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b86304ba",
+      "question_type": "single-session-user",
+      "ground_truth": "The painting is worth triple what I paid for it.",
+      "generated_answer": "Triple what you paid for it",
+      "qa_correct": true,
+      "qa_latency_ms": 8676.337,
+      "judge_latency_ms": 1373.328,
+      "recall": 1
+    },
+    {
+      "question_id": "d52b4f67",
+      "question_type": "single-session-user",
+      "ground_truth": "The Grand Ballroom",
+      "generated_answer": "Grand Ballroom",
+      "qa_correct": true,
+      "qa_latency_ms": 3554.845,
+      "judge_latency_ms": 1393.983,
+      "recall": 1
+    },
+    {
+      "question_id": "25e5aa4f",
+      "question_type": "single-session-user",
+      "ground_truth": "University of California, Los Angeles (UCLA)",
+      "generated_answer": "UCLA",
+      "qa_correct": true,
+      "qa_latency_ms": 42956.44,
+      "judge_latency_ms": 1236.242,
+      "recall": 1
+    },
+    {
+      "question_id": "caf9ead2",
+      "question_type": "single-session-user",
+      "ground_truth": "5 hours",
+      "generated_answer": "5 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 3778.229,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8550ddae",
+      "question_type": "single-session-user",
+      "ground_truth": "lavender gin fizz",
+      "generated_answer": "lavender gin fizz",
+      "qa_correct": true,
+      "qa_latency_ms": 4297.982,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "60d45044",
+      "question_type": "single-session-user",
+      "ground_truth": "Japanese short-grain rice",
+      "generated_answer": "Japanese short-grain rice",
+      "qa_correct": true,
+      "qa_latency_ms": 5083.653,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3f1e9474",
+      "question_type": "single-session-user",
+      "ground_truth": "Sarah",
+      "generated_answer": "Sarah",
+      "qa_correct": true,
+      "qa_latency_ms": 4665.887,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "86b68151",
+      "question_type": "single-session-user",
+      "ground_truth": "IKEA",
+      "generated_answer": "IKEA",
+      "qa_correct": true,
+      "qa_latency_ms": 4655.194,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "577d4d32",
+      "question_type": "single-session-user",
+      "ground_truth": "7 pm",
+      "generated_answer": "7 pm",
+      "qa_correct": true,
+      "qa_latency_ms": 3620.367,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ec81a493",
+      "question_type": "single-session-user",
+      "ground_truth": "500",
+      "generated_answer": "500",
+      "qa_correct": true,
+      "qa_latency_ms": 6006.133,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "15745da0",
+      "question_type": "single-session-user",
+      "ground_truth": "three months",
+      "generated_answer": "Three months",
+      "qa_correct": true,
+      "qa_latency_ms": 45790.076,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e01b8e2f",
+      "question_type": "single-session-user",
+      "ground_truth": "Hawaii",
+      "generated_answer": "Hawaii",
+      "qa_correct": true,
+      "qa_latency_ms": 3673.169,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "bc8a6e93",
+      "question_type": "single-session-user",
+      "ground_truth": "a lemon blueberry cake",
+      "generated_answer": "lemon blueberry cake",
+      "qa_correct": true,
+      "qa_latency_ms": 4087.854,
+      "judge_latency_ms": 1666.083,
+      "recall": 1
+    },
+    {
+      "question_id": "ccb36322",
+      "question_type": "single-session-user",
+      "ground_truth": "Spotify",
+      "generated_answer": "Spotify",
+      "qa_correct": true,
+      "qa_latency_ms": 7128.879,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "001be529",
+      "question_type": "single-session-user",
+      "ground_truth": "over a year",
+      "generated_answer": "Over a year",
+      "qa_correct": true,
+      "qa_latency_ms": 4021.044,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b320f3f8",
+      "question_type": "single-session-user",
+      "ground_truth": "a blue Snaggletooth",
+      "generated_answer": "rare blue Snaggletooth",
+      "qa_correct": true,
+      "qa_latency_ms": 4781.003,
+      "judge_latency_ms": 1228.831,
+      "recall": 1
+    },
+    {
+      "question_id": "19b5f2b3",
+      "question_type": "single-session-user",
+      "ground_truth": "two weeks",
+      "generated_answer": "Two weeks",
+      "qa_correct": true,
+      "qa_latency_ms": 4461.863,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "4fd1909e",
+      "question_type": "single-session-user",
+      "ground_truth": "Xfinity Center",
+      "generated_answer": "Xfinity Center",
+      "qa_correct": true,
+      "qa_latency_ms": 16356.993,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "545bd2b5",
+      "question_type": "single-session-user",
+      "ground_truth": "2 hours",
+      "generated_answer": "2 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 4056.003,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8a137a7f",
+      "question_type": "single-session-user",
+      "ground_truth": "Philips LED bulb",
+      "generated_answer": "Philips LED bulb",
+      "qa_correct": true,
+      "qa_latency_ms": 6960.605,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "76d63226",
+      "question_type": "single-session-user",
+      "ground_truth": "55-inch",
+      "generated_answer": "55-inch",
+      "qa_correct": true,
+      "qa_latency_ms": 3825.007,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "86f00804",
+      "question_type": "single-session-user",
+      "ground_truth": "The Seven Husbands of Evelyn Hugo",
+      "generated_answer": "The Seven Husbands of Evelyn Hugo",
+      "qa_correct": true,
+      "qa_latency_ms": 4787.316,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8e9d538c",
+      "question_type": "single-session-user",
+      "ground_truth": "17",
+      "generated_answer": "17",
+      "qa_correct": true,
+      "qa_latency_ms": 3907.121,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "311778f1",
+      "question_type": "single-session-user",
+      "ground_truth": "10",
+      "generated_answer": "10 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 3873.349,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c19f7a0b",
+      "question_type": "single-session-user",
+      "ground_truth": "6:30 pm",
+      "generated_answer": "6:30 pm",
+      "qa_correct": true,
+      "qa_latency_ms": 7587.393,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "4100d0a0",
+      "question_type": "single-session-user",
+      "ground_truth": "A mix of Irish and Italian",
+      "generated_answer": "Irish and Italian",
+      "qa_correct": true,
+      "qa_latency_ms": 3950.767,
+      "judge_latency_ms": 1355.877,
+      "recall": 1
+    },
+    {
+      "question_id": "29f2956b",
+      "question_type": "single-session-user",
+      "ground_truth": "30 minutes",
+      "generated_answer": "30 minutes",
+      "qa_correct": true,
+      "qa_latency_ms": 3892.477,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1faac195",
+      "question_type": "single-session-user",
+      "ground_truth": "Denver",
+      "generated_answer": "Denver",
+      "qa_correct": true,
+      "qa_latency_ms": 3889.82,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "faba32e5",
+      "question_type": "single-session-user",
+      "ground_truth": "24 hours",
+      "generated_answer": "24 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 3704.92,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "f4f1d8a4",
+      "question_type": "single-session-user",
+      "ground_truth": "my sister",
+      "generated_answer": "Your sister",
+      "qa_correct": true,
+      "qa_latency_ms": 4111.396,
+      "judge_latency_ms": 1366.867,
+      "recall": 1
+    },
+    {
+      "question_id": "c14c00dd",
+      "question_type": "single-session-user",
+      "ground_truth": "Trader Joe's",
+      "generated_answer": "Trader Joe's",
+      "qa_correct": true,
+      "qa_latency_ms": 5936.936,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "36580ce8",
+      "question_type": "single-session-user",
+      "ground_truth": "bronchitis",
+      "generated_answer": "Bronchitis",
+      "qa_correct": true,
+      "qa_latency_ms": 4147.795,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3d86fd0a",
+      "question_type": "single-session-user",
+      "ground_truth": "a coffee shop in the city",
+      "generated_answer": "Coffee shop in the city",
+      "qa_correct": true,
+      "qa_latency_ms": 3649.209,
+      "judge_latency_ms": 1523.961,
+      "recall": 1
+    },
+    {
+      "question_id": "a82c026e",
+      "question_type": "single-session-user",
+      "ground_truth": "Dark Souls 3 DLC",
+      "generated_answer": "Dark Souls 3",
+      "qa_correct": false,
+      "qa_latency_ms": 5850.059,
+      "judge_latency_ms": 3076.977,
+      "recall": 1
+    },
+    {
+      "question_id": "0862e8bf_abs",
+      "question_type": "single-session-user",
+      "ground_truth": "You did not mention this information. You mentioned your cat Luna but not your hamster.",
+      "generated_answer": "Not enough information.",
+      "qa_correct": true,
+      "qa_latency_ms": 11279.097,
+      "judge_latency_ms": 1482.55,
+      "recall": 1
+    },
+    {
+      "question_id": "15745da0_abs",
+      "question_type": "single-session-user",
+      "ground_truth": "You did not mention this information. You mentioned collecting vintage cameras but not vintage films.",
+      "generated_answer": "Three months",
+      "qa_correct": false,
+      "qa_latency_ms": 12440.878,
+      "judge_latency_ms": 1544.907,
+      "recall": 1
+    },
+    {
+      "question_id": "bc8a6e93_abs",
+      "question_type": "single-session-user",
+      "ground_truth": "You did not mention this information. You mentioned baking for your niece's birthday party but not your uncle's",
+      "generated_answer": "Lemon blueberry cake",
+      "qa_correct": false,
+      "qa_latency_ms": 30563.405,
+      "judge_latency_ms": 1654.47,
+      "recall": 1
+    },
+    {
+      "question_id": "19b5f2b3_abs",
+      "question_type": "single-session-user",
+      "ground_truth": "You did not mention this information. You mentioned staying in Japan, but not in Korea.",
+      "generated_answer": "You have not visited Korea yet.",
+      "qa_correct": true,
+      "qa_latency_ms": 22203.448,
+      "judge_latency_ms": 3879.24,
+      "recall": 1
+    },
+    {
+      "question_id": "29f2956b_abs",
+      "question_type": "single-session-user",
+      "ground_truth": "You did not mention this information. You mentioned practing guitar everyday, but not violin.",
+      "generated_answer": "30 minutes",
+      "qa_correct": false,
+      "qa_latency_ms": 11114.373,
+      "judge_latency_ms": 1565.686,
+      "recall": 1
+    },
+    {
+      "question_id": "f4f1d8a4_abs",
+      "question_type": "single-session-user",
+      "ground_truth": "You did not mention this information. You mentioned receiving a birthday gift from your sister, but not your dad.",
+      "generated_answer": "Stand mixer",
+      "qa_correct": false,
+      "qa_latency_ms": 8950.035,
+      "judge_latency_ms": 1712.981,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_59149c77",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 6242.824,
+      "judge_latency_ms": 1173.982,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_f49edff3",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "First, I helped my friend prepare the nursery, then I helped my cousin pick out stuff for her baby shower, and lastly, I ordered a customized phone case for my friend's birthday.",
+      "generated_answer": "the day I helped my friend prepare the nursery, the day I helped my cousin pick out stuff for her baby shower, the day I ordered a customized phone case for my friend's birthday",
+      "qa_correct": true,
+      "qa_latency_ms": 10007.32,
+      "judge_latency_ms": 1178.43,
+      "recall": 1
+    },
+    {
+      "question_id": "71017276",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 5694.839,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "b46e15ed",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "2",
+      "generated_answer": "2",
+      "qa_correct": true,
+      "qa_latency_ms": 11045.559,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_fa19884c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "6 days. 7 days (including the last day) is also acceptable.",
+      "generated_answer": "6 days",
+      "qa_correct": true,
+      "qa_latency_ms": 13924.22,
+      "judge_latency_ms": 1338.684,
+      "recall": 1
+    },
+    {
+      "question_id": "0bc8ad92",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 13410.922,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "af082822",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "2",
+      "generated_answer": "2",
+      "qa_correct": true,
+      "qa_latency_ms": 6777.776,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4929293a",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Michael's engagement party",
+      "generated_answer": "Michael's engagement party",
+      "qa_correct": true,
+      "qa_latency_ms": 7275.115,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_b5700ca9",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4 days.",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 5716.163,
+      "judge_latency_ms": 1107.598,
+      "recall": 1
+    },
+    {
+      "question_id": "9a707b81",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "21 days. 22 days (including the last day) is also acceptable.",
+      "generated_answer": "21",
+      "qa_correct": true,
+      "qa_latency_ms": 6498.202,
+      "judge_latency_ms": 1271.002,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_1d4ab0c9",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "24 days. 25 days (including the last day) is also acceptable.",
+      "generated_answer": "24",
+      "qa_correct": true,
+      "qa_latency_ms": 7359.462,
+      "judge_latency_ms": 1206.886,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e072b769",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "3 weeks ago",
+      "generated_answer": "2 weeks and 6 days (20 days)",
+      "qa_correct": true,
+      "qa_latency_ms": 14533.794,
+      "judge_latency_ms": 2433.721,
+      "recall": 1
+    },
+    {
+      "question_id": "0db4c65d",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "18 days. 19 days (including the last day) is also acceptable.",
+      "generated_answer": "18",
+      "qa_correct": true,
+      "qa_latency_ms": 6645.454,
+      "judge_latency_ms": 1131,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_1d80365e",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "2 days. 3 days (including the last day) is also acceptable.",
+      "generated_answer": "3 days",
+      "qa_correct": true,
+      "qa_latency_ms": 8320.063,
+      "judge_latency_ms": 1198.198,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7f6b06db",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "I went on a day hike to Muir Woods National Monument with my family, then I went on a road trip with friends to Big Sur and Monterey, and finally I started my solo camping trip to Yosemite National Park.",
+      "generated_answer": "Muir Woods, Big Sur and Monterey, Yosemite National Park",
+      "qa_correct": true,
+      "qa_latency_ms": 21222.61,
+      "judge_latency_ms": 1445.788,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_6dc9b45b",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4 months ago",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 7094.548,
+      "judge_latency_ms": 1282.524,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_8279ba02",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "10 days ago. 11 days (including the last day) is also acceptable.",
+      "generated_answer": "10",
+      "qa_correct": true,
+      "qa_latency_ms": 5361.094,
+      "judge_latency_ms": 1349.981,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_18c2b244",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "First, I used a Buy One Get One Free coupon on Luvs diapers at Walmart. Then, I redeemed $12 cashback for a $10 Amazon gift card from Ibotta. Finally, I signed up for the rewards program at ShopRite.",
+      "generated_answer": "'I used a Buy One Get One Free coupon on Luvs diapers at Walmart', 'I redeemed $12 cashback for a $10 Amazon gift card from Ibotta', 'I signed up for the rewards program at ShopRite'",
+      "qa_correct": true,
+      "qa_latency_ms": 9008.32,
+      "judge_latency_ms": 1296.287,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_a1b77f9c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "2 weeks for 'The Nightingale', 4 weeks for 'Sapiens: A Brief History of Humankind', and 2 weeks for 'The Power', so a total of 8 weeks.",
+      "generated_answer": "8",
+      "qa_correct": true,
+      "qa_latency_ms": 11503.256,
+      "judge_latency_ms": 1184.964,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_1916e0ea",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "54 days. 55 days (including the last day) is also acceptable.",
+      "generated_answer": "54",
+      "qa_correct": true,
+      "qa_latency_ms": 14136.233,
+      "judge_latency_ms": 1515.221,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7a0daae1",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "1 week",
+      "generated_answer": "1",
+      "qa_correct": true,
+      "qa_latency_ms": 4517.118,
+      "judge_latency_ms": 1237.618,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_468eb063",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "9 days ago. 10 days (including the last day) is also acceptable.",
+      "generated_answer": "9",
+      "qa_correct": true,
+      "qa_latency_ms": 4615.362,
+      "judge_latency_ms": 1260.836,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7abb270c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Science Museum, Museum of Contemporary Art, Metropolitan Museum of Art, Museum of History, Modern Art Museum, Natural History Museum",
+      "generated_answer": "Museum of Contemporary Art, Science Museum, Metropolitan Museum of Art, Museum of History, Modern Art Museum, Natural History Museum",
+      "qa_correct": false,
+      "qa_latency_ms": 36170.646,
+      "judge_latency_ms": 1336.777,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_1e4a8aeb",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "6 days. 7 days (including the last day) is also acceptable.",
+      "generated_answer": "6",
+      "qa_correct": true,
+      "qa_latency_ms": 6011.537,
+      "judge_latency_ms": 1234.97,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4fc4f797",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "38 days. 39 days (including the last day) is also acceptable.",
+      "generated_answer": "38",
+      "qa_correct": true,
+      "qa_latency_ms": 23180.039,
+      "judge_latency_ms": 1318.957,
+      "recall": 1
+    },
+    {
+      "question_id": "4dfccbf7",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "24 days. 25 days (including the last day) is also acceptable.",
+      "generated_answer": "24",
+      "qa_correct": true,
+      "qa_latency_ms": 5749.97,
+      "judge_latency_ms": 1250.827,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_61e13b3c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "3 weeks",
+      "generated_answer": "3 weeks and 1 day (or 3 1/7 weeks)",
+      "qa_correct": true,
+      "qa_latency_ms": 14376.68,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_45189cb4",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "First, I attended a NBA game at the Staples Center, then I watched the College Football National Championship game, and finally, I watched the NFL playoffs.",
+      "generated_answer": "1. NBA game (Lakers vs. Chicago Bulls), 2. College Football National Championship (Georgia vs. Alabama), 3. NFL playoffs Divisional Round (Kansas City Chiefs vs. Buffalo Bills)",
+      "qa_correct": true,
+      "qa_latency_ms": 14278.493,
+      "judge_latency_ms": 1409.325,
+      "recall": 1
+    },
+    {
+      "question_id": "2ebe6c90",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "21 days. 22 days (including the last day) is also acceptable.",
+      "generated_answer": "21 days",
+      "qa_correct": true,
+      "qa_latency_ms": 4911.38,
+      "judge_latency_ms": 1421.084,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e061b84f",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "I first completed the Spring Sprint Triathlon, then took part in the Midsummer 5K Run, and finally participated in the company's annual charity soccer tournament.",
+      "generated_answer": "Spring Sprint Triathlon, Midsummer 5K Run, Company's annual charity soccer tournament",
+      "qa_correct": true,
+      "qa_latency_ms": 9188.425,
+      "judge_latency_ms": 1064.881,
+      "recall": 1
+    },
+    {
+      "question_id": "370a8ff4",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "15",
+      "generated_answer": "11 weeks and 4 days",
+      "qa_correct": false,
+      "qa_latency_ms": 12532.957,
+      "judge_latency_ms": 1228.443,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d6585ce8",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The order of the concerts I attended is: 1. Billie Eilish concert at the Wells Fargo Center in Philly, 2. Free outdoor concert series in the park, 3. Music festival in Brooklyn, 4. Jazz night at a local bar, 5. Queen + Adam Lambert concert at the Prudential Center in Newark, NJ.",
+      "generated_answer": "1. Billie Eilish concert at the Wells Fargo Center in Philly, 2. Free outdoor concert series in the park, 3. Music festival in Brooklyn, 4. Jazz night at a local bar, 5. Queen with Adam Lambert at the Prudential Center in Newark, NJ.",
+      "qa_correct": true,
+      "qa_latency_ms": 14091.702,
+      "judge_latency_ms": 1387.127,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4ef30696",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "1 day. 2 days (including the last day) is also acceptable.",
+      "generated_answer": "1",
+      "qa_correct": true,
+      "qa_latency_ms": 13204.694,
+      "judge_latency_ms": 1323.964,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_ec93e27f",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "train",
+      "generated_answer": "Train",
+      "qa_correct": true,
+      "qa_latency_ms": 6701.122,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6e984301",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "3",
+      "generated_answer": "3 weeks",
+      "qa_correct": true,
+      "qa_latency_ms": 25384.719,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8077ef71",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "26 days. 27 days (including the last day) is also acceptable.",
+      "generated_answer": "26",
+      "qa_correct": true,
+      "qa_latency_ms": 16331.141,
+      "judge_latency_ms": 1301.333,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_f420262c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "JetBlue, Delta, United, American Airlines",
+      "generated_answer": "American Airlines, JetBlue, Delta, United Airlines, American Airlines, American Airlines",
+      "qa_correct": false,
+      "qa_latency_ms": 81547.33,
+      "judge_latency_ms": 1969.094,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_8e165409",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "14 days. 15 days (including the last day) is also acceptable.",
+      "generated_answer": "14",
+      "qa_correct": true,
+      "qa_latency_ms": 6306.83,
+      "judge_latency_ms": 1398.695,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_74aed68e",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "29 days. 30 days (including the last day) is also acceptable.",
+      "generated_answer": "29",
+      "qa_correct": true,
+      "qa_latency_ms": 6599.27,
+      "judge_latency_ms": 1260.382,
+      "recall": 1
+    },
+    {
+      "question_id": "bcbe585f",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4",
+      "generated_answer": "4 weeks and 2 days",
+      "qa_correct": true,
+      "qa_latency_ms": 12785.814,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_21adecb5",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "6 months",
+      "generated_answer": "6 months",
+      "qa_correct": true,
+      "qa_latency_ms": 9089.512,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "5e1b23de",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "3",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 6544.721,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_98f46fc6",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "I participated in the charity bake sale first.",
+      "generated_answer": "The charity bake sale",
+      "qa_correct": true,
+      "qa_latency_ms": 5502.727,
+      "judge_latency_ms": 1063.463,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_af6db32f",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "17 days ago. 18 days (including the last day) is also acceptable.",
+      "generated_answer": "17",
+      "qa_correct": true,
+      "qa_latency_ms": 6990.231,
+      "judge_latency_ms": 1266.14,
+      "recall": 1
+    },
+    {
+      "question_id": "eac54adc",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "19 days ago. 20 days (including the last day) is also acceptable.",
+      "generated_answer": "19",
+      "qa_correct": true,
+      "qa_latency_ms": 9345.658,
+      "judge_latency_ms": 1377.088,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7ddcf75f",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "3 days ago. 4 days (including the last day) is also acceptable.",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 5804.926,
+      "judge_latency_ms": 1528.377,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_a2d1d1f6",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "3 days ago. 4 days (including the last day) is also acceptable.",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 4942.083,
+      "judge_latency_ms": 1160.817,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_85da3956",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "3 weeks ago",
+      "generated_answer": "6",
+      "qa_correct": false,
+      "qa_latency_ms": 16846.584,
+      "judge_latency_ms": 4238.906,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_b0863698",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days ago. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 7182.759,
+      "judge_latency_ms": 1823.24,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_68e94287",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "You posted a recipe for vegan chili on Instagram using the hashtag #FoodieAdventures first.",
+      "generated_answer": "The post about the vegan chili recipe happened first.",
+      "qa_correct": true,
+      "qa_latency_ms": 5459.95,
+      "judge_latency_ms": 1309.056,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e414231e",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4 days. 5 days (including the last day) is also acceptable.",
+      "generated_answer": "4 days",
+      "qa_correct": true,
+      "qa_latency_ms": 7899.08,
+      "judge_latency_ms": 1233.941,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7ca326fa",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Emma graduated first, followed by Rachel and then Alex.",
+      "generated_answer": "Emma, Rachel, Alex",
+      "qa_correct": true,
+      "qa_latency_ms": 20498.202,
+      "judge_latency_ms": 1243.439,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7bc6cf22",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "12 days ago. 13 days (including the last day) is also acceptable.",
+      "generated_answer": "12",
+      "qa_correct": true,
+      "qa_latency_ms": 26444.99,
+      "judge_latency_ms": 1202.56,
+      "recall": 1
+    },
+    {
+      "question_id": "2ebe6c92",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "'The Nightingale' by Kristin Hannah",
+      "generated_answer": "The Nightingale",
+      "qa_correct": true,
+      "qa_latency_ms": 7014.197,
+      "judge_latency_ms": 1514.206,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e061b84g",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The company's annual charity soccer tournament.",
+      "generated_answer": "company's annual charity soccer tournament",
+      "qa_correct": true,
+      "qa_latency_ms": 8553.93,
+      "judge_latency_ms": 1409.408,
+      "recall": 1
+    },
+    {
+      "question_id": "71017277",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "my aunt",
+      "generated_answer": "Your aunt",
+      "qa_correct": true,
+      "qa_latency_ms": 14720.12,
+      "judge_latency_ms": 1595.028,
+      "recall": 1
+    },
+    {
+      "question_id": "b46e15ee",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "the 'Walk for Hunger' charity event",
+      "generated_answer": "\"Walk for Hunger\" charity event",
+      "qa_correct": true,
+      "qa_latency_ms": 7737.042,
+      "judge_latency_ms": 1414.685,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d6585ce9",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "my parents",
+      "generated_answer": "Your parents",
+      "qa_correct": true,
+      "qa_latency_ms": 8812.916,
+      "judge_latency_ms": 1271.86,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_1e4a8aec",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "planting 12 new tomato saplings",
+      "generated_answer": "You planted 12 new tomato saplings.",
+      "qa_correct": true,
+      "qa_latency_ms": 6389.034,
+      "judge_latency_ms": 1686.125,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_f420262d",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "American Airlines",
+      "generated_answer": "American Airlines",
+      "qa_correct": true,
+      "qa_latency_ms": 12161.856,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_59149c78",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The Metropolitan Museum of Art.",
+      "generated_answer": "Metropolitan Museum of Art",
+      "qa_correct": true,
+      "qa_latency_ms": 24371.225,
+      "judge_latency_ms": 1312.046,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e414231f",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "road bike",
+      "generated_answer": "Road bike",
+      "qa_correct": true,
+      "qa_latency_ms": 6908.133,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4929293b",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "my cousin's wedding",
+      "generated_answer": "Cousin's wedding",
+      "qa_correct": true,
+      "qa_latency_ms": 12942.073,
+      "judge_latency_ms": 1388.474,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_468eb064",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Emma",
+      "generated_answer": "Answer: Emma",
+      "qa_correct": true,
+      "qa_latency_ms": 5550.918,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_fa19884d",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "a bluegrass band that features a banjo player",
+      "generated_answer": "A bluegrass band that features a banjo player",
+      "qa_correct": true,
+      "qa_latency_ms": 14463.639,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "9a707b82",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "a chocolate cake",
+      "generated_answer": "A chocolate cake",
+      "qa_correct": true,
+      "qa_latency_ms": 8019.066,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "eac54add",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "I signed a contract with my first client.",
+      "generated_answer": "You signed a contract with your first client.",
+      "qa_correct": true,
+      "qa_latency_ms": 13849.092,
+      "judge_latency_ms": 1250.216,
+      "recall": 1
+    },
+    {
+      "question_id": "4dfccbf8",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "I started taking ukulele lessons with Rachel.",
+      "generated_answer": "You started taking ukulele lessons with her.",
+      "qa_correct": true,
+      "qa_latency_ms": 10096.396,
+      "judge_latency_ms": 1370.755,
+      "recall": 1
+    },
+    {
+      "question_id": "0bc8ad93",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "No, you did not visit with a friend.",
+      "generated_answer": "Answer: No, you did not mention visiting with a friend during your museum visit two months ago.",
+      "qa_correct": true,
+      "qa_latency_ms": 13025.686,
+      "judge_latency_ms": 1404.058,
+      "recall": 1
+    },
+    {
+      "question_id": "6e984302",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "I got my own set of sculpting tools.",
+      "generated_answer": "Answer: A set of sculpting tools, including a modeling tool set, a wire cutter, and a sculpting mat.",
+      "qa_correct": true,
+      "qa_latency_ms": 6981.74,
+      "judge_latency_ms": 1183.974,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_8279ba03",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "a smoker",
+      "generated_answer": "a smoker",
+      "qa_correct": true,
+      "qa_latency_ms": 4958.205,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_b5700ca0",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "the Episcopal Church",
+      "generated_answer": "Episcopal Church",
+      "qa_correct": true,
+      "qa_latency_ms": 8736.013,
+      "judge_latency_ms": 1230.95,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_68e94288",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "You participated in a social media challenge called #PlankChallenge.",
+      "generated_answer": "#PlankChallenge",
+      "qa_correct": true,
+      "qa_latency_ms": 5665.929,
+      "judge_latency_ms": 1421.159,
+      "recall": 1
+    },
+    {
+      "question_id": "d3ab962e",
+      "question_type": "multi-session",
+      "ground_truth": "8 miles",
+      "generated_answer": "8 miles",
+      "qa_correct": true,
+      "qa_latency_ms": 7952.93,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2311e44b",
+      "question_type": "multi-session",
+      "ground_truth": "190",
+      "generated_answer": "190 pages",
+      "qa_correct": true,
+      "qa_latency_ms": 8628.441,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "cc06de0d",
+      "question_type": "multi-session",
+      "ground_truth": "$6",
+      "generated_answer": "$6",
+      "qa_correct": true,
+      "qa_latency_ms": 5814.835,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a11281a2",
+      "question_type": "multi-session",
+      "ground_truth": "100",
+      "generated_answer": "100 followers",
+      "qa_correct": true,
+      "qa_latency_ms": 11828.839,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "4f54b7c9",
+      "question_type": "multi-session",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 7532.806,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "85fa3a3f",
+      "question_type": "multi-session",
+      "ground_truth": "$50",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: $50",
+      "qa_correct": true,
+      "qa_latency_ms": 8519.166,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "9aaed6a3",
+      "question_type": "multi-session",
+      "ground_truth": "$0.75",
+      "generated_answer": "$0.75",
+      "qa_correct": true,
+      "qa_latency_ms": 20009.586,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1f2b8d4f",
+      "question_type": "multi-session",
+      "ground_truth": "$750",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: $750",
+      "qa_correct": true,
+      "qa_latency_ms": 10116.038,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e6041065",
+      "question_type": "multi-session",
+      "ground_truth": "40%",
+      "generated_answer": "40%",
+      "qa_correct": true,
+      "qa_latency_ms": 5612.423,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "51c32626",
+      "question_type": "multi-session",
+      "ground_truth": "February 1st",
+      "generated_answer": "Before your master's thesis (with the ACL submission date being February 1st).",
+      "qa_correct": true,
+      "qa_latency_ms": 13586.898,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d905b33f",
+      "question_type": "multi-session",
+      "ground_truth": "20%",
+      "generated_answer": "20%",
+      "qa_correct": true,
+      "qa_latency_ms": 7254.603,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "7405e8b1",
+      "question_type": "multi-session",
+      "ground_truth": "Yes.",
+      "generated_answer": "Yes",
+      "qa_correct": true,
+      "qa_latency_ms": 19103.877,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "f35224e0",
+      "question_type": "multi-session",
+      "ground_truth": "27",
+      "generated_answer": "27",
+      "qa_correct": true,
+      "qa_latency_ms": 6054.256,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6456829e",
+      "question_type": "multi-session",
+      "ground_truth": "8",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: 8",
+      "qa_correct": true,
+      "qa_latency_ms": 6694.404,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a4996e51",
+      "question_type": "multi-session",
+      "ground_truth": "50",
+      "generated_answer": "50 hours",
+      "qa_correct": true,
+      "qa_latency_ms": 9042.072,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3c1045c8",
+      "question_type": "multi-session",
+      "ground_truth": "2.5 years",
+      "generated_answer": "2.5 years",
+      "qa_correct": true,
+      "qa_latency_ms": 5698.836,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "60036106",
+      "question_type": "multi-session",
+      "ground_truth": "12,000",
+      "generated_answer": "12,000",
+      "qa_correct": true,
+      "qa_latency_ms": 11805.792,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "681a1674",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "2",
+      "qa_correct": true,
+      "qa_latency_ms": 11507.931,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e25c3b8d",
+      "question_type": "multi-session",
+      "ground_truth": "$300",
+      "generated_answer": "$300",
+      "qa_correct": true,
+      "qa_latency_ms": 8282.981,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "4adc0475",
+      "question_type": "multi-session",
+      "ground_truth": "5",
+      "generated_answer": "5",
+      "qa_correct": true,
+      "qa_latency_ms": 5670.392,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "4bc144e2",
+      "question_type": "multi-session",
+      "ground_truth": "$65",
+      "generated_answer": "$65",
+      "qa_correct": true,
+      "qa_latency_ms": 5385.224,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ef66a6e5",
+      "question_type": "multi-session",
+      "ground_truth": "two",
+      "generated_answer": "2",
+      "qa_correct": true,
+      "qa_latency_ms": 8610.184,
+      "judge_latency_ms": 2646.762,
+      "recall": 1
+    },
+    {
+      "question_id": "5025383b",
+      "question_type": "multi-session",
+      "ground_truth": "photography and cooking",
+      "generated_answer": "Cooking and photography.",
+      "qa_correct": true,
+      "qa_latency_ms": 9461.977,
+      "judge_latency_ms": 1178.435,
+      "recall": 1
+    },
+    {
+      "question_id": "a1cc6108",
+      "question_type": "multi-session",
+      "ground_truth": "11",
+      "generated_answer": "11",
+      "qa_correct": true,
+      "qa_latency_ms": 8391.159,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "9ee3ecd6",
+      "question_type": "multi-session",
+      "ground_truth": "100",
+      "generated_answer": "You can redeem a free skincare product for 50, 100, or 300 points, depending on the specific reward you choose.",
+      "qa_correct": true,
+      "qa_latency_ms": 38995.022,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3fdac837",
+      "question_type": "multi-session",
+      "ground_truth": "11 days (or 12 days, if April 15th to 22nd is considered as 8 days)",
+      "generated_answer": "12",
+      "qa_correct": true,
+      "qa_latency_ms": 9221.898,
+      "judge_latency_ms": 1226.259,
+      "recall": 1
+    },
+    {
+      "question_id": "91b15a6e",
+      "question_type": "multi-session",
+      "ground_truth": "$5,150",
+      "generated_answer": "$5,150",
+      "qa_correct": true,
+      "qa_latency_ms": 10391.385,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "27016adc",
+      "question_type": "multi-session",
+      "ground_truth": "10%",
+      "generated_answer": "10%",
+      "qa_correct": true,
+      "qa_latency_ms": 6369.803,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "720133ac",
+      "question_type": "multi-session",
+      "ground_truth": "$75",
+      "generated_answer": "$75",
+      "qa_correct": true,
+      "qa_latency_ms": 7187.837,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "77eafa52",
+      "question_type": "multi-session",
+      "ground_truth": "$300",
+      "generated_answer": "$300",
+      "qa_correct": true,
+      "qa_latency_ms": 6260.861,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8979f9ec",
+      "question_type": "multi-session",
+      "ground_truth": "8 meals",
+      "generated_answer": "8",
+      "qa_correct": true,
+      "qa_latency_ms": 9019.853,
+      "judge_latency_ms": 1274.199,
+      "recall": 1
+    },
+    {
+      "question_id": "0100672e",
+      "question_type": "multi-session",
+      "ground_truth": "$12",
+      "generated_answer": "$12",
+      "qa_correct": true,
+      "qa_latency_ms": 6397.992,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a96c20ee",
+      "question_type": "multi-session",
+      "ground_truth": "Harvard University",
+      "generated_answer": "Harvard University",
+      "qa_correct": true,
+      "qa_latency_ms": 10235.729,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "92a0aa75",
+      "question_type": "multi-session",
+      "ground_truth": "1 year and 5 months",
+      "generated_answer": "1 year and 5 months",
+      "qa_correct": true,
+      "qa_latency_ms": 10384.956,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "3fe836c9",
+      "question_type": "multi-session",
+      "ground_truth": "$25,000",
+      "generated_answer": "$25,000",
+      "qa_correct": true,
+      "qa_latency_ms": 10636.13,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1c549ce4",
+      "question_type": "multi-session",
+      "ground_truth": "$140",
+      "generated_answer": "$140",
+      "qa_correct": true,
+      "qa_latency_ms": 8507.633,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6c49646a",
+      "question_type": "multi-session",
+      "ground_truth": "3,000 miles",
+      "generated_answer": "3,000 miles",
+      "qa_correct": true,
+      "qa_latency_ms": 8937.496,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "1192316e",
+      "question_type": "multi-session",
+      "ground_truth": "an hour and a half",
+      "generated_answer": "1 hour and 30 minutes (or 90 minutes).",
+      "qa_correct": true,
+      "qa_latency_ms": 7326.804,
+      "judge_latency_ms": 1306.676,
+      "recall": 1
+    },
+    {
+      "question_id": "0ea62687",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: 2",
+      "qa_correct": true,
+      "qa_latency_ms": 8382.375,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "67e0d0f2",
+      "question_type": "multi-session",
+      "ground_truth": "20",
+      "generated_answer": "20",
+      "qa_correct": true,
+      "qa_latency_ms": 5491.193,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "bb7c3b45",
+      "question_type": "multi-session",
+      "ground_truth": "$300",
+      "generated_answer": "$300",
+      "qa_correct": true,
+      "qa_latency_ms": 10544.923,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "ba358f49",
+      "question_type": "multi-session",
+      "ground_truth": "33",
+      "generated_answer": "33",
+      "qa_correct": true,
+      "qa_latency_ms": 8694.174,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "61f8c8f8",
+      "question_type": "multi-session",
+      "ground_truth": "10 minutes",
+      "generated_answer": "10 minutes",
+      "qa_correct": true,
+      "qa_latency_ms": 5781.116,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "60159905",
+      "question_type": "multi-session",
+      "ground_truth": "three",
+      "generated_answer": "3",
+      "qa_correct": true,
+      "qa_latency_ms": 9695.783,
+      "judge_latency_ms": 994.26,
+      "recall": 1
+    },
+    {
+      "question_id": "ef9cf60a",
+      "question_type": "multi-session",
+      "ground_truth": "$300",
+      "generated_answer": "$300",
+      "qa_correct": true,
+      "qa_latency_ms": 8363.455,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "73d42213",
+      "question_type": "multi-session",
+      "ground_truth": "9:00 AM",
+      "generated_answer": "9:00 AM",
+      "qa_correct": true,
+      "qa_latency_ms": 7428.137,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "bc149d6b",
+      "question_type": "multi-session",
+      "ground_truth": "70 pounds",
+      "generated_answer": "70 pounds",
+      "qa_correct": true,
+      "qa_latency_ms": 8546.493,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "099778bb",
+      "question_type": "multi-session",
+      "ground_truth": "20%",
+      "generated_answer": "20%",
+      "qa_correct": true,
+      "qa_latency_ms": 8116.69,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "09ba9854",
+      "question_type": "multi-session",
+      "ground_truth": "$50",
+      "generated_answer": "$50",
+      "qa_correct": true,
+      "qa_latency_ms": 9562.005,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "d6062bb9",
+      "question_type": "multi-session",
+      "ground_truth": "1,998",
+      "generated_answer": "1998",
+      "qa_correct": true,
+      "qa_latency_ms": 5220.946,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "157a136e",
+      "question_type": "multi-session",
+      "ground_truth": "43",
+      "generated_answer": "43",
+      "qa_correct": true,
+      "qa_latency_ms": 8845.375,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "c18a7dc8",
+      "question_type": "multi-session",
+      "ground_truth": "7",
+      "generated_answer": "7",
+      "qa_correct": true,
+      "qa_latency_ms": 8206.798,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a3332713",
+      "question_type": "multi-session",
+      "ground_truth": "$200",
+      "generated_answer": "$200",
+      "qa_correct": true,
+      "qa_latency_ms": 5349.574,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "55241a1f",
+      "question_type": "multi-session",
+      "ground_truth": "33",
+      "generated_answer": "33",
+      "qa_correct": true,
+      "qa_latency_ms": 5808.371,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a08a253f",
+      "question_type": "multi-session",
+      "ground_truth": "4 days.",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 7278.061,
+      "judge_latency_ms": 1186.551,
+      "recall": 1
+    },
+    {
+      "question_id": "f0e564bc",
+      "question_type": "multi-session",
+      "ground_truth": "$1,300",
+      "generated_answer": "$1300",
+      "qa_correct": true,
+      "qa_latency_ms": 5460.517,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "078150f1",
+      "question_type": "multi-session",
+      "ground_truth": "$50",
+      "generated_answer": "$50",
+      "qa_correct": true,
+      "qa_latency_ms": 5874.316,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "8cf4d046",
+      "question_type": "multi-session",
+      "ground_truth": "3.83",
+      "generated_answer": "3.83",
+      "qa_correct": true,
+      "qa_latency_ms": 6492.85,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "a346bb18",
+      "question_type": "multi-session",
+      "ground_truth": "12",
+      "generated_answer": "12",
+      "qa_correct": true,
+      "qa_latency_ms": 5109.296,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "37f165cf",
+      "question_type": "multi-session",
+      "ground_truth": "856",
+      "generated_answer": "The provided context does not contain information about any novels finished in January or March; it only mentions novels read in December and May.",
+      "qa_correct": false,
+      "qa_latency_ms": 28663.512,
+      "judge_latency_ms": 2653.033,
+      "recall": 1
+    },
+    {
+      "question_id": "8e91e7d9",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "4",
+      "qa_correct": true,
+      "qa_latency_ms": 8575.813,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "87f22b4a",
+      "question_type": "multi-session",
+      "ground_truth": "$120",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: $120",
+      "qa_correct": true,
+      "qa_latency_ms": 7743.007,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "e56a43b9",
+      "question_type": "multi-session",
+      "ground_truth": "$5",
+      "generated_answer": "$5",
+      "qa_correct": true,
+      "qa_latency_ms": 6510.397,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "efc3f7c2",
+      "question_type": "multi-session",
+      "ground_truth": "30 minutes",
+      "generated_answer": "30 minutes",
+      "qa_correct": true,
+      "qa_latency_ms": 6552.135,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "21d02d0d",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "2",
+      "qa_correct": true,
+      "qa_latency_ms": 7178.47,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "2311e44b_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention how many paged do you have left to read in 'Sapiens'.",
+      "generated_answer": "The topic of how many pages are left to read in \"Sapiens\" is genuinely, entirely absent from the context.",
+      "qa_correct": true,
+      "qa_latency_ms": 37304.18,
+      "judge_latency_ms": 1159.061,
+      "recall": 1
+    },
+    {
+      "question_id": "6456829e_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You mentioned planting 5 plants for tomatoes but you did not mention chili peppers.",
+      "generated_answer": "5",
+      "qa_correct": false,
+      "qa_latency_ms": 10176.148,
+      "judge_latency_ms": 2454.534,
+      "recall": 1
+    },
+    {
+      "question_id": "e5ba910e_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You mentioned purchasing a headphone, but you did not mention the iPad.",
+      "generated_answer": "$378",
+      "qa_correct": false,
+      "qa_latency_ms": 14629.75,
+      "judge_latency_ms": 1632.382,
+      "recall": 1
+    },
+    {
+      "question_id": "a96c20ee_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention presenting a poster for your undergrad course research project.",
+      "generated_answer": "Harvard University",
+      "qa_correct": false,
+      "qa_latency_ms": 9637.376,
+      "judge_latency_ms": 1378.782,
+      "recall": 1
+    },
+    {
+      "question_id": "ba358f49_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention how old Rachel is right now, nor when will you get married.",
+      "generated_answer": "on a line starting with \"Answer: \" Answer: The topics of your own marriage and Rachel's age are genuinely, entirely absent from the context. The text only states that your friend Rachel is getting married next year and that you are currently 32 years old.",
+      "qa_correct": true,
+      "qa_latency_ms": 28355.935,
+      "judge_latency_ms": 1743.683,
+      "recall": 1
+    },
+    {
+      "question_id": "09ba9854_abs",
+      "question_type": "multi-session",
+      "ground_truth": "The information provided is not enough. You did not mention how much will the bus take.",
+      "generated_answer": "Depending on which estimates from the context are applied, you will save either $151–$241 (using the assistant's specific Narita-to-Shinjuku estimates of $180–$270 for a taxi and $29 for the bus), $40–$50 (using your $60 taxi quote and the assistant's $10–$20 general bus estimate), or $31 (combining your $60 taxi quote with the specific $29 bus fare for your route).",
+      "qa_correct": false,
+      "qa_latency_ms": 36180.047,
+      "judge_latency_ms": 1893.783,
+      "recall": 1
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "shmem": {
+      "command": "shmem-mcp",
+      "env": {
+        "SHMEM_PROJECT": "my-project",
+        "SHMEM_CALLER_USER": "yourname@yourmachine",
+        "SHMEM_CALLER_AGENT": "gemini-cli",
+        "SHMEM_QA_PROVIDER": "anthropic",
+        "SHMEM_QA_MODEL": "claude-haiku-4-5-20251001"
+      }
+    }
+  },
+  "hooks": {
+    "BeforeAgent": [
+      {
+        "command": "shmem hook user-message"
+      }
+    ],
+    "AfterAgent": [
+      {
+        "command": "shmem hook gemini-response"
+      }
+    ]
+  }
+}

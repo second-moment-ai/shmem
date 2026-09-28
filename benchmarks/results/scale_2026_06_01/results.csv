@@ -1,0 +1,4 @@
+tier,open_median_ms,insert_p50_us,insert_p95_us,insert_p99_us,save_median_ms,heap_mb,recall_common_keyword_p50_us,recall_common_keyword_p95_us,recall_rare_keyword_p50_us,recall_rare_keyword_p95_us,recall_multi_word_phrase_p50_us,recall_multi_word_phrase_p95_us,recall_temporal_filter_7d_p50_us,recall_temporal_filter_7d_p95_us,recall_question_natural_p50_us,recall_question_natural_p95_us
+1000,68.103,179.0,413.0,684.0,0.057,10.46,343.0,444.0,406.0,5803.0,434.0,1382.0,14435.0,15972.0,342.0,444.0
+10000,725.579,185.0,880.0,2485.0,0.082,85.18,308.0,582.0,289.0,637.0,1693.0,3502.0,7811.0,8729.0,359.0,593.0
+100000,9893.275,270.0,879.0,2512.0,0.071,834.43,844.0,1266.0,672.0,995.0,30080.0,47851.0,87768.0,103308.0,1484.0,2107.0
