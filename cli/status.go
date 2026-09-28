@@ -1,0 +1,366 @@
+package cli
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/update"
+)
+
+func newStatusCmd() *cobra.Command {
+	var jsonOut bool
+	var noProbe bool
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show memory status and verify setup",
+		Long: `Reports what shmem has stored and whether it can actually answer.
+
+The QA line verifies the configured model against the provider's live
+model list, not just that an API key is present — a retired or misspelled
+model is the failure that breaks reads while leaving writes working.
+
+  --no-probe   skip the network check (offline, or when you want it fast)`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if jsonOut {
+				return emitStatusJSON(cmd.Root().Version, !noProbe)
+			}
+			return runStatus(cmd.Root().Version, !noProbe)
+		},
+	}
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit a machine-readable JSON probe (used by the install manifest's Step 0)")
+	cmd.Flags().BoolVar(&noProbe, "no-probe", false, "Skip the live provider/model verification (no network calls)")
+	return cmd
+}
+
+func runStatus(version string, probe bool) error {
+	// Unified-memory model: status reports on the unified DB and the
+	// project tag that would be applied to writes from the current cwd.
+	dbPath := projects.GetActiveDBPath()
+	projectTag := projects.ResolveProjectTag()
+
+	fmt.Printf("DB path:    %s\n", dbPath)
+	fmt.Printf("Write tag:  %s  (project tag stamped on new writes from this cwd)\n", projectTag)
+
+	// Open DB (read-only, mock LLM is fine)
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		fmt.Printf("Database: error (%v)\n", err)
+		return nil
+	}
+	defer memDB.Close()
+
+	stats, err := memDB.Stats()
+	if err != nil {
+		fmt.Printf("Stats: error (%v)\n", err)
+		return nil
+	}
+
+	fmt.Printf("Facts:   %d\n", stats.FactCount)
+
+	// Legacy-state notice — see legacyDirsNotice for why neither branch
+	// tells the user the old directories are safe to remove.
+	defer func() {
+		if n := legacyDirsNotice(stats.FactCount); n != "" {
+			fmt.Println()
+			fmt.Println(n)
+		}
+	}()
+
+	// Source breakdown
+	if len(stats.SourceCounts) > 0 {
+		parts := []string{}
+		for src, count := range stats.SourceCounts {
+			parts = append(parts, fmt.Sprintf("%s=%d", src, count))
+		}
+		fmt.Printf("Sources: %s\n", joinParts(parts))
+	}
+
+	// Last fact timestamp
+	if stats.FactCount > 0 {
+		lastFact := getLastFactTime(memDB)
+		if !lastFact.IsZero() {
+			ago := time.Since(lastFact)
+			fmt.Printf("Last:    %s (%s ago)\n", lastFact.Format("2006-01-02 15:04"), formatDuration(ago))
+		}
+	}
+
+	// WAW metrics
+	activeWeeks, err := memDB.Store.ActiveWeeks(4)
+	if err == nil {
+		fmt.Printf("WAW:     %d/4 active weeks (last 28 days)\n", activeWeeks)
+	}
+
+	// QA LLM provider + model.
+	//
+	// The model half is the load-bearing part. Reporting only "API key
+	// configured" is what let a user's retired model print a green
+	// status page while every read 404'd, so when probing is on we ask
+	// the provider whether it still serves the configured model.
+	qaProvider, qaModel := resolveQAProviderModel()
+	providerLabel := qaProvider
+	if qaModel != "" {
+		providerLabel += "/" + qaModel
+	}
+	fmt.Printf("QA LLM:  %s", providerLabel)
+
+	var health modelHealth
+	if probe {
+		health = checkModelHealth(llm.RoleQA, qaProvider, qaModel)
+		fmt.Printf(" (%s)", health.Summary)
+	} else if qaStatus := checkQAProvider(qaProvider); qaStatus != "" {
+		fmt.Printf(" (%s — model not verified, --no-probe)", qaStatus)
+	}
+	fmt.Println()
+
+	// A dead model is the difference between "configured" and "works",
+	// so print the full remediation rather than making the user go
+	// hunting for it.
+	if health.Broken() && health.Advice != "" {
+		fmt.Println()
+		fmt.Println(health.Advice)
+	}
+
+	// Embedding index — opt-in, so "off" is normal, but it must never be
+	// silent: users have read the missing third index as a broken install,
+	// and a provider without an embeddings API makes the opt-in
+	// unreachable without SHMEM_EMBED_PROVIDER (#374).
+	fmt.Printf("Embeds:  %s\n", embedStatusLine())
+
+	// Binary staleness. Agent-driven machines have sat five releases
+	// behind without anyone noticing (#389); status is the diagnostic
+	// surface, so it must say where the binary stands.
+	fmt.Printf("Update:  %s\n", updateStatusLine(version, probe))
+
+	// Env file
+	envPath := config.EnvFilePath()
+	if _, err := os.Stat(envPath); err == nil {
+		fmt.Printf("Config:  %s\n", envPath)
+	}
+
+	// Check hooks
+	cwd, _ := os.Getwd()
+	hooksOk := checkHooks(cwd)
+	mcpOk := checkMCP(cwd)
+
+	fmt.Println()
+
+	// "Setup: OK" is a claim that shmem works, and it must not outrank
+	// what we just learned about the model. Writes keep working when the
+	// QA model is dead — reads don't — so a verified-dead model demotes
+	// the verdict to DEGRADED regardless of how well hooks and MCP are
+	// wired. Anything less makes the summary line actively misleading,
+	// which is the complaint that started this.
+	if health.Broken() {
+		fmt.Println("Setup: DEGRADED — writes work, reads will fail (QA model unavailable)")
+		fmt.Println("\nFix the model above, then re-run 'shmem admin status'.")
+		return nil
+	}
+
+	switch {
+	case hooksOk && mcpOk:
+		fmt.Println("Setup: OK — hooks and MCP server configured")
+	case hooksOk:
+		fmt.Println("Setup: OK — CLI mode (hooks configured, no MCP server)")
+	case mcpOk:
+		fmt.Println("Setup: MCP server configured, but hooks are missing")
+		fmt.Println("\nRun 'shmem init' to add hooks, or delete .mcp.json if you only want CLI mode.")
+	default:
+		fmt.Println("Setup: not configured")
+		fmt.Println("\nRun 'shmem init' to configure.")
+	}
+
+	return nil
+}
+
+// detectProvider infers the provider from available API keys when no explicit
+// SHMEM_QA_PROVIDER is set. This prevents the confusing default-to-ollama
+// behavior when a user has configured an API key but not the provider name.
+func detectProvider() string {
+	if os.Getenv("SHMEM_ANTHROPIC_KEY") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
+		return "anthropic"
+	}
+	if os.Getenv("SHMEM_OPENAI_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+		return "openai"
+	}
+	if os.Getenv("SHMEM_GEMINI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != "" {
+		return "gemini"
+	}
+	return "ollama"
+}
+
+func checkQAProvider(provider string) string {
+	switch provider {
+	case "anthropic":
+		if os.Getenv("SHMEM_ANTHROPIC_KEY") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
+			return "API key configured"
+		}
+		return "NO API KEY — run 'shmem init' or add ANTHROPIC_API_KEY to ~/.shmem/.env"
+	case "openai":
+		if os.Getenv("SHMEM_OPENAI_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+			return "API key configured"
+		}
+		return "NO API KEY — set SHMEM_OPENAI_API_KEY or OPENAI_API_KEY"
+	case "gemini":
+		if os.Getenv("SHMEM_GEMINI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != "" {
+			return "API key configured"
+		}
+		return "NO API KEY — set SHMEM_GEMINI_API_KEY or GEMINI_API_KEY"
+	case "ollama", "":
+		baseURL := os.Getenv("SHMEM_OLLAMA_URL")
+		if baseURL == "" {
+			baseURL = "http://localhost:11434"
+		}
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Get(baseURL + "/api/tags")
+		if err != nil {
+			return "NOT REACHABLE — is Ollama running? Try: ollama serve"
+		}
+		resp.Body.Close()
+		return "OK"
+	case "mock":
+		return "keyword-only, no synthesis"
+	}
+	return ""
+}
+
+// checkHooks reports whether Claude Code hooks that invoke shmem apply to
+// sessions launched at cwd. Claude Code loads project settings from the
+// launch directory only — a parent .claude/settings.json does NOT apply in a
+// subdirectory (verified empirically on Claude Code 2.1.241) — plus the
+// user-level ~/.claude/settings.json, so check exactly those scopes. The
+// user-level check matters: hooks installed via `shmem init --global` used
+// to yield a false "hooks are missing" here, whose remediation advice
+// (`shmem init`) would stack a second, duplicate-saving hook set on top of
+// the working one.
+func checkHooks(cwd string) bool {
+	if hasShmemHooks(filepath.Join(cwd, ".claude", "settings.json")) ||
+		hasShmemHooks(filepath.Join(cwd, ".claude", "settings.local.json")) {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	return hasShmemHooks(filepath.Join(home, ".claude", "settings.json"))
+}
+
+func hasShmemHooks(path string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && strings.Contains(string(data), "shmem hook")
+}
+
+// checkMCP walks up from cwd because a project-root .mcp.json applies to
+// Claude Code sessions in every subdirectory (unlike .claude/settings.json;
+// verified empirically on Claude Code 2.1.241).
+func checkMCP(cwd string) bool {
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".mcp.json")); err == nil {
+			return true
+		}
+		if filepath.Dir(dir) == dir {
+			return false
+		}
+	}
+}
+
+func getLastFactTime(memDB *db.MemoryDB) time.Time {
+	// Get all facts and find the latest timestamp
+	facts, err := memDB.Store.All()
+	if err != nil || len(facts) == 0 {
+		return time.Time{}
+	}
+	latest := facts[0].Timestamp
+	for _, f := range facts[1:] {
+		if f.Timestamp.After(latest) {
+			latest = f.Timestamp
+		}
+	}
+	return latest
+}
+
+func formatDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+func joinParts(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	result := parts[0]
+	for _, p := range parts[1:] {
+		result += ", " + p
+	}
+	return result
+}
+
+// embedStatusLine summarizes the embedding index's state for status output.
+func embedStatusLine() string {
+	model := os.Getenv("SHMEM_EMBED_MODEL")
+	provider := llm.EmbedProviderFromEnv()
+	switch {
+	case model == "":
+		return "off (opt-in — set SHMEM_EMBED_MODEL to enable the dense-vector index)"
+	case !llm.EmbedProviderSupported(provider):
+		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=ollama or openai", provider)
+	default:
+		return fmt.Sprintf("on (%s/%s)", provider, model)
+	}
+}
+
+// updateStatusLine renders the Update: line for runStatus. Cache first
+// (the background check's state file — free, no network); a live fetch
+// only when probing is on, nothing is cached yet, and the user hasn't
+// opted out of phoning home. currentVersion is the root command's
+// build-tagged version (e.g. "0.2.35 (b0bda2e)").
+func updateStatusLine(currentVersion string, probe bool) string {
+	display := strings.Fields(currentVersion)[0]
+	if !strings.HasPrefix(display, "v") {
+		display = "v" + display
+	}
+	if display == "vdev" || currentVersion == "" {
+		return "dev build (upgrade check skipped)"
+	}
+
+	latest, behind := update.CachedStatus(display)
+	if latest == "" {
+		if !probe {
+			return fmt.Sprintf("%s — latest not checked (--no-probe)", display)
+		}
+		if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" || !telemetry.Enabled() {
+			return fmt.Sprintf("%s — latest unknown (update check disabled)", display)
+		}
+		fetched, err := update.FetchLatestVersion()
+		if err != nil {
+			return fmt.Sprintf("%s — latest unknown (releases API unreachable)", display)
+		}
+		// Cache the answer so one probe heals an empty or torn cache
+		// for the nudge and the MCP get_stats notice too.
+		update.RecordCheck(fetched)
+		latest = fetched
+		behind = update.CompareVersions(display, latest) < 0
+	}
+	if behind {
+		return fmt.Sprintf("%s installed, %s available — run 'shmem upgrade'", display, latest)
+	}
+	return fmt.Sprintf("%s (latest)", display)
+}

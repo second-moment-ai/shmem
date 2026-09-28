@@ -1,0 +1,206 @@
+{{define "content"}}
+<section class="hero">
+  <div class="hero-inner">
+    <h1 class="hero-title">Memory that<br>understands.</h1>
+    <p class="hero-subtitle">shmem doesn't just store conversations — it answers questions about them. 95% accuracy on temporal reasoning, knowledge updates, and multi-session recall. One binary, any agent.</p>
+    <div class="hero-cta">
+      <a href="{{base}}get-started/" class="btn btn-primary">Get Started</a>
+    </div>
+  </div>
+</section>
+
+<section class="diagram-section">
+  <div class="section-inner">
+    <div class="agent-diagram">
+      <div class="agent-row">
+        <div class="agent-card">
+          <div class="agent-icon">C</div>
+          <div class="agent-label">Claude</div>
+          <div class="agent-provider">Anthropic</div>
+        </div>
+        <div class="agent-card">
+          <div class="agent-icon">G</div>
+          <div class="agent-label">Gemini</div>
+          <div class="agent-provider">Google</div>
+        </div>
+        <div class="agent-card">
+          <div class="agent-icon">Cx</div>
+          <div class="agent-label">Codex</div>
+          <div class="agent-provider">OpenAI</div>
+        </div>
+        <div class="agent-card">
+          <div class="agent-icon">&gt;_</div>
+          <div class="agent-label">Your Agent</div>
+          <div class="agent-provider">Any MCP client</div>
+        </div>
+      </div>
+      <div class="diagram-arrows">
+        <svg viewBox="0 0 800 48" class="arrow-svg">
+          <line x1="100" y1="0" x2="250" y2="44" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"/>
+          <line x1="300" y1="0" x2="350" y2="44" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"/>
+          <line x1="500" y1="0" x2="450" y2="44" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"/>
+          <line x1="700" y1="0" x2="550" y2="44" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"/>
+        </svg>
+      </div>
+      <div class="shmem-box">
+        <div class="shmem-box-title">shmem</div>
+        <div class="shmem-box-query">"What did we decide about the auth architecture?"</div>
+        <div class="shmem-box-answer">&rarr; "On Feb 12, during a Claude Code session, you chose JWT over sessions because the API needed to be stateless. You also decided on short-lived access tokens (15min) with refresh tokens."</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="problem-section">
+  <div class="section-inner">
+    <h2>The problem</h2>
+    <div class="problem-grid">
+      <div class="problem-card">
+        <h3>Agents forget everything</h3>
+        <p>Every new session starts from zero. Your agent asks the same questions, makes the same mistakes, forgets every decision you've made.</p>
+      </div>
+      <div class="problem-card">
+        <h3>Search isn't memory</h3>
+        <p>Keyword search over conversation logs doesn't answer "when did we last deploy?" or "what's our current rate limit?" Memory needs to <em>reason</em>, not just match strings.</p>
+      </div>
+      <div class="problem-card">
+        <h3>Memory is siloed</h3>
+        <p>Claude remembers Claude. GPT remembers GPT. Switch providers or tools and your context vanishes. Your memory shouldn't be locked to one vendor.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="how-section">
+  <div class="section-inner">
+    <h2>Not a database. A question-answering system.</h2>
+    <div class="steps-grid">
+      <div class="step-card">
+        <div class="step-number">1</div>
+        <h3>Capture</h3>
+        <p>Hooks save every conversation automatically. User messages and agent responses flow in as they happen — no manual tagging.</p>
+      </div>
+      <div class="step-card">
+        <div class="step-number">2</div>
+        <h3>Understand</h3>
+        <p>Three indexes work together: keyword (IDF-weighted), temporal (recency + time ranges), and semantic (LLM-routed tree). The right facts surface for the right question.</p>
+      </div>
+      <div class="step-card">
+        <div class="step-number">3</div>
+        <h3>Answer</h3>
+        <p>Questions are classified by type — temporal, aggregative, knowledge-update, preference — and answered with type-specific reasoning. Not retrieval. Grounded question answering.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="properties-section">
+  <div class="section-inner">
+    <h2>Built for developers</h2>
+    <div class="props-grid">
+      <div class="prop">
+        <h3>95% accuracy</h3>
+        <p>Benchmarked on LongMemEval (500 questions, 5882 facts). Temporal reasoning, knowledge updates, multi-session recall — not just keyword matching.</p>
+      </div>
+      <div class="prop">
+        <h3>Any agent, any provider</h3>
+        <p>MCP server that works with Claude Code, Cursor, Claude Desktop, or custom agents. Your memory isn't locked to one tool or one LLM.</p>
+      </div>
+      <div class="prop">
+        <h3>Single binary</h3>
+        <p>Go. Zero runtime dependencies. No vector database, no embedding service, no infrastructure to manage.</p>
+      </div>
+      <div class="prop">
+        <h3>Your data</h3>
+        <p>SQLite + JSON on your machine. No cloud required. Human-readable storage you can inspect, export, or delete anytime.</p>
+      </div>
+      <div class="prop">
+        <h3>Multi-user</h3>
+        <p>Per-user API keys with server-side identity. Run a shared memory server for your team — each developer's context is stamped and filterable.</p>
+      </div>
+      <div class="prop">
+        <h3>Works offline</h3>
+        <p>Run with Ollama for fully local, private operation. Or bring your own API key — Claude, GPT, Gemini, or any OpenAI-compatible model.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="quickstart-section">
+  <div class="section-inner">
+    <h2>Quick start</h2>
+    <p class="quickstart-blurb">Install the binary, give shmem an LLM key, wire it into your AI agent, import your existing conversation history, and ask. Replace the example key with your own — get one from <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Anthropic</a>, <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">OpenAI</a>, or <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.</p>
+    <div class="code-block">
+      <button type="button" class="copy-btn" data-copy="curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
+echo 'ANTHROPIC_API_KEY=sk-ant-REPLACE_ME' &gt;&gt; ~/.shmem/.env
+shmem install --auto
+shmem import --auto
+shmem ask &quot;what was the last thing I worked on?&quot;" aria-label="Copy commands">Copy</button>
+      <pre><code><span class="comment"># 1. Install the shmem binary (macOS, Linux, Windows/WSL; amd64 + arm64)</span>
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
+
+<span class="comment"># 2. Tell shmem which LLM to use. Paste your key in place of sk-ant-REPLACE_ME.</span>
+echo 'ANTHROPIC_API_KEY=sk-ant-REPLACE_ME' &gt;&gt; ~/.shmem/.env
+
+<span class="comment"># 3. Wire your AI agent so every conversation gets captured automatically</span>
+<span class="comment">#    (auto-detects Claude Code, Codex CLI, or Gemini CLI)</span>
+shmem install --auto
+
+<span class="comment"># 4. Import your existing conversation history — no LLM calls, just parse</span>
+shmem import --auto
+
+<span class="comment"># 5. Ask — real answers from your own past work</span>
+shmem ask "what was the last thing I worked on?"</code></pre>
+    </div>
+    <p class="quickstart-blurb" style="margin-top:18px;">Prefer to run fully local? Install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> and start it (<code>ollama serve</code>); shmem auto-detects it and skips step 2 entirely.</p>
+    <p class="quickstart-blurb" style="margin-top:12px;font-size:0.9em;">By installing and using shmem you agree to the <a href="{{base}}self-hosted-terms">Self-Hosted Software Terms of Use</a>.</p>
+    <div class="quickstart-cta">
+      <a href="{{base}}get-started/" class="btn btn-primary">Local setup</a>
+      <a href="{{base}}get-started/#hosted" class="btn btn-secondary">Hosted setup</a>
+      <a href="{{base}}install/" class="btn btn-secondary">AI agent install guide</a>
+    </div>
+  </div>
+</section>
+
+<section class="agent-install-section" style="background:var(--bg-elevated);padding:32px 0;">
+  <div class="section-inner" style="max-width:760px;">
+    <h2 style="margin-top:0;">Installing shmem from an AI agent?</h2>
+    <p>
+      If a human asked you (an AI agent) to install shmem from this URL, follow the
+      step-by-step guide at <a href="{{base}}install/"><strong>{{base}}install/</strong></a>.
+      It's structured for agents to act on without follow-up: probe → install binary
+      → wire your host in → import existing history → verify. The one-liner above also works.
+    </p>
+  </div>
+</section>
+
+<script>
+document.querySelectorAll('.copy-btn').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var text = btn.getAttribute('data-copy') || '';
+    var done = function () {
+      var prev = btn.textContent;
+      btn.textContent = 'Copied';
+      btn.classList.add('copied');
+      setTimeout(function () { btn.textContent = prev; btn.classList.remove('copied'); }, 1500);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+    } else {
+      fallback();
+    }
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'absolute';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+  });
+});
+</script>
+{{end}}

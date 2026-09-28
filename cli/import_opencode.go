@@ -1,0 +1,368 @@
+// Package cli — OpenCode chat history importer.
+//
+// OpenCode stores conversations in a single SQLite database at:
+//
+//	$XDG_DATA_HOME/opencode/opencode.db  (falls back to ~/.local/share)
+//
+// Relevant tables:
+//
+//	session(id, title, directory, time_created, ...)
+//	  directory is the cwd when the session started — used for project routing.
+//
+//	message(id, session_id, time_created, data)
+//	  data JSON: { "role": "user"|"assistant", "path": {"cwd": "..."}, ... }
+//
+//	part(id, message_id, session_id, time_created, data)
+//	  data JSON: { "type": "text"|"reasoning"|"tool"|"step-start"|"step-finish", "text": "..." }
+//	  Only type="text" parts are imported as fact content.
+//
+// OpenCode sessions carry a directory field; facts route to the git-root-
+// derived project name for that directory, matching Cursor's behaviour.
+// --project overrides all per-session routing.
+package cli
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// openCodeMessageData is the JSON stored in message.data.
+type openCodeMessageData struct {
+	Role string `json:"role"`
+}
+
+// openCodePartData is the JSON stored in part.data.
+type openCodePartData struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// openCodeSession is a row from the session table.
+type openCodeSession struct {
+	ID          string
+	Title       string
+	Directory   string // absolute cwd when the session was started
+	TimeCreated int64  // unix ms
+}
+
+// openCodeDBPath returns the path to opencode.db. Honors $XDG_DATA_HOME.
+func openCodeDBPath() (string, error) {
+	base := os.Getenv("XDG_DATA_HOME")
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("get home dir: %w", err)
+		}
+		base = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(base, "opencode", "opencode.db"), nil
+}
+
+// runImportOpenCode reads all sessions from the OpenCode SQLite database and
+// ingests them into shmem. All facts route to targetProject (if set) or
+// "default" — OpenCode sessions carry no cwd metadata.
+func runImportOpenCode(since time.Time, dryRun bool, targetProject string) error {
+	dbPath, err := openCodeDBPath()
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(os.Stderr, "Scanning %s...\n", dbPath)
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "No OpenCode data found at %s. Nothing to import.\n", dbPath)
+			return nil
+		}
+		return fmt.Errorf("stat %s: %w", dbPath, err)
+	}
+
+	sessions, err := discoverOpenCodeSessions(dbPath, since)
+	if err != nil {
+		return fmt.Errorf("discover opencode sessions: %w", err)
+	}
+	if len(sessions) == 0 {
+		fmt.Fprintf(os.Stderr, "Nothing to import.\n")
+		return nil
+	}
+
+	fmt.Fprintf(os.Stderr, "Found %d sessions\n", len(sessions))
+
+	sink, _, err := openUnifiedImportSink(dryRun)
+	if err != nil {
+		return err
+	}
+	defer sink.Close()
+
+	matchers := make(map[string]*ignore.Matcher)
+	matcherFor := func(proj string) *ignore.Matcher {
+		if m, ok := matchers[proj]; ok {
+			return m
+		}
+		m, err := ignore.LoadForProjectTag(proj)
+		if err != nil {
+			m = &ignore.Matcher{}
+		}
+		matchers[proj] = m
+		return m
+	}
+
+	totalImported := 0
+	totalDupes := 0
+	totalConvos := 0
+	emptySessions := 0
+	importedByProject := make(map[string]int)
+
+	for _, sess := range sessions {
+		shmemProject := targetProject
+		if shmemProject == "" {
+			shmemProject = openCodeSessionProject(sess)
+		}
+
+		facts, err := parseOpenCodeSession(dbPath, sess, since, matcherFor(shmemProject))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "  Warning: session %s: %v\n", sess.ID, err)
+			continue
+		}
+		if len(facts) == 0 {
+			emptySessions++
+			continue
+		}
+
+		newCount, dupeCount, err := sink.AddBatch(shmemProject, facts, dryRun)
+		if err != nil {
+			return err
+		}
+
+		if dryRun {
+			fmt.Fprintf(os.Stderr, "  session %s -> project=%s: %d facts\n",
+				sess.ID, shmemProject, newCount)
+		}
+		totalImported += newCount
+		totalDupes += dupeCount
+		totalConvos++
+		importedByProject[shmemProject] += newCount
+	}
+
+	if emptySessions > 0 {
+		fmt.Fprintf(os.Stderr, "  Note: skipped %d %s with no exportable turns.\n",
+			emptySessions, plural(emptySessions, "session", "sessions"))
+	}
+
+	if dryRun {
+		fmt.Fprintf(os.Stderr, "Dry run: would import %d facts from %d %s\n",
+			totalImported,
+			totalConvos, plural(totalConvos, "session", "sessions"))
+	} else {
+		fmt.Fprintf(os.Stderr, "Done: %d facts imported, %d duplicates skipped from %d %s\n",
+			totalImported, totalDupes,
+			totalConvos, plural(totalConvos, "session", "sessions"))
+
+		printPostImportOrientation(os.Stderr, sink.Counts(), importedByProject, projects.GetCurrentProject())
+	}
+	return nil
+}
+
+// discoverOpenCodeSessions opens the OpenCode SQLite DB and enumerates all
+// sessions. If since is non-zero, only sessions with time_created ≥ since are
+// returned (using the session-level timestamp as a cheap pre-filter before the
+// per-message scan).
+func discoverOpenCodeSessions(dbPath string, since time.Time) ([]openCodeSession, error) {
+	dsn := fmt.Sprintf("file:%s?mode=ro&immutable=1", dbPath)
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", dbPath, err)
+	}
+	defer conn.Close()
+
+	query := "SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_created,0) FROM session ORDER BY time_created ASC"
+	rows, err := conn.Query(query)
+	if err != nil {
+		// Tolerate schema mismatch across versions.
+		return nil, fmt.Errorf("query sessions: %w", err)
+	}
+	defer rows.Close()
+
+	var out []openCodeSession
+	for rows.Next() {
+		var s openCodeSession
+		if err := rows.Scan(&s.ID, &s.Title, &s.Directory, &s.TimeCreated); err != nil {
+			continue
+		}
+		if !since.IsZero() {
+			ts := openCodeMillisToTime(s.TimeCreated)
+			if !ts.IsZero() && ts.Before(since) {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// parseOpenCodeSession reads all messages for one session and returns them as
+// facts. Content is assembled from part rows where type="text"; other part
+// types (tool, reasoning, step-start, step-finish) are skipped.
+func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, matcher *ignore.Matcher) ([]types.Fact, error) {
+	dsn := fmt.Sprintf("file:%s?mode=ro&immutable=1", dbPath)
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", dbPath, err)
+	}
+	defer conn.Close()
+
+	// Single query: join message + part, keep only text parts, order by
+	// message time then part time to preserve turn order within a message.
+	const q = `
+SELECT m.id, m.data, COALESCE(m.time_created,0),
+       p.data
+FROM message m
+JOIN part p ON p.message_id = m.id
+WHERE m.session_id = ?
+  AND json_extract(p.data, '$.type') = 'text'
+ORDER BY m.time_created ASC, p.time_created ASC`
+
+	rows, err := conn.Query(q, sess.ID)
+	if err != nil {
+		return nil, fmt.Errorf("query messages for session %s: %w", sess.ID, err)
+	}
+	defer rows.Close()
+
+	callerUser := os.Getenv("SHMEM_CALLER_USER")
+	baseMeta := map[string]string{
+		"imported_from": "opencode",
+		"session_id":    sess.ID,
+	}
+	if sess.Title != "" {
+		baseMeta["session_title"] = sess.Title
+	}
+
+	// Accumulate text parts per message ID, preserving insertion order.
+	type msgAccum struct {
+		role        string
+		timeCreated int64
+		texts       []string
+	}
+	order := make([]string, 0)
+	accum := make(map[string]*msgAccum)
+
+	for rows.Next() {
+		var msgID string
+		var msgDataRaw, partDataRaw []byte
+		var timeCreatedMs int64
+		if err := rows.Scan(&msgID, &msgDataRaw, &timeCreatedMs, &partDataRaw); err != nil {
+			continue
+		}
+
+		a, seen := accum[msgID]
+		if !seen {
+			var msg openCodeMessageData
+			if err := json.Unmarshal(msgDataRaw, &msg); err != nil {
+				continue
+			}
+			a = &msgAccum{role: msg.Role, timeCreated: timeCreatedMs}
+			accum[msgID] = a
+			order = append(order, msgID)
+		}
+
+		var part openCodePartData
+		if err := json.Unmarshal(partDataRaw, &part); err != nil {
+			continue
+		}
+		if t := strings.TrimSpace(part.Text); t != "" {
+			a.texts = append(a.texts, t)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var facts []types.Fact
+	for _, msgID := range order {
+		a := accum[msgID]
+
+		ts := openCodeMillisToTime(a.timeCreated)
+		if ts.IsZero() {
+			ts = time.Now()
+		}
+		if !since.IsZero() && ts.Before(since) {
+			continue
+		}
+
+		content := strings.TrimSpace(strings.Join(a.texts, "\n"))
+		if content == "" {
+			continue
+		}
+
+		var src types.Source
+		var minLen int
+		switch a.role {
+		case "user":
+			src = types.SourceUser
+			minLen = 10
+		case "assistant":
+			src = types.SourceLLM
+			minLen = 20
+		default:
+			continue
+		}
+		if len(content) < minLen {
+			continue
+		}
+
+		if matcher != nil {
+			filtered, err := matcher.Apply(content)
+			if err != nil || strings.TrimSpace(filtered) == "" {
+				continue
+			}
+			content = filtered
+		}
+
+		facts = append(facts, types.Fact{
+			ID:          types.NewFactID(),
+			Content:     content,
+			Source:      src,
+			Timestamp:   ts,
+			CallerUser:  callerUser,
+			CallerAgent: "opencode",
+			Metadata:    copyMeta(baseMeta),
+		})
+	}
+	return facts, nil
+}
+
+// openCodeMillisToTime converts a millisecond epoch value to time.Time.
+// Returns zero for non-positive values (OpenCode uses 0 to mean "unset").
+func openCodeMillisToTime(ms int64) time.Time {
+	if ms <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms).UTC()
+}
+
+// openCodeSessionProject derives a shmem project name from a session's
+// directory field. Uses the git-root basename (same logic as Cursor), falling
+// back to "default" if the directory is empty or the name is invalid.
+func openCodeSessionProject(sess openCodeSession) string {
+	if sess.Directory == "" {
+		return "default"
+	}
+	root := resolveRepoRoot(sess.Directory)
+	name := strings.ToLower(filepath.Base(root))
+	if name != "" && name != "." && name != "/" && projects.ValidateProjectName(name) == nil {
+		return name
+	}
+	return "default"
+}

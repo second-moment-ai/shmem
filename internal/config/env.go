@@ -1,0 +1,93 @@
+// Package config handles shmem configuration loading.
+package config
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+// LoadEnvFile reads a KEY=VALUE file and sets env vars not already set.
+// Returns nil if the file does not exist. Lines starting with # are comments.
+// Supports optional "export " prefix and quoted values.
+func LoadEnvFile(path string) error {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+
+		eq := strings.IndexByte(line, '=')
+		if eq < 0 {
+			return fmt.Errorf("%s:%d: missing '='", path, lineNum)
+		}
+		key := strings.TrimSpace(line[:eq])
+		val := strings.TrimSpace(line[eq+1:])
+
+		// Strip surrounding quotes
+		if len(val) >= 2 {
+			if (val[0] == '"' && val[len(val)-1] == '"') ||
+				(val[0] == '\'' && val[len(val)-1] == '\'') {
+				val = val[1 : len(val)-1]
+			}
+		}
+
+		// Don't override existing env vars
+		if os.Getenv(key) == "" {
+			os.Setenv(key, val)
+		}
+	}
+	return scanner.Err()
+}
+
+var loadOnce sync.Once
+
+// LoadShmemEnv loads ~/.shmem/.env (or $SHMEM_ROOT/.env).
+// Safe to call multiple times; only loads once. No-op if file is missing.
+func LoadShmemEnv() {
+	loadOnce.Do(func() {
+		root := os.Getenv("SHMEM_ROOT")
+		if root == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return
+			}
+			root = filepath.Join(home, ".shmem")
+		}
+		// Warn if the user created ~/.shmem/env (no dot) — a common typo.
+		// The real config file is ~/.shmem/.env.
+		if _, err := os.Stat(filepath.Join(root, "env")); err == nil {
+			fmt.Fprintf(os.Stderr, "shmem: warning: found %s — did you mean %s? The config file must be named .env (with a leading dot).\n",
+				filepath.Join(root, "env"), filepath.Join(root, ".env"))
+		}
+		if err := LoadEnvFile(filepath.Join(root, ".env")); err != nil {
+			fmt.Fprintf(os.Stderr, "shmem: warning: %v\n", err)
+		}
+	})
+}
+
+// EnvFilePath returns the path to the global shmem env file.
+func EnvFilePath() string {
+	root := os.Getenv("SHMEM_ROOT")
+	if root == "" {
+		home, _ := os.UserHomeDir()
+		root = filepath.Join(home, ".shmem")
+	}
+	return filepath.Join(root, ".env")
+}

@@ -1,0 +1,1133 @@
+(function () {
+  'use strict';
+
+  const $ = (sel, ctx) => (ctx || document).querySelector(sel);
+  const $$ = (sel, ctx) => [...(ctx || document).querySelectorAll(sel)];
+
+  let currentProject = '';
+
+  // --- API ---
+
+  async function api(path, opts) {
+    const sep = path.includes('?') ? '&' : '?';
+    const url = currentProject ? `${path}${sep}project=${encodeURIComponent(currentProject)}` : path;
+    const res = await fetch(url, opts);
+    return res.json();
+  }
+
+  // --- Router ---
+
+  const pages = { overview, activity, insights, users, search, ask, projects, prune, sharing };
+
+  function route() {
+    const hash = location.hash.replace('#/', '') || 'overview';
+    const page = pages[hash] || overview;
+    $$('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.page === hash));
+    page();
+  }
+
+  window.addEventListener('hashchange', route);
+
+  // --- Init ---
+
+  async function init() {
+    // Fetch server config to get the default project
+    const config = await fetch('/api/config').then(r => r.json());
+    currentProject = config.default_project || '';
+
+    const data = await api('/api/projects');
+    const sel = $('#project-select');
+    sel.innerHTML = '';
+
+    // "All projects" is the default — mirrors `shmem ask`, which queries
+    // the unified DB across every tag. value="" means no project filter.
+    const totalFacts = (data.projects || []).reduce((s, p) => s + (p.fact_count || 0), 0);
+    const allOpt = document.createElement('option');
+    allOpt.value = '';
+    allOpt.textContent = `All projects (${totalFacts})`;
+    if (currentProject === '') allOpt.selected = true;
+    sel.appendChild(allOpt);
+
+    (data.projects || []).forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.name;
+      opt.textContent = p.name + (p.is_current ? ' *' : '') + ` (${p.fact_count})`;
+      if (p.name === currentProject) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    sel.addEventListener('change', () => { currentProject = sel.value; route(); });
+    route();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+
+  // --- Pages ---
+
+  async function overview() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const data = await api('/api/overview');
+    const src = data.sources || {};
+    const total = (src.user || 0) + (src.llm || 0) + (src.tool || 0);
+
+    app.innerHTML = `
+      <div class="cards">
+        <div class="card"><div class="value">${data.fact_count || 0}</div><div class="label">Facts</div></div>
+        <div class="card"><div class="value">${data.user_count || 0}</div><div class="label">Users</div></div>
+        <div class="card"><div class="value">${data.project_count || 0}</div><div class="label">Projects</div></div>
+        <div class="card"><div class="value">${src.llm || 0}</div><div class="label">LLM</div></div>
+      </div>
+      <div class="section">
+        <h2>Sources</h2>
+        ${sourceBar(src, total)}
+      </div>
+      <div class="section">
+        <h2>Activity (90 days)</h2>
+        <div id="mini-heatmap"></div>
+      </div>
+      <div class="section">
+        <h2>Recent facts</h2>
+        <div class="fact-list" id="recent-facts"></div>
+      </div>`;
+
+    renderHeatmap($('#mini-heatmap'), data.activity || [], 90);
+    renderFactList($('#recent-facts'), data.recent || []);
+  }
+
+  async function activity() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const data = await api('/api/activity?days=90');
+
+    app.innerHTML = `
+      <div class="section">
+        <h2>Contribution heatmap (90 days)</h2>
+        <div id="heatmap"></div>
+      </div>
+      <div class="section">
+        <h2>Daily fact count</h2>
+        <div id="bar-chart"></div>
+      </div>
+      <div class="section">
+        <h2>Recent facts</h2>
+        <div class="fact-list" id="recent-facts"></div>
+      </div>`;
+
+    renderHeatmap($('#heatmap'), data.activity || [], 90);
+    renderBarChart($('#bar-chart'), data.activity || []);
+    renderFactList($('#recent-facts'), data.recent || []);
+  }
+
+  let insightsDays = 7;
+
+  async function insights() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const data = await api(`/api/insights?days=${insightsDays}`);
+
+    app.innerHTML = `
+      <div class="insights-controls">
+        <button class="range-btn ${insightsDays === 7 ? 'active' : ''}" data-days="7">7 days</button>
+        <button class="range-btn ${insightsDays === 30 ? 'active' : ''}" data-days="30">30 days</button>
+        <button class="range-btn ${insightsDays === 90 ? 'active' : ''}" data-days="90">90 days</button>
+      </div>
+      <div class="insights-grid">
+        <div class="section">
+          <h2>Tool Usage</h2>
+          <div id="tool-usage"></div>
+        </div>
+        <div class="section">
+          <h2>Activity</h2>
+          <div id="activity-heatmap"></div>
+        </div>
+        <div class="section">
+          <h2>Fact Growth</h2>
+          <div id="fact-growth"></div>
+        </div>
+        <div class="section">
+          <h2>Recent Questions</h2>
+          <div id="recent-questions"></div>
+        </div>
+      </div>
+      <div class="section insight-section" id="insight-accomplishments">
+        <h2>Accomplishments</h2>
+        <div class="insight-body"></div>
+      </div>
+      <div class="section insight-section" id="insight-open-threads">
+        <h2>Open Threads</h2>
+        <div class="insight-body"></div>
+      </div>
+      <div class="section insight-section" id="insight-decisions">
+        <h2>Key Decisions</h2>
+        <div class="insight-body"></div>
+      </div>`;
+
+    // Time range buttons
+    $$('.range-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        insightsDays = parseInt(btn.dataset.days);
+        insights();
+      });
+    });
+
+    renderToolUsage($('#tool-usage'), data.tools || []);
+    renderHeatmap($('#activity-heatmap'), data.activity || [], insightsDays);
+    renderFactGrowth($('#fact-growth'), data.growth || []);
+    renderQuestions($('#recent-questions'), data.questions || []);
+
+    // Load Tier 2 (LLM) insights
+    loadInsight($('#insight-accomplishments .insight-body'), 'accomplishments', insightsDays);
+    loadInsight($('#insight-open-threads .insight-body'), 'open-threads', insightsDays);
+    loadInsight($('#insight-decisions .insight-body'), 'decisions', insightsDays);
+  }
+
+  async function loadInsight(container, section, days) {
+    container.innerHTML = '<div class="insight-loading">Loading...</div>';
+
+    try {
+      const data = await api(`/api/insights/${section}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days, project: currentProject, regenerate: false }),
+      });
+
+      if (data.error) {
+        container.innerHTML = `<button class="insight-generate-btn" data-section="${section}">Generate</button>`;
+        container.querySelector('.insight-generate-btn').addEventListener('click', () => generateInsight(container, section, days));
+        return;
+      }
+
+      if (data.content) {
+        renderInsightResult(container, data, section, days);
+      } else {
+        container.innerHTML = `<button class="insight-generate-btn" data-section="${section}">Generate</button>`;
+        container.querySelector('.insight-generate-btn').addEventListener('click', () => generateInsight(container, section, days));
+      }
+    } catch (e) {
+      container.innerHTML = `<button class="insight-generate-btn" data-section="${section}">Generate</button>`;
+      container.querySelector('.insight-generate-btn').addEventListener('click', () => generateInsight(container, section, days));
+    }
+  }
+
+  async function generateInsight(container, section, days) {
+    container.innerHTML = '<div class="spinner"></div> Generating insight...';
+
+    try {
+      const data = await api(`/api/insights/${section}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days, project: currentProject, regenerate: true }),
+      });
+
+      if (data.error) {
+        container.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
+        return;
+      }
+
+      renderInsightResult(container, data, section, days);
+    } catch (e) {
+      container.innerHTML = `<div class="warning">Failed: ${esc(e.message)}</div>`;
+    }
+  }
+
+  function renderInsightResult(container, data, section, days) {
+    const ago = data.generated_at ? timeAgo(data.generated_at) : '';
+    const meta = [
+      ago ? (data.cached ? `Cached ${ago}` : `Generated ${ago}`) : '',
+      data.fact_count ? `${data.fact_count} facts consulted` : '',
+      data.synthesis_ms ? `${Math.round(data.synthesis_ms)}ms` : '',
+    ].filter(Boolean).join(' · ');
+
+    container.innerHTML = `
+      <div class="insight-content">${renderMarkdown(data.content)}</div>
+      <div class="insight-meta">
+        <span>${meta}</span>
+        <a href="#" class="insight-regen">Regenerate</a>
+      </div>`;
+
+    container.querySelector('.insight-regen').addEventListener('click', (e) => {
+      e.preventDefault();
+      generateInsight(container, section, days);
+    });
+  }
+
+  function renderToolUsage(container, tools) {
+    if (!tools || tools.length === 0) {
+      container.innerHTML = '<div style="color:var(--text-muted)">No tool usage data.</div>';
+      return;
+    }
+    const max = tools[0].count; // already sorted desc
+    const colors = {
+      Bash: 'var(--green)', Read: 'var(--accent)', Edit: 'var(--purple)',
+      Write: 'var(--purple)', Grep: 'var(--accent)', Glob: 'var(--accent)',
+      Agent: 'var(--red)', WebSearch: 'var(--red)', WebFetch: 'var(--red)',
+    };
+    let html = '<div class="tool-bars">';
+    tools.slice(0, 12).forEach(t => {
+      const pct = Math.max(2, (t.count / max) * 100);
+      const color = colors[t.name] || 'var(--orange)';
+      html += `<div class="tool-bar-row">
+        <span class="tool-bar-label">${esc(t.name)}</span>
+        <div class="tool-bar-track">
+          <div class="tool-bar-fill" style="width:${pct}%;background:${color}"></div>
+        </div>
+        <span class="tool-bar-count">${t.count}</span>
+      </div>`;
+    });
+    html += '</div>';
+    container.innerHTML = html;
+  }
+
+  function renderFactGrowth(container, growth) {
+    if (!growth || growth.length === 0) {
+      container.innerHTML = '<div style="color:var(--text-muted)">No growth data.</div>';
+      return;
+    }
+
+    // Fill in missing days so the chart spans the full date range
+    const dataMap = {};
+    growth.forEach(d => { dataMap[d.date] = d; });
+    const dates = growth.map(d => d.date).sort();
+    const startDate = new Date(dates[0] + 'T00:00:00Z');
+    const endDate = new Date(dates[dates.length - 1] + 'T00:00:00Z');
+    const filled = [];
+    for (let d = new Date(startDate); d <= endDate; d.setUTCDate(d.getUTCDate() + 1)) {
+      const key = d.getUTCFullYear() + '-' + String(d.getUTCMonth()+1).padStart(2,'0') + '-' + String(d.getUTCDate()).padStart(2,'0');
+      filled.push(dataMap[key] || { date: key, user: 0, llm: 0, tool: 0 });
+    }
+    growth = filled;
+
+    const maxDay = Math.max(...growth.map(d => d.user + d.llm + d.tool), 1);
+    const chartHeight = 120;
+
+    let html = `<div class="growth-chart" style="height:${chartHeight}px;">`;
+    growth.forEach(d => {
+      const total = d.user + d.llm + d.tool;
+      const hUser = (d.user / maxDay) * 100;
+      const hLLM = (d.llm / maxDay) * 100;
+      const hTool = (d.tool / maxDay) * 100;
+      html += `<div class="growth-col" title="${d.date}: ${d.user} user, ${d.llm} llm, ${d.tool} tool (${total} total)">
+        <div class="growth-seg" style="height:${hTool}%;background:var(--orange)"></div>
+        <div class="growth-seg" style="height:${hLLM}%;background:var(--green)"></div>
+        <div class="growth-seg" style="height:${hUser}%;background:var(--accent)"></div>
+      </div>`;
+    });
+    html += '</div>';
+
+    // X-axis labels
+    const labelCount = Math.min(5, growth.length);
+    const step = Math.max(1, Math.floor(growth.length / (labelCount - 1)));
+    html += '<div class="growth-x-axis">';
+    for (let i = 0; i < growth.length; i += step) {
+      const pct = growth.length > 1 ? (i / (growth.length - 1)) * 100 : 50;
+      html += `<span style="left:${pct}%">${growth[i].date.slice(5)}</span>`;
+    }
+    html += '</div>';
+
+    // Legend
+    html += `<div class="growth-legend">
+      <span><span class="leg-dot" style="background:var(--accent)"></span>user</span>
+      <span><span class="leg-dot" style="background:var(--green)"></span>llm</span>
+      <span><span class="leg-dot" style="background:var(--orange)"></span>tool</span>
+    </div>`;
+
+    container.innerHTML = html;
+  }
+
+  function renderQuestions(container, questions) {
+    if (!questions || questions.length === 0) {
+      container.innerHTML = '<div style="color:var(--text-muted)">No questions found.</div>';
+      return;
+    }
+    let html = '<div class="question-list">';
+    questions.forEach(q => {
+      const ts = new Date(q.timestamp).toLocaleString();
+      html += `<div class="question-item">
+        <div class="question-text">${esc(q.content)}</div>
+        <div class="question-meta">${ts}${q.caller_user ? ' — ' + esc(q.caller_user) : ''}</div>
+      </div>`;
+    });
+    html += '</div>';
+    container.innerHTML = html;
+  }
+
+  async function users() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const data = await api('/api/users');
+    const userList = data.users || [];
+
+    app.innerHTML = `
+      <div class="section">
+        <h2>Users</h2>
+        <table>
+          <thead><tr><th>User</th><th>Agent</th><th>Facts</th><th>Avg length</th><th>Last active</th><th>Sources</th></tr></thead>
+          <tbody id="user-table"></tbody>
+        </table>
+      </div>`;
+
+    const tbody = $('#user-table');
+    userList.forEach(u => {
+      const total = u.user_count + u.llm_count + u.tool_count;
+      const ago = timeAgo(u.last_active);
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${esc(u.caller_user)}</td>
+        <td><span style="color:var(--text-muted)">${esc(u.caller_agent)}</span></td>
+        <td>${u.fact_count}</td>
+        <td>${Math.round(u.avg_length)} ch</td>
+        <td><span style="color:var(--text-muted)">${ago}</span></td>
+        <td>${miniSourceBar(u.user_count, u.llm_count, u.tool_count, total)}</td>`;
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function search() {
+    const app = $('#app');
+    app.innerHTML = `
+      <div class="section">
+        <h2>Search</h2>
+        <div class="search-box">
+          <input type="text" id="search-input" placeholder="Search facts..." autofocus>
+          <button id="search-btn">Search</button>
+        </div>
+        <div id="search-info" class="search-info"></div>
+        <div class="fact-list" id="search-results"></div>
+      </div>`;
+
+    const input = $('#search-input');
+    const btn = $('#search-btn');
+
+    async function doSearch() {
+      const q = input.value.trim();
+      if (!q) return;
+      $('#search-info').textContent = 'Searching...';
+      $('#search-results').innerHTML = '';
+      const data = await api(`/api/facts?q=${encodeURIComponent(q)}&limit=50`);
+      const facts = data.facts || [];
+      $('#search-info').textContent = `${facts.length} result${facts.length !== 1 ? 's' : ''} (${data.elapsed_ms || 0}ms)`;
+      renderFactList($('#search-results'), facts, q);
+    }
+
+    btn.addEventListener('click', doSearch);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+  }
+
+  async function ask() {
+    const app = $('#app');
+    app.innerHTML = `
+      <div class="section">
+        <h2>Ask</h2>
+        <div class="ask-box">
+          <input type="text" id="ask-input" placeholder="Ask a question about your memories..." autofocus>
+          <button id="ask-btn">Ask</button>
+        </div>
+        <div id="ask-result"></div>
+      </div>`;
+
+    const input = $('#ask-input');
+    const btn = $('#ask-btn');
+
+    async function doAsk() {
+      const q = input.value.trim();
+      if (!q) return;
+      const resultDiv = $('#ask-result');
+      resultDiv.innerHTML = '<div class="spinner"></div> Thinking...';
+      btn.disabled = true;
+      try {
+        const data = await api('/api/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: q, project: currentProject }),
+        });
+        if (data.error) {
+          resultDiv.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
+        } else {
+          resultDiv.innerHTML = `
+            <div class="answer-box">${renderMarkdown(data.answer)}</div>
+            <div class="answer-meta">
+              ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
+              retrieval ${Math.round(data.retrieval_ms)}ms &middot; synthesis ${Math.round(data.synthesis_ms)}ms
+            </div>`;
+        }
+      } catch (e) {
+        resultDiv.innerHTML = `<div class="warning">Request failed: ${esc(e.message)}</div>`;
+      }
+      btn.disabled = false;
+    }
+
+    btn.addEventListener('click', doAsk);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') doAsk(); });
+  }
+
+  async function projects() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const data = await api('/api/projects');
+    const list = data.projects || [];
+
+    app.innerHTML = `
+      <div class="section">
+        <h2>Projects</h2>
+        <div class="project-grid" id="project-grid"></div>
+      </div>`;
+
+    const grid = $('#project-grid');
+    list.forEach(p => {
+      const card = document.createElement('div');
+      card.className = 'project-card' + (p.is_current ? ' current' : '');
+      const ago = timeAgo(p.created_at);
+      card.innerHTML = `
+        <h3>${esc(p.name)}${p.is_current ? ' <span style="color:var(--green);font-size:12px">current</span>' : ''}</h3>
+        <div class="meta">${p.fact_count} facts &middot; created ${ago}</div>
+        <div class="meta">${esc(p.description)}</div>`;
+      card.addEventListener('click', () => {
+        currentProject = p.name;
+        $('#project-select').value = p.name;
+        location.hash = '#/';
+      });
+      grid.appendChild(card);
+    });
+  }
+
+  async function prune() {
+    const app = $('#app');
+    const projectsData = await api('/api/projects');
+    const projectList = (projectsData.projects || []).map(p => p.name);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const projectOptions = projectList.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+
+    app.innerHTML = `
+      <div class="section">
+        <h2>Prune facts</h2>
+        <p style="color:var(--text-muted);margin-bottom:16px">
+          Permanently delete facts by age or project. This cannot be undone.
+        </p>
+
+        <div style="display:flex;flex-direction:column;gap:24px;max-width:520px">
+          <div class="prune-block">
+            <h3>Delete facts older than date</h3>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+              <input type="date" id="prune-date" value="${today}" max="${today}" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
+              <select id="prune-date-project" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
+                <option value="">All projects</option>
+                ${projectOptions}
+              </select>
+              <button id="prune-date-btn" class="btn-danger">Delete</button>
+            </div>
+            <div id="prune-date-result" style="margin-top:8px;color:var(--text-muted);font-size:13px"></div>
+          </div>
+
+          <div class="prune-block">
+            <h3>Delete all facts for a project</h3>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+              <select id="prune-project-select" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
+                <option value="">Select project…</option>
+                ${projectOptions}
+              </select>
+              <button id="prune-project-btn" class="btn-danger">Delete all</button>
+            </div>
+            <div id="prune-project-result" style="margin-top:8px;color:var(--text-muted);font-size:13px"></div>
+          </div>
+        </div>
+      </div>`;
+
+    $('#prune-date-btn').addEventListener('click', async () => {
+      const before = $('#prune-date').value;
+      const proj = $('#prune-date-project').value;
+      if (!before) return;
+      const projLabel = proj ? ` in project "${proj}"` : '';
+      if (!confirm(`Delete all facts before ${before}${projLabel}? This cannot be undone.`)) return;
+      const btn = $('#prune-date-btn');
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+      const url = `/api/facts?before=${encodeURIComponent(before)}${proj ? '&project=' + encodeURIComponent(proj) : ''}`;
+      const data = await fetch(url, { method: 'DELETE' }).then(r => r.json());
+      btn.disabled = false;
+      btn.textContent = 'Delete';
+      const el = $('#prune-date-result');
+      if (data.deleted !== undefined) {
+        el.textContent = pruneSummary(data);
+        el.style.color = data.kept ? 'var(--orange)' : 'var(--green)';
+      } else {
+        el.textContent = data.error || 'Error';
+        el.style.color = 'var(--red)';
+      }
+    });
+
+    $('#prune-project-btn').addEventListener('click', async () => {
+      const proj = $('#prune-project-select').value;
+      if (!proj) { alert('Select a project first.'); return; }
+      if (!confirm(`Delete ALL facts for project "${proj}"? This cannot be undone.`)) return;
+      const btn = $('#prune-project-btn');
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+      const data = await fetch(`/api/facts?project=${encodeURIComponent(proj)}`, { method: 'DELETE' }).then(r => r.json());
+      btn.disabled = false;
+      btn.textContent = 'Delete all';
+      const el = $('#prune-project-result');
+      if (data.deleted !== undefined) {
+        el.textContent = pruneSummary(data);
+        el.style.color = data.kept ? 'var(--orange)' : 'var(--green)';
+      } else {
+        el.textContent = data.error || 'Error';
+        el.style.color = 'var(--red)';
+      }
+    });
+  }
+
+  // --- Renderers ---
+
+  // Format tool-call facts with structured display
+  function formatToolContent(raw) {
+    const match = raw.match(/^\[(\w+)\] (.*?)(?:\n([\s\S]*))?$/);
+    if (!match) return null;
+
+    const toolName = match[1];
+    const summary = match[2];
+    const response = (match[3] || '').trim();
+
+    let summaryHtml = esc(summary);
+    let responseHtml = '';
+
+    if (response) {
+      // Try to detect and pretty-print JSON
+      let formatted = response;
+      if ((response.startsWith('{') || response.startsWith('[')) && response.length > 2) {
+        try {
+          const parsed = JSON.parse(response);
+          formatted = JSON.stringify(parsed, null, 2);
+        } catch (_) {
+          // not valid JSON, use as-is
+        }
+      }
+      const truncated = formatted.length > 2000 ? formatted.slice(0, 2000) + '\n...' : formatted;
+      responseHtml = `<div class="tool-response">${esc(truncated)}</div>`;
+    }
+
+    return `<span class="tool-label tool-${toolName.toLowerCase()}">${esc(toolName)}</span>` +
+           `<span class="tool-summary">${summaryHtml}</span>` +
+           responseHtml;
+  }
+
+  function renderFactList(container, facts, highlightQuery) {
+    container.innerHTML = '';
+    if (!facts || facts.length === 0) {
+      container.innerHTML = '<div style="color:var(--text-muted);padding:12px">No facts found.</div>';
+      return;
+    }
+    facts.forEach(f => {
+      const div = document.createElement('div');
+      div.className = 'fact-item';
+      const ts = new Date(f.timestamp).toLocaleString();
+
+      // Try tool-call formatting first, fall back to plain text
+      const toolHtml = (f.source === 'tool') ? formatToolContent(f.content) : null;
+      let content;
+      if (toolHtml) {
+        content = toolHtml;
+      } else {
+        content = esc(f.content);
+        if (content.length > 500) content = content.slice(0, 500) + '...';
+      }
+
+      if (highlightQuery) {
+        const words = highlightQuery.split(/\s+/).filter(Boolean);
+        words.forEach(w => {
+          const re = new RegExp(`(${escRegex(w)})`, 'gi');
+          content = content.replace(re, '<mark>$1</mark>');
+        });
+      }
+      div.innerHTML = `
+        <div>
+          <div class="fact-meta">
+            <span>${ts}</span>
+            <span class="badge badge-${f.source}">${f.source}</span>
+            <span>${esc(f.caller_user || f.caller_agent || '')}</span>
+          </div>
+          <div class="fact-content">${content}</div>
+        </div>
+        <div>
+          <button class="delete-btn" data-id="${f.id}" title="Delete fact">&#x1f5d1;</button>
+        </div>`;
+      container.appendChild(div);
+    });
+
+    // Delete handlers
+    container.querySelectorAll('.delete-btn').forEach(btn => {
+      btn.addEventListener('click', function () {
+        const id = this.dataset.id;
+        const item = this.closest('.fact-item');
+        const actionsDiv = this.parentElement;
+        actionsDiv.innerHTML = `
+          <div class="confirm-delete">
+            <span>Delete?</span>
+            <button class="btn-danger" data-confirm="${id}">Delete</button>
+            <button data-cancel>Cancel</button>
+          </div>`;
+        actionsDiv.querySelector('[data-confirm]').addEventListener('click', async () => {
+          const data = await api(`/api/facts/${id}`, { method: 'DELETE' });
+          // "fact not found" means it is already gone (another tab, the
+          // CLI): the row should go too. Any other error keeps the row.
+          if (data.error && data.error !== 'fact not found') {
+            actionsDiv.innerHTML = `<span style="color: var(--red)">${esc(data.error)}</span>`;
+            return;
+          }
+          item.remove();
+        });
+        actionsDiv.querySelector('[data-cancel]').addEventListener('click', () => {
+          actionsDiv.innerHTML = `<button class="delete-btn" data-id="${id}" title="Delete fact">&#x1f5d1;</button>`;
+          // Re-attach handler
+          actionsDiv.querySelector('.delete-btn').addEventListener('click', arguments.callee);
+        });
+      });
+    });
+  }
+
+  function renderHeatmap(container, activity, days) {
+    const dayLabels = ['', 'Mon', '', 'Wed', '', 'Fri', ''];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    // Build date->count map and total
+    const map = {};
+    let total = 0;
+    (activity || []).forEach(d => { map[d.date] = d.count; total += d.count; });
+
+    // Work in UTC throughout to match SQLite date(timestamp) output
+    const now = new Date();
+    const todayUTC = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+
+    // Start date: go back `days` then align to previous Sunday (UTC)
+    const startDate = new Date(todayUTC);
+    startDate.setUTCDate(startDate.getUTCDate() - days - startDate.getUTCDay());
+
+    const totalDays = Math.round((todayUTC - startDate) / (1000 * 60 * 60 * 24)) + 1;
+    const weeks = Math.ceil(totalDays / 7);
+
+    // Build grid — each column is a week (Sun-Sat), rows are days of week
+    const grid = [];
+    for (let w = 0; w < weeks; w++) {
+      const col = [];
+      for (let d = 0; d < 7; d++) { // d=0 is Sunday
+        const date = new Date(startDate);
+        date.setUTCDate(date.getUTCDate() + w * 7 + d);
+        if (date > todayUTC) {
+          col.push({ date, key: '', count: 0, level: '', future: true });
+          continue;
+        }
+        const key = date.getUTCFullYear() + '-' + String(date.getUTCMonth()+1).padStart(2,'0') + '-' + String(date.getUTCDate()).padStart(2,'0');
+        const count = map[key] || 0;
+        const level = count === 0 ? '' : count <= 3 ? 'l1' : count <= 8 ? 'l2' : count <= 15 ? 'l3' : 'l4';
+        col.push({ date, key, count, level });
+      }
+      grid.push(col);
+    }
+
+    // Month labels row — show month name at the first week that starts in that month
+    let monthRow = '<div class="heatmap-months"><div class="heatmap-day-spacer"></div>';
+    let lastMonth = -1;
+    for (let w = 0; w < grid.length; w++) {
+      // Use the first day of the week (Sunday/index 0) to determine month
+      const m = grid[w][0].date.getUTCMonth();
+      if (m !== lastMonth) {
+        monthRow += `<div class="heatmap-month-label">${monthNames[m]}</div>`;
+        lastMonth = m;
+      } else {
+        monthRow += '<div class="heatmap-month-spacer"></div>';
+      }
+    }
+    monthRow += '</div>';
+
+    // Grid with day labels
+    let html = '<div class="heatmap-container">';
+    html += monthRow;
+    html += '<div class="heatmap-body">';
+
+    // Day labels column
+    html += '<div class="heatmap-day-labels">';
+    for (let d = 0; d < 7; d++) {
+      html += `<div class="heatmap-day-label">${dayLabels[d]}</div>`;
+    }
+    html += '</div>';
+
+    // Cells
+    html += '<div class="heatmap">';
+    for (let w = 0; w < grid.length; w++) {
+      html += '<div class="heatmap-col">';
+      for (let d = 0; d < 7; d++) {
+        const c = grid[w][d];
+        if (c.future) {
+          html += '<div class="heatmap-cell" style="visibility:hidden"></div>';
+        } else {
+          html += `<div class="heatmap-cell ${c.level}" title="${c.key}: ${c.count} facts"></div>`;
+        }
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+    html += '</div>'; // heatmap-body
+
+    // Footer: legend + total
+    html += '<div class="heatmap-footer">';
+    html += `<span class="heatmap-total">${total.toLocaleString()} facts in the last ${days} days</span>`;
+    html += `<div class="heatmap-legend">Less <div class="heatmap-cell"></div><div class="heatmap-cell l1"></div><div class="heatmap-cell l2"></div><div class="heatmap-cell l3"></div><div class="heatmap-cell l4"></div> More</div>`;
+    html += '</div>';
+
+    html += '</div>'; // heatmap-container
+    container.innerHTML = html;
+  }
+
+  function renderBarChart(container, activity) {
+    if (!activity || activity.length === 0) {
+      container.innerHTML = '<div style="color:var(--text-muted)">No activity data.</div>';
+      return;
+    }
+    const max = Math.max(...activity.map(d => d.count), 1);
+
+    // Y-axis ticks
+    const ticks = [0, Math.round(max / 2), max];
+    const chartHeight = 140;
+
+    let html = '<div class="bar-chart-container">';
+
+    // Y-axis
+    html += '<div class="bar-y-axis">';
+    ticks.reverse().forEach(v => {
+      html += `<div class="bar-y-tick">${v}</div>`;
+    });
+    html += '</div>';
+
+    // Chart area with grid lines
+    html += `<div class="bar-chart-area" style="height:${chartHeight}px;">`;
+    html += '<div class="bar-grid-line" style="top:0"></div>';
+    html += '<div class="bar-grid-line" style="top:50%"></div>';
+    html += '<div class="bar-grid-line" style="bottom:0"></div>';
+    html += '<div class="bar-bars">';
+    activity.forEach(d => {
+      const h = Math.max(2, (d.count / max) * 100);
+      html += `<div class="bar-bar" title="${d.date}: ${d.count} facts" style="height:${h}%"></div>`;
+    });
+    html += '</div></div>';
+    html += '</div>';
+
+    // X-axis labels — show ~5 evenly spaced dates
+    const labelCount = Math.min(5, activity.length);
+    const step = Math.max(1, Math.floor(activity.length / (labelCount - 1)));
+    html += '<div class="bar-x-axis">';
+    for (let i = 0; i < activity.length; i += step) {
+      const d = activity[i].date;
+      const label = d.slice(5); // MM-DD
+      const pct = (i / (activity.length - 1)) * 100;
+      html += `<span class="bar-x-label" style="left:${pct}%">${label}</span>`;
+    }
+    html += '</div>';
+
+    container.innerHTML = html;
+  }
+
+  function sourceBar(src, total) {
+    if (!total) return '<div style="color:var(--text-muted)">No data</div>';
+    const pUser = ((src.user || 0) / total * 100).toFixed(1);
+    const pLLM = ((src.llm || 0) / total * 100).toFixed(1);
+    const pTool = ((src.tool || 0) / total * 100).toFixed(1);
+    return `
+      <div class="source-bar">
+        <div class="seg-user" style="width:${pUser}%"></div>
+        <div class="seg-llm" style="width:${pLLM}%"></div>
+        <div class="seg-tool" style="width:${pTool}%"></div>
+      </div>
+      <div class="source-legend">
+        <span class="leg-user">user ${src.user || 0} (${pUser}%)</span>
+        <span class="leg-llm">llm ${src.llm || 0} (${pLLM}%)</span>
+        <span class="leg-tool">tool ${src.tool || 0} (${pTool}%)</span>
+      </div>`;
+  }
+
+  function miniSourceBar(user, llm, tool, total) {
+    if (!total) return '';
+    const w = 80;
+    const pU = Math.round(user / total * w);
+    const pL = Math.round(llm / total * w);
+    return `<div style="display:inline-flex;width:${w}px;height:6px;border-radius:3px;overflow:hidden;">
+      <div style="width:${pU}px;background:var(--accent)"></div>
+      <div style="width:${pL}px;background:var(--green)"></div>
+      <div style="flex:1;background:var(--orange)"></div>
+    </div>`;
+  }
+
+  // --- Markdown-lite renderer ---
+
+  function renderMarkdown(raw) {
+    // Escape HTML first
+    const lines = esc(raw).split('\n');
+    const out = [];
+    let inList = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i];
+
+      // Bold: **text** or __text__
+      line = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      line = line.replace(/__(.+?)__/g, '<strong>$1</strong>');
+
+      // Italic: *text* or _text_ (but not inside words for _)
+      line = line.replace(/(?<!\w)\*(.+?)\*(?!\w)/g, '<em>$1</em>');
+      line = line.replace(/(?<!\w)_(.+?)_(?!\w)/g, '<em>$1</em>');
+
+      // Inline code: `text`
+      line = line.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+
+      // Headers: ## text
+      const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        if (inList) { out.push(`</${inList}>`); inList = false; }
+        out.push(`<div class="md-h${level}">${hMatch[2]}</div>`);
+        continue;
+      }
+
+      // Bullet list: - item or * item
+      const bulletMatch = line.match(/^[\s]*[-*]\s+(.+)$/);
+      if (bulletMatch) {
+        if (!inList) { out.push('<ul class="md-list">'); inList = 'ul'; }
+        out.push(`<li>${bulletMatch[1]}</li>`);
+        continue;
+      }
+
+      // Numbered list: 1. item
+      const numMatch = line.match(/^[\s]*\d+[.)]\s+(.+)$/);
+      if (numMatch) {
+        if (!inList) { out.push('<ol class="md-list">'); inList = 'ol'; }
+        out.push(`<li>${numMatch[1]}</li>`);
+        continue;
+      }
+
+      // Empty lines inside a list are just spacing — don't close
+      if (line.trim() === '') {
+        if (!inList) out.push('<div class="md-break"></div>');
+        continue;
+      }
+
+      // Close list on non-empty, non-list line
+      if (inList) { out.push(`</${inList}>`); inList = false; }
+
+      out.push(`<div>${line}</div>`);
+    }
+    if (inList) out.push(`</${inList}>`);
+    return out.join('\n');
+  }
+
+  // --- Utilities ---
+
+
+  async function sharing() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const [stagingData, memData, sharesData, spaceData] = await Promise.all([
+      fetch('/api/staging').then(r => r.json()),
+      fetch('/api/memories').then(r => r.json()),
+      fetch('/api/shares').then(r => r.json()),
+      fetch('/api/spacelog').then(r => r.json()),
+    ]);
+
+    const items = stagingData.items || [];
+    const rules = stagingData.rules || [];
+    const autoShared = stagingData.auto_shared || [];
+    const autoProjects = stagingData.auto_projects || {};
+    const memories = memData.memories || [];
+    const entries = sharesData.entries || [];
+
+    const autoSummary = Object.entries(autoProjects).map(([p, g]) => `${p} → ${g}`).join('; ');
+    const autoRules = rules.filter(r => (r.Mode || r.mode) === 'share').length;
+
+    app.innerHTML = `
+      <div class="section">
+        <h2>Status — share nominations <span class="badge">${items.length} pending</span></h2>
+        <p class="muted">Detected by your share rules${rules.length ? ` (${rules.length} rule${rules.length > 1 ? 's' : ''})` : ''} + the default prompt.
+        Draft rules nominate; share rules publish loudly. Drafts are ready — share from the CLI or an agent.
+        Auto-share: ${esc(autoSummary) || 'off'}${autoRules ? ` · ${autoRules} share rule(s)` : ''}.</p>
+        <div id="staging-items"></div>
+        <div id="auto-shared"></div>
+      </div>
+      <div class="section">
+        <h2>Shared facts</h2>
+        <p class="muted">Actively-shared facts and their target projects. Who can read a target is its grants.</p>
+        <div id="memory-list"></div>
+      </div>
+      <div class="section">
+        <h2>Space log <span class="muted">(${esc(spaceData.space || 'team-memories')} — what the audience sees)</span></h2>
+        <p class="muted">Publishes, supersedes, and revocations replicate with the space. Retraction is visible by design.</p>
+        <div id="space-log"></div>
+      </div>
+      <div class="section">
+        <h2>Private audit log</h2>
+        <p class="muted">Append-only ledger of every sharing action, including judgments that never leave this machine.</p>
+        <div id="shares-log"></div>
+      </div>`;
+
+    renderStagingItems($('#staging-items'), items);
+    renderAutoShared($('#auto-shared'), autoShared);
+    renderMemoryList($('#memory-list'), memories);
+    renderSpaceLog($('#space-log'), spaceData);
+    renderSharesLog($('#shares-log'), entries);
+  }
+
+  function renderAutoShared(container, items) {
+    if (!items.length) return;
+    container.innerHTML = `
+      <h3 class="muted">Auto-shared (no review — retract with <code>shmem unshare &lt;fact-id&gt;</code>)</h3>
+      ${items.map(it => `
+        <div class="fact-item">
+          <div class="fact-meta">
+            <span class="badge badge-published">auto-shared</span>
+            <span class="fact-source">${esc(it.distilled_id || (it.source_ids && it.source_ids[0]) || '')}</span>
+            <span>${timeAgo(it.created)}</span>
+            <span class="muted">${esc(it.note || '')}</span>
+          </div>
+          <div class="fact-content"><strong>${esc(it.title)}</strong></div>
+        </div>`).join('')}`;
+  }
+
+  function renderSpaceLog(container, data) {
+    const events = data.events || [];
+    if (!events.length) {
+      container.innerHTML = '<p class="muted">No shared history yet.</p>';
+      return;
+    }
+    container.innerHTML = `
+      <p class="muted">${data.memories} memor${data.memories === 1 ? 'y' : 'ies'} currently shared</p>
+      <table class="shares-table">
+        <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Sources</th></tr></thead>
+        <tbody>
+          ${events.map(e => `
+            <tr class="${e.event === 'revoke' ? 'row-revoke' : ''}">
+              <td>${esc(e.when)}</td><td>${esc(e.actor)}</td><td>${esc(e.event)}</td>
+              <td><code>${esc((e.fact_id || '').slice(0, 12))}</code></td><td>${esc(e.title)}</td><td>${esc(e.count || '')}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function renderStagingItems(container, items) {
+    if (!items.length) {
+      container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (<code>shmem share scan</code> evaluates new facts; hooks run it after sessions.)</p>';
+      return;
+    }
+    container.innerHTML = items.map(it => `
+      <div class="fact-item staging-item" data-id="${esc(it.id)}">
+        <div class="fact-meta">
+          <span class="fact-source">${esc(it.id)}</span>
+          <span>${timeAgo(it.created)}</span>
+          <span class="muted">rule: ${esc(it.rule || 'default')}</span>
+          <span class="muted">${(it.source_ids || []).length} facts</span>
+          ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
+        </div>
+        <div class="fact-content"><strong>${esc(it.title)}</strong> — ${esc(it.summary)}</div>
+        <div class="staging-actions">
+          <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
+          <button class="btn-discard" data-id="${esc(it.id)}">Discard</button>
+        </div>
+      </div>`).join('');
+
+    container.addEventListener('click', async e => {
+      const discardBtn = e.target.closest('.btn-discard');
+      if (!discardBtn) return;
+      const id = discardBtn.dataset.id;
+      discardBtn.disabled = true;
+      discardBtn.textContent = 'Discarding…';
+      const res = await fetch('/api/staging/discard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      }).then(r => r.json());
+      if (res.error) {
+        discardBtn.textContent = 'Error: ' + res.error;
+        return;
+      }
+      sharing();
+    }, { once: false });
+  }
+
+  function renderMemoryList(container, memories) {
+    if (!memories.length) {
+      container.innerHTML = '<p class="muted">Nothing shared yet. <code>shmem share &lt;n-id&gt;</code> shares a nomination.</p>';
+      return;
+    }
+    container.innerHTML = memories.map(m => `
+      <div class="fact-item">
+        <div class="fact-meta">
+          <span class="fact-source">${esc(m.id)}</span>
+          <span class="badge ${m.status === 'published' ? 'badge-published' : ''}">${esc(m.status)}</span>
+          <span>${esc(m.created)}</span>
+          <span class="muted">${m.source_count} source facts</span>
+          ${m.targets ? `<span class="muted">→ ${esc(m.targets)}</span>` : ''}
+        </div>
+        <div class="fact-content"><strong>${esc(m.title)}</strong></div>
+        <details><summary class="muted">body</summary><div class="fact-content">${renderMarkdown(m.body || '')}</div></details>
+      </div>`).join('');
+  }
+
+  function renderSharesLog(container, entries) {
+    if (!entries.length) {
+      container.innerHTML = '<p class="muted">No sharing activity recorded.</p>';
+      return;
+    }
+    container.innerHTML = `
+      <table class="shares-table">
+        <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Unit</th><th>Selector</th><th>Target</th><th>Detail</th></tr></thead>
+        <tbody>
+          ${entries.map(e => `
+            <tr class="${e.action === 'revoke' || e.action === 'project-unshare' ? 'row-revoke' : ''}">
+              <td title="${esc(e.timestamp)}">${timeAgo(e.timestamp)}</td>
+              <td>${esc(e.actor_user || '')}</td>
+              <td>${esc(e.action)}</td>
+              <td>${esc(e.unit)}</td>
+              <td><code>${esc(e.selector)}</code></td>
+              <td>${esc(e.target || '')}</td>
+              <td class="muted">${esc((e.refs && e.refs.title) || e.note || '')}${(e.source_ids || []).length ? ` [${e.source_ids.length} source facts]` : ''}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+  // pruneSummary renders a bulk delete's result: facts deleted, shared
+  // spaces they were retracted from, and facts kept because a space the
+  // user can only read still holds them.
+  function pruneSummary(data) {
+    let msg = `Deleted ${data.deleted} fact${data.deleted !== 1 ? 's' : ''}.`;
+    if (data.retracted_from && data.retracted_from.length) {
+      msg += ` Retracted from ${data.retracted_from.join(', ')}.`;
+    }
+    if (data.kept) {
+      msg += ` Kept ${data.kept}: still in a shared space you can only read.`;
+    }
+    if (data.not_found) {
+      msg += ` ${data.not_found} already deleted elsewhere.`;
+    }
+    return msg;
+  }
+
+  function esc(s) {
+    if (!s) return '';
+    const div = document.createElement('div');
+    div.textContent = s;
+    return div.innerHTML;
+  }
+
+  function escRegex(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function timeAgo(ts) {
+    if (!ts) return '';
+    const diff = Date.now() - new Date(ts).getTime();
+    const mins = Math.floor(diff / 60000);
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    if (days < 30) return `${days}d ago`;
+    return `${Math.floor(days / 30)}mo ago`;
+  }
+})();

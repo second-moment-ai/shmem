@@ -1,0 +1,432 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	stdsync "sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// `shmem push` is the manual force-sync verb. Two modes:
+//
+//   default:  drain the pending-write queue to the remote
+//             (normally near-empty since writes auto-push; useful
+//             after a long offline period or when debugging).
+//   --all:    push every fact this root wrote to the remote, with dedup_key
+//             so re-runs are idempotent. This is the "I just added
+//             a remote, upload everything I have" operation.
+
+func newPushCmd() *cobra.Command {
+	var all bool
+	var stranded bool
+	var yes bool
+	var batchSize int
+	var workers int
+	var timeout time.Duration
+
+	cmd := &cobra.Command{
+		Use:   "push [remote]",
+		Short: "Force-sync local writes to a remote shmem server",
+		Long: `Manually push local writes to a remote. With no flags, drains
+the pending-write queue (writes that haven't yet made it to the
+remote, usually because the client was offline). With --all, uploads
+every fact this machine wrote — useful right after running
+` + "`shmem remote add`" + ` on a machine that already has data, or to
+recover writes that never reached the queue. Replicas (facts pulled or
+shared in) and other users' facts are left out.
+
+The remote argument is optional; defaults to the configured default.
+
+  shmem push                    # drain queue to default remote
+  shmem push origin             # drain queue to "origin"
+  shmem push --stranded         # list own facts that never queued, confirm, push
+  shmem push --stranded --yes   # the same without the prompt (scripts)
+  shmem push --all              # full upload to default remote
+  shmem push --all --workers 8  # parallelize the full upload
+  shmem push --timeout 5m       # raise the deadline for a slow link
+
+Both modes are idempotent: re-running after a crash or timeout picks
+up where the previous run left off (server dedups by dedup_key).
+Local DB is never modified — push is purely additive on the remote.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remoteName := ""
+			if len(args) == 1 {
+				remoteName = args[0]
+			}
+			if all {
+				return runPushAll(remoteName, batchSize, workers)
+			}
+			return runPushQueue(remoteName, timeout, strandedMode{on: stranded, yes: yes})
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "Push every fact this machine wrote (not just the pending queue); replicas are left out")
+	cmd.Flags().BoolVar(&stranded, "stranded", false, "List this machine's own facts that never entered the push queue (never replicas or other users' facts), confirm, then queue and drain them")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "With --stranded, push without asking")
+	cmd.Flags().IntVar(&batchSize, "batch", 100, "Facts per server request (only used with --all)")
+	cmd.Flags().IntVar(&workers, "workers", 4, "Concurrent batch workers (only used with --all)")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "Drain deadline (each successful send commits immediately so partial progress survives)")
+	cmd.MarkFlagsMutuallyExclusive("all", "stranded")
+	return cmd
+}
+
+// runPushQueue drains the pending-write queue via the sync orchestrator.
+// Each successful send deletes its row from the queue immediately, so
+// hitting the timeout mid-drain leaves the rest queued and re-running
+// continues from there.
+//
+// Exit semantics (v0.2.4): distinguishes clean-partial-drain (deadline
+// hit, 0 failures, some skipped) from hard failure (any failed delivery
+// or non-deadline error). Pre-v0.2.4 the deadline-hit case returned
+// ctx.Err nonzero even when failed=0 — Jon's bug report called this
+// out as confusing: "Pushed: sent=283 failed=0 skipped=757; Error:
+// context deadline exceeded" looks alarming but is expected partial
+// progress that re-running drains. Now: failed=0 + deadline → exit 0
+// with a clear "re-run to drain remaining" message.
+//
+// With stranded.on it first lists the machine's own facts that never
+// entered the queue (sync.Unpushed, after refreshing the account they
+// are matched against) and, once confirmed, queues them.
+func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMode) error {
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		return fmt.Errorf("open local DB: %w", err)
+	}
+	defer memDB.Close()
+
+	synced, closer := openHostedSyncFor(memDB, remoteName)
+	if synced == nil {
+		return noRemoteError(remoteName)
+	}
+	defer closer()
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// Inline progress under -v: print every 25 sends (and the first one,
+	// so users see something quickly on slow links). Throttled so we
+	// don't spam stderr on small drains.
+	var opts []pending.DrainOptions
+	if globalFlags.Verbose {
+		lastPrint := 0
+		opts = append(opts, pending.DrainOptions{
+			OnProgress: func(p pending.DrainProgress) {
+				processed := p.Sent + p.Failed
+				if processed-lastPrint >= 25 || processed == 1 || processed == p.Total {
+					fmt.Fprintf(os.Stderr, "  [%d/%d] sent=%d failed=%d\n",
+						processed, p.Total, p.Sent, p.Failed)
+					lastPrint = processed
+				}
+			},
+		})
+	}
+
+	// Refresh the cached account identity while a session is open —
+	// hooks use the cache to stamp owner_user at write time.
+	_, _ = synced.RefreshAccount(ctx)
+
+	if stranded.on {
+		facts, uerr := synced.Unpushed(os.Getenv("SHMEM_CALLER_USER"))
+		if uerr != nil {
+			return uerr
+		}
+		if len(facts) > 0 {
+			if !confirmStranded(facts, stranded.yes) {
+				return nil
+			}
+			n, qerr := synced.QueueFacts(facts)
+			if qerr != nil {
+				return qerr
+			}
+			fmt.Printf("Queued %d fact(s) that had never been pushed.\n", n)
+		} else {
+			fmt.Println("No stranded facts: every fact this machine wrote has been queued.")
+		}
+	}
+
+	res, err := synced.FlushPending(ctx, opts...)
+	if res.Busy {
+		fmt.Println("Another push is draining the queue right now; it sends everything queued.")
+		return nil
+	}
+
+	// Clean partial drain: deadline hit, no failed sends, just didn't
+	// finish before the budget. errors.Is unwraps the wrapped DeadlineExceeded.
+	if err != nil && res.Failed == 0 && errors.Is(err, context.DeadlineExceeded) {
+		if res.Skipped > 0 {
+			fmt.Printf("Pushed: %d sent, %d skipped (deadline reached — re-run to drain remaining)\n",
+				res.Sent, res.Skipped)
+		} else {
+			fmt.Printf("Pushed: %d sent.\n", res.Sent)
+		}
+		return nil
+	}
+
+	if res.Dropped > 0 {
+		fmt.Printf("Pushed: sent=%d failed=%d skipped=%d dropped=%d\n", res.Sent, res.Failed, res.Skipped, res.Dropped)
+	} else {
+		fmt.Printf("Pushed: sent=%d failed=%d skipped=%d\n", res.Sent, res.Failed, res.Skipped)
+	}
+	if res.Failed > 0 {
+		fmt.Fprintf(os.Stderr, "  %d facts failed delivery — inspect with `shmem admin queue --tail-log`\n", res.Failed)
+	}
+	return err
+}
+
+// strandedMode is `push --stranded [--yes]`.
+type strandedMode struct{ on, yes bool }
+
+// Prompt plumbing for --stranded; tests swap them.
+var (
+	strandedIn          io.Reader = os.Stdin
+	strandedInteractive           = isInteractive
+)
+
+// confirmStranded lists the facts --stranded would push and asks
+// before pushing them. yes skips the question; without a terminal to
+// ask on, it lists and declines.
+func confirmStranded(facts []types.Fact, yes bool) bool {
+	fmt.Printf("%d fact(s) written here never entered the push queue:\n", len(facts))
+	for _, f := range facts {
+		id := string(f.ID)
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		fmt.Printf("  %s  %s  %s\n", id, f.Timestamp.Local().Format("2006-01-02 15:04"), snippet(f.Content, 60))
+	}
+	fmt.Println("Any the server already holds (an earlier full push) are folded there, not duplicated.")
+	if yes {
+		return true
+	}
+	if !strandedInteractive() {
+		fmt.Println("Not pushed: no terminal to confirm on. Re-run with --yes to push them.")
+		return false
+	}
+	fmt.Printf("Push these %d fact(s)? [y/N] ", len(facts))
+	line, _ := bufio.NewReader(strandedIn).ReadString('\n')
+	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+		fmt.Println("Not pushed.")
+		return false
+	}
+	return true
+}
+
+// snippet is content's first n runes on one line.
+func snippet(content string, n int) string {
+	one := strings.Join(strings.Fields(content), " ")
+	if r := []rune(one); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return one
+}
+
+// runPushAll is the bulk-upload path: load every fact from the
+// local SQLite, compute dedup_keys, chunk, and dispatch to N
+// workers each holding their own MCP session. The per-worker
+// session sidesteps SDK-internal CallTool serialization; on a 14k
+// corpus four workers cut the upload from ~30 minutes to ~90 seconds.
+func runPushAll(remoteName string, batchSize, workers int) error {
+	if batchSize < 1 {
+		batchSize = 1
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	store, err := remotes.Load()
+	if err != nil {
+		return fmt.Errorf("load remotes: %w", err)
+	}
+	r, ok := store.Get(remoteName)
+	if !ok {
+		return noRemoteError(remoteName)
+	}
+
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		return fmt.Errorf("open local DB: %w", err)
+	}
+	defer memDB.Close()
+
+	facts, err := memDB.Store.All()
+	if err != nil {
+		return fmt.Errorf("read local facts: %w", err)
+	}
+	// Only facts this root wrote: a replica uploaded here would be
+	// filed under the pusher's account. Refresh the account first, as
+	// the queue drain does, so ownership is judged against it.
+	account := sync.CachedAccount(remoteName)
+	if synced, closer := openHostedSyncFor(memDB, remoteName); synced != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if a, _ := synced.RefreshAccount(ctx); a != "" {
+			account = a
+		}
+		cancel()
+		closer()
+	}
+	stamp := os.Getenv("SHMEM_CALLER_USER")
+	own := facts[:0]
+	for _, f := range facts {
+		if sync.OwnFact(f, account, stamp) {
+			own = append(own, f)
+		}
+	}
+	notOwn := len(facts) - len(own)
+	facts = own
+	total := len(facts)
+
+	fmt.Printf("Local facts: %d", total)
+	if notOwn > 0 {
+		fmt.Printf(" (%d replicas and other users' facts left out)", notOwn)
+	}
+	fmt.Println()
+	fmt.Printf("Remote:      %s (%s)\n", r.Name, r.URL)
+	fmt.Printf("Workers:     %d × batch %d\n", workers, batchSize)
+	fmt.Println()
+
+	if total == 0 {
+		fmt.Println("Nothing to push.")
+		return nil
+	}
+
+	// One MCP session per worker. Independent sessions sidestep any
+	// SDK-internal serialization across CallTool calls.
+	rs := make([]*remotedb.RemoteMemoryDB, workers)
+	for i := 0; i < workers; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		conn, cerr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token})
+		cancel()
+		if cerr != nil {
+			for j := 0; j < i; j++ {
+				_ = rs[j].Close()
+			}
+			return fmt.Errorf("connect to remote (worker %d): %w", i, cerr)
+		}
+		rs[i] = conn
+	}
+	defer func() {
+		for _, conn := range rs {
+			_ = conn.Close()
+		}
+	}()
+
+	// Compute dedup_keys + chunk into batches before dispatching.
+	// Doing this once up front keeps the worker hot path simple.
+	for i := range facts {
+		if facts[i].DedupKey == "" {
+			facts[i].DedupKey = sync.ComputeDedupKey(facts[i].Content, facts[i].CallerUser, facts[i].Timestamp)
+		}
+	}
+	batches := make([][]types.Fact, 0, (total+batchSize-1)/batchSize)
+	for i := 0; i < total; i += batchSize {
+		end := i + batchSize
+		if end > total {
+			end = total
+		}
+		batches = append(batches, facts[i:end])
+	}
+
+	type job struct {
+		idx   int
+		batch []types.Fact
+	}
+	jobs := make(chan job, workers*2)
+	var stored, deduped, skipped, failedFacts, doneBatches atomic.Int64
+	var wg stdsync.WaitGroup
+	start := time.Now()
+
+	progStop := make(chan struct{})
+	progDone := make(chan struct{})
+	go func() {
+		defer close(progDone)
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-progStop:
+				return
+			case <-t.C:
+				processed := stored.Load() + deduped.Load() + skipped.Load() + failedFacts.Load()
+				elapsed := time.Since(start).Round(time.Second)
+				pct := int(processed) * 100 / total
+				fmt.Printf("  [%3d%%] %d/%d facts (stored=%d deduped=%d skipped=%d failed=%d, %s elapsed)\n",
+					pct, processed, total, stored.Load(), deduped.Load(), skipped.Load(), failedFacts.Load(), elapsed)
+			}
+		}
+	}()
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			conn := rs[workerID]
+			for j := range jobs {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				res, ierr := conn.BatchInsert(ctx, j.batch)
+				cancel()
+				if ierr != nil {
+					failedFacts.Add(int64(len(j.batch)))
+					n := doneBatches.Add(1)
+					if n <= 5 {
+						fmt.Fprintf(os.Stderr, "  batch %d failed (%d facts): %v\n", j.idx, len(j.batch), ierr)
+					}
+					continue
+				}
+				stored.Add(int64(res.Stored))
+				deduped.Add(int64(res.Deduped))
+				skipped.Add(int64(res.Skipped))
+				failedFacts.Add(int64(res.Failed))
+				doneBatches.Add(1)
+			}
+		}(w)
+	}
+
+	for i, batch := range batches {
+		jobs <- job{idx: i, batch: batch}
+	}
+	close(jobs)
+	wg.Wait()
+	// Signal the progress goroutine to exit (via progStop) and wait for it
+	// (via progDone) so output is flushed before returning. Earlier code
+	// called close(progDone) here AND in the goroutine's defer, which
+	// raced and panicked under CI with "close of closed channel".
+	close(progStop)
+	<-progDone
+
+	elapsed := time.Since(start).Round(time.Second)
+	fmt.Println()
+	fmt.Printf("Done. stored=%d deduped=%d skipped=%d failed=%d duration=%s\n",
+		stored.Load(), deduped.Load(), skipped.Load(), failedFacts.Load(), elapsed)
+	if failedFacts.Load() > 0 {
+		return fmt.Errorf("%d facts failed to upload — re-run to retry (idempotent)", failedFacts.Load())
+	}
+	return nil
+}
+
+// noRemoteError is the standard error when push/pull can't find a
+// remote — covers the "no default configured" and "named remote
+// doesn't exist" cases with one message that always tells the user
+// how to fix it.
+func noRemoteError(remoteName string) error {
+	if remoteName != "" {
+		return fmt.Errorf("remote %q not found — list configured remotes with `shmem remote list`", remoteName)
+	}
+	return fmt.Errorf("no default remote configured — add one with `shmem remote add origin <url> --token <token>`")
+}

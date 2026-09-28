@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "shmem": {
+      "command": "shmem-mcp",
+      "env": {
+        "SHMEM_PROJECT": "__PROJECT__",
+        "SHMEM_CALLER_AGENT": "claude-code",
+        "SHMEM_QA_PROVIDER": "anthropic",
+        "SHMEM_QA_MODEL": "claude-haiku-4-5-20251001"
+      }
+    }
+  }
+}

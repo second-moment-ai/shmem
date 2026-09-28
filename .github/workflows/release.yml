@@ -1,0 +1,134 @@
+# Release — the PUBLIC half of the old "Release & Deploy" workflow.
+#
+# This file is installed into the public repo by cutover/seed-public-repo.sh.
+# It is NOT active in the private repo; the private repo keeps deploy.yml
+# until the cutover, at which point deploy.yml loses everything above the
+# "Configure AWS credentials" step and keeps only the hosted deploy.
+#
+# The split point is exactly that step. Everything before it — build, test,
+# publish to the tap, publish npm, build docs — needs no credentials of ours
+# beyond the tap token, and belongs with the source. Everything after it
+# touches our AWS account and stays private.
+#
+# Note releases publish to second-moment-ai/homebrew-tap, not to this repo.
+# That is deliberate and predates the split: install.sh and `shmem upgrade`
+# fetch from the tap, so every already-installed binary keeps upgrading
+# across the repo move with no client change.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      npm_version:
+        description: 'npm package version to publish (e.g. 0.3.7)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Re-run the full suite on the exact ref being released. Branch protection
+  # does not require a PR to be up to date with main, so main can carry an
+  # untested merge combination; the tag is what ships.
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm for Trusted Publishing support (requires npm 11.5.1+)
+        run: npm install -g npm@latest
+
+      # A rerun on an existing tag builds artifacts without republishing:
+      # the release page and tap formula are immutable and already in place.
+      - name: Check if release already exists
+        id: release_exists
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -e
+          TAG="${GITHUB_REF#refs/tags/}"
+          if gh release view "$TAG" --repo second-moment-ai/homebrew-tap >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists; will build artifacts only."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Fresh release for $TAG."
+          fi
+
+      - name: Run GoReleaser (full release — fresh tag)
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: '~> v2'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          SHMEM_SEGMENT_KEY: ${{ secrets.SHMEM_SEGMENT_KEY }}
+
+      - name: Run GoReleaser (build artifacts only — rerun)
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'true'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: '~> v2'
+          args: release --clean --skip=publish,announce
+        env:
+          GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          SHMEM_SEGMENT_KEY: ${{ secrets.SHMEM_SEGMENT_KEY }}
+
+      - name: Publish shmem-opencode to npm
+        if: steps.release_exists.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        run: |
+          VERSION="${{ github.event.inputs.npm_version || '' }}"
+          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF#refs/tags/v}"; fi
+          cd packages/shmem-opencode
+          npm version --no-git-tag-version "$VERSION"
+          npm publish --access public
+
+      # Docs are built here and attached to the TAP release as an asset,
+      # rather than handed to the deploy step through a shared runner
+      # filesystem as they were pre-split. That is what lets the private
+      # deploy workflow stay source-free: it pulls the binary and the docs
+      # from the same published release, exactly as deploy/ already treats
+      # shmem — as a released artifact, not a checkout.
+      - name: Build docs bundle
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/}
+          mkdir -p /tmp/docs-staging/$VERSION /tmp/docs-staging/latest
+          go run docs/generate.go -base /docs/$VERSION/ -version $VERSION
+          cp -r docs/dist/* /tmp/docs-staging/$VERSION/
+          go run docs/generate.go -base /docs/latest/ -version $VERSION
+          cp -r docs/dist/* /tmp/docs-staging/latest/
+          go run docs/generate.go -base /docs/ -version $VERSION
+          cp -r docs/dist/* /tmp/docs-staging/
+          tar -C /tmp/docs-staging -czf /tmp/shmem-docs-$VERSION.tar.gz .
+
+      - name: Attach docs bundle to the release
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/}
+          gh release upload "$VERSION" "/tmp/shmem-docs-$VERSION.tar.gz" \
+            --repo second-moment-ai/homebrew-tap --clobber

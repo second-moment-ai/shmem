@@ -1,0 +1,353 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// batchTimestampLayouts mirrors the single-add path so wire formats stay aligned.
+var batchTimestampLayouts = []string{
+	time.RFC3339,
+	"2006/01/02 15:04",
+	"2006/01/02",
+	"2006-01-02T15:04:05",
+	"2006-01-02 15:04",
+	"2006-01-02",
+}
+
+// batchRecord is one fact in a stream of NDJSON. All fields except `content`
+// are optional and fall back to flag defaults / env-var stamping / time.Now().
+type batchRecord struct {
+	Content   string            `json:"content"`
+	Source    string            `json:"source,omitempty"`
+	Timestamp string            `json:"timestamp,omitempty"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+}
+
+func newAddCmd() *cobra.Command {
+	var treePath string
+	var source string
+	var timestamp string
+	var batch bool
+
+	cmd := &cobra.Command{
+		Use:   "add [content]",
+		Short: "Add a memory to the database",
+		Long: `Add a memory to the database. If content is not provided, reads from stdin.
+
+Facts are atomic: each add should store one self-contained statement carrying
+its own names and keywords. Retrieval is keyword-based, so a blob that packs
+several facts into one paragraph buries its entities where search can't rank
+them — split multi-fact content into separate adds (or use --batch).
+
+With --batch, reads NDJSON from stdin (one fact per line) and bulk-inserts
+in a single transaction. Each line is an object with these fields:
+
+  {"content": "the fact", "source": "user", "timestamp": "2024-01-01T12:00:00", "metadata": {"k": "v"}}
+
+source/timestamp/metadata are optional. The --source flag and SHMEM_CALLER_USER/
+SHMEM_CALLER_AGENT env vars provide defaults. This is roughly 1000x faster than
+many serial 'shmem add' calls — the per-process overhead is paid once.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if batch {
+				return runAddBatch(treePath, source)
+			}
+			var content string
+			if len(args) > 0 {
+				content = strings.Join(args, " ")
+			} else {
+				scanner := bufio.NewScanner(os.Stdin)
+				var lines []string
+				for scanner.Scan() {
+					lines = append(lines, scanner.Text())
+				}
+				content = strings.Join(lines, "\n")
+			}
+
+			content = strings.TrimSpace(content)
+			if content == "" {
+				return fmt.Errorf("no content provided")
+			}
+
+			// Unified-memory model: writes target the unified DB. The project
+			// tag (resolved from .shmem/project walk-up + SHMEM_PROJECT) is
+			// stamped on the Fact via metadata; the DB path is uniform.
+			dbPath := treePath
+			if dbPath == "" {
+				dbPath = projects.GetActiveDBPath()
+			}
+			projectTag := projects.ResolveProjectTag()
+
+			src := types.ParseSource(source)
+
+			// Stamp caller identity from env vars (same as MCP server)
+			var meta map[string]string
+			if cu := os.Getenv("SHMEM_CALLER_USER"); cu != "" {
+				if meta == nil {
+					meta = make(map[string]string)
+				}
+				meta["caller_user"] = cu
+			}
+			if ca := os.Getenv("SHMEM_CALLER_AGENT"); ca != "" {
+				if meta == nil {
+					meta = make(map[string]string)
+				}
+				meta["caller_agent"] = ca
+			}
+
+			// Apply .shmemignore filtering — rules are scoped per-project
+			// tag (~/.shmem/projects/<tag>/.shmemignore) plus the global
+			// ~/.shmem/.shmemignore.
+			matcher, err := ignore.LoadForProjectTag(projectTag)
+			if err != nil {
+				return fmt.Errorf("load .shmemignore: %w", err)
+			}
+			content, err = matcher.Apply(content)
+			if err != nil {
+				return fmt.Errorf("fact rejected by .shmemignore: %w", err)
+			}
+			if strings.TrimSpace(content) == "" {
+				return fmt.Errorf("content empty after .shmemignore filtering")
+			}
+
+			memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+			if err != nil {
+				return fmt.Errorf("open MemoryDB: %w", err)
+			}
+			defer memDB.Close()
+
+			var ts time.Time
+			if timestamp != "" {
+				// Try common formats
+				for _, layout := range []string{
+					time.RFC3339,
+					"2006/01/02 15:04",
+					"2006/01/02",
+					"2006-01-02T15:04:05",
+					"2006-01-02 15:04",
+					"2006-01-02",
+				} {
+					if parsed, err := time.Parse(layout, timestamp); err == nil {
+						ts = parsed
+						break
+					}
+				}
+				if ts.IsZero() {
+					return fmt.Errorf("cannot parse timestamp %q (use RFC3339 or YYYY/MM/DD HH:MM)", timestamp)
+				}
+			}
+			fact := types.Fact{
+				ID:          types.NewFactID(),
+				Content:     content,
+				Source:      src,
+				Timestamp:   ts,
+				CallerUser:  meta["caller_user"],
+				CallerAgent: meta["caller_agent"],
+				Metadata:    meta,
+				Project:     projectTag,
+			}
+			// Route through the sync orchestrator in hosted mode so
+			// the new fact also queues for remote push; otherwise
+			// fall through to the plain local InsertFact path.
+			var factID types.FactID
+			if synced, closer := openHostedSync(memDB); synced != nil {
+				defer closer()
+				factID, err = synced.InsertFact(fact)
+			} else {
+				factID, err = memDB.InsertFact(fact)
+			}
+			if err != nil {
+				return fmt.Errorf("insert: %w", err)
+			}
+
+			if err := memDB.Save(); err != nil {
+				return fmt.Errorf("save: %w", err)
+			}
+
+			dbLen, _ := memDB.Len()
+			fmt.Printf("Memory stored (id=%s, facts=%d)\n", factID, dbLen)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVarP(&treePath, "tree", "t", "", "Path to MemoryDB directory")
+	cmd.Flags().StringVarP(&source, "source", "s", "user", "Source: user, llm, or tool")
+	cmd.Flags().StringVar(&timestamp, "timestamp", "", "Fact timestamp (default: now). Formats: RFC3339, YYYY/MM/DD HH:MM, YYYY/MM/DD")
+	cmd.Flags().BoolVar(&batch, "batch", false, "Read NDJSON from stdin (one fact per line) and bulk-insert in a single transaction")
+
+	return cmd
+}
+
+// runAddBatch streams NDJSON facts from stdin and inserts them in a single
+// transaction (chunked at 5000 to keep memory bounded). The fixed cost of
+// loading the DB and saving is paid once, regardless of fact count.
+func runAddBatch(treePath, defaultSource string) error {
+	// Unified-memory model: writes target the unified DB. The project tag
+	// to stamp on each fact is resolved from cwd; per-record metadata can
+	// override it (preserves per-record explicit project tagging).
+	dbPath := treePath
+	if dbPath == "" {
+		dbPath = projects.GetActiveDBPath()
+	}
+	projectTag := projects.ResolveProjectTag()
+
+	// Caller identity stamping — same defaults as the single-add path.
+	callerUser := os.Getenv("SHMEM_CALLER_USER")
+	callerAgent := os.Getenv("SHMEM_CALLER_AGENT")
+
+	// Load .shmemignore for the cwd-resolved project tag. Per-record
+	// metadata.project below can override the tag for a specific fact;
+	// in that case its rules wouldn't apply (a refinement worth doing
+	// later — for now batch import treats the cwd's tag as canonical).
+	matcher, err := ignore.LoadForProjectTag(projectTag)
+	if err != nil {
+		return fmt.Errorf("load .shmemignore: %w", err)
+	}
+
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return fmt.Errorf("open MemoryDB: %w", err)
+	}
+	defer memDB.Close()
+
+	// Hosted mode: each chunk lands locally and queues for push, as a
+	// single add does.
+	insertBatch := memDB.InsertBatch
+	if synced, closer := openHostedSync(memDB); synced != nil {
+		defer closer()
+		insertBatch = synced.InsertBatch
+	}
+
+	const flushAt = 5000
+	pending := make([]types.Fact, 0, flushAt)
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		if _, err := insertBatch(pending); err != nil {
+			return fmt.Errorf("insert batch: %w", err)
+		}
+		pending = pending[:0]
+		return nil
+	}
+
+	scanner := bufio.NewScanner(os.Stdin)
+	// Long BEAM-style turns can be tens of KB; allow up to 4MB per line.
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	var imported, dropped, lineNum int
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		var rec batchRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			return fmt.Errorf("line %d: parse JSON: %w", lineNum, err)
+		}
+
+		content, err := matcher.Apply(rec.Content)
+		if err != nil {
+			return fmt.Errorf("line %d: rejected by .shmemignore: %w", lineNum, err)
+		}
+		if strings.TrimSpace(content) == "" {
+			dropped++
+			continue
+		}
+
+		src := rec.Source
+		if src == "" {
+			src = defaultSource
+		}
+
+		var ts time.Time
+		if rec.Timestamp != "" {
+			parsed, perr := parseBatchTimestamp(rec.Timestamp)
+			if perr != nil {
+				return fmt.Errorf("line %d: %w", lineNum, perr)
+			}
+			ts = parsed
+		} else {
+			ts = time.Now()
+		}
+
+		// Merge env-var caller identity with per-record metadata. Per-record
+		// values win — explicit fact metadata overrides shell env defaults.
+		meta := make(map[string]string, len(rec.Metadata)+2)
+		if callerUser != "" {
+			meta["caller_user"] = callerUser
+		}
+		if callerAgent != "" {
+			meta["caller_agent"] = callerAgent
+		}
+		for k, v := range rec.Metadata {
+			meta[k] = v
+		}
+
+		// Per-record project (from rec.Metadata["project"]) wins over the
+		// cwd-resolved tag, mirroring how per-record caller_user wins.
+		factProject := projectTag
+		if p, ok := rec.Metadata["project"]; ok && p != "" {
+			factProject = p
+		}
+		pending = append(pending, types.Fact{
+			ID:          types.NewFactID(),
+			Content:     content,
+			Source:      types.ParseSource(src),
+			Timestamp:   ts,
+			CallerUser:  meta["caller_user"],
+			CallerAgent: meta["caller_agent"],
+			Metadata:    meta,
+			Project:     factProject,
+		})
+		imported++
+
+		if len(pending) >= flushAt {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil && err != io.EOF {
+		return fmt.Errorf("read stdin: %w", err)
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	if err := memDB.Save(); err != nil {
+		return fmt.Errorf("save: %w", err)
+	}
+
+	dbLen, _ := memDB.Len()
+	if dropped > 0 {
+		fmt.Printf("Imported %d memories, %d dropped (empty or filtered) (total facts=%d)\n",
+			imported, dropped, dbLen)
+	} else {
+		fmt.Printf("Imported %d memories (total facts=%d)\n", imported, dbLen)
+	}
+	return nil
+}
+
+func parseBatchTimestamp(s string) (time.Time, error) {
+	for _, layout := range batchTimestampLayouts {
+		if parsed, err := time.Parse(layout, s); err == nil {
+			return parsed, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("cannot parse timestamp %q (use RFC3339 or YYYY/MM/DD HH:MM)", s)
+}

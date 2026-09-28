@@ -1,0 +1,1217 @@
+// Package sharing implements the share / unshare flows — the one gate
+// through which content becomes visible beyond a private store. The
+// CLI, the MCP agent tools, and the dashboard all compose these
+// functions so every surface has identical semantics: redaction at the
+// boundary, a membership placing the fact in the target project, a
+// space-log event the audience can see, and a private ledger entry.
+//
+// The shared unit is the FACT, and sharing MOVES MEMBERSHIPS, not
+// bytes: a project is a set of facts, a share adds a membership row, an
+// unshare removes it. A fact keeps one id across every database it
+// reaches — there are no copies and no origin pointers. The fact's
+// bytes replicate to a root exactly when some membership there requires
+// them, and leave when the last one does (foreign facts only; your own
+// facts are never deleted by membership changes).
+//
+// Targets are projects. A bare name ("team-memories") is a project in
+// your own root; an owner-qualified ref ("dan/team-wiki") is a project
+// in another user's root that you hold a write grant on — a co-writable
+// space. Who can READ a target is the project's grants
+// (`shmem project share`), managed separately from the act of sharing.
+//
+// Space-log events ride the data plane: each share / unshare also
+// shares a `kind=share-event` fact into the target, so the
+// audience-visible history replicates with the memberships — and an
+// unshare event doubles as the tombstone that tells pulling clients to
+// drop their local membership (see sync.ApplyShareEvents). Events carry
+// ids, counts, and actors ONLY — never content snippets: the log
+// renders snippets by joining to the live fact, so retracting a fact
+// leaves no residue in the event stream. Snippets live in the private
+// ledger, which never leaves the author's machine.
+//
+// Content is transformed only by minting facts; the boundary only
+// places or refuses. A redact/substitute share-filter hit mints the
+// cleaned content as a NEW private fact and shares that — every shared
+// fact is byte-identical to a fact in the author's store. Only
+// drop-class rules block, loudly.
+//
+// Trusted-group model: anyone with write access to a project may share
+// into it and retract ANY fact from it, not just their own. Every such
+// act is stamped with the actor's identity in the membership row and
+// the event log — attribution is the accountability mechanism.
+package sharing
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/shares"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// DefaultSpace is the project facts share into when none is named.
+const DefaultSpace = "team-memories"
+
+// Publisher carries the identity and paths a sharing flow runs under.
+type Publisher struct {
+	Root       string // shmem root
+	DBPath     string // unified DB path
+	ActorUser  string
+	ActorAgent string
+}
+
+// NewPublisher builds a Publisher from the ambient environment.
+func NewPublisher() Publisher {
+	return Publisher{
+		Root:       projects.GetShmemRoot(),
+		DBPath:     projects.GetActiveDBPath(),
+		ActorUser:  os.Getenv("SHMEM_CALLER_USER"),
+		ActorAgent: os.Getenv("SHMEM_CALLER_AGENT"),
+	}
+}
+
+// Result reports what a share/unshare did.
+type Result struct {
+	FactIDs []string // fact ids the act covered
+	Snippet string   // first line of the first fact, for display
+	Target  string   // project ref the action applied to
+	// LedgerEntries has one row per fact (per-fact rows keep unshare
+	// of a single span member exact).
+	LedgerEntries []shares.Entry
+	// RedactionNotes lists per-fact "redacted: <old-id> → <new-id>"
+	// substitutions the share filters performed.
+	RedactionNotes []string
+	// GrantWarning is set when the target is an own project with no
+	// group grants — the share succeeded but nobody can read it yet.
+	GrantWarning string
+	// RemainsIn lists other grant-bearing projects a just-unshared
+	// fact still belongs to — the retraction warning that the content
+	// is still visible elsewhere.
+	RemainsIn []string
+}
+
+// Share places a span of facts into one target project: redaction pass
+// (redact/substitute mint cleaned private facts and place those; drop
+// blocks), membership conflict check, project ensure (own targets),
+// membership rows + a space-log event, ledger entries.
+//
+// Foreign targets (owner/name) write directly to the owner's root over
+// the remote — gated server-side by a write grant, arbitrated under the
+// server's write lock — and fail loudly when the remote is unreachable:
+// a share is a speech act, not a queued eventuality.
+func (p Publisher) Share(factIDs []string, target string) (Result, error) {
+	if target == "" {
+		return Result{}, fmt.Errorf("a target project is required")
+	}
+	if len(factIDs) == 0 {
+		return Result{}, fmt.Errorf("nothing to share: no fact ids given")
+	}
+	_, projectName, isForeign := permissions.ParseProjectRef(target)
+
+	srcFacts, err := p.getFacts(factIDs)
+	if err != nil {
+		return Result{}, err
+	}
+
+	// Redaction at the trust boundary: transformations mint new private
+	// facts; the boundary itself only places or refuses. Phase 1 only
+	// evaluates the filters — drop rules block BEFORE anything is
+	// minted, so an aborted share leaves no residue.
+	filtered, err := p.evalShareFilters(srcFacts, projectName)
+	if err != nil {
+		return Result{}, err
+	}
+
+	// Conflict checks run on the SOURCE ids: an unredacted re-share is
+	// caught by the membership check (own targets); a redacted source
+	// mints a fresh id every time, so its dedup anchor is the ledger —
+	// an active publish entry recording this source into this target.
+	if !isForeign {
+		if err := p.checkOwnConflict(projectName, "share", factIDs); err != nil {
+			return Result{}, err
+		}
+	}
+	if err := p.checkRedactedConflict(srcFacts, target); err != nil {
+		return Result{}, err
+	}
+
+	// Phase 2: mint the cleaned facts.
+	outgoing, redactedFrom, redactionNotes, err := p.mintFiltered(srcFacts, filtered)
+	if err != nil {
+		return Result{}, err
+	}
+
+	ids := make([]string, len(outgoing))
+	for i, f := range outgoing {
+		ids[i] = string(f.ID)
+	}
+	snippet := factSnippet(outgoing[0])
+	eventFact := p.buildEventFact("share", ids)
+
+	grantWarning := ""
+	if isForeign {
+		if err := p.shareRemote(target, outgoing, eventFact); err != nil {
+			return Result{}, fmt.Errorf("share to %s: %w", target, err)
+		}
+		// Mirror the placement locally under the full ref so scoping
+		// and `share show` see it immediately (the sweep would add it
+		// on the next pull anyway; AddMembership is idempotent).
+		p.withLocalDB(func(memDB *db.MemoryDB) {
+			for _, id := range ids {
+				_, _ = memDB.Store.AddMembership(types.FactID(id), target, p.ActorUser, time.Time{})
+			}
+		})
+	} else {
+		if err := p.ensureOwnProject(projectName); err != nil {
+			return Result{}, err
+		}
+		if err := p.shareOwn(projectName, ids, eventFact); err != nil {
+			return Result{}, err
+		}
+		grantWarning = p.grantWarningFor(projectName)
+	}
+
+	var entries []shares.Entry
+	for i, id := range ids {
+		refs := map[string]string{"snippet": factSnippet(outgoing[i]), "span_head": ids[0], "event": string(eventFact.ID)}
+		if src := redactedFrom[id]; src != "" {
+			// The dedup anchor for redacted shares: which SOURCE this
+			// minted fact stands in for (private, ledger-only).
+			refs["redacted_source"] = src
+		}
+		entry, err := shares.AppendUnder(p.Root, shares.Entry{
+			ActorUser:  p.ActorUser,
+			ActorAgent: p.ActorAgent,
+			Action:     shares.ActionPublish,
+			Unit:       shares.UnitFact,
+			Selector:   id,
+			Target:     target,
+			SourceIDs:  ids,
+			Refs:       refs,
+			Note:       strings.Join(redactionNotes, "; "),
+		})
+		if err != nil {
+			return Result{}, fmt.Errorf("shared but ledger write failed: %w", err)
+		}
+		entries = append(entries, entry)
+	}
+
+	return Result{
+		FactIDs: ids, Snippet: snippet, Target: target,
+		LedgerEntries: entries, RedactionNotes: redactionNotes,
+		GrantWarning: grantWarning,
+	}, nil
+}
+
+// Unshare retracts facts from one target: removes the memberships
+// (loudly conflicting when already gone), shares an unshare event (the
+// tombstone) into the target so pulling clients drop their local
+// memberships, refcounts foreign orphans, and records each retraction
+// in the private ledger. Any writer may retract any fact in the space
+// (trusted-group model) — the act is attributed.
+func (p Publisher) Unshare(factIDs []string, target string) (Result, error) {
+	if target == "" {
+		return Result{}, fmt.Errorf("a target project is required")
+	}
+	if len(factIDs) == 0 {
+		return Result{}, fmt.Errorf("nothing to unshare: no fact ids given")
+	}
+	_, projectName, isForeign := permissions.ParseProjectRef(target)
+
+	// Snippets for the private ledger, captured before any deletion.
+	// Facts already gone from this store (a foreign author's fact we
+	// never pulled) just have no snippet.
+	snippets := map[string]string{}
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		for _, id := range factIDs {
+			if f, err := memDB.Store.Get(types.FactID(id)); err == nil && f != nil {
+				snippets[id] = factSnippet(*f)
+			}
+		}
+	})
+
+	eventFact := p.buildEventFact("unshare", factIDs)
+
+	if isForeign {
+		if err := p.unshareRemote(target, factIDs, eventFact); err != nil {
+			return Result{}, fmt.Errorf("unshare from %s: %w", target, err)
+		}
+		p.withLocalDB(func(memDB *db.MemoryDB) {
+			for _, id := range factIDs {
+				if ok, _ := memDB.Store.RemoveMembership(types.FactID(id), target); ok {
+					_, _ = memDB.Store.DeleteIfOrphanReplica(types.FactID(id))
+				}
+			}
+			memDB.Save()
+		})
+	} else {
+		if err := p.checkOwnConflict(projectName, "unshare", factIDs); err != nil {
+			return Result{}, err
+		}
+		if err := p.unshareOwn(projectName, factIDs, eventFact); err != nil {
+			return Result{}, err
+		}
+	}
+
+	remains := p.remainingGrantedSpaces(factIDs, target)
+
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return Result{}, err
+	}
+	defer ledger.Close()
+	var entries []shares.Entry
+	for _, id := range factIDs {
+		refs := map[string]string{"event": string(eventFact.ID)}
+		if sn := snippets[id]; sn != "" {
+			refs["snippet"] = sn
+		}
+		entry, err := ledger.Append(shares.Entry{
+			ActorUser:  p.ActorUser,
+			ActorAgent: p.ActorAgent,
+			Action:     shares.ActionRevoke,
+			Unit:       shares.UnitFact,
+			Selector:   id,
+			Target:     target,
+			Refs:       refs,
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		entries = append(entries, entry)
+	}
+
+	snippet := ""
+	if len(factIDs) > 0 {
+		snippet = snippets[factIDs[0]]
+	}
+	return Result{
+		FactIDs: factIDs, Snippet: snippet, Target: target,
+		LedgerEntries: entries, RemainsIn: remains,
+	}, nil
+}
+
+// SharesOf answers "where is this fact currently shared?" directly
+// from the memberships relation — live state, not ledger replay. Only
+// grant-bearing own projects and foreign refs count as shared; a
+// membership in an unshared own project is just organization.
+func (p Publisher) SharesOf(factID string) ([]store.Membership, error) {
+	shared, err := p.sharesOfAll([]string{factID})
+	return shared[factID], err
+}
+
+// sharesOfAll is SharesOf for many facts over one database connection,
+// checking each distinct project's grants once — bulk callers (delete,
+// unshare of a large span) would otherwise pay a DB open per fact.
+func (p Publisher) sharesOfAll(factIDs []string) (map[string][]store.Membership, error) {
+	out := make(map[string][]store.Membership, len(factIDs))
+	shared := map[string]bool{}
+	var oerr error
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		for _, id := range factIDs {
+			ms, err := memDB.Store.MembershipsOf(types.FactID(id))
+			if err != nil {
+				oerr = err
+				return
+			}
+			for _, m := range ms {
+				isShared, seen := shared[m.Project]
+				if !seen {
+					isShared = p.isSharedSpace(m.Project)
+					shared[m.Project] = isShared
+				}
+				if isShared {
+					out[id] = append(out[id], m)
+				}
+			}
+		}
+	})
+	return out, oerr
+}
+
+// isSharedSpace reports whether a project name is an audience-bearing
+// space: a foreign ref (owner/name), or an own project with at least
+// one group grant.
+func (p Publisher) isSharedSpace(name string) bool {
+	if _, _, isForeign := permissions.ParseProjectRef(name); isForeign {
+		return true
+	}
+	projectPath, err := projects.GetProjectPath(name)
+	if err != nil {
+		return false
+	}
+	pp, err := permissions.LoadProjectPermissions(projectPath)
+	return err == nil && pp != nil && len(pp.Grants) > 0
+}
+
+// remainingGrantedSpaces lists the audience-bearing spaces the facts
+// still belong to after an unshare from `except` — the "still visible
+// elsewhere" warning.
+func (p Publisher) remainingGrantedSpaces(factIDs []string, except string) []string {
+	byFact, err := p.sharesOfAll(factIDs)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, id := range factIDs {
+		for _, m := range byFact[id] {
+			if m.Project == except || seen[m.Project] {
+				continue
+			}
+			seen[m.Project] = true
+			out = append(out, m.Project)
+		}
+	}
+	return out
+}
+
+// checkOwnConflict enforces loud, reject-the-second-writer semantics
+// against the local memberships relation — authoritative for own
+// targets (racing foreign writers are arbitrated server-side).
+func (p Publisher) checkOwnConflict(projectName, event string, ids []string) error {
+	var cerr error
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		for _, id := range ids {
+			ms, err := memDB.Store.MembershipsOf(types.FactID(id))
+			if err != nil {
+				cerr = err
+				return
+			}
+			member := false
+			for _, m := range ms {
+				if m.Project == projectName {
+					member = true
+					break
+				}
+			}
+			switch event {
+			case "share":
+				if member {
+					cerr = fmt.Errorf("%s is already shared to %s (unshare it first to retract-and-replace)", id, projectName)
+					return
+				}
+			case "unshare":
+				if !member {
+					cerr = fmt.Errorf("%s is not in %s (already retracted?)", id, projectName)
+					return
+				}
+			}
+		}
+	})
+	return cerr
+}
+
+// isAlreadyShared / isAlreadyGone recognize the remote's idempotent
+// end-state conflicts (mirroring the mcpserver add_membership /
+// remove_membership conflict text). The per-id remote loops below are
+// not transactional: a mid-loop failure leaves earlier ids already
+// placed (or removed) on the remote while the local write never runs, so
+// a naive retry would hit a permanent "already shared" / "already gone"
+// wall on exactly those ids and could never finish. Tolerating the
+// idempotent end-state lets the retry resume to completion. This does
+// not mask a same-root race — that's still caught loudly by the local
+// AddMembership/RemoveMembership !ok checks, which run against state the
+// retry has not yet touched.
+func isAlreadyShared(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "is already in project")
+}
+
+func isAlreadyGone(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "is not in project")
+}
+
+// shareOwn applies a share to an own target: local membership rows +
+// the event fact, mirrored to the hosted root when a remote is
+// configured. The mirror is loud — in hosted mode a share without the
+// server is a share without its audience.
+func (p Publisher) shareOwn(projectName string, ids []string, eventFact types.Fact) error {
+	// Server first when hosted: it holds the write lock that arbitrates
+	// your own machines racing each other.
+	if r, ok := defaultRemote(); ok {
+		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
+		if err != nil {
+			return err
+		}
+		defer cancel()
+		defer conn.Close()
+		facts, gerr := p.getFacts(ids)
+		if gerr != nil {
+			return gerr
+		}
+		for i, id := range ids {
+			f := facts[i]
+			// Tolerate an id this loop already placed on a prior attempt
+			// so a retry after a mid-loop failure can finish.
+			if err := conn.AddMembership(ctx, types.FactID(id), projectName, &f); err != nil && !isAlreadyShared(err) {
+				return err
+			}
+		}
+		ev := eventFact
+		if err := conn.AddMembership(ctx, eventFact.ID, projectName, &ev); err != nil {
+			return err
+		}
+	}
+	var serr error
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		for _, id := range ids {
+			added, err := memDB.Store.AddMembership(types.FactID(id), projectName, p.ActorUser, time.Time{})
+			if err != nil {
+				serr = err
+				return
+			}
+			if !added {
+				// A concurrent share won the race between the conflict
+				// check and this write. Loud, per doctrine — a silent
+				// no-op would still ledger and announce a share that
+				// changed nothing.
+				serr = fmt.Errorf("%s is already shared to %s (a concurrent share got there first)", id, projectName)
+				return
+			}
+		}
+		ev := p.stampEventOwner(eventFact)
+		ev.Project = projectName
+		if _, err := memDB.InsertFact(ev); err != nil {
+			serr = fmt.Errorf("share event: %w", err)
+			return
+		}
+		serr = memDB.Save()
+	})
+	return serr
+}
+
+// unshareOwn applies an unshare to an own target, mirroring to the
+// hosted root first when configured (same loud contract as shareOwn).
+func (p Publisher) unshareOwn(projectName string, ids []string, eventFact types.Fact) error {
+	if r, ok := defaultRemote(); ok {
+		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
+		if err != nil {
+			return err
+		}
+		defer cancel()
+		defer conn.Close()
+		for _, id := range ids {
+			// Tolerate an id this loop already removed on a prior attempt
+			// so a retry after a mid-loop failure can finish.
+			if err := conn.RemoveMembership(ctx, types.FactID(id), projectName); err != nil && !isAlreadyGone(err) {
+				return err
+			}
+		}
+		ev := eventFact
+		if err := conn.AddMembership(ctx, eventFact.ID, projectName, &ev); err != nil {
+			return err
+		}
+	}
+	var serr error
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		for _, id := range ids {
+			ok, err := memDB.Store.RemoveMembership(types.FactID(id), projectName)
+			if err != nil {
+				serr = err
+				return
+			}
+			if !ok {
+				serr = fmt.Errorf("%s is not in %s (a concurrent retraction got there first?)", id, projectName)
+				return
+			}
+			_, _ = memDB.Store.DeleteIfOrphanReplica(types.FactID(id))
+		}
+		ev := p.stampEventOwner(eventFact)
+		ev.Project = projectName
+		if _, err := memDB.InsertFact(ev); err != nil {
+			serr = fmt.Errorf("unshare event: %w", err)
+			return
+		}
+		serr = memDB.Save()
+	})
+	return serr
+}
+
+// shareRemote places facts into a foreign target over the default
+// remote — the co-writable-space path. Deliberately NOT routed through
+// the sync queue: a share is a speech act, so an unreachable remote is
+// a loud immediate failure, never a silent later delivery. The server
+// enforces the write grant and arbitrates conflicts under its lock.
+func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact types.Fact) error {
+	r, ok := defaultRemote()
+	if !ok {
+		return fmt.Errorf("target %q lives in another user's root, which needs a configured remote (shmem remote add)", target)
+	}
+	conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	defer conn.Close()
+
+	for i := range outgoing {
+		f := outgoing[i]
+		// Provenance stays author-side: distilled_from names private
+		// facts and never travels — only the count does.
+		f.Metadata = wireMetadata(f.Metadata)
+		// Tolerate an id this loop already placed on a prior attempt so a
+		// retry after a mid-loop failure can finish.
+		if err := conn.AddMembership(ctx, f.ID, target, &f); err != nil && !isAlreadyShared(err) {
+			return enrichUnknownTarget(ctx, conn, target, err)
+		}
+	}
+	ev := eventFact
+	if err := conn.AddMembership(ctx, eventFact.ID, target, &ev); err != nil {
+		return enrichUnknownTarget(ctx, conn, target, err)
+	}
+	return nil
+}
+
+// enrichUnknownTarget decorates a remote share rejection with the
+// resolvable spelling when the failure looks like a target the server
+// doesn't know: the raw rejection names only the unknown identity
+// ("unknown user \"dan\""), and the reachable form is undiscoverable
+// from the error alone. Anything that isn't an identity/permission
+// rejection — or a target the listing confirms — passes through
+// untouched.
+func enrichUnknownTarget(ctx context.Context, conn *remotedb.RemoteMemoryDB, target string, err error) error {
+	if !isTargetIdentityErr(err) {
+		return err
+	}
+	refs, lerr := conn.ListSharedProjects(ctx)
+	if lerr != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if ref == target {
+			return err // the target exists; the rejection is something else
+		}
+	}
+	owner, name, _ := permissions.ParseProjectRef(target)
+	chk := TargetCheck{Suggestion: suggestRef(refs, owner, name), Reachable: refs}
+	return fmt.Errorf("%w\n  target %q is unknown on the remote — %s", err, target, chk.Hint())
+}
+
+func isTargetIdentityErr(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unknown user") ||
+		strings.Contains(msg, "permission denied") ||
+		strings.Contains(msg, "not found")
+}
+
+// wireMetadata renders the metadata that may accompany a fact into
+// ANOTHER user's root: private provenance (distilled_from) becomes a
+// count; local markers are dropped by the wire client's strip list.
+func wireMetadata(meta map[string]string) map[string]string {
+	if len(meta) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(meta))
+	for k, v := range meta {
+		if k == "distilled_from" {
+			out["distilled_count"] = strconv.Itoa(len(strings.Split(v, ",")))
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// unshareRemote removes memberships from a foreign target and shares
+// the unshare event (the tombstone) there. Same loud-failure contract
+// as shareRemote.
+func (p Publisher) unshareRemote(target string, ids []string, eventFact types.Fact) error {
+	r, ok := defaultRemote()
+	if !ok {
+		return fmt.Errorf("target %q lives in another user's root, which needs a configured remote", target)
+	}
+	conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	defer conn.Close()
+
+	for _, id := range ids {
+		// Tolerate an id this loop already removed on a prior attempt so a
+		// retry after a mid-loop failure can finish.
+		if err := conn.RemoveMembership(ctx, types.FactID(id), target); err != nil && !isAlreadyGone(err) {
+			return err
+		}
+	}
+	ev := eventFact
+	return conn.AddMembership(ctx, eventFact.ID, target, &ev)
+}
+
+// PreviewShip reports what sharing these facts to target would actually
+// publish, applying the same share-filters as Share but WITHOUT minting
+// or persisting anything: redact/substitute rewrites appear in the
+// returned content, and a fact a drop rule would block is returned in
+// dropped rather than shipped. It backs `share show`'s "exact content"
+// preview, so a redaction rule can't make the preview diverge from what
+// actually goes out. Unlike evalShareFilters (which fails closed on the
+// first drop), it collects every drop so the reviewer sees the full
+// picture.
+func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []types.Fact, dropped []string, err error) {
+	_, projectName, _ := permissions.ParseProjectRef(target)
+	matcher, err := ignore.LoadForProjectTag(projectName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
+	}
+	for _, f := range facts {
+		filtered, ferr := matcher.Apply(f.Content)
+		if ferr != nil {
+			dropped = append(dropped, string(f.ID))
+			continue
+		}
+		g := f
+		g.Content = filtered
+		shipped = append(shipped, g)
+	}
+	return shipped, dropped, nil
+}
+
+// evalShareFilters runs the sharer's redaction rules over the span
+// WITHOUT side effects: it returns the post-filter content per source
+// fact. A drop-class hit blocks the whole share (fail closed) — and so
+// does a failure to LOAD the rules: unreadable filters must never mean
+// unfiltered sharing.
+func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) ([]string, error) {
+	matcher, err := ignore.LoadForProjectTag(projectName)
+	if err != nil {
+		return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
+	}
+	out := make([]string, len(srcFacts))
+	for i, f := range srcFacts {
+		filtered, ferr := matcher.Apply(f.Content)
+		if ferr != nil {
+			return nil, fmt.Errorf("share blocked by a drop rule (%v) on %s — nothing was shared", ferr, f.ID)
+		}
+		out[i] = filtered
+	}
+	return out, nil
+}
+
+// mintFiltered mints a NEW private fact for every source whose content
+// the filters changed — the cleaned fact is what's placed, the true
+// capture stays private, and byte-identity between shared facts and
+// local facts holds. Returns the outgoing span, a minted-id → source-id
+// map, and human-readable notes.
+func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]types.Fact, map[string]string, []string, error) {
+	var outgoing []types.Fact
+	redactedFrom := map[string]string{}
+	var notes []string
+	for i, f := range srcFacts {
+		if filtered[i] == f.Content {
+			outgoing = append(outgoing, f)
+			continue
+		}
+		redacted := types.Fact{
+			ID:         types.NewFactID(),
+			Content:    filtered[i],
+			Source:     f.Source,
+			Timestamp:  time.Now(),
+			CallerUser: p.ActorUser,
+			Metadata:   map[string]string{"redacted_by": "share-filter"},
+		}
+		if df := f.Metadata["distilled_from"]; df != "" {
+			redacted.Metadata["distilled_from"] = df
+		}
+		if err := p.insertLocal(redacted); err != nil {
+			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)
+		}
+		redactedFrom[string(redacted.ID)] = string(f.ID)
+		notes = append(notes, fmt.Sprintf("redacted: %s → %s", f.ID, redacted.ID))
+		outgoing = append(outgoing, redacted)
+	}
+	return outgoing, redactedFrom, notes, nil
+}
+
+// checkRedactedConflict rejects re-sharing a source fact whose cleaned
+// stand-in is already actively shared to the target. Redacted shares
+// mint a fresh id per share, so the source id never gains a membership —
+// checkOwnConflict can't see them, and the ledger's redacted_source refs
+// are the only dedup anchor.
+//
+// This runs over EVERY source id regardless of whether THIS share
+// redacts. Keying it on the current call's redaction outcome missed the
+// redact-then-unredact case: a fact shared redacted (stand-in F2 gets
+// the membership, ledger records redacted_source=F), whose .shmemignore
+// rule is then edited away, re-shared unredacted — checkOwnConflict sees
+// no membership on F, and a redaction-gated check would skip entirely,
+// so the raw content lands in the target alongside its own live redacted
+// stand-in, defeating the redaction. Anchoring on the ledger's
+// redacted_source for all sources closes that gap.
+func (p Publisher) checkRedactedConflict(srcFacts []types.Fact, target string) error {
+	sources := make(map[string]bool, len(srcFacts))
+	for _, f := range srcFacts {
+		sources[string(f.ID)] = true
+	}
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return err
+	}
+	active, err := ledger.ActiveShares()
+	ledger.Close()
+	if err != nil {
+		return err
+	}
+	for _, e := range active {
+		if e.Unit != shares.UnitFact || e.Target != target {
+			continue
+		}
+		if src := e.Refs["redacted_source"]; src != "" && sources[src] {
+			return fmt.Errorf("%s is already shared to %s (as its redacted stand-in %s) — unshare it first to retract-and-replace", src, target, e.Selector)
+		}
+	}
+	return nil
+}
+
+// buildEventFact renders a space-log event as a fact. Events carry only
+// ids, counts, and the actor — NEVER content snippets: the log joins to
+// the live fact for display, so retraction leaves no residue here.
+func (p Publisher) buildEventFact(event string, factIDs []string) types.Fact {
+	// OwnerUser stays empty here: the wire copy is canonicalized
+	// against the live account by the push path (canonicalAuthor), and
+	// a pre-stamped cached account that has drifted from the token's
+	// live identity would read as someone else's fact and fail the
+	// server's self-attribution check. Only the locally-inserted copy
+	// needs the stamp — see stampEventOwner.
+	return EventFact(event, p.ActorUser, factIDs)
+}
+
+// EventFact renders a space-log event (event "share" or "unshare") as
+// a fact, attributed to actor. It is the one wire format for events:
+// clients write it through the share flows, and the server writes it
+// in-process when a delete retracts facts from a shared space, so every
+// subscriber's sweep (sync.ApplyShareEvents) consumes both the same way.
+// The fact carries no project; the writer places it in the space.
+func EventFact(event, actor string, factIDs []string) types.Fact {
+	content := fmt.Sprintf("[share-event] %s %d fact(s) by %s", event, len(factIDs), actor)
+	meta := map[string]string{
+		"kind":     "share-event",
+		"event":    event,
+		"fact_ids": strings.Join(factIDs, ","),
+		"count":    strconv.Itoa(len(factIDs)),
+		"actor":    actor,
+	}
+	return types.Fact{
+		ID:         types.NewFactID(),
+		Content:    content,
+		Source:     types.SourceTool,
+		Timestamp:  time.Now(),
+		CallerUser: actor,
+		Metadata:   meta,
+	}
+}
+
+// stampEventOwner sets the canonical owner on the locally-inserted
+// copy of an event fact. The insert happens on the raw MemoryDB inside
+// withLocalDB — it cannot go through sync.InsertFact (the share flow
+// places the fact remotely itself, server-first, into the target
+// project), so without this stamp the store's writer-is-owner fallback
+// mints one device-owned fact per share. Empty (local-only mode, or an
+// account never learned) keeps that fallback.
+func (p Publisher) stampEventOwner(f types.Fact) types.Fact {
+	if f.OwnerUser == "" {
+		f.OwnerUser = sync.CachedAccount("")
+	}
+	return f
+}
+
+// MintFact writes one new fact into the local store (through hosted
+// sync when configured, so the mint reaches the user's own server
+// root). project is the fact's initial membership ("" = default);
+// metadata carries markers like distilled_from. Returns the new id.
+func (p Publisher) MintFact(content, project string, metadata map[string]string) (types.FactID, error) {
+	f := types.Fact{
+		ID:         types.NewFactID(),
+		Content:    content,
+		Source:     types.SourceLLM,
+		Timestamp:  time.Now(),
+		CallerUser: p.ActorUser,
+		Project:    project,
+		Metadata:   metadata,
+	}
+	if err := p.insertLocal(f); err != nil {
+		return "", err
+	}
+	return f.ID, nil
+}
+
+// LoadFacts loads facts by id from the local store, erroring on any
+// missing id. Exported for CLI/tool surfaces that render before
+// sharing.
+func (p Publisher) LoadFacts(ids []string) ([]types.Fact, error) {
+	return p.getFacts(ids)
+}
+
+// Snippet renders a short one-line handle for a fact. Exported for
+// display surfaces.
+func Snippet(f types.Fact) string { return factSnippet(f) }
+
+// SpanOf resolves the full span a fact was shared with into a target:
+// the ledger's publish entry records its SourceIDs. Only span members
+// still in the target are returned (some may already be individually
+// unshared). Falls back to just the fact itself — half a story is
+// worse than none, so retraction surfaces default to the whole span.
+func (p Publisher) SpanOf(factID, target string) []string {
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return []string{factID}
+	}
+	entries, err := ledger.List(shares.Filter{Unit: shares.UnitFact, Selector: factID, Target: target, Action: shares.ActionPublish, Limit: 1})
+	ledger.Close()
+	if err != nil || len(entries) == 0 || len(entries[0].SourceIDs) <= 1 {
+		return []string{factID}
+	}
+	var ids []string
+	for _, id := range entries[0].SourceIDs {
+		ms, merr := p.SharesOf(id)
+		if merr != nil {
+			continue
+		}
+		for _, m := range ms {
+			if m.Project == target {
+				ids = append(ids, id)
+				break
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return []string{factID}
+	}
+	return ids
+}
+
+// getFacts loads facts by id from the local store, erroring on any
+// missing id.
+func (p Publisher) getFacts(ids []string) ([]types.Fact, error) {
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer memDB.Close()
+	factIDs := make([]types.FactID, len(ids))
+	for i, s := range ids {
+		factIDs[i] = types.FactID(s)
+	}
+	facts, err := memDB.Store.GetMany(factIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(facts) != len(ids) {
+		return nil, fmt.Errorf("resolved %d of %d facts — check the ids with 'shmem share' (status); for a nomination id (n-…) use 'shmem share show <n-id>'", len(facts), len(ids))
+	}
+	// GetMany may reorder; restore the caller's order so redaction
+	// notes and ledger snippets line up.
+	byID := make(map[types.FactID]types.Fact, len(facts))
+	for _, f := range facts {
+		byID[f.ID] = f
+	}
+	ordered := make([]types.Fact, len(ids))
+	for i, id := range factIDs {
+		ordered[i] = byID[id]
+	}
+	return ordered, nil
+}
+
+// withLocalDB opens the local db, runs fn, and closes. Errors opening
+// are swallowed — callers that need them use getFacts/insertLocal.
+func (p Publisher) withLocalDB(fn func(*db.MemoryDB)) {
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return
+	}
+	defer memDB.Close()
+	fn(memDB)
+}
+
+// insertLocal inserts one fact through the hosted sync layer when a
+// default remote is configured (so the mint reaches the user's own
+// server root), else plain local insert.
+func (p Publisher) insertLocal(f types.Fact) error {
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return err
+	}
+	defer memDB.Close()
+	if synced, closer := sync.OpenHosted(memDB, ""); synced != nil {
+		defer closer()
+		if _, err := synced.InsertFact(f); err != nil {
+			return err
+		}
+	} else if _, err := memDB.InsertFact(f); err != nil {
+		return err
+	}
+	return memDB.Save()
+}
+
+// ensureOwnProject creates an own target project when missing —
+// locally always, and on the default remote when hosted mode is
+// configured (cross-user readers need the project directory to exist
+// for the permission check). It never grants access: who can read the
+// project is a separate, deliberate act (`shmem project share`).
+func (p Publisher) ensureOwnProject(name string) error {
+	if _, err := projects.CreateProject(name, "Shared space"); err != nil &&
+		!strings.Contains(err.Error(), "already exists") {
+		return fmt.Errorf("create project %q: %w", name, err)
+	}
+	if r, ok := defaultRemote(); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = remotedb.CallToolOnce(ctx, r.URL, r.Token, "create_project", map[string]any{
+			"name": name, "description": "Shared space",
+		})
+	}
+	return nil
+}
+
+// grantWarningFor reports when an own target has no group grants —
+// the share worked, but no one can read it until the owner grants
+// access. Local mode reads .permissions.json; hosted mode asks the
+// server (best-effort: no answer, no warning).
+func (p Publisher) grantWarningFor(projectName string) string {
+	warning := fmt.Sprintf("no one has been granted access to %q yet — add readers with: shmem project share %s -g <owner/group> -p r (rw to let them share into it too)",
+		projectName, projectName)
+
+	// The local permissions file is authoritative in local mode and a
+	// maintained mirror in hosted mode (project share/unshare keep it in
+	// sync), so check it first — no wire call, and no coupling to the
+	// remote project_info tool's display text across a version-skewed
+	// client/server pair.
+	if projectPath, err := projects.GetProjectPath(projectName); err == nil {
+		if pp, err := permissions.LoadProjectPermissions(projectPath); err == nil && pp != nil && len(pp.Grants) > 0 {
+			return ""
+		}
+	}
+	if r, ok := defaultRemote(); ok {
+		// The mirror can be missing (grant made from another machine):
+		// fall back to asking the server, staying quiet when the answer
+		// is unparseable rather than nagging wrongly.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		out, err := remotedb.CallToolOnce(ctx, r.URL, r.Token, "project_info", map[string]any{"name": projectName})
+		if err != nil {
+			return ""
+		}
+		if strings.Contains(out, "shared: group=") {
+			return ""
+		}
+	}
+	return warning
+}
+
+// factSnippet renders a short one-line handle for a fact: its first
+// line, truncated.
+func factSnippet(f types.Fact) string {
+	line := f.Content
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.TrimSpace(strings.TrimLeft(line, "# "))
+	r := []rune(line)
+	if len(r) > 80 {
+		return string(r[:79]) + "…"
+	}
+	return line
+}
+
+// NormalizeGroup renders a group reference for ledger project-grant
+// entries ("group:owner/name").
+func NormalizeGroup(s string) string {
+	if strings.HasPrefix(s, "group:") {
+		return s
+	}
+	return "group:" + s
+}
+
+// dialRemote opens a session against a remote with the standard share
+// budget. Callers must cancel and Close.
+//
+// authorStamp is the local author identity this connection may
+// canonicalize to the account identity — and only that one, so
+// re-sharing a fact someone else authored cannot rewrite its author.
+func dialRemote(r remotes.Remote, authorStamp string) (*remotedb.RemoteMemoryDB, context.Context, context.CancelFunc, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	conn, err := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token, AuthorStamp: authorStamp})
+	if err != nil {
+		cancel()
+		return nil, nil, nil, fmt.Errorf("connect to remote: %w", err)
+	}
+	return conn, ctx, cancel, nil
+}
+
+// --- Read surfaces: one implementation the CLI and the MCP tools
+// both render, so the log and visibility views can't drift. ---
+
+// LogEntry is one row of the shared-fact history — a share or unshare
+// event, joined to the LIVE fact for its snippet (a retracted fact
+// renders "(retracted)", leaving no content residue).
+type LogEntry struct {
+	When    time.Time `json:"when"`
+	Actor   string    `json:"actor"`
+	Event   string    `json:"event"` // share | unshare
+	FactID  string    `json:"fact_id"`
+	FactIDs []string  `json:"fact_ids,omitempty"` // the full span
+	Count   string    `json:"count,omitempty"`
+	Target  string    `json:"target"`
+	Snippet string    `json:"snippet"`
+	Private bool      `json:"private,omitempty"` // a local-only judgment (discard)
+}
+
+// ShareLog returns the history of shared facts across every space held
+// locally (own and swept), newest first. project filters to one space;
+// includePrivate folds in the private ledger's discard judgments (which
+// never leave this machine). Events carry ids only — snippets are
+// joined from the live fact here, so retraction leaves no residue.
+func (p Publisher) ShareLog(project string, includePrivate bool) ([]LogEntry, error) {
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return nil, err
+	}
+	facts, err := memDB.Store.All()
+	memDB.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	live := make(map[string]types.Fact, len(facts))
+	for _, f := range facts {
+		live[string(f.ID)] = f
+	}
+	snippet := func(id string) string {
+		if f, ok := live[id]; ok {
+			return factSnippet(f)
+		}
+		return "(retracted)"
+	}
+
+	var out []LogEntry
+	for _, f := range facts {
+		if f.Metadata["kind"] != "share-event" {
+			continue
+		}
+		if project != "" && f.Project != project {
+			continue
+		}
+		ids := splitFactIDs(f.Metadata["fact_ids"])
+		head := ""
+		if len(ids) > 0 {
+			head = ids[0]
+		}
+		out = append(out, LogEntry{
+			When: f.Timestamp, Actor: f.Metadata["actor"], Event: f.Metadata["event"],
+			FactID: head, FactIDs: ids, Count: f.Metadata["count"], Target: f.Project,
+			Snippet: snippet(head),
+		})
+	}
+
+	if includePrivate {
+		if ledger, lerr := shares.Open(p.Root); lerr == nil {
+			if entries, eerr := ledger.List(shares.Filter{Action: shares.ActionNominationDiscard}); eerr == nil {
+				for _, e := range entries {
+					out = append(out, LogEntry{
+						When: e.Timestamp, Actor: e.ActorUser, Event: "discard",
+						FactID: e.Selector, Snippet: e.Refs["title"], Private: true,
+					})
+				}
+			}
+			ledger.Close()
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].When.After(out[j].When) })
+	return out, nil
+}
+
+// Placement is one audience-bearing membership of a fact: the space it
+// sits in, who can read it there (grants), and who placed it when.
+type Placement struct {
+	Project  string    `json:"project"`
+	Audience []string  `json:"audience,omitempty"` // group (perms) entries; empty for foreign refs
+	Actor    string    `json:"actor"`
+	TS       time.Time `json:"ts"`
+}
+
+// Visibility answers "where is this fact visible right now" — computed
+// live from the memberships relation joined with each project's grants,
+// never replayed from history.
+type Visibility struct {
+	FactID     string      `json:"fact_id"`
+	Snippet    string      `json:"snippet"`
+	Content    string      `json:"content"` // the fact's full body, for review alongside where it's visible
+	Placements []Placement `json:"placements"`
+}
+
+// VisibilityOf resolves a fact's current audience-bearing placements.
+func (p Publisher) VisibilityOf(factID string) (Visibility, error) {
+	v := Visibility{FactID: factID}
+	facts, err := p.LoadFacts([]string{factID})
+	if err != nil {
+		return v, err
+	}
+	v.Snippet = factSnippet(facts[0])
+	v.Content = facts[0].Content
+	memberships, err := p.SharesOf(factID)
+	if err != nil {
+		return v, err
+	}
+	for _, m := range memberships {
+		v.Placements = append(v.Placements, Placement{
+			Project: m.Project, Audience: AudienceOf(m.Project), Actor: m.Actor, TS: m.TS,
+		})
+	}
+	return v, nil
+}
+
+// AudienceOf lists who can read an own project — its group grants as
+// "owner/group (perms)" entries. A foreign ref returns nil: the owner's
+// grants live on their root, not here.
+func AudienceOf(project string) []string {
+	if _, _, isForeign := permissions.ParseProjectRef(project); isForeign {
+		return nil
+	}
+	projectPath, err := projects.GetProjectPath(project)
+	if err != nil {
+		return nil
+	}
+	pp, err := permissions.LoadProjectPermissions(projectPath)
+	if err != nil || pp == nil || len(pp.Grants) == 0 {
+		return nil
+	}
+	var groups []string
+	for _, g := range pp.Grants {
+		groups = append(groups, g.Group+" ("+g.Perms+")")
+	}
+	return groups
+}
+
+// splitFactIDs parses a comma-joined id list, trimming and dropping
+// empties.
+func splitFactIDs(list string) []string {
+	var out []string
+	for _, id := range strings.Split(list, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func defaultRemote() (remotes.Remote, bool) {
+	store, err := remotes.Load()
+	if err != nil {
+		return remotes.Remote{}, false
+	}
+	return store.DefaultRemote()
+}

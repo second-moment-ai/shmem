@@ -1,0 +1,265 @@
+package remotes
+
+import (
+	"errors"
+	"os"
+	"runtime"
+	"sync"
+	"testing"
+)
+
+// withRoot points SHMEM_ROOT at a tempdir so each test gets its own
+// remotes.json. Returned cleanup unsets the env var.
+func withRoot(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("SHMEM_ROOT", dir)
+	return dir
+}
+
+func TestLoad_MissingFileReturnsEmpty(t *testing.T) {
+	withRoot(t)
+
+	s, err := Load()
+	if err != nil {
+		t.Fatalf("Load on missing file: %v", err)
+	}
+	if len(s.Remotes) != 0 {
+		t.Errorf("expected empty Remotes, got %d entries", len(s.Remotes))
+	}
+	if s.Default != "" {
+		t.Errorf("expected empty Default, got %q", s.Default)
+	}
+}
+
+func TestAdd_FirstBecomesDefault(t *testing.T) {
+	withRoot(t)
+
+	if err := Add("origin", "https://example.com/mcp", "tok-1"); err != nil {
+		t.Fatalf("Add origin: %v", err)
+	}
+
+	s, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if s.Default != "origin" {
+		t.Errorf("first remote should be default, got Default=%q", s.Default)
+	}
+	r, ok := s.Get("origin")
+	if !ok {
+		t.Fatal("Get(origin) returned false")
+	}
+	if r.URL != "https://example.com/mcp" || r.Token != "tok-1" {
+		t.Errorf("round-tripped wrong values: %+v", r)
+	}
+	if r.AddedAt.IsZero() {
+		t.Error("AddedAt should be populated")
+	}
+}
+
+func TestAdd_SecondDoesNotChangeDefault(t *testing.T) {
+	withRoot(t)
+
+	if err := Add("origin", "https://a.example.com/mcp", "tok-a"); err != nil {
+		t.Fatalf("Add origin: %v", err)
+	}
+	if err := Add("staging", "https://b.example.com/mcp", "tok-b"); err != nil {
+		t.Fatalf("Add staging: %v", err)
+	}
+
+	s, _ := Load()
+	if s.Default != "origin" {
+		t.Errorf("Default should stay origin, got %q", s.Default)
+	}
+}
+
+func TestAdd_DuplicateRejected(t *testing.T) {
+	withRoot(t)
+
+	if err := Add("origin", "https://x/mcp", "tok"); err != nil {
+		t.Fatalf("first add: %v", err)
+	}
+	err := Add("origin", "https://y/mcp", "tok2")
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("duplicate add: expected ErrAlreadyExists, got %v", err)
+	}
+}
+
+func TestAdd_RejectsInvalidInput(t *testing.T) {
+	withRoot(t)
+
+	cases := []struct {
+		name, url, token string
+		wantErr          error
+	}{
+		{"", "https://x/mcp", "tok", ErrInvalidName},
+		{"UPPERCASE", "https://x/mcp", "tok", ErrInvalidName},
+		{"has spaces", "https://x/mcp", "tok", ErrInvalidName},
+		{"-leading-hyphen", "https://x/mcp", "tok", ErrInvalidName},
+		{"origin", "", "tok", ErrInvalidURL},
+		{"origin", "https://x/mcp", "", ErrInvalidToken},
+	}
+	for _, c := range cases {
+		err := Add(c.name, c.url, c.token)
+		if !errors.Is(err, c.wantErr) {
+			t.Errorf("Add(%q, %q, %q): got %v, want %v", c.name, c.url, c.token, err, c.wantErr)
+		}
+	}
+}
+
+func TestRemove_PromotesNewDefault(t *testing.T) {
+	withRoot(t)
+
+	_ = Add("origin", "https://a/mcp", "tok-a")
+	_ = Add("staging", "https://b/mcp", "tok-b")
+	if err := Remove("origin"); err != nil {
+		t.Fatalf("remove origin: %v", err)
+	}
+
+	s, _ := Load()
+	if s.Default != "staging" {
+		t.Errorf("after removing default, expected promotion to staging, got %q", s.Default)
+	}
+	if _, ok := s.Get("origin"); ok {
+		t.Error("origin should be gone")
+	}
+}
+
+func TestRemove_LastLeavesNoDefault(t *testing.T) {
+	withRoot(t)
+
+	_ = Add("origin", "https://a/mcp", "tok")
+	if err := Remove("origin"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	s, _ := Load()
+	if s.Default != "" {
+		t.Errorf("after removing only remote, Default should be empty, got %q", s.Default)
+	}
+	if _, ok := s.DefaultRemote(); ok {
+		t.Error("DefaultRemote should return false")
+	}
+}
+
+func TestSetDefault_Switches(t *testing.T) {
+	withRoot(t)
+
+	_ = Add("origin", "https://a/mcp", "tok-a")
+	_ = Add("staging", "https://b/mcp", "tok-b")
+	if err := SetDefault("staging"); err != nil {
+		t.Fatalf("SetDefault: %v", err)
+	}
+
+	s, _ := Load()
+	if s.Default != "staging" {
+		t.Errorf("Default = %q, want staging", s.Default)
+	}
+}
+
+func TestSetDefault_UnknownRejected(t *testing.T) {
+	withRoot(t)
+	_ = Add("origin", "https://a/mcp", "tok")
+	if err := SetDefault("nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetDefault(nope): expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestSave_FilePerms(t *testing.T) {
+	// Windows file modes don't map cleanly to Unix bits — skip.
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix perms test")
+	}
+	withRoot(t)
+
+	if err := Add("origin", "https://x/mcp", "tok"); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	info, err := os.Stat(Path())
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0600 {
+		t.Errorf("file perms = %o, want 0600", mode)
+	}
+}
+
+func TestList_StableOrder(t *testing.T) {
+	withRoot(t)
+
+	_ = Add("zulu", "https://z/mcp", "tok-z")
+	_ = Add("alpha", "https://a/mcp", "tok-a")
+	_ = Add("mike", "https://m/mcp", "tok-m")
+
+	s, _ := Load()
+	got := s.List()
+	want := []string{"alpha", "mike", "zulu"}
+	if len(got) != len(want) {
+		t.Fatalf("List length: got %d, want %d", len(got), len(want))
+	}
+	for i, r := range got {
+		if r.Name != want[i] {
+			t.Errorf("List[%d] = %q, want %q", i, r.Name, want[i])
+		}
+	}
+}
+
+func TestGet_EmptyNameResolvesDefault(t *testing.T) {
+	withRoot(t)
+
+	_ = Add("origin", "https://x/mcp", "tok")
+	s, _ := Load()
+	r, ok := s.Get("")
+	if !ok || r.Name != "origin" {
+		t.Errorf("Get(\"\") should resolve default, got name=%q ok=%v", r.Name, ok)
+	}
+}
+
+func TestRedactedToken(t *testing.T) {
+	cases := []struct {
+		token string
+		want  string
+	}{
+		{"sk-alice-c8c8db21400cb502c10ee06b2a9254a6", "sk-alice…54a6"},
+		{"short", "****"},
+		{"123456789012", "****"}, // exactly 12 → still ****
+	}
+	for _, c := range cases {
+		r := Remote{Token: c.token}
+		if got := r.RedactedToken(); got != c.want {
+			t.Errorf("RedactedToken(%q) = %q, want %q", c.token, got, c.want)
+		}
+	}
+}
+
+func TestConcurrentAdd_FlockSerializes(t *testing.T) {
+	withRoot(t)
+
+	// Hammer Add from N goroutines with unique names; nothing should
+	// be lost (each succeeds) and the on-disk count matches.
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := []rune{'r', '0' + rune(i/10), '0' + rune(i%10)}
+			if err := Add(string(name), "https://x/mcp", "tok"); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent add error: %v", err)
+	}
+
+	s, _ := Load()
+	if len(s.Remotes) != n {
+		t.Errorf("after %d concurrent adds, got %d remotes", n, len(s.Remotes))
+	}
+}

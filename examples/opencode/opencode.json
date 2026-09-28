@@ -1,0 +1,16 @@
+{
+  "mcp": {
+    "shmem": {
+      "type": "local",
+      "command": ["shmem-mcp"],
+      "enabled": true,
+      "environment": {
+        "SHMEM_CALLER_AGENT": "opencode",
+        "SHMEM_CALLER_USER": "your-username",
+        "SHMEM_QA_PROVIDER": "anthropic",
+        "SHMEM_QA_MODEL": "claude-haiku-4-5-20251001"
+      }
+    }
+  },
+  "plugin": ["shmem-opencode"]
+}

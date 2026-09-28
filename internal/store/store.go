@@ -1,0 +1,2190 @@
+// Package store provides SQLite-backed append-only fact storage.
+package store
+
+import (
+	"database/sql"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/warn"
+
+	_ "modernc.org/sqlite"
+)
+
+// factColumns is the canonical column list for fact reads/writes. Keep
+// the order consistent with scanFact, INSERT statements, and AddBatch's
+// prepared statement. New columns added here MUST also be:
+//   - added to the schema (createTables / migration)
+//   - written in Add and AddBatch
+//   - read in scanFact (matching positional order)
+//
+// busyTimeoutPragma makes writers wait for a competing process's write lock
+// instead of failing instantly with "database is locked". Several processes
+// share one store in normal operation — capture hooks from parallel agent
+// sessions, a long-running shmem-mcp, ad-hoc CLI reads — and SQLite's default
+// busy_timeout is 0, so any overlap surfaced as an immediate SQLITE_BUSY.
+// It must be set in the DSN, not a one-off `PRAGMA busy_timeout` exec:
+// busy_timeout is per-connection, and database/sql pools connections, so an
+// exec reaches only the single connection it happened to run on.
+const busyTimeoutPragma = "_pragma=busy_timeout(5000)"
+
+// The project a fact displays under is its PRIMARY MEMBERSHIP (oldest
+// membership row), computed at read time — facts have no project column.
+// A fact with no memberships lives in the default project (absence means
+// default). See the memberships table and docs/sharing.md.
+const factColumns = "id, content, source, timestamp, metadata, caller_user, caller_agent, " +
+	"COALESCE((SELECT m.project FROM memberships m WHERE m.fact_id = facts.id ORDER BY julianday(m.ts), m.project LIMIT 1), ''), " +
+	"owner_user, remote_id, dedup_key"
+
+// factInsertColumns is the physical column list for INSERT statements
+// (no computed project column).
+const factInsertColumns = "id, content, source, timestamp, metadata, caller_user, caller_agent, owner_user, remote_id, dedup_key"
+
+// factInsertPlaceholders matches factInsertColumns 1:1.
+const factInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+
+// FactStore is an append-only fact store backed by SQLite.
+type FactStore struct {
+	mu   sync.RWMutex
+	db   *sql.DB
+	path string
+
+	// readOnly records that the schema upgrade was skipped because the
+	// database could not be written. Reads work normally; writes will fail
+	// at the point they are attempted, with SQLite's own error.
+	readOnly bool
+}
+
+// ReadOnly reports whether this store was opened against a database the
+// process cannot write.
+func (s *FactStore) ReadOnly() bool { return s.readOnly }
+
+// openReadOnly opens a database for reads without writing anything. Tries the
+// ordinary read-only mode first, then immutable=1, which additionally promises
+// SQLite the file will not change so it can skip the -shm handshake entirely.
+// immutable is only correct for media that genuinely cannot be written, which
+// is exactly the case we have reached by the time this is called.
+func openReadOnly(dbPath string) (*sql.DB, error) {
+	var lastErr error
+	// The file: prefix is required for query parameters to be parsed as
+	// parameters at all. Without it SQLite treats the whole string as a
+	// filename — "shmem.db?mode=ro" — and tries to create it, which on
+	// read-only media fails with the very error we are handling.
+	for _, dsn := range []string{
+		"file:" + dbPath + "?mode=ro&" + busyTimeoutPragma,
+		"file:" + dbPath + "?mode=ro&immutable=1",
+	} {
+		db, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		// Force a real read so a broken handle fails here rather than later.
+		if err := db.QueryRow("SELECT count(*) FROM facts").Scan(new(int)); err != nil {
+			lastErr = err
+			_ = db.Close()
+			continue
+		}
+		return db, nil
+	}
+	return nil, lastErr
+}
+
+// isReadOnlyErr reports whether err is SQLite refusing a write because the
+// database or its filesystem is read-only. Matched on message text because
+// the pure-Go driver does not export the result codes (SQLITE_READONLY = 8,
+// SQLITE_CANTOPEN = 14) in a form worth depending on.
+func isReadOnlyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	// Deliberately narrow. "unable to open database file" is NOT matched:
+	// it also covers a missing directory or a bad path, and treating those
+	// as read-only would silently open a store that should have errored.
+	// Better to fail loudly on an ambiguous error than to degrade quietly.
+	for _, m := range []string{
+		"readonly database",
+		"read-only database",
+		"attempt to write a readonly",
+	} {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// CurrentSchemaVersion is the on-disk schema this binary reads and
+// writes, stamped into every store it opens via PRAGMA user_version.
+// The guard in Open refuses any database stamped higher — that DB was
+// migrated by a newer shmem and running our migrations against it would
+// corrupt it.
+//
+// Bump this ONLY when a release changes the on-disk schema in a way an
+// older binary cannot safely operate on (a dropped/renamed column, a
+// new table the old code's migrations would fight). Adding a plain
+// IF-NOT-EXISTS table or index that older code simply ignores does not
+// warrant a bump. A bump is a one-way gate: once a user's DB is stamped
+// vN, no shmem older than vN will open it.
+//
+// v2: the memberships model (projects are sets of facts). The
+// migration backfills into a memberships relation but keeps the old
+// project/scope/shared_with columns for pre-guard-binary compatibility
+// (see migrateMemberships); the bump makes a v1 guarded binary refuse
+// this store rather than read its now-stale columns.
+//
+// v3: foreign replicas are placed only under their qualified
+// "owner/name" membership. Upgrading from v2 drops the redundant bare
+// "name" rows older pulls wrote beside it (see
+// migrateRedundantBareMemberships); the bump keeps a v2 binary — whose
+// `pull --project OWNER/NAME` writes those bare rows — from reopening
+// the store and reintroducing them.
+const CurrentSchemaVersion = 3
+
+// newerSchemaErr is the refusal returned when a database is stamped with
+// a schema version this binary does not understand.
+func newerSchemaErr(dir string, onDisk int) error {
+	return fmt.Errorf(
+		"database at %s was created by a newer version of shmem "+
+			"(on-disk schema v%d, this binary understands v%d) — "+
+			"upgrade shmem to open it: shmem upgrade",
+		dir, onDisk, CurrentSchemaVersion)
+}
+
+// Open opens or creates a FactStore at the given directory.
+// Creates shmem.db inside the directory.
+func Open(dir string) (*FactStore, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("create store dir: %w", err)
+	}
+
+	dbPath := filepath.Join(dir, "shmem.db")
+	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&"+busyTimeoutPragma)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+
+	// Schema-version guard. shmem stamps PRAGMA user_version with the
+	// schema THIS binary writes (see CurrentSchemaVersion). A database
+	// stamped NEWER than we understand was migrated by a newer shmem —
+	// its on-disk shape may have changed under us (columns dropped,
+	// tables added). Running our own migrations against it would try to
+	// "upgrade" a schema that is actually ahead of us, re-adding columns
+	// a newer release removed and silently corrupting the store. So
+	// refuse WITHOUT migrating, and tell the user to upgrade. Databases
+	// written before this stamp existed read as 0, which is never newer
+	// than us, so they upgrade normally. The read works on read-only
+	// media too, so a frozen too-new corpus is refused rather than served
+	// with wrong results.
+	var onDiskVersion int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&onDiskVersion); err != nil {
+		// Reading user_version on a WAL database writes the -shm file, so
+		// on genuinely read-only media this fails. That is not fatal: a
+		// read-only open runs no migrations and writes no stamp, so it
+		// cannot corrupt a newer schema anyway. Defer the too-new check
+		// to the read-only handle opened below (which can read it).
+		if !isReadOnlyErr(err) {
+			db.Close()
+			return nil, fmt.Errorf("read schema version: %w", err)
+		}
+	} else if onDiskVersion > CurrentSchemaVersion {
+		db.Close()
+		return nil, newerSchemaErr(dir, onDiskVersion)
+	}
+
+	// A store the process cannot write is still perfectly readable, and
+	// pointing shmem at one is a supported thing to do: an archived corpus,
+	// a read-only mount, a dataset shared read-only with a collaborator.
+	//
+	// Opening one touches three writes in a row — the WAL pragma, the schema
+	// DDL, and the file chmod — and each has to degrade rather than abort.
+	// This regressed in v0.2.32: a covering index turned the previously
+	// no-op DDL into a real write, and `shmem query` against a read-only
+	// corpus started returning "attempt to write a readonly database"
+	// instead of results. The WAL pragma has the same hazard and fails even
+	// earlier on a genuinely read-only file.
+	//
+	// So: try each, and on a read-only failure keep the existing on-disk
+	// settings and open for reads. Any other failure is still fatal — that
+	// means a broken database, where continuing produces worse errors later.
+	readOnly := false
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		if !isReadOnlyErr(err) {
+			db.Close()
+			return nil, fmt.Errorf("set WAL mode: %w", err)
+		}
+		readOnly = true
+	}
+	if !readOnly {
+		// NORMAL sync is safe with WAL (data survives process crash, not OS crash)
+		if _, err := db.Exec("PRAGMA synchronous=NORMAL"); err != nil {
+			if !isReadOnlyErr(err) {
+				db.Close()
+				return nil, fmt.Errorf("set synchronous: %w", err)
+			}
+			readOnly = true
+		}
+	}
+
+	// Tighten the file modes SQLite just created. SQLite makes shmem.db and
+	// its -wal/-shm siblings itself, under the process umask — typically 022,
+	// which yields 0644. The 0700 parent above stops other local users
+	// traversing in, but the documented guarantee is 0600 on the data files
+	// themselves, and that matters the moment the directory is copied, backed
+	// up, or restored somewhere with looser parent permissions.
+	//
+	// Done after the PRAGMAs so the WAL/SHM files exist to be chmod'ed. Not
+	// fatal on failure: a store on a filesystem that doesn't support chmod
+	// (some network and container mounts) should still work, so this warns
+	// rather than refusing to open.
+	if !readOnly {
+		restrictDBFileModes(dbPath)
+	}
+
+	// Create tables.
+	//
+	// A store the process cannot write is still perfectly readable, and
+	// shmem supports pointing at one — an archived corpus, a read-only
+	// mount, a directory shared read-only with a collaborator. Every
+	// statement here is IF NOT EXISTS, so on an up-to-date store this is a
+	// no-op and SQLite never attempts a write.
+	//
+	// It stops being a no-op the moment a release adds a table or index:
+	// the DDL then needs a write, and a read-only store that opened fine
+	// yesterday fails to open at all. That regressed in v0.2.32 when a
+	// covering index was added — `shmem query` against a read-only corpus
+	// returned "attempt to write a readonly database" instead of results.
+	//
+	// So a read-only database is not an error. The schema upgrade is
+	// skipped with a warning, and the store opens for reads. Any other
+	// failure is still fatal: it means a genuinely broken database, and
+	// continuing would produce confusing errors later.
+	if !readOnly {
+		if err := createTables(db); err != nil {
+			if !isReadOnlyErr(err) {
+				db.Close()
+				return nil, fmt.Errorf("create tables: %w", err)
+			}
+			readOnly = true
+		}
+	}
+
+	// Version-gated data migrations: run once, on the open that moves a
+	// store across the version, never again (they scan whole tables, so
+	// running them on every open would cost every read).
+	if !readOnly && onDiskVersion < 2 {
+		if err := migrateMemberships(db); err != nil {
+			if !isReadOnlyErr(err) {
+				db.Close()
+				return nil, err
+			}
+			readOnly = true
+		}
+	}
+	if !readOnly && onDiskVersion < 3 {
+		if err := migrateRedundantBareMemberships(db); err != nil {
+			if !isReadOnlyErr(err) {
+				db.Close()
+				return nil, err
+			}
+			readOnly = true
+		}
+	}
+
+	// Stamp the schema version after a successful upgrade, so an OLDER
+	// shmem refuses this database (see the guard above) instead of
+	// migrating it into an inconsistent shape. Only when it actually
+	// changed: `PRAGMA user_version = N` is a real write that bumps
+	// data_version, and writing it on every open would invalidate a
+	// sibling process's cache (internal/db/cache.go) on each plain
+	// read. A store already at the current version needs no write.
+	// Write path only; a read-only store keeps whatever stamp it has.
+	if !readOnly && onDiskVersion != CurrentSchemaVersion {
+		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
+			if !isReadOnlyErr(err) {
+				db.Close()
+				return nil, fmt.Errorf("stamp schema version: %w", err)
+			}
+			readOnly = true
+		}
+	}
+
+	if readOnly {
+		// Reading a WAL database normally requires writing its -shm file, so
+		// the original handle cannot serve queries either. Reopen read-only:
+		// mode=ro for a store whose -shm is present and readable, falling
+		// back to immutable=1 for genuinely frozen media (read-only mount,
+		// archived corpus) where SQLite must be told the file will not change.
+		_ = db.Close()
+		ro, err := openReadOnly(dbPath)
+		if err != nil {
+			return nil, fmt.Errorf("open read-only: %w", err)
+		}
+		// The too-new guard, on the handle that can read it read-only.
+		var rov int
+		if verr := ro.QueryRow("PRAGMA user_version").Scan(&rov); verr == nil && rov > CurrentSchemaVersion {
+			ro.Close()
+			return nil, newerSchemaErr(dir, rov)
+		}
+		warn.Warnf("store",
+			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
+		return &FactStore{db: ro, path: dir, readOnly: true}, nil
+	}
+	return &FactStore{db: db, path: dir, readOnly: false}, nil
+}
+
+func createTables(db *sql.DB) error {
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS facts (
+			id         TEXT PRIMARY KEY,
+			content    TEXT NOT NULL,
+			source     TEXT NOT NULL,
+			timestamp  TEXT NOT NULL,
+			metadata   TEXT,
+			created_at TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		CREATE INDEX IF NOT EXISTS idx_facts_timestamp ON facts(timestamp);
+		-- Covering index for AllTimestamps(), which the temporal index builds
+		-- from: SELECT id, timestamp FROM facts ORDER BY created_at, timestamp.
+		-- Without created_at indexed, that is a full table scan whose cost
+		-- scales with total CONTENT bytes rather than row count — SQLite has to
+		-- read every page to pull two small columns, then sort. Measured at
+		-- 318k facts: 0.5s with ~100-byte facts, 5.1s with 3.8KB facts.
+		-- Listing all three columns makes it index-only: no table pages read.
+		CREATE INDEX IF NOT EXISTS idx_facts_created_ts ON facts(created_at, timestamp, id);
+		CREATE INDEX IF NOT EXISTS idx_facts_source ON facts(source);
+
+		-- Memberships: which projects a fact belongs to. Projects are
+		-- SETS of facts; the fact table carries no project column. A
+		-- fact with no membership rows lives in the default project.
+		-- Capture into a marked directory adds a membership; sharing
+		-- adds a membership readers can reach via grants.
+		CREATE TABLE IF NOT EXISTS memberships (
+			fact_id TEXT NOT NULL,
+			project TEXT NOT NULL,
+			actor   TEXT NOT NULL DEFAULT '',
+			ts      TEXT NOT NULL,
+			PRIMARY KEY (fact_id, project)
+		);
+		CREATE INDEX IF NOT EXISTS idx_memberships_project ON memberships(project, ts);
+
+		CREATE TABLE IF NOT EXISTS activity_log (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			timestamp    TEXT NOT NULL DEFAULT (datetime('now')),
+			event_type   TEXT NOT NULL,
+			caller_user  TEXT NOT NULL DEFAULT '',
+			caller_agent TEXT NOT NULL DEFAULT '',
+			status       TEXT NOT NULL DEFAULT ''
+		);
+		CREATE INDEX IF NOT EXISTS idx_activity_timestamp ON activity_log(timestamp);
+		CREATE INDEX IF NOT EXISTS idx_activity_event ON activity_log(event_type);
+	`)
+	if err != nil {
+		return err
+	}
+	if err := migrateCallerColumns(db); err != nil {
+		return err
+	}
+	if err := migrateUnifiedColumns(db); err != nil {
+		return err
+	}
+	if err := migrateActivityStatus(db); err != nil {
+		return err
+	}
+	if err := migrateDedupKey(db); err != nil {
+		return err
+	}
+	if err := migrateRetrievals(db); err != nil {
+		return err
+	}
+	if err := migrateFTS5(db); err != nil {
+		return err
+	}
+	return migrateEmbeddings(db)
+}
+
+// migrateEmbeddings creates the persisted vector store for the embedding
+// index and a trigger that drops a fact's vectors when the fact is deleted.
+//
+// Persisting vectors is what stops the embedding index from re-embedding the
+// entire corpus on every process start / cache reload (the pre-persistence
+// behavior re-ran the embedder over all facts on each BuildFrom — ruinous for
+// a hosted or long-lived process). Keyed by (fact_id, model) so switching
+// embedding models re-embeds into a fresh key space rather than mixing vector
+// spaces. vec is a little-endian float32 blob; brute-force cosine search stays
+// in-memory (fine at the fact counts users have — no ANN index needed yet).
+func migrateEmbeddings(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS embeddings (
+			fact_id TEXT NOT NULL,
+			model   TEXT NOT NULL,
+			vec     BLOB NOT NULL,
+			PRIMARY KEY (fact_id, model)
+		)`,
+		`CREATE TRIGGER IF NOT EXISTS embeddings_fact_ad AFTER DELETE ON facts BEGIN
+			DELETE FROM embeddings WHERE fact_id = old.id;
+		END`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate embeddings: %w", err)
+		}
+	}
+	return nil
+}
+
+// float32sToBlob serializes a vector as little-endian float32 bytes.
+func float32sToBlob(vec []float32) []byte {
+	b := make([]byte, 4*len(vec))
+	for i, f := range vec {
+		binary.LittleEndian.PutUint32(b[i*4:], math.Float32bits(f))
+	}
+	return b
+}
+
+// blobToFloat32s deserializes a little-endian float32 blob.
+func blobToFloat32s(b []byte) []float32 {
+	vec := make([]float32, len(b)/4)
+	for i := range vec {
+		vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+	}
+	return vec
+}
+
+// LoadVectors returns all persisted vectors for the given model, keyed by
+// fact ID. Missing/empty is not an error (returns an empty map).
+func (s *FactStore) LoadVectors(model string) (map[types.FactID][]float32, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT fact_id, vec FROM embeddings WHERE model = ?`, model)
+	if err != nil {
+		return nil, fmt.Errorf("load vectors: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[types.FactID][]float32)
+	for rows.Next() {
+		var id string
+		var blob []byte
+		if err := rows.Scan(&id, &blob); err != nil {
+			return nil, fmt.Errorf("load vectors scan: %w", err)
+		}
+		out[types.FactID(id)] = blobToFloat32s(blob)
+	}
+	return out, rows.Err()
+}
+
+// SaveVectors upserts vectors for the given model in one transaction.
+func (s *FactStore) SaveVectors(model string, vecs map[types.FactID][]float32) error {
+	if len(vecs) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("save vectors: begin: %w", err)
+	}
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO embeddings (fact_id, model, vec) VALUES (?, ?, ?)`)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("save vectors: prepare: %w", err)
+	}
+	defer stmt.Close()
+	for id, vec := range vecs {
+		if _, err := stmt.Exec(string(id), model, float32sToBlob(vec)); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("save vectors: exec: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save vectors: commit: %w", err)
+	}
+	return nil
+}
+
+// DeleteVector removes one fact's vector for the given model. (The facts
+// delete trigger also cleans up across all models; this is the in-process
+// path.)
+func (s *FactStore) DeleteVector(model string, id types.FactID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM embeddings WHERE model = ? AND fact_id = ?`, model, string(id))
+	if err != nil {
+		return fmt.Errorf("delete vector: %w", err)
+	}
+	return nil
+}
+
+// migrateFTS5 creates the external-content FTS5 index over facts.content
+// (BM25 ranking + porter stemming) and the triggers that keep it in sync.
+//
+// Why external-content: the fts table stores only the inverted index, not a
+// copy of the content (that stays in `facts`), so it's storage-cheap. Because
+// it's an index over `facts`, it is maintained at WRITE TIME by triggers —
+// no rebuild-from-scan on process start, unlike the in-memory KeywordIndex it
+// replaces. Facts are insert/delete-only in this system; the UPDATE trigger
+// is belt-and-suspenders.
+//
+// Existing corpora (facts present, fts empty) are backfilled once via FTS5's
+// built-in 'rebuild' command. A DB already in sync pays nothing on open.
+func migrateFTS5(db *sql.DB) error {
+	// Whether the index already existed decides backfill: count(*) on an
+	// external-content FTS5 table reads through to the content table, so it
+	// can't distinguish "empty index" from "unindexed". Table existence can.
+	var existed int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='facts_fts'`,
+	).Scan(&existed); err != nil {
+		return fmt.Errorf("migrate fts5: probe: %w", err)
+	}
+
+	stmts := []string{
+		`CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
+			content,
+			content='facts',
+			content_rowid='rowid',
+			tokenize='porter unicode61'
+		)`,
+		`CREATE TRIGGER IF NOT EXISTS facts_fts_ai AFTER INSERT ON facts BEGIN
+			INSERT INTO facts_fts(rowid, content) VALUES (new.rowid, new.content);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS facts_fts_ad AFTER DELETE ON facts BEGIN
+			INSERT INTO facts_fts(facts_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS facts_fts_au AFTER UPDATE ON facts BEGIN
+			INSERT INTO facts_fts(facts_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+			INSERT INTO facts_fts(rowid, content) VALUES (new.rowid, new.content);
+		END`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate fts5: %w", err)
+		}
+	}
+	// Backfill only when the index is newly created over a non-empty corpus
+	// (pre-FTS5 DB). A DB already carrying the index pays nothing; the
+	// triggers have kept it current.
+	if existed == 0 {
+		var factCount int
+		if err := db.QueryRow(`SELECT count(*) FROM facts`).Scan(&factCount); err != nil {
+			return fmt.Errorf("migrate fts5: count facts: %w", err)
+		}
+		if factCount > 0 {
+			if _, err := db.Exec(`INSERT INTO facts_fts(facts_fts) VALUES('rebuild')`); err != nil {
+				return fmt.Errorf("migrate fts5: rebuild: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// KeywordHit is one FTS5 match: the fact ID and its raw BM25 score (lower is
+// a better match; unbounded-negative). Score normalization + user boosting is
+// the index adapter's job, not the store's.
+type KeywordHit struct {
+	ID      types.FactID
+	Content string
+	Source  types.Source
+	BM25    float64
+}
+
+// KeywordSearch runs a raw FTS5 MATCH expression (built by the caller) and
+// returns hits ordered best-first. The caller owns MATCH-string construction
+// (tokenization, stopwords, quoting) so this stays a thin store primitive.
+func (s *FactStore) KeywordSearch(match string, limit int) ([]KeywordHit, error) {
+	if match == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	// Rank on the FTS index alone, then hydrate only the survivors.
+	//
+	// The obvious form of this query — SELECT f.content … FROM facts_fts JOIN
+	// facts f … ORDER BY score LIMIT ? — makes SQLite do a primary-key lookup
+	// into `facts` for EVERY matched row and push the whole row, content
+	// included, through a temp B-tree sorter, just to keep `limit` of them.
+	// A query matching 196k rows of ~2.3KB shovels ~450MB through the sorter
+	// to return 10 results.
+	//
+	// That cost is invisible at small scale and dominant at large: measured on
+	// a 281k-fact store (963MB), the old form took 1.8-2.4s while the bare
+	// MATCH counting the same 196k rows took 0.24s. FTS5 was never the
+	// bottleneck; hydration was.
+	//
+	// The subquery ranks using only (rowid, score) — facts_fts is an
+	// external-content table, so this touches no table pages at all — and the
+	// outer join looks up exactly `limit` rows. Same rows, same scores, same
+	// order: a pure optimization with no effect on what is retrieved.
+	//
+	//   old: 1.842s warm   new: 0.245s warm   (7.5x)
+	rows, err := s.db.Query(`
+		SELECT f.id, f.content, f.source, ranked.score
+		FROM (
+			SELECT rowid AS rid, bm25(facts_fts) AS score
+			FROM facts_fts
+			WHERE facts_fts MATCH ?
+			ORDER BY score
+			LIMIT ?
+		) AS ranked
+		JOIN facts f ON f.rowid = ranked.rid
+		ORDER BY ranked.score`, match, limit)
+	if err != nil {
+		return nil, fmt.Errorf("keyword search: %w", err)
+	}
+	defer rows.Close()
+	var hits []KeywordHit
+	for rows.Next() {
+		var h KeywordHit
+		var src string
+		if err := rows.Scan(&h.ID, &h.Content, &src, &h.BM25); err != nil {
+			return nil, fmt.Errorf("keyword search scan: %w", err)
+		}
+		h.Source = types.Source(src)
+		hits = append(hits, h)
+	}
+	return hits, rows.Err()
+}
+
+// migrateRetrievals creates the per-fact retrievals telemetry table.
+// Each row records that a specific fact was surfaced to a caller by a
+// recall_memory / ask_memory / shmem-query / shmem-ask call. Strict
+// superset of activity_log: activity_log tells us "shmem was reached
+// for"; retrievals tells us "fact X was returned." Foundational for
+// the offline-judge experiment (could shmem have answered? was the
+// surfaced fact actually useful?) and downstream relevance work.
+//
+// Idempotent; safe to re-run.
+func migrateRetrievals(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS retrievals (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			timestamp    TEXT NOT NULL DEFAULT (datetime('now')),
+			fact_id      TEXT NOT NULL,
+			query_string TEXT,
+			event_type   TEXT NOT NULL,
+			caller_user  TEXT NOT NULL DEFAULT '',
+			caller_agent TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_retrievals_timestamp ON retrievals(timestamp)`,
+		`CREATE INDEX IF NOT EXISTS idx_retrievals_fact_id ON retrievals(fact_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_retrievals_event ON retrievals(event_type)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate retrievals: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateDedupKey adds the dedup_key column + unique partial index
+// used by hosted-mode sync to make replicated inserts idempotent.
+// A client that re-uploads the same fact (after a crash mid-migration,
+// or a normal retry of a pending-queue entry) passes the same
+// dedup_key both times; the second insert is a no-op and the server
+// returns the original fact's ID. NULL dedup_keys (the local-only
+// case) are unconstrained — that's the partial-index semantic.
+//
+// Idempotent; safe to re-run.
+func migrateDedupKey(db *sql.DB) error {
+	var dummy sql.NullString
+	err := db.QueryRow(`SELECT dedup_key FROM facts LIMIT 1`).Scan(&dummy)
+	if err == nil || err == sql.ErrNoRows {
+		return nil
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE facts ADD COLUMN dedup_key TEXT`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_facts_dedup_key ON facts(dedup_key) WHERE dedup_key IS NOT NULL`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate dedup_key: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateActivityStatus adds the `status` column to activity_log so
+// each ask/recall row can carry an outcome tag (succeeded / no_facts /
+// llm_unavailable / failed). Older rows backfill to ” which the
+// reader code treats as "outcome unknown" — pre-fix rows were only
+// ever written on the success path, so ” effectively means
+// "succeeded" historically. Idempotent; safe to re-run.
+func migrateActivityStatus(db *sql.DB) error {
+	var dummy string
+	err := db.QueryRow(`SELECT status FROM activity_log LIMIT 1`).Scan(&dummy)
+	if err == nil || err == sql.ErrNoRows {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE activity_log ADD COLUMN status TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("migrate activity_log status: %w", err)
+	}
+	return nil
+}
+
+// migrateUnifiedColumns adds owner_user / remote_id columns to the facts
+// table if they don't exist (introduced for the unified-memory model,
+// #62). The project / scope / shared_with columns that earlier revisions
+// added here are retired: projects are membership rows now (see
+// migrateMemberships), and scope/shared_with were write-time stamps the
+// sharing model replaced with derived state (grants + the ledger).
+func migrateUnifiedColumns(db *sql.DB) error {
+	// Probe by selecting the new column. If it exists, we're done.
+	var dummy string
+	err := db.QueryRow(`SELECT owner_user FROM facts LIMIT 1`).Scan(&dummy)
+	if err == nil || err == sql.ErrNoRows {
+		return nil
+	}
+
+	for _, stmt := range []string{
+		`ALTER TABLE facts ADD COLUMN owner_user TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE facts ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''`,
+		// Backfill for stores created before the covering index existed.
+		`CREATE INDEX IF NOT EXISTS idx_facts_created_ts ON facts(created_at, timestamp, id)`,
+		`UPDATE facts SET owner_user = caller_user WHERE owner_user = '' AND caller_user != ''`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate unified columns: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateMemberships converts a legacy tagged store to the memberships
+// model: every non-default project tag becomes a membership row, then
+// the project / scope / shared_with columns are dropped. Idempotent —
+// a store without a project column (fresh, or already migrated) is a
+// no-op. This is the formal migration for existing databases: content
+// is untouched, and every fact keeps its project through the backfill
+// (a tag of "" or 'default' becomes membership-absence, which IS the
+// default project in the new model).
+func migrateMemberships(db *sql.DB) error {
+	// EXPAND phase of an expand/contract migration. Backfill existing
+	// project tags into membership rows, and DELIBERATELY LEAVE the
+	// project/scope/shared_with columns (and their indexes) in place.
+	//
+	// Keeping the columns is what lets a much older, pre-schema-guard
+	// shmem still open this store: its own migrations probe `SELECT
+	// project`, find the column present, and no-op — instead of trying
+	// to re-add columns the new model removed and corrupting the store
+	// (the exact failure the guard in Open and this change together
+	// prevent). shmem now reads and writes the memberships relation and
+	// ignores these columns; a later release drops them (the CONTRACT
+	// phase) once the fleet is past the pre-guard era.
+	//
+	// The columns older DBs carry are created NOT NULL DEFAULT, so the
+	// current column-free inserts fill them with defaults — no constraint
+	// break.
+	//
+	// A plain idempotent backfill: no schema mutation, so no transaction
+	// or concurrent-open guard is needed (INSERT OR IGNORE is safe to
+	// run twice). A fresh store has no project column and skips it.
+	//
+	// Open runs this only on a store below v2 (one that predates the
+	// memberships model). The legacy column is never cleared and nothing
+	// has written it since, so re-running the backfill on a migrated
+	// store would resurrect every bare membership deliberately removed
+	// since (an unshare, move, or rename).
+	var dummy string
+	if err := db.QueryRow(`SELECT project FROM facts LIMIT 1`).Scan(&dummy); err != nil && err != sql.ErrNoRows {
+		return nil // no project column: fresh store, nothing to backfill
+	}
+	//
+	// The backfill must not write a row a later migration deliberately
+	// removes: a bare tag on a fact that already holds the qualified
+	// "<owner_user>/<project>" membership is the redundant replica
+	// placement migrateRedundantBareMemberships deletes, and re-adding
+	// it would pin the replica against its owner's retractions again.
+	if _, err := db.Exec(
+		`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts)
+		 SELECT id, project, caller_user, timestamp FROM facts
+		 WHERE project != '' AND project != 'default'
+		   AND NOT (
+			instr(project, '/') = 0 AND owner_user != '' AND EXISTS (
+				SELECT 1 FROM memberships q
+				WHERE q.fact_id = facts.id
+				  AND q.project = facts.owner_user || '/' || facts.project
+			)
+		   )`); err != nil {
+		return fmt.Errorf("migrate memberships: %w", err)
+	}
+	return nil
+}
+
+// migrateRedundantBareMemberships deletes a bare membership (fact, X)
+// when the same fact also holds the qualified membership
+// "<owner_user>/X" — the placement a foreign space's replica is meant to
+// have. Two older paths wrote the bare row beside it: `pull --project
+// OWNER/NAME`, whose server-side results are tagged with the bare NAME,
+// and the memberships backfill (migrateMemberships), which turned such
+// pulled copies' legacy project tags into bare rows. The bare row is
+// not just clutter: it keeps the replica placed after its owner
+// retracts it from OWNER/X, so the refcount delete never fires.
+//
+// Only the exact redundant pair is touched. A bare-only row is the
+// fact's real placement (a teammate's fact shared into one of the
+// caller's own projects), and a fact whose qualified row names some
+// other owner is not the same space. Facts themselves are never
+// deleted here — a replica that loses its bare row still holds the
+// qualified one — so the FTS and embedding indexes (keyed on facts)
+// need nothing. Idempotent.
+func migrateRedundantBareMemberships(db *sql.DB) error {
+	if _, err := db.Exec(`
+		DELETE FROM memberships
+		WHERE instr(project, '/') = 0
+		  AND EXISTS (
+			SELECT 1 FROM facts f
+			JOIN memberships q ON q.fact_id = f.id
+			WHERE f.id = memberships.fact_id
+			  AND f.owner_user != ''
+			  AND q.project = f.owner_user || '/' || memberships.project
+		  )`); err != nil {
+		return fmt.Errorf("migrate redundant bare memberships: %w", err)
+	}
+	return nil
+}
+
+// migrateCallerColumns adds caller_user and caller_agent columns if they don't exist,
+// and backfills from JSON metadata.
+func migrateCallerColumns(db *sql.DB) error {
+	// Check if columns exist by trying to query them
+	var dummy string
+	err := db.QueryRow(`SELECT caller_user FROM facts LIMIT 1`).Scan(&dummy)
+	if err == nil || err == sql.ErrNoRows {
+		return nil // columns already exist
+	}
+
+	// Add columns
+	for _, stmt := range []string{
+		`ALTER TABLE facts ADD COLUMN caller_user TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE facts ADD COLUMN caller_agent TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_facts_caller_user ON facts(caller_user)`,
+		`CREATE INDEX IF NOT EXISTS idx_facts_caller_agent ON facts(caller_agent)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate caller columns: %w", err)
+		}
+	}
+
+	// Backfill from metadata JSON
+	_, err = db.Exec(`
+		UPDATE facts SET
+			caller_user = COALESCE(json_extract(metadata, '$.caller_user'), ''),
+			caller_agent = COALESCE(json_extract(metadata, '$.caller_agent'), '')
+		WHERE metadata IS NOT NULL AND metadata != ''
+	`)
+	if err != nil {
+		return fmt.Errorf("backfill caller columns: %w", err)
+	}
+	return nil
+}
+
+// Add inserts a fact into the store.
+func (s *FactStore) Add(fact types.Fact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var metaJSON []byte
+	if len(fact.Metadata) > 0 {
+		var err error
+		metaJSON, err = json.Marshal(fact.Metadata)
+		if err != nil {
+			return fmt.Errorf("marshal metadata: %w", err)
+		}
+	}
+
+	_, err := s.db.Exec(
+		`INSERT INTO facts (`+factInsertColumns+`) VALUES (`+factInsertPlaceholders+`)`,
+		insertArgs(fact, metaJSON)...,
+	)
+	if err != nil {
+		return fmt.Errorf("insert fact: %w", err)
+	}
+	for _, project := range membershipsFor(fact) {
+		// Membership ts is INSERTION time in UTC, not the fact's own
+		// timestamp: sync cursors page on membership time (an imported
+		// old fact must still replicate), and mixed-offset RFC3339
+		// strings don't sort chronologically.
+		if _, err := s.db.Exec(
+			`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`,
+			string(fact.ID), project, fact.CallerUser, time.Now().UTC().Format(time.RFC3339Nano),
+		); err != nil {
+			return fmt.Errorf("insert membership: %w", err)
+		}
+	}
+	return nil
+}
+
+// insertArgs returns the positional argument list for a fact INSERT. Order
+// MUST match factColumns. Centralizes the per-column normalization (defaults
+// for empty scope, owner_user, etc.) so Add and AddBatch stay in lockstep.
+func insertArgs(fact types.Fact, metaJSON []byte) []any {
+	ownerUser := fact.OwnerUser
+	if ownerUser == "" {
+		// Single-player invariant: writer is owner. The team server overrides
+		// this from the auth token before insert.
+		ownerUser = fact.CallerUser
+	}
+	// dedup_key is stored as SQL NULL when empty so the partial-unique
+	// index doesn't constrain pure-local-mode rows.
+	var dedupKey any
+	if fact.DedupKey != "" {
+		dedupKey = fact.DedupKey
+	}
+	return []any{
+		string(fact.ID),
+		fact.Content,
+		string(fact.Source),
+		fact.Timestamp.Format(time.RFC3339Nano),
+		nullableString(metaJSON),
+		fact.CallerUser,
+		fact.CallerAgent,
+		ownerUser,
+		fact.RemoteID,
+		dedupKey,
+	}
+}
+
+// membershipsFor renders the initial membership a fact's transient
+// Project field addresses ("" and "default" mean the default project —
+// no row at all).
+func membershipsFor(fact types.Fact) []string {
+	if fact.Project == "" || fact.Project == "default" {
+		return nil
+	}
+	return []string{fact.Project}
+}
+
+// AddBatch inserts multiple facts in a single transaction.
+func (s *FactStore) AddBatch(facts []types.Fact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`INSERT INTO facts (` + factInsertColumns + `) VALUES (` + factInsertPlaceholders + `)`)
+	if err != nil {
+		return fmt.Errorf("prepare insert: %w", err)
+	}
+	defer stmt.Close()
+
+	mstmt, err := tx.Prepare(`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("prepare membership insert: %w", err)
+	}
+	defer mstmt.Close()
+
+	// Membership ts is INSERTION time in UTC (see Add); a per-row
+	// nanosecond offset keeps batch order stable under the ts sort.
+	batchNow := time.Now().UTC()
+	for i, fact := range facts {
+		var metaJSON []byte
+		if len(fact.Metadata) > 0 {
+			metaJSON, err = json.Marshal(fact.Metadata)
+			if err != nil {
+				return fmt.Errorf("marshal metadata: %w", err)
+			}
+		}
+		if _, err = stmt.Exec(insertArgs(fact, metaJSON)...); err != nil {
+			return fmt.Errorf("insert fact %s: %w", fact.ID, err)
+		}
+		for _, project := range membershipsFor(fact) {
+			if _, err = mstmt.Exec(string(fact.ID), project, fact.CallerUser, batchNow.Add(time.Duration(i)).Format(time.RFC3339Nano)); err != nil {
+				return fmt.Errorf("insert membership %s: %w", fact.ID, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit transaction: %w", err)
+	}
+	return nil
+}
+
+// RenameProject updates the project tag on every fact matching `from`,
+// setting it to `to`. Returns the number of rows affected. Used by
+// `shmem admin project rename` in the unified-memory model.
+func (s *FactStore) RenameProject(from, to string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// "default" is the ABSENCE of membership rows, so both directions
+	// need special cases: renaming FROM default materializes rows for
+	// every membership-less fact, and renaming TO default deletes the
+	// source rows (writing the literal string 'default' would create
+	// facts no project filter can see).
+	if from == "default" || from == "" {
+		result, err := s.db.Exec(
+			`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts)
+			 SELECT id, ?, caller_user, ? FROM facts
+			 WHERE id NOT IN (SELECT fact_id FROM memberships)`,
+			to, time.Now().UTC().Format(time.RFC3339Nano),
+		)
+		if err != nil {
+			return 0, fmt.Errorf("rename project: %w", err)
+		}
+		rows, _ := result.RowsAffected()
+		return int(rows), nil
+	}
+	if to == "default" || to == "" {
+		result, err := s.db.Exec(`DELETE FROM memberships WHERE project = ?`, from)
+		if err != nil {
+			return 0, fmt.Errorf("rename project: %w", err)
+		}
+		rows, _ := result.RowsAffected()
+		return int(rows), nil
+	}
+	// UPDATE OR IGNORE + cleanup DELETE: a fact already in both source
+	// and target merges (the PK collision row is dropped) instead of
+	// aborting the whole rename.
+	result, err := s.db.Exec(
+		`UPDATE OR IGNORE memberships SET project = ? WHERE project = ?`,
+		to, from,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("rename project: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if _, err := s.db.Exec(`DELETE FROM memberships WHERE project = ?`, from); err != nil {
+		return 0, fmt.Errorf("rename project: %w", err)
+	}
+	return int(rows), nil
+}
+
+// FactCountsByProject returns a map of project tag → fact count for every
+// distinct project tag present in the store. Tags that have never been
+// used (registered in projects.json but with zero facts) are not in the
+// returned map; callers can union with the registry to show those.
+func (s *FactStore) FactCountsByProject() (map[string]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT project, COUNT(*) FROM memberships GROUP BY project
+		UNION ALL
+		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`)
+	if err != nil {
+		return nil, fmt.Errorf("count facts by project: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]int)
+	for rows.Next() {
+		var project string
+		var count int
+		if err := rows.Scan(&project, &count); err != nil {
+			return nil, err
+		}
+		out[project] = count
+	}
+	return out, rows.Err()
+}
+
+// Delete removes a fact by ID. Returns true if the fact existed.
+func (s *FactStore) Delete(id types.FactID) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	result, err := s.db.Exec(`DELETE FROM facts WHERE id = ?`, string(id))
+	if err != nil {
+		return false, fmt.Errorf("delete fact: %w", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM memberships WHERE fact_id = ?`, string(id)); err != nil {
+		return false, fmt.Errorf("delete memberships: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	return rows > 0, nil
+}
+
+// AllBefore returns facts with timestamp strictly before t, optionally
+// scoped to a project. Used by the bulk-prune path.
+func (s *FactStore) AllBefore(before time.Time, project string) ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var rows *sql.Rows
+	var err error
+	// datetime() on both sides for the same reason as FactsSince: the
+	// column holds mixed offsets, and a lexicographic `<` would select
+	// facts that are actually newer than the cutoff — destructive here,
+	// since this feeds the prune path.
+	ts := before.UTC().Format(time.RFC3339Nano)
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		rows, err = s.db.Query(
+			`SELECT `+factColumns+` FROM facts WHERE datetime(timestamp) < datetime(?) AND `+cond+` ORDER BY datetime(timestamp)`,
+			append([]any{ts}, condArgs...)...,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT `+factColumns+` FROM facts WHERE datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp)`,
+			ts,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("all before: %w", err)
+	}
+	defer rows.Close()
+	return scanFacts(rows)
+}
+
+// Get retrieves a fact by ID. Returns nil if not found.
+func (s *FactStore) Get(id types.FactID) (*types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row := s.db.QueryRow(
+		`SELECT `+factColumns+` FROM facts WHERE id = ?`,
+		string(id),
+	)
+	return scanFact(row)
+}
+
+// FindByDedupKey returns the fact with the given dedup_key, or (nil, nil)
+// if no row matches. Used by the server-side AddMemory path to make
+// replicated inserts idempotent: a client retrying a queued write
+// passes the same dedup_key, and the server returns the existing
+// fact's ID instead of double-inserting. Empty key returns (nil, nil)
+// — the partial unique index doesn't constrain NULL dedup_keys, so a
+// blank lookup would be ambiguous.
+func (s *FactStore) FindByDedupKey(key string) (*types.Fact, error) {
+	if key == "" {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row := s.db.QueryRow(
+		`SELECT `+factColumns+` FROM facts WHERE dedup_key = ?`,
+		key,
+	)
+	return scanFact(row)
+}
+
+// FactsSince returns facts whose timestamp is strictly greater than the
+// given cutoff, ordered by timestamp ascending. limit caps the number
+// of rows returned (0 means no limit; in practice callers pass a
+// finite limit since this powers the sync-pull batched call). Project
+// scoping is applied when project != "" — empty means "all projects."
+//
+// This is the hot-path read for hosted-mode sync: when a client pulls
+// "what's new since my last_sync_timestamp", the server runs this
+// query against its FactStore and returns the result via the
+// list_facts_since MCP tool.
+func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	// Compare INSTANTS, not strings: the column holds RFC3339 with
+	// mixed offsets ("…Z" from imports/seeds, "…-04:00" from live
+	// writes), and lexicographic comparison across offsets silently
+	// drops same-day facts (a scan cursor at 19:32Z excludes a fact
+	// written at 15:32-04:00). datetime() normalizes both sides.
+	query := `SELECT ` + factColumns + ` FROM facts WHERE datetime(timestamp) > datetime(?)`
+	args := []any{since.UTC().Format(time.RFC3339Nano)}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		query += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	query += ` ORDER BY datetime(timestamp) ASC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("facts since: %w", err)
+	}
+	defer rows.Close()
+	return scanFacts(rows)
+}
+
+// Len returns the number of facts.
+func (s *FactStore) Len() (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM facts`).Scan(&count)
+	return count, err
+}
+
+// AllIDs returns every fact ID (no content/metadata) in insertion order.
+// Lightweight companion to All() for the full-scan retrieval path, which
+// needs every ID to floor unmatched facts at a minimum score without paying
+// to materialize full Fact rows.
+func (s *FactStore) AllIDs() ([]types.FactID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT id FROM facts`)
+	if err != nil {
+		return nil, fmt.Errorf("all ids: %w", err)
+	}
+	defer rows.Close()
+	var ids []types.FactID
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("all ids scan: %w", err)
+		}
+		ids = append(ids, types.FactID(id))
+	}
+	return ids, rows.Err()
+}
+
+// AllTimestamps returns every fact's ID and timestamp without loading fact
+// content. Used to hydrate the temporal index, which only needs (id,
+// timestamp) pairs — going through All() there would materialize the whole
+// corpus's content in memory just to discard it immediately.
+func (s *FactStore) AllTimestamps() ([]types.FactID, []time.Time, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT id, timestamp FROM facts ORDER BY created_at, timestamp`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("all timestamps: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []types.FactID
+	var timestamps []time.Time
+	for rows.Next() {
+		var id, ts string
+		if err := rows.Scan(&id, &ts); err != nil {
+			return nil, nil, fmt.Errorf("all timestamps scan: %w", err)
+		}
+		parsed, err := parseTimestamp(ts)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse timestamp %q: %w", ts, err)
+		}
+		ids = append(ids, types.FactID(id))
+		timestamps = append(timestamps, parsed)
+	}
+	return ids, timestamps, rows.Err()
+}
+
+// All returns all facts in insertion order.
+func (s *FactStore) All() ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(
+		`SELECT ` + factColumns + ` FROM facts ORDER BY created_at, timestamp`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query all facts: %w", err)
+	}
+	defer rows.Close()
+
+	return scanFacts(rows)
+}
+
+// AllByCaller returns facts filtered by caller_user and/or caller_agent.
+// Empty strings are treated as "no filter" for that field.
+func (s *FactStore) AllByCaller(callerUser, callerAgent string) ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var conditions []string
+	var args []any
+	if callerUser != "" {
+		conditions = append(conditions, "caller_user = ?")
+		args = append(args, callerUser)
+	}
+	if callerAgent != "" {
+		conditions = append(conditions, "caller_agent = ?")
+		args = append(args, callerAgent)
+	}
+
+	query := `SELECT ` + factColumns + ` FROM facts`
+	if len(conditions) > 0 {
+		query += " WHERE " + joinStrings(conditions, " AND ")
+	}
+	query += " ORDER BY created_at, timestamp"
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query facts by caller: %w", err)
+	}
+	defer rows.Close()
+
+	return scanFacts(rows)
+}
+
+// FactFilter is a set of optional WHERE constraints for fact reads.
+// Empty fields are no-ops; populated fields AND together. Designed for
+// the unified-memory query path: a future Recall implementation routes
+// the union of (project, scope, ownership, caller) filters through here.
+type FactFilter struct {
+	Project    string   // "" = no project filter; "default" = membership-less facts
+	Projects   []string // overrides Project when non-empty (union of memberships)
+	OwnerUser  string   // "" = no filter
+	CallerUser string   // "" = no filter — distinct from OwnerUser on team server
+}
+
+// AllByFilter returns facts matching the constraint set, ordered chronologically.
+// Pass FactFilter{} to get all facts (equivalent to All()).
+//
+// This is the workhorse for the unified-memory read path. Callers are expected
+// to translate user-facing flags (--here, --mine, --shared, etc.) into a
+// FactFilter and call this. The returned slice is independent of the underlying
+// rowset; safe to retain.
+func (s *FactStore) AllByFilter(f FactFilter) ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var conditions []string
+	var args []any
+
+	if len(f.Projects) > 0 {
+		cond, condArgs := projectsCondition(f.Projects)
+		conditions = append(conditions, cond)
+		args = append(args, condArgs...)
+	} else if f.Project != "" {
+		cond, condArgs := projectCondition(f.Project)
+		conditions = append(conditions, cond)
+		args = append(args, condArgs...)
+	}
+	if f.OwnerUser != "" {
+		conditions = append(conditions, "owner_user = ?")
+		args = append(args, f.OwnerUser)
+	}
+	if f.CallerUser != "" {
+		conditions = append(conditions, "caller_user = ?")
+		args = append(args, f.CallerUser)
+	}
+
+	query := `SELECT ` + factColumns + ` FROM facts`
+	if len(conditions) > 0 {
+		query += " WHERE " + joinStrings(conditions, " AND ")
+	}
+	query += " ORDER BY created_at, timestamp"
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query facts by filter: %w", err)
+	}
+	defer rows.Close()
+
+	return scanFacts(rows)
+}
+
+// AllByProject is a convenience wrapper for the most common filter: a single
+// project tag. Equivalent to AllByFilter(FactFilter{Project: name}).
+func (s *FactStore) AllByProject(name string) ([]types.Fact, error) {
+	return s.AllByFilter(FactFilter{Project: name})
+}
+
+// GetMany retrieves multiple facts by ID, preserving order.
+func (s *FactStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	// Build a map for ordering
+	factMap := make(map[types.FactID]types.Fact)
+
+	// Query in batches to avoid SQLite variable limits
+	batchSize := 500
+	for i := 0; i < len(ids); i += batchSize {
+		end := i + batchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[i:end]
+
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for j, id := range batch {
+			placeholders[j] = "?"
+			args[j] = string(id)
+		}
+
+		query := fmt.Sprintf(
+			`SELECT `+factColumns+` FROM facts WHERE id IN (%s)`,
+			joinStrings(placeholders, ","),
+		)
+		rows, err := s.db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("query batch: %w", err)
+		}
+		facts, err := scanFacts(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range facts {
+			factMap[f.ID] = f
+		}
+	}
+
+	// Return in requested order
+	result := make([]types.Fact, 0, len(ids))
+	for _, id := range ids {
+		if f, ok := factMap[id]; ok {
+			result = append(result, f)
+		}
+	}
+	return result, nil
+}
+
+// Stats returns counts by source. Pass project="" for the whole store;
+// non-empty filters to facts tagged with that project.
+func (s *FactStore) Stats(project string) (map[types.Source]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	q := `SELECT source, COUNT(*) FROM facts`
+	args := []any{}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` WHERE ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` GROUP BY source`
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	stats := make(map[types.Source]int)
+	for rows.Next() {
+		var source string
+		var count int
+		if err := rows.Scan(&source, &count); err != nil {
+			return nil, err
+		}
+		stats[types.Source(source)] = count
+	}
+	return stats, rows.Err()
+}
+
+// UserStat holds per-user aggregate statistics.
+type UserStat struct {
+	CallerUser  string  `json:"caller_user"`
+	CallerAgent string  `json:"caller_agent"`
+	FactCount   int     `json:"fact_count"`
+	AvgLength   float64 `json:"avg_length"`
+	LastActive  string  `json:"last_active"`
+	UserCount   int     `json:"user_count"`
+	LLMCount    int     `json:"llm_count"`
+	ToolCount   int     `json:"tool_count"`
+}
+
+// DayCount holds a date and its fact count.
+type DayCount struct {
+	Date  string `json:"date"`
+	Count int    `json:"count"`
+}
+
+// DistinctCallers returns the list of distinct caller_user values. Pass
+// project="" for the whole store; non-empty filters to that project.
+func (s *FactStore) DistinctCallers(project string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	q := `SELECT DISTINCT caller_user FROM facts WHERE caller_user != ''`
+	args := []any{}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var callers []string
+	for rows.Next() {
+		var caller string
+		if err := rows.Scan(&caller); err != nil {
+			return nil, err
+		}
+		callers = append(callers, caller)
+	}
+	return callers, rows.Err()
+}
+
+// replicaCond matches facts that arrived from somewhere else, and its
+// negation matches locally-authored ones. The unified DB holds both:
+// a shared-space sweep or a pull inserts other people's facts here,
+// carrying their real owner_user and a ViaKey marker. Ownership
+// backfills must never touch those, so the marker — local trust state
+// that never travels — is the filter.
+const (
+	replicaCond = `json_extract(metadata, '$.` + ViaKey + `') IS NOT NULL`
+	localCond   = `json_extract(metadata, '$.` + ViaKey + `') IS NULL`
+)
+
+// OwnerCounts tallies facts by owner_user across the whole store,
+// separating locally-authored facts from replicas. owner_user is the
+// CANONICAL account identity (see types.Fact) — the field authorization
+// is checked against — as distinct from caller_user, which records who
+// wrote the fact and is routinely device-qualified. Facts with an empty
+// owner_user are reported under "".
+//
+// The split matters because only local facts are eligible for an
+// ownership backfill: a replica's owner is a real other account.
+func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	local = make(map[string]int)
+	replica = make(map[string]int)
+	rows, err := s.db.Query(`SELECT owner_user, ` + replicaCond + `, COUNT(*) FROM facts GROUP BY owner_user, ` + replicaCond)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var owner string
+		var isReplica bool
+		var n int
+		if err := rows.Scan(&owner, &isReplica, &n); err != nil {
+			return nil, nil, err
+		}
+		if isReplica {
+			replica[owner] += n
+		} else {
+			local[owner] += n
+		}
+	}
+	return local, replica, rows.Err()
+}
+
+// RenameOwner repoints owner_user from one identity to another on
+// LOCALLY-AUTHORED facts, leaving caller_user (authorship) untouched.
+// This is the backfill for a store written before the account identity
+// was known — locally owner_user defaults to the device-qualified author
+// stamp, which the team server will not authorize a share against.
+// Returns the number of rows changed.
+//
+// Replicas are excluded, not incidentally but as the point: a teammate's
+// swept fact carries their real account in owner_user, and rewriting it
+// would make their content read as locally owned — mixing it into
+// --mine and destroying the very distinction owner_user exists to draw.
+//
+// from="" matches facts with no owner recorded at all.
+func (s *FactStore) RenameOwner(from, to string) (int, error) {
+	if to == "" {
+		return 0, fmt.Errorf("rename owner: target identity must not be empty")
+	}
+	if from == to {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	result, err := s.db.Exec(`UPDATE facts SET owner_user = ? WHERE owner_user = ? AND `+localCond, to, from)
+	if err != nil {
+		return 0, fmt.Errorf("rename owner: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	return int(rows), nil
+}
+
+// FactsByDay returns fact counts per day for the last N days.
+// FactsByDay returns daily fact counts for the last N days, optionally
+// scoped to a project. Pass project="" for the whole store.
+func (s *FactStore) FactsByDay(days int, project string) ([]DayCount, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	q := `
+		SELECT date(timestamp) as d, COUNT(*) as c
+		FROM facts
+		WHERE date(timestamp) >= ?`
+	args := []any{since}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` GROUP BY d ORDER BY d`
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var counts []DayCount
+	for rows.Next() {
+		var dc DayCount
+		if err := rows.Scan(&dc.Date, &dc.Count); err != nil {
+			return nil, err
+		}
+		counts = append(counts, dc)
+	}
+	return counts, rows.Err()
+}
+
+// UserStats returns aggregate statistics per (caller_user, caller_agent)
+// pair — one row per distinct client, not one per user. Grouping by user
+// alone forced a single agent label onto every user, and picking it with
+// MAX(caller_agent) surfaced the alphabetically-last agent regardless of
+// its volume or recency (e.g. a user with 10k claude-code facts and 10
+// stale opencode facts was labeled "opencode"). Per-client rows keep each
+// agent's count and last-active honest. Pass project="" for the whole
+// store; non-empty filters to facts tagged with that project.
+func (s *FactStore) UserStats(project string) ([]UserStat, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	q := `
+		SELECT
+			CASE WHEN caller_user != '' THEN caller_user ELSE '(unknown)' END as cu,
+			CASE WHEN caller_agent != '' THEN caller_agent ELSE '(unknown)' END as ca,
+			COUNT(*) as cnt,
+			AVG(LENGTH(content)) as avg_len,
+			MAX(timestamp) as last_ts,
+			SUM(CASE WHEN source = 'user' THEN 1 ELSE 0 END) as user_cnt,
+			SUM(CASE WHEN source = 'llm' THEN 1 ELSE 0 END) as llm_cnt,
+			SUM(CASE WHEN source = 'tool' THEN 1 ELSE 0 END) as tool_cnt
+		FROM facts`
+	args := []any{}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` WHERE ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` GROUP BY cu, ca ORDER BY cnt DESC`
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var stats []UserStat
+	for rows.Next() {
+		var us UserStat
+		if err := rows.Scan(&us.CallerUser, &us.CallerAgent, &us.FactCount, &us.AvgLength, &us.LastActive, &us.UserCount, &us.LLMCount, &us.ToolCount); err != nil {
+			return nil, err
+		}
+		stats = append(stats, us)
+	}
+	return stats, rows.Err()
+}
+
+// RecentFacts returns the most recent N facts ordered by timestamp
+// descending. Pass project="" for the whole store; non-empty filters to
+// facts tagged with that project.
+func (s *FactStore) RecentFacts(limit int, project string) ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	q := `SELECT ` + factColumns + ` FROM facts`
+	args := []any{}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` WHERE ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` ORDER BY timestamp DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFacts(rows)
+}
+
+// HourCount holds an hour-of-day, day-of-week, and fact count.
+type HourCount struct {
+	Hour      int `json:"hour"`
+	DayOfWeek int `json:"dow"` // 0=Sunday, 1=Monday, ..., 6=Saturday
+	Count     int `json:"count"`
+}
+
+// FactsByHour returns fact counts grouped by hour and day-of-week for
+// the last N days, optionally scoped to a project.
+func (s *FactStore) FactsByHour(days int, project string) ([]HourCount, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	q := `
+		SELECT CAST(strftime('%H', timestamp) AS INTEGER) as hour,
+		       CAST(strftime('%w', timestamp) AS INTEGER) as dow,
+		       COUNT(*) as c
+		FROM facts
+		WHERE date(timestamp) >= ?`
+	args := []any{since}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` GROUP BY hour, dow`
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var counts []HourCount
+	for rows.Next() {
+		var hc HourCount
+		if err := rows.Scan(&hc.Hour, &hc.DayOfWeek, &hc.Count); err != nil {
+			return nil, err
+		}
+		counts = append(counts, hc)
+	}
+	return counts, rows.Err()
+}
+
+// DaySourceCount holds a date, source type, and fact count.
+type DaySourceCount struct {
+	Date   string `json:"date"`
+	Source string `json:"source"`
+	Count  int    `json:"count"`
+}
+
+// FactsByDayAndSource returns fact counts per day per source for the
+// last N days, optionally scoped to a project.
+func (s *FactStore) FactsByDayAndSource(days int, project string) ([]DaySourceCount, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	q := `
+		SELECT date(timestamp) as d, source, COUNT(*) as c
+		FROM facts
+		WHERE date(timestamp) >= ?`
+	args := []any{since}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` GROUP BY d, source ORDER BY d`
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var counts []DaySourceCount
+	for rows.Next() {
+		var dsc DaySourceCount
+		if err := rows.Scan(&dsc.Date, &dsc.Source, &dsc.Count); err != nil {
+			return nil, err
+		}
+		counts = append(counts, dsc)
+	}
+	return counts, rows.Err()
+}
+
+// FactsBySourceSince returns facts for a given source within the last N
+// days, optionally scoped to a project.
+func (s *FactStore) FactsBySourceSince(days int, source types.Source, project string) ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	q := `SELECT ` + factColumns + ` FROM facts
+		 WHERE source = ? AND date(timestamp) >= ?`
+	args := []any{string(source), since}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		q += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` ORDER BY timestamp DESC`
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFacts(rows)
+}
+
+// restrictDBFileModes chmods the SQLite database and its WAL/SHM siblings to
+// 0600. Best-effort: a filesystem without chmod support warns and continues.
+func restrictDBFileModes(dbPath string) {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		info, err := os.Stat(p)
+		if err != nil {
+			continue // -wal/-shm may not exist yet; nothing to tighten
+		}
+		if info.Mode().Perm() == 0600 {
+			continue
+		}
+		if err := os.Chmod(p, 0600); err != nil {
+			warn.Warnf("store", "could not restrict %s to 0600 (currently %#o): %v",
+				filepath.Base(p), info.Mode().Perm(), err)
+		}
+	}
+}
+
+// Close closes the underlying database.
+func (s *FactStore) Close() error {
+	// Checkpoint WAL to ensure all writes are flushed to the main database
+	// before closing. Without this, short-lived processes (CLI commands)
+	// may lose writes that are still in the WAL.
+	s.db.Exec("PRAGMA wal_checkpoint(PASSIVE)")
+	return s.db.Close()
+}
+
+// DataVersion returns SQLite's PRAGMA data_version for the underlying
+// connection. The pragma is incremented atomically by SQLite whenever
+// the database file is modified by ANY other database connection — same
+// process or different — making it the natural invalidation signal for
+// a long-lived in-memory cache that wants to know when the on-disk DB
+// has drifted out from under it.
+//
+// Key behavior worth remembering: writes made through THIS connection do
+// NOT increment the value returned here. Cross-connection writes do.
+// Callers using this for cache invalidation must therefore mark the
+// cache dirty after their own writes; the pragma only catches writes
+// they didn't make themselves.
+//
+// See https://www.sqlite.org/pragma.html#pragma_data_version
+func (s *FactStore) DataVersion() (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var v int64
+	if err := s.db.QueryRow(`PRAGMA data_version`).Scan(&v); err != nil {
+		return 0, fmt.Errorf("read data_version: %w", err)
+	}
+	return v, nil
+}
+
+// Path returns the store directory path.
+func (s *FactStore) Path() string {
+	return s.path
+}
+
+// scanner is implemented by both *sql.Row and *sql.Rows
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanFact(row scanner) (*types.Fact, error) {
+	var (
+		id          string
+		content     string
+		source      string
+		timestamp   string
+		metaJSON    sql.NullString
+		callerUser  string
+		callerAgent string
+		project     string
+		ownerUser   string
+		remoteID    string
+		dedupKey    sql.NullString
+	)
+
+	if err := row.Scan(&id, &content, &source, &timestamp, &metaJSON, &callerUser, &callerAgent,
+		&project, &ownerUser, &remoteID, &dedupKey); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("scan fact: %w", err)
+	}
+
+	ts, err := parseTimestamp(timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("parse timestamp %q: %w", timestamp, err)
+	}
+
+	fact := &types.Fact{
+		ID:          types.FactID(id),
+		Content:     content,
+		Source:      types.Source(source),
+		Timestamp:   ts,
+		CallerUser:  callerUser,
+		CallerAgent: callerAgent,
+		Metadata:    make(map[string]string),
+		Project:     project,
+		OwnerUser:   ownerUser,
+		RemoteID:    remoteID,
+		DedupKey:    dedupKey.String,
+	}
+
+	if metaJSON.Valid && metaJSON.String != "" {
+		if err := json.Unmarshal([]byte(metaJSON.String), &fact.Metadata); err != nil {
+			// Non-fatal: metadata might be malformed
+			fact.Metadata = make(map[string]string)
+		}
+	}
+
+	return fact, nil
+}
+
+func scanFacts(rows *sql.Rows) ([]types.Fact, error) {
+	var facts []types.Fact
+	for rows.Next() {
+		f, err := scanFact(rows)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil {
+			facts = append(facts, *f)
+		}
+	}
+	return facts, rows.Err()
+}
+
+func parseTimestamp(s string) (time.Time, error) {
+	// Try RFC3339Nano first (Go native)
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	// Try RFC3339
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	// Try Python's naive ISO format (no timezone)
+	if t, err := time.Parse("2006-01-02T15:04:05.999999", s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse("2006-01-02T15:04:05", s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("unsupported timestamp format: %s", s)
+}
+
+func nullableString(b []byte) sql.NullString {
+	if len(b) == 0 {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: string(b), Valid: true}
+}
+
+// --- Activity log ---
+
+// LogActivity records a timestamped event in the activity log with an
+// empty status. Preserved for back-compat with callers that don't
+// (yet) track outcomes — new instrumentation should use
+// LogActivityWithStatus.
+func (s *FactStore) LogActivity(eventType, callerUser, callerAgent string) error {
+	return s.LogActivityWithStatus(eventType, "", callerUser, callerAgent)
+}
+
+// LogActivityWithStatus records a timestamped event with an outcome
+// tag. Status values are open-ended strings; conventional values used
+// by shmem itself include:
+//
+//	succeeded        — the operation completed and returned a useful result
+//	no_facts         — DB had no facts to consult (typically: early run, fresh project)
+//	llm_unavailable  — LLM provider misconfigured or unreachable
+//	failed           — generic failure (retry exhausted, validation error post-DB-open)
+//	(empty)          — outcome unknown / pre-instrumentation row
+//
+// The empty default exists so historical rows (logged via LogActivity
+// before the status column existed) read sensibly: pre-fix logs were
+// only written on success, so ” should be interpreted as "succeeded"
+// when computing historical adoption rates. Going forward, every
+// shmem call site populates status explicitly.
+func (s *FactStore) LogActivityWithStatus(eventType, status, callerUser, callerAgent string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(
+		`INSERT INTO activity_log (event_type, status, caller_user, caller_agent) VALUES (?, ?, ?, ?)`,
+		eventType, status, callerUser, callerAgent,
+	)
+	return err
+}
+
+// --- Retrievals telemetry ---
+
+// LogRetrieval records that a single fact was surfaced to a caller.
+// eventType is the read surface that produced the row — conventional
+// values used by shmem itself: "recall" (MCP recall_memory and CLI
+// shmem-query), "ask" (MCP ask_memory and CLI shmem-ask). queryString
+// is the raw user input (question or search terms) and may be empty
+// if the caller didn't pass one. callerUser / callerAgent identify
+// the requester. For bulk writes (e.g. one row per fact in a recall
+// result set) prefer LogRetrievals, which amortizes the per-fact
+// insert in a single transaction.
+func (s *FactStore) LogRetrieval(eventType, factID, queryString, callerUser, callerAgent string) error {
+	return s.LogRetrievals(eventType, []string{factID}, queryString, callerUser, callerAgent)
+}
+
+// LogRetrievals records a batch of fact retrievals from a single
+// read call. Writes one row per fact in a single transaction. No-op
+// when factIDs is empty — saves a write when a query returned
+// nothing, and keeps the read path's defer call safe to invoke
+// unconditionally. eventType / queryString / callerUser /
+// callerAgent are the same for every row in the batch.
+func (s *FactStore) LogRetrievals(eventType string, factIDs []string, queryString, callerUser, callerAgent string) error {
+	if len(factIDs) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin retrievals tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(
+		`INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?)`,
+	)
+	if err != nil {
+		return fmt.Errorf("prepare retrievals insert: %w", err)
+	}
+	defer stmt.Close()
+
+	// queryString is nullable: store SQL NULL when blank so the
+	// "no query passed" case is distinguishable from "user typed an
+	// empty string" at analysis time.
+	var qArg any
+	if queryString != "" {
+		qArg = queryString
+	}
+
+	for _, factID := range factIDs {
+		if _, err := stmt.Exec(factID, qArg, eventType, callerUser, callerAgent); err != nil {
+			return fmt.Errorf("insert retrieval row: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit retrievals tx: %w", err)
+	}
+	return nil
+}
+
+// WeeklyActivity holds the activity count for a calendar week.
+type WeeklyActivity struct {
+	Week        string `json:"week"` // ISO week start date (Monday), e.g. "2026-03-30"
+	Recalls     int    `json:"recalls"`
+	Inserts     int    `json:"inserts"`
+	AskMemory   int    `json:"ask_memory"`
+	UniqueUsers int    `json:"unique_users"`
+}
+
+// ActivityWindow holds activity totals over a rolling window of days.
+type ActivityWindow struct {
+	Days        int `json:"days"`
+	Recalls     int `json:"recalls"`
+	Inserts     int `json:"inserts"`
+	AskMemory   int `json:"ask_memory"`
+	UniqueUsers int `json:"unique_users"`
+}
+
+// ActivitySince returns activity totals over the trailing `days` days.
+//
+// WAW buckets by calendar week, which is the wrong shape for a rolling
+// "last N days" figure: a 7-day window almost always straddles two week
+// buckets, so no single bucket answers the question. Summing the buckets
+// would fix the event counts but not UniqueUsers, where a caller active
+// in both weeks gets counted twice. One aggregate over the whole window
+// gets both right.
+func (s *FactStore) ActivitySince(days int) (ActivityWindow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	w := ActivityWindow{Days: days}
+	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	err := s.db.QueryRow(`
+		SELECT
+			COALESCE(SUM(CASE WHEN event_type = 'recall' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN event_type = 'insert' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN event_type = 'ask' THEN 1 ELSE 0 END), 0),
+			COUNT(DISTINCT CASE WHEN caller_user != '' THEN caller_user END)
+		FROM activity_log
+		WHERE date(timestamp) >= ?
+	`, since).Scan(&w.Recalls, &w.Inserts, &w.AskMemory, &w.UniqueUsers)
+	return w, err
+}
+
+// WAW returns Weekly Active Workflow metrics for the last N weeks.
+// A "workflow" is a week with at least one recall or ask_memory event.
+func (s *FactStore) WAW(weeks int) ([]WeeklyActivity, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	since := time.Now().UTC().AddDate(0, 0, -weeks*7).Format("2006-01-02")
+	rows, err := s.db.Query(`
+		SELECT
+			date(timestamp, 'weekday 0', '-6 days') as week_start,
+			SUM(CASE WHEN event_type = 'recall' THEN 1 ELSE 0 END) as recalls,
+			SUM(CASE WHEN event_type = 'insert' THEN 1 ELSE 0 END) as inserts,
+			SUM(CASE WHEN event_type = 'ask' THEN 1 ELSE 0 END) as asks,
+			COUNT(DISTINCT CASE WHEN caller_user != '' THEN caller_user END) as unique_users
+		FROM activity_log
+		WHERE date(timestamp) >= ?
+		GROUP BY week_start
+		ORDER BY week_start
+	`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []WeeklyActivity
+	for rows.Next() {
+		var w WeeklyActivity
+		if err := rows.Scan(&w.Week, &w.Recalls, &w.Inserts, &w.AskMemory, &w.UniqueUsers); err != nil {
+			return nil, err
+		}
+		result = append(result, w)
+	}
+	return result, rows.Err()
+}
+
+// ActiveWeeks returns the number of weeks with at least one recall or ask event
+// in the last N weeks. This is the WAW (Weekly Active Workflows) metric.
+func (s *FactStore) ActiveWeeks(weeks int) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	since := time.Now().UTC().AddDate(0, 0, -weeks*7).Format("2006-01-02")
+	var count int
+	err := s.db.QueryRow(`
+		SELECT COUNT(DISTINCT date(timestamp, 'weekday 0', '-6 days'))
+		FROM activity_log
+		WHERE date(timestamp) >= ?
+		  AND event_type IN ('recall', 'ask')
+	`, since).Scan(&count)
+	return count, err
+}
+
+func joinStrings(strs []string, sep string) string {
+	if len(strs) == 0 {
+		return ""
+	}
+	result := strs[0]
+	for _, s := range strs[1:] {
+		result += sep + s
+	}
+	return result
+}

@@ -1,0 +1,283 @@
+// Package remotes manages the configured remote shmem servers (issue
+// #119). Each remote is a (name, URL, bearer token) tuple persisted at
+// ~/.shmem/remotes.json. One remote is marked as default; the sync
+// orchestrator reads from it unless a CLI flag overrides.
+//
+// Storage shape:
+//
+//	{
+//	  "version": 1,
+//	  "default": "origin",
+//	  "remotes": {
+//	    "origin": {"url": "...", "token": "...", "added_at": "..."}
+//	  }
+//	}
+//
+// File mode 0600, parent dir 0700. Concurrent writers are serialized
+// via an exclusive flock on remotes.json.lock — same pattern as the
+// permissions package uses for groups.json.
+package remotes
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"time"
+)
+
+const fileVersion = 1
+
+// Errors
+var (
+	ErrInvalidName   = errors.New("invalid remote name")
+	ErrInvalidURL    = errors.New("invalid remote URL")
+	ErrInvalidToken  = errors.New("invalid remote token")
+	ErrNotFound      = errors.New("remote not found")
+	ErrAlreadyExists = errors.New("remote already exists")
+	ErrNoDefault     = errors.New("no default remote configured")
+)
+
+// nameRe — lowercase alphanumeric + hyphens, like project names.
+var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
+
+// Remote is a single configured remote.
+type Remote struct {
+	Name    string    `json:"-"` // populated from map key on Load
+	URL     string    `json:"url"`
+	Token   string    `json:"token"`
+	AddedAt time.Time `json:"added_at"`
+}
+
+// Store is the in-memory view of remotes.json. Mutations should go
+// through the package-level helpers (Add, Remove, SetDefault) which
+// take the file lock; loading and inspecting a Store directly is
+// fine for read-only use.
+type Store struct {
+	Version int               `json:"version"`
+	Default string            `json:"default,omitempty"`
+	Remotes map[string]Remote `json:"remotes"`
+}
+
+// Path returns the canonical remotes.json path. Honors SHMEM_ROOT to
+// keep tests hermetic (no real home dir writes).
+func Path() string {
+	return filepath.Join(shmemRoot(), "remotes.json")
+}
+
+func shmemRoot() string {
+	if root := os.Getenv("SHMEM_ROOT"); root != "" {
+		return root
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".shmem")
+}
+
+// Load reads remotes.json. A missing file is not an error — returns
+// an empty Store so first-time callers don't need to special-case.
+func Load() (*Store, error) {
+	path := Path()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return &Store{Version: fileVersion, Remotes: map[string]Remote{}}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read remotes.json: %w", err)
+	}
+	var s Store
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, fmt.Errorf("parse remotes.json: %w", err)
+	}
+	if s.Remotes == nil {
+		s.Remotes = map[string]Remote{}
+	}
+	// Populate Name field from map keys so callers don't have to.
+	for k, r := range s.Remotes {
+		r.Name = k
+		s.Remotes[k] = r
+	}
+	return &s, nil
+}
+
+// save writes the store to disk atomically. Always called with the
+// file lock held by the package-level mutators.
+func (s *Store) save() error {
+	path := Path()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return fmt.Errorf("create remotes dir: %w", err)
+	}
+	s.Version = fileVersion
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal remotes.json: %w", err)
+	}
+	// Atomic write: temp file + rename. Permissions baked at create time
+	// via O_CREATE | 0600.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".remotes.json.tmp.*")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("write temp file: %w", err)
+	}
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("chmod temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("close temp file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("rename remotes.json: %w", err)
+	}
+	return nil
+}
+
+// Get returns a named remote. Empty name resolves to the default.
+func (s *Store) Get(name string) (Remote, bool) {
+	if name == "" {
+		name = s.Default
+	}
+	if name == "" {
+		return Remote{}, false
+	}
+	r, ok := s.Remotes[name]
+	return r, ok
+}
+
+// DefaultRemote returns the configured default, or false if none set.
+func (s *Store) DefaultRemote() (Remote, bool) {
+	if s.Default == "" {
+		return Remote{}, false
+	}
+	r, ok := s.Remotes[s.Default]
+	return r, ok
+}
+
+// List returns all remotes sorted by name. Stable order so CLI output
+// matches across runs.
+func (s *Store) List() []Remote {
+	out := make([]Remote, 0, len(s.Remotes))
+	for _, r := range s.Remotes {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Add registers a new remote. First remote added becomes the default
+// automatically — most users only ever have one, and forcing a
+// separate set-default step is friction without benefit.
+func Add(name, url, token string) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	if url == "" {
+		return fmt.Errorf("%w: URL is required", ErrInvalidURL)
+	}
+	if token == "" {
+		return fmt.Errorf("%w: token is required", ErrInvalidToken)
+	}
+	return withLock(func() error {
+		s, err := Load()
+		if err != nil {
+			return err
+		}
+		if _, exists := s.Remotes[name]; exists {
+			return fmt.Errorf("%w: %q", ErrAlreadyExists, name)
+		}
+		s.Remotes[name] = Remote{
+			Name:    name,
+			URL:     url,
+			Token:   token,
+			AddedAt: time.Now().UTC(),
+		}
+		if s.Default == "" {
+			s.Default = name
+		}
+		return s.save()
+	})
+}
+
+// Remove deletes a remote. If it was the default and others remain,
+// promotes the lexically-first remaining remote to default — beats
+// silently leaving the system in a no-default state.
+func Remove(name string) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	return withLock(func() error {
+		s, err := Load()
+		if err != nil {
+			return err
+		}
+		if _, exists := s.Remotes[name]; !exists {
+			return fmt.Errorf("%w: %q", ErrNotFound, name)
+		}
+		delete(s.Remotes, name)
+		if s.Default == name {
+			s.Default = ""
+			if len(s.Remotes) > 0 {
+				names := make([]string, 0, len(s.Remotes))
+				for k := range s.Remotes {
+					names = append(names, k)
+				}
+				sort.Strings(names)
+				s.Default = names[0]
+			}
+		}
+		return s.save()
+	})
+}
+
+// SetDefault changes which remote is the default.
+func SetDefault(name string) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	return withLock(func() error {
+		s, err := Load()
+		if err != nil {
+			return err
+		}
+		if _, exists := s.Remotes[name]; !exists {
+			return fmt.Errorf("%w: %q", ErrNotFound, name)
+		}
+		s.Default = name
+		return s.save()
+	})
+}
+
+// ValidateName enforces the same shape as project names.
+func ValidateName(name string) error {
+	if name == "" {
+		return fmt.Errorf("%w: name cannot be empty", ErrInvalidName)
+	}
+	if len(name) > 64 {
+		return fmt.Errorf("%w: name cannot exceed 64 characters", ErrInvalidName)
+	}
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("%w: must be lowercase alphanumeric with hyphens: %q", ErrInvalidName, name)
+	}
+	return nil
+}
+
+// RedactedToken returns the token with the middle masked. Used by CLI
+// list output so the full token doesn't end up in shell history /
+// terminal scrollback.
+func (r Remote) RedactedToken() string {
+	t := r.Token
+	if len(t) <= 12 {
+		return "****"
+	}
+	return t[:8] + "…" + t[len(t)-4:]
+}

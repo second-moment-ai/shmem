@@ -1,0 +1,87 @@
+# Go
+bin/
+dist/
+*.exe
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# MTree data
+*.mtree/
+mtree_data/
+debug_tree/
+test_tree/
+
+# Benchmark datasets — third-party corpora, fetched not committed.
+# See scripts/fetch-datasets.sh.
+/data/
+
+# Benchmark run output. Result data is generated, and some of it captures real
+# conversation content, so it must not be committed. Published leaderboard
+# results under benchmarks/results/ are the deliberate exception, so these
+# patterns are anchored to the repo root — an unanchored `results/` would also
+# swallow benchmarks/results/.
+/results/
+/benchmark/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Local agent state (.claude/settings.json is intentionally tracked)
+.claude/plans/
+.claude/worktrees/
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+.claire/
+
+# Sharded study run scratch: generated per-run from study_config_refresh_*.json
+benchmarks/.shards/

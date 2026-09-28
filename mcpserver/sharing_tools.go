@@ -1,0 +1,674 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/distill"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// Agent sharing tools. Agents write most outcomes now; these tools let
+// them nominate, distill, and share facts first-class. Tool
+// DESCRIPTIONS carry the consent policy (scanning and distilling are
+// always safe; sharing needs the user's explicit agreement in
+// conversation or a share-mode rule) — enforcement is advisory in the
+// prototype, server-side later.
+//
+// The tools operate on the agent's LOCAL shmem root (stdio transport,
+// same data plane as the CLI). On an authenticated multi-tenant server
+// they are refused: shares happen from the author's machine, not from
+// the hosted store.
+
+func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
+	genLLM := func() llm.LLM {
+		if q, err := llm.NewQALLMFromEnv(); err == nil {
+			return q
+		}
+		return routingLLM
+	}
+
+	localOnly := func(request *mcp.CallToolRequest) error {
+		if staging.SharingDisabled() {
+			return staging.ErrSharingDisabled
+		}
+		if scope := scopeFromRequest(request); scope.User != "" {
+			return fmt.Errorf("sharing tools are local-agent tools; they are not available on an authenticated multi-tenant server")
+		}
+		return nil
+	}
+
+	text := func(s string) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}, nil, nil
+	}
+
+	// scan_shares
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "scan_shares",
+			Description: "Run the user's share rules over recent facts, producing NOMINATIONS — spans of facts to share as-is, or distilled facts (share-mode rules share immediately: loudly, on the record). " +
+				"Always safe to call: nominations share nothing, never-rules are respected, and auto-shares happen only where the user configured them. " +
+				"Use at natural session ends, after completing meaningful work, or when the user asks what's worth sharing. " +
+				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			res, err := staging.Scan(projects.GetShmemRoot(), projects.GetActiveDBPath(), genLLM(),
+				time.Time{}, "", os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT"))
+			if err != nil {
+				return nil, nil, err
+			}
+			// staging.Scan takes the scan lock non-blocking and returns an
+			// empty result if it loses it. That now happens routinely:
+			// maybeBackgroundScan fires a scan after add_memory, so calling
+			// scan_shares right after normal writes races it. Don't report
+			// a false "nothing to share" — if a background scan is in
+			// flight, point the agent at share_status for its results.
+			if res.Empty() && scanInFlight.Load() {
+				return text("A share scan is already running (it started automatically after recent writes). Its nominations will land shortly — call share_status in a moment to see them.")
+			}
+			out, _ := json.MarshalIndent(res, "", "  ")
+			return text(string(out))
+		},
+	)
+
+	// distill_facts
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "distill_facts",
+			Description: "Distill the user's recent captured facts into ONE new local fact (outcome, decisions with rationale, dead-ends) carrying the window as provenance. " +
+				"Use when this session reached a meaningful outcome the user's team would benefit from. " +
+				"Always safe: nothing is shared — the distilled fact stays on this machine until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
+				"Args:\n    about: topic to focus the distillation on (optional)\n    since: time window, relative like '2h' or '1d' (default 4h)\n    project: only facts from this project (default: current)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			About   string `json:"about,omitempty"`
+			Since   string `json:"since,omitempty"`
+			Project string `json:"project,omitempty"`
+			To      string `json:"to,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			sinceDur := 4 * time.Hour
+			if input.Since != "" {
+				if d, err := time.ParseDuration(input.Since); err == nil {
+					sinceDur = d
+				} else if d, err := parseRelativeDays(input.Since); err == nil {
+					sinceDur = d
+				}
+			}
+			project := input.Project
+			if project == "" {
+				if cur := projects.GetCurrentProject(); cur != "default" {
+					project = cur
+				}
+			}
+			facts, err := staging.GatherFacts(projects.GetActiveDBPath(), time.Now().Add(-sinceDur), 400, project, os.Getenv("SHMEM_CALLER_USER"))
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(facts) == 0 {
+				return text("No facts in the window — widen 'since'.")
+			}
+			// Never-criteria ride into the distillation as strict
+			// omissions. distill_facts has no target of its own —
+			// share_facts picks it afterward — so unless the caller names
+			// `to`, omit anything ANY configured project forbids: the
+			// distilled fact could ship to any of them, and a
+			// target-scoped never-rule must not be bypassed just because
+			// the target wasn't known at distill time.
+			var omissions []string
+			if cfg, cerr := staging.LoadRulesConfig(projects.GetShmemRoot()); cerr == nil {
+				var targets []string
+				if input.To != "" {
+					targets = []string{input.To}
+				} else {
+					targets = append(targets, cfg.DefaultTarget())
+					for _, p := range cfg.Projects {
+						targets = append(targets, p.Project)
+					}
+				}
+				seen := map[string]bool{}
+				for _, t := range targets {
+					for _, r := range cfg.NeverFor(t) {
+						if !seen[r.Criteria] {
+							omissions = append(omissions, r.Criteria)
+							seen[r.Criteria] = true
+						}
+					}
+				}
+			}
+			title, body, err := distill.Distill(genLLM(), facts, input.About, omissions)
+			if err != nil {
+				return nil, nil, err
+			}
+			content := "# " + title + "\n\n" + body
+			if len(content) > MaxFactSize {
+				return nil, nil, fmt.Errorf("distilled fact too large: %d bytes (max %d)", len(content), MaxFactSize)
+			}
+			var srcIDs []string
+			for _, f := range facts {
+				srcIDs = append(srcIDs, string(f.ID))
+			}
+			p := sharing.NewPublisher()
+			id, err := p.MintFact(content, project, map[string]string{"distilled_from": strings.Join(srcIDs, ",")})
+			if err != nil {
+				return nil, nil, err
+			}
+			return text(fmt.Sprintf("Distilled %d facts into %s (local only — nothing shared).\n\n%s", len(srcIDs), id, content))
+		},
+	)
+
+	// share_facts
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "share_facts",
+			Description: "Share facts (or a nomination) into a target project — the facts JOIN the project under their own ids (memberships, not copies). ONLY call this after the user has explicitly agreed in this conversation, " +
+				"OR when share_status shows a share-mode rule covers it. The share is recorded in the user's log, visible to the project's readers, and revocable with unshare_facts. " +
+				"The conversation is the editor: pass the user's refined text as edited_content — a new fact is minted from it and that is what ships.\n\n" +
+				"Args:\n    nomination_id: a nomination from scan_shares/share_status (n-…); OR\n    fact_ids: explicit fact ids to share as a span\n    to: target project — bare name = the user's own project (default: the nomination's pre-aimed target, else their default-target setting), owner/name = a co-writable space they hold a write grant on\n    edited_content: replacement content reflecting the user's edits (single fact / distilled nominations only)",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			NominationID  string   `json:"nomination_id,omitempty"`
+			FactIDs       []string `json:"fact_ids,omitempty"`
+			To            string   `json:"to,omitempty"`
+			EditedContent string   `json:"edited_content,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			p := sharing.NewPublisher()
+
+			ids := input.FactIDs
+			preAimed := ""
+			if input.NominationID != "" {
+				resolved, target, err := staging.ResolveNominationID(p.Root, input.NominationID)
+				if err != nil {
+					return nil, nil, err
+				}
+				ids, preAimed = resolved, target
+			}
+			if len(ids) == 0 {
+				return nil, nil, fmt.Errorf("nothing to share: pass nomination_id or fact_ids")
+			}
+			// The originally-nominated ids, kept for nomination resolution:
+			// an edit below replaces `ids` with a freshly minted id that no
+			// pending nomination references.
+			sourceIDs := append([]string(nil), ids...)
+
+			// The conversation is the editor: edited content mints a new
+			// fact and that is what ships. The original stays private.
+			minted := ""
+			if input.EditedContent != "" {
+				if len(ids) != 1 {
+					return nil, nil, fmt.Errorf("edited_content applies to a single fact (got %d)", len(ids))
+				}
+				if len(input.EditedContent) > MaxFactSize {
+					return nil, nil, fmt.Errorf("edited_content too large: %d bytes (max %d)", len(input.EditedContent), MaxFactSize)
+				}
+				facts, err := p.LoadFacts(ids)
+				if err != nil {
+					return nil, nil, err
+				}
+				newID, err := p.MintFact(input.EditedContent, facts[0].Project, nil)
+				if err != nil {
+					return nil, nil, err
+				}
+				minted = string(newID)
+				ids = []string{minted}
+			}
+
+			target := input.To
+			if target == "" {
+				target = preAimed
+			}
+			if target == "" {
+				if cfg, cerr := staging.LoadRulesConfig(p.Root); cerr == nil {
+					target = cfg.DefaultTarget()
+				} else {
+					target = sharing.DefaultSpace
+				}
+			}
+			res, err := p.Share(ids, target)
+			if err != nil {
+				// A failed share must leave no residue: delete the fact we
+				// minted from edited_content so an aborted share doesn't
+				// orphan an unfiled fact the user never chose to keep.
+				// The mint went through the sync layer, so the delete does
+				// too: in hosted mode it reaches the server copy.
+				if minted != "" {
+					_, _ = deleteLocal(scopeFromRequest(request), []string{minted})
+				}
+				return nil, nil, err
+			}
+			// Resolve nominations covering what was shared. The nomination
+			// path resolves by its id; the explicit fact_ids path resolves
+			// by the ORIGINAL source ids — not the minted id, which no
+			// nomination references — mirroring the CLI.
+			if input.NominationID != "" {
+				staging.ResolveNomination(p.Root, input.NominationID)
+			} else {
+				for _, id := range sourceIDs {
+					staging.ResolveNomination(p.Root, id)
+				}
+			}
+			note := ""
+			if res.GrantWarning != "" {
+				note = " NOTE: " + res.GrantWarning + "."
+			}
+			return text(fmt.Sprintf("Shared %d fact(s) %q → %s. Retract anytime with unshare_facts.%s",
+				len(res.FactIDs), res.Snippet, res.Target, note))
+		},
+	)
+
+	// share_status
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "share_status",
+			Description: "Check the sharing workspace: nominations awaiting a decision, recent auto-shares, and the share-rules configuration (incl. never-rules). " +
+				"Read-only and always safe. Use before share_facts to see whether a share-mode rule covers a project, or when the user asks what's waiting to be shared. " +
+				"This tool returns the current parsed configuration (rules, never, projects, default_target). Schema for editing share-rules.yml: each rule has a title and criteria, plus an optional mode (share|draft — default draft) and optional target project; never-rules (global or under a project) are omission criteria; projects may set their own mode/target/never. Always preserve existing never-rules when editing. " +
+				"target_warnings lists share targets the remote doesn't know (a staged nomination's aim, or a configured rule target) — sharing at those will fail; surface them to the user with the suggested spelling.",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			root := projects.GetShmemRoot()
+			ib, err := staging.Open(root)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer ib.Close()
+			pending, _ := ib.List(staging.StatusStaged)
+			auto, _ := ib.List(staging.StatusAutoShared)
+			cfg, _ := staging.LoadRulesConfig(root)
+			status := map[string]any{
+				"nominations":        pending,
+				"recent_auto_shared": auto,
+				"rules":              cfg.Rules,
+				"never":              cfg.Never,
+				"projects":           cfg.Projects,
+				"default_target":     cfg.DefaultTarget(),
+			}
+			if w := targetWarnings(pending, cfg); len(w) > 0 {
+				status["target_warnings"] = w
+			}
+			out, _ := json.MarshalIndent(status, "", "  ")
+			return text(string(out))
+		},
+	)
+
+	// discard_nomination
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "discard_nomination",
+			Description: "Discard a pending nomination the user does not want to share. Recorded privately; the same facts are never re-nominated.\n\n" +
+				"Args:\n    nomination_id: the nomination (n-…)",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			NominationID string `json:"nomination_id"`
+		}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			if err := staging.Discard(projects.GetShmemRoot(), input.NominationID,
+				os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT")); err != nil {
+				return nil, nil, err
+			}
+			return text("Discarded " + input.NominationID)
+		},
+	)
+
+	// share_log
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "share_log",
+			Description: "The history of shared facts across every space the user can see (their own and ones swept from teammates): share and unshare events, newest first, each with the FULL fact id (copyable into unshare_facts — any span member retracts the whole span), the span size, the target project, the actor, and a snippet joined from the live fact (a retracted fact shows \"(retracted)\"). " +
+				"Read-only and always safe. Use when the user asks what has been shared or what changed. Optional: project (filter to one space), include_private (add this machine's discard judgments, which never leave it).\n\n" +
+				"Args:\n    project: only events from this shared project (optional)\n    include_private: include local-only discard judgments (optional)",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			Project        string `json:"project,omitempty"`
+			IncludePrivate bool   `json:"include_private,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			rows, err := sharing.NewPublisher().ShareLog(input.Project, input.IncludePrivate)
+			if err != nil {
+				return nil, nil, err
+			}
+			out, _ := json.MarshalIndent(map[string]any{"log": rows}, "", "  ")
+			return text(string(out))
+		},
+	)
+
+	// share_show
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "share_show",
+			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
+				"Pass a fact id to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
+				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the distilled body, or every fact in the verbatim span — before you decide. This is how you show the user a nomination's content without touching the database. " +
+				"Read-only and always safe.\n\n" +
+				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
+				"Args:\n    fact_id: the fact or nomination id to inspect\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			FactID string `json:"fact_id"`
+			Offset int    `json:"offset,omitempty"`
+			Limit  int    `json:"limit,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			out := map[string]any{}
+			var body string
+			if strings.HasPrefix(input.FactID, "n-") {
+				p, err := staging.PreviewNomination(projects.GetShmemRoot(), projects.GetActiveDBPath(),
+					input.FactID, os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT"))
+				if err != nil {
+					return nil, nil, err
+				}
+				out["kind"] = "nomination"
+				out["id"] = p.ID
+				out["title"] = p.Title
+				out["rule"] = p.Rule
+				out["target"] = p.Target
+				out["status"] = p.Status
+				out["staged"] = p.Status == staging.StatusStaged // false once shared/discarded
+				out["distilled"] = p.Distilled
+				out["source_count"] = p.SourceCount
+				if len(p.Dropped) > 0 {
+					out["dropped"] = p.Dropped // fact ids a drop rule would block from shipping
+				}
+				body = nominationBody(p.Facts)
+			} else {
+				v, err := sharing.NewPublisher().VisibilityOf(input.FactID)
+				if err != nil {
+					return nil, nil, err
+				}
+				out["kind"] = "fact"
+				out["id"] = v.FactID
+				out["snippet"] = v.Snippet
+				out["placements"] = v.Placements
+				body = v.Content
+			}
+			window, total, hasMore, next := windowContent(body, input.Offset, input.Limit)
+			out["content"] = window
+			out["content_total_chars"] = total
+			out["offset"] = input.Offset
+			if hasMore {
+				out["has_more"] = true
+				out["next_offset"] = next
+			}
+			b, _ := json.MarshalIndent(out, "", "  ")
+			return text(string(b))
+		},
+	)
+
+	// unshare_facts
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "unshare_facts",
+			Description: "Retract a shared fact: its membership in the space is removed, replicas drop it on their next sync, and the retraction is visible in the shared log. " +
+				"A fact shared as part of a SPAN retracts the whole span by default — pass only_this to retract just the named fact. " +
+				"Use when the user wants to pull back something shared (including auto-shared facts, and — with a write grant — another author's fact in a co-writable space). " +
+				"Re-sharing with changes is unshare_facts followed by share_facts with edited_content.\n\n" +
+				"Args:\n    fact_id: the fact to unshare\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			FactID   string `json:"fact_id"`
+			From     string `json:"from,omitempty"`
+			OnlyThis bool   `json:"only_this,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			if err := localOnly(request); err != nil {
+				return nil, nil, err
+			}
+			p := sharing.NewPublisher()
+			memberships, err := p.SharesOf(input.FactID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(memberships) == 0 {
+				return nil, nil, fmt.Errorf("%s is not currently shared anywhere", input.FactID)
+			}
+			var targets []string
+			for _, m := range memberships {
+				if input.From == "" || input.From == "all" || input.From == m.Project {
+					targets = append(targets, m.Project)
+				}
+			}
+			if len(targets) == 0 {
+				return nil, nil, fmt.Errorf("%s is not in %s", input.FactID, input.From)
+			}
+			total := 0
+			var done, failed, remains []string
+			var firstErr error
+			for _, target := range targets {
+				ids := []string{input.FactID}
+				if !input.OnlyThis {
+					ids = p.SpanOf(input.FactID, target)
+				}
+				res, err := p.Unshare(ids, target)
+				if err != nil {
+					// Don't abandon the whole retraction on one target's
+					// failure (e.g. an unreachable remote for a co-writable
+					// space): record it, keep going, and report what
+					// actually succeeded so the caller isn't told nothing
+					// happened when earlier targets already did.
+					failed = append(failed, fmt.Sprintf("%s (%v)", target, err))
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				total += len(res.FactIDs)
+				done = append(done, target)
+				remains = res.RemainsIn
+			}
+			if len(done) == 0 {
+				return nil, nil, firstErr
+			}
+			note := ""
+			if len(remains) > 0 && (input.From != "" && input.From != "all") {
+				note = fmt.Sprintf(" NOTE: still visible in %s.", strings.Join(remains, ", "))
+			}
+			if len(failed) > 0 {
+				note += " FAILED to unshare from: " + strings.Join(failed, "; ") + "."
+			}
+			return text(fmt.Sprintf("Unshared %d fact(s) from %s. Replicas drop them on next sync; the retraction is on the record.%s",
+				total, strings.Join(done, ", "), note))
+		},
+	)
+}
+
+// draftNotice appends a one-line notice to memory tool results when
+// nominations are waiting — the hookless surface for the scan pipeline.
+// Silent when sharing is off, and gated on the staging store existing so
+// the hot read path never pays sql.Open + schema-migration cost for a
+// root with no nominations.
+func draftNotice(scope RequestScope) string {
+	if scope.User != "" {
+		return "" // multi-tenant server: sharing tools are local-only
+	}
+	root := projects.GetShmemRoot()
+	if staging.SharingDisabled() {
+		return ""
+	}
+	if _, err := os.Stat(staging.Path(root)); err != nil {
+		return "" // no staging store yet: nothing pending by definition
+	}
+	ib, err := staging.Open(root)
+	if err != nil {
+		return ""
+	}
+	n, _ := ib.StagedCount()
+	ib.Close()
+	if n == 0 {
+		return ""
+	}
+	plural := "s"
+	if n == 1 {
+		plural = ""
+	}
+	return fmt.Sprintf("\n\n[shmem: %d share nomination%s pending — see share_status, preview one with share_show <n-id>]", n, plural)
+}
+
+// newTargetResolver is swapped in tests; the default consults the
+// configured remote's shared-project listing.
+var newTargetResolver = sharing.NewTargetResolver
+
+// targetWarnings reports the sharing-workspace targets the remote
+// doesn't know: staged nomination aims (copied from rules at scan time,
+// so a rule fix doesn't heal them) and configured rule targets. Empty
+// when everything resolves — and when the listing is unavailable:
+// unverifiable stays silent, the server is the authority. The listing
+// is fetched at most once, and only when a foreign target is present.
+func targetWarnings(pending []staging.Item, cfg staging.RulesConfig) []string {
+	resolver := newTargetResolver()
+	var out []string
+	seen := map[string]bool{}
+	add := func(msg string) {
+		if !seen[msg] {
+			seen[msg] = true
+			out = append(out, msg)
+		}
+	}
+	for _, it := range pending {
+		if it.Target == "" {
+			continue
+		}
+		if chk := resolver.Check(it.Target); chk.Status == sharing.TargetUnknown {
+			add(fmt.Sprintf("nomination %s aims at %q, which the remote doesn't know (%s) — share it with an explicit 'to'",
+				it.ID, it.Target, chk.Hint()))
+		}
+	}
+	for _, rt := range cfg.Targets() {
+		if chk := resolver.Check(rt.Target); chk.Status == sharing.TargetUnknown {
+			add(fmt.Sprintf("%s aims at %q, which the remote doesn't know (%s) — fix share-rules.yml",
+				rt.Where, rt.Target, chk.Hint()))
+		}
+	}
+	return out
+}
+
+// scanInFlight dedupes in-process background scans: a burst of writes
+// inside one cooldown window must spawn at most one LLM-backed scan
+// (LastEval only advances when a scan FINISHES, so the on-disk cursor
+// alone can't stop the stampede). Cross-process dedupe is the scan
+// flock inside staging.Scan.
+var scanInFlight atomic.Bool
+
+// maybeBackgroundScan opportunistically runs the scan pipeline after
+// local writes — debounced by the scan cursor, in-process, best-effort.
+// This is how hookless harnesses (Claude Desktop et al.) get
+// nominations without a Stop hook. staging.ShouldScan is the same
+// ambient gate the Stop hook uses (sharing enabled AND activated,
+// cooldown, min-facts) so the two surfaces can't drift.
+func maybeBackgroundScan(scope RequestScope, routingLLM llm.LLM) {
+	if scope.User != "" {
+		return
+	}
+	root := projects.GetShmemRoot()
+	if !staging.ShouldScan(root, projects.GetActiveDBPath(), os.Getenv("SHMEM_CALLER_USER")) {
+		return
+	}
+	if !scanInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	genLLM := routingLLM
+	if q, err := llm.NewQALLMFromEnv(); err == nil {
+		genLLM = q
+	}
+	go func() {
+		defer scanInFlight.Store(false)
+		defer func() { recover() }() // never take the server down
+		staging.Scan(root, projects.GetActiveDBPath(), genLLM,
+			time.Time{}, "", os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT"))
+	}()
+}
+
+// nominationBody renders a nomination's fact(s) as one previewable body:
+// a distilled nomination is its single fact's content; a span is each
+// fact with a header, matching the CLI's `share show` layout.
+func nominationBody(facts []types.Fact) string {
+	if len(facts) == 1 {
+		return facts[0].Content
+	}
+	var b strings.Builder
+	for i, f := range facts {
+		fmt.Fprintf(&b, "── fact %d/%d (%s) ──\n%s", i+1, len(facts), f.ID, f.Content)
+		if !strings.HasSuffix(f.Content, "\n") {
+			b.WriteString("\n")
+		}
+		if i < len(facts)-1 {
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+// defaultPreviewChars bounds a single share_show body window.
+const defaultPreviewChars = 8000
+
+// windowContent returns the character window [offset, offset+limit) of s,
+// its total character (rune) count, and whether more remains — the paging
+// primitive that keeps a long body from flooding the agent's context.
+// Bounding by CHARACTERS (not lines) means a few very long lines — minified
+// JSON, base64 — can't dump the whole fact in one response, and clamping
+// limit to what's left prevents an out-of-range value from overflowing the
+// slice bounds (which would panic and, with no recover on tool handlers,
+// take down the shmem-mcp process).
+func windowContent(s string, offset, limit int) (window string, total int, hasMore bool, next int) {
+	runes := []rune(s)
+	total = len(runes)
+	if limit <= 0 {
+		limit = defaultPreviewChars
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > total {
+		offset = total
+	}
+	if limit > total-offset {
+		limit = total - offset
+	}
+	end := offset + limit
+	return string(runes[offset:end]), total, end < total, end
+}
+
+// parseRelativeDays handles '1d'/'2w' style windows time.ParseDuration
+// rejects.
+func parseRelativeDays(s string) (time.Duration, error) {
+	if len(s) < 2 {
+		return 0, fmt.Errorf("bad duration %q", s)
+	}
+	var n int
+	if _, err := fmt.Sscanf(s[:len(s)-1], "%d", &n); err != nil || n <= 0 {
+		return 0, fmt.Errorf("bad duration %q", s)
+	}
+	switch s[len(s)-1] {
+	case 'd':
+		return time.Duration(n) * 24 * time.Hour, nil
+	case 'w':
+		return time.Duration(n) * 7 * 24 * time.Hour, nil
+	}
+	return 0, fmt.Errorf("bad duration %q", s)
+}

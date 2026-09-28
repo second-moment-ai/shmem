@@ -1,0 +1,15 @@
+{
+  "$schema": "https://cdn.claude.ai/plugin-marketplace/v1/marketplace.schema.json",
+  "name": "shmem",
+  "description": "Persistent memory for AI agents with multi-index retrieval",
+  "plugins": [
+    {
+      "name": "shmem-memory",
+      "description": "Teaches agents how to use shmem for persistent memory across sessions",
+      "source": {
+        "type": "directory",
+        "path": "skills/shmem-memory"
+      }
+    }
+  ]
+}

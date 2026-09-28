@@ -1,0 +1,64 @@
+package mcpserver
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeUpdateState(t *testing.T, latest string) {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, ".shmem")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]any{
+		"last_check":     time.Now().UTC(),
+		"latest_version": latest,
+	})
+	if err := os.WriteFile(filepath.Join(dir, ".update-check.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdateNotice(t *testing.T) {
+	t.Run("dev build is silent", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		if got := updateNotice("dev"); got != "" {
+			t.Errorf("dev: got %q, want empty", got)
+		}
+	})
+
+	t.Run("no cached check is silent", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		if got := updateNotice("0.2.35"); got != "" {
+			t.Errorf("no cache: got %q, want empty", got)
+		}
+	})
+
+	t.Run("current version is silent", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		writeUpdateState(t, "v0.2.35")
+		if got := updateNotice("0.2.35"); got != "" {
+			t.Errorf("current: got %q, want empty", got)
+		}
+	})
+
+	t.Run("behind emits the notice", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		writeUpdateState(t, "v9.9.9")
+		got := updateNotice("0.2.35")
+		for _, want := range []string{"v0.2.35", "v9.9.9", "shmem upgrade"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("behind: missing %q in %q", want, got)
+			}
+		}
+		if !strings.HasPrefix(got, "\n\n") {
+			t.Errorf("notice must be a trailing block (start with blank line); got %q", got)
+		}
+	})
+}

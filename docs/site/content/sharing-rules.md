@@ -1,0 +1,182 @@
+# Sharing rules
+
+The rules engine watches your captured facts and **nominates**
+share-worthy moments — or, where you've explicitly said so, shares them
+automatically. This page is the complete specification of
+`~/.shmem/share-rules.yml`. It is written to be sufficient for an agent
+to set up or modify a user's rules correctly; the system overview lives
+at [sharing](../sharing/).
+
+## How the scan works
+
+`shmem share scan` (run by hooks after sessions, by agents via
+`scan_shares`, or by hand) gathers your new captures since the last
+scan, evaluates them against your rules plus a built-in default, and
+produces **nominations**: a span of existing facts to share as-is, or a
+distilled fact minted on the spot. Nominations share nothing — they wait
+in `shmem share` for a decision. Only rules you explicitly set to
+`mode: share` share without review, and those are loud: a receipt in the
+scan output, a line in status, an entry in the log.
+
+Deduplication is built in: a span you discarded never re-nominates;
+overlapping nominations merge; already-shared content is skipped.
+
+## The file
+
+```yaml
+# ~/.shmem/share-rules.yml
+
+settings:
+  status-window: 7d              # how far back status reports auto-shares
+  default-target: team-memories  # target when no --to / target: is given
+
+rules:                           # global rules, evaluated on every scan
+  - title: milestones            # unique name; nominations cite it
+    criteria: something was merged, deployed, released, or a milestone completed
+    mode: draft                  # nominate for review (the default)
+  - title: gotchas
+    criteria: bugs or gotchas that cost real time to figure out
+    mode: draft
+  - title: benchmarks
+    criteria: benchmark results and the decisions they drove
+    mode: share                  # share WITHOUT review — loudly
+    target: perf-notes           # where this rule shares to
+  - title: perf-findings
+    criteria: performance regressions and their root causes
+    mode: draft
+    target: perf-notes           # a DRAFT rule's target pre-aims its
+                                 # nominations: approving one shares
+                                 # there, no --to needed
+
+never:                           # GLOBAL: what must never be shared
+  - title: credentials
+    criteria: secrets, tokens, API keys, passwords, or connection strings
+  - title: personal
+    criteria: personal details about individuals, or personnel/HR matters
+
+projects:                        # per-project configuration
+  - project: shmem-perf
+    mode: share                  # auto-share nominations from this project
+    target: team-memories
+    rules:                       # evaluated only against this project's facts
+      - title: flamegraphs
+        criteria: profiling results worth keeping
+        mode: share
+    never:                       # TARGET-scoped: applies to everything
+      - title: off-topic         # shared INTO this project, from any
+        criteria: anything unrelated to performance work   # source,
+                                 # merged with the global never rules
+```
+
+## Field reference
+
+### `settings`
+
+| Key | Meaning | Default |
+|---|---|---|
+| `status-window` | How far back `shmem share` lists auto-shares (`48h`, `7d`, `2w`) | `7d` |
+| `default-target` | Target when neither `--to` nor a rule/project `target:` applies | `team-memories` |
+
+### `rules` (and `projects[].rules`)
+
+| Key | Meaning |
+|---|---|
+| `title` | Unique name. Nominations and log entries cite it. |
+| `criteria` | Natural language: what the rule matches. The evaluator reads this verbatim. |
+| `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
+| `target` | Where the rule's matches go. On a `share` rule: where it shares. On a `draft` rule: pre-aims the nomination — approving it shares there without `--to`. |
+
+### `never` (global) and `projects[].never`
+
+| Key | Meaning |
+|---|---|
+| `title` | A name for the exclusion. |
+| `criteria` | Natural language: content that must not be shared. |
+
+**Scoping semantics — this distinction matters:**
+
+- **Global `never:`** is content-sensitivity policy. It applies to every
+  scan, every nomination, every distillation, regardless of target.
+- **`projects[].never:`** protects a **target**: it applies to
+  *everything shared INTO that project*, no matter which project the
+  facts came from. Use it to keep a focused space on-topic ("nothing
+  unrelated to performance") without touching global policy.
+
+Never rules act at two points: the evaluator skips matching moments (or
+marks them for distillation so the summary omits the protected content),
+and the merged never-criteria for the destination ride into every
+distillation prompt as **strict omissions**. They are a belt, not
+suspenders — the deterministic `.shmemignore` filters (redact /
+substitute / drop) still run at the share boundary, fail-closed.
+
+A **manual single-fact share bypasses never-rule screening** by design:
+naming a fact id is a deliberate act, and the system doesn't
+second-guess it. The `.shmemignore` filters still apply.
+
+### `projects`
+
+| Key | Meaning |
+|---|---|
+| `project` | The project name this entry configures. |
+| `mode` | `share`: nominations arising from this project's facts auto-share. |
+| `target` | Where those auto-shares go (default: `settings.default-target`). |
+| `rules` | Extra rules evaluated only against this project's facts. |
+| `never` | Target-scoped exclusions (see above). |
+
+## Resolution order
+
+For each nomination, the effective mode and target resolve as:
+
+1. **The matched rule's own `mode`/`target`** — an explicit `mode: draft`
+   pins review even under a project `mode: share`; an explicit
+   `mode: share` shares to the rule's `target` (or the default target).
+2. **The source project's `mode`/`target`** — an unmarked rule matching
+   facts from a `mode: share` project auto-shares to that project's
+   target.
+3. **Draft to nowhere** — nominate, let the user aim at share time.
+
+An explicit `--to` on the share command beats everything.
+
+## Target validation
+
+A foreign target (`owner/name`) is checked against the remote's
+shared-project listing at every surface that touches it *before* share
+time: the scan drops an unknown aim (the nomination stages **unaimed**
+for review, with the reason as its note — a `share`-mode rule falls back
+to draft rather than auto-sharing into a wall), `shmem share rules`
+warns after an `--edit` (and after a plain show), and `shmem share`
+marks a pending nomination whose aim no longer resolves. Wherever the
+listing offers an unambiguous near-match — the common case being a bare
+username where the server knows the full account identity — the message
+suggests it: `did you mean "dan@secondmoment.ai/shmem-team"?`. The
+client never rewrites a target on its own; the server stays the
+authority, so when no remote is reachable the target is treated as
+unverifiable, not invalid.
+
+Note that a nomination keeps the target aimed at scan time: fixing a
+rule does **not** re-aim already-staged nominations — share those with
+an explicit `--to`.
+
+## The built-in default rule
+
+Even with no rules file, every scan applies one built-in draft-mode
+standard: *"completed outcomes a teammate would benefit from hearing
+about: finished work with its key decisions and rationale, discovered
+gotchas, or dead-ends that cost real time."* The default template adds
+`milestones`, `decisions`, `dead-ends`, and `gotchas` as explicit
+draft rules you can edit or delete.
+
+The defaults framework, if you're writing rules for someone: prefer
+**completion-anchored** criteria (things that *finished*), **high value
+to a teammate, low sensitivity**, and **precision over recall** — an
+over-eager scanner trains people to bulk-discard, which is worse than
+missing a nomination.
+
+## Verifying a setup
+
+```console
+$ shmem share rules          # print the active file (--edit to open it)
+$ shmem share scan --since 4h  # dry-run the pipeline over recent work
+$ shmem share                # nominations waiting; footer shows
+                             # "Rules: N draft · N share · N never."
+```

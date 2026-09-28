@@ -1,0 +1,203 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
+)
+
+// `shmem remote` subcommands manage ~/.shmem/remotes.json — the list
+// of configured remote shmem servers this client knows about. One
+// remote is the default; the sync orchestrator (writes-push,
+// reads-pull) uses it unless `--remote <name>` overrides on push/pull.
+
+func newRemoteCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "remote",
+		Short: "Manage remote shmem servers",
+		Long: `Register, list, and remove remote shmem servers. Configuration
+lives at ~/.shmem/remotes.json (file mode 0600). The first remote
+added becomes the default; subsequent reads/writes route to it
+unless an explicit --remote flag overrides.`,
+	}
+	cmd.AddCommand(
+		newRemoteAddCmd(),
+		newRemoteListCmd(),
+		newRemoteRemoveCmd(),
+		newRemoteShowCmd(),
+		newRemoteSetDefaultCmd(),
+	)
+	return cmd
+}
+
+func newRemoteAddCmd() *cobra.Command {
+	var token string
+	var noPush bool
+	cmd := &cobra.Command{
+		Use:   "add <name> <url>",
+		Short: "Register a new remote",
+		Long: `Add a remote shmem server. The first remote added becomes the
+default automatically.
+
+After registering, any existing local facts are uploaded to the new remote
+so it starts fully in sync. Pass --no-push to skip the initial upload (e.g.,
+when setting up a fresh client that will pull, not push).
+
+Example:
+  shmem remote add origin https://shmem.example.com/mcp --token sk-...`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			url := args[1]
+			if err := remotes.Add(name, url, token); err != nil {
+				return err
+			}
+			s, _ := remotes.Load()
+			fmt.Printf("Added remote %q → %s\n", name, url)
+			if s.Default == name {
+				fmt.Printf("Set as default.\n")
+			}
+
+			if noPush {
+				return nil
+			}
+
+			// Upload existing local facts so the new remote starts in sync.
+			// Skip silently if the local DB is empty (fresh install).
+			memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "warning: could not open local DB to check fact count: %v\n", err)
+				return nil
+			}
+			count, err := memDB.Store.Len()
+			memDB.Close()
+			if err != nil || count == 0 {
+				return nil
+			}
+
+			fmt.Printf("\nUploading %d local facts to %q...\n", count, name)
+			if pushErr := runPushAll(name, 100, 4); pushErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: initial upload failed: %v\n", pushErr)
+				fmt.Fprintf(os.Stderr, "Re-run `shmem push --all` to retry (idempotent).\n")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&token, "token", "", "Bearer token for the remote (required)")
+	_ = cmd.MarkFlagRequired("token")
+	cmd.Flags().BoolVar(&noPush, "no-push", false, "Skip uploading existing local facts to the new remote")
+	return cmd
+}
+
+func newRemoteListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List configured remotes",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := remotes.Load()
+			if err != nil {
+				return err
+			}
+			rs := s.List()
+			if len(rs) == 0 {
+				fmt.Println("No remotes configured.")
+				fmt.Println("Add one with: shmem remote add origin <url> --token <token>")
+				return nil
+			}
+			// Two columns: marker + name on the left, URL + token on the right.
+			for _, r := range rs {
+				marker := "  "
+				if r.Name == s.Default {
+					marker = "* "
+				}
+				fmt.Printf("%s%s\t%s\ttoken=%s\n", marker, r.Name, r.URL, r.RedactedToken())
+			}
+			return nil
+		},
+	}
+}
+
+func newRemoteRemoveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "remove <name>",
+		Aliases: []string{"rm"},
+		Short:   "Remove a remote",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			if err := remotes.Remove(name); err != nil {
+				return err
+			}
+			fmt.Printf("Removed remote %q.\n", name)
+			// If the removed entry was the default and another was promoted,
+			// tell the user — easier than making them re-check `remote list`.
+			s, _ := remotes.Load()
+			if s != nil && s.Default != "" {
+				fmt.Printf("Default is now %q.\n", s.Default)
+			} else if s != nil && len(s.Remotes) == 0 {
+				fmt.Println("No remotes remaining; hosted-mode is now off.")
+			}
+			return nil
+		},
+	}
+}
+
+func newRemoteShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show [name]",
+		Short: "Show full details for a remote (including token)",
+		Long: `Print URL + bearer token for the named remote. With no name,
+shows the default remote. The token is printed unredacted — use with
+care (will end up in shell history / scrollback).`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			s, err := remotes.Load()
+			if err != nil {
+				return err
+			}
+			r, ok := s.Get(name)
+			if !ok {
+				if name == "" {
+					return errors.New("no default remote configured (run `shmem remote add origin <url> --token <token>`)")
+				}
+				return fmt.Errorf("remote %q not found", name)
+			}
+			fmt.Printf("Name:    %s\n", r.Name)
+			fmt.Printf("URL:     %s\n", r.URL)
+			fmt.Printf("Token:   %s\n", r.Token)
+			fmt.Printf("Added:   %s\n", r.AddedAt.Format("2006-01-02 15:04:05 UTC"))
+			if r.Name == s.Default {
+				fmt.Printf("Default: yes\n")
+			}
+			return nil
+		},
+	}
+}
+
+func newRemoteSetDefaultCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "set-default <name>",
+		Short: "Change which remote is the default for sync operations",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			if err := remotes.SetDefault(name); err != nil {
+				return err
+			}
+			fmt.Printf("Default remote is now %q.\n", name)
+			return nil
+		},
+	}
+}

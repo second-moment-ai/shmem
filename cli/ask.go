@@ -1,0 +1,310 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+func newAskCmd() *cobra.Command {
+	var treePath string
+	var maxFacts int
+	var nowOverride string
+	var sinceFlag string
+	var project string
+	var here, global, mine, sharedOnly, privateOnly bool
+
+	cmd := &cobra.Command{
+		Use:   "ask <question>",
+		Short: "Ask a question and get a grounded answer from memory",
+		Long: `Runs the QA pipeline: retrieves relevant facts, formats them with
+timestamps and session structure, and generates a synthesized answer.
+
+When you run ask from inside a project directory (one with a
+.shmem/project marker in the cwd walkup), retrieval defaults to that
+project's facts. If the project has zero matches, ask auto-broadens
+to all projects and notes that on stderr before answering.
+
+Scoping flags (compose along orthogonal axes — project, ownership, scope):
+  --project NAME    only consider facts tagged with this project
+  --here            scope to the cwd-walked project (same as the auto-
+                    default; explicit means "no auto-broaden if empty")
+  --global          opt out of the auto-default; search every project
+                    (also enabled by SHMEM_DEFAULT_PROJECT=ALL)
+  --mine            only facts the calling user authored
+  --shared          only shared facts
+  --private         only private facts (default mix is private + shared)
+
+Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
+(e.g. "anthropic" or "ollama") and appropriate credentials.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			question := strings.Join(args, " ")
+			scope := scopingFlags{
+				Project: project,
+				Here:    here,
+				Global:  global,
+				Mine:    mine,
+				Shared:  sharedOnly,
+				Private: privateOnly,
+			}
+			if err := scope.validate(); err != nil {
+				return err
+			}
+
+			// Resolve path. Unified-memory model: reads target the unified DB
+			// at ~/.shmem/db by default; --tree (or SHMEM_DB_PATH) override
+			// is preserved for power users aiming at any specific DB.
+			dbPath := treePath
+			if dbPath == "" {
+				dbPath = projects.GetActiveDBPath()
+			}
+
+			// Open DB with routing LLM
+			routingLLM := getLLM()
+			memDB, err := db.Open(dbPath, routingLLM, nil)
+			if err != nil {
+				return fmt.Errorf("open MemoryDB: %w", err)
+			}
+			defer memDB.Close()
+
+			// Hosted-mode pull-on-read: if a default remote is
+			// configured (~/.shmem/remotes.json), pull facts
+			// written on other machines since our last sync into
+			// the local DB before answering. Silent on failure —
+			// the read still works against whatever's local.
+			// Bounded by an internal timeout so a slow remote
+			// doesn't make the user wait for "ask" forever.
+			pullIfHosted(memDB)
+			scope.LoadSets(memDB.Store)
+
+			// Activity logging via defer: every reach for shmem ask is
+			// recorded, regardless of outcome. status starts at
+			// "attempted" and gets upgraded along the success path. If
+			// we hit an early-return (empty DB, LLM failure, pipeline
+			// error), status reflects that. Pre-fix, this LogActivity
+			// only fired on the success path — losing ~73% of real
+			// reach-for-shmem events on this corpus. The defer ordering
+			// (LIFO) runs LogActivity before memDB.Close.
+			status := "attempted"
+			callerUser := os.Getenv("SHMEM_CALLER_USER")
+			callerAgent := os.Getenv("SHMEM_CALLER_AGENT")
+			defer func() {
+				_ = memDB.Store.LogActivityWithStatus("ask", status, callerUser, callerAgent)
+				if status == "succeeded" {
+					telemetry.Activation(telemetry.MilestoneFirstRead)
+				}
+			}()
+
+			// If the unified DB is empty, surface a hint about the migration if
+			// legacy per-project DBs are detected on disk. For users who have
+			// already migrated, the unified DB is the answer and there's no
+			// "other project" to point at.
+			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
+				status = "no_facts"
+				fmt.Fprintln(os.Stderr, "No memories found.")
+				printLegacyMigrationHint(os.Stderr, stats.FactCount)
+				return nil
+			}
+
+			// Get QA LLM (may be different from routing LLM)
+			qaLLM := getQALLM(routingLLM)
+
+			pipeline, err := buildAskPipeline(memDB, qaLLM)
+			if err != nil {
+				status = "llm_unavailable"
+				return err
+			}
+
+			// Parse --since once up front. Errors fail fast before any DB work.
+			var sinceCutoff time.Time
+			if sinceFlag != "" {
+				parsed, err := parseTimeArg(sinceFlag)
+				if err != nil {
+					return fmt.Errorf("invalid --since: %w", err)
+				}
+				sinceCutoff = parsed
+			}
+
+			// Build a FactFilter combining the scoping flags and the
+			// optional --since cutoff. The QA pipeline applies this
+			// filter post-retrieval, before synthesis.
+			//
+			// Pre-v0.2.3 also filtered on f.Metadata.caller_user and
+			// caller_agent any time SHMEM_CALLER_USER / SHMEM_CALLER_AGENT
+			// were set in the env. This silently dropped any fact
+			// stamped with a different caller (across hostname changes,
+			// migration, multi-machine setups) and was the dominant
+			// cause of recall under-retrieval (#129). The canonical
+			// "facts I wrote" filter is scope.Mine (compared against
+			// f.OwnerUser), which is opt-in and explicit. The metadata
+			// filters are now gone; caller stamping remains for
+			// telemetry and per-fact attribution but is no longer a
+			// silent read-time filter.
+			// Private-project exclusion: when a project is marked private and
+			// the active project is NOT that private project, drop its facts
+			// so they don't leak into unrelated project contexts via auto-broaden.
+			privateProjects := projects.PrivateProjectNames()
+			buildFilter := func() qa.FactFilter {
+				wantProject := scope.effectiveProject()
+				excludedPrivate := make(map[string]bool, len(privateProjects))
+				for _, p := range privateProjects {
+					if p != wantProject { // private exclusion skipped when the active project IS the private one
+						excludedPrivate[p] = true
+					}
+				}
+				if !scope.hasAnyEffective() && sinceCutoff.IsZero() && len(excludedPrivate) == 0 {
+					return nil
+				}
+				return func(f types.Fact) bool {
+					if !sinceCutoff.IsZero() && f.Timestamp.Before(sinceCutoff) {
+						return false
+					}
+					if wantProject != "" && !scope.inProject(f, wantProject) {
+						return false
+					}
+					if excludedPrivate[f.Project] {
+						return false
+					}
+					if scope.Mine && !scope.ownedByMe(f) {
+						return false
+					}
+					if scope.Shared && !scope.isShared(f) {
+						return false
+					}
+					if scope.Private && scope.isShared(f) {
+						return false
+					}
+					return true
+				}
+			}
+
+			// Distinguish "user typed --max-facts" from "user left the
+			// default". The cobra default is 150, so the value alone
+			// can't tell them apart — and without the distinction the
+			// shape budget silently replaces a number the user chose.
+			askOpts := []qa.AskOptions{{
+				MaxFactsExplicit: cmd.Flags().Changed("max-facts"),
+				Asker:            []string{scope.CallerUser, scope.Account},
+			}}
+			if nowOverride != "" {
+				parsedNow := time.Time{}
+				for _, layout := range []string{
+					time.RFC3339, "2006/01/02 15:04", "2006/01/02",
+					"2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02",
+				} {
+					if parsed, err := time.Parse(layout, nowOverride); err == nil {
+						parsedNow = parsed
+						break
+					}
+				}
+				if parsedNow.IsZero() {
+					return fmt.Errorf("cannot parse --now %q (use RFC3339 or YYYY/MM/DD)", nowOverride)
+				}
+				askOpts[0].Now = parsedNow
+			}
+			result, err := pipeline.Ask(question, maxFacts, buildFilter(), askOpts...)
+			if err != nil {
+				status = "llm_unavailable"
+				return err
+			}
+
+			// Auto-broaden: if the user didn't explicitly choose a project
+			// scope, retrieval was filtered to the cwd-walked project. If
+			// that returned no usable facts, retry globally and emit a
+			// note. Worst case is two pipeline runs, but the no-facts run
+			// short-circuits inside synthesis so the overhead is small in
+			// practice and pays off only when the user asked something
+			// cross-project from inside a project dir.
+			broadenedFrom := ""
+			if result.FactsConsulted == 0 && scope.autoScoped() {
+				broadenedFrom = scope.defaultProject()
+				scope.Global = true
+				result, err = pipeline.Ask(question, maxFacts, buildFilter(), askOpts...)
+				if err != nil {
+					status = "llm_unavailable"
+					return err
+				}
+			}
+
+			status = "succeeded"
+
+			// Per-fact retrieval telemetry. One row per fact the
+			// pipeline fed to the LLM. Best-effort — must not break
+			// the user's read on failure.
+			_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
+
+			if broadenedFrom != "" {
+				fmt.Fprintf(os.Stderr, "(no facts in project=%s — broadened to all projects)\n\n", broadenedFrom)
+			}
+
+			if globalFlags.Verbose {
+				// Surface active filters so the user can see *why* a
+				// retrieval might be narrower than expected (#129's
+				// silent caller-filter trap is now gone, but other
+				// active scopes still narrow the universe).
+				active := scope.activeFilters()
+				if !sinceCutoff.IsZero() {
+					active = append(active, fmt.Sprintf("since=%s", sinceCutoff.Format(time.RFC3339)))
+				}
+				if len(active) == 0 {
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs)
+				} else {
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs,
+						strings.Join(active, ","))
+				}
+			}
+
+			// Print the raw LLM response, not result.Answer — Answer
+			// goes through ExtractAnswer which is tuned for the
+			// LongMemEval judge (joins numbered lists with spaces, strips
+			// markdown). Chat users want the model's natural format.
+			fmt.Println(result.RawResponse)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVarP(&treePath, "tree", "t", "", "Path to MemoryDB directory")
+	cmd.Flags().IntVarP(&maxFacts, "max-facts", "n", 150, "Max facts to retrieve (default raised from 50→150 in v0.2.3 — synthesis-style questions need more headroom; the 150K token budget still caps total prompt size)")
+	cmd.Flags().StringVar(&nowOverride, "now", "", "Override current time for temporal reasoning and time filters (RFC3339 or YYYY/MM/DD)")
+	cmd.Flags().StringVar(&sinceFlag, "since", "", "Only consider facts after this time (RFC3339 or relative: 1h, 7d, 2w). Tightens the QA context when sessions are long.")
+	cmd.Flags().StringVarP(&project, "project", "p", "", "Restrict to this project tag")
+	cmd.Flags().BoolVar(&here, "here", false, "Restrict to the cwd-walked project (explicit; disables auto-broaden)")
+	cmd.Flags().BoolVar(&global, "global", false, "Search every project (opt out of the auto-default current-project scope)")
+	cmd.Flags().BoolVar(&mine, "mine", false, "Restrict to facts the calling user authored (uses SHMEM_CALLER_USER)")
+	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
+	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
+
+	return cmd
+}
+
+// getQALLM returns the LLM to use for QA synthesis, falling back to the routing LLM.
+func getQALLM(fallback llm.LLM) llm.LLM {
+	l, err := llm.NewQALLMFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: QA LLM unavailable (%v), using routing LLM\n", err)
+		return fallback
+	}
+	return l
+}
+
+// buildAskPipeline constructs the QA pipeline for `shmem ask`.
+//
+// Factored out so the wiring stays testable without a full cobra
+// invocation. It used to also attach a memory-relevance classifier that
+// could skip retrieval entirely; that gate is gone.
+func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
+	return qa.NewPipeline(memDB, qaLLM)
+}

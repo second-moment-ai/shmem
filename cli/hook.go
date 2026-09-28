@@ -1,0 +1,690 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+func newHookCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:    "hook",
+		Short:  "Process Claude Code hook events",
+		Hidden: true, // internal plumbing, not user-facing
+	}
+
+	// --caller-agent overrides SHMEM_CALLER_AGENT for this hook invocation.
+	// `shmem init --for <host>` bakes the right value into the hook
+	// command in settings.json so each tool's facts are labeled correctly
+	// even when several tools share the same machine. Empty value falls
+	// through to SHMEM_CALLER_AGENT env (third-tier fallback for legacy
+	// installs and hand-edited configs).
+	cmd.PersistentFlags().String("caller-agent", "", "Caller agent label (overrides SHMEM_CALLER_AGENT)")
+
+	cmd.AddCommand(
+		newHookUserMessageCmd(),
+		newHookResponseCmd(),
+		newHookToolUseCmd(),
+		newHookGeminiResponseCmd(),
+	)
+	return cmd
+}
+
+// resolveCallerAgent returns the caller-agent label to stamp on facts
+// captured by this hook invocation. Precedence: --caller-agent flag,
+// then SHMEM_CALLER_AGENT env, then empty.
+func resolveCallerAgent(cmd *cobra.Command) string {
+	if v, _ := cmd.Flags().GetString("caller-agent"); v != "" {
+		return v
+	}
+	return os.Getenv("SHMEM_CALLER_AGENT")
+}
+
+// hookUserMessageInput is the JSON payload from Claude Code's UserPromptSubmit hook.
+type hookUserMessageInput struct {
+	Prompt    string `json:"prompt"`
+	SessionID string `json:"session_id"`
+	Cwd       string `json:"cwd"`
+}
+
+func newHookUserMessageCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "user-message",
+		Short: "Save a user message from Claude Code (reads hook JSON from stdin)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			input, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return nil // swallow read errors silently in hooks
+			}
+
+			var payload hookUserMessageInput
+			if err := json.Unmarshal(input, &payload); err != nil {
+				return nil
+			}
+
+			prompt := strings.TrimSpace(payload.Prompt)
+
+			// Skip empty, very short, or slash commands
+			if len(prompt) < 10 {
+				return nil
+			}
+			if strings.HasPrefix(prompt, "/") {
+				return nil
+			}
+			// Strip system-injected blocks (task notifications, system reminders)
+			prompt = stripXMLBlocks(prompt, "task-notification", "system-reminder")
+
+			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
+				return nil
+			}
+
+			// The scan delta (new nominations, auto-shares) rides into
+			// the conversation as additionalContext with this prompt.
+			deliverScanDelta()
+
+			// Keep the local copy of shared projects current between
+			// explicit reads, without blocking the prompt.
+			maybeSpawnSweep()
+
+			return saveToMemory(prompt, types.SourceUser, payload.Cwd, resolveCallerAgent(cmd))
+		},
+	}
+}
+
+// hookResponseInput is the JSON payload from Claude Code's Stop hook.
+type hookResponseInput struct {
+	TranscriptPath       string `json:"transcript_path"`
+	LastAssistantMessage string `json:"last_assistant_message"`
+	SessionID            string `json:"session_id"`
+	Cwd                  string `json:"cwd"`
+}
+
+// transcriptEntry is a single line in the Claude Code JSONL transcript.
+type transcriptEntry struct {
+	Type     string `json:"type"`
+	PromptID string `json:"promptId"`
+	Message  struct {
+		Content []contentBlock `json:"content"`
+	} `json:"message"`
+}
+
+type contentBlock struct {
+	Type  string          `json:"type"`
+	Text  string          `json:"text"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+func newHookResponseCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "response",
+		Short: "Save an agent response from Claude Code (reads hook JSON from stdin)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			input, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return nil
+			}
+
+			var payload hookResponseInput
+			if err := json.Unmarshal(input, &payload); err != nil {
+				return nil
+			}
+
+			// Prefer last_assistant_message (direct from Claude Code, no parsing needed).
+			// Fall back to transcript parsing for older Claude Code versions.
+			content := strings.TrimSpace(payload.LastAssistantMessage)
+			if content == "" && payload.TranscriptPath != "" {
+				var extractErr error
+				content, extractErr = extractResponseContent(payload.TranscriptPath)
+				if extractErr != nil {
+					return nil
+				}
+			}
+
+			if len(content) < 20 {
+				return nil
+			}
+
+			if shouldSkipHookEvent("Stop", payload.Cwd, payload.SessionID+"\x00"+content) {
+				return nil
+			}
+
+			err = saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd))
+
+			// A completed turn is the natural moment to check whether
+			// this session has accumulated a share-worthy outcome. The
+			// gate is cheap; real work happens in a detached scan.
+			maybeSpawnScan(payload.Cwd)
+
+			return err
+		},
+	}
+}
+
+// hookToolUseInput is the JSON payload from Claude Code's PostToolUse hook.
+type hookToolUseInput struct {
+	ToolName     string          `json:"tool_name"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	ToolResponse json.RawMessage `json:"tool_response"`
+	ToolUseID    string          `json:"tool_use_id"`
+	SessionID    string          `json:"session_id"`
+	Cwd          string          `json:"cwd"`
+}
+
+func newHookToolUseCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "tool-use",
+		Short: "Save a tool use from Claude Code (reads PostToolUse JSON from stdin)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			input, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return nil
+			}
+
+			var payload hookToolUseInput
+			if err := json.Unmarshal(input, &payload); err != nil {
+				return nil
+			}
+
+			content := formatToolUseFact(payload)
+			if len(content) < 20 {
+				return nil
+			}
+
+			seed := payload.SessionID + "\x00" + payload.ToolUseID
+			if payload.ToolUseID == "" {
+				seed = payload.SessionID + "\x00" + content
+			}
+			if shouldSkipHookEvent("PostToolUse", payload.Cwd, seed) {
+				return nil
+			}
+
+			return saveToMemory(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd))
+		},
+	}
+}
+
+// formatToolUseFact formats a PostToolUse payload into a human-readable fact.
+func formatToolUseFact(p hookToolUseInput) string {
+	var inputMap map[string]any
+	json.Unmarshal(p.ToolInput, &inputMap)
+
+	str := func(key string) string {
+		if v, ok := inputMap[key]; ok {
+			if s, ok := v.(string); ok {
+				return s
+			}
+		}
+		return ""
+	}
+
+	var summary string
+	switch p.ToolName {
+	case "Read":
+		summary = "[Read] " + str("file_path")
+	case "Edit":
+		summary = "[Edit] " + str("file_path")
+	case "Write":
+		summary = "[Write] " + str("file_path")
+	case "Bash":
+		summary = "[Bash] " + str("command")
+	case "Grep":
+		path := str("path")
+		if path == "" {
+			path = "."
+		}
+		summary = "[Grep] " + str("pattern") + " in " + path
+	case "Glob":
+		summary = "[Glob] " + str("pattern")
+	case "Agent":
+		summary = "[Agent] " + str("description")
+	case "WebSearch":
+		summary = "[WebSearch] " + str("query")
+	case "WebFetch":
+		summary = "[WebFetch] " + str("url")
+	default:
+		// For MCP tools and others, include the tool name and a summary of input
+		summary = "[" + p.ToolName + "]"
+		if len(inputMap) > 0 {
+			inputJSON, _ := json.Marshal(inputMap)
+			summary += " " + string(inputJSON)
+		}
+	}
+
+	// Append the response in full. Pre-v0.2.5 this was clipped to 2000 chars,
+	// which permanently destroyed long tool outputs at capture time — no
+	// downstream code could recover what was dropped. Storage is cheap and
+	// the keyword index handles long content.
+	var response string
+	json.Unmarshal(p.ToolResponse, &response)
+	if response == "" {
+		// tool_response might be a raw string, not JSON-quoted
+		response = strings.TrimSpace(string(p.ToolResponse))
+	}
+
+	if response != "" {
+		return summary + "\n" + response
+	}
+	return summary
+}
+
+// hookGeminiResponseInput is the JSON payload from Gemini CLI's AfterAgent hook.
+type hookGeminiResponseInput struct {
+	PromptResponse string `json:"prompt_response"`
+	Cwd            string `json:"cwd"`
+}
+
+func newHookGeminiResponseCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "gemini-response",
+		Short: "Save an agent response from Gemini CLI (reads AfterAgent JSON from stdin)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			input, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return nil
+			}
+
+			var payload hookGeminiResponseInput
+			if err := json.Unmarshal(input, &payload); err != nil {
+				return nil
+			}
+
+			content := strings.TrimSpace(payload.PromptResponse)
+			if len(content) < 20 {
+				return nil
+			}
+
+			return saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd))
+		},
+	}
+}
+
+// extractResponseContent reads the transcript and extracts assistant text
+// and tool context from the most recent turn.
+//
+// Claude Code transcripts have these key properties:
+//   - "promptId" appears ONLY on "user" type entries (not on assistant entries)
+//   - A new promptId on a user entry marks the start of a new human turn
+//   - Within a turn, subsequent "user" entries are tool_result messages
+//     (the Claude API sends tool results as the user role)
+//   - "assistant" entries have no promptId but belong to the turn of the
+//     nearest preceding user entry with a promptId
+//
+// Strategy: find the first user entry with the last (most recent) promptId —
+// that's the turn boundary. Collect all assistant text and tool_use blocks
+// from that index onward.
+func extractResponseContent(transcriptPath string) (string, error) {
+	f, err := os.Open(transcriptPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	var entries []transcriptEntry
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024) // 10MB line buffer
+	for scanner.Scan() {
+		var entry transcriptEntry
+		if json.Unmarshal(scanner.Bytes(), &entry) == nil {
+			entries = append(entries, entry)
+		}
+	}
+
+	if len(entries) == 0 {
+		return "", nil
+	}
+
+	// Find the last promptId (only user entries carry promptId).
+	lastPromptID := ""
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].PromptID != "" {
+			lastPromptID = entries[i].PromptID
+			break
+		}
+	}
+
+	// Fallback for transcripts without promptId.
+	if lastPromptID == "" {
+		return extractResponseContentLegacy(entries)
+	}
+
+	// Find the FIRST entry with that promptId — this is the turn boundary.
+	turnStart := -1
+	for i, entry := range entries {
+		if entry.PromptID == lastPromptID {
+			turnStart = i
+			break
+		}
+	}
+	if turnStart < 0 {
+		return "", nil
+	}
+
+	// Collect all assistant content from turnStart onward.
+	var textParts []string
+	seen := make(map[string]bool)
+	var toolLines []string
+
+	for i := turnStart; i < len(entries); i++ {
+		entry := entries[i]
+		if entry.Type != "assistant" {
+			continue
+		}
+		for _, block := range entry.Message.Content {
+			switch block.Type {
+			case "text":
+				if t := strings.TrimSpace(block.Text); t != "" {
+					textParts = append(textParts, t)
+				}
+			case "tool_use":
+				line := formatToolUse(block.Name, block.Input)
+				if line != "" && !seen[line] {
+					seen[line] = true
+					toolLines = append(toolLines, line)
+				}
+			}
+		}
+	}
+
+	result := strings.Join(textParts, "\n")
+	if len(toolLines) > 0 {
+		result += "\n\n---\nTool context:\n" + strings.Join(toolLines, "\n")
+	}
+
+	return strings.TrimSpace(result), nil
+}
+
+// extractResponseContentLegacy is the fallback for transcripts without promptId.
+// It finds the last user entry that contains a text block (not just tool_result)
+// and collects assistant content after it.
+func extractResponseContentLegacy(entries []transcriptEntry) (string, error) {
+	// Find the last user message that has actual text content
+	lastUserIdx := -1
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Type != "user" {
+			continue
+		}
+		hasText := false
+		for _, block := range entries[i].Message.Content {
+			if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
+				hasText = true
+				break
+			}
+		}
+		if hasText {
+			lastUserIdx = i
+			break
+		}
+	}
+
+	// If no text user entry found, fall back to last user entry of any kind
+	if lastUserIdx < 0 {
+		for i := len(entries) - 1; i >= 0; i-- {
+			if entries[i].Type == "user" {
+				lastUserIdx = i
+				break
+			}
+		}
+	}
+	if lastUserIdx < 0 {
+		return "", nil
+	}
+
+	var textParts []string
+	seen := make(map[string]bool)
+	var toolLines []string
+
+	for i := lastUserIdx + 1; i < len(entries); i++ {
+		entry := entries[i]
+		if entry.Type != "assistant" {
+			continue
+		}
+		for _, block := range entry.Message.Content {
+			switch block.Type {
+			case "text":
+				if t := strings.TrimSpace(block.Text); t != "" {
+					textParts = append(textParts, t)
+				}
+			case "tool_use":
+				line := formatToolUse(block.Name, block.Input)
+				if line != "" && !seen[line] {
+					seen[line] = true
+					toolLines = append(toolLines, line)
+				}
+			}
+		}
+	}
+
+	result := strings.Join(textParts, "\n")
+	if len(toolLines) > 0 {
+		result += "\n\n---\nTool context:\n" + strings.Join(toolLines, "\n")
+	}
+
+	return strings.TrimSpace(result), nil
+}
+
+// formatToolUse produces a compact one-line summary of a tool invocation.
+func formatToolUse(name string, rawInput json.RawMessage) string {
+	var input map[string]any
+	if json.Unmarshal(rawInput, &input) != nil {
+		return ""
+	}
+
+	str := func(key string) string {
+		if v, ok := input[key]; ok {
+			if s, ok := v.(string); ok {
+				return s
+			}
+		}
+		return ""
+	}
+
+	switch name {
+	case "Read":
+		return "[Read] " + str("file_path")
+	case "Edit":
+		return "[Edit] " + str("file_path")
+	case "Write":
+		return "[Write] " + str("file_path")
+	case "Bash":
+		return "[Bash] " + str("command")
+	case "Grep":
+		path := str("path")
+		if path == "" {
+			path = "."
+		}
+		return "[Grep] " + str("pattern") + " in " + path
+	case "Glob":
+		return "[Glob] " + str("pattern")
+	case "Task":
+		return "[Task] " + str("description") + " (" + str("subagent_type") + ")"
+	case "WebSearch":
+		return "[WebSearch] " + str("query")
+	case "WebFetch":
+		return "[WebFetch] " + str("url")
+	default:
+		return ""
+	}
+}
+
+// saveToMemory saves content to the unified shmem DB, tagging the fact
+// with the project resolved from the hook's reported cwd (NOT os.Getwd(),
+// which reflects the hook subprocess's working directory and may not
+// match where the conversation is happening — e.g. when hooks are
+// installed globally in ~/.claude/settings.json). Project resolution
+// walks up from cwd looking for a .shmem/project marker, then falls back
+// to the SHMEM_PROJECT env var, then the default project.
+//
+// callerAgent is the agent label resolved by the hook subcommand — flag
+// first, env var second (see resolveCallerAgent). Empty means "don't
+// stamp caller_agent on this fact."
+func saveToMemory(content string, source types.Source, cwd string, callerAgent string) error {
+	// Incognito mode: suppress all writes for the duration of this session.
+	// Useful when the user wants to run shmem commands without capturing
+	// the session into the corpus (e.g. during benchmark runs, demos).
+	if os.Getenv("SHMEM_INCOGNITO") != "" {
+		return nil
+	}
+
+	// Drop shmem CLI query invocations captured by tool-use hooks.
+	// When an agent runs `shmem ask "..."` via Bash, the hook captures
+	// "[Bash] shmem ask ..." as a fact. That fact then pollutes the corpus:
+	// future asks retrieve the query itself as top context and synthesize
+	// "the user asked about X on DATE" instead of answering X.
+	if isShmemQueryInvocation(content) {
+		return nil
+	}
+
+	dbPath := projects.DBPathOverride()
+	if dbPath == "" {
+		dbPath = projects.GetActiveDBPath()
+	}
+	projectTag := projects.ResolveProjectTagFromCwd(cwd)
+
+	var meta map[string]string
+	if cu := os.Getenv("SHMEM_CALLER_USER"); cu != "" {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		meta["caller_user"] = cu
+	}
+	if callerAgent != "" {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		meta["caller_agent"] = callerAgent
+	}
+
+	// Apply .shmemignore filtering — per-project rules at
+	// ~/.shmem/projects/<tag>/.shmemignore plus the global file.
+	matcher, err := ignore.LoadForProjectTag(projectTag)
+	if err != nil {
+		return hookFailure("read .shmemignore for project %q: %v", projectTag, err)
+	}
+	content, err = matcher.Apply(content)
+	if err != nil {
+		// A drop rule matching is a deliberate decision, not a failure.
+		if errors.Is(err, ignore.ErrFactDropped) {
+			return nil
+		}
+		return hookFailure("apply .shmemignore rules: %v", err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil // nothing left after filtering — intended
+	}
+
+	// Oversized captures (e.g. a tool result embedding a whole transcript)
+	// can never sync — the server caps facts at types.MaxFactSize — and
+	// would poison the pending queue in hosted mode. Skipping one capture
+	// is a policy decision like a .shmemignore drop rule, not a broken
+	// pipeline, so warn on stderr but exit zero.
+	if err := types.CheckFactSize(content); err != nil {
+		fmt.Fprintf(os.Stderr, "shmem: warning [hook]: skipped capture: %v\n", err)
+		return nil
+	}
+
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return hookFailure("open memory store at %s: %v", dbPath, err)
+	}
+	defer memDB.Close()
+
+	fact := types.Fact{
+		ID:          types.NewFactID(),
+		Content:     content,
+		Source:      source,
+		CallerUser:  meta["caller_user"],
+		CallerAgent: meta["caller_agent"],
+		Metadata:    meta,
+		Project:     projectTag,
+	}
+
+	// In hosted mode, route the write through the sync orchestrator
+	// so the fact lands locally AND queues for remote push. When
+	// hosted isn't configured, openHostedSync returns nil and we
+	// fall through to the plain local InsertFact. Either path saves
+	// the resulting MemoryDB state to disk.
+	if synced, closer := openHostedSync(memDB); synced != nil {
+		defer closer()
+		if _, err := synced.InsertFact(fact); err != nil {
+			return hookFailure("write fact to memory (hosted sync): %v", err)
+		}
+	} else {
+		if _, err := memDB.InsertFact(fact); err != nil {
+			return hookFailure("write fact to memory: %v", err)
+		}
+	}
+
+	if err := memDB.Save(); err != nil {
+		return hookFailure("save memory store at %s: %v", dbPath, err)
+	}
+	return nil
+}
+
+// hookFailure reports a capture failure on stderr and returns an error so
+// the hook process exits non-zero.
+//
+// Hooks used to swallow every error to avoid interrupting the agent. That
+// is the wrong trade: a beta user's capture was dead for two months and
+// nothing anywhere said so, because the only component that knew had been
+// told to keep quiet. A noisy hook someone chooses to uninstall is a
+// better outcome than a silent one they believe is working.
+//
+// This covers failures only. Deliberate skips — incognito mode, a
+// .shmemignore drop rule, content that filters down to nothing — stay
+// silent, because nothing is wrong in those cases.
+func hookFailure(format string, args ...any) error {
+	msg := fmt.Sprintf(format, args...)
+	fmt.Fprintf(os.Stderr, "shmem: capture failed — %s\n", msg)
+	return fmt.Errorf("shmem capture: %s", msg)
+}
+
+// isShmemQueryInvocation returns true if content looks like a Bash tool-use
+// capture of a `shmem ask` or `shmem query` command. These invocations are
+// generated by the agent reading its own memory — storing them as facts causes
+// the corpus to retrieve "the user asked about X on DATE" instead of the actual
+// answer to X (corpus self-pollution).
+func isShmemQueryInvocation(content string) bool {
+	s := strings.TrimSpace(content)
+	// "[Bash] shmem ask ..." form (from PostToolUse hooks on Bash calls)
+	if strings.HasPrefix(s, "[Bash] shmem ask ") ||
+		strings.HasPrefix(s, "[Bash] shmem query ") {
+		return true
+	}
+	// Bare form (user typed it directly, or hook captures the command string)
+	if strings.HasPrefix(s, "shmem ask ") || strings.HasPrefix(s, "shmem query ") {
+		return true
+	}
+	return false
+}
+
+// stripXMLBlocks removes <tag>...</tag> blocks for each named tag.
+func stripXMLBlocks(s string, tags ...string) string {
+	for _, tag := range tags {
+		for {
+			start := strings.Index(s, "<"+tag+">")
+			if start == -1 {
+				break
+			}
+			end := strings.Index(s, "</"+tag+">")
+			if end == -1 {
+				break
+			}
+			end += len("</" + tag + ">")
+			s = s[:start] + s[end:]
+		}
+	}
+	return strings.TrimSpace(s)
+}

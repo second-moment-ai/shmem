@@ -1,0 +1,78 @@
+{
+  "max_facts": 50,
+  "output_dir": "results/study",
+  "models": [
+    {
+      "name": "claude-opus-4",
+      "provider": "anthropic",
+      "model": "claude-opus-4-6",
+      "api_key": "ANTHROPIC_API_KEY"
+    },
+    {
+      "name": "claude-sonnet-4",
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "api_key": "ANTHROPIC_API_KEY"
+    },
+    {
+      "name": "claude-haiku-4",
+      "provider": "anthropic",
+      "model": "claude-haiku-4-5-20251001",
+      "api_key": "ANTHROPIC_API_KEY"
+    },
+    {
+      "name": "gemini-2.5-pro",
+      "provider": "gemini",
+      "model": "gemini-2.5-pro",
+      "api_key": "GEMINI_API_KEY"
+    },
+    {
+      "name": "gemini-2.5-flash",
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "api_key": "GEMINI_API_KEY"
+    },
+    {
+      "name": "llama-4-maverick",
+      "provider": "openai",
+      "model": "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key": "TOGETHER_API_KEY"
+    },
+    {
+      "name": "qwen3-235b",
+      "provider": "openai",
+      "model": "Qwen/Qwen3-235B-A22B-fp8",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key": "TOGETHER_API_KEY"
+    },
+    {
+      "name": "deepseek-v3",
+      "provider": "openai",
+      "model": "deepseek-ai/DeepSeek-V3",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key": "TOGETHER_API_KEY"
+    },
+    {
+      "name": "kimi-k2",
+      "provider": "openai",
+      "model": "moonshotai/Kimi-K2-Instruct",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key": "TOGETHER_API_KEY"
+    },
+    {
+      "name": "gpt-oss-20b",
+      "provider": "openai",
+      "model": "openai/gpt-oss-20b",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key": "TOGETHER_API_KEY"
+    },
+    {
+      "name": "gpt-oss-120b",
+      "provider": "openai",
+      "model": "openai/gpt-oss-120b",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key": "TOGETHER_API_KEY"
+    }
+  ]
+}

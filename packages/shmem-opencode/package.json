@@ -1,0 +1,24 @@
+{
+  "name": "shmem-opencode",
+  "version": "0.1.0",
+  "description": "shmem memory hooks for OpenCode",
+  "main": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@opencode-ai/plugin": "*"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "^1.17.13",
+    "@types/node": "^26.1.0",
+    "typescript": "^5.0.0"
+  },
+  "keywords": [
+    "shmem",
+    "opencode",
+    "memory",
+    "ai"
+  ],
+  "license": "MIT"
+}

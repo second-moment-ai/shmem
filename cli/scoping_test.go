@@ -1,0 +1,306 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+func mkScopingFact(content, project, owner string) types.Fact {
+	return types.Fact{
+		ID:         types.NewFactID(),
+		Content:    content,
+		Source:     types.SourceUser,
+		Timestamp:  time.Now(),
+		CallerUser: owner,
+		OwnerUser:  owner,
+		Project:    project,
+	}
+}
+
+func TestScopingFlags_Validate(t *testing.T) {
+	cases := []struct {
+		name string
+		s    scopingFlags
+		env  map[string]string
+		err  string // substring; empty = expect nil
+	}{
+		{"no flags", scopingFlags{}, nil, ""},
+		{"shared+private conflict", scopingFlags{Shared: true, Private: true}, nil, "mutually exclusive"},
+		{"project+here conflict", scopingFlags{Project: "foo", Here: true}, nil, "mutually exclusive"},
+		{"mine without identity", scopingFlags{Mine: true}, nil, "caller identity"},
+		{"mine with env identity", scopingFlags{Mine: true}, map[string]string{"SHMEM_CALLER_USER": "evan@host"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			err := tc.s.validate()
+			if tc.err == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.err)
+			}
+			if !contains(err.Error(), tc.err) {
+				t.Errorf("error %q does not contain %q", err.Error(), tc.err)
+			}
+		})
+	}
+}
+
+func TestScopingFlags_Apply(t *testing.T) {
+	// Bypass the cwd-walkup auto-default so these tests exercise *only*
+	// the explicit-flag filter logic. Without this, running the suite
+	// from anywhere inside a shmem-initialized tree would auto-scope to
+	// that project and drop every fact in the test fixture.
+	t.Setenv("SHMEM_DEFAULT_SCOPE", "global")
+	facts := []types.Fact{
+		mkScopingFact("a-private-evan", "app-a", "evan@host"),
+		mkScopingFact("a-shared-evan", "app-a", "evan@host"),
+		mkScopingFact("a-shared-dave", "app-a", "dave@host"), // foreign replica
+		mkScopingFact("b-private-evan", "app-b", "evan@host"),
+	}
+	// "Shared" is a membership property now: a-shared-evan belongs to a
+	// grant-bearing project (modeled via sharedSet); dave's fact is a
+	// foreign replica, shared by authorship.
+	sharedSet := map[types.FactID]bool{facts[1].ID: true}
+
+	t.Run("no flags returns all", func(t *testing.T) {
+		s := scopingFlags{}
+		got := s.apply(facts)
+		if len(got) != 4 {
+			t.Errorf("got %d, want 4", len(got))
+		}
+	})
+
+	t.Run("project filter", func(t *testing.T) {
+		s := scopingFlags{Project: "app-a"}
+		got := s.apply(facts)
+		if len(got) != 3 {
+			t.Errorf("got %d facts, want 3 (all app-a)", len(got))
+		}
+	})
+
+	t.Run("project filter prefers member set over primary project", func(t *testing.T) {
+		// b-private-evan gained an app-a membership (multi-membership):
+		// the loaded set, not the display project, decides.
+		s := scopingFlags{Project: "app-a", memberSet: map[types.FactID]bool{
+			facts[0].ID: true, facts[1].ID: true, facts[2].ID: true, facts[3].ID: true,
+		}}
+		got := s.apply(facts)
+		if len(got) != 4 {
+			t.Errorf("got %d facts, want 4 (member set includes b-private-evan)", len(got))
+		}
+	})
+
+	t.Run("mine filter", func(t *testing.T) {
+		s := scopingFlags{Mine: true, CallerUser: "evan@host"}
+		got := s.apply(facts)
+		if len(got) != 3 {
+			t.Errorf("got %d, want 3 (all evan's)", len(got))
+		}
+	})
+
+	t.Run("shared filter", func(t *testing.T) {
+		s := scopingFlags{Shared: true, CallerUser: "evan@host", sharedSet: sharedSet}
+		got := s.apply(facts)
+		if len(got) != 2 {
+			t.Errorf("got %d, want 2 (granted membership + foreign replica)", len(got))
+		}
+	})
+
+	t.Run("private filter", func(t *testing.T) {
+		s := scopingFlags{Private: true, CallerUser: "evan@host", sharedSet: sharedSet}
+		got := s.apply(facts)
+		if len(got) != 2 {
+			t.Errorf("got %d, want 2 (both private)", len(got))
+		}
+	})
+
+	t.Run("compose: project + mine + private", func(t *testing.T) {
+		s := scopingFlags{Project: "app-a", Mine: true, Private: true, CallerUser: "evan@host", sharedSet: sharedSet}
+		got := s.apply(facts)
+		if len(got) != 1 {
+			t.Errorf("got %d, want 1 (app-a + evan + private = a-private-evan)", len(got))
+		}
+		if len(got) > 0 && got[0].Content != "a-private-evan" {
+			t.Errorf("wrong fact: %q", got[0].Content)
+		}
+	})
+
+	t.Run("compose: shared + mine as dave", func(t *testing.T) {
+		// From dave's perspective his own fact is not a foreign replica,
+		// but it belongs to a granted project in evan's sharedSet-free
+		// view; model dave's view with his fact in the shared set.
+		s := scopingFlags{Shared: true, Mine: true, CallerUser: "dave@host",
+			sharedSet: map[types.FactID]bool{facts[1].ID: true, facts[2].ID: true}}
+		got := s.apply(facts)
+		if len(got) != 1 {
+			t.Errorf("got %d, want 1 (dave's shared)", len(got))
+		}
+		if len(got) > 0 && got[0].Content != "a-shared-dave" {
+			t.Errorf("wrong fact: %q", got[0].Content)
+		}
+	})
+}
+
+func TestScopingFlags_HereResolvesFromCwd(t *testing.T) {
+	// Set up a fake .shmem/project marker.
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp-tag"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// chdir into the subdir so the walk-up resolves.
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+
+	s := scopingFlags{Here: true}
+	if got := s.resolvedProject(); got != "myapp-tag" {
+		t.Errorf("resolvedProject = %q, want myapp-tag", got)
+	}
+}
+
+func TestScopingFlags_DefaultProject(t *testing.T) {
+	// Set up a fake .shmem/project marker.
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp-tag"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("no flags, cwd resolves → auto-default to cwd project", func(t *testing.T) {
+		s := scopingFlags{}
+		if got := s.defaultProject(); got != "myapp-tag" {
+			t.Errorf("defaultProject = %q, want myapp-tag", got)
+		}
+		if got := s.effectiveProject(); got != "myapp-tag" {
+			t.Errorf("effectiveProject = %q, want myapp-tag", got)
+		}
+		if !s.autoScoped() {
+			t.Error("autoScoped should be true for implicit cwd default")
+		}
+	})
+
+	t.Run("--global disables auto-default", func(t *testing.T) {
+		s := scopingFlags{Global: true}
+		if got := s.defaultProject(); got != "" {
+			t.Errorf("defaultProject with --global = %q, want empty", got)
+		}
+		if got := s.effectiveProject(); got != "" {
+			t.Errorf("effectiveProject with --global = %q, want empty", got)
+		}
+		if s.autoScoped() {
+			t.Error("autoScoped should be false when --global is set")
+		}
+	})
+
+	t.Run("--project NAME wins over auto-default", func(t *testing.T) {
+		s := scopingFlags{Project: "other-tag"}
+		if got := s.defaultProject(); got != "" {
+			t.Errorf("defaultProject with explicit --project = %q, want empty", got)
+		}
+		if got := s.effectiveProject(); got != "other-tag" {
+			t.Errorf("effectiveProject = %q, want other-tag", got)
+		}
+		if s.autoScoped() {
+			t.Error("autoScoped should be false when --project is set")
+		}
+	})
+
+	t.Run("--here is explicit, not auto", func(t *testing.T) {
+		s := scopingFlags{Here: true}
+		if got := s.effectiveProject(); got != "myapp-tag" {
+			t.Errorf("effectiveProject with --here = %q, want myapp-tag", got)
+		}
+		// --here points at the same project as auto-default, but it's an
+		// explicit choice → no auto-broaden if empty.
+		if s.autoScoped() {
+			t.Error("autoScoped should be false when --here is explicit")
+		}
+	})
+
+	t.Run("SHMEM_DEFAULT_SCOPE=global escape hatch", func(t *testing.T) {
+		t.Setenv("SHMEM_DEFAULT_SCOPE", "global")
+		s := scopingFlags{}
+		if got := s.defaultProject(); got != "" {
+			t.Errorf("defaultProject with env = %q, want empty", got)
+		}
+		if s.autoScoped() {
+			t.Error("autoScoped should be false with SHMEM_DEFAULT_SCOPE=global")
+		}
+	})
+}
+
+func TestScopingFlags_DefaultProject_NoMarker(t *testing.T) {
+	// In a directory with no .shmem/project marker walking up.
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+
+	s := scopingFlags{}
+	if got := s.defaultProject(); got != "" {
+		t.Errorf("defaultProject with no marker = %q, want empty (no narrower context)", got)
+	}
+	if s.autoScoped() {
+		t.Error("autoScoped should be false when no marker resolves")
+	}
+}
+
+func TestScopingFlags_Validate_GlobalConflicts(t *testing.T) {
+	cases := []struct {
+		name string
+		s    scopingFlags
+		err  string
+	}{
+		{"global+project conflict", scopingFlags{Global: true, Project: "foo"}, "mutually exclusive"},
+		{"global+here conflict", scopingFlags{Global: true, Here: true}, "mutually exclusive"},
+		{"global alone is fine", scopingFlags{Global: true}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.s.validate()
+			if tc.err == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !contains(err.Error(), tc.err) {
+				t.Errorf("expected error containing %q, got %v", tc.err, err)
+			}
+		})
+	}
+}

@@ -1,0 +1,511 @@
+package mcpserver
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// Membership wire protocol. Projects are sets of facts: a membership
+// row places a fact in a project, and sharing/unsharing is adding and
+// removing membership rows. These tools are the replication surface —
+// sharing clients push membership changes here, and space sweeps pull
+// membership rows (cursored on membership time, because sharing an OLD
+// fact creates a NEW membership) plus any fact bytes they're missing.
+//
+// The server is the arbiter for concurrent cross-user writes: the
+// membership row either exists or it doesn't, checked under the write
+// lock, so a second racing writer fails loudly instead of silently
+// forking history.
+
+// MembershipFactPayload carries the fact bytes a share pushes alongside
+// its membership when the target root doesn't hold the fact yet.
+//
+// Two identities travel with the bytes, and they are not the same thing
+// (see types.Fact):
+//
+//   - CallerUser is the AUTHOR stamp, and it is preserved verbatim —
+//     replication must not re-attribute content. It is commonly
+//     device-qualified ("alice@laptop"), because that is what a client
+//     stamps locally from SHMEM_CALLER_USER.
+//   - OwnerUser is the CANONICAL account identity, and it is what
+//     authorization is checked against. It must name the authenticated
+//     pusher.
+//
+// The MEMBERSHIP actor is always stamped server-side from the caller's
+// token: the share act itself is attributed truthfully regardless of
+// what the payload claims.
+type MembershipFactPayload struct {
+	Content     string            `json:"content"`
+	Source      string            `json:"source,omitempty"`
+	Timestamp   string            `json:"timestamp,omitempty"`
+	CallerUser  string            `json:"caller_user,omitempty"`
+	OwnerUser   string            `json:"owner_user,omitempty"`
+	CallerAgent string            `json:"caller_agent,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+}
+
+// AddMembershipSrv places a fact in a project — the share wire op,
+// atomic under the write lock. When the root lacks the fact and a
+// payload is supplied, the fact is inserted (project-less: its
+// placement IS the membership row). Errors when the fact is absent
+// with no payload, or when the membership already exists (the share
+// conflict: someone else shared it first).
+func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, payload *MembershipFactPayload) (string, error) {
+	if !types.ValidFactID(factID) {
+		return "", fmt.Errorf("invalid fact id %q", factID)
+	}
+	if project == "" || project == "default" {
+		return "", fmt.Errorf("memberships name a real project; %q is the default (absence of membership)", project)
+	}
+	if payload != nil {
+		if strings.TrimSpace(payload.Content) == "" {
+			return "", fmt.Errorf("fact payload has empty content")
+		}
+		if len(payload.Content) > MaxFactSize {
+			return "", fmt.Errorf("fact payload too large: %d bytes (max %d)", len(payload.Content), MaxFactSize)
+		}
+	}
+	var result string
+	err := withWriteLockScoped(scope, func() error {
+		memDB, path, err := cachedDB(l, scope)
+		if err != nil {
+			return err
+		}
+		defer markCacheDirty(path)
+
+		// A cross-user caller may only attribute a pushed fact to
+		// THEMSELVES, on BOTH identity fields. They feed trust
+		// decisions downstream — the nomination self-filter, and every
+		// "who said this" surface — so a grantee stamping any other
+		// identity, the root owner's or a third party's, would launder
+		// their content into someone else's voice. (Replica
+		// refcounting deliberately does NOT read these: it keys off the
+		// local store.ViaKey marker precisely so it stays immune to
+		// spoofed author fields.) The new-fact payload path only ever introduces the
+		// pusher's own content (re-sharing an existing fact takes the
+		// possession path below), so requiring the pusher's own name is
+		// exactly right. Empty is normalized to the pusher, which keeps
+		// older clients (which send no owner_user) working.
+		//
+		// Both fields are checked against the ACCOUNT identity, the
+		// only spelling the server can verify. A client whose local
+		// author stamp is device-qualified ("alice@laptop")
+		// canonicalizes it on push and carries the original along as
+		// metadata provenance. The server deliberately does NOT try to
+		// reconcile the two itself: an account id may contain "@" (an
+		// email), so "strip after @" would resolve
+		// "dan@secondmoment.ai" to "dan" and hand one account another
+		// account's voice.
+		if payload != nil && scope.CrossUser {
+			if payload.CallerUser == "" {
+				payload.CallerUser = scope.User
+			} else if payload.CallerUser != scope.User {
+				return fmt.Errorf("%w: a shared fact must be attributed to you (%q), not %q — if that is this machine's device-qualified author stamp, upgrade the client: it canonicalizes the author on push", permissions.ErrPermissionDenied, scope.User, payload.CallerUser)
+			}
+			if payload.OwnerUser == "" {
+				payload.OwnerUser = scope.User
+			} else if payload.OwnerUser != scope.User {
+				return fmt.Errorf("%w: a shared fact must be owned by you (%q), not %q", permissions.ErrPermissionDenied, scope.User, payload.OwnerUser)
+			}
+		}
+
+		fact, err := memDB.Store.Get(types.FactID(factID))
+		if err != nil {
+			return err
+		}
+		if fact != nil && scope.CrossUser {
+			// Proof of possession: attaching an EXISTING fact by bare
+			// id would convert a write grant on one project into read
+			// access over the whole root (plant a membership, then
+			// get_facts through it — including facts whose ids are
+			// advertised by retraction events). A cross-user attach of
+			// an existing fact must present bytes matching the stored
+			// content; a caller who legitimately holds the fact always
+			// can.
+			if payload == nil || payload.Content != fact.Content {
+				return fmt.Errorf("%w: cannot attach fact %s without its content — share the fact you hold, not an id", permissions.ErrPermissionDenied, factID)
+			}
+		}
+		if fact == nil {
+			if payload == nil {
+				return fmt.Errorf("fact %s not found — push the fact before its membership", factID)
+			}
+			ts := time.Now()
+			if payload.Timestamp != "" {
+				if parsed, perr := parseFlexTime(payload.Timestamp); perr == nil {
+					ts = parsed
+				}
+			}
+			// Replica marker: bytes that are someone else's fact are
+			// refcounted by membership in this root. Stamped
+			// server-side; a client-sent "via" is discarded.
+			meta := make(map[string]string, len(payload.Metadata)+1)
+			for k, v := range payload.Metadata {
+				if k != store.ViaKey && k != store.ReplicaClaimKey {
+					meta[k] = v
+				}
+			}
+			if !ownFactPayload(scope, payload) {
+				meta[store.ViaKey] = store.ViaWire
+			}
+			// OwnerUser is set explicitly from the token rather than
+			// left to insertArgs' single-player fallback (owner :=
+			// caller), which would stamp the device-qualified author
+			// stamp as the canonical owner on the server.
+			ownerUser := payload.OwnerUser
+			if ownerUser == "" {
+				ownerUser = scope.User
+			}
+			newFact := types.Fact{
+				ID:          types.FactID(factID),
+				Content:     payload.Content,
+				Source:      types.ParseSource(payload.Source),
+				Timestamp:   ts,
+				CallerUser:  payload.CallerUser,
+				OwnerUser:   ownerUser,
+				CallerAgent: payload.CallerAgent,
+				Metadata:    meta,
+			}
+			if _, ierr := memDB.InsertFact(newFact); ierr != nil {
+				return fmt.Errorf("insert shared fact: %w", ierr)
+			}
+		}
+		added, err := memDB.Store.AddMembership(types.FactID(factID), project, scope.User, time.Time{})
+		if err != nil {
+			return err
+		}
+		if !added {
+			return fmt.Errorf("conflict: fact %s is already in project %q (someone shared it first — pull and re-check)", factID, project)
+		}
+		if err := memDB.Save(); err != nil {
+			return fmt.Errorf("membership stored but failed to persist: %w", err)
+		}
+		result = fmt.Sprintf("Membership added: %s → %s.", factID, project)
+		return nil
+	})
+	return result, err
+}
+
+// ownFactPayload reports whether an add_membership payload is the root
+// owner's own fact, arriving with its first share because it had not
+// been pushed yet. Such bytes are the owner's, not a replica: marking
+// them would let the fact's last retraction from a space delete it from
+// the owner's root. A cross-user payload is always a replica. On an
+// own-root call the client says whether the fact is a replica it pulled
+// from someone else's space (store.ReplicaClaimKey, set from its local
+// via marker; carried in metadata so older servers accept it); the payload's
+// author fields can't decide it, since a fact from another of the
+// owner's devices may carry a device-qualified owner. Trusting the
+// owner's claim is safe: the caller owns this root, so a wrong claim
+// only affects bytes in their own root.
+func ownFactPayload(scope RequestScope, payload *MembershipFactPayload) bool {
+	return !scope.CrossUser && payload.Metadata[store.ReplicaClaimKey] != "true"
+}
+
+// RemoveMembershipSrv takes a fact out of a project. Errors when the
+// membership doesn't exist (the unshare conflict — someone already
+// retracted it). A foreign-authored fact that loses its last
+// membership is deleted from this root (refcount rule); facts the
+// root's owner authored are never touched by membership changes.
+func RemoveMembershipSrv(l llm.LLM, scope RequestScope, factID, project string) (string, error) {
+	if !types.ValidFactID(factID) {
+		return "", fmt.Errorf("invalid fact id %q", factID)
+	}
+	var result string
+	err := withWriteLockScoped(scope, func() error {
+		memDB, path, err := cachedDB(l, scope)
+		if err != nil {
+			return err
+		}
+		defer markCacheDirty(path)
+
+		removed, err := memDB.Store.RemoveMembership(types.FactID(factID), project)
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return fmt.Errorf("conflict: fact %s is not in project %q (already retracted?)", factID, project)
+		}
+		suffix := ""
+		if deleted, derr := memDB.Store.DeleteIfOrphanReplica(types.FactID(factID)); derr == nil && deleted {
+			suffix = " Replica lost its last membership here; bytes deleted."
+		}
+		if err := memDB.Save(); err != nil {
+			return fmt.Errorf("membership removed but failed to persist: %w", err)
+		}
+		result = fmt.Sprintf("Membership removed: %s ⇸ %s.%s", factID, project, suffix)
+		return nil
+	})
+	return result, err
+}
+
+// ListMembershipsSinceOutput is the structured response for
+// list_memberships_since.
+type ListMembershipsSinceOutput struct {
+	Memberships []store.Membership `json:"memberships"`
+	HasMore     bool               `json:"has_more"`
+	NextSince   string             `json:"next_since,omitempty"`
+	// ProjectTotal is how many memberships the fenced project holds
+	// right now (set only when the listing names a project). A client
+	// that mirrored the whole stream and holds more than this has
+	// strays: memberships the project lost without a retraction event.
+	ProjectTotal *int `json:"project_total,omitempty"`
+}
+
+// ListMembershipsSinceSrv returns membership rows created after a
+// cutoff, oldest first. scope.Project fences cross-user callers to
+// their granted project; empty project (own root only) means all.
+func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit int) (ListMembershipsSinceOutput, error) {
+	var out ListMembershipsSinceOutput
+	cutoff, err := parseFlexTime(since)
+	if err != nil {
+		return out, err
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	memDB, _, err := cachedDB(l, scope)
+	if err != nil {
+		return out, err
+	}
+	// Request exactly `limit` and keep the store's full page: it
+	// tie-extends past the limit to include every row sharing the
+	// boundary timestamp, so re-truncating here (rows[:limit]) would
+	// cut back into that tied group and permanently drop rows whose ts
+	// equals the advanced cursor (the next pull's `ts > cursor` excludes
+	// them forever). has_more is conservative — a full page means there
+	// may be more; the worst case is one extra empty pull, never lost
+	// rows.
+	rows, err := memDB.Store.MembershipsSince(cutoff, limit, scope.Project)
+	if err != nil {
+		return out, err
+	}
+	out.Memberships = rows
+	out.HasMore = limit > 0 && len(rows) >= limit
+	if scope.Project != "" {
+		total, err := memDB.Store.MembershipCount(scope.Project)
+		if err != nil {
+			return out, err
+		}
+		out.ProjectTotal = &total
+	}
+	if len(rows) > 0 {
+		out.NextSince = rows[len(rows)-1].TS.Format(time.RFC3339Nano)
+	}
+	return out, nil
+}
+
+// GetFactsOutput is the structured response for get_facts.
+type GetFactsOutput struct {
+	Facts []types.Fact `json:"facts"`
+}
+
+// GetFactsSrv returns full fact rows by id. Cross-user callers are
+// fenced to facts holding a membership in their granted project — a
+// membership row seen in a sweep is exactly the read capability it
+// grants, nothing wider.
+func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutput, error) {
+	var out GetFactsOutput
+	if len(factIDs) == 0 {
+		return out, fmt.Errorf("no fact IDs provided")
+	}
+	if len(factIDs) > 1000 {
+		return out, fmt.Errorf("too many fact IDs (%d; max 1000)", len(factIDs))
+	}
+	memDB, _, err := cachedDB(l, scope)
+	if err != nil {
+		return out, err
+	}
+
+	var fence map[types.FactID]bool
+	if scope.CrossUser {
+		fence, err = memDB.Store.FactIDsInProjects([]string{scope.Project})
+		if err != nil {
+			return out, err
+		}
+	}
+	ids := make([]types.FactID, 0, len(factIDs))
+	for _, id := range factIDs {
+		if !types.ValidFactID(id) {
+			return out, fmt.Errorf("invalid fact id %q", id)
+		}
+		if fence != nil && !fence[types.FactID(id)] {
+			return out, fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, id, scope.Project)
+		}
+		ids = append(ids, types.FactID(id))
+	}
+	facts, err := memDB.Store.GetMany(ids)
+	if err != nil {
+		return out, err
+	}
+	if scope.CrossUser {
+		// Cross-user reads see only audience-safe metadata: provenance
+		// (distilled_from), sync internals (dedup_key, via), and other
+		// private markers stay author-side. Allowlist, not blocklist.
+		// Project is fenced to the granted project too: the computed
+		// value is the fact's OLDEST membership across ALL projects,
+		// which would otherwise leak the name of another (possibly
+		// private) project the fact also belongs to.
+		for i := range facts {
+			facts[i].Metadata = audienceMetadata(facts[i].Metadata)
+			facts[i].DedupKey = ""
+			facts[i].Project = scope.Project
+		}
+	}
+	out.Facts = facts
+	return out, nil
+}
+
+// audienceMetadata filters fact metadata down to the keys a cross-user
+// reader may see. Everything else — provenance ids, replica markers,
+// redaction trails — is private to the fact's home root.
+func audienceMetadata(meta map[string]string) map[string]string {
+	if len(meta) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, k := range []string{"kind", "event", "fact_ids", "count", "actor", "title", "distilled_count"} {
+		if v, ok := meta[k]; ok {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// parseFlexTime parses RFC3339Nano falling back to RFC3339.
+func parseFlexTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, fmt.Errorf("since timestamp required")
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, s)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("parse since timestamp %q: %w", s, err)
+		}
+	}
+	return t, nil
+}
+
+// addMembershipTools registers the membership wire tools on the MCP
+// server. Internal sync surface — agents use the sharing tools, not
+// these.
+func addMembershipTools(server *mcp.Server, l llm.LLM) {
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "add_membership",
+			Description: "Internal sharing endpoint: places an existing fact in a project (a share). Used by shmem sharing clients; agents should use the sharing tools instead.",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			FactID  string                 `json:"fact_id" jsonschema:"Fact id to place in the project"`
+			Project string                 `json:"project" jsonschema:"Target project (owner/name for another user's space)"`
+			Fact    *MembershipFactPayload `json:"fact,omitempty" jsonschema:"Fact bytes, supplied when the target root may not hold the fact yet"`
+		}) (*mcp.CallToolResult, any, error) {
+			scope := scopeFromRequest(request)
+			scope.Project = input.Project
+			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
+				return nil, nil, err
+			}
+			result, err := AddMembershipSrv(l, scope, input.FactID, scope.Project, input.Fact)
+			if err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: result}},
+			}, nil, nil
+		},
+	)
+
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "remove_membership",
+			Description: "Internal sharing endpoint: takes a fact out of a project (an unshare). Used by shmem sharing clients; agents should use the sharing tools instead.",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			FactID  string `json:"fact_id" jsonschema:"Fact id to remove from the project"`
+			Project string `json:"project" jsonschema:"Project (owner/name for another user's space)"`
+		}) (*mcp.CallToolResult, any, error) {
+			scope := scopeFromRequest(request)
+			scope.Project = input.Project
+			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
+				return nil, nil, err
+			}
+			result, err := RemoveMembershipSrv(l, scope, input.FactID, scope.Project)
+			if err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: result}},
+			}, nil, nil
+		},
+	)
+
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "list_memberships_since",
+			Annotations: annReadOnly,
+			Description: "Internal sync endpoint: returns membership rows created after a timestamp, oldest first. Space sweeps cursor on membership time (sharing an old fact creates a new membership). Agents should not call this directly.",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			Since   string `json:"since" jsonschema:"RFC3339 timestamp; return memberships strictly after this"`
+			Limit   int    `json:"limit,omitempty" jsonschema:"Max rows to return (default 1000, max 5000)"`
+			Project string `json:"project,omitempty" jsonschema:"Project fence (owner/name for another user's space); empty = all own projects"`
+		}) (*mcp.CallToolResult, any, error) {
+			scope := scopeFromRequest(request)
+			scope.Project = input.Project
+			if err := checkPermission(&scope, permissions.PermRead); err != nil {
+				return nil, nil, err
+			}
+			out, err := ListMembershipsSinceSrv(l, scope, input.Since, input.Limit)
+			if err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{
+				StructuredContent: out,
+				Content:           []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Returned %d memberships since %s (has_more=%v).", len(out.Memberships), input.Since, out.HasMore)}},
+			}, nil, nil
+		},
+	)
+
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "get_facts",
+			Annotations: annReadOnly,
+			Description: "Internal sync endpoint: returns full fact rows by id, fenced to the caller's granted project for cross-user reads. Agents should use recall_memory instead.",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			FactIDs []string `json:"fact_ids" jsonschema:"Fact ids to fetch"`
+			Project string   `json:"project,omitempty" jsonschema:"Project fence (owner/name for another user's space)"`
+		}) (*mcp.CallToolResult, any, error) {
+			scope := scopeFromRequest(request)
+			scope.Project = input.Project
+			if err := checkPermission(&scope, permissions.PermRead); err != nil {
+				return nil, nil, err
+			}
+			syncBeforeRead(scope)
+			out, err := GetFactsSrv(l, scope, input.FactIDs)
+			if err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{
+				StructuredContent: out,
+				Content:           []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Returned %d facts.", len(out.Facts))}},
+			}, nil, nil
+		},
+	)
+}

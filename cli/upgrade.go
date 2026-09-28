@@ -1,0 +1,260 @@
+package cli
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/update"
+)
+
+// binaryVersion is set by Execute() so commands like `shmem upgrade`
+// can read the running binary's tag without re-threading it through
+// every constructor.
+var binaryVersion string
+
+func newUpgradeCmd() *cobra.Command {
+	var check bool
+	var force bool
+	var pinVersion string
+
+	cmd := &cobra.Command{
+		Use:   "upgrade",
+		Short: "Self-update shmem to the latest release",
+		Long: `Fetches the latest shmem release and replaces the running shmem and
+shmem-mcp binaries in place. Works the same on macOS, Linux, and WSL.
+
+Use this when:
+  - The once-per-day update-check nag tells you a new version is out
+  - You're in CI / containers / any environment without brew
+  - You installed via the install.sh one-liner and want to upgrade
+
+If you previously installed via Homebrew, shmem will print a migration
+notice and then proceed. To finish the migration: run 'brew uninstall shmem'
+after this upgrade, so brew stops managing the binary.
+
+Examples:
+  shmem upgrade                  # latest release
+  shmem upgrade --check          # show what would be installed, don't act
+  shmem upgrade --version v0.2.13   # pin to a specific version
+  shmem upgrade --force          # reinstall even if already at latest
+
+Honors the same opt-outs as the update-check nag for the version probe
+(SHMEM_TELEMETRY=off, SHMEM_NO_UPDATE_CHECK=1) — but the explicit
+'shmem upgrade' invocation will still fetch what it needs to do its
+job; the opt-outs only mute the background nag.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runUpgrade(check, force, pinVersion)
+		},
+	}
+	cmd.Flags().BoolVar(&check, "check", false, "Print latest version + exit; don't actually upgrade")
+	cmd.Flags().BoolVar(&force, "force", false, "Replace even if already at the latest version")
+	cmd.Flags().StringVar(&pinVersion, "version", "", "Install a specific version (e.g. v0.2.13) instead of latest")
+	return cmd
+}
+
+func runUpgrade(check, force bool, pin string) error {
+	// Locate self.
+	selfPath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate self: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(selfPath); err == nil {
+		selfPath = resolved
+	}
+
+	// Homebrew support is deprecated. If the binary is brew-managed,
+	// print a migration notice and proceed — we no longer refuse.
+	if update.InstalledViaBrew() {
+		fmt.Fprintf(os.Stderr, `Note: shmem looks like it was installed via Homebrew (path: %s).
+Homebrew support is deprecated. This upgrade will proceed and replace
+the brew-managed binary. To finish the migration, run:
+
+  brew uninstall shmem
+
+After that, 'shmem upgrade' handles all future updates automatically.
+
+`, selfPath)
+	}
+
+	// Resolve current + target versions.
+	current := trimVersion(binaryVersion)
+	if current == "" {
+		current = "dev"
+	}
+
+	var target string
+	if pin != "" {
+		target = strings.TrimPrefix(pin, "v")
+	} else {
+		latest, err := update.FetchLatestVersion()
+		if err != nil {
+			return fmt.Errorf("look up latest version: %w", err)
+		}
+		target = strings.TrimPrefix(latest, "v")
+	}
+
+	fmt.Printf("Current: v%s\n", current)
+	fmt.Printf("Target:  v%s\n", target)
+
+	if check {
+		return nil
+	}
+
+	if !force && current != "dev" && update.CompareVersions(current, target) >= 0 {
+		fmt.Println("Already at the latest version (use --force to reinstall).")
+		return nil
+	}
+
+	// Build the tarball URL. Same shape goreleaser publishes to the
+	// public homebrew-tap repo's releases.
+	osName := runtime.GOOS
+	arch := runtime.GOARCH
+	if !supportedPlatform(osName, arch) {
+		return fmt.Errorf("unsupported platform: %s/%s", osName, arch)
+	}
+	url := fmt.Sprintf(
+		"https://github.com/second-moment-ai/homebrew-tap/releases/download/v%s/shmem_%s_%s_%s.tar.gz",
+		target, target, osName, arch,
+	)
+	fmt.Printf("Fetching %s\n", url)
+
+	resp, err := http.Get(url)
+	if err != nil {
+		return fmt.Errorf("download: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("download: HTTP %d (does v%s exist on the tap?)", resp.StatusCode, target)
+	}
+
+	tmp, err := os.MkdirTemp("", "shmem-upgrade-")
+	if err != nil {
+		return fmt.Errorf("temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmp)
+
+	if err := extractShmemBinaries(resp.Body, tmp); err != nil {
+		return fmt.Errorf("extract: %w", err)
+	}
+
+	// Both binaries live in the same dir typically. Replace whichever
+	// ones the tarball provided AND are already present alongside the
+	// current binary; skip any that aren't there.
+	targetDir := filepath.Dir(selfPath)
+	replaced := 0
+	for _, bin := range []string{"shmem", "shmem-mcp"} {
+		srcPath := filepath.Join(tmp, bin)
+		if _, err := os.Stat(srcPath); err != nil {
+			continue // tarball didn't include it
+		}
+		dstPath := filepath.Join(targetDir, bin)
+		// Atomic-ish replace: write .new alongside, rename over.
+		// On Unix the rename succeeds even if the old file is open
+		// (running process holds the old inode; new lookups see new).
+		newPath := dstPath + ".new"
+		if err := copyExecutable(srcPath, newPath); err != nil {
+			return fmt.Errorf("write %s: %w (need sudo? try: sudo shmem upgrade)", newPath, err)
+		}
+		if err := os.Rename(newPath, dstPath); err != nil {
+			_ = os.Remove(newPath)
+			return fmt.Errorf("install %s: %w (need sudo? try: sudo shmem upgrade)", dstPath, err)
+		}
+		fmt.Printf("Installed %s\n", dstPath)
+		replaced++
+	}
+
+	if replaced == 0 {
+		return fmt.Errorf("no binaries replaced — none of shmem / shmem-mcp found in target dir %s", targetDir)
+	}
+	fmt.Printf("\nUpgraded to v%s\n", target)
+	return nil
+}
+
+func supportedPlatform(osName, arch string) bool {
+	switch osName {
+	case "darwin":
+		return arch == "amd64" || arch == "arm64"
+	case "linux":
+		return arch == "amd64" || arch == "arm64"
+	case "windows":
+		return arch == "amd64"
+	}
+	return false
+}
+
+// trimVersion strips a trailing " (commit)" suffix and leading "v".
+func trimVersion(v string) string {
+	if i := strings.Index(v, " "); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimPrefix(v, "v")
+}
+
+// extractShmemBinaries reads a gzipped tarball and writes the `shmem`
+// and `shmem-mcp` entries to dir/<name>, ignoring everything else
+// (the tarballs ship checksum / completion files too). Flattens nested
+// paths via filepath.Base so it doesn't matter whether the tarball has
+// a top-level dir or not.
+func extractShmemBinaries(r io.Reader, dir string) error {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		name := filepath.Base(hdr.Name)
+		if name != "shmem" && name != "shmem-mcp" {
+			continue
+		}
+		dst := filepath.Join(dir, name)
+		f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, tr); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyExecutable(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
