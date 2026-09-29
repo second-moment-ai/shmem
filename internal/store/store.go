@@ -1174,6 +1174,29 @@ func (s *FactStore) FindByDedupKey(key string) (*types.Fact, error) {
 	return scanFact(row)
 }
 
+// MarkDedupKey records key on fact id when the row has none yet: the
+// key a push delivered it under, so the fact reads as pushed. A row
+// that already has a key is untouched, as is one whose key another row
+// holds (OR IGNORE: the partial unique index would reject it). Reports
+// whether the row changed.
+func (s *FactStore) MarkDedupKey(id types.FactID, key string) (bool, error) {
+	if key == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	result, err := s.db.Exec(
+		`UPDATE OR IGNORE facts SET dedup_key = ? WHERE id = ? AND dedup_key IS NULL`,
+		key, string(id),
+	)
+	if err != nil {
+		return false, fmt.Errorf("mark dedup key: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	return rows > 0, nil
+}
+
 // FactsSince returns facts whose timestamp is strictly greater than the
 // given cutoff, ordered by timestamp ascending. limit caps the number
 // of rows returned (0 means no limit; in practice callers pass a

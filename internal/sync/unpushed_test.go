@@ -98,8 +98,8 @@ func TestUnpushedQueue(t *testing.T) {
 		t.Errorf("queued fact lost its metadata: %v", byID[string(stranded)].Metadata)
 	}
 
-	// Drained or not, the facts are still unmarked locally; the queue and
-	// server fold the repeat by dedup key and id.
+	// Drained outside FlushPending, nothing marked them pushed locally;
+	// the queue and server fold the repeat by dedup key and id.
 	n, err = queueUnpushed(t, s, stamp)
 	if err != nil {
 		t.Fatal(err)

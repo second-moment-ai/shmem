@@ -28,7 +28,10 @@ func OwnFact(f types.Fact, account, stamp string) bool {
 // dedup key — written before a remote was configured, imported, or by
 // a path that bypassed the sync layer — the candidates QueueFacts
 // delivers. A fact written through InsertFact carries a dedup key and
-// is not a candidate.
+// is not a candidate, nor is one a push delivered (FlushPending stores
+// the key once the server confirms it), nor a share-event fact: the
+// share flow places those on the server itself and inserts only the
+// local copy.
 //
 // No dedup key does not prove a fact never reached the server: a full
 // push (push --all, migrate-to-hosted) uploaded such facts under the
@@ -44,7 +47,7 @@ func (s *SyncedMemoryDB) Unpushed(stamp string) ([]types.Fact, error) {
 	}
 	var out []types.Fact
 	for _, f := range facts {
-		if f.DedupKey == "" && OwnFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil {
+		if f.DedupKey == "" && f.Metadata["kind"] != "share-event" && OwnFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil {
 			out = append(out, f)
 		}
 	}

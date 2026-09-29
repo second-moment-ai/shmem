@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,8 @@ type dedupServer struct {
 	keys map[string]bool
 	ids  map[string]bool
 	rows int
+	// reject, when set, fails a write whose content contains it.
+	reject string
 }
 
 type dedupAdd struct {
@@ -68,6 +71,12 @@ func startDedupServer(t *testing.T) (*dedupServer, string) {
 	rec := &dedupServer{keys: map[string]bool{}, ids: map[string]bool{}}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "stub", Version: "test"}, nil)
 	mcp.AddTool(srv, &mcp.Tool{Name: "add_memory"}, func(_ context.Context, _ *mcp.CallToolRequest, in dedupAdd) (*mcp.CallToolResult, any, error) {
+		rec.mu.Lock()
+		reject := rec.reject
+		rec.mu.Unlock()
+		if reject != "" && strings.Contains(in.Content, reject) {
+			return nil, nil, errors.New("rejected")
+		}
 		msg := "Memory already stored."
 		if rec.store(in) {
 			msg = "Memory stored (id=" + in.ID + ")."
@@ -250,5 +259,62 @@ func TestPushStranded_ListsAndConfirms(t *testing.T) {
 	}
 	if run(true, "y\n", false); rec.count() != 1 {
 		t.Fatalf("confirmed run: server holds %d facts, want 1", rec.count())
+	}
+}
+
+// A stranded fact the server confirms is marked pushed and not listed
+// again; one whose push fails stays a candidate until it goes through.
+// Share-event facts, which the share flow places on the server itself,
+// are never candidates.
+func TestPushStranded_ConfirmedFactsLeaveTheList(t *testing.T) {
+	rec, url := startDedupServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 0)
+	insert := func(content string, meta map[string]string) types.FactID {
+		t.Helper()
+		meta["caller_user"] = "alice"
+		id, err := memDB.Insert(content, types.SourceUser, time.Now(), meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	pushed := insert("reaches the server", map[string]string{})
+	failed := insert("the server refuses this one", map[string]string{})
+	event := insert("[share-event] share 1 fact(s) by alice", map[string]string{"kind": "share-event"})
+
+	origTTY := strandedInteractive
+	t.Cleanup(func() { strandedInteractive = origTTY })
+	strandedInteractive = func() bool { return false }
+	push := func(yes bool) string {
+		t.Helper()
+		return captureStdout(t, func() {
+			_ = runPushQueue("", 30*time.Second, strandedMode{on: true, yes: yes})
+		})
+	}
+
+	rec.mu.Lock()
+	rec.reject = "refuses"
+	rec.mu.Unlock()
+	if out := push(true); strings.Contains(out, string(event)[:8]) {
+		t.Errorf("share-event fact listed as stranded:\n%s", out)
+	}
+	if n := rec.count(); n != 1 {
+		t.Fatalf("server holds %d facts, want 1", n)
+	}
+	out := push(false)
+	if !strings.Contains(out, "1 fact(s)") || !strings.Contains(out, string(failed)[:8]) || strings.Contains(out, string(pushed)[:8]) {
+		t.Fatalf("re-run should list only the failed fact:\n%s", out)
+	}
+
+	rec.mu.Lock()
+	rec.reject = ""
+	rec.mu.Unlock()
+	push(true)
+	if n := rec.count(); n != 2 {
+		t.Fatalf("server holds %d facts, want 2", n)
+	}
+	if out = push(false); !strings.Contains(out, "No stranded facts") {
+		t.Fatalf("re-run after every push confirmed still lists facts:\n%s", out)
 	}
 }
