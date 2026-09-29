@@ -27,6 +27,15 @@ on:
 
 permissions:
   contents: read
+  # npm Trusted Publishing is OIDC: `npm publish` mints a short-lived token
+  # from token.actions.githubusercontent.com, so it needs id-token: write.
+  #
+  # This was lost in the split. The pre-split workflow granted it with a
+  # comment explaining it as AWS OIDC for the deploy steps, so it read as
+  # AWS-specific and went with them — and npm publishing, which depended on
+  # the same permission without saying so, broke silently. No npm token is
+  # involved anywhere, which is why nothing pointed at the real cause.
+  id-token: write
 
 jobs:
   # Re-run the full suite on the exact ref being released. Branch protection
