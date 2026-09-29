@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
@@ -260,18 +263,80 @@ func hasShmemHooks(path string) bool {
 	return err == nil && strings.Contains(string(data), "shmem hook")
 }
 
-// checkMCP walks up from cwd because a project-root .mcp.json applies to
+// checkMCP reports whether a Claude Code session launched at cwd gets an MCP
+// server. It walks up from cwd because a project-root .mcp.json applies to
 // Claude Code sessions in every subdirectory (unlike .claude/settings.json;
-// verified empirically on Claude Code 2.1.241).
+// verified empirically on Claude Code 2.1.241). Servers added with
+// `claude mcp add` live in ~/.claude.json instead — at user scope for every
+// session, or at local scope for one launch directory — and count too, so a
+// working setup is not reported as "no MCP server".
 func checkMCP(cwd string) bool {
 	for dir := cwd; ; dir = filepath.Dir(dir) {
 		if _, err := os.Stat(filepath.Join(dir, ".mcp.json")); err == nil {
 			return true
 		}
 		if filepath.Dir(dir) == dir {
-			return false
+			break
 		}
 	}
+	return hasClaudeJSONShmemMCP(cwd)
+}
+
+// claudeMCPServer is the subset of a Claude Code MCP server entry needed to
+// tell whether it is shmem: a stdio server runs a command, an HTTP/SSE server
+// has a URL.
+type claudeMCPServer struct {
+	Command string `json:"command"`
+	URL     string `json:"url"`
+}
+
+// hasClaudeJSONShmemMCP reports whether ~/.claude.json configures a shmem MCP
+// server that applies at cwd: a user-scope server, or a local-scope one keyed
+// by cwd. Unlike .mcp.json, this file holds every server the user has added,
+// so only a shmem server counts: one that runs shmem-mcp, or whose URL is a
+// configured shmem remote.
+func hasClaudeJSONShmemMCP(cwd string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		MCPServers map[string]claudeMCPServer `json:"mcpServers"`
+		Projects   map[string]struct {
+			MCPServers map[string]claudeMCPServer `json:"mcpServers"`
+		} `json:"projects"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return false
+	}
+	var remoteURLs []string
+	if store, err := remotes.Load(); err == nil {
+		for _, r := range store.List() {
+			remoteURLs = append(remoteURLs, strings.TrimRight(r.URL, "/"))
+		}
+	}
+	isShmem := func(s claudeMCPServer) bool {
+		if s.Command != "" && filepath.Base(s.Command) == "shmem-mcp" {
+			return true
+		}
+		url := strings.TrimRight(s.URL, "/")
+		return url != "" && slices.Contains(remoteURLs, url)
+	}
+	for _, s := range cfg.MCPServers {
+		if isShmem(s) {
+			return true
+		}
+	}
+	for _, s := range cfg.Projects[cwd].MCPServers {
+		if isShmem(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func getLastFactTime(memDB *db.MemoryDB) time.Time {

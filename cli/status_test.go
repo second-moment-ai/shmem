@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -73,6 +74,7 @@ func TestCheckHooksAbsent(t *testing.T) {
 }
 
 func TestCheckMCPWalkUp(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // isolate from the developer's real ~/.claude.json
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, ".mcp.json"), `{"mcpServers":{}}`)
 	sub := filepath.Join(root, "a", "b")
@@ -84,6 +86,36 @@ func TestCheckMCPWalkUp(t *testing.T) {
 	}
 	if checkMCP(t.TempDir()) {
 		t.Error("reported MCP configured with no .mcp.json on the walk-up")
+	}
+}
+
+func TestCheckMCPClaudeJSON(t *testing.T) {
+	const remoteURL = "https://memory.example.com/mcp"
+	cases := []struct {
+		name       string
+		claudeJSON string // %s is replaced by the launch directory
+		want       bool
+	}{
+		{"user-scope stdio", `{"mcpServers":{"shmem":{"type":"stdio","command":"shmem-mcp"}}}`, true},
+		{"user-scope stdio, absolute path", `{"mcpServers":{"mem":{"command":"/opt/bin/shmem-mcp"}}}`, true},
+		{"local-scope http to a configured remote", `{"projects":{"%s":{"mcpServers":{"shmem":{"type":"http","url":"` + remoteURL + `/"}}}}}`, true},
+		{"local scope of another directory", `{"projects":{"/elsewhere":{"mcpServers":{"shmem":{"command":"shmem-mcp"}}}}}`, false},
+		{"user-scope server that is not shmem", `{"mcpServers":{"other":{"command":"npx"},"web":{"type":"http","url":"https://other.example.com/mcp"}}}`, false},
+		{"no servers", `{"numStartups":3}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			root := t.TempDir()
+			t.Setenv("SHMEM_ROOT", root)
+			writeFile(t, filepath.Join(root, "remotes.json"), `{"version":1,"remotes":{"origin":{"url":"`+remoteURL+`"}}}`)
+			cwd := t.TempDir()
+			writeFile(t, filepath.Join(home, ".claude.json"), strings.ReplaceAll(tc.claudeJSON, "%s", cwd))
+			if got := checkMCP(cwd); got != tc.want {
+				t.Errorf("checkMCP = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
