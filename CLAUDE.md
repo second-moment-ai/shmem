@@ -1,6 +1,59 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code working in **shmem** — the public core repo.
+
+## What this repo is (and what lives next door)
+
+This repo is shmem itself: the CLI, the MCP server, storage, retrieval, QA,
+sharing, and the local dashboard. It is the Go module
+`github.com/second-moment-ai/shmem`, and it is where releases are cut.
+
+**The infrastructure and commercial side is in
+[second-moment-ai/shmem-service](https://github.com/second-moment-ai/shmem-service)**
+— hosted deploy (`deploy/`), the Evidence.dev team dashboard (`dashboard/`),
+`CHANGELOG.md`, and the private business material under `private/`. It has no
+Go code and no test suite.
+
+The project was one repo until 2026-09-28. The original was **renamed** to
+`shmem-service` so this repo could take the name `shmem`, and core was removed
+from its working tree on 2026-09-29. That history means two things worth
+internalizing:
+
+- **A bare `#NNN` in memory, notes, or conversation almost always means
+  `shmem-service`.** This repo's PRs start at **#1** and are still in single
+  digits; the service repo carries the full pre-split history up past **#557**.
+  Anything above this repo's current max is the service repo. Low numbers are
+  genuinely ambiguous — resolve them with an explicit
+  `gh pr view <n> --repo second-moment-ai/<repo>` rather than guessing, and
+  write the `--repo` flag in anything durable.
+- **`git log` before 2026-09-28 lives in the service repo**, not here. This
+  repo begins at a clean initial commit. Archaeology on pre-split code means
+  going next door, even for files that now live here.
+
+### Crossing the boundary
+
+If a task turns out to belong to `shmem-service`, **say so and ask before
+acting** — name the boundary, give the `cd ~/repos/second-moment-ai/shmem-service`
+to switch, and let the user decide whether to switch or proceed. Do not
+silently reach across and edit the sibling tree. PRs #547 and #495 are core Go
+work that got stranded on the service repo exactly that way.
+
+Signals that a task is *not* core: hosted deploy or EC2/SSM, the team
+dashboard, `CHANGELOG.md`, DNS/TLS, auth keys or `keys.json`, pricing and
+packaging, the R2 open-source launch program, or anything under `private/`.
+
+### Local layout
+
+Work happens in `~/repos/second-moment-ai/{shmem,shmem-service}`, with
+worktrees under `~/repos/second-moment-ai/worktrees`. `~/repos/shmem` is
+**historical reference only** — do not write there; its remote still points at
+`shmem-service`.
+
+Both checkouts intentionally share one shmem project namespace
+(`.shmem/project` is `shmem` in each), because the share rules are keyed to
+that name. The upside is continuity across the split; the cost is that
+`shmem ask` blends core and hosted facts, so **check whether a recalled fact is
+actually about this repo before acting on it.**
 
 ## Project Overview
 
@@ -31,6 +84,7 @@ directly to `main`.
    unformatted Go.
 
 See GOVERNANCE.md for how this project takes contributions.
+
 ## Build & Test
 
 ```bash
@@ -175,6 +229,20 @@ goreleaser release --clean             # Full release with GitHub + Homebrew
 ```
 
 Cross-platform: darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64.
+
+**Releases are cut here, by tagging this repo** — the tag publishes to the
+public tap, and `shmem-service` only reacts (its `auto-deploy.yml` notices the
+tap is ahead of what prod reports at `/health` and calls `deploy.yml`). No
+credential crosses from this repo into the private one.
+
+Two traps, both live as of 2026-09-28:
+
+- **There is no release skill in this repo.** The only one
+  (`.claude/skills/release/SKILL.md`) is in `shmem-service` and describes the
+  **pre-split single-repo** pipeline, so it is wrong about where the tag goes.
+  Do not follow it unrevised; it needs rewriting and relocating here.
+- **`CHANGELOG.md` stayed in `shmem-service`.** A release therefore spans both
+  repos: tag here, changelog there.
 
 ## Performance
 
