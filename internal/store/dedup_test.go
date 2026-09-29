@@ -244,3 +244,46 @@ func TestFactsSince_ProjectFilter(t *testing.T) {
 		t.Errorf("project=a: got %+v", onlyA)
 	}
 }
+
+// MarkDedupKey sets a key only on a row that has none, never one another
+// row holds, and leaves the row findable by keyword.
+func TestMarkDedupKey(t *testing.T) {
+	s := newTestStore(t)
+	add := func(content, key string) types.FactID {
+		t.Helper()
+		id := types.NewFactID()
+		if err := s.Add(types.Fact{ID: id, Content: content, Source: types.SourceUser, Timestamp: time.Now(), DedupKey: key}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	unkeyed := add("stranded marmalade fact", "")
+	keyed := add("already keyed", "k-held")
+
+	for _, c := range []struct {
+		id   types.FactID
+		key  string
+		want bool
+	}{
+		{keyed, "k-other", false},  // has a key: untouched
+		{unkeyed, "k-held", false}, // key held by another row: ignored
+		{unkeyed, "", false},
+		{unkeyed, "k-new", true},
+		{unkeyed, "k-newer", false},
+	} {
+		got, err := s.MarkDedupKey(c.id, c.key)
+		if err != nil || got != c.want {
+			t.Errorf("MarkDedupKey(%s, %q) = %v, %v; want %v", c.id, c.key, got, err, c.want)
+		}
+	}
+	if f, _ := s.FindByDedupKey("k-new"); f == nil || f.ID != unkeyed {
+		t.Errorf("k-new resolves to %+v, want %s", f, unkeyed)
+	}
+	if f, _ := s.FindByDedupKey("k-held"); f == nil || f.ID != keyed {
+		t.Errorf("k-held resolves to %+v, want %s", f, keyed)
+	}
+	hits, err := s.KeywordSearch("marmalade", 10)
+	if err != nil || len(hits) != 1 || hits[0].ID != unkeyed {
+		t.Errorf("keyword search after mark = %+v, %v; want the marked fact once", hits, err)
+	}
+}

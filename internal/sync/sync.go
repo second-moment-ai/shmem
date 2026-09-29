@@ -612,8 +612,17 @@ func (s *SyncedMemoryDB) FlushPending(ctx context.Context, opts ...pending.Drain
 	return s.queue.Drain(ctx, func(c context.Context, f types.Fact) error {
 		// InsertFact carries the fact's id so replication preserves
 		// identity — the same fact id on every database it reaches.
-		_, err := s.remote.InsertFact(f)
-		return err
+		if _, err := s.remote.InsertFact(f); err != nil {
+			return err
+		}
+		// A fact queued without its key stored locally (push --stranded)
+		// now reads as pushed. A no-op for facts written through
+		// InsertFact, which store the key at write time; best-effort, as
+		// an unmarked fact only re-sends, which the server folds.
+		if id := f.Metadata["id"]; id != "" {
+			_, _ = s.local.Store.MarkDedupKey(types.FactID(id), f.DedupKey)
+		}
+		return nil
 	}, opt)
 }
 
