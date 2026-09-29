@@ -1,59 +1,27 @@
 # CLAUDE.md
 
-Guidance for Claude Code working in **shmem** — the public core repo.
+Guidance for Claude Code working in **shmem**.
 
-## What this repo is (and what lives next door)
+## What this repo is
 
 This repo is shmem itself: the CLI, the MCP server, storage, retrieval, QA,
-sharing, and the local dashboard. It is the Go module
+sharing, sync, and the local dashboard. It is the Go module
 `github.com/second-moment-ai/shmem`, and it is where releases are cut.
+GOVERNANCE.md says what is and isn't here.
 
-**The infrastructure and commercial side is in
-[second-moment-ai/shmem-service](https://github.com/second-moment-ai/shmem-service)**
-— hosted deploy (`deploy/`), the Evidence.dev team dashboard (`dashboard/`),
-`CHANGELOG.md`, and the private business material under `private/`. It has no
-Go code and no test suite.
+`.shmem/project` is checked in, so shmem tags memories captured while working
+in this repo as project `shmem`.
 
-The project was one repo until 2026-09-28. The original was **renamed** to
-`shmem-service` so this repo could take the name `shmem`, and core was removed
-from its working tree on 2026-09-29. That history means two things worth
-internalizing:
+### History before 2026-09-28
 
-- **A bare `#NNN` in memory, notes, or conversation almost always means
-  `shmem-service`.** This repo's PRs start at **#1** and are still in single
-  digits; the service repo carries the full pre-split history up past **#557**.
-  Anything above this repo's current max is the service repo. Low numbers are
-  genuinely ambiguous — resolve them with an explicit
-  `gh pr view <n> --repo second-moment-ai/<repo>` rather than guessing, and
-  write the `--repo` flag in anything durable.
-- **`git log` before 2026-09-28 lives in the service repo**, not here. This
-  repo begins at a clean initial commit. Archaeology on pre-split code means
-  going next door, even for files that now live here.
-
-### Crossing the boundary
-
-If a task turns out to belong to `shmem-service`, **say so and ask before
-acting** — name the boundary, give the `cd ~/repos/second-moment-ai/shmem-service`
-to switch, and let the user decide whether to switch or proceed. Do not
-silently reach across and edit the sibling tree. PRs #547 and #495 are core Go
-work that got stranded on the service repo exactly that way.
-
-Signals that a task is *not* core: hosted deploy or EC2/SSM, the team
-dashboard, `CHANGELOG.md`, DNS/TLS, auth keys or `keys.json`, pricing and
-packaging, the R2 open-source launch program, or anything under `private/`.
-
-### Local layout
-
-Work happens in `~/repos/second-moment-ai/{shmem,shmem-service}`, with
-worktrees under `~/repos/second-moment-ai/worktrees`. `~/repos/shmem` is
-**historical reference only** — do not write there; its remote still points at
-`shmem-service`.
-
-Both checkouts intentionally share one shmem project namespace
-(`.shmem/project` is `shmem` in each), because the share rules are keyed to
-that name. The upside is continuity across the split; the cost is that
-`shmem ask` blends core and hosted facts, so **check whether a recalled fact is
-actually about this repo before acting on it.**
+This repo starts at a clean initial commit on 2026-09-28. Earlier history,
+issues, and PRs live in the private predecessor repo,
+`second-moment-ai/shmem-service`, which carries numbering up past #557. So a
+bare `#NNN` in older notes or memory, or any number above this repo's current
+max, is probably that repo's. Resolve low numbers explicitly with
+`gh pr view <n> --repo second-moment-ai/<repo>` rather than guessing, and
+write the repo name in anything durable. See "Public repo hygiene" below for
+when referencing it is appropriate.
 
 ## Project Overview
 
@@ -71,19 +39,114 @@ shmem is an external memory system for LLMs with multi-index retrieval. Single-b
 
 ## Development Workflow
 
-Changes are made on a branch and submitted as a pull request — never committed
-directly to `main`.
+The maintainer workflow — branches, PRs, CI, review, PR descriptions — is in
+[CONTRIBUTING.md](CONTRIBUTING.md); GOVERNANCE.md covers how the project takes
+outside contributions. Changes land on a branch and through a pull request,
+never directly on `main`. What follows is specific to agent sessions.
 
-1. Branch from a freshly fetched `origin/main`.
-2. Commit as you go.
-3. Rebase onto `origin/main` before opening the PR, and again if it sits a
-   while. `main` moves, and rebasing surfaces conflicts locally rather than at
-   merge time.
-4. Push and open a PR against `main`.
-5. CI must be green before merge. Run `make fmt` first — CI rejects
-   unformatted Go.
+### Worktrees
 
-See GOVERNANCE.md for how this project takes contributions.
+Do all work in a worktree under `~/repos/shmem-worktrees`, one per branch,
+never in the main checkout. Parallel sessions each get their own:
+
+```bash
+git fetch origin
+git worktree add --no-track ~/repos/shmem-worktrees/<branch> -b <branch> origin/main
+```
+
+Local `main` may be stale, so always branch from freshly fetched `origin/main`.
+
+### After pushing a PR
+
+Tell the user the PR is up (with the link) right away, then follow CI as a
+**background** task rather than blocking the turn:
+`gh pr checks <n> --watch`. The user shouldn't have to wait on CI to hear
+about the PR.
+
+The `claude[bot]` review runs as a CI check and posts **once per PR**; later
+pushes are not re-reviewed. When CI completes, read the review and its inline
+comments once (`gh api repos/second-moment-ai/shmem/pulls/<n>/reviews` and
+`.../pulls/<n>/comments`) and respond: fix legitimate findings and push, and
+answer comments you disagree with, giving your reasoning. A PR is ready to
+merge when CI is green and the review is addressed. **The user merges PRs**,
+after reviewing them.
+
+### GitHub comments are attributed to the authenticated user
+
+When posting a **comment** to GitHub (on an issue, PR, or review thread),
+start it with an italic note that Claude wrote it:
+
+> *Comment authored by Claude Code.*
+
+GitHub shows the comment as coming from the authenticated user, so without the
+note readers can't tell. Issue and PR **bodies** are exempt; they already
+carry Claude Code attribution.
+
+### Public repo hygiene
+
+Everything in this repo is public: code, comments, commit messages, PR and
+issue text, review replies. Before writing any of it:
+
+- **No private context.** No chat or Slack links, internal documents, customer
+  or beta-user names, or details of non-GitHub infrastructure (cloud accounts,
+  hosts, deploy mechanics, internal dashboards). The hosted endpoint
+  `shmem.secondmoment.ai` is a public product URL and is fine.
+- **Claude Code session links are fine** in PR descriptions.
+- **The private predecessor repo** (`second-moment-ai/shmem-service`) may be
+  referenced only for cutover history: pre-split issues and PRs a change
+  finishes or corrects. No other reference should be needed. If a change seems
+  to need one, stop and raise it, because the line between public and private
+  may be in the wrong place.
+
+### Sandboxed sessions
+
+The checked-in settings enable the Bash sandbox. Most commands work sandboxed:
+`gh` (`enableWeakerNetworkIsolation` grants the trust-store access Go binaries
+need for TLS), git over HTTPS, and `go build`/`go vet`/`go test`, including in
+worktrees, since the settings make the Go build cache and
+`~/repos/shmem-worktrees` writable and allow localhost binding for
+`httptest`-based tests. shmem itself also runs sandboxed: local reads and
+writes (`~/.shmem` is writable), and remote sync to `shmem.secondmoment.ai`
+and the built-in QA/LLM providers, which are in `allowedDomains`. Not covered:
+a custom `SHMEM_OPENAI_BASE_URL`; add that host to `allowedDomains` yourself.
+
+Needs the sandbox off (expect a permission prompt):
+
+- **File operations outside the repo, the worktrees directory, and the session
+  scratchpad**, including `shmem upgrade`, which replaces binaries in
+  `~/.local/bin`.
+- **`git fetch`/`git push` over SSH**, since the sandbox proxy can't tunnel
+  SSH. Use HTTPS instead, which works sandboxed:
+  `git -c credential.helper= -c credential.helper='!gh auth git-credential' push https://github.com/second-moment-ai/shmem.git <branch>`.
+  The empty `credential.helper=` clears helpers from system config first; on
+  macOS the `osxkeychain` helper can otherwise serve a stale token that lacks
+  gh's `workflow` scope. The `failed to store` message it prints is harmless.
+- **Worktree operations on paths outside `~/repos/shmem-worktrees`.** Removing
+  a worktree that was created unsandboxed can also fail on its
+  `.git/worktrees/<name>` metadata; rerun the remove or `git worktree prune`
+  unsandboxed.
+
+Forms that keep git and gh sandboxed:
+
+- **`git worktree add --no-track`.** Without it, git writes upstream tracking
+  into `.git/config`, which the sandbox protects, and the add half-completes.
+  Tracking isn't needed, because pushes name the URL explicitly. Relatedly,
+  `git branch -D` prints a harmless `could not lock config file` warning.
+- **Force-pushing a rebased branch.** Bare `--force-with-lease` fails when the
+  branch was only pushed by URL, since there's no remote-tracking ref to check
+  the lease against. Fetch the branch and pass the lease explicitly:
+  `git fetch <url> <branch>`, then
+  `git push --force-with-lease=refs/heads/<branch>:$(git rev-parse FETCH_HEAD) <url> <branch>`.
+- **`gh run view --log-failed`** and other gh log fetches cache under
+  `~/.cache/gh`, which the sandbox blocks. Prefix with `XDG_CACHE_HOME="$TMPDIR"`.
+- **Opening web links:** `open https://…` runs outside the sandbox via
+  `sandbox.excludedCommands`. The exclusion only matches a bare `open https://…`
+  and is scoped to `https://` on purpose: bare `open` also launches apps, opens
+  files, and dispatches custom URL schemes, so don't widen it.
+
+If you keep worktrees somewhere other than `~/repos/shmem-worktrees`, every
+build and test in them will prompt for permission. Follow the convention, or
+add your location to `allowWrite` in `.claude/settings.local.json`.
 
 ## Build & Test
 
@@ -232,19 +295,10 @@ manual run fights it over the release page and the tap formula.
 
 Cross-platform: darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64.
 
-**Releases are cut here, by tagging this repo** — the tag publishes to the
-public tap, and `shmem-service` only reacts (its `auto-deploy.yml` notices the
-tap is ahead of what prod reports at `/health` and calls `deploy.yml`). No
-credential crosses from this repo into the private one.
-
-Two traps, both live as of 2026-09-28:
-
-- **There is no release skill in this repo.** The only one
-  (`.claude/skills/release/SKILL.md`) is in `shmem-service` and describes the
-  **pre-split single-repo** pipeline, so it is wrong about where the tag goes.
-  Do not follow it unrevised; it needs rewriting and relocating here.
-- **`CHANGELOG.md` stayed in `shmem-service`.** A release therefore spans both
-  repos: tag here, changelog there.
+**Releases are cut by tagging this repo.** An annotated `vX.Y.Z` tag on `main`
+runs `release.yml`, which re-runs CI on the tagged commit and then publishes
+the binaries, the Homebrew tap, the npm package, and the docs bundle. Only
+maintainers cut releases, and not without being asked to.
 
 ## Performance
 
