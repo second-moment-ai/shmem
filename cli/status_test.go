@@ -98,6 +98,7 @@ func TestCheckMCPClaudeJSON(t *testing.T) {
 	}{
 		{"user-scope stdio", `{"mcpServers":{"shmem":{"type":"stdio","command":"shmem-mcp"}}}`, true},
 		{"user-scope stdio, absolute path", `{"mcpServers":{"mem":{"command":"/opt/bin/shmem-mcp"}}}`, true},
+		{"user-scope stdio, Windows executable", `{"mcpServers":{"shmem":{"command":"shmem-mcp.exe"}}}`, true},
 		{"local-scope http to a configured remote", `{"projects":{"%s":{"mcpServers":{"shmem":{"type":"http","url":"` + remoteURL + `/"}}}}}`, true},
 		{"local scope of another directory", `{"projects":{"/elsewhere":{"mcpServers":{"shmem":{"command":"shmem-mcp"}}}}}`, false},
 		{"user-scope server that is not shmem", `{"mcpServers":{"other":{"command":"npx"},"web":{"type":"http","url":"https://other.example.com/mcp"}}}`, false},

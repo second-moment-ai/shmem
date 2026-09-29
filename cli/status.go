@@ -290,6 +290,11 @@ type claudeMCPServer struct {
 	URL     string `json:"url"`
 }
 
+// maxClaudeJSONSize bounds the ~/.claude.json read. Claude Code keeps
+// per-project history in that file and it grows without limit; past this
+// size status skips it (reporting no server from it) rather than parse it.
+const maxClaudeJSONSize = 32 << 20
+
 // hasClaudeJSONShmemMCP reports whether ~/.claude.json configures a shmem MCP
 // server that applies at cwd: a user-scope server, or a local-scope one keyed
 // by cwd. Unlike .mcp.json, this file holds every server the user has added,
@@ -300,7 +305,11 @@ func hasClaudeJSONShmemMCP(cwd string) bool {
 	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	path := filepath.Join(home, ".claude.json")
+	if fi, err := os.Stat(path); err != nil || fi.Size() > maxClaudeJSONSize {
+		return false
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -320,7 +329,8 @@ func hasClaudeJSONShmemMCP(cwd string) bool {
 		}
 	}
 	isShmem := func(s claudeMCPServer) bool {
-		if s.Command != "" && filepath.Base(s.Command) == "shmem-mcp" {
+		base := strings.TrimSuffix(strings.ToLower(filepath.Base(s.Command)), ".exe")
+		if s.Command != "" && base == "shmem-mcp" {
 			return true
 		}
 		url := strings.TrimRight(s.URL, "/")
