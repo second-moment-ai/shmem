@@ -103,9 +103,11 @@ issue text, review replies. Before writing any of it:
 The checked-in settings enable the Bash sandbox. Most commands work sandboxed:
 `gh` (`enableWeakerNetworkIsolation` grants the trust-store access Go binaries
 need for TLS), git over HTTPS, and `go build`/`go vet`/`go test`, including in
-worktrees, since the settings make the Go build cache and
+worktrees, since the settings make the default Go build cache
+(`~/Library/Caches/go-build` on macOS, `~/.cache/go-build` on Linux) and
 `~/repos/shmem-worktrees` writable and allow localhost binding for
-`httptest`-based tests. shmem itself also runs sandboxed: local reads and
+`httptest`-based tests. With a custom `GOCACHE`, add it to `allowWrite` in
+`.claude/settings.local.json`. shmem itself also runs sandboxed: local reads and
 writes (`~/.shmem` is writable), and remote sync to `shmem.secondmoment.ai`
 and the built-in QA/LLM providers, which are in `allowedDomains`. Not covered:
 a custom `SHMEM_OPENAI_BASE_URL`; add that host to `allowedDomains` yourself.
