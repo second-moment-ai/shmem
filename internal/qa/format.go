@@ -191,21 +191,9 @@ type sessionGroup struct {
 	facts     []types.Fact
 }
 
-// factPerson returns the person a fact belongs to: its owner, which is the
-// account identity once canonicalized, falling back to the author stamp for
-// facts written before owners were stamped. The author stamp is a device of
-// that person (you@yourmachine), never a second person, so it is not shown
-// alongside the owner — two spellings of one person would read to the model
-// as two people.
-func factPerson(f types.Fact) string {
-	if f.OwnerUser != "" {
-		return f.OwnerUser
-	}
-	if f.CallerUser != "" {
-		return f.CallerUser
-	}
-	return f.Metadata["caller_user"]
-}
+// factPerson returns the person a fact belongs to (see types.Fact.Person).
+// Two spellings of one person would read to the model as two people.
+func factPerson(f types.Fact) string { return f.Person() }
 
 // people decides whether a result set needs per-person labels, and how to
 // name each person. Labels need a known asker, and appear only when they

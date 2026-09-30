@@ -27,7 +27,7 @@ overlapping nominations merge; already-shared content is skipped.
 # ~/.shmem/share-rules.yml
 
 settings:
-  status-window: 7d              # how far back status reports auto-shares
+  status-window: 7d              # the window status counts recent shares in
   default-target: team-memories  # target when no --to / target: is given
 
 rules:                           # global rules, evaluated on every scan
@@ -74,7 +74,7 @@ projects:                        # per-project configuration
 
 | Key | Meaning | Default |
 |---|---|---|
-| `status-window` | How far back `shmem share` lists auto-shares (`48h`, `7d`, `2w`) | `7d` |
+| `status-window` | The window `shmem share` counts recent shares in, and the `--since` its `share log` hint uses (`48h`, `7d`, `2w`) | `7d` |
 | `default-target` | Target when neither `--to` nor a rule/project `target:` applies | `team-memories` |
 
 ### `rules` (and `projects[].rules`)

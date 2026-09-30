@@ -113,6 +113,21 @@ func NewFact(content string, source Source) Fact {
 	}
 }
 
+// Person returns the person a fact belongs to: its owner, which is the
+// account identity once canonicalized, falling back to the author stamp for
+// facts written before owners were stamped. The author stamp is a device of
+// that person (you@yourmachine), never a second person, so surfaces that
+// name people use this one spelling rather than showing both.
+func (f Fact) Person() string {
+	if f.OwnerUser != "" {
+		return f.OwnerUser
+	}
+	if f.CallerUser != "" {
+		return f.CallerUser
+	}
+	return f.Metadata["caller_user"]
+}
+
 // SizeBytes returns the approximate size of fact content in bytes.
 func (f Fact) SizeBytes() int {
 	return len(f.Content)

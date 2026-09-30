@@ -45,8 +45,8 @@ type ProjectRule struct {
 
 // Settings holds tunables.
 type Settings struct {
-	// StatusWindow bounds how far back `memory status` reports
-	// auto-shares (e.g. "7d", "48h"). Default 7d.
+	// StatusWindow is the window `shmem share` status counts recent
+	// shares in (e.g. "7d", "48h"). Default 7d.
 	StatusWindow string `yaml:"status-window,omitempty"`
 	// DefaultTarget is where `memory share` publishes when no --to is
 	// given and where share-mode rules without a target: publish.
@@ -88,7 +88,7 @@ const DefaultRulesTemplate = `# shmem share rules.
 # owner/name is a co-writable space in someone else's root.
 
 settings:
-  status-window: 7d              # how far back status reports auto-shares
+  status-window: 7d              # the window status counts recent shares in
   default-target: team-memories  # where shares go when no --to / target: is given
 
 rules:

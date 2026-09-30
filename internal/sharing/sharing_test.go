@@ -430,3 +430,28 @@ func TestDeleteLocalOnlyLeavesQueueAlone(t *testing.T) {
 		t.Errorf("local-only delete touched the pending queue dir (stat err %v)", err)
 	}
 }
+
+func TestShareLogSinceAndPerson(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	if _, err := p.Share([]string{string(ids[0])}, "team-memories"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := p.ShareLog("", time.Time{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("want 1 row, got %d", len(rows))
+	}
+	// Local-only mode: the event's owner falls back to its writer.
+	if rows[0].Person != "dan" {
+		t.Errorf("person = %q, want dan", rows[0].Person)
+	}
+	rows, err = p.ShareLog("", time.Now().Add(time.Hour), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("since in the future should drop every row, got %d", len(rows))
+	}
+}

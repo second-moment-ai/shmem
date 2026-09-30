@@ -1058,23 +1058,28 @@ func dialRemote(r remotes.Remote, authorStamp string) (*remotedb.RemoteMemoryDB,
 // event, joined to the LIVE fact for its snippet (a retracted fact
 // renders "(retracted)", leaving no content residue).
 type LogEntry struct {
-	When    time.Time `json:"when"`
-	Actor   string    `json:"actor"`
-	Event   string    `json:"event"` // share | unshare
-	FactID  string    `json:"fact_id"`
-	FactIDs []string  `json:"fact_ids,omitempty"` // the full span
-	Count   string    `json:"count,omitempty"`
-	Target  string    `json:"target"`
-	Snippet string    `json:"snippet"`
-	Private bool      `json:"private,omitempty"` // a local-only judgment (discard)
+	When  time.Time `json:"when"`
+	Actor string    `json:"actor"` // the author stamp (device-qualified)
+	// Person is who the event belongs to — the owning account, falling
+	// back to the stamp (types.Fact.Person) — so one person's devices
+	// read as one person.
+	Person  string   `json:"person,omitempty"`
+	Event   string   `json:"event"` // share | unshare
+	FactID  string   `json:"fact_id"`
+	FactIDs []string `json:"fact_ids,omitempty"` // the full span
+	Count   string   `json:"count,omitempty"`
+	Target  string   `json:"target"`
+	Snippet string   `json:"snippet"`
+	Private bool     `json:"private,omitempty"` // a local-only judgment (discard)
 }
 
 // ShareLog returns the history of shared facts across every space held
 // locally (own and swept), newest first. project filters to one space;
-// includePrivate folds in the private ledger's discard judgments (which
-// never leave this machine). Events carry ids only — snippets are
-// joined from the live fact here, so retraction leaves no residue.
-func (p Publisher) ShareLog(project string, includePrivate bool) ([]LogEntry, error) {
+// a non-zero since drops entries older than it; includePrivate folds in
+// the private ledger's discard judgments (which never leave this
+// machine). Events carry ids only — snippets are joined from the live
+// fact here, so retraction leaves no residue.
+func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool) ([]LogEntry, error) {
 	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		return nil, err
@@ -1104,13 +1109,16 @@ func (p Publisher) ShareLog(project string, includePrivate bool) ([]LogEntry, er
 		if project != "" && f.Project != project {
 			continue
 		}
+		if f.Timestamp.Before(since) {
+			continue
+		}
 		ids := splitFactIDs(f.Metadata["fact_ids"])
 		head := ""
 		if len(ids) > 0 {
 			head = ids[0]
 		}
 		out = append(out, LogEntry{
-			When: f.Timestamp, Actor: f.Metadata["actor"], Event: f.Metadata["event"],
+			When: f.Timestamp, Actor: f.Metadata["actor"], Person: f.Person(), Event: f.Metadata["event"],
 			FactID: head, FactIDs: ids, Count: f.Metadata["count"], Target: f.Project,
 			Snippet: snippet(head),
 		})
@@ -1120,6 +1128,9 @@ func (p Publisher) ShareLog(project string, includePrivate bool) ([]LogEntry, er
 		if ledger, lerr := shares.Open(p.Root); lerr == nil {
 			if entries, eerr := ledger.List(shares.Filter{Action: shares.ActionNominationDiscard}); eerr == nil {
 				for _, e := range entries {
+					if e.Timestamp.Before(since) {
+						continue
+					}
 					out = append(out, LogEntry{
 						When: e.Timestamp, Actor: e.ActorUser, Event: "discard",
 						FactID: e.Selector, Snippet: e.Refs["title"], Private: true,
