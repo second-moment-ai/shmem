@@ -91,6 +91,14 @@ issue text, review replies. Before writing any of it:
   or beta-user names, or details of non-GitHub infrastructure (cloud accounts,
   hosts, deploy mechanics, internal dashboards). The hosted endpoint
   `shmem.secondmoment.ai` is a public product URL and is fine.
+- **No personal details or private memory.** Never put personal information
+  (names beyond GitHub handles, emails, machine or user names, home-directory
+  paths, account or fact IDs) or anything recalled from shmem memory that
+  wasn't already public into PR descriptions, commit titles and messages, code
+  comments, or test fixtures. Memory is private to its owner; restate what a
+  change needs in your own words, and leave out who said what, when, and
+  where. Fixtures use invented data (`alice@example.com`, `/home/user`), never
+  real facts or identities copied from a store.
 - **Claude Code session links are fine** in PR descriptions.
 - **The private predecessor repo** (`second-moment-ai/shmem-service`) may be
   referenced only for cutover history: pre-split issues and PRs a change

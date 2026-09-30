@@ -70,10 +70,12 @@ session that produced a change are welcome.
 
 ## Everything here is public
 
-Code, comments, commit messages, PR and issue text, and review replies are all
-public. They carry no private context: no chat links, internal documents,
-customer names, or details of non-GitHub infrastructure. See "Public repo
-hygiene" in [CLAUDE.md](CLAUDE.md) for the specifics.
+Code, comments, test fixtures, commit messages, PR and issue text, and review
+replies are all public. They carry no private context: no chat links,
+internal documents, customer names, or details of non-GitHub infrastructure.
+They also carry no personal details and nothing from anyone's shmem memory;
+fixtures use invented data. See "Public repo hygiene" in
+[CLAUDE.md](CLAUDE.md) for the specifics.
 
 ## Releases
 
