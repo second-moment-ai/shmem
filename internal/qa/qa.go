@@ -10,6 +10,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
 )
@@ -283,7 +284,8 @@ type AskOptions struct {
 //     or fall through to the caller arg. See routeMaxFacts.
 //  3. Extract time filters from question (e.g., "in the last hour")
 //  4. Retrieve relevant facts via db.Recall() with time constraints
-//  5. Apply optional fact filter (e.g., caller identity)
+//  5. Apply optional fact filter (e.g., caller identity); for a
+//     self-question, put a sample of the asker's own facts first
 //  6. Format facts as structured context
 //  7. Build type-specific prompt
 //  8. Call LLM for synthesis
@@ -342,39 +344,37 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 	retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
 
-	// Apply post-retrieval filter
-	if filter != nil && len(recallResult.Facts) > 0 {
-		var filtered []types.Fact
-		for _, f := range recallResult.Facts {
-			if filter(f) {
-				filtered = append(filtered, f)
-			}
-		}
-		recallResult.Facts = filtered
-	}
-
-	// Drop facts whose content is the user's question verbatim
-	// (modulo case/whitespace/trailing punctuation). When the corpus
-	// already contains the prompt — common when shmem hooks capture the
-	// maintainer's own messages — retrieval surfaces the prompt as a
-	// top fact, and synthesis then narrates "this question was asked
+	// keep applies the caller's filter (project scoping, private-project
+	// exclusion, --mine, …) and drops facts whose content is the user's
+	// question verbatim (modulo case/whitespace/trailing punctuation). When
+	// the corpus already contains the prompt — common when shmem hooks
+	// capture the maintainer's own messages — retrieval surfaces the prompt
+	// as a top fact, and synthesis then narrates "this question was asked
 	// on YYYY/MM/DD…" instead of answering. PR #156's offline-judge
-	// experiment attributed 36% of shmem-on losses to this exact
-	// failure mode (71/199 comparisons). Excluding those rows the
-	// win rate goes from 40.5% → 46.9% — ~+6pp expected on the
-	// headline once this lands.
-	if len(recallResult.Facts) > 0 {
-		normPrompt := normalizeForPromptMatch(question)
-		if normPrompt != "" {
-			kept := recallResult.Facts[:0:0]
-			for _, f := range recallResult.Facts {
-				if normalizeForPromptMatch(f.Content) == normPrompt {
-					continue
-				}
-				kept = append(kept, f)
-			}
-			recallResult.Facts = kept
+	// experiment attributed 36% of shmem-on losses to this exact failure
+	// mode (71/199 comparisons). Excluding those rows the win rate goes
+	// from 40.5% → 46.9% — ~+6pp expected on the headline once this lands.
+	normPrompt := normalizeForPromptMatch(question)
+	keep := func(f types.Fact) bool {
+		if filter != nil && !filter(f) {
+			return false
 		}
+		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
+	}
+	recallResult.Facts = keepFacts(recallResult.Facts, keep)
+
+	// A self-question ("what do you know about me?") shares no keywords
+	// with the asker's own facts, so keyword recall surfaces little of
+	// them. Sample the asker's facts by author and put them ahead of the
+	// keyword-ranked set, which backfills.
+	if questionType == QuestionSelf && len(asker) > 0 {
+		t := time.Now()
+		mine, err := askerFacts(p.DB.Store, asker, resolvedMaxFacts, timeFilter, keep)
+		if err != nil {
+			warn.Warnf("retrieval", "sampling the asker's own facts failed; answering from keyword recall alone: %v", err)
+		}
+		recallResult.Facts = mergeAskerFirst(mine, recallResult.Facts, resolvedMaxFacts)
+		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
 	}
 
 	if len(recallResult.Facts) == 0 {
@@ -481,4 +481,92 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
 	}, nil
+}
+
+// keepFacts returns the facts for which keep is true, in order.
+func keepFacts(facts []types.Fact, keep func(types.Fact) bool) []types.Fact {
+	kept := facts[:0:0]
+	for _, f := range facts {
+		if keep(f) {
+			kept = append(kept, f)
+		}
+	}
+	return kept
+}
+
+// askerOversample is how many candidates askerFacts draws per slot, so
+// the caller's filter can reject most of them (a project-scoped ask over a
+// store where the asker's facts span many projects) and the sample still
+// fills.
+const askerOversample = 4
+
+// askerFacts samples up to n of the asker's own facts for a self-question,
+// newest first.
+//
+// It takes user and assistant statements only: in a hook-captured store
+// most facts are tool output, which says little about who the asker is
+// and can be very large. Candidates are spread across the asker's whole
+// history rather than taken newest first, since the newest N describe the
+// last hour, not the person. The question's time window, the caller's
+// filter (keep), and the read-time down-weighting all apply, as they do to
+// keyword recall.
+func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions, keep func(types.Fact) bool) ([]types.Fact, error) {
+	q := store.AuthorSample{
+		Users:   asker,
+		Sources: []types.Source{types.SourceUser, types.SourceLLM},
+		Since:   opts.Since,
+		Before:  opts.Before,
+		N:       n * askerOversample,
+	}
+	candidates, err := s.SampleByAuthor(q)
+	if err == nil && len(candidates) == 0 && (!q.Since.IsZero() || !q.Before.IsZero()) {
+		// As in Ask's recall: an empty window means the time reference
+		// was likely narrative, not a wallclock filter.
+		q.Since, q.Before = time.Time{}, time.Time{}
+		candidates, err = s.SampleByAuthor(q)
+	}
+	if err != nil {
+		return nil, err
+	}
+	candidates = keepFacts(candidates, func(f types.Fact) bool {
+		// Down-weighting demotes self-answer echoes and harness
+		// boilerplate in ranking; with no ranking here, drop them.
+		if opts.Downweight != nil && opts.Downweight(f) < 1 {
+			return false
+		}
+		return keep(f)
+	})
+	return spread(candidates, n), nil
+}
+
+// spread returns n facts from facts spaced evenly through it, preserving
+// order, or all of facts when there are no more than n.
+func spread(facts []types.Fact, n int) []types.Fact {
+	if len(facts) <= n {
+		return facts
+	}
+	out := make([]types.Fact, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, facts[i*len(facts)/n])
+	}
+	return out
+}
+
+// mergeAskerFirst puts the asker's own facts ahead of the keyword-ranked
+// set, deduplicated by ID and capped at maxFacts.
+func mergeAskerFirst(mine, ranked []types.Fact, maxFacts int) []types.Fact {
+	seen := make(map[types.FactID]bool, len(mine)+len(ranked))
+	out := make([]types.Fact, 0, min(maxFacts, len(mine)+len(ranked)))
+	for _, fs := range [][]types.Fact{mine, ranked} {
+		for _, f := range fs {
+			if len(out) >= maxFacts {
+				return out
+			}
+			if !seen[f.ID] {
+				seen[f.ID] = true
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }
