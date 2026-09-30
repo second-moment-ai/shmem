@@ -85,7 +85,7 @@ Pick the first path that works for the user's OS.
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-The script detects OS + arch, reads the current version from the homebrew-tap formula (single source of truth — the tap formula is what each release pushes), downloads the matching tarball, and places `shmem` and `shmem-mcp` on `$PATH`. No sudo required if `~/.local/bin` is already on `$PATH`; otherwise it falls back to `/usr/local/bin` with sudo. Override with `SHMEM_INSTALL_DIR=...`; refuse escalation with `SHMEM_NO_SUDO=1`.
+The script detects OS + arch, reads the latest tag from the GitHub Releases API on the public `homebrew-tap` repo — that release is the single source of truth, and it is what each release publishes — downloads the matching tarball, and places `shmem` and `shmem-mcp` on `$PATH`. No sudo required if `~/.local/bin` is already on `$PATH`; otherwise it falls back to `/usr/local/bin` with sudo. Override with `SHMEM_INSTALL_DIR=...`; refuse escalation with `SHMEM_NO_SUDO=1`.
 
 If the user is in a network-restricted environment, fall through to the manual tarball path below.
 
@@ -99,7 +99,7 @@ If the user is in a network-restricted environment, fall through to the manual t
 
 ### Windows
 
-Windows is supported but Homebrew is not. Use the manual tarball path with the `windows_amd64` build, or recommend the user run shmem under WSL2 where the Linux install script works.
+Windows is supported, but the install script is not. Use the manual tarball path with the `windows_amd64` build, or recommend the user run shmem under WSL2 where the Linux install script works.
 
 ### Verifying the install
 

@@ -36,10 +36,13 @@ page is the source, not this README.
 
 ```bash
 # macOS / Linux
-brew install second-moment-ai/tap/shmem
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-Or download the latest release tarball for your platform:
+Already installed? `shmem upgrade`.
+
+Or download the [latest release tarball](https://github.com/second-moment-ai/homebrew-tap/releases/latest)
+for your platform:
 
 ```bash
 tar xzf shmem_*.tar.gz
