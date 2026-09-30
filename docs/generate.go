@@ -91,7 +91,7 @@ func buildNav(base string) []NavItem {
 var redirectRegexp = regexp.MustCompile(`(?m)^\s*<!--\s*redirect:\s*(\S+?)\s*-->`)
 
 func main() {
-	basePath := flag.String("base", "/", "URL base path (e.g. /shmem/ for GitHub Pages)")
+	basePath := flag.String("base", "/", "URL base path (e.g. /docs/v0.3.9/ for a versioned build)")
 	versionFlag := flag.String("version", "", "Version string to display in navbar (e.g. v0.1.13)")
 	flag.Parse()
 
