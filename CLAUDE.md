@@ -225,8 +225,10 @@ ANTHROPIC_API_KEY=sk-ant-api03-...
 
 ```bash
 make snapshot                          # GoReleaser local build
-goreleaser release --clean             # Full release with GitHub + Homebrew
 ```
+
+**Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
+manual run fights it over the release page and the tap formula.
 
 Cross-platform: darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64.
 
