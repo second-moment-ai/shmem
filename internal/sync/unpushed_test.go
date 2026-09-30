@@ -112,6 +112,62 @@ func TestUnpushedQueue(t *testing.T) {
 	}
 }
 
+// An unkeyed fact whose computed dedup key another local row already
+// holds (the copy an own-root pull brought back) is synced, not
+// stranded; an unkeyed fact with no such twin still qualifies.
+func TestUnpushedSkipsKeyedTwin(t *testing.T) {
+	tmp := t.TempDir()
+	local, err := db.Open(filepath.Join(tmp, "local"), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	queue, err := pending.Open(filepath.Join(tmp, "pending"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.Close()
+	state, err := LoadState(filepath.Join(tmp, "sync"), "http://remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stamp = "alice@laptop"
+	s, err := New(Config{Local: local, Queue: queue, State: state, Account: "alice@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := time.Now().Add(-time.Hour)
+	insert := func(f types.Fact) types.FactID {
+		t.Helper()
+		f.ID, f.Source, f.CallerUser, f.OwnerUser = types.NewFactID(), types.SourceUser, stamp, stamp
+		id, err := local.InsertFact(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	original := insert(types.Fact{Content: "pushed, then pulled back", Timestamp: ts})
+	stored, err := local.Store.Get(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert(types.Fact{
+		Content: stored.Content, Timestamp: stored.Timestamp,
+		DedupKey: ComputeDedupKey(stored.Content, stored.CallerUser, stored.Timestamp),
+		Metadata: map[string]string{store.ViaKey: store.ViaPull},
+	})
+	stranded := insert(types.Fact{Content: "never left this machine", Timestamp: ts})
+
+	got, err := s.Unpushed(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != stranded {
+		t.Fatalf("Unpushed = %v, want only the stranded fact %s", got, stranded)
+	}
+}
+
 func TestOwnFact(t *testing.T) {
 	const account, stamp = "dan@secondmoment.ai", "dan@laptop"
 	cases := []struct {

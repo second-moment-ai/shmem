@@ -29,7 +29,8 @@ func OwnFact(f types.Fact, account, stamp string) bool {
 // a path that bypassed the sync layer — the candidates QueueFacts
 // delivers. A fact written through InsertFact carries a dedup key and
 // is not a candidate, nor is one a push delivered (FlushPending stores
-// the key once the server confirms it), nor a share-event fact: the
+// the key once the server confirms it), nor one whose computed key
+// another local row already holds, nor a share-event fact: the
 // share flow places those on the server itself and inserts only the
 // local copy.
 //
@@ -45,9 +46,20 @@ func (s *SyncedMemoryDB) Unpushed(stamp string) ([]types.Fact, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sync: read local facts: %w", err)
 	}
+	// A candidate whose computed key another local row already holds
+	// (typically the copy an own-root pull brought back) is synced:
+	// MarkDedupKey can never store the key on it, since the key is
+	// taken, so without this check it would be listed on every run.
+	held := make(map[string]bool)
+	for _, f := range facts {
+		if f.DedupKey != "" {
+			held[f.DedupKey] = true
+		}
+	}
 	var out []types.Fact
 	for _, f := range facts {
-		if f.DedupKey == "" && f.Metadata["kind"] != "share-event" && OwnFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil {
+		if f.DedupKey == "" && f.Metadata["kind"] != "share-event" && OwnFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil &&
+			!held[ComputeDedupKey(f.Content, f.CallerUser, f.Timestamp)] {
 			out = append(out, f)
 		}
 	}
