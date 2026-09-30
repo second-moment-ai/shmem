@@ -297,7 +297,7 @@ ANTHROPIC_API_KEY=sk-ant-api03-...
 ## Distribution
 
 ```bash
-make snapshot                          # GoReleaser local build
+make snapshot                          # GoReleaser local build (nothing is published)
 ```
 
 **Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
