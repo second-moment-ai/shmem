@@ -2,8 +2,7 @@
   "permissions": {
     "defaultMode": "auto",
     "allow": [
-      "Bash(*)",
-      "mcp__claude_ai_Slack"
+      "Bash(*)"
     ]
   },
   "sandbox": {
@@ -26,6 +25,7 @@
     "filesystem": {
       "allowWrite": [
         "~/Library/Caches/go-build",
+        "~/.cache/go-build",
         "~/repos/shmem-worktrees",
         "~/.shmem"
       ]
