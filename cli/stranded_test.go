@@ -18,6 +18,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -316,5 +318,58 @@ func TestPushStranded_ConfirmedFactsLeaveTheList(t *testing.T) {
 	}
 	if out = push(false); !strings.Contains(out, "No stranded facts") {
 		t.Fatalf("re-run after every push confirmed still lists facts:\n%s", out)
+	}
+}
+
+// A fact whose computed dedup key another local row already holds (its
+// copy pulled back from the server) is never listed: MarkDedupKey
+// cannot store the taken key on it, so it would otherwise stay listed
+// forever. A stranded fact beside it is pushed, and the list empties.
+func TestPushStranded_SkipsFactsWithKeyedTwin(t *testing.T) {
+	rec, url := startDedupServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 0)
+	ts := time.Date(2026, 9, 1, 9, 30, 0, 0, time.Local)
+	original, err := memDB.Insert("pushed earlier and pulled back", types.SourceUser, ts, map[string]string{"caller_user": "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := memDB.Store.Get(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memDB.InsertFact(types.Fact{
+		Content: stored.Content, Source: types.SourceUser, Timestamp: stored.Timestamp, CallerUser: "alice",
+		DedupKey: sync.ComputeDedupKey(stored.Content, stored.CallerUser, stored.Timestamp),
+		Metadata: map[string]string{store.ViaKey: store.ViaPull},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stranded, err := memDB.Insert("never pushed", types.SourceUser, ts, map[string]string{"caller_user": "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origTTY := strandedInteractive
+	t.Cleanup(func() { strandedInteractive = origTTY })
+	strandedInteractive = func() bool { return false }
+	push := func(yes bool) string {
+		t.Helper()
+		return captureStdout(t, func() {
+			if err := runPushQueue("", 30*time.Second, strandedMode{on: true, yes: yes}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	out := push(true)
+	if !strings.Contains(out, "1 fact(s)") || !strings.Contains(out, string(stranded)[:8]) || strings.Contains(out, string(original)[:8]) {
+		t.Fatalf("should list only the fact with no keyed twin:\n%s", out)
+	}
+	if n := rec.count(); n != 1 {
+		t.Fatalf("server holds %d facts, want 1", n)
+	}
+	if out = push(false); !strings.Contains(out, "No stranded facts") {
+		t.Fatalf("re-run still lists facts:\n%s", out)
 	}
 }
