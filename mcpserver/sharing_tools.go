@@ -14,6 +14,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -279,8 +280,8 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name: "share_status",
-			Description: "Check the sharing workspace: nominations awaiting a decision, recent auto-shares, and the share-rules configuration (incl. never-rules). " +
-				"Read-only and always safe. Use before share_facts to see whether a share-mode rule covers a project, or when the user asks what's waiting to be shared. " +
+			Description: "Check the sharing setup: one entry per space the user shares into (spaces) — who can read it (people, with roster_complete false when the server couldn't be reached), the rules aimed at it, the never rules protecting it, and counts of standing shares (shared, retracted, recent within window, and per person) — plus nominations awaiting review and the share-rules configuration. " +
+				"Read-only and always safe. Use before share_facts to see whether a share-mode rule covers a project, or when the user asks what's waiting to be shared or who they share with. The specific facts shared are in share_log (use its since argument for a window). " +
 				"This tool returns the current parsed configuration (rules, never, projects, default_target). Schema for editing share-rules.yml: each rule has a title and criteria, plus an optional mode (share|draft — default draft) and optional target project; never-rules (global or under a project) are omission criteria; projects may set their own mode/target/never. Always preserve existing never-rules when editing. " +
 				"target_warnings lists share targets the remote doesn't know (a staged nomination's aim, or a configured rule target) — sharing at those will fail; surface them to the user with the suggested spelling.",
 		},
@@ -288,24 +289,21 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err := localOnly(request); err != nil {
 				return nil, nil, err
 			}
-			root := projects.GetShmemRoot()
-			ib, err := staging.Open(root)
+			sum, err := sharestatus.Load()
 			if err != nil {
 				return nil, nil, err
 			}
-			defer ib.Close()
-			pending, _ := ib.List(staging.StatusStaged)
-			auto, _ := ib.List(staging.StatusAutoShared)
-			cfg, _ := staging.LoadRulesConfig(root)
+			cfg, _ := staging.LoadRulesConfig(projects.GetShmemRoot())
 			status := map[string]any{
-				"nominations":        pending,
-				"recent_auto_shared": auto,
-				"rules":              cfg.Rules,
-				"never":              cfg.Never,
-				"projects":           cfg.Projects,
-				"default_target":     cfg.DefaultTarget(),
+				"spaces":         sum.Spaces,
+				"nominations":    sum.Nominations,
+				"window":         sum.Window,
+				"rules":          cfg.Rules,
+				"never":          cfg.Never,
+				"projects":       cfg.Projects,
+				"default_target": cfg.DefaultTarget(),
 			}
-			if w := targetWarnings(pending, cfg); len(w) > 0 {
+			if w := targetWarnings(sum.Nominations, cfg); len(w) > 0 {
 				status["target_warnings"] = w
 			}
 			out, _ := json.MarshalIndent(status, "", "  ")
@@ -339,17 +337,27 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 		&mcp.Tool{
 			Name: "share_log",
 			Description: "The history of shared facts across every space the user can see (their own and ones swept from teammates): share and unshare events, newest first, each with the FULL fact id (copyable into unshare_facts — any span member retracts the whole span), the span size, the target project, the actor, and a snippet joined from the live fact (a retracted fact shows \"(retracted)\"). " +
-				"Read-only and always safe. Use when the user asks what has been shared or what changed. Optional: project (filter to one space), include_private (add this machine's discard judgments, which never leave it).\n\n" +
-				"Args:\n    project: only events from this shared project (optional)\n    include_private: include local-only discard judgments (optional)",
+				"Each row also names the person it belongs to (the owning account, so one person's devices read as one). " +
+				"Read-only and always safe. Use when the user asks what has been shared or what changed. Optional: project (filter to one space), since (a window), include_private (add this machine's discard judgments, which never leave it).\n\n" +
+				"Args:\n    project: only events from this shared project (optional)\n    since: only events after this — relative like '7d', '48h', '2w', or a date (optional)\n    include_private: include local-only discard judgments (optional)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Project        string `json:"project,omitempty"`
+			Since          string `json:"since,omitempty"`
 			IncludePrivate bool   `json:"include_private,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			if err := localOnly(request); err != nil {
 				return nil, nil, err
 			}
-			rows, err := sharing.NewPublisher().ShareLog(input.Project, input.IncludePrivate)
+			var since time.Time
+			if input.Since != "" {
+				t, err := parseSince(input.Since, time.Now())
+				if err != nil {
+					return nil, nil, err
+				}
+				since = t
+			}
+			rows, err := sharing.NewPublisher().ShareLog(input.Project, since, input.IncludePrivate)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -656,6 +664,23 @@ func windowContent(s string, offset, limit int) (window string, total int, hasMo
 
 // parseRelativeDays handles '1d'/'2w' style windows time.ParseDuration
 // rejects.
+// parseSince resolves a since argument: a relative window ("48h", "7d",
+// "2w") back from now, or an absolute date/time.
+func parseSince(s string, now time.Time) (time.Time, error) {
+	if d, err := time.ParseDuration(s); err == nil {
+		return now.Add(-d), nil
+	}
+	if d, err := parseRelativeDays(s); err == nil {
+		return now.Add(-d), nil
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid since %q (use a window like 7d, 48h, 2w, or a date)", s)
+}
+
 func parseRelativeDays(s string) (time.Duration, error) {
 	if len(s) < 2 {
 		return 0, fmt.Errorf("bad duration %q", s)

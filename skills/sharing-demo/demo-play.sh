@@ -139,7 +139,7 @@ caption "…the session-end scan runs (hooks spawn it detached; here by hand):"
 dan share scan
 caption "auto-shares report once, under shared: — and status keeps them visible for 7 days:"
 dan share
-AUTOFACT=$("$D" share status --json 2>/dev/null | python3 -c 'import json,sys; a=json.load(sys.stdin)["auto_shared"]; it=(a[0] if a else {}); print(it.get("distilled_id") or (it.get("source_ids") or [""])[-1])')
+AUTOFACT=$("$D" share log --json 2>/dev/null | python3 -c 'import json,sys; rows=json.load(sys.stdin) or []; print(next((r["fact_id"] for r in rows if r["event"]=="share"), ""))')
 need "auto-shared fact" "$AUTOFACT"
 
 banner "7 · Amend — retract and replace" "No forked history: --amend unshares the fact everywhere it lives, opens \$EDITOR, and shares the revision. Both acts on the record."

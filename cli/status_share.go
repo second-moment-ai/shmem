@@ -3,16 +3,16 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
-	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
 )
@@ -20,192 +20,194 @@ import (
 // The read/plumbing subcommands of `shmem share`: status (also the bare
 // verb), scan, log, rules, discard.
 
-// renderShareStatus is bare `shmem share` — the git-status analog: a
-// pure READ of the sharing workspace. Nothing is generated here;
-// `shmem share scan` (or the session-end hook) creates nominations.
+// renderShareStatus is bare `shmem share`: a pure READ of the sharing
+// setup. One block per space you share into — who can read it, the
+// rules aimed at it, what never goes there, how much has been shared —
+// then the nominations awaiting review. Nothing is generated here;
+// `shmem share scan` (or the session-end hook) creates nominations, and
+// the history itself is `shmem share log`.
 func renderShareStatus(asJSON bool) error {
-	root := projects.GetShmemRoot()
-	if err := staging.EnsureRulesFile(root); err != nil {
+	sum, err := sharestatus.Load()
+	if err != nil {
 		return err
 	}
-	cfg, _ := staging.LoadRulesConfig(root)
-	window := cfg.StatusWindow()
-
-	ib, ierr := staging.Open(root)
-	if ierr != nil {
-		return ierr
+	if asJSON {
+		return json.NewEncoder(os.Stdout).Encode(sum)
 	}
-	pending, _ := ib.List(staging.StatusStaged)
-	var autoShared []staging.Item
-	if items, lerr := ib.List(staging.StatusAutoShared); lerr == nil {
-		// A FIXED window, not a consumable cursor — an agent reading
-		// status can't hide these.
-		for _, it := range items {
-			if time.Since(it.Created) < window {
-				autoShared = append(autoShared, it)
+	// A nomination keeps the target aimed at scan time, so a rule fix
+	// does not heal it — an unknown aim is marked here, before a share
+	// is attempted. Checked only when a foreign target is actually
+	// pending (zero network calls otherwise).
+	resolver := sharing.NewTargetResolver()
+	unknown := func(target string) bool {
+		return resolver.Check(target).Status == sharing.TargetUnknown
+	}
+	printShareStatus(os.Stdout, sum, time.Now(), unknown)
+	return nil
+}
+
+// printShareStatus renders the summary as text.
+// unknownTarget reports whether a nomination's aim is a target the
+// remote doesn't know.
+func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unknownTarget func(string) bool) {
+	for i, sp := range sum.Spaces {
+		if i > 0 {
+			fmt.Fprintln(out)
+		}
+		fmt.Fprintf(out, "Sharing with %s (%s)\n", sp.Target, readersLabel(sp))
+		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+		for _, r := range sp.Rules {
+			mode := "review"
+			if r.Mode == staging.ModeShare {
+				mode = "auto"
+			}
+			switch {
+			case r.Title == "":
+				fmt.Fprintf(w, "  %-6s  everything nominated from project %s\n", mode, r.Project)
+			case r.Project != "":
+				fmt.Fprintf(w, "  %-6s  %s (project %s)\t%s\n", mode, r.Title, r.Project, oneLine(r.Criteria, 56))
+			default:
+				fmt.Fprintf(w, "  %-6s  %s\t%s\n", mode, r.Title, oneLine(r.Criteria, 56))
 			}
 		}
-	}
-	ib.Close()
-
-	if asJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"nominations": pending, "auto_shared": autoShared,
-			"auto_projects": autoProjects(cfg), "window": window.String(),
-		})
+		if len(sp.Never) > 0 {
+			fmt.Fprintf(w, "  %-6s  %s\n", "never", strings.Join(sp.Never, " · "))
+		}
+		w.Flush()
+		fmt.Fprintf(out, "  %s\n", sharedLine(sp, sum.Window, now))
 	}
 
-	where := "All projects"
-	if cur := projects.GetCurrentProject(); cur != "default" {
-		where = "project " + cur + " (current)"
-	}
-	fmt.Printf("On %s\n", where)
-
-	if len(pending) == 0 {
-		fmt.Println("No nominations pending — working tree clean.")
-		fmt.Println("  (\"shmem share scan\" evaluates new facts; hooks run it after sessions)")
+	fmt.Fprintln(out)
+	if len(sum.Nominations) == 0 {
+		fmt.Fprintln(out, "Nothing awaiting review.")
 	} else {
-		fmt.Println("Nominated to share:")
-		fmt.Println("  (\"shmem share show <n-id>\" previews the exact content before you decide;")
-		fmt.Printf("   \"shmem share <n-id>\" shares to %s — --to <project> to aim;\n", cfg.DefaultTarget())
-		fmt.Println("   \"shmem share discard <n-id>\" to drop)")
-		fmt.Println()
-		// A nomination keeps the target aimed at scan time, so a rule
-		// fix does not heal it — an unknown aim is marked here, before
-		// a share is attempted. Checked only when a foreign target is
-		// actually pending (zero network calls otherwise).
-		resolver := sharing.NewTargetResolver()
-		w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
-		for _, it := range pending {
-			label := "span:"
+		multi := len(sum.Spaces) > 1
+		fmt.Fprintf(out, "Awaiting review (%d):\n", len(sum.Nominations))
+		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+		for _, it := range sum.Nominations {
+			label := "span"
 			if it.DistilledID != "" {
-				label = "distilled:"
+				label = "distilled"
 			}
 			detail := fmt.Sprintf("(%s · %d facts", it.ID, len(it.SourceIDs))
 			if it.Rule != "" {
 				detail += " · rule: " + truncateMiddle(it.Rule, 24)
 			}
-			if it.Target != "" {
-				detail += " · → " + it.Target
-				if chk := resolver.Check(it.Target); chk.Status == sharing.TargetUnknown {
-					detail += " (unknown target — re-aim with --to)"
-				}
+			if it.Target != "" && unknownTarget != nil && unknownTarget(it.Target) {
+				detail += " · unknown target " + it.Target + " — re-aim with --to"
 			}
 			detail += ")"
 			if it.Note != "" {
 				// Only a failed auto-share is BLOCKED; other notes (e.g.
 				// a dropped aim) annotate a normal pending nomination.
 				if strings.HasPrefix(it.Note, "auto-share blocked") {
-					label = "blocked:"
+					label = "blocked"
 				}
 				detail += " — " + it.Note
 			}
-			fmt.Fprintf(w, "\t%s\t%s  %s\n", label, truncateMiddle(it.Title, 46), detail)
+			aim := ""
+			if multi {
+				target := it.Target
+				if target == "" && len(sum.Spaces) > 0 {
+					target = sum.Spaces[0].Target // the default target sorts first
+				}
+				aim = "→ " + target
+			}
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", label, truncateMiddle(it.Title, 46), aim, detail)
 		}
 		w.Flush()
+		fmt.Fprintln(out, "  (preview: shmem share show <n-id> · share: shmem share <n-id> · drop: shmem share discard <n-id>)")
 	}
 
-	if len(autoShared) > 0 {
-		fmt.Println()
-		fmt.Printf("Auto-shared in the last %s (retract with \"shmem unshare <fact-id>\"):\n", cfg.Settings.StatusWindow)
-		for _, it := range autoShared {
-			fmt.Printf("\tshared:  %s  (%s · %s · %s)\n",
-				truncateMiddle(it.Title, 46), it.ID, it.Note, it.Created.Local().Format("01-02 15:04"))
+	fmt.Fprintln(out)
+	footer := "History: shmem share log --since " + sum.Window
+	if !sum.LastScan.IsZero() {
+		footer += " · last scan " + sum.LastScan.Local().Format("15:04")
+	}
+	fmt.Fprintln(out, footer)
+}
+
+// readersLabel names who can read a space: you first, then everyone
+// else. An incomplete roster (the server didn't answer) lists who it
+// could and says so, rather than implying nobody else can read it.
+func readersLabel(sp sharestatus.Space) string {
+	var names []string
+	for _, p := range sp.People {
+		if sp.RosterComplete && !p.Reader {
+			continue // shared here once, but can no longer read it
+		}
+		names = append(names, personName(p))
+	}
+	switch {
+	case !sp.RosterComplete:
+		return strings.Join(names, ", ") + "; couldn't reach the server for everyone with access"
+	case len(names) <= 1:
+		return "only you: no one has access yet"
+	}
+	return strings.Join(names, ", ")
+}
+
+func personName(p sharestatus.Person) string {
+	if p.You {
+		return "you"
+	}
+	return p.ID
+}
+
+// sharedLine summarizes a space's share history: the standing total,
+// who shared it, and how much landed inside the status window.
+func sharedLine(sp sharestatus.Space, window string, now time.Time) string {
+	if sp.Shared == 0 {
+		return "Nothing shared yet."
+	}
+	since := sp.First.Local().Format("Jan 2")
+	if sp.First.Year() != now.Year() {
+		since = sp.First.Local().Format("Jan 2, 2006")
+	}
+	line := fmt.Sprintf("%d shared since %s", sp.Shared, since)
+
+	var by []string
+	for _, p := range sp.People {
+		if p.Shared > 0 {
+			by = append(by, fmt.Sprintf("%d by %s", p.Shared, personName(p)))
 		}
 	}
-
-	if raw := grantedProjects(); len(raw) > 0 {
-		fmt.Println()
-		fmt.Println("Project grants (captures into these are visible as they land):")
-		for _, line := range raw {
-			fmt.Printf("\t%s\n", line)
-		}
+	if len(by) == 1 && sp.People[0].You && sp.People[0].Shared == sp.Shared {
+		by = []string{"all by you"}
+	}
+	if len(by) > 0 {
+		line += " · " + strings.Join(by, ", ")
 	}
 
-	fmt.Println()
-	fmt.Print(rulesFooter(cfg))
-	if last := staging.LastEval(root); !last.IsZero() {
-		fmt.Printf(" Last scan %s.", last.Local().Format("15:04"))
+	if sp.Recent == 0 {
+		line += " · none in the last " + window
+	} else {
+		line += fmt.Sprintf(" · %d in the last %s", sp.Recent, window)
 	}
-	fmt.Println()
-	return nil
+	return line
+}
+
+// oneLine collapses a rule's (often multi-line YAML) criteria to one
+// line, truncated.
+func oneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > max {
+		return string(r[:max-1]) + "…"
+	}
+	return s
 }
 
 func newShareStatusCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Nominations awaiting a decision, recent auto-shares, and share config (same as bare 'shmem share')",
+		Short: "Who you share with, the rules aimed at each space, and nominations awaiting review (same as bare 'shmem share')",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return renderShareStatus(asJSON)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return cmd
-}
-
-func autoProjects(cfg staging.RulesConfig) map[string]string {
-	out := map[string]string{}
-	for _, p := range cfg.Projects {
-		if p.Mode == staging.ModeShare {
-			target := p.Target
-			if target == "" {
-				target = cfg.DefaultTarget()
-			}
-			out[p.Project] = p.Mode + " → " + target
-		}
-	}
-	return out
-}
-
-// grantedProjects lists own projects whose fact stream is visible to a
-// group — any project carrying a grant. Derived, not configured: the
-// grant IS the standing share.
-func grantedProjects() []string {
-	projectsRoot := projects.GetProjectsRoot()
-	entries, err := os.ReadDir(projectsRoot)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pp, err := permissions.LoadProjectPermissions(projectsRoot + "/" + entry.Name())
-		if err != nil || pp == nil || len(pp.Grants) == 0 {
-			continue
-		}
-		var grants []string
-		for _, g := range pp.Grants {
-			grants = append(grants, g.Group+" ("+g.Perms+")")
-		}
-		out = append(out, entry.Name()+" → "+strings.Join(grants, ", "))
-	}
-	sort.Strings(out)
-	return out
-}
-
-// rulesFooter renders the one-line config summary: how many rules of
-// each kind are standing, so the reader knows what the scan does
-// without opening the YAML.
-func rulesFooter(cfg staging.RulesConfig) string {
-	draft, share := 0, 0
-	for _, r := range cfg.RulesFor("") {
-		if r.Mode == staging.ModeShare {
-			share++
-		} else {
-			draft++
-		}
-	}
-	never := len(cfg.Never)
-	for _, p := range cfg.Projects {
-		never += len(p.Never)
-		if p.Mode == staging.ModeShare {
-			share++
-		}
-	}
-	return fmt.Sprintf("Rules: %d draft · %d share · %d never.", draft, share, never)
 }
 
 // newShareScanCmd implements `shmem share scan` — the one nomination
@@ -317,7 +319,7 @@ func newShareRulesCmd() *cobra.Command {
 		Long: `Shows the share-rules file (or opens it with --edit). The full spec:
 
   settings:
-    status-window: 7d              # how far back status reports auto-shares
+    status-window: 7d              # the window status counts recent shares in
     default-target: team-memories  # target when no --to / target: is given
 
   rules:                           # evaluated against new facts on scan
@@ -416,6 +418,7 @@ func warnUnknownRuleTargets(cfg staging.RulesConfig) {
 // never replicate.
 func newShareLogCmd() *cobra.Command {
 	var project string
+	var since string
 	var all bool
 	var asJSON bool
 
@@ -423,17 +426,26 @@ func newShareLogCmd() *cobra.Command {
 		Use:   "log",
 		Short: "History of shared facts (everything you can see; --all adds private judgments)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return renderShareLog(project, all, asJSON)
+			var sinceT time.Time
+			if since != "" {
+				t, err := parseTimeArg(since)
+				if err != nil {
+					return fmt.Errorf("invalid --since: %w", err)
+				}
+				sinceT = t
+			}
+			return renderShareLog(project, sinceT, all, asJSON)
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Only events from this shared project")
+	cmd.Flags().StringVar(&since, "since", "", "Only events after this time (relative like 7d, 48h, 2w, or a date)")
 	cmd.Flags().BoolVar(&all, "all", false, "Include private judgments (discards) that never leave this machine")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return cmd
 }
 
-func renderShareLog(project string, all, asJSON bool) error {
-	rows, err := sharing.NewPublisher().ShareLog(project, all)
+func renderShareLog(project string, since time.Time, all, asJSON bool) error {
+	rows, err := sharing.NewPublisher().ShareLog(project, since, all)
 	if err != nil {
 		return err
 	}
@@ -442,6 +454,10 @@ func renderShareLog(project string, all, asJSON bool) error {
 		return json.NewEncoder(os.Stdout).Encode(rows)
 	}
 	if len(rows) == 0 {
+		if !since.IsZero() {
+			fmt.Printf("Nothing shared since %s. See: shmem share log\n", since.Local().Format("2006-01-02 15:04"))
+			return nil
+		}
 		fmt.Println("No shared history yet. See: shmem share")
 		return nil
 	}
