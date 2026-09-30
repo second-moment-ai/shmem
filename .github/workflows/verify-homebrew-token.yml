@@ -1,0 +1,114 @@
+name: Verify HOMEBREW_TAP_TOKEN
+
+# Manual-only smoke test for the HOMEBREW_TAP_TOKEN secret.
+#
+# release.yml publishes from this repo — goreleaser creates the release on
+# the tap, and `gh release upload` attaches the docs bundle — so this secret
+# is what a release actually authenticates with.
+#
+# Until this file existed, the token here was assumed good rather than known
+# good: it was rotated on 2026-09-29, after the only full release had already
+# run on the previous value, so the current one had never authenticated
+# against anything.
+#
+# Creates and deletes a draft release. A draft creates no tag and is not
+# listed publicly, so this cannot affect install.sh or `shmem upgrade`.
+# Safe to dispatch repeatedly.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Token authenticates to GitHub API
+        env:
+          T: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -e
+          code=$(curl -sS -o /tmp/me.json -w '%{http_code}' \
+            -H "Authorization: token $T" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/user)
+          if [ "$code" != "200" ]; then
+            echo "FAIL: /user returned HTTP $code (expected 200)"
+            cat /tmp/me.json | head -10
+            exit 1
+          fi
+          login=$(jq -r .login /tmp/me.json)
+          echo "OK: token authenticates as $login"
+
+      - name: Token can read public homebrew-tap repo
+        env:
+          T: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -e
+          if git ls-remote "https://x-access-token:$T@github.com/second-moment-ai/homebrew-tap.git" HEAD >/dev/null 2>&1; then
+            echo "OK: read access to second-moment-ai/homebrew-tap"
+          else
+            echo "FAIL: cannot read second-moment-ai/homebrew-tap with this token"
+            exit 1
+          fi
+
+      # The check that matters, and the one this workflow used to lack.
+      # Releases fail at POST /releases, so read access proves nothing: a
+      # read-only or write-expired token passes a read check and still cannot
+      # publish. That is exactly how v0.3.9 got through verification and then
+      # failed twice.
+      #
+      # A draft release creates no tag and is not listed publicly, so this
+      # cannot affect install.sh or `shmem upgrade`.
+      - name: Token can WRITE to homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="cred-check-${GITHUB_RUN_ID}"
+          cleanup() {
+            gh release delete "$TAG" --repo second-moment-ai/homebrew-tap --yes >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if ! gh release create "$TAG" --repo second-moment-ai/homebrew-tap \
+               --draft --notes "credential write check — deleted automatically" >/dev/null 2>&1; then
+            echo "FAIL: cannot create a release on homebrew-tap — the release job will fail at publish"
+            exit 1
+          fi
+          echo "OK: can create a release"
+
+          echo "credential write check" > /tmp/cred-check.txt
+          if ! gh release upload "$TAG" /tmp/cred-check.txt \
+               --repo second-moment-ai/homebrew-tap --clobber >/dev/null 2>&1; then
+            echo "FAIL: cannot upload an asset — the docs bundle step will fail"
+            exit 1
+          fi
+          echo "OK: can upload an asset"
+
+      # if: always() — this is most useful on a FAIL, and Actions skips later
+      # steps once one exits non-zero, which would suppress it exactly when an
+      # operator needs to know which kind of token they are holding.
+      - name: Token scopes (informational)
+        if: always()
+        env:
+          T: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          # Classic PATs return X-OAuth-Scopes; fine-grained PATs do not.
+          scopes=$(curl -sS -D - -o /dev/null \
+            -H "Authorization: token $T" \
+            https://api.github.com/user \
+            | grep -i '^x-oauth-scopes:' | tr -d '\r' || true)
+          if [ -n "$scopes" ]; then
+            echo "Classic PAT scopes: ${scopes#*: }"
+            echo "::warning::This is a classic PAT. A classic 'repo' scope reaches EVERY"
+            echo "::warning::repository the owner can access, including private ones. The"
+            echo "::warning::release only needs contents:write on homebrew-tap — prefer a"
+            echo "::warning::fine-grained token scoped to that one repo and nothing else."
+          else
+            echo "Fine-grained PAT (no X-OAuth-Scopes header) — this is what we want."
+            echo "It should grant contents:read+write on second-moment-ai/homebrew-tap and"
+            echo "nothing else; the write check above is what confirms the write half."
+          fi
