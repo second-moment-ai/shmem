@@ -101,14 +101,14 @@ func downweightEnabled() bool {
 //   - self-answer echoes & harness boilerplate: 0.1 always — they're pollution
 //     regardless of the question, and self-answers cause regurgitation.
 //   - tool captures: 0.25 for synthesis-leaning question types (aggregative /
-//     preference / default), 1.0 otherwise — a temporal or knowledge-update
+//     preference / self / default), 1.0 otherwise — a temporal or knowledge-update
 //     question may legitimately want recent tool activity.
 //   - substantive statements: 1.0.
 func buildDownweight(qt QuestionType) func(types.Fact) float64 {
 	if !downweightEnabled() {
 		return nil
 	}
-	demoteTools := qt == QuestionAggregative || qt == QuestionPreference || qt == QuestionDefault
+	demoteTools := qt == QuestionAggregative || qt == QuestionPreference || qt == QuestionSelf || qt == QuestionDefault
 	return func(f types.Fact) float64 {
 		switch classifyFactSignal(f) {
 		case signalSelfAnswer, signalBoilerplate:

@@ -14,8 +14,17 @@ const (
 	QuestionAggregative     QuestionType = "aggregative"
 	QuestionKnowledgeUpdate QuestionType = "knowledge-update"
 	QuestionPreference      QuestionType = "preference"
+	QuestionSelf            QuestionType = "self"
 	QuestionDefault         QuestionType = "default"
 )
+
+// selfPatterns match questions about the asker ("what do you know about
+// me?", "who am I?"). They share no keywords with the asker's own facts, so
+// Ask retrieves those by author instead of relying on keyword ranking.
+var selfPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bwho am i\b`),
+	regexp.MustCompile(`(?i)\b(?:know|remember|tell me|learned) about (?:me|myself)\b`),
+}
 
 var temporalPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bwhen did\b`),
@@ -78,10 +87,17 @@ var preferencePatterns = []*regexp.Regexp{
 var howManyTimeRe = regexp.MustCompile(`(?i)\bhow many (?:days|weeks|months|years|hours)\b`)
 
 // ClassifyQuestion classifies a question into a type for prompt selection.
-// Priority: aggregative (with temporal exception) > temporal > preference > knowledge-update > default.
+// Priority: self > aggregative (with temporal exception) > temporal > preference > knowledge-update > default.
+// Self is checked first so "how much do you know about me" is a self-question, not an aggregative one.
 // Preference is checked before knowledge-update because KU patterns (e.g., "current") frequently
 // false-positive on preference questions like "complement my current setup".
 func ClassifyQuestion(question string) QuestionType {
+	for _, p := range selfPatterns {
+		if p.MatchString(question) {
+			return QuestionSelf
+		}
+	}
+
 	// Check aggregative first
 	for _, p := range aggregativePatterns {
 		if p.MatchString(question) {
