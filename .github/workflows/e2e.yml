@@ -107,8 +107,18 @@ jobs:
 
       - name: Install via the documented one-liner
         run: |
+          set -euo pipefail
           curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # Resolve what the release actually is, so the weekly canary (which
+          # passes no version) still exercises the exact-version assertion
+          # instead of silently skipping it.
+          TAG="${{ inputs.version }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsSL https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest \
+                  | grep '"tag_name"' | sed 's/.*"\(v[^"]*\)".*/\1/')
+          fi
+          echo "EXPECT_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Verify it landed where the docs say
         run: |
@@ -120,7 +130,7 @@ jobs:
         run: .github/scripts/e2e-smoke.sh "$(which shmem)"
 
       - name: Install-experience test
-        run: .github/scripts/e2e-install.sh "$(which shmem)" "${{ inputs.version }}"
+        run: .github/scripts/e2e-install.sh "$(which shmem)" "$EXPECT_TAG"
 
   # --------------------------------------------------------------- tarball
   tarball:
@@ -152,9 +162,10 @@ jobs:
           sudo install -m 0755 "$(find /tmp/x -name shmem -type f | head -1)" /usr/local/bin/shmem
           sudo install -m 0755 "$(find /tmp/x -name shmem-mcp -type f | head -1)" /usr/local/bin/shmem-mcp
           shmem --version
+          echo "EXPECT_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Binary smoke test
         run: .github/scripts/e2e-smoke.sh "$(which shmem)"
 
       - name: Install-experience test
-        run: .github/scripts/e2e-install.sh "$(which shmem)" "${{ inputs.version }}"
+        run: .github/scripts/e2e-install.sh "$(which shmem)" "$EXPECT_TAG"

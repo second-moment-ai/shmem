@@ -70,7 +70,13 @@ else
   while IFS= read -r f; do
     [ -e "$f" ] || continue
     count=$((count + 1))
-    m="$(stat -f '%Lp' "$f" 2>/dev/null || stat -c '%a' "$f" 2>/dev/null)"
+    # GNU and BSD stat disagree, and combining them with || is a trap: on
+    # Linux `stat -f '%Lp' FILE` reads '%Lp' as a FILE operand, fails on it,
+    # but still prints filesystem info for FILE to stdout — so a `cmd1 || cmd2`
+    # capture concatenates both outputs and the mode is garbage. Each form gets
+    # its own assignment, GNU first, so a failed attempt cannot leak.
+    if m="$(stat -c '%a' "$f" 2>/dev/null)"; then :; else m="$(stat -f '%Lp' "$f" 2>/dev/null)" || m=""; fi
+    case "$m" in ''|*[!0-7]*) fail "store permissions" "could not read mode of $f"; continue ;; esac
     if [ $((8#$m & 8#077)) -ne 0 ]; then
       offenders="$offenders $f(mode $m)"
     fi
