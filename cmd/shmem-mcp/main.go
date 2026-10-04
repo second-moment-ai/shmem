@@ -125,7 +125,7 @@ func main() {
 	// Pre-set the shmem root so cross-user resolution works as soon as
 	// the registry's first reload populates userRegistry. The actual
 	// keys.json read + userRegistry rebuild now happens inside
-	// NewHTTPHandler via the KeyRegistry, so we no longer double-load
+	// NewHTTPHandler via the keysfile.Registry, so we no longer double-load
 	// the file or capture a snapshot here that would go stale.
 	if keysFile != "" {
 		shmemRoot := os.Getenv("SHMEM_ROOT")

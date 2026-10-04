@@ -1,4 +1,4 @@
-package mcpserver
+package serverauth
 
 import (
 	"bytes"
@@ -126,37 +126,25 @@ func TestLogAuthFailure_FirstIsImmediateThenRateLimited(t *testing.T) {
 	}
 }
 
-// Verifiers must actually call the logger — the helper being correct is
-// worth nothing if the rejection paths don't reach it.
-func TestVerifiers_LogOnRejection(t *testing.T) {
-	t.Run("static", func(t *testing.T) {
-		resetAuthFailureLogger(t)
-		buf := captureLog(t)
-		v := newStaticTokenVerifier("right-key")
-		if _, err := v(context.Background(), "wrong-key", req(t)); err == nil {
-			t.Fatal("expected rejection")
-		}
-		if !strings.Contains(buf.String(), "rejected request") {
-			t.Errorf("static verifier did not log; got %q", buf.String())
-		}
-	})
+// The SDK adapter must actually call the logger — the helper being
+// correct is worth nothing if the rejection path doesn't reach it.
+func TestTokenVerifier_LogsOnRejection(t *testing.T) {
+	v := TokenVerifier(StaticKey("right-key", Identity{User: "diego"}))
 
-	t.Run("multi-key", func(t *testing.T) {
+	t.Run("rejection logs", func(t *testing.T) {
 		resetAuthFailureLogger(t)
 		buf := captureLog(t)
-		v := NewMultiKeyVerifier(map[string]KeyEntry{"right-key": {User: "diego"}})
 		if _, err := v(context.Background(), "wrong-key", req(t)); err == nil {
 			t.Fatal("expected rejection")
 		}
 		if !strings.Contains(buf.String(), "rejected request") {
-			t.Errorf("multi-key verifier did not log; got %q", buf.String())
+			t.Errorf("rejection did not log; got %q", buf.String())
 		}
 	})
 
 	t.Run("accepted requests stay silent", func(t *testing.T) {
 		resetAuthFailureLogger(t)
 		buf := captureLog(t)
-		v := NewMultiKeyVerifier(map[string]KeyEntry{"right-key": {User: "diego"}})
 		if _, err := v(context.Background(), "right-key", req(t)); err != nil {
 			t.Fatalf("valid key rejected: %v", err)
 		}

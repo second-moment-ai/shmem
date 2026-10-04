@@ -1,4 +1,4 @@
-package mcpserver
+package keysfile
 
 import (
 	"context"
@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-// writeKeysFile writes a KeysFile to path atomically (matches the
+// writeKeysFile writes a File to path atomically (matches the
 // real-world rotation script's os.Replace pattern, which is also what
 // the registry's mtime poller is tuned to detect).
-func writeKeysFile(t *testing.T, path string, kf KeysFile) {
+func writeKeysFile(t *testing.T, path string, kf File) {
 	t.Helper()
 	data, err := json.MarshalIndent(kf, "", "  ")
 	if err != nil {
@@ -29,17 +29,17 @@ func writeKeysFile(t *testing.T, path string, kf KeysFile) {
 	}
 }
 
-func TestKeyRegistry_LookupAndReload(t *testing.T) {
+func TestRegistry_LookupAndReload(t *testing.T) {
 	dir := t.TempDir()
 	keysPath := filepath.Join(dir, "keys.json")
 
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-old": {User: "alice", Agent: "claude-code", Root: "/data/alice"},
 	}})
 
-	r, err := NewKeyRegistry(keysPath)
+	r, err := New(keysPath)
 	if err != nil {
-		t.Fatalf("NewKeyRegistry: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	if r.Count() != 1 {
 		t.Errorf("Count = %d, want 1", r.Count())
@@ -54,7 +54,7 @@ func TestKeyRegistry_LookupAndReload(t *testing.T) {
 	}
 
 	// Rotate: drop sk-old, add sk-new.
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-new": {User: "alice", Agent: "claude-code", Root: "/data/alice"},
 	}})
 
@@ -70,14 +70,14 @@ func TestKeyRegistry_LookupAndReload(t *testing.T) {
 	}
 }
 
-func TestKeyRegistry_AutoReloadPicksUpChanges(t *testing.T) {
+func TestRegistry_AutoReloadPicksUpChanges(t *testing.T) {
 	dir := t.TempDir()
 	keysPath := filepath.Join(dir, "keys.json")
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-old": {User: "alice", Root: "/data/alice"},
 	}})
 
-	r, err := NewKeyRegistry(keysPath)
+	r, err := New(keysPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +85,9 @@ func TestKeyRegistry_AutoReloadPicksUpChanges(t *testing.T) {
 	// Tighten the poll interval for the test. The 2-second production
 	// default would push this past go test's default per-test budget
 	// for no useful coverage — the polling itself is mechanical.
-	old := keyReloadInterval
-	keyReloadInterval = 10 * time.Millisecond
-	defer func() { keyReloadInterval = old }()
+	old := reloadInterval
+	reloadInterval = 10 * time.Millisecond
+	defer func() { reloadInterval = old }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -97,7 +97,7 @@ func TestKeyRegistry_AutoReloadPicksUpChanges(t *testing.T) {
 	// so we need a small sleep to guarantee the new mtime exceeds the
 	// stored one even for back-to-back writes.
 	time.Sleep(20 * time.Millisecond)
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-new": {User: "alice", Root: "/data/alice"},
 	}})
 
@@ -118,30 +118,30 @@ func TestKeyRegistry_AutoReloadPicksUpChanges(t *testing.T) {
 	}
 }
 
-func TestKeyRegistry_SIGHUPTriggersReload(t *testing.T) {
+func TestRegistry_SIGHUPTriggersReload(t *testing.T) {
 	dir := t.TempDir()
 	keysPath := filepath.Join(dir, "keys.json")
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-old": {User: "alice", Root: "/data/alice"},
 	}})
 
-	r, err := NewKeyRegistry(keysPath)
+	r, err := New(keysPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Disable the poller for this test by setting a long interval — we
 	// want to prove that the SIGHUP path alone moves the state, not the
 	// timer that would also fire eventually.
-	old := keyReloadInterval
-	keyReloadInterval = 1 * time.Hour
-	defer func() { keyReloadInterval = old }()
+	old := reloadInterval
+	reloadInterval = 1 * time.Hour
+	defer func() { reloadInterval = old }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r.Watch(ctx)
 
 	// Rewrite, then signal ourselves.
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-new": {User: "alice", Root: "/data/alice"},
 	}})
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
@@ -160,25 +160,25 @@ func TestKeyRegistry_SIGHUPTriggersReload(t *testing.T) {
 	}
 }
 
-func TestKeyRegistry_ReloadKeepsLastGoodOnEmpty(t *testing.T) {
+func TestRegistry_ReloadKeepsLastGoodOnEmpty(t *testing.T) {
 	// If the file briefly disappears or is written empty during a
 	// non-atomic rewrite, the registry should hold the previous keys
 	// rather than open up auth to nobody. The atomic-rename pattern
 	// avoids this case in practice; the guard is belt + braces.
 	dir := t.TempDir()
 	keysPath := filepath.Join(dir, "keys.json")
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-real": {User: "alice", Root: "/data/alice"},
 	}})
 
-	r, err := NewKeyRegistry(keysPath)
+	r, err := New(keysPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Write an empty keys file (no entries) — Reload should refuse and
 	// leave the previous set in place.
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{}})
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{}})
 
 	if err := r.Reload(); err == nil {
 		t.Error("Reload on empty keys file unexpectedly succeeded — last-good guard didn't trip")
@@ -188,48 +188,43 @@ func TestKeyRegistry_ReloadKeepsLastGoodOnEmpty(t *testing.T) {
 	}
 }
 
-// Sanity-check the userRegistry swap as well: a Reload after rotation
-// should leave userRegistry seeing the rotated user → root mapping.
-func TestKeyRegistry_ReloadRebuildsUserRegistry(t *testing.T) {
+// A consumer of Users registered through OnReload must see the rotated
+// user → root mapping after every reload.
+func TestRegistry_OnReloadSeesRotatedUsers(t *testing.T) {
 	dir := t.TempDir()
 	keysPath := filepath.Join(dir, "keys.json")
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
-		"sk-alice": {User: "alice", Root: "/data/alice"},
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
+		"sk-alice":   {User: "alice", Root: "/data/alice"},
+		"sk-alice-2": {User: "alice", Root: "/data/alice"},
+		"sk-svc":     {User: "svc"},
 	}})
 
-	// Clear any leftover state from sibling tests.
-	userRegistry.Store(nil)
-
-	r, err := NewKeyRegistry(keysPath)
+	r, err := New(keysPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := r.Users(); len(got) != 1 || got["alice"] != "/data/alice" {
+		t.Errorf("Users() = %v, want only alice → /data/alice (rootless users excluded, duplicates collapsed)", got)
+	}
 
-	reg := userRegistry.Load()
-	if reg == nil {
-		t.Fatal("userRegistry not populated after initial Reload")
-	}
-	if got := reg.LookupRoot("alice"); got != "/data/alice" {
-		t.Errorf("alice root = %q, want /data/alice", got)
-	}
+	var seen atomic.Pointer[map[string]string]
+	r.OnReload(func() {
+		u := r.Users()
+		seen.Store(&u)
+	})
 
 	// Add bob, drop alice, then reload.
-	writeKeysFile(t, keysPath, KeysFile{Keys: map[string]KeyEntry{
+	writeKeysFile(t, keysPath, File{Keys: map[string]Entry{
 		"sk-bob": {User: "bob", Root: "/data/bob"},
 	}})
 	if err := r.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	reg = userRegistry.Load()
-	if got := reg.LookupRoot("bob"); got != "/data/bob" {
-		t.Errorf("after reload, bob root = %q, want /data/bob", got)
+	got := seen.Load()
+	if got == nil {
+		t.Fatal("OnReload hook did not run")
 	}
-	if got := reg.LookupRoot("alice"); got != "" {
-		t.Errorf("after reload, alice root = %q, want empty (removed)", got)
+	if (*got)["bob"] != "/data/bob" || (*got)["alice"] != "" {
+		t.Errorf("after reload, hook saw %v; want bob only", *got)
 	}
 }
-
-// Ensure the no-import-loop compile-time check on atomic.Pointer works
-// (smoke; mirrors the use in server.go and confirms the test file's
-// imports are correct).
-var _ = atomic.Pointer[KeyRegistry]{}

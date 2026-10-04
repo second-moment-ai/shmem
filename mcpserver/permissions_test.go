@@ -1,12 +1,14 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
 // setupTestUsers creates a temp root with two user directories and a user registry.
@@ -22,11 +24,8 @@ func setupTestUsers(t *testing.T) (shmemRoot string, aliceRoot string, bobRoot s
 		t.Fatal(err)
 	}
 
-	keys := map[string]KeyEntry{
-		"sk-alice": {User: "alice", Root: aliceRoot},
-		"sk-bob":   {User: "bob", Root: bobRoot},
-	}
-	InitPermissions(shmemRoot, keys)
+	SetServerRoot(shmemRoot)
+	rebuildUserRegistry(map[string]string{"alice": aliceRoot, "bob": bobRoot})
 	return
 }
 
@@ -180,26 +179,52 @@ func TestCheckPermissionDefaultProject(t *testing.T) {
 	}
 }
 
-func TestInitPermissionsDeduplicatesUsers(t *testing.T) {
-	keys := map[string]KeyEntry{
+// Cross-user resolution must track the auth directory: a keys.json
+// rotation that adds or drops a user has to reach userRegistry, or
+// sharing would resolve against a stale user set.
+func TestUseDirectoryTracksKeysFileReloads(t *testing.T) {
+	keysPath := filepath.Join(t.TempDir(), "keys.json")
+	write := func(kf keysfile.File) {
+		t.Helper()
+		data, err := json.Marshal(kf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keysPath+".tmp", data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(keysPath+".tmp", keysPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(keysfile.File{Keys: map[string]keysfile.Entry{
 		"sk-alice-1": {User: "alice", Agent: "claude-code", Root: "/data/alice"},
 		"sk-alice-2": {User: "alice", Agent: "gemini", Root: "/data/alice"},
-		"sk-bob-1":   {User: "bob", Root: "/data/bob"},
-	}
-	InitPermissions("/tmp/shmem", keys)
+	}})
+	userRegistry.Store(nil)
+	t.Cleanup(func() { userRegistry.Store(nil) })
 
-	// UserRegistry should have deduplicated alice. After the hot-reload
-	// refactor, userRegistry is an atomic.Pointer; the snapshot is
-	// loaded the same way every tool handler does.
-	reg := userRegistry.Load()
-	if reg == nil {
-		t.Fatal("userRegistry not initialized")
+	reg, err := keysfile.New(keysPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if root := reg.LookupRoot("alice"); root != "/data/alice" {
-		t.Errorf("alice root = %q", root)
+	reg.OnReload(useDirectory(reg))
+	if got := userRegistry.Load().LookupRoot("alice"); got != "/data/alice" {
+		t.Errorf("initial alice root = %q, want /data/alice", got)
 	}
-	if root := reg.LookupRoot("bob"); root != "/data/bob" {
-		t.Errorf("bob root = %q", root)
+
+	write(keysfile.File{Keys: map[string]keysfile.Entry{
+		"sk-bob": {User: "bob", Root: "/data/bob"},
+	}})
+	if err := reg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	ur := userRegistry.Load()
+	if got := ur.LookupRoot("bob"); got != "/data/bob" {
+		t.Errorf("after reload, bob root = %q, want /data/bob", got)
+	}
+	if got := ur.LookupRoot("alice"); got != "" {
+		t.Errorf("after reload, alice root = %q, want empty (removed)", got)
 	}
 }
 

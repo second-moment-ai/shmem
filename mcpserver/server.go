@@ -6,7 +6,6 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"log"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -33,6 +31,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/update"
+	"github.com/second-moment-ai/shmem/serverauth"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
 // --- LLM provider selection ---
@@ -137,18 +137,16 @@ func scopeFromRequest(request *mcp.CallToolRequest) RequestScope {
 	if request == nil || request.Extra == nil || request.Extra.TokenInfo == nil {
 		return RequestScope{}
 	}
-	return RequestScope{
-		Root: RootFromTokenInfo(request.Extra.TokenInfo),
-		User: request.Extra.TokenInfo.UserID,
-	}
+	id := serverauth.IdentityFromTokenInfo(request.Extra.TokenInfo)
+	return RequestScope{Root: id.Root, User: id.User}
 }
 
 // --- Permissions ---
 
 // Package-level state for cross-user project resolution. serverRoot is
-// set once via SetServerRoot at startup; userRegistry is rebuilt on
-// every keys.json reload via rebuildUserRegistry, so adding/removing
-// users does not require a shmem-mcp restart.
+// set once via SetServerRoot at startup; userRegistry is rebuilt from
+// the auth Directory on every reload (see useDirectory), so
+// adding/removing users does not require a shmem-mcp restart.
 //
 // userRegistry is an atomic.Pointer so the swap-on-reload is race-free
 // against concurrent in-flight requests — each tool handler that needs
@@ -164,31 +162,20 @@ func SetServerRoot(root string) {
 	serverRoot = root
 }
 
-// InitPermissions configures the permissions system with user mappings.
-// Called from NewHTTPHandler after loading keys.json.
-//
-// Deprecated: pre-hot-reload entry point. SetServerRoot plus the
-// KeyRegistry's Reload (which calls rebuildUserRegistry) cover the
-// same job and stay live across rotations. Retained because tests and
-// a few external callers still hand a static keys map.
-func InitPermissions(shmemRoot string, keys map[string]KeyEntry) {
-	SetServerRoot(shmemRoot)
-	users := make(map[string]string, len(keys))
-	for _, entry := range keys {
-		if entry.User != "" && entry.Root != "" {
-			users[entry.User] = entry.Root
-		}
-	}
-	rebuildUserRegistry(users)
-}
-
 // rebuildUserRegistry atomically swaps the package-level userRegistry
-// for a fresh one built from the given user → root map. Called by
-// KeyRegistry.Reload on every keys.json change so cross-user resolution
-// (share_project, list_shared_projects, members_of_group, etc.) sees
-// the same set of users as the auth path.
+// for a fresh one built from the given user → root map.
 func rebuildUserRegistry(users map[string]string) {
 	userRegistry.Store(permissions.NewUserRegistry(users))
+}
+
+// useDirectory points cross-user resolution (share_project,
+// list_shared_projects, members_of_group, etc.) at dir, so it sees the
+// same set of users as the auth path. Builds the registry now; the
+// caller arranges for refresh to be called whenever dir changes.
+func useDirectory(dir serverauth.Directory) (refresh func()) {
+	refresh = func() { rebuildUserRegistry(dir.Users()) }
+	refresh()
+	return refresh
 }
 
 // callerPermsOn resolves a (possibly cross-user) project reference and
@@ -1083,9 +1070,9 @@ func deleteLocal(scope RequestScope, factIDs []string) (string, error) {
 // Falls back to env vars (for STDIO transport or unauthenticated HTTP).
 func callerFromRequest(request *mcp.CallToolRequest) types.CallerIdentity {
 	if request != nil && request.Extra != nil && request.Extra.TokenInfo != nil {
-		id := CallerFromTokenInfo(request.Extra.TokenInfo)
+		id := serverauth.IdentityFromTokenInfo(request.Extra.TokenInfo)
 		if id.User != "" {
-			return id
+			return types.CallerIdentity{User: id.User, Agent: id.Agent}
 		}
 	}
 	return GetCallerIdentity()
@@ -1628,7 +1615,7 @@ func RunSTDIO(ctx context.Context, server *mcp.Server) error {
 //  2. apiKey (single shared key, identity from env vars)
 //  3. No auth (logs warning)
 //
-// When keysFile is set, the file is read into a KeyRegistry whose
+// When keysFile is set, the file is read into a keysfile.Registry whose
 // auto-reload (mtime poll + SIGHUP) is started against ctx. Subsequent
 // keys.json edits are picked up without a server restart; ctx
 // cancellation is the only way to stop the watcher (typically tied to
@@ -1661,16 +1648,17 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 	}
 
 	// Try multi-key auth first. The registry owns the keys map and the
-	// auto-reload machinery; the verifier just routes Lookup calls to
-	// it, so a rotation that updates keys.json on disk takes effect on
-	// the next request without restarting shmem-mcp.
+	// auto-reload machinery and is itself the Verifier, so a rotation
+	// that updates keys.json on disk takes effect on the next request
+	// without restarting shmem-mcp.
 	if keysFile != "" {
-		reg, err := NewKeyRegistry(keysFile)
+		reg, err := keysfile.New(keysFile)
 		if err != nil {
 			log.Printf("WARNING: Failed to load keys file %s: %v", keysFile, err)
 		} else {
+			reg.OnReload(useDirectory(reg))
 			reg.Watch(ctx)
-			handler = auth.RequireBearerToken(NewRegistryVerifier(reg), nil)(handler)
+			handler = serverauth.RequireBearerToken(reg)(handler)
 			log.Printf("Multi-key auth enabled for %s transport (%d keys, hot-reload on)", transport, reg.Count())
 			return withHealthEndpoint(handler, version)
 		}
@@ -1678,8 +1666,7 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 
 	// Fall back to single shared key
 	if apiKey != "" {
-		verifier := newStaticTokenVerifier(apiKey)
-		handler = auth.RequireBearerToken(verifier, nil)(handler)
+		handler = serverauth.RequireBearerToken(staticKeyVerifier(apiKey))(handler)
 		log.Printf("Bearer token auth enabled for %s transport", transport)
 	} else {
 		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
@@ -1701,26 +1688,14 @@ func withHealthEndpoint(h http.Handler, version string) http.Handler {
 	return mux
 }
 
-// newStaticTokenVerifier returns a TokenVerifier that checks against a fixed
-// API key using constant-time comparison. Sets UserID from SHMEM_CALLER_USER
-// env var for backward compatibility.
-func newStaticTokenVerifier(expectedKey string) auth.TokenVerifier {
-	expected := []byte(expectedKey)
-	callerUser := os.Getenv("SHMEM_CALLER_USER")
-	callerAgent := os.Getenv("SHMEM_CALLER_AGENT")
-	return func(_ context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
-		if subtle.ConstantTimeCompare(expected, []byte(token)) != 1 {
-			logAuthFailure(r, token)
-			return nil, auth.ErrInvalidToken
-		}
-		return &auth.TokenInfo{
-			UserID:     callerUser,
-			Expiration: time.Now().Add(24 * time.Hour),
-			Extra: map[string]any{
-				"caller_agent": callerAgent,
-			},
-		}, nil
-	}
+// staticKeyVerifier accepts the single shared SHMEM_API_KEY. Every
+// caller gets the identity from SHMEM_CALLER_USER/AGENT, for backward
+// compatibility.
+func staticKeyVerifier(apiKey string) serverauth.Verifier {
+	return serverauth.StaticKey(apiKey, serverauth.Identity{
+		User:  os.Getenv("SHMEM_CALLER_USER"),
+		Agent: os.Getenv("SHMEM_CALLER_AGENT"),
+	})
 }
 
 // Tool behaviour annotations (MCP hints). Clients use these to streamline
