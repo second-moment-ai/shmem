@@ -66,6 +66,15 @@ var _ serverauth.Directory = (*DB)(nil)
 // Open opens (creating if absent) the account database at path. New
 // accounts get data roots under usersDir.
 func Open(path, usersDir string) (*DB, error) {
+	// Create the file 0600 before SQLite touches it: SQLite gives the
+	// -wal and -shm files it creates the main file's mode, so this
+	// keeps all three private from the start. restrictModes then
+	// tightens any that already existed with a looser mode.
+	if f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600); err != nil {
+		return nil, fmt.Errorf("create account db: %w", err)
+	} else {
+		f.Close()
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open account db: %w", err)
@@ -89,11 +98,22 @@ func Open(path, usersDir string) (*DB, error) {
 			return nil, fmt.Errorf("init account db: %w", err)
 		}
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := restrictModes(path); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("restrict account db: %w", err)
+		return nil, err
 	}
 	return &DB{db: db, usersDir: usersDir, now: time.Now}, nil
+}
+
+// restrictModes makes the database and its WAL and shared-memory files
+// owner-only. They hold every account's email and data root.
+func restrictModes(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("restrict %s: %w", filepath.Base(p), err)
+		}
+	}
+	return nil
 }
 
 // Close closes the database.

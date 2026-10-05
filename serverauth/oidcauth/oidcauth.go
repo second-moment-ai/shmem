@@ -19,6 +19,7 @@ package oidcauth
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -96,6 +97,11 @@ type Verifier struct {
 
 var _ serverauth.Verifier = (*Verifier)(nil)
 
+// httpTimeout bounds every call to the issuer: discovery, JWKS
+// fetches, and userinfo. A slow or silent issuer must cost a request a
+// bounded wait, and must not hold the server's startup hostage.
+const httpTimeout = 10 * time.Second
+
 // New performs OIDC discovery against cfg.Issuer and returns a
 // Verifier. Discovery happens here, not on the first request, so a
 // misconfigured issuer fails at startup.
@@ -103,6 +109,13 @@ func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) 
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	// go-oidc takes its HTTP client from the context, and the provider
+	// keeps that client for JWKS and userinfo calls; it ignores the
+	// context's cancellation after discovery, so the timeout below
+	// bounds discovery alone.
+	ctx = oidc.ClientContext(ctx, &http.Client{Timeout: httpTimeout})
+	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
+	defer cancel()
 	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc discovery for %s: %w", cfg.Issuer, err)
@@ -124,7 +137,8 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 	if err != nil {
 		// Not a valid token from this issuer, or not a JWT at all (a
 		// static key reaches here when it misses the keys.json set).
-		return serverauth.Identity{}, serverauth.ErrInvalidToken
+		// go-oidc's message names the failed check and never the token.
+		return serverauth.Identity{}, fmt.Errorf("%w: %v", serverauth.ErrInvalidToken, err)
 	}
 	if !v.audienceOK(tok.Audience) {
 		return serverauth.Identity{}, fmt.Errorf("%w: audience %v not accepted", serverauth.ErrInvalidToken, tok.Audience)
@@ -136,7 +150,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 	}
 	id, err := v.accounts.Resolve(ctx, email)
 	if err != nil {
-		return serverauth.Identity{}, fmt.Errorf("oidc: resolve account for %s: %w", email, err)
+		return serverauth.Identity{}, fmt.Errorf("oidc: resolve account for sub %s: %w", tok.Subject, err)
 	}
 	return id, nil
 }
@@ -156,8 +170,36 @@ func (v *Verifier) audienceOK(aud []string) bool {
 // userinfo response. EmailVerified is a pointer so "absent" is
 // distinguishable from "false".
 type emailClaims struct {
-	Email         string `json:"email"`
-	EmailVerified *bool  `json:"email_verified"`
+	Email         string    `json:"email"`
+	EmailVerified *flexBool `json:"email_verified"`
+}
+
+// flexBool decodes a JSON boolean, or a string "true"/"false": some
+// providers send email_verified as a string, and a strict bool would
+// fail the whole claim set for every token they issue.
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	switch t := v.(type) {
+	case bool:
+		*b = flexBool(t)
+	case string:
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "true":
+			*b = true
+		case "false":
+			*b = false
+		default:
+			return fmt.Errorf("email_verified: unrecognized value %q", t)
+		}
+	default:
+		return fmt.Errorf("email_verified: unexpected %T", v)
+	}
+	return nil
 }
 
 func (c emailClaims) check() (string, error) {
@@ -166,9 +208,10 @@ func (c emailClaims) check() (string, error) {
 		return "", nil
 	}
 	// An unverified email is trivially spoofable and must never reach
-	// an account.
-	if c.EmailVerified != nil && !*c.EmailVerified {
-		return "", fmt.Errorf("%w: email %s is not verified", serverauth.ErrInvalidToken, email)
+	// an account. The address itself stays out of the error, which
+	// ends up in the server log.
+	if c.EmailVerified != nil && !bool(*c.EmailVerified) {
+		return "", fmt.Errorf("%w: email not verified", serverauth.ErrInvalidToken)
 	}
 	return email, nil
 }
@@ -178,7 +221,7 @@ func (c emailClaims) check() (string, error) {
 func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (string, error) {
 	var claims emailClaims
 	if err := tok.Claims(&claims); err != nil {
-		return "", serverauth.ErrInvalidToken
+		return "", fmt.Errorf("%w: email claims: %v", serverauth.ErrInvalidToken, err)
 	}
 	if email, err := claims.check(); err != nil || email != "" {
 		return email, err

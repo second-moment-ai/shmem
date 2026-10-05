@@ -52,7 +52,7 @@ func TestLogAuthFailure_RecordsPeerPathAndReason(t *testing.T) {
 	resetAuthFailureLogger(t)
 	buf := captureLog(t)
 
-	logAuthFailure(req(t), "sk-wrong-value")
+	logAuthFailure(req(t), "sk-wrong-value", ErrInvalidToken)
 
 	got := buf.String()
 	for _, want := range []string{"172.17.0.5:54321", "/mcp", "invalid token"} {
@@ -68,7 +68,7 @@ func TestLogAuthFailure_RecordsPeerPathAndReason(t *testing.T) {
 func TestLogAuthFailure_DistinguishesAbsentFromWrong(t *testing.T) {
 	resetAuthFailureLogger(t)
 	buf := captureLog(t)
-	logAuthFailure(req(t), "")
+	logAuthFailure(req(t), "", ErrInvalidToken)
 	if got := buf.String(); !strings.Contains(got, "no bearer token") {
 		t.Errorf("empty token should log 'no bearer token'; got %q", got)
 	}
@@ -81,7 +81,7 @@ func TestLogAuthFailure_NeverLogsTheToken(t *testing.T) {
 	buf := captureLog(t)
 
 	const secret = "sk-diego-supersecret-value-9f3a"
-	logAuthFailure(req(t), secret)
+	logAuthFailure(req(t), secret, ErrInvalidToken)
 
 	got := buf.String()
 	if strings.Contains(got, secret) {
@@ -102,14 +102,14 @@ func TestLogAuthFailure_FirstIsImmediateThenRateLimited(t *testing.T) {
 	resetAuthFailureLogger(t)
 	buf := captureLog(t)
 
-	logAuthFailure(req(t), "bad")
+	logAuthFailure(req(t), "bad", ErrInvalidToken)
 	if buf.Len() == 0 {
 		t.Fatal("the first rejection must be logged immediately")
 	}
 	first := buf.String()
 
 	for range 50 {
-		logAuthFailure(req(t), "bad")
+		logAuthFailure(req(t), "bad", ErrInvalidToken)
 	}
 	if buf.String() != first {
 		t.Errorf("subsequent rejections inside the interval should be suppressed; got %q", buf.String())
@@ -120,7 +120,7 @@ func TestLogAuthFailure_FirstIsImmediateThenRateLimited(t *testing.T) {
 	authFailures.lastLogged = time.Now().Add(-2 * authLogInterval)
 	authFailures.mu.Unlock()
 
-	logAuthFailure(req(t), "bad")
+	logAuthFailure(req(t), "bad", ErrInvalidToken)
 	if !strings.Contains(buf.String(), "50 similar suppressed") {
 		t.Errorf("expected a suppressed count after the window; got %q", buf.String())
 	}
@@ -158,7 +158,7 @@ func TestTokenVerifier_LogsOnRejection(t *testing.T) {
 func TestLogAuthFailure_NilRequestIsSafe(t *testing.T) {
 	resetAuthFailureLogger(t)
 	buf := captureLog(t)
-	logAuthFailure(nil, "bad")
+	logAuthFailure(nil, "bad", ErrInvalidToken)
 	if !strings.Contains(buf.String(), "unknown") {
 		t.Errorf("nil request should degrade to 'unknown'; got %q", buf.String())
 	}

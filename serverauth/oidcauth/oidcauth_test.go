@@ -128,6 +128,48 @@ func TestVerify_Rejects(t *testing.T) {
 	}
 }
 
+// Some providers send email_verified as a string. That must neither
+// break decoding for every token nor let "false" through.
+func TestVerify_StringEmailVerified(t *testing.T) {
+	idp := oidctest.New(t)
+	v := newVerifier(t, idp, &fakeAccounts{})
+
+	if _, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
+		"sub": "u", "aud": testAud, "email": "x@example.com", "email_verified": "true",
+	})); err != nil {
+		t.Errorf(`email_verified "true": %v`, err)
+	}
+	_, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
+		"sub": "u", "aud": testAud, "email": "x@example.com", "email_verified": "false",
+	}))
+	if !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf(`email_verified "false": err = %v, want ErrInvalidToken`, err)
+	}
+}
+
+// A rejection says why, so the server log can tell a forged token from
+// an expired one, without leaking the caller's email.
+func TestVerify_RejectionReasons(t *testing.T) {
+	idp := oidctest.New(t)
+	v := newVerifier(t, idp, &fakeAccounts{})
+	for name, tc := range map[string]struct {
+		claims map[string]any
+		want   string
+	}{
+		"expired":    {map[string]any{"sub": "u", "aud": testAud, "email": "x@example.com", "exp": time.Now().Add(-time.Hour).Unix()}, "expired"},
+		"audience":   {map[string]any{"sub": "u", "aud": "nope", "email": "x@example.com"}, "audience"},
+		"unverified": {map[string]any{"sub": "u", "aud": testAud, "email": "x@example.com", "email_verified": false}, "not verified"},
+	} {
+		_, err := v.Verify(context.Background(), idp.Token(t, tc.claims))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "x@example.com") {
+			t.Errorf("%s: error leaks the email: %v", name, err)
+		}
+	}
+}
+
 // Userinfo is held to the same standard as token claims: an email it
 // marks unverified must not reach an account.
 func TestVerify_RejectsUnverifiedUserinfoEmail(t *testing.T) {

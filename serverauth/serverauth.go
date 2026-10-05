@@ -71,7 +71,7 @@ func TokenVerifier(v Verifier) auth.TokenVerifier {
 	return func(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
 		id, err := v.Verify(ctx, token)
 		if err != nil {
-			logAuthFailure(r, token)
+			logAuthFailure(r, token, err)
 			return nil, err
 		}
 		return &auth.TokenInfo{

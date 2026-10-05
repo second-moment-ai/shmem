@@ -13,9 +13,13 @@ import (
 // A verifier that fails for a reason other than ErrInvalidToken (an
 // unreachable issuer, a broken database) is logged and skipped, so one
 // provider's outage does not lock out callers another provider would
-// accept. The chain itself only ever fails with ErrInvalidToken.
+// accept. The chain itself only ever fails with ErrInvalidToken,
+// carrying the most specific reason a verifier gave (say, an expired
+// OIDC token rather than a bare miss in keys.json), so the rejection
+// log can say why.
 func Chain(vs ...Verifier) Verifier {
 	return VerifierFunc(func(ctx context.Context, token string) (Identity, error) {
+		rejection := ErrInvalidToken
 		for _, v := range vs {
 			id, err := v.Verify(ctx, token)
 			if err == nil {
@@ -23,9 +27,13 @@ func Chain(vs ...Verifier) Verifier {
 			}
 			if !errors.Is(err, ErrInvalidToken) {
 				log.Printf("auth: verifier error: %v", err)
+				continue
+			}
+			if err != ErrInvalidToken {
+				rejection = err
 			}
 		}
-		return Identity{}, ErrInvalidToken
+		return Identity{}, rejection
 	})
 }
 
