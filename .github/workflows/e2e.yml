@@ -1,93 +1,171 @@
 name: E2E Smoke Test
 
+# Install-path verification. Two shapes, because they answer different
+# questions and only one of them can gate a release:
+#
+#   mode=prepublish   builds from source and tests the binary plus the install
+#                     experience. Needs no published artifact, so release.yml
+#                     calls it BEFORE publishing and a failure blocks the
+#                     release.
+#   mode=postpublish  tests the paths a real user takes — the install script
+#                     and the release tarball — against what was actually
+#                     published. Can only run after, so a failure means roll
+#                     forward rather than block.
+#
+# This workflow used to trigger on `workflow_run: ["Release & Deploy"]`. That
+# workflow stopped existing when the repo split in September 2026 — it is
+# "Release" here and "Deploy to production" in shmem-service — so the trigger
+# matched nothing and this had **never run**: total_count was 0 while v0.3.9
+# and v0.3.10 both shipped. A gate that silently never fires is worse than no
+# gate, because the gate is on the checklist.
+#
+# The Homebrew job went with it. It installed from the tap formula, which has
+# not been regenerated since 2026-07-07 and still serves v0.2.25 — so the one
+# macOS job was validating a four-month-old binary. Homebrew is deprecated as
+# an install path (get-started.md); the canonical path is install.sh.
+
 on:
-  # Run after every release deploy
-  workflow_run:
-    workflows: ["Release & Deploy"]
-    types: [completed]
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      version:
+        type: string
+        required: false
+        default: ''
 
-  # Weekly canary — catches silent regressions (expired certs, removed taps, etc.)
+  # Catch regressions on the way in, not at release time. Source-only, so it
+  # needs nothing published.
+  pull_request:
+    paths:
+      - 'cli/**'
+      - 'internal/**'
+      - 'cmd/**'
+      - 'scripts/install.sh'
+      - '.github/scripts/e2e-*.sh'
+      - '.github/workflows/e2e.yml'
+
+  # Weekly canary: expired certs, a tap that stopped serving, a CDN change.
   schedule:
-    - cron: '0 14 * * 1'  # Monday 14:00 UTC
+    - cron: '0 14 * * 1'
 
-  # Manual trigger for debugging
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'prepublish (source only) or postpublish (published paths)'
+        type: choice
+        options: [prepublish, postpublish]
+        default: prepublish
+      version:
+        description: 'Expected version for postpublish, e.g. v0.3.10'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
 
 jobs:
-  # Test the real install path: brew tap + brew install from the public repo
-  e2e-homebrew:
-    runs-on: macos-latest
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+  # ---------------------------------------------------------------- source
+  # Always safe to run: no network install, no published artifact needed.
+  source:
+    if: inputs.mode != 'postpublish'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install shmem via Homebrew
-        run: |
-          brew tap second-moment-ai/tap
-          brew install second-moment-ai/tap/shmem
-
-      - name: Verify binaries installed
-        run: |
-          which shmem
-          which shmem-mcp
-          shmem --version
-          shmem-mcp --version
-
-      - name: Run E2E smoke test
-        run: .github/scripts/e2e-smoke.sh shmem
-
-  # Test the tarball install path on Linux
-  e2e-tarball:
-    runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Download latest release tarball
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Download the linux_amd64 tarball from the public homebrew-tap repo
-          gh release download --repo second-moment-ai/homebrew-tap \
-            --pattern 'shmem_*_linux_amd64.tar.gz' \
-            --dir /tmp/shmem-release
-
-      - name: Extract and install
-        run: |
-          cd /tmp/shmem-release
-          tar xzf shmem_*_linux_amd64.tar.gz
-          # Find and install binaries
-          find . -name 'shmem' -type f -executable | head -1 | xargs -I{} sudo cp {} /usr/local/bin/shmem
-          find . -name 'shmem-mcp' -type f -executable | head -1 | xargs -I{} sudo cp {} /usr/local/bin/shmem-mcp
-          sudo chmod +x /usr/local/bin/shmem /usr/local/bin/shmem-mcp
-
-      - name: Verify binaries installed
-        run: |
-          shmem --version
-          shmem-mcp --version
-
-      - name: Run E2E smoke test
-        run: .github/scripts/e2e-smoke.sh shmem
-
-  # Test from source — runs on every push/PR via the CI workflow calling this
-  e2e-from-source:
-    runs-on: ubuntu-latest
-    # Always run for workflow_dispatch and schedule; skip for workflow_run (use tarball/homebrew instead)
-    if: ${{ github.event_name != 'workflow_run' }}
-    steps:
-      - uses: actions/checkout@v7
-
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - name: Generate docs
-        run: go run docs/generate.go
-
-      - name: Build binaries
+      - name: Build
         run: |
+          go run docs/generate.go
           go build -o bin/shmem ./cmd/shmem
           go build -o bin/shmem-mcp ./cmd/shmem-mcp
 
-      - name: Run E2E smoke test
+      - name: Binary smoke test
         run: .github/scripts/e2e-smoke.sh ./bin/shmem
+
+      - name: Install-experience test
+        run: .github/scripts/e2e-install.sh ./bin/shmem
+
+  # -------------------------------------------------------- install script
+  # The path the docs actually tell people to use.
+  install-script:
+    if: inputs.mode == 'postpublish' || github.event_name == 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install via the documented one-liner
+        run: |
+          set -euo pipefail
+          curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # Resolve what the release actually is, so the weekly canary (which
+          # passes no version) still exercises the exact-version assertion
+          # instead of silently skipping it.
+          TAG="${{ inputs.version }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsSL https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest \
+                  | grep '"tag_name"' | sed 's/.*"\(v[^"]*\)".*/\1/')
+          fi
+          echo "EXPECT_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Verify it landed where the docs say
+        run: |
+          which shmem
+          which shmem-mcp
+          shmem --version
+
+      - name: Binary smoke test
+        run: .github/scripts/e2e-smoke.sh "$(which shmem)"
+
+      - name: Install-experience test
+        run: .github/scripts/e2e-install.sh "$(which shmem)" "$EXPECT_TAG"
+
+  # --------------------------------------------------------------- tarball
+  tarball:
+    if: inputs.mode == 'postpublish' || github.event_name == 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: linux_amd64
+          - os: macos-latest
+            asset: darwin_arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download and extract the published tarball
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.version }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsSL https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest \
+                  | grep '"tag_name"' | sed 's/.*"\(v[^"]*\)".*/\1/')
+          fi
+          NUM="${TAG#v}"
+          curl -fsSL -o /tmp/shmem.tar.gz \
+            "https://github.com/second-moment-ai/homebrew-tap/releases/download/${TAG}/shmem_${NUM}_${{ matrix.asset }}.tar.gz"
+          mkdir -p /tmp/x && tar xzf /tmp/shmem.tar.gz -C /tmp/x
+          sudo install -m 0755 "$(find /tmp/x -name shmem -type f | head -1)" /usr/local/bin/shmem
+          sudo install -m 0755 "$(find /tmp/x -name shmem-mcp -type f | head -1)" /usr/local/bin/shmem-mcp
+          shmem --version
+          echo "EXPECT_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Binary smoke test
+        run: .github/scripts/e2e-smoke.sh "$(which shmem)"
+
+      - name: Install-experience test
+        run: .github/scripts/e2e-install.sh "$(which shmem)" "$EXPECT_TAG"
