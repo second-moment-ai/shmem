@@ -29,6 +29,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/mcpserver"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
 // End-to-end sharing propagation (#513): a real multi-tenant mcpserver
@@ -169,7 +170,7 @@ func newE2EWorld(t *testing.T, perms string) e2eWorld {
 			t.Fatal(err)
 		}
 	}
-	keys, _ := json.Marshal(mcpserver.KeysFile{Keys: map[string]mcpserver.KeyEntry{
+	keys, _ := json.Marshal(keysfile.File{Keys: map[string]keysfile.Entry{
 		"sk-alice": {User: "alice", Root: w.aliceServerRoot},
 		"sk-bob":   {User: "bob", Root: bobServerRoot},
 	}})

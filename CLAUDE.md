@@ -186,6 +186,7 @@ cmd/
   shmem-mcp/main.go      # MCP server binary
 cli/                     # CLI subcommands (init, add, ask, query, delete, hook, docs at top level; status, project, group, build, migrate under admin)
 mcpserver/server.go      # MCP tool functions (36 tools, testable without MCP)
+serverauth/              # HTTP auth: Verifier/Directory interfaces; keysfile/ is the keys.json provider
 internal/
   types/                 # Fact, Source, CallerIdentity
   store/                 # SQLite-backed FactStore + FTS5 keyword index + embedding vectors (WAL mode, pure Go)
