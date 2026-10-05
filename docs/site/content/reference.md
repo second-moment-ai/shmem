@@ -900,6 +900,21 @@ shmem-mcp --transport streamable-http --port 8705
 
 The server stamps facts with the authenticated caller — callers cannot impersonate each other.
 
+If any auth is configured but none of it loads (for example, an unreadable `keys.json` and no `SHMEM_API_KEY`), the server refuses every request rather than run unauthenticated.
+
+**Per-user login (OIDC)**: set `SHMEM_OAUTH_ISSUER` and `shmem-mcp` also accepts OAuth access tokens from that OpenID Connect provider, so MCP clients that support OAuth (such as Claude Desktop connectors) can log each person in as themselves. The provider runs the login; `shmem-mcp` validates the token's signature, issuer, audience, and expiry, and takes the caller's verified email from the token or the provider's userinfo endpoint. SAML identity providers work through any OIDC broker in front of them.
+
+```bash
+SHMEM_OAUTH_ISSUER=https://auth.example.com \
+SHMEM_OAUTH_AUDIENCE=client_123 \
+SHMEM_OAUTH_RESOURCE=https://shmem.example.com/mcp \
+shmem-mcp --transport streamable-http --port 8705
+```
+
+- A caller's first login creates an account in `auth.db` under the server root: the account id is the email, and a new data root is made under `users/`. Roots never move and are never shared between accounts.
+- `keys.json` and the shared key keep working alongside OIDC, and are tried first.
+- Unauthenticated requests get a 401 whose `WWW-Authenticate` header points at the Protected Resource Metadata (RFC 9728), served without auth at `/.well-known/oauth-protected-resource` and its path-suffixed form (`.../oauth-protected-resource/mcp`). A reverse proxy in front of `shmem-mcp` must pass both through unauthenticated.
+
 Client side (`.mcp.json`):
 
 ```json
@@ -980,6 +995,10 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_CALLER_AGENT` | Caller agent identity | — |
 | `SHMEM_API_KEY` | Bearer token for HTTP transports (single-user) | — |
 | `SHMEM_KEYS_FILE` | Path to multi-user keys file | `~/.shmem/keys.json` |
+| `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
+| `SHMEM_OAUTH_AUDIENCE` | Accepted token audiences, comma-separated. Required with an issuer; providers differ on whether `aud` is the client ID or the resource URL | — |
+| `SHMEM_OAUTH_RESOURCE` | This server's canonical MCP URL, published in the Protected Resource Metadata. Required with an issuer | — |
+| `SHMEM_AUTH_DB` | Path to the account database for OAuth logins | `<root>/auth.db` |
 
 ### Incognito mode
 

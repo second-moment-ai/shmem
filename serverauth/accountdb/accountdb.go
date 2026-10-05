@@ -1,0 +1,313 @@
+// Package accountdb is a server-wide store of accounts provisioned on
+// first login: a verified email bound to a shmem account and a data
+// root. It backs the OIDC verifier, which knows who a caller is but not
+// where their memory lives.
+//
+// It stores only what shmem owns. The identity provider stays the
+// source of truth for who a person is; this database records the one
+// thing the provider cannot, which data root that person's memory is
+// in. A root is fixed at first provision and never moves.
+//
+// Why SQLite and not another JSON file beside keys.json: provisioning
+// writes on the request path, concurrently, and a transactional store
+// avoids the flock and atomic-rename dance (and the ownership footgun
+// a root-owned rename brings) that the JSON files need.
+package accountdb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite" // pure-Go driver, matches internal/store
+
+	"github.com/second-moment-ai/shmem/serverauth"
+)
+
+// Account is one provisioned account.
+type Account struct {
+	// Email is the verified login email, lowercased. Primary key.
+	Email string
+	// User is the account identity (serverauth.Identity.User). New
+	// accounts use the email; an account migrated from an older
+	// identity scheme keeps its old id so its facts need no rewrite.
+	User      string
+	Root      string
+	CreatedAt time.Time
+	LastLogin time.Time
+}
+
+// DB is a handle to the account database. It is a serverauth.Directory.
+type DB struct {
+	db       *sql.DB
+	usersDir string
+	now      func() time.Time
+
+	// provisionMu serializes first-login provisioning, so two
+	// concurrent first requests for one email create one account, and
+	// two emails can never be handed the same root.
+	provisionMu sync.Mutex
+
+	hooksMu     sync.Mutex
+	onProvision []func()
+}
+
+var _ serverauth.Directory = (*DB)(nil)
+
+// Open opens (creating if absent) the account database at path. New
+// accounts get data roots under usersDir.
+func Open(path, usersDir string) (*DB, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open account db: %w", err)
+	}
+	// Writes are rare (one per first login); a single connection
+	// sidesteps multi-connection WAL quirks in the pure-Go driver.
+	db.SetMaxOpenConns(1)
+	for _, stmt := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`PRAGMA synchronous=NORMAL`,
+		`CREATE TABLE IF NOT EXISTS accounts (
+			email      TEXT PRIMARY KEY,
+			user       TEXT NOT NULL UNIQUE,
+			root       TEXT NOT NULL UNIQUE,
+			created_at INTEGER NOT NULL,
+			last_login INTEGER NOT NULL
+		)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("init account db: %w", err)
+		}
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("restrict account db: %w", err)
+	}
+	return &DB{db: db, usersDir: usersDir, now: time.Now}, nil
+}
+
+// Close closes the database.
+func (d *DB) Close() error { return d.db.Close() }
+
+// OnProvision registers fn to run after a new account is created, so a
+// consumer of Users (such as the server's cross-user resolution) sees
+// the account immediately.
+func (d *DB) OnProvision(fn func()) {
+	d.hooksMu.Lock()
+	d.onProvision = append(d.onProvision, fn)
+	d.hooksMu.Unlock()
+}
+
+// Get returns the account for email (case-insensitive). ok is false if
+// there is none.
+func (d *DB) Get(email string) (Account, bool, error) {
+	var a Account
+	var created, last int64
+	err := d.db.QueryRow(
+		`SELECT email, user, root, created_at, last_login FROM accounts WHERE email = ?`,
+		normalizeEmail(email),
+	).Scan(&a.Email, &a.User, &a.Root, &created, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Account{}, false, nil
+	}
+	if err != nil {
+		return Account{}, false, fmt.Errorf("get account: %w", err)
+	}
+	a.CreatedAt = time.Unix(created, 0)
+	a.LastLogin = time.Unix(last, 0)
+	return a, true, nil
+}
+
+// Bind records an account for email with an explicit user and root,
+// for migrating an existing account to email login: bind the email to
+// the account's current id and root before its owner first logs in.
+// It fails if the email, user, or root is already taken.
+func (d *DB) Bind(email, user, root string) (Account, error) {
+	email = normalizeEmail(email)
+	if email == "" || user == "" || root == "" {
+		return Account{}, fmt.Errorf("bind: email, user and root are all required")
+	}
+	d.provisionMu.Lock()
+	defer d.provisionMu.Unlock()
+	if err := d.insert(email, user, root); err != nil {
+		return Account{}, err
+	}
+	d.runHooks()
+	a, _, err := d.Get(email)
+	return a, err
+}
+
+// Resolve returns the identity for a verified email, provisioning a new
+// account on first sight: user = the email, root = a fresh directory
+// under usersDir. A returning account keeps its user and root; only its
+// last-login time moves.
+func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, error) {
+	email = normalizeEmail(email)
+	if email == "" {
+		return serverauth.Identity{}, fmt.Errorf("resolve: empty email")
+	}
+	if a, ok, err := d.Get(email); err != nil {
+		return serverauth.Identity{}, err
+	} else if ok {
+		if d.now().Sub(a.LastLogin) > touchInterval {
+			d.touch(email)
+		}
+		return serverauth.Identity{User: a.User, Root: a.Root}, nil
+	}
+
+	d.provisionMu.Lock()
+	defer d.provisionMu.Unlock()
+	// Re-check under the lock: a concurrent first request may have won.
+	if a, ok, err := d.Get(email); err != nil {
+		return serverauth.Identity{}, err
+	} else if ok {
+		return serverauth.Identity{User: a.User, Root: a.Root}, nil
+	}
+
+	root, err := d.claimRoot(email)
+	if err != nil {
+		return serverauth.Identity{}, err
+	}
+	if err := d.insert(email, email, root); err != nil {
+		// Leave the claimed directory: it is empty, and removing it
+		// could race a retry that just claimed it again.
+		return serverauth.Identity{}, err
+	}
+	log.Printf("auth: provisioned account %s → %s", email, root)
+	d.runHooks()
+	return serverauth.Identity{User: email, Root: root}, nil
+}
+
+// Users implements serverauth.Directory.
+func (d *DB) Users() map[string]string {
+	out := make(map[string]string)
+	rows, err := d.db.Query(`SELECT user, root FROM accounts`)
+	if err != nil {
+		log.Printf("auth: list accounts: %v", err)
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var user, root string
+		if err := rows.Scan(&user, &root); err != nil {
+			log.Printf("auth: scan account: %v", err)
+			return out
+		}
+		out[user] = root
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("auth: list accounts: %v", err)
+	}
+	return out
+}
+
+// Count returns the number of accounts.
+func (d *DB) Count() (int, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM accounts`).Scan(&n)
+	return n, err
+}
+
+func (d *DB) insert(email, user, root string) error {
+	ts := d.now().Unix()
+	_, err := d.db.Exec(
+		`INSERT INTO accounts (email, user, root, created_at, last_login) VALUES (?, ?, ?, ?, ?)`,
+		email, user, root, ts, ts)
+	if err != nil {
+		return fmt.Errorf("insert account %s: %w", email, err)
+	}
+	return nil
+}
+
+// touchInterval bounds how often a returning account's last_login is
+// rewritten. Resolve runs on every request; without the bound, every
+// tool call would be a database write.
+const touchInterval = time.Hour
+
+// touch bumps last_login. Recency is advisory, so a failure is logged,
+// not returned.
+func (d *DB) touch(email string) {
+	if _, err := d.db.Exec(`UPDATE accounts SET last_login = ? WHERE email = ?`, d.now().Unix(), email); err != nil {
+		log.Printf("auth: last-login update for %s: %v", email, err)
+	}
+}
+
+func (d *DB) runHooks() {
+	d.hooksMu.Lock()
+	hooks := d.onProvision
+	d.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
+}
+
+// maxSlugSuffix bounds the search for a free root. Reaching it means
+// something is wrong (a directory full of stray roots), not bad luck.
+const maxSlugSuffix = 1000
+
+// claimRoot picks and creates a data root for a new account. The slug
+// is readable but lossy (a.b@x.com and a-b@x.com both slug to
+// "a-b-x-com"), so it is only a starting point: a candidate already
+// held by another account, or already present on disk (an account
+// provisioned some other way, such as keys.json), is skipped for the
+// next numbered one. os.Mkdir, not MkdirAll, is the claim, so an
+// existing directory is never adopted.
+func (d *DB) claimRoot(email string) (string, error) {
+	if err := os.MkdirAll(d.usersDir, 0o700); err != nil {
+		return "", fmt.Errorf("create users dir: %w", err)
+	}
+	base := slugForEmail(email)
+	for i := 1; i <= maxSlugSuffix; i++ {
+		name := base
+		if i > 1 {
+			name = base + "-" + strconv.Itoa(i)
+		}
+		root := filepath.Join(d.usersDir, name)
+		var taken int
+		if err := d.db.QueryRow(`SELECT COUNT(*) FROM accounts WHERE root = ?`, root).Scan(&taken); err != nil {
+			return "", fmt.Errorf("check root: %w", err)
+		}
+		if taken > 0 {
+			continue
+		}
+		err := os.Mkdir(root, 0o700)
+		if err == nil {
+			return root, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("create root %s: %w", root, err)
+		}
+	}
+	return "", fmt.Errorf("no free data root for %s after %d candidates", email, maxSlugSuffix)
+}
+
+// slugRe matches runs of anything but lowercase alphanumerics, so a
+// slug can never contain a path separator or "..".
+var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+// slugForEmail derives a filesystem-safe directory name from an email,
+// e.g. alice@example.com → "alice-example-com".
+func slugForEmail(email string) string {
+	s := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(email), "-"), "-")
+	if s == "" {
+		s = "user"
+	}
+	return s
+}
+
+// normalizeEmail lowercases and trims. The local part is technically
+// case-sensitive, but no real provider issues case-varying addresses,
+// and folding avoids two accounts for one person.
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}

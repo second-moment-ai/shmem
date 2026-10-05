@@ -87,9 +87,11 @@ func TokenVerifier(v Verifier) auth.TokenVerifier {
 
 // RequireBearerToken returns middleware that rejects requests whose
 // bearer token v does not accept, and makes the verified identity
-// available to handlers via IdentityFromTokenInfo.
-func RequireBearerToken(v Verifier) func(http.Handler) http.Handler {
-	return auth.RequireBearerToken(TokenVerifier(v), nil)
+// available to handlers via IdentityFromTokenInfo. opts may be nil; an
+// OAuth-capable server sets ResourceMetadataURL so a rejected client
+// learns where to log in.
+func RequireBearerToken(v Verifier, opts *auth.RequireBearerTokenOptions) func(http.Handler) http.Handler {
+	return auth.RequireBearerToken(TokenVerifier(v), opts)
 }
 
 // IdentityFromTokenInfo recovers the Identity that TokenVerifier

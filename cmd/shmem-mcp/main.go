@@ -35,6 +35,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 )
 
 // Set by goreleaser ldflags.
@@ -122,12 +123,12 @@ func main() {
 		}
 	}
 
-	// Pre-set the shmem root so cross-user resolution works as soon as
-	// the registry's first reload populates userRegistry. The actual
-	// keys.json read + userRegistry rebuild now happens inside
-	// NewHTTPHandler via the keysfile.Registry, so we no longer double-load
-	// the file or capture a snapshot here that would go stale.
-	if keysFile != "" {
+	// Pre-set the shmem root for multi-user servers, so cross-user
+	// resolution works as soon as the auth providers populate
+	// userRegistry, and so OIDC can place auth.db and new users' data
+	// roots. The keys.json read and userRegistry rebuild happen inside
+	// NewHTTPHandler, so nothing is loaded twice here.
+	if _, oidcOn := oidcauth.ConfigFromEnv(); keysFile != "" || oidcOn {
 		shmemRoot := os.Getenv("SHMEM_ROOT")
 		if shmemRoot == "" {
 			if home, err := os.UserHomeDir(); err == nil {

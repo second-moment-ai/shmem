@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -32,7 +33,9 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/update"
 	"github.com/second-moment-ai/shmem/serverauth"
+	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 )
 
 // --- LLM provider selection ---
@@ -1647,43 +1650,139 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		panic("unsupported transport: " + transport)
 	}
 
-	// Try multi-key auth first. The registry owns the keys map and the
-	// auto-reload machinery and is itself the Verifier, so a rotation
-	// that updates keys.json on disk takes effect on the next request
-	// without restarting shmem-mcp.
+	verifier, opts, metadata, configured := buildAuth(ctx, apiKey, keysFile)
+	switch {
+	case verifier != nil:
+		handler = serverauth.RequireBearerToken(verifier, opts)(handler)
+	case configured:
+		// Auth was asked for but no provider came up. Refuse every
+		// request rather than fall through to running open.
+		log.Printf("ERROR: authentication is configured but no provider initialized — %s transport refusing all requests", transport)
+		handler = serverauth.RequireBearerToken(rejectAll, opts)(handler)
+	default:
+		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
+	}
+
+	return withPublicEndpoints(handler, version, metadata)
+}
+
+// rejectAll is the verifier of a server whose configured auth failed
+// to initialize.
+var rejectAll = serverauth.VerifierFunc(func(context.Context, string) (serverauth.Identity, error) {
+	return serverauth.Identity{}, serverauth.ErrInvalidToken
+})
+
+// buildAuth assembles the HTTP transports' auth from the configured
+// providers, tried in this order:
+//
+//  1. Static bearer tokens: the keys.json registry (hot-reloaded) or,
+//     without one, the single shared SHMEM_API_KEY. Cheap and local,
+//     so they go first; they cover CLI and service callers.
+//  2. OIDC access tokens, when SHMEM_OAUTH_ISSUER is set: per-user
+//     login through an external authorization server, with accounts
+//     provisioned on first login into auth.db.
+//
+// A request is authenticated if any provider accepts it. The returned
+// metadata maps the OAuth discovery paths to their handler; it is nil
+// without OIDC. configured reports whether any provider was asked for,
+// so the caller can fail closed when none came up.
+func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verifier, opts *auth.RequireBearerTokenOptions, metadata map[string]http.Handler, configured bool) {
+	var verifiers []serverauth.Verifier
+	var dirs []serverauth.Directory
+	var onChange []func(func())
+
+	// The registry owns the keys map and the auto-reload machinery and
+	// is itself the Verifier, so a rotation that updates keys.json on
+	// disk takes effect on the next request without a restart.
 	if keysFile != "" {
+		configured = true
 		reg, err := keysfile.New(keysFile)
 		if err != nil {
 			log.Printf("WARNING: Failed to load keys file %s: %v", keysFile, err)
 		} else {
-			reg.OnReload(useDirectory(reg))
 			reg.Watch(ctx)
-			handler = serverauth.RequireBearerToken(reg)(handler)
-			log.Printf("Multi-key auth enabled for %s transport (%d keys, hot-reload on)", transport, reg.Count())
-			return withHealthEndpoint(handler, version)
+			verifiers = append(verifiers, reg)
+			dirs = append(dirs, reg)
+			onChange = append(onChange, func(fn func()) { reg.OnReload(fn) })
+			log.Printf("Multi-key auth enabled (%d keys, hot-reload on)", reg.Count())
+		}
+	}
+	if len(verifiers) == 0 && apiKey != "" {
+		configured = true
+		verifiers = append(verifiers, staticKeyVerifier(apiKey))
+		log.Printf("Bearer token auth enabled")
+	}
+
+	if cfg, ok := oidcauth.ConfigFromEnv(); ok {
+		configured = true
+		ov, accounts, err := setupOIDC(ctx, cfg)
+		if err != nil {
+			log.Printf("WARNING: OIDC auth disabled (issuer %s): %v", cfg.Issuer, err)
+		} else {
+			verifiers = append(verifiers, ov)
+			dirs = append(dirs, accounts)
+			onChange = append(onChange, func(fn func()) { accounts.OnProvision(fn) })
+			opts = ov.BearerOptions()
+			metadata = make(map[string]http.Handler)
+			for _, p := range ov.MetadataPaths() {
+				metadata[p] = ov.MetadataHandler()
+			}
+			log.Printf("OIDC auth enabled: issuer=%s audiences=%v", cfg.Issuer, cfg.Audiences)
 		}
 	}
 
-	// Fall back to single shared key
-	if apiKey != "" {
-		handler = serverauth.RequireBearerToken(staticKeyVerifier(apiKey))(handler)
-		log.Printf("Bearer token auth enabled for %s transport", transport)
-	} else {
-		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
+	if len(verifiers) == 0 {
+		return nil, opts, metadata, configured
 	}
-
-	return withHealthEndpoint(handler, version)
+	// Cross-user resolution sees every provider's accounts, and is
+	// rebuilt whenever any of them changes.
+	refresh := useDirectory(serverauth.MergeDirectories(dirs...))
+	for _, register := range onChange {
+		register(refresh)
+	}
+	return serverauth.Chain(verifiers...), opts, metadata, configured
 }
 
-// withHealthEndpoint wraps h in a mux that serves GET /health without
-// authentication. External monitors probe this; everything else routes
-// to h unchanged (which enforces auth as normal).
-func withHealthEndpoint(h http.Handler, version string) http.Handler {
+// setupOIDC opens the account database and performs OIDC discovery.
+// The database lives at SHMEM_AUTH_DB, else <server root>/auth.db, and
+// new accounts' data roots under <server root>/users.
+func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *accountdb.DB, error) {
+	if serverRoot == "" {
+		return nil, nil, fmt.Errorf("server root not set; cannot place auth.db or user data")
+	}
+	dbPath := strings.TrimSpace(os.Getenv("SHMEM_AUTH_DB"))
+	if dbPath == "" {
+		dbPath = filepath.Join(serverRoot, "auth.db")
+	}
+	accounts, err := accountdb.Open(dbPath, filepath.Join(serverRoot, "users"))
+	if err != nil {
+		return nil, nil, err
+	}
+	v, err := oidcauth.New(ctx, cfg, accounts)
+	if err != nil {
+		accounts.Close()
+		return nil, nil, err
+	}
+	go func() {
+		<-ctx.Done()
+		accounts.Close()
+	}()
+	return v, accounts, nil
+}
+
+// withPublicEndpoints wraps h in a mux that serves the unauthenticated
+// endpoints: GET /health for external monitors, and the OAuth
+// discovery documents in public (path → handler). Everything else
+// routes to h unchanged, which enforces auth as normal.
+func withPublicEndpoints(h http.Handler, version string, public map[string]http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, "{\"status\":\"ok\",\"version\":%q}\n", version)
 	})
+	for path, ph := range public {
+		mux.Handle("GET "+path, ph)
+	}
 	mux.Handle("/", h)
 	return mux
 }
