@@ -114,7 +114,11 @@ need for TLS), git over HTTPS, and `go build`/`go vet`/`go test`, including in
 worktrees, since the settings make the default Go build cache
 (`~/Library/Caches/go-build` on macOS, `~/.cache/go-build` on Linux) and
 `~/repos/shmem-worktrees` writable and allow localhost binding for
-`httptest`-based tests. With a custom `GOCACHE`, add it to `allowWrite` in
+`httptest`-based tests. Dependency changes (`go get`, `go mod tidy`,
+`go install`) also work sandboxed: the module cache (`~/go/pkg/mod`) is
+writable and `proxy.golang.org`/`sum.golang.org` are allowed. `go install`
+still writes binaries to `~/go/bin`, which isn't writable, so point `GOBIN` at
+`$TMPDIR`. With a custom `GOCACHE` or `GOMODCACHE`, add it to `allowWrite` in
 `.claude/settings.local.json`. shmem itself also runs sandboxed: local reads and
 writes (`~/.shmem` is writable), and remote sync to `shmem.secondmoment.ai`
 and the built-in QA/LLM providers, which are in `allowedDomains`. Not covered:

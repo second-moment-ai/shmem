@@ -18,6 +18,8 @@
         "api.openai.com",
         "generativelanguage.googleapis.com",
         "openrouter.ai",
+        "proxy.golang.org",
+        "sum.golang.org",
         "*.amazonaws.com"
       ],
       "allowLocalBinding": true
@@ -26,6 +28,7 @@
       "allowWrite": [
         "~/Library/Caches/go-build",
         "~/.cache/go-build",
+        "~/go/pkg/mod",
         "~/repos/shmem-worktrees",
         "~/.shmem"
       ]
