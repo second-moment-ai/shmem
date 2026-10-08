@@ -37,14 +37,35 @@ func TestResolveCallerAgent_EnvFallback(t *testing.T) {
 	}
 }
 
-func TestResolveCallerAgent_EmptyWhenNeitherSet(t *testing.T) {
-	t.Setenv("SHMEM_CALLER_AGENT", "")
+// clearAgentEnv removes the variables agents set on the commands they run,
+// so a test sees a plain terminal even when the suite runs under an agent.
+func clearAgentEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"SHMEM_CALLER_AGENT", "CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		t.Setenv(k, "")
+	}
+}
+
+func TestResolveCallerAgent_CLIWhenNothingSet(t *testing.T) {
+	clearAgentEnv(t)
 
 	cmd := &cobra.Command{}
 	cmd.Flags().String("caller-agent", "", "")
 
-	if got := resolveCallerAgent(cmd); got != "" {
-		t.Errorf("expected empty when neither flag nor env set, got %q", got)
+	if got := resolveCallerAgent(cmd); got != "cli" {
+		t.Errorf("expected cli when no flag, env or agent, got %q", got)
+	}
+}
+
+func TestResolveCallerAgent_DetectsAgent(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("CODEX_THREAD_ID", "thread")
+
+	cmd := &cobra.Command{}
+	cmd.Flags().String("caller-agent", "", "")
+
+	if got := resolveCallerAgent(cmd); got != "codex-cli" {
+		t.Errorf("expected the detected agent, got %q", got)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -58,9 +59,10 @@ in a single transaction. Each line is an object with these fields:
 
   {"content": "the fact", "source": "user", "timestamp": "2024-01-01T12:00:00", "metadata": {"k": "v"}}
 
-source/timestamp/metadata are optional. The --source flag and SHMEM_CALLER_USER/
-SHMEM_CALLER_AGENT env vars provide defaults. This is roughly 1000x faster than
-many serial 'shmem add' calls — the per-process overhead is paid once.`,
+source/timestamp/metadata are optional. The --source flag and SHMEM_CALLER_USER
+provide defaults; the agent label is SHMEM_CALLER_AGENT if set, otherwise the
+agent running the command (Claude Code, Codex) or "cli". This is roughly
+1000x faster than many serial 'shmem add' calls — the per-process overhead is paid once.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if batch {
 				return runAddBatch(treePath, source)
@@ -101,12 +103,10 @@ many serial 'shmem add' calls — the per-process overhead is paid once.`,
 				}
 				meta["caller_user"] = cu
 			}
-			if ca := os.Getenv("SHMEM_CALLER_AGENT"); ca != "" {
-				if meta == nil {
-					meta = make(map[string]string)
-				}
-				meta["caller_agent"] = ca
+			if meta == nil {
+				meta = make(map[string]string)
 			}
+			meta["caller_agent"] = caller.Agent()
 
 			// Apply .shmemignore filtering — rules are scoped per-project
 			// tag (~/.shmem/projects/<tag>/.shmemignore) plus the global
@@ -206,7 +206,7 @@ func runAddBatch(treePath, defaultSource string) error {
 
 	// Caller identity stamping — same defaults as the single-add path.
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
-	callerAgent := os.Getenv("SHMEM_CALLER_AGENT")
+	callerAgent := caller.Agent()
 
 	// Load .shmemignore for the cwd-resolved project tag. Per-record
 	// metadata.project below can override the tag for a specific fact;

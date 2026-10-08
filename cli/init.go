@@ -821,18 +821,18 @@ func ensureGlobalShmemignore() {
 	}
 }
 
-// writeCallerIdentityToEnv records caller identity in ~/.shmem/.env so that
+// writeCallerIdentityToEnv records the author stamp in ~/.shmem/.env so that
 // every shmem/shmem-mcp invocation (including hooks) sees the right
-// SHMEM_CALLER_USER / SHMEM_CALLER_AGENT without needing a command-line env
-// prefix. Existing values in the env file are preserved (writeEnvFile
-// updates keys in place), and env vars already set in the process override
-// the file (LoadShmemEnv doesn't clobber existing values).
+// SHMEM_CALLER_USER without needing a command-line env prefix. The agent
+// label is deliberately not written here: it differs per caller, so hooks
+// pass it as a flag, MCP servers get it from their config or the client's
+// handshake, and the CLI detects the agent running it. Existing values in
+// the env file are preserved (writeEnvFile updates keys in place), and env
+// vars already set in the process override the file (LoadShmemEnv doesn't
+// clobber existing values).
 func writeCallerIdentityToEnv() error {
 	callerUser := currentUser() + "@" + shortHostname()
 	if err := writeEnvFile("SHMEM_CALLER_USER", callerUser); err != nil {
-		return err
-	}
-	if err := writeEnvFile("SHMEM_CALLER_AGENT", "claude-code"); err != nil {
 		return err
 	}
 	fmt.Printf("  wrote caller identity to %s\n", config.EnvFilePath())
@@ -1094,9 +1094,9 @@ func loadExistingSettings(path string) (map[string]any, error) {
 //
 // callerAgent is baked into each hook command as `--caller-agent <name>`
 // so each tool's facts get the right caller_agent label even when the
-// shared SHMEM_CALLER_AGENT env var disagrees. Pass "" to write hook
-// commands without the flag (the hook subcommand will fall back to
-// SHMEM_CALLER_AGENT — the third-tier fallback for legacy installs).
+// process's SHMEM_CALLER_AGENT disagrees. Pass "" to write hook commands
+// without the flag (the hook subcommand then falls back to
+// SHMEM_CALLER_AGENT and the agent detected from the environment).
 //
 // "shmem's own previous entries" are detected by command-string prefix —
 // anything starting with `<shmemCmd> hook ` is treated as ours and replaced.

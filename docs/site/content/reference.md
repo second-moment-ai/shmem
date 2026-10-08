@@ -183,7 +183,7 @@ shmem add -s llm "Suggested using connection pooling for the DB layer"
 | `-t, --tree` | Path to MemoryDB directory | Active project |
 | `-s, --source` | Source type (`user`, `llm`, `tool`) | `user` |
 
-Caller identity is stamped from `SHMEM_CALLER_USER` and `SHMEM_CALLER_AGENT` environment variables.
+Caller identity is stamped from `SHMEM_CALLER_USER` and an agent label: `SHMEM_CALLER_AGENT` if set, otherwise the agent running the command (`claude-code` under Claude Code, `codex-cli` under Codex), otherwise `cli`.
 
 ### shmem whoami
 
@@ -991,7 +991,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `SHMEM_CALLER_USER` | Caller user identity (stamped on facts) | — |
-| `SHMEM_CALLER_AGENT` | Caller agent identity | — |
+| `SHMEM_CALLER_AGENT` | Caller agent label. Set it per tool (an MCP server's `env` block, a hook's `--caller-agent`), not in `~/.shmem/.env`. When unset, the CLI uses the agent running it or `cli`, and the MCP server uses the client's name from the MCP handshake. | detected |
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports, every caller getting `SHMEM_CALLER_USER`'s identity. Use a one-entry `keys.json` | — |
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |

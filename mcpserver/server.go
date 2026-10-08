@@ -1070,15 +1070,43 @@ func deleteLocal(scope RequestScope, factIDs []string) (string, error) {
 }
 
 // callerFromRequest extracts caller identity from the MCP request's auth token.
-// Falls back to env vars (for STDIO transport or unauthenticated HTTP).
+// Falls back to env vars (for STDIO transport or unauthenticated HTTP). When
+// neither names the agent, the label is the name the client gave in the MCP
+// handshake, so an MCP setup without SHMEM_CALLER_AGENT is still labeled by
+// what actually connected.
 func callerFromRequest(request *mcp.CallToolRequest) types.CallerIdentity {
+	id := GetCallerIdentity()
 	if request != nil && request.Extra != nil && request.Extra.TokenInfo != nil {
-		id := serverauth.IdentityFromTokenInfo(request.Extra.TokenInfo)
-		if id.User != "" {
-			return types.CallerIdentity{User: id.User, Agent: id.Agent}
+		if tok := serverauth.IdentityFromTokenInfo(request.Extra.TokenInfo); tok.User != "" {
+			id = types.CallerIdentity{User: tok.User, Agent: tok.Agent}
 		}
 	}
-	return GetCallerIdentity()
+	if id.Agent == "" {
+		id.Agent = clientName(request)
+	}
+	return id
+}
+
+// clientName is the name the MCP client reported for itself: from the
+// initialize handshake, or from the request's _meta when the client speaks
+// the stateless protocol and sends no handshake. "" when neither has one.
+func clientName(request *mcp.CallToolRequest) string {
+	if request == nil {
+		return ""
+	}
+	if request.Session != nil {
+		if p := request.Session.InitializeParams(); p != nil && p.ClientInfo != nil && p.ClientInfo.Name != "" {
+			return p.ClientInfo.Name
+		}
+	}
+	if request.Params != nil {
+		if info, ok := request.Params.GetMeta()[mcp.MetaKeyClientInfo].(map[string]any); ok {
+			if name, _ := info["name"].(string); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // testQALLMHook lets tests substitute the QA LLM resolution without

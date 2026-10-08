@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -232,7 +233,7 @@ func newShareScanCmd() *cobra.Command {
 				sinceT = t
 			}
 			res, err := staging.Scan(root, projects.GetActiveDBPath(), getQALLM(getLLM()),
-				sinceT, project, getCallerUser(), os.Getenv("SHMEM_CALLER_AGENT"))
+				sinceT, project, getCallerUser(), caller.Agent())
 			if err != nil {
 				if quiet {
 					return nil // hook-spawned: never noisy, never fatal
@@ -301,7 +302,7 @@ func newShareDiscardCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := staging.Discard(projects.GetShmemRoot(), args[0],
-				getCallerUser(), os.Getenv("SHMEM_CALLER_AGENT")); err != nil {
+				getCallerUser(), caller.Agent()); err != nil {
 				return err
 			}
 			fmt.Printf("Discarded %s\n", args[0])

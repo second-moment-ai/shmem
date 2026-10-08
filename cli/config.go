@@ -11,6 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
@@ -199,8 +201,15 @@ func captureConfig() configSnapshot {
 	}
 	ca, caSrc := resolveEnv("SHMEM_CALLER_AGENT")
 	if ca == "" {
-		ca = "(unset)"
-		caSrc = "—"
+		var src caller.Source
+		ca, src = caller.Resolve("", os.Getenv)
+		caSrc = string(src)
+		if src == caller.FromDefault {
+			caSrc = "default (no agent detected)"
+		}
+	}
+	if config.LegacyCallerAgentIgnored() {
+		caSrc += "; ignoring SHMEM_CALLER_AGENT=" + caller.LegacyEnvDefault + " in ~/.shmem/.env (an old init default)"
 	}
 	snap.Caller = []configValue{
 		{Key: "user", Value: cu, Source: cuSrc},

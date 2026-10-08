@@ -1,0 +1,36 @@
+package caller
+
+import "testing"
+
+func env(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestResolve(t *testing.T) {
+	cases := []struct {
+		name   string
+		flag   string
+		env    map[string]string
+		want   string
+		source Source
+	}{
+		{"flag wins", "hook-agent", map[string]string{"SHMEM_CALLER_AGENT": "x", "CLAUDECODE": "1"}, "hook-agent", FromFlag},
+		{"explicit env beats detection", "", map[string]string{"SHMEM_CALLER_AGENT": "my-agent", "CLAUDECODE": "1"}, "my-agent", FromEnv},
+		{"claude code by CLAUDECODE", "", map[string]string{"CLAUDECODE": "1"}, ClaudeCode, FromDetected},
+		{"claude code by AI_AGENT", "", map[string]string{"AI_AGENT": "claude-code_2-1-280_agent"}, ClaudeCode, FromDetected},
+		{"codex by thread id", "", map[string]string{"CODEX_THREAD_ID": "t"}, Codex, FromDetected},
+		{"codex by session id", "", map[string]string{"CODEX_SESSION_ID": "s"}, Codex, FromDetected},
+		{"codex inside claude code is codex", "", map[string]string{"CLAUDECODE": "1", "AI_AGENT": "claude-code_x", "CODEX_THREAD_ID": "t"}, Codex, FromDetected},
+		{"CLAUDECODE other than 1 isn't claude code", "", map[string]string{"CLAUDECODE": "0"}, CLI, FromDefault},
+		{"unrelated AI_AGENT isn't claude code", "", map[string]string{"AI_AGENT": "other-agent"}, CLI, FromDefault},
+		{"terminal", "", map[string]string{}, CLI, FromDefault},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, src := Resolve(c.flag, env(c.env))
+			if got != c.want || src != c.source {
+				t.Fatalf("Resolve = (%q, %q), want (%q, %q)", got, src, c.want, c.source)
+			}
+		})
+	}
+}

@@ -150,7 +150,7 @@ func writeGeminiHooks(shmemCmd string) error {
 //
 // callerAgent is baked into the hook command (typically "gemini-cli")
 // so facts captured here get the right caller_agent label even when
-// SHMEM_CALLER_AGENT in ~/.shmem/.env points elsewhere. Pass "" to
+// SHMEM_CALLER_AGENT points elsewhere. Pass "" to
 // write hook commands without the flag.
 func mergeGeminiHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent string) map[string]any {
 	if existing == nil {
