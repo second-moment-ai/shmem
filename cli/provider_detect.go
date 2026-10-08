@@ -59,8 +59,7 @@ Pick one option below and re-run ` + "`shmem install --auto`" + `:
      Re-run ` + "`shmem install --auto`" + `.
 
   C. Hosted shmem (no local LLM needed):
-       Contact hello@secondmoment.ai for a SHMEM_API_KEY, then:
-       echo 'SHMEM_API_KEY=sk-shm-...' >> ~/.shmem/.env
+       Contact hello@secondmoment.ai for an access token, then:
        shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-shm-...
      Re-run ` + "`shmem install --auto`" + `.
 

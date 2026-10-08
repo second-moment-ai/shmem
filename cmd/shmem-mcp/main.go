@@ -5,7 +5,9 @@
 //	shmem-mcp                                          # STDIO transport (default)
 //	shmem-mcp --transport streamable-http              # HTTP transport
 //	shmem-mcp --transport sse --port 9000              # SSE on custom port
-//	SHMEM_API_KEY=secret shmem-mcp --transport streamable-http  # HTTP with auth
+//
+// HTTP auth: per-key bearer tokens from <SHMEM_ROOT>/keys.json when it
+// exists, and per-user OIDC login when SHMEM_OAUTH_ISSUER is set.
 //
 // Environment variables:
 //
@@ -18,18 +20,23 @@
 //	ANTHROPIC_API_KEY    — For anthropic provider
 //	SHMEM_CALLER_USER    — Caller identity: user
 //	SHMEM_CALLER_AGENT   — Caller identity: agent
-//	SHMEM_API_KEY        — Bearer token for HTTP transports (optional)
+//	SHMEM_OAUTH_ISSUER   — OIDC issuer; enables per-user login on HTTP transports
+//	SHMEM_SERVER_DOMAIN  — Public host (shmem.example.com); MCP is at https://<host>/mcp
+//	SHMEM_API_KEY        — Deprecated: one shared bearer token; use keys.json
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -112,15 +119,15 @@ func main() {
 
 	// HTTP transports (sse or streamable-http)
 	apiKey := os.Getenv("SHMEM_API_KEY")
-	keysFile := os.Getenv("SHMEM_KEYS_FILE")
-	if keysFile == "" {
-		// Default: ~/.shmem/keys.json
+	shmemRoot := os.Getenv("SHMEM_ROOT")
+	if shmemRoot == "" {
 		if home, err := os.UserHomeDir(); err == nil {
-			candidate := home + "/.shmem/keys.json"
-			if _, err := os.Stat(candidate); err == nil {
-				keysFile = candidate
-			}
+			shmemRoot = filepath.Join(home, ".shmem")
 		}
+	}
+	keysFile, err := keysFilePath(shmemRoot)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	// Pre-set the shmem root for multi-user servers, so cross-user
@@ -129,12 +136,6 @@ func main() {
 	// roots. The keys.json read and userRegistry rebuild happen inside
 	// NewHTTPHandler, so nothing is loaded twice here.
 	if _, oidcOn := oidcauth.ConfigFromEnv(); keysFile != "" || oidcOn {
-		shmemRoot := os.Getenv("SHMEM_ROOT")
-		if shmemRoot == "" {
-			if home, err := os.UserHomeDir(); err == nil {
-				shmemRoot = home + "/.shmem"
-			}
-		}
 		mcpserver.SetServerRoot(shmemRoot)
 	}
 
@@ -157,4 +158,27 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server error: %v", err)
 	}
+}
+
+// keysFilePath returns the keys file to load: <root>/keys.json when it
+// exists, else "". An existing file that can't be stat'd is still
+// returned, so the load fails loudly and the server refuses requests
+// instead of quietly running without per-key auth.
+//
+// SHMEM_KEYS_FILE used to name the file; the root now decides it. A
+// leftover value pointing at the same file only earns a warning. One
+// pointing anywhere else is fatal: ignoring it could leave a server
+// that relied on it running with no auth at all.
+func keysFilePath(root string) (string, error) {
+	path := filepath.Join(root, "keys.json")
+	if legacy := os.Getenv("SHMEM_KEYS_FILE"); legacy != "" {
+		if filepath.Clean(legacy) != path {
+			return "", fmt.Errorf("SHMEM_KEYS_FILE is no longer supported: the keys file is always <root>/keys.json (%s). Move %s there, or set SHMEM_ROOT to its directory, then unset SHMEM_KEYS_FILE", path, legacy)
+		}
+		log.Printf("SHMEM_KEYS_FILE is no longer needed (the keys file is always %s); unset it", path)
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return path, nil
 }

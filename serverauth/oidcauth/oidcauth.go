@@ -8,8 +8,8 @@
 // Validation, per the MCP resource-server requirements:
 //   - signature against the issuer's JWKS (fetched and cached),
 //   - issuer match,
-//   - audience: the token's aud must name one of the configured
-//     audiences,
+//   - audience: the token's aud must name this server's MCP URL, the
+//     resource the client asked for at login (RFC 8707),
 //   - expiry.
 //
 // The email comes from the token's email claim when present, else
@@ -41,37 +41,47 @@ type Config struct {
 	// Issuer is the authorization server's issuer URL
 	// (SHMEM_OAUTH_ISSUER). Discovery, JWKS and userinfo hang off it.
 	Issuer string
-	// Audiences are the values accepted in a token's aud claim
-	// (SHMEM_OAUTH_AUDIENCE, comma-separated). Providers differ: some
-	// bind aud to the resource URL (RFC 8707), others to the OAuth
-	// client ID, so this is configured rather than assumed. Required.
-	Audiences []string
-	// Resource is this server's canonical MCP URL
-	// (SHMEM_OAUTH_RESOURCE), e.g. https://example.com/mcp, published in
-	// the Protected Resource Metadata so clients can discover the
-	// issuer. Required.
+	// Resource is this server's canonical MCP URL, e.g.
+	// https://example.com/mcp. It is published in the Protected
+	// Resource Metadata so clients can discover the issuer, and a
+	// token's aud must name it. ConfigFromEnv derives it from
+	// SHMEM_SERVER_DOMAIN.
 	Resource string
 }
 
 // ConfigFromEnv reads Config from the environment. ok is false when
-// SHMEM_OAUTH_ISSUER is unset, meaning OIDC is off.
+// SHMEM_OAUTH_ISSUER is unset, meaning OIDC is off. A malformed
+// SHMEM_SERVER_DOMAIN leaves Resource empty, which New reports.
 func ConfigFromEnv() (cfg Config, ok bool) {
 	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
-	cfg.Resource = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_RESOURCE"))
-	for _, a := range strings.Split(os.Getenv("SHMEM_OAUTH_AUDIENCE"), ",") {
-		if a = strings.TrimSpace(a); a != "" {
-			cfg.Audiences = append(cfg.Audiences, a)
-		}
-	}
+	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
 	return cfg, cfg.Issuer != ""
+}
+
+// PublicMCPURL turns SHMEM_SERVER_DOMAIN into the server's MCP URL:
+// "shmem.example.com" → "https://shmem.example.com/mcp". A value with a
+// scheme keeps it, for local testing over plain HTTP
+// ("http://localhost:8705" → "http://localhost:8705/mcp"). The server
+// answers MCP on any path; /mcp is the path clients are given.
+func PublicMCPURL(domain string) (string, error) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return "", fmt.Errorf("SHMEM_SERVER_DOMAIN is unset")
+	}
+	if !strings.Contains(domain, "://") {
+		domain = "https://" + domain
+	}
+	u, err := url.Parse(domain)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") ||
+		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", fmt.Errorf("SHMEM_SERVER_DOMAIN must be a host like shmem.example.com, got %q", strings.TrimSpace(domain))
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/mcp"}).String(), nil
 }
 
 func (c Config) validate() error {
 	if c.Issuer == "" {
 		return fmt.Errorf("oidc: SHMEM_OAUTH_ISSUER is required")
-	}
-	if len(c.Audiences) == 0 {
-		return fmt.Errorf("oidc: SHMEM_OAUTH_AUDIENCE is required; without it any token the issuer signs, for any client, would be accepted")
 	}
 	if _, err := metadataURL(c.Resource); err != nil {
 		return err
@@ -123,8 +133,8 @@ func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) 
 	return &Verifier{
 		cfg:      cfg,
 		provider: provider,
-		// go-oidc checks aud against a single client ID; audiences are
-		// a set here, so that check is skipped and done in Verify.
+		// go-oidc's audience check is framed as a client ID; the value
+		// here is the resource URL, so the check is done in Verify.
 		verifier: provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
 		accounts: accounts,
 		emails:   newEmailCache(emailCacheTTL),
@@ -155,12 +165,13 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 	return id, nil
 }
 
+// audienceOK reports whether the token was issued for this server: its
+// aud names our MCP URL. Without the check, a token the same issuer
+// minted for some other application would be accepted here.
 func (v *Verifier) audienceOK(aud []string) bool {
 	for _, got := range aud {
-		for _, want := range v.cfg.Audiences {
-			if got == want {
-				return true
-			}
+		if strings.TrimSuffix(got, "/") == v.cfg.Resource {
+			return true
 		}
 	}
 	return false
@@ -292,7 +303,7 @@ func (v *Verifier) MetadataHandler() http.Handler {
 func metadataURL(resource string) (string, error) {
 	u, err := url.Parse(resource)
 	if resource == "" || err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("oidc: SHMEM_OAUTH_RESOURCE must be this server's absolute MCP URL (e.g. https://example.com/mcp), got %q", resource)
+		return "", fmt.Errorf("oidc: SHMEM_SERVER_DOMAIN must be set to this server's public host (e.g. shmem.example.com)")
 	}
 	path := "/.well-known/oauth-protected-resource"
 	if p := strings.Trim(u.Path, "/"); p != "" {

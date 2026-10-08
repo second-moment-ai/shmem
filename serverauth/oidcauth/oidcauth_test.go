@@ -35,14 +35,14 @@ func (f *fakeAccounts) Resolve(_ context.Context, email string) (serverauth.Iden
 	return serverauth.Identity{User: "acct:" + email, Root: "/roots/" + email}, nil
 }
 
-const testAud = "client_test"
+// testAud is the resource URL a token must be issued for.
+const testAud = "https://memory.example.com/mcp"
 
 func newVerifier(t *testing.T, idp *oidctest.Issuer, accts Accounts) *Verifier {
 	t.Helper()
 	v, err := New(context.Background(), Config{
-		Issuer:    idp.URL,
-		Audiences: []string{"other_client", testAud},
-		Resource:  "https://memory.example.com/mcp",
+		Issuer:   idp.URL,
+		Resource: testAud,
 	}, accts)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -101,7 +101,7 @@ func TestVerify_Rejects(t *testing.T) {
 			"exp": time.Now().Add(-time.Hour).Unix(),
 		}),
 		"wrong audience": idp.Token(t, map[string]any{
-			"sub": "u", "aud": "someone_elses_client", "email": "x@example.com",
+			"sub": "u", "aud": "https://other-app.example.com/mcp", "email": "x@example.com",
 		}),
 		"wrong issuer": idp.Token(t, map[string]any{
 			"iss": "https://evil.example.com", "sub": "u", "aud": testAud, "email": "x@example.com",
@@ -201,10 +201,9 @@ func TestVerify_AccountsFailureIsNotInvalidToken(t *testing.T) {
 func TestNew_RequiresConfig(t *testing.T) {
 	idp := oidctest.New(t)
 	for name, cfg := range map[string]Config{
-		"no audience":       {Issuer: idp.URL, Resource: "https://m.example.com/mcp"},
-		"no resource":       {Issuer: idp.URL, Audiences: []string{testAud}},
-		"relative resource": {Issuer: idp.URL, Audiences: []string{testAud}, Resource: "/mcp"},
-		"no issuer":         {Audiences: []string{testAud}, Resource: "https://m.example.com/mcp"},
+		"no resource":       {Issuer: idp.URL},
+		"relative resource": {Issuer: idp.URL, Resource: "/mcp"},
+		"no issuer":         {Resource: "https://m.example.com/mcp"},
 	} {
 		if _, err := New(context.Background(), cfg, &fakeAccounts{}); err == nil {
 			t.Errorf("%s: New succeeded, want error", name)
@@ -218,11 +217,32 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Error("OIDC enabled with SHMEM_OAUTH_ISSUER unset")
 	}
 	t.Setenv("SHMEM_OAUTH_ISSUER", " https://issuer.example.com ")
-	t.Setenv("SHMEM_OAUTH_AUDIENCE", "a, b,,")
-	t.Setenv("SHMEM_OAUTH_RESOURCE", "https://m.example.com/mcp")
+	t.Setenv("SHMEM_SERVER_DOMAIN", "m.example.com")
 	cfg, ok := ConfigFromEnv()
-	if !ok || cfg.Issuer != "https://issuer.example.com" || strings.Join(cfg.Audiences, "|") != "a|b" {
+	if !ok || cfg.Issuer != "https://issuer.example.com" || cfg.Resource != "https://m.example.com/mcp" {
 		t.Errorf("ConfigFromEnv = %+v, %v", cfg, ok)
+	}
+}
+
+func TestPublicMCPURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"shmem.example.com":         "https://shmem.example.com/mcp",
+		" shmem.example.com ":       "https://shmem.example.com/mcp",
+		"shmem.example.com/":        "https://shmem.example.com/mcp",
+		"https://shmem.example.com": "https://shmem.example.com/mcp",
+		"http://localhost:8705":     "http://localhost:8705/mcp",
+		"shmem.example.com:8443":    "https://shmem.example.com:8443/mcp",
+	} {
+		if got, err := PublicMCPURL(in); err != nil || got != want {
+			t.Errorf("PublicMCPURL(%q) = (%q, %v), want %q", in, got, err, want)
+		}
+	}
+	// A domain, not a URL with a path: /mcp is implied, so an explicit
+	// path is more likely a mistake than an intent.
+	for _, bad := range []string{"", "shmem.example.com/mcp", "ftp://shmem.example.com", "https://", "https://u:p@shmem.example.com"} {
+		if got, err := PublicMCPURL(bad); err == nil {
+			t.Errorf("PublicMCPURL(%q) = %q, want error", bad, got)
+		}
 	}
 }
 

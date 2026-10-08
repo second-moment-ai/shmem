@@ -246,8 +246,9 @@ API keys go in `~/.shmem/.env` (loaded by both `shmem` and `shmem-mcp` on startu
 | `SHMEM_SHARING` | Sharing is opt-in: set to `on` to enable the sharing surfaces (CLI verbs, agent tools, ambient scans, notices); anything else leaves them all disabled. Once on, `SHMEM_SCAN=off` silences just the ambient scan while leaving the explicit verbs working. | off |
 | `SHMEM_CALLER_USER` | Caller identity: user (e.g., "you@yourmachine"). Stamped on facts. Belongs in `~/.shmem/.env` (where `shmem init` writes it), **not** in a committed `.mcp.json` — a hardcoded value there overrides every collaborator's own identity. | — |
 | `SHMEM_CALLER_AGENT` | Caller identity: agent (e.g., "claude-code"). Stamped on facts. | — |
-| `SHMEM_API_KEY` | Bearer token for HTTP transports; unauthenticated if no auth is configured | — |
-| `SHMEM_OAUTH_ISSUER` / `SHMEM_OAUTH_AUDIENCE` / `SHMEM_OAUTH_RESOURCE` | Per-user OIDC login on HTTP transports (`serverauth/oidcauth`); accounts provisioned on first login into `auth.db` (`SHMEM_AUTH_DB`) | — |
+| `SHMEM_OAUTH_ISSUER` | Per-user OIDC login on HTTP transports (`serverauth/oidcauth`); accounts provisioned on first login into `<root>/auth.db` | — |
+| `SHMEM_SERVER_DOMAIN` | The server's public host; MCP is at `https://<host>/mcp`, which OIDC tokens must be issued for. Required with an issuer | — |
+| `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports; use `<root>/keys.json`. Unauthenticated if no auth is configured | — |
 
 **Author stamp vs. account identity.** `SHMEM_CALLER_USER` is the *author
 stamp* (`caller_user`), routinely device-qualified (`you@yourmachine`). The
@@ -332,8 +333,8 @@ Examples:
 # STDIO (default, no auth needed — process-level isolation)
 shmem-mcp
 
-# Streamable HTTP with auth
-SHMEM_API_KEY=my-secret shmem-mcp --transport streamable-http
+# Streamable HTTP with per-key auth from ~/.shmem/keys.json
+shmem-mcp --transport streamable-http
 
 # SSE on custom port, no auth (dev mode, logs warning)
 shmem-mcp --transport sse --port 9000
@@ -350,7 +351,7 @@ shmem-mcp --transport sse --port 9000
 - **Fact size limit**: `AddMemory` rejects facts larger than 1MB.
 - **TOCTOU in project creation**: Uses atomic `os.Mkdir` instead of `Stat` + `MkdirAll`.
 - **Symlink following**: `DeleteProject` uses `os.Lstat` and refuses to delete symlinked projects.
-- **Auth on HTTP transports**: Bearer token auth via `SHMEM_API_KEY` or `keys.json` with constant-time comparison, and optional OIDC access tokens (signature, issuer, audience, expiry, verified email). Configured auth that fails to load refuses all requests rather than running open.
+- **Auth on HTTP transports**: Bearer token auth via `keys.json` (or the deprecated `SHMEM_API_KEY`) with constant-time comparison, and optional OIDC access tokens (signature, issuer, audience, expiry, verified email). Configured auth that fails to load refuses all requests rather than running open.
 
 ### Accepted risks
 

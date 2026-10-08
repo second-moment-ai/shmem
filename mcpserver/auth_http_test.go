@@ -16,8 +16,8 @@ import (
 )
 
 const (
+	testDomain   = "memory.example.com"
 	testResource = "https://memory.example.com/mcp"
-	testAudience = "client_test"
 )
 
 // authHTTPServer starts NewHTTPHandler over a fresh server root. With
@@ -40,8 +40,7 @@ func authHTTPServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile
 	t.Setenv("SHMEM_OAUTH_ISSUER", "")
 	if iss != nil {
 		t.Setenv("SHMEM_OAUTH_ISSUER", iss.URL)
-		t.Setenv("SHMEM_OAUTH_AUDIENCE", testAudience)
-		t.Setenv("SHMEM_OAUTH_RESOURCE", testResource)
+		t.Setenv("SHMEM_SERVER_DOMAIN", testDomain)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -110,7 +109,7 @@ func TestHTTPAuth_KeysAndOIDCTogether(t *testing.T) {
 
 	// An OIDC token is accepted, and its first use provisions an
 	// account that cross-user resolution can see at once.
-	tok := iss.Token(t, map[string]any{"sub": "u1", "aud": testAudience, "email": "dana@example.com"})
+	tok := iss.Token(t, map[string]any{"sub": "u1", "aud": testResource, "email": "dana@example.com"})
 	if resp := initialize(t, srv, tok); resp.StatusCode != http.StatusOK {
 		t.Fatalf("OIDC token: status %d, want 200", resp.StatusCode)
 	}
@@ -123,7 +122,7 @@ func TestHTTPAuth_KeysAndOIDCTogether(t *testing.T) {
 	}
 
 	// A token for some other client is refused.
-	wrong := iss.Token(t, map[string]any{"sub": "u2", "aud": "other_client", "email": "eve@example.com"})
+	wrong := iss.Token(t, map[string]any{"sub": "u2", "aud": "https://other-app.example.com/mcp", "email": "eve@example.com"})
 	if resp := initialize(t, srv, wrong); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("wrong-audience token: status %d, want 401", resp.StatusCode)
 	}

@@ -1710,7 +1710,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	if len(verifiers) == 0 && apiKey != "" {
 		configured = true
 		verifiers = append(verifiers, staticKeyVerifier(apiKey))
-		log.Printf("Bearer token auth enabled")
+		log.Printf("Bearer token auth enabled. DEPRECATED: SHMEM_API_KEY will be removed; put the key in keys.json under the server root instead, with the identity it should map to")
 	}
 
 	if cfg, ok := oidcauth.ConfigFromEnv(); ok {
@@ -1727,7 +1727,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 			for _, p := range ov.MetadataPaths() {
 				metadata[p] = ov.MetadataHandler()
 			}
-			log.Printf("OIDC auth enabled: issuer=%s audiences=%v", cfg.Issuer, cfg.Audiences)
+			log.Printf("OIDC auth enabled: issuer=%s resource=%s", cfg.Issuer, cfg.Resource)
 		}
 	}
 
@@ -1744,17 +1744,13 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 }
 
 // setupOIDC opens the account database and performs OIDC discovery.
-// The database lives at SHMEM_AUTH_DB, else <server root>/auth.db, and
-// new accounts' data roots under <server root>/users.
+// The database is <server root>/auth.db, and new accounts' data roots
+// go under <server root>/users.
 func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *accountdb.DB, error) {
 	if serverRoot == "" {
 		return nil, nil, fmt.Errorf("server root not set; cannot place auth.db or user data")
 	}
-	dbPath := strings.TrimSpace(os.Getenv("SHMEM_AUTH_DB"))
-	if dbPath == "" {
-		dbPath = filepath.Join(serverRoot, "auth.db")
-	}
-	accounts, err := accountdb.Open(dbPath, filepath.Join(serverRoot, "users"))
+	accounts, err := accountdb.Open(filepath.Join(serverRoot, "auth.db"), filepath.Join(serverRoot, "users"))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1788,8 +1784,8 @@ func withPublicEndpoints(h http.Handler, version string, public map[string]http.
 }
 
 // staticKeyVerifier accepts the single shared SHMEM_API_KEY. Every
-// caller gets the identity from SHMEM_CALLER_USER/AGENT, for backward
-// compatibility.
+// caller gets the identity from SHMEM_CALLER_USER/AGENT. Deprecated: a
+// one-entry keys.json does the same job with the identity in the file.
 func staticKeyVerifier(apiKey string) serverauth.Verifier {
 	return serverauth.StaticKey(apiKey, serverauth.Identity{
 		User:  os.Getenv("SHMEM_CALLER_USER"),
