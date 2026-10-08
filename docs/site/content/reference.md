@@ -873,12 +873,9 @@ developer's identity on every collaborator's facts.
 Long-lived HTTP. Used for shared team servers and remote/hosted deploys.
 
 ```bash
-# Single-user HTTP with bearer token
-SHMEM_API_KEY=my-secret shmem-mcp --transport streamable-http --port 8705
-
-# Multi-user HTTP with per-user keys
+# HTTP with per-key bearer tokens
 shmem-mcp --transport streamable-http --port 8705
-#   reads ~/.shmem/keys.json (override with SHMEM_KEYS_FILE)
+#   reads keys.json from the root: ~/.shmem/keys.json, or $SHMEM_ROOT/keys.json
 ```
 
 | Flag | Description | Default |
@@ -887,7 +884,7 @@ shmem-mcp --transport streamable-http --port 8705
 | `--host` | Bind address (HTTP transports) | `127.0.0.1` |
 | `--port` | Bind port (HTTP transports) | `8705` |
 
-**Multi-user keys.json**:
+**keys.json** (one entry is enough for a single user):
 
 ```json
 {
@@ -899,6 +896,23 @@ shmem-mcp --transport streamable-http --port 8705
 ```
 
 The server stamps facts with the authenticated caller — callers cannot impersonate each other.
+
+The keys file is always `keys.json` in the root; `SHMEM_KEYS_FILE` is no longer read. A leftover `SHMEM_KEYS_FILE` naming any other file stops the server at startup, rather than leaving it to run without the keys it was pointed at.
+
+If any auth is configured but none of it loads (for example, an unreadable `keys.json` and no other provider), the server refuses every request rather than run unauthenticated.
+
+**Per-user login (OIDC)**: set `SHMEM_OAUTH_ISSUER` and `shmem-mcp` also accepts OAuth access tokens from that OpenID Connect provider, so MCP clients that support OAuth (such as Claude Desktop connectors) can log each person in as themselves. The provider runs the login; `shmem-mcp` validates the token's signature, issuer, audience, and expiry, and takes the caller's verified email from the token or the provider's userinfo endpoint. SAML identity providers work through any OIDC broker in front of them.
+
+```bash
+SHMEM_OAUTH_ISSUER=https://auth.example.com \
+SHMEM_SERVER_DOMAIN=shmem.example.com \
+shmem-mcp --transport streamable-http --port 8705
+```
+
+- A caller's first login creates an account in `auth.db` under the server root: the account id is the email, and a new data root is made under `users/`. Roots never move and are never shared between accounts.
+- `SHMEM_SERVER_DOMAIN` is the server's public host. MCP clients are given `https://<host>/mcp`, and a token is accepted only if it was issued for that URL (its `aud`), so tokens the same provider issues for other applications are refused.
+- `keys.json` keeps working alongside OIDC, and is tried first.
+- Unauthenticated requests get a 401 whose `WWW-Authenticate` header points at the Protected Resource Metadata (RFC 9728), served without auth at `/.well-known/oauth-protected-resource` and its path-suffixed form (`.../oauth-protected-resource/mcp`). A reverse proxy in front of `shmem-mcp` must pass both through unauthenticated.
 
 Client side (`.mcp.json`):
 
@@ -978,8 +992,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 |----------|-------------|---------|
 | `SHMEM_CALLER_USER` | Caller user identity (stamped on facts) | — |
 | `SHMEM_CALLER_AGENT` | Caller agent identity | — |
-| `SHMEM_API_KEY` | Bearer token for HTTP transports (single-user) | — |
-| `SHMEM_KEYS_FILE` | Path to multi-user keys file | `~/.shmem/keys.json` |
+| `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports, every caller getting `SHMEM_CALLER_USER`'s identity. Use a one-entry `keys.json` | — |
+| `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
+| `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
 
 ### Incognito mode
 

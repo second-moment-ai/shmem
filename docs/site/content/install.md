@@ -248,7 +248,7 @@ If you take B, three things bite in practice:
 
 ```bash
 curl -sS -X POST http://host.docker.internal:8705/mcp \
-  -H "Authorization: Bearer $SHMEM_API_KEY" \
+  -H "Authorization: Bearer <your token from keys.json>" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}'

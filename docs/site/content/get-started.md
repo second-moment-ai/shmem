@@ -197,7 +197,7 @@ shmem needs an LLM for QA synthesis (generating grounded answers). `shmem init` 
 
 - **A. Free local inference** — `brew install ollama && ollama pull qwen2.5:1.5b` (or `curl -fsSL https://ollama.com/install.sh | sh` on Linux). Re-run `shmem install --auto` after.
 - **B. Anthropic API key** (best quality) — get one at [console.anthropic.com](https://console.anthropic.com), then `echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.shmem/.env`.
-- **C. Hosted shmem** — email [hello@secondmoment.ai](mailto:hello@secondmoment.ai) for a `SHMEM_API_KEY`, then `shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-shm-...`.
+- **C. Hosted shmem** — email [hello@secondmoment.ai](mailto:hello@secondmoment.ai) for an access token, then `shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-shm-...`.
 
 Capture (every conversation saved automatically) is still functional without a provider; only `shmem ask` requires one.
 
@@ -444,7 +444,7 @@ export SHMEM_PROJECT=team-backend
 
 ### 2. Create API keys
 
-`~/.shmem/keys.json` on the server:
+`keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`):
 
 ```json
 {

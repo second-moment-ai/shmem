@@ -1,0 +1,355 @@
+// Package oidcauth is a serverauth provider for OAuth 2.1 access tokens
+// issued by an OpenID Connect provider. With it, shmem-mcp acts as the
+// resource server in MCP's authorization flow: a separate authorization
+// server (any OIDC provider, or a broker in front of a SAML IdP) runs
+// the browser login and issues tokens, and shmem-mcp only validates
+// them and maps the caller's verified email to an account.
+//
+// Validation, per the MCP resource-server requirements:
+//   - signature against the issuer's JWKS (fetched and cached),
+//   - issuer match,
+//   - audience: the token's aud must name this server's MCP URL, the
+//     resource the client asked for at login (RFC 8707),
+//   - expiry.
+//
+// The email comes from the token's email claim when present, else
+// from the issuer's userinfo endpoint (cached briefly). An email the
+// provider marks unverified is refused.
+package oidcauth
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"golang.org/x/oauth2"
+
+	"github.com/second-moment-ai/shmem/serverauth"
+)
+
+// Config configures the verifier. OIDC is enabled iff Issuer is set.
+type Config struct {
+	// Issuer is the authorization server's issuer URL
+	// (SHMEM_OAUTH_ISSUER). Discovery, JWKS and userinfo hang off it.
+	Issuer string
+	// Resource is this server's canonical MCP URL, e.g.
+	// https://example.com/mcp. It is published in the Protected
+	// Resource Metadata so clients can discover the issuer, and a
+	// token's aud must name it. ConfigFromEnv derives it from
+	// SHMEM_SERVER_DOMAIN.
+	Resource string
+}
+
+// ConfigFromEnv reads Config from the environment. ok is false when
+// SHMEM_OAUTH_ISSUER is unset, meaning OIDC is off. A malformed
+// SHMEM_SERVER_DOMAIN leaves Resource empty, which New reports.
+func ConfigFromEnv() (cfg Config, ok bool) {
+	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
+	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
+	return cfg, cfg.Issuer != ""
+}
+
+// PublicMCPURL turns SHMEM_SERVER_DOMAIN into the server's MCP URL:
+// "shmem.example.com" → "https://shmem.example.com/mcp". A value with a
+// scheme keeps it, for local testing over plain HTTP
+// ("http://localhost:8705" → "http://localhost:8705/mcp"). The server
+// answers MCP on any path; /mcp is the path clients are given.
+func PublicMCPURL(domain string) (string, error) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return "", fmt.Errorf("SHMEM_SERVER_DOMAIN is unset")
+	}
+	if !strings.Contains(domain, "://") {
+		domain = "https://" + domain
+	}
+	u, err := url.Parse(domain)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") ||
+		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", fmt.Errorf("SHMEM_SERVER_DOMAIN must be a host like shmem.example.com, got %q", strings.TrimSpace(domain))
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/mcp"}).String(), nil
+}
+
+func (c Config) validate() error {
+	if c.Issuer == "" {
+		return fmt.Errorf("oidc: SHMEM_OAUTH_ISSUER is required")
+	}
+	if _, err := metadataURL(c.Resource); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Accounts maps a verified email to a shmem identity, provisioning an
+// account on first sight if the implementation does that.
+// accountdb.DB is the implementation shipped with shmem.
+type Accounts interface {
+	Resolve(ctx context.Context, email string) (serverauth.Identity, error)
+}
+
+// Verifier validates OIDC access tokens. It is a serverauth.Verifier.
+type Verifier struct {
+	cfg      Config
+	provider *oidc.Provider
+	verifier *oidc.IDTokenVerifier
+	accounts Accounts
+	emails   *emailCache
+}
+
+var _ serverauth.Verifier = (*Verifier)(nil)
+
+// httpTimeout bounds every call to the issuer: discovery, JWKS
+// fetches, and userinfo. A slow or silent issuer must cost a request a
+// bounded wait, and must not hold the server's startup hostage.
+const httpTimeout = 10 * time.Second
+
+// New performs OIDC discovery against cfg.Issuer and returns a
+// Verifier. Discovery happens here, not on the first request, so a
+// misconfigured issuer fails at startup.
+func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	// go-oidc takes its HTTP client from the context, and the provider
+	// keeps that client for JWKS and userinfo calls; it ignores the
+	// context's cancellation after discovery, so the timeout below
+	// bounds discovery alone.
+	ctx = oidc.ClientContext(ctx, &http.Client{Timeout: httpTimeout})
+	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
+	defer cancel()
+	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("oidc discovery for %s: %w", cfg.Issuer, err)
+	}
+	return &Verifier{
+		cfg:      cfg,
+		provider: provider,
+		// go-oidc's audience check is framed as a client ID; the value
+		// here is the resource URL, so the check is done in Verify.
+		verifier: provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
+		accounts: accounts,
+		emails:   newEmailCache(emailCacheTTL),
+	}, nil
+}
+
+// Verify implements serverauth.Verifier.
+func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identity, error) {
+	tok, err := v.verifier.Verify(ctx, token)
+	if err != nil {
+		// Not a valid token from this issuer, or not a JWT at all (a
+		// static key reaches here when it misses the keys.json set).
+		// go-oidc's message names the failed check and never the token.
+		return serverauth.Identity{}, fmt.Errorf("%w: %v", serverauth.ErrInvalidToken, err)
+	}
+	if !v.audienceOK(tok.Audience) {
+		return serverauth.Identity{}, fmt.Errorf("%w: audience %v not accepted", serverauth.ErrInvalidToken, tok.Audience)
+	}
+
+	email, err := v.email(ctx, tok, token)
+	if err != nil {
+		return serverauth.Identity{}, err
+	}
+	id, err := v.accounts.Resolve(ctx, email)
+	if err != nil {
+		return serverauth.Identity{}, fmt.Errorf("oidc: resolve account for sub %s: %w", tok.Subject, err)
+	}
+	return id, nil
+}
+
+// audienceOK reports whether the token was issued for this server: its
+// aud names our MCP URL. Without the check, a token the same issuer
+// minted for some other application would be accepted here.
+func (v *Verifier) audienceOK(aud []string) bool {
+	for _, got := range aud {
+		if strings.TrimSuffix(got, "/") == v.cfg.Resource {
+			return true
+		}
+	}
+	return false
+}
+
+// emailClaims are the claims read from either the access token or the
+// userinfo response. EmailVerified is a pointer so "absent" is
+// distinguishable from "false".
+type emailClaims struct {
+	Email         string    `json:"email"`
+	EmailVerified *flexBool `json:"email_verified"`
+}
+
+// flexBool decodes a JSON boolean, or a string "true"/"false": some
+// providers send email_verified as a string, and a strict bool would
+// fail the whole claim set for every token they issue.
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	switch t := v.(type) {
+	case bool:
+		*b = flexBool(t)
+	case string:
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "true":
+			*b = true
+		case "false":
+			*b = false
+		default:
+			return fmt.Errorf("email_verified: unrecognized value %q", t)
+		}
+	default:
+		return fmt.Errorf("email_verified: unexpected %T", v)
+	}
+	return nil
+}
+
+func (c emailClaims) check() (string, error) {
+	email := strings.TrimSpace(c.Email)
+	if email == "" {
+		return "", nil
+	}
+	// An unverified email is trivially spoofable and must never reach
+	// an account. The address itself stays out of the error, which
+	// ends up in the server log.
+	if c.EmailVerified != nil && !bool(*c.EmailVerified) {
+		return "", fmt.Errorf("%w: email not verified", serverauth.ErrInvalidToken)
+	}
+	return email, nil
+}
+
+// email returns the caller's verified email: from the token's claims,
+// else from userinfo (some providers keep it out of access tokens).
+func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (string, error) {
+	var claims emailClaims
+	if err := tok.Claims(&claims); err != nil {
+		return "", fmt.Errorf("%w: email claims: %v", serverauth.ErrInvalidToken, err)
+	}
+	if email, err := claims.check(); err != nil || email != "" {
+		return email, err
+	}
+
+	if email := v.emails.get(tok.Subject); email != "" {
+		return email, nil
+	}
+	ui, err := v.provider.UserInfo(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: raw, TokenType: "Bearer"}))
+	if err != nil {
+		return "", fmt.Errorf("oidc: userinfo for sub %s: %w", tok.Subject, err)
+	}
+	var uiClaims emailClaims
+	if err := ui.Claims(&uiClaims); err != nil {
+		return "", fmt.Errorf("oidc: userinfo claims for sub %s: %w", tok.Subject, err)
+	}
+	email, err := uiClaims.check()
+	if err != nil {
+		return "", err
+	}
+	if email == "" {
+		return "", fmt.Errorf("%w: no email for sub %s in token or userinfo", serverauth.ErrInvalidToken, tok.Subject)
+	}
+	v.emails.put(tok.Subject, email)
+	return email, nil
+}
+
+// BearerOptions returns the bearer middleware options that make a 401
+// point clients at this server's Protected Resource Metadata.
+func (v *Verifier) BearerOptions() *auth.RequireBearerTokenOptions {
+	u, _ := metadataURL(v.cfg.Resource) // validated in New
+	return &auth.RequireBearerTokenOptions{
+		ResourceMetadataURL: u,
+		// Tolerance for clock drift between this server and the issuer.
+		ClockSkew: time.Minute,
+	}
+}
+
+// MetadataPaths are the paths the Protected Resource Metadata is served
+// at. RFC 9728 §3 inserts the resource's path after the well-known
+// segment (https://host/mcp → /.well-known/oauth-protected-resource/mcp);
+// the bare path is served too for clients that don't.
+func (v *Verifier) MetadataPaths() []string {
+	paths := []string{"/.well-known/oauth-protected-resource"}
+	if u, err := url.Parse(v.cfg.Resource); err == nil {
+		if p := strings.Trim(u.Path, "/"); p != "" {
+			paths = append(paths, "/.well-known/oauth-protected-resource/"+p)
+		}
+	}
+	return paths
+}
+
+// MetadataHandler serves the Protected Resource Metadata (RFC 9728)
+// document, which tells an MCP client where to log in. It must be
+// reachable without authentication.
+func (v *Verifier) MetadataHandler() http.Handler {
+	return auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+		Resource:               v.cfg.Resource,
+		AuthorizationServers:   []string{v.cfg.Issuer},
+		ScopesSupported:        []string{"openid", "email", "profile"},
+		BearerMethodsSupported: []string{"header"},
+		ResourceName:           "shmem",
+	})
+}
+
+// metadataURL is the absolute URL of the Protected Resource Metadata
+// for resource, per RFC 9728 §3.
+func metadataURL(resource string) (string, error) {
+	u, err := url.Parse(resource)
+	if resource == "" || err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("oidc: SHMEM_SERVER_DOMAIN must be set to this server's public host (e.g. shmem.example.com)")
+	}
+	path := "/.well-known/oauth-protected-resource"
+	if p := strings.Trim(u.Path, "/"); p != "" {
+		path += "/" + p
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: path}).String(), nil
+}
+
+// emailCacheTTL bounds how long a subject → email lookup from userinfo
+// is reused, keeping userinfo off the per-request path.
+const emailCacheTTL = 5 * time.Minute
+
+type emailCache struct {
+	mu  sync.Mutex
+	ttl time.Duration
+	m   map[string]emailEntry
+}
+
+type emailEntry struct {
+	email  string
+	expiry time.Time
+}
+
+func newEmailCache(ttl time.Duration) *emailCache {
+	return &emailCache{ttl: ttl, m: make(map[string]emailEntry)}
+}
+
+func (c *emailCache) get(sub string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[sub]
+	if !ok {
+		return ""
+	}
+	if time.Now().After(e.expiry) {
+		delete(c.m, sub)
+		return ""
+	}
+	return e.email
+}
+
+func (c *emailCache) put(sub, email string) {
+	if sub == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m[sub] = emailEntry{email: email, expiry: time.Now().Add(c.ttl)}
+}

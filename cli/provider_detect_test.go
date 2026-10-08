@@ -51,7 +51,7 @@ func TestPrintProviderRequiredBlock_ContainsAllThreeOptions(t *testing.T) {
 		"ollama.com/install.sh",
 		"ANTHROPIC_API_KEY",
 		"console.anthropic.com",
-		"SHMEM_API_KEY",
+		"--token sk-shm-",
 		"hello@secondmoment.ai",
 		"shmem remote add origin",
 	} {

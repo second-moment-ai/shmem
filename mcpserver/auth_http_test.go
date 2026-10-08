@@ -1,0 +1,150 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
+)
+
+const (
+	testDomain   = "memory.example.com"
+	testResource = "https://memory.example.com/mcp"
+)
+
+// authHTTPServer starts NewHTTPHandler over a fresh server root. With
+// iss non-nil, OIDC is enabled against it.
+func authHTTPServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.Entry) (*httptest.Server, string) {
+	t.Helper()
+	root := t.TempDir()
+	SetServerRoot(root)
+	userRegistry.Store(nil)
+	t.Cleanup(func() { userRegistry.Store(nil) })
+
+	keysPath := ""
+	if keys != nil {
+		keysPath = filepath.Join(root, "keys.json")
+		data, _ := json.Marshal(keysfile.File{Keys: keys})
+		if err := os.WriteFile(keysPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SHMEM_OAUTH_ISSUER", "")
+	if iss != nil {
+		t.Setenv("SHMEM_OAUTH_ISSUER", iss.URL)
+		t.Setenv("SHMEM_SERVER_DOMAIN", testDomain)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h := NewHTTPHandler(ctx, NewServer(llm.NewMockLLM(), "test", true), "streamable-http", "", keysPath, "test")
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv, root
+}
+
+// initialize sends an MCP initialize request with token and returns the
+// HTTP response.
+func initialize(t *testing.T, srv *httptest.Server, token string) *http.Response {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp
+}
+
+func TestHTTPAuth_KeysAndOIDCTogether(t *testing.T) {
+	iss := oidctest.New(t)
+	srv, root := authHTTPServer(t, iss, map[string]keysfile.Entry{
+		"sk-carol": {User: "carol", Root: "/data/carol"},
+	})
+
+	// No token: 401, pointing the client at the resource metadata.
+	resp := initialize(t, srv, "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token: status %d, want 401", resp.StatusCode)
+	}
+	if got := resp.Header.Get("WWW-Authenticate"); !strings.Contains(got,
+		`resource_metadata="https://memory.example.com/.well-known/oauth-protected-resource/mcp"`) {
+		t.Errorf("WWW-Authenticate = %q, want a resource_metadata pointer", got)
+	}
+
+	// The metadata itself is public.
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		r, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			AuthorizationServers []string `json:"authorization_servers"`
+		}
+		json.NewDecoder(r.Body).Decode(&doc)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || len(doc.AuthorizationServers) != 1 || doc.AuthorizationServers[0] != iss.URL {
+			t.Errorf("GET %s: status %d, doc %+v", path, r.StatusCode, doc)
+		}
+	}
+
+	// A keys.json token still works beside OIDC.
+	if resp := initialize(t, srv, "sk-carol"); resp.StatusCode != http.StatusOK {
+		t.Errorf("keys.json token: status %d, want 200", resp.StatusCode)
+	}
+
+	// An OIDC token is accepted, and its first use provisions an
+	// account that cross-user resolution can see at once.
+	tok := iss.Token(t, map[string]any{"sub": "u1", "aud": testResource, "email": "dana@example.com"})
+	if resp := initialize(t, srv, tok); resp.StatusCode != http.StatusOK {
+		t.Fatalf("OIDC token: status %d, want 200", resp.StatusCode)
+	}
+	ur := userRegistry.Load()
+	if got, want := ur.LookupRoot("dana@example.com"), filepath.Join(root, "users", "dana-example-com"); got != want {
+		t.Errorf("provisioned root = %q, want %q", got, want)
+	}
+	if got := ur.LookupRoot("carol"); got != "/data/carol" {
+		t.Errorf("keys.json user dropped from registry after provisioning: carol → %q", got)
+	}
+
+	// A token for some other client is refused.
+	wrong := iss.Token(t, map[string]any{"sub": "u2", "aud": "https://other-app.example.com/mcp", "email": "eve@example.com"})
+	if resp := initialize(t, srv, wrong); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("wrong-audience token: status %d, want 401", resp.StatusCode)
+	}
+}
+
+// Configured auth that fails to come up must refuse requests, never
+// fall through to running without auth.
+func TestHTTPAuth_FailsClosed(t *testing.T) {
+	root := t.TempDir()
+	SetServerRoot(root)
+	t.Setenv("SHMEM_OAUTH_ISSUER", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := NewHTTPHandler(ctx, NewServer(llm.NewMockLLM(), "test", true), "streamable-http", "",
+		filepath.Join(root, "missing-keys.json"), "test")
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	if resp := initialize(t, srv, ""); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unloadable keys file: status %d, want 401", resp.StatusCode)
+	}
+	if resp := initialize(t, srv, "anything"); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unloadable keys file, some token: status %d, want 401", resp.StatusCode)
+	}
+}

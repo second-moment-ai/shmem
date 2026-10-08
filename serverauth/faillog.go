@@ -34,13 +34,18 @@ var authFailures authFailureLogger
 //
 // The token is never logged, not even truncated — a prefix is enough to
 // confirm a guess. What an operator needs is that it happened, from
-// where, and which of the two very different causes it was: an absent
-// token usually means a client that was never configured, while a wrong
-// one means a key mismatch or something rewriting the header in flight.
-func logAuthFailure(r *http.Request, token string) {
+// where, and why: an absent token usually means a client that was never
+// configured, while a wrong one means a key mismatch or something
+// rewriting the header in flight. When the verifier says more than
+// "invalid token" (an expired OIDC token, a forged signature, an
+// unverified email), that reason is logged too; verifiers must keep
+// tokens and personal data out of their error text.
+func logAuthFailure(r *http.Request, token string, err error) {
 	reason := "invalid token"
 	if strings.TrimSpace(token) == "" {
 		reason = "no bearer token"
+	} else if err != nil && err != ErrInvalidToken {
+		reason = err.Error()
 	}
 
 	peer, path := "unknown", "unknown"

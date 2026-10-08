@@ -146,7 +146,7 @@ For clients without shell access (Claude Desktop, Cursor) or for remote/team dep
 API keys go in `~/.shmem/.env`, not in `.mcp.json`. Caller identity
 (`SHMEM_CALLER_USER`) also lives in `~/.shmem/.env` — `shmem init` writes it
 there, so a committed `.mcp.json` doesn't stamp one developer's identity on
-everyone else's facts. For HTTP transports (`--transport sse` or `--transport streamable-http`) set `SHMEM_API_KEY` for bearer token auth. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
+everyone else's facts. For HTTP transports (`--transport sse` or `--transport streamable-http`), put bearer tokens in `keys.json` in the server's root, or set `SHMEM_OAUTH_ISSUER` for per-user login. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
 
 ## How it works
 
@@ -203,12 +203,13 @@ everyone else's facts. For HTTP transports (`--transport sse` or `--transport st
 | `SHMEM_OPENAI_API_KEY` | Alternative OpenAI key | — |
 | `GEMINI_API_KEY` | Google Gemini API key | — |
 | `SHMEM_GEMINI_API_KEY` | Alternative Gemini key | — |
-| `SHMEM_API_KEY` | Bearer token for HTTP transports | — |
-| `SHMEM_KEYS_FILE` | Path to multi-user keys file | `~/.shmem/keys.json` |
+| `SHMEM_OAUTH_ISSUER` | OIDC issuer; enables per-user login on HTTP transports | — |
+| `SHMEM_SERVER_DOMAIN` | The server's public host; MCP is served at `https://<host>/mcp`. Required with an issuer | — |
+| `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports. Use `keys.json` | — |
 | `SHMEM_CALLER_USER` | Caller identity (user) | — |
 | `SHMEM_CALLER_AGENT` | Caller identity (agent) | — |
 
-The MCP server supports three transports: `--transport stdio` (default), `--transport sse`, and `--transport streamable-http`. HTTP transports bind to `--host` / `--port` (default `127.0.0.1:8705`). Set `SHMEM_API_KEY` for bearer token auth on HTTP transports.
+The MCP server supports three transports: `--transport stdio` (default), `--transport sse`, and `--transport streamable-http`. HTTP transports bind to `--host` / `--port` (default `127.0.0.1:8705`). Bearer tokens for HTTP transports live in `<SHMEM_ROOT>/keys.json`.
 
 ## Development
 
