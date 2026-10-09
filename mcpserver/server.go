@@ -1037,7 +1037,7 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 // it deletes through the sharing layer, so a fact in a shared space is
 // retracted from every space the user can write — its audience drops
 // their copies — and in hosted mode the delete reaches the server root.
-func deleteLocal(scope RequestScope, factIDs []string) (string, error) {
+func deleteLocal(scope RequestScope, factIDs []string, agent string) (string, error) {
 	if len(factIDs) == 0 {
 		return "", fmt.Errorf("no fact IDs provided")
 	}
@@ -1046,6 +1046,7 @@ func deleteLocal(scope RequestScope, factIDs []string) (string, error) {
 		return "", err
 	}
 	p := sharing.NewPublisher()
+	p.ActorAgent = agent
 	p.DBPath = path
 	var res sharing.DeleteResult
 	err = withWriteLockScoped(scope, func() error {
@@ -1085,6 +1086,14 @@ func callerFromRequest(request *mcp.CallToolRequest) types.CallerIdentity {
 		id.Agent = clientName(request)
 	}
 	return id
+}
+
+// publisherFor is sharing.NewPublisher with the requesting client as the
+// actor agent, so share, unshare and retract events say which client acted.
+func publisherFor(request *mcp.CallToolRequest) sharing.Publisher {
+	p := sharing.NewPublisher()
+	p.ActorAgent = callerFromRequest(request).Agent
+	return p
 }
 
 // clientName is the name the MCP client reported for itself: from the
