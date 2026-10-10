@@ -1,6 +1,6 @@
 module github.com/second-moment-ai/shmem
 
-go 1.26.6
+go 1.26.9
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.61.0
@@ -71,7 +71,7 @@ require (
 	go.opentelemetry.io/otel/metric v1.44.0 // indirect
 	go.opentelemetry.io/otel/trace v1.44.0 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/net v0.59.0 // indirect
+	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/sync v0.23.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
