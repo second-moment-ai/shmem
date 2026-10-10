@@ -1741,6 +1741,43 @@ func (s *FactStore) RecentFacts(limit int, project string) ([]types.Fact, error)
 	return scanFacts(rows)
 }
 
+// LastLiveCapture returns the timestamp of the most recent fact that was
+// captured live rather than imported, and whether any such fact exists.
+//
+// The discriminator is the absence of the `imported_from` metadata key that
+// every importer stamps. It has to be absence-of-import rather than
+// presence-of-hook because an import writes a caller_agent too — the two are
+// indistinguishable by author, and telling them apart is the entire point.
+// `shmem import` sweeps the agent's own in-progress transcript, so a machine
+// whose hooks have never fired still answers questions correctly from imported
+// history; "can it answer?" cannot detect dead capture, and a fact count
+// cannot either, since both paths raise it.
+//
+// A direct `shmem add` also lands here, so this is evidence that the live
+// write path works, not proof that a hook fired. That is the right bar for a
+// status line: when it reports nothing live has ever arrived on a machine with
+// hooks registered, capture is dead.
+func (s *FactStore) LastLiveCapture() (time.Time, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var ts sql.NullString
+	err := s.db.QueryRow(
+		`SELECT MAX(timestamp) FROM facts
+		 WHERE json_extract(metadata, '$.imported_from') IS NULL`).Scan(&ts)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if !ts.Valid || ts.String == "" {
+		return time.Time{}, false, nil
+	}
+	parsed, err := parseTimestamp(ts.String)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return parsed, true, nil
+}
+
 // HourCount holds an hour-of-day, day-of-week, and fact count.
 type HourCount struct {
 	Hour      int `json:"hour"`

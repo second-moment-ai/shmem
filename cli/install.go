@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -297,6 +298,20 @@ type StatusJSON struct {
 	QAModel       string `json:"qa_model,omitempty"`
 	QAModelStatus string `json:"qa_model_status,omitempty"`
 	QAModelDetail string `json:"qa_model_detail,omitempty"`
+
+	// CaptureStatus reports whether the write path actually works, which
+	// ConfiguredHosts does not: that field only says a hook was written
+	// into a config file. A hook registered as a bare `shmem` fails to
+	// resolve in the agent's PATH and silently captures nothing, while
+	// imported history keeps every read answering normally. An agent
+	// reading this probe needs the difference.
+	//
+	// One of: working, at_risk, unproven, broken, not_configured.
+	CaptureStatus string `json:"capture_status,omitempty"`
+	CaptureDetail string `json:"capture_detail,omitempty"`
+	// LastLiveCapture is RFC 3339, and omitted when nothing has ever been
+	// captured live. Imported facts never set it.
+	LastLiveCapture string `json:"last_live_capture,omitempty"`
 }
 
 // emitStatusJSON gathers the lightweight install-state probe used by
@@ -343,6 +358,15 @@ func emitStatusJSON(version string, probe bool) error {
 		st.FactCount = fc
 	}
 
+	cwd, _ := os.Getwd()
+	lastLive, hasLive, _ := lastLiveCapture()
+	capture := assessCapture(cwd, lastLive, hasLive)
+	st.CaptureStatus = string(capture.State())
+	st.CaptureDetail = capture.Summary()
+	if hasLive {
+		st.LastLiveCapture = lastLive.UTC().Format(time.RFC3339)
+	}
+
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(st)
@@ -376,6 +400,22 @@ func detectConfiguredHosts() []string {
 // it for the install probe — an agent reading "fact_count: 0" knows
 // to suggest history import; "fact_count: 12000" knows the user's
 // already been using shmem and to skip directly to wiring its own host.
+// lastLiveCapture opens the unified DB and asks when something was last
+// captured live. Same best-effort contract as cheapFactCount: a probe should
+// report what it can rather than fail because the store is absent.
+func lastLiveCapture() (time.Time, bool, error) {
+	dbPath := projects.GetActiveDBPath()
+	if _, err := os.Stat(dbPath); err != nil {
+		return time.Time{}, false, nil
+	}
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer memDB.Close()
+	return memDB.Store.LastLiveCapture()
+}
+
 func cheapFactCount() (int, error) {
 	dbPath := projects.GetActiveDBPath()
 	if _, err := os.Stat(dbPath); err != nil {

@@ -133,32 +133,51 @@ func normalizeHost(in string) (string, error) {
 	}
 }
 
-// resolveBinaryPaths returns the paths to use for shmem and shmem-mcp.
-// If both binaries are on PATH, returns short names. Otherwise returns absolute paths.
+// resolveBinaryPaths returns the commands to write into an agent's hook and
+// MCP configuration for shmem and shmem-mcp. They are absolute paths whenever
+// the running binary's location can be determined, falling back to the bare
+// names only when it cannot.
+//
+// Absolute always, deliberately. A bare "shmem" is resolved against the PATH
+// of whatever process the agent spawns the hook from, which is not the PATH of
+// the shell that ran `shmem init`. Installers drop the binary in ~/.local/bin
+// and export it from a shell profile; an agent's hook subprocess generally
+// never sources that profile. The hook then fails before any shmem code runs,
+// so nothing is in a position to report it — while `shmem import` and
+// `shmem ask`, typed into an interactive shell that did source the profile,
+// keep working. An install in that state looks completely healthy and captures
+// nothing, indefinitely.
+//
+// Writing the absolute path costs nothing in exchange: `shmem upgrade`
+// replaces the binary at the same path, so the command stays valid across
+// upgrades.
 func resolveBinaryPaths() (shmemCmd, shmemMCP string) {
+	selfExe, err := os.Executable()
+	if err != nil {
+		return "shmem", "shmem-mcp"
+	}
+	return resolveBinaryPathsFrom(selfExe)
+}
+
+// resolveBinaryPathsFrom is resolveBinaryPaths with the running binary's
+// location injected, so the resolution can be tested without the test binary's
+// own path standing in for shmem's.
+func resolveBinaryPathsFrom(selfExe string) (shmemCmd, shmemMCP string) {
 	shmemCmd = "shmem"
 	shmemMCP = "shmem-mcp"
 
-	// If both are on PATH, use short names
-	if _, err := exec.LookPath("shmem"); err == nil {
-		if _, err := exec.LookPath("shmem-mcp"); err == nil {
-			return
-		}
-	}
-
-	// Fall back to absolute paths next to the running binary
-	selfExe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	selfExe, err = filepath.EvalSymlinks(selfExe)
-	if err != nil {
-		return
+	// Resolve a symlinked install (a version-manager shim, say) to the real
+	// binary, so the recorded path doesn't depend on the link surviving.
+	if resolved, err := filepath.EvalSymlinks(selfExe); err == nil {
+		selfExe = resolved
 	}
 	selfDir := filepath.Dir(selfExe)
 
-	absShmem := filepath.Join(selfDir, "shmem")
-	absMCP := filepath.Join(selfDir, "shmem-mcp")
+	// On Windows the siblings carry the same extension the running binary
+	// does; elsewhere ext is empty and this is a plain join.
+	ext := filepath.Ext(selfExe)
+	absShmem := filepath.Join(selfDir, "shmem"+ext)
+	absMCP := filepath.Join(selfDir, "shmem-mcp"+ext)
 
 	if _, err := os.Stat(absShmem); err == nil {
 		shmemCmd = absShmem
@@ -182,10 +201,10 @@ func runInit(mcpMode, isolate bool) error {
 	fmt.Println()
 
 	shmemCmd, shmemMCP := resolveBinaryPaths()
-	if shmemCmd != "shmem" {
-		fmt.Printf("Note: shmem is not on your PATH. Using absolute paths:\n")
-		fmt.Printf("  shmem:     %s\n", shmemCmd)
-		fmt.Printf("  shmem-mcp: %s\n", shmemMCP)
+	if shmemCmd == "shmem" {
+		fmt.Println("Warning: could not determine where shmem is installed, so hooks will")
+		fmt.Println("be registered as a bare `shmem` and will only fire for agents whose")
+		fmt.Println("PATH already includes it. Check with 'shmem admin status' afterwards.")
 		fmt.Println()
 	}
 
@@ -1139,7 +1158,7 @@ func mergeHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent strin
 
 	for event, entry := range shmemEntries {
 		groups, _ := hooks[event].([]any)
-		groups = stripShmemHookEntries(groups, shmemCmd)
+		groups = stripShmemHookEntries(groups)
 		groups = append(groups, map[string]any{
 			"hooks": []any{entry},
 		})
@@ -1151,10 +1170,17 @@ func mergeHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent strin
 }
 
 // stripShmemHookEntries walks a hook event's matcher groups and removes any
-// inner command whose `command` field starts with `<shmemCmd> hook `. Groups
-// that end up with zero remaining hooks are dropped entirely.
-func stripShmemHookEntries(groups []any, shmemCmd string) []any {
-	prefix := shmemCmd + " hook "
+// inner command that invokes a shmem hook, whatever path it names. Groups that
+// end up with zero remaining hooks are dropped entirely.
+//
+// Matching on the command's *shape* rather than on the exact string we are
+// about to write is what makes re-running init a migration. Entries registered
+// by an older shmem as a bare `shmem hook ...` are recognized here and
+// replaced by the absolute form; matching the literal new command instead
+// would leave the broken entry in place and stack a working one beside it,
+// so every captured turn would be written twice on machines where the old
+// entry did resolve.
+func stripShmemHookEntries(groups []any) []any {
 	out := make([]any, 0, len(groups))
 	for _, g := range groups {
 		gm, ok := g.(map[string]any)
@@ -1171,7 +1197,7 @@ func stripShmemHookEntries(groups []any, shmemCmd string) []any {
 				continue
 			}
 			cmd, _ := hm["command"].(string)
-			if strings.HasPrefix(cmd, prefix) {
+			if normalizeHookCommand(strings.Fields(cmd)) != nil {
 				continue
 			}
 			kept = append(kept, h)

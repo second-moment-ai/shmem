@@ -184,7 +184,7 @@ func mergeGeminiHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent
 
 	for event, entry := range shmemEntries {
 		groups, _ := hooks[event].([]any)
-		groups = stripShmemHookEntries(groups, shmemCmd)
+		groups = stripShmemHookEntries(groups)
 		groups = append(groups, map[string]any{
 			"hooks": []any{entry},
 		})

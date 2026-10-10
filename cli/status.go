@@ -156,6 +156,17 @@ func runStatus(version string, probe bool) error {
 	hooksOk := checkHooks(cwd)
 	mcpOk := checkMCP(cwd)
 
+	// Capture health. checkHooks above answers "is a hook configured";
+	// this answers "would it run, and has anything arrived through it".
+	// Only the second question can detect a hook that never fires, which
+	// otherwise shows up nowhere: reads keep working from imported
+	// history, so every surface a user would check reports success.
+	lastLive, hasLive, _ := memDB.Store.LastLiveCapture()
+	capture := assessCapture(cwd, lastLive, hasLive)
+	if capture.State() != captureNotConfigured {
+		fmt.Printf("Capture: %s\n", capture.Summary())
+	}
+
 	fmt.Println()
 
 	// "Setup: OK" is a claim that shmem works, and it must not outrank
@@ -164,6 +175,20 @@ func runStatus(version string, probe bool) error {
 	// the verdict to DEGRADED regardless of how well hooks and MCP are
 	// wired. Anything less makes the summary line actively misleading,
 	// which is the complaint that started this.
+	// A hook that cannot run outranks everything else on this page. Reads
+	// keep working — imported history answers questions perfectly well —
+	// so nothing else here would betray that every conversation from now
+	// on is being dropped.
+	if capture.State() == captureBroken {
+		fmt.Println("Setup: DEGRADED — hooks are registered but cannot run; nothing is being captured")
+		if health.Broken() {
+			fmt.Println("       (the QA model is also unavailable — see above)")
+		}
+		fmt.Println()
+		fmt.Println(capture.Advice())
+		return nil
+	}
+
 	if health.Broken() {
 		fmt.Println("Setup: DEGRADED — writes work, reads will fail (QA model unavailable)")
 		fmt.Println("\nFix the model above, then re-run 'shmem admin status'.")
@@ -181,6 +206,14 @@ func runStatus(version string, probe bool) error {
 	default:
 		fmt.Println("Setup: not configured")
 		fmt.Println("\nRun 'shmem init' to configure.")
+	}
+
+	// Short of broken, capture can still be fragile (bare-name commands)
+	// or unproven (nothing has arrived live yet). Neither demotes the
+	// verdict, but both are worth the remediation line.
+	if advice := capture.Advice(); advice != "" {
+		fmt.Println()
+		fmt.Println(advice)
 	}
 
 	return nil
