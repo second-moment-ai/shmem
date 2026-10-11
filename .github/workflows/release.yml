@@ -56,6 +56,13 @@ jobs:
   release:
     runs-on: ubuntu-latest
     needs: [test, e2e]
+    # contents: write is for the mirrored release on THIS repo (last step).
+    # Scoped to this job rather than the workflow, since nothing else here
+    # writes to this repository — GoReleaser publishes to the tap with its
+    # own token.
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -150,6 +157,69 @@ jobs:
           VERSION=${GITHUB_REF#refs/tags/}
           gh release upload "$VERSION" "/tmp/shmem-docs-$VERSION.tar.gz" \
             --repo second-moment-ai/homebrew-tap --clobber
+
+      # Mirror the published artifacts onto THIS repo's releases page.
+      #
+      # Releases are published to the tap for historical reasons, which left
+      # the source repo — the one the docs name as Source, and the obvious
+      # place to look — with an empty Releases page. An empty page is not
+      # neutral: it is positive evidence that the project ships no binaries.
+      # Readiness cells watched agents query this repo's releases three
+      # different ways, get a correct "there are none" each time, and give up
+      # without installing anything.
+      #
+      # The tap stays primary. install.sh resolves from it and the deploy
+      # watches it to decide prod is behind, so this mirror is strictly
+      # downstream and runs LAST: the source repo can never advertise a
+      # version the tap does not already have.
+      #
+      # No continue-on-error. A silent half-publish is how v0.3.9 shipped
+      # everywhere but npm with a green workflow to show for it.
+      - name: Mirror the release onto this repo
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=${GITHUB_REF#refs/tags/}
+          mkdir -p /tmp/mirror
+          gh release download "$VERSION" \
+            --repo second-moment-ai/homebrew-tap --dir /tmp/mirror
+          # Heredoc, not an inline --notes string: the body contains a fenced
+          # code block, and this run: block's YAML indentation would be
+          # carried into every line of it.
+          cat > /tmp/mirror-notes.md <<NOTES
+          Binaries for shmem $VERSION.
+
+          Install with the one-liner:
+
+          \`\`\`sh
+          curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
+          \`\`\`
+
+          These artifacts are mirrored from the Homebrew tap release, which is the
+          canonical publish target:
+          https://github.com/second-moment-ai/homebrew-tap/releases/tag/$VERSION
+          NOTES
+          # Strip the YAML block indentation the heredoc preserved.
+          sed -i 's/^          //' /tmp/mirror-notes.md
+
+          gh release create "$VERSION" /tmp/mirror/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$VERSION" \
+            --notes-file /tmp/mirror-notes.md
+
+          # Assert the mirror took. A publish step that silently does nothing
+          # leaves the empty page this change exists to fill, and the next
+          # person to notice would be another agent failing to install.
+          want=$(ls /tmp/mirror | wc -l)
+          got=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
+                  --json assets --jq '.assets | length')
+          echo "mirrored $got/$want assets"
+          if [ "$got" -ne "$want" ]; then
+            echo "mirror incomplete: $got of $want assets reached $GITHUB_REPOSITORY" >&2
+            exit 1
+          fi
 
   # Now that the artifacts exist, test the paths a user actually takes. This
   # cannot gate the release — it runs after — so a failure here means roll
