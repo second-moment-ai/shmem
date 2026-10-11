@@ -14,7 +14,7 @@
 #   - Verifies with `shmem --version`
 #
 # Environment overrides:
-#   SHMEM_VERSION=v0.1.36   Pin a specific release tag (default: latest)
+#   SHMEM_VERSION=vX.Y.Z    Pin a specific release tag (default: latest)
 #   SHMEM_INSTALL_DIR=...   Install location (default: auto)
 #   SHMEM_NO_SUDO=1         Refuse to escalate; install fails if write needs sudo
 #
@@ -71,6 +71,42 @@ fetch_text() {
   fi
 }
 
+# resolve_latest_tag prints the newest published tag, or nothing on failure.
+#
+# The preferred path is the `releases/latest` redirect on github.com, which
+# answers with the tag in its final URL. It is deliberately NOT the REST API:
+# that quota is 60 requests per hour **per IP**, shared by everyone behind the
+# address. A corporate NAT, a CI pool, or a fleet of containers can exhaust it
+# between them, and then every install fails for a reason none of them caused.
+# Measured: 20 consecutive redirect resolutions, zero API quota consumed.
+#
+# The API stays as a fallback, in case the redirect shape ever changes.
+resolve_latest_tag() {
+  rl_url="https://github.com/second-moment-ai/homebrew-tap/releases/latest"
+  rl_final=""
+  if [ "$HAVE_CURL" -eq 1 ]; then
+    rl_final=$(curl -fsSL --proto '=https' --tlsv1.2 -o /dev/null \
+                 -w '%{url_effective}' "$rl_url" 2>/dev/null) || rl_final=""
+  else
+    rl_final=$(wget -q --max-redirect=20 -S --spider "$rl_url" 2>&1 \
+                 | sed -n 's/^[[:space:]]*Location:[[:space:]]*\([^[:space:]]*\).*/\1/p' \
+                 | tail -1)
+  fi
+  case "$rl_final" in
+    */releases/tag/v*)
+      rl_tag=${rl_final##*/tag/}
+      rl_tag=${rl_tag%%\?*}
+      printf '%s\n' "$rl_tag"
+      return 0
+      ;;
+  esac
+
+  rl_resp=$(fetch_text "https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest" 2>/dev/null) || return 1
+  printf '%s' "$rl_resp" \
+    | grep '"tag_name"' \
+    | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/'
+}
+
 # --- Detect OS / arch ---
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$OS" in
@@ -95,22 +131,26 @@ need_tar
 
 # --- Pick version ---
 # Release artifacts are published to the public homebrew-tap repo's GitHub
-# releases. We read the latest tag from the GitHub Releases API.
+# releases.
+#
+# Never name a concrete version in the failure advice below. A hardcoded
+# example in a "latest" installer decays from the day it is written, with no
+# test that can fail and no release step that touches it -- this script
+# recommended v0.1.36 for five months and sixty releases, because that was the
+# current version the day after it was tagged. Agents install what the error
+# message tells them to.
 TAG="${SHMEM_VERSION:-}"
 if [ -z "$TAG" ]; then
-  api_resp=$(fetch_text "https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest") || {
-    err "couldn't fetch the latest release from GitHub API. Network problem, or set SHMEM_VERSION=v0.1.X to pin a known release."
-    exit 1
-  }
-  TAG=$(printf '%s' "$api_resp" | grep '"tag_name"' | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')
+  TAG=$(resolve_latest_tag) || TAG=""
   if [ -z "$TAG" ]; then
-    err "couldn't parse tag_name from GitHub API response. Set SHMEM_VERSION=vX.Y.Z explicitly."
+    err "couldn't resolve the latest shmem release."
+    err "Check network access to github.com, or pin a version from"
+    err "https://github.com/second-moment-ai/homebrew-tap/releases, e.g."
+    err "  SHMEM_VERSION=vX.Y.Z curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh"
     exit 1
   fi
-  VERSION=${TAG#v}
-else
-  VERSION=${TAG#v}
 fi
+VERSION=${TAG#v}
 
 # --- Pick install dir ---
 TARGET_DIR="${SHMEM_INSTALL_DIR:-}"

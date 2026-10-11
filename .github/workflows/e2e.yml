@@ -113,10 +113,15 @@ jobs:
           # Resolve what the release actually is, so the weekly canary (which
           # passes no version) still exercises the exact-version assertion
           # instead of silently skipping it.
+          # Resolve via the releases/latest redirect, not the REST API: the
+          # unauthenticated API allows 60 requests/hour per IP and hosted
+          # runners share addresses, so the canary could fail on a quota it
+          # did not spend. Same reason install.sh avoids it.
           TAG="${{ inputs.version }}"
           if [ -z "$TAG" ]; then
-            TAG=$(curl -fsSL https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest \
-                  | grep '"tag_name"' | sed 's/.*"\(v[^"]*\)".*/\1/')
+            FINAL=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+                    https://github.com/second-moment-ai/homebrew-tap/releases/latest)
+            TAG="${FINAL##*/tag/}"
           fi
           echo "EXPECT_TAG=$TAG" >> "$GITHUB_ENV"
 
@@ -150,10 +155,15 @@ jobs:
       - name: Download and extract the published tarball
         run: |
           set -euo pipefail
+          # Resolve via the releases/latest redirect, not the REST API: the
+          # unauthenticated API allows 60 requests/hour per IP and hosted
+          # runners share addresses, so the canary could fail on a quota it
+          # did not spend. Same reason install.sh avoids it.
           TAG="${{ inputs.version }}"
           if [ -z "$TAG" ]; then
-            TAG=$(curl -fsSL https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest \
-                  | grep '"tag_name"' | sed 's/.*"\(v[^"]*\)".*/\1/')
+            FINAL=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+                    https://github.com/second-moment-ai/homebrew-tap/releases/latest)
+            TAG="${FINAL##*/tag/}"
           fi
           NUM="${TAG#v}"
           curl -fsSL -o /tmp/shmem.tar.gz \
