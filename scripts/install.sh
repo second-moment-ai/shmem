@@ -187,6 +187,41 @@ note "Installed: $(shmem --version 2>&1 | head -n1)"
 note ""
 note "By installing and using shmem you agree to the Self-Hosted Software Terms of Use:"
 note "    https://shmem.secondmoment.ai/docs/self-hosted-terms"
+# --- What to do next ---
+#
+# Address the reader, whoever it is. The previous wording split the advice by
+# audience -- "tell your AI agent to follow <docs>, or run `shmem install
+# --auto` if you're driving this yourself" -- and an agent reading it took
+# "tell your AI agent" to mean itself and "driving this yourself" to mean its
+# user, so it went to the docs or stopped to ask questions. That routed agents
+# away from the one path built for them: `shmem install --auto` detects the
+# agent host and picks up a provider key already in the environment.
 note ""
-note "Next: tell your AI agent to follow https://shmem.secondmoment.ai/docs/install/"
-note "      or run \`shmem install --auto\` if you're driving this yourself."
+note "Next: run \`shmem install --auto\`"
+note "      It detects your agent host, wires up capture, and picks up an"
+note "      existing provider key from your environment."
+note "      Details: https://shmem.secondmoment.ai/docs/install/"
+
+# Answer the question before it gets asked. Agents installing shmem
+# non-interactively stopped here to ask their user for an API key that was
+# already exported in the environment -- there is nobody to answer in a
+# `-p`-style run, so setup ended half-done and was reported as progress.
+# `shmem install --auto` already names the provider it detected, but only
+# after it has been run; this is the same fact at the moment of deciding.
+found_key=""
+for v in ANTHROPIC_API_KEY SHMEM_ANTHROPIC_KEY OPENAI_API_KEY SHMEM_OPENAI_API_KEY \
+         GEMINI_API_KEY SHMEM_GEMINI_API_KEY OPENROUTER_API_KEY SHMEM_OPENROUTER_API_KEY; do
+  # Indirect expansion needs eval in POSIX sh. Assign first and test after:
+  # `[ ... ] && ...` as the last command in a loop body returns false when the
+  # test fails, which trips `set -e`.
+  eval "val=\${$v:-}"
+  if [ -n "$val" ]; then
+    found_key="$v"
+    break
+  fi
+done
+if [ -n "$found_key" ]; then
+  note ""
+  note "Found $found_key in your environment — \`shmem install --auto\` will use it."
+  note "No need to ask anyone for a key."
+fi
