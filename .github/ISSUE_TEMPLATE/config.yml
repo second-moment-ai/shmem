@@ -1,0 +1,11 @@
+# Questions about how something works are welcome as plain issues, so blank
+# issues stay enabled on purpose — see GOVERNANCE.md, "We want issues, not
+# pull requests".
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/second-moment-ai/shmem/security/advisories/new
+    about: Report privately, not as a public issue. See SECURITY.md.
+  - name: Hosted service, access, or anything commercial
+    url: mailto:hello@secondmoment.ai
+    about: The managed service is operated outside this repository.

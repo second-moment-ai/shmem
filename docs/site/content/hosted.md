@@ -53,9 +53,11 @@ The hosted web console lets you create a group, invite teammates by email, and s
 
 While the service is in its early period, access is approved manually and we cover the LLM synthesis cost — there's no per-user usage limit today. As it matures we'll introduce clearer plans; existing users will hear about any change well ahead of time.
 
-## Running it yourself (Enterprise)
+## Running it yourself
 
-Larger organizations can self-host the multi-user server on their own infrastructure, with team features unlocked by a license key (single codebase — no separate build). If that's you, email [hello@secondmoment.ai](mailto:hello@secondmoment.ai).
+You can run the multi-user server on your own infrastructure. There's no license key and no separate build — team sharing, groups and project grants are in the same binary you already have, and self-hosting needs nothing from us.
+
+What this hosted service sells is the operating, not the software: we run the server, keep it up, and cover the LLM synthesis cost. If you'd rather not do that yourself, email [hello@secondmoment.ai](mailto:hello@secondmoment.ai).
 
 ## Questions
 
