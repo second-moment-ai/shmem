@@ -107,7 +107,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          SHMEM_SEGMENT_KEY: ${{ secrets.SHMEM_SEGMENT_KEY }}
 
       - name: Run GoReleaser (build artifacts only — rerun)
         if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'true'
@@ -118,7 +117,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          SHMEM_SEGMENT_KEY: ${{ secrets.SHMEM_SEGMENT_KEY }}
 
       - name: Publish shmem-opencode to npm
         if: steps.release_exists.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'

@@ -14,11 +14,19 @@
 // every release there. The API is unauthenticated and the once-per-20h
 // cadence keeps us well under GitHub's 60 req/hour anonymous limit.
 //
+// This check is on by default, and deliberately so: it sends no
+// identifier of any kind, and a user running a binary with a known bug
+// is better off hearing about it. That is why it does not share a
+// switch with the usage heartbeat, which is opt-in — see the package
+// comment on internal/telemetry.
+//
 // Honored opt-outs (any one suppresses the check entirely):
 //   - SHMEM_TELEMETRY=off, or ~/.shmem/telemetry == "off"
-//     (master kill switch; also disables Segment heartbeat)
-//   - SHMEM_NO_UPDATE_CHECK=1 (finer-grained: leaves telemetry alone)
+//     (master kill switch: the user said no network calls, and this is
+//     a network call)
+//   - SHMEM_NO_UPDATE_CHECK=1 (finer-grained: leaves the rest alone)
 //   - current version is "dev" or empty (unreleased build)
+//   - running under CI
 //
 // Display is gated separately from the check, and skipped entirely for
 // init/install/hook/docs/version/help/upgrade. On a TTY, a behind binary gets
@@ -147,10 +155,12 @@ func shouldCheck(currentVersion string) bool {
 	if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" {
 		return false
 	}
-	// Master kill switch — if the user opted out of telemetry, also
-	// suppress the version check. They explicitly said "no phone
-	// home"; the GitHub release fetch is also a phone home.
-	if !telemetry.Enabled() {
+	// Master kill switch — an explicit telemetry "off" also suppresses
+	// the version check. They said "no phone home"; the GitHub release
+	// fetch is also a phone home. Note this is VersionChecksAllowed,
+	// not Enabled: usage reporting is opt-in and off for most people,
+	// and that must not take the version check down with it.
+	if !telemetry.VersionChecksAllowed() {
 		return false
 	}
 	if currentVersion == "" || currentVersion == "dev" {

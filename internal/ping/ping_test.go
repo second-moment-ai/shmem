@@ -1,0 +1,203 @@
+package ping
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func post(t *testing.T, h http.HandlerFunc, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/ping", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	return rec
+}
+
+func TestAnswersWithLatest(t *testing.T) {
+	h := Handler(func() (string, error) { return "v1.2.3", nil }, "", "")
+
+	rec := post(t, h, `{"event":"heartbeat","anonymousId":"abc"}`)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("response is not JSON: %v (%q)", err, rec.Body.String())
+	}
+	if resp["latest"] != "v1.2.3" {
+		t.Errorf("latest = %q, want v1.2.3", resp["latest"])
+	}
+}
+
+// TestAnswersWithoutForwarder is the self-hosting case: no analytics
+// pipeline configured at all. The report is dropped, and the client
+// still gets the version answer it asked for.
+func TestAnswersWithoutForwarder(t *testing.T) {
+	h := Handler(func() (string, error) { return "v1.2.3", nil }, "", "")
+
+	rec := post(t, h, `{"event":"heartbeat"}`)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "v1.2.3") {
+		t.Errorf("body = %q, want the version answer", rec.Body.String())
+	}
+}
+
+func TestForwardsVerbatim(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		gotBody  string
+		gotUser  string
+		received = make(chan struct{})
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		user, _, _ := r.BasicAuth()
+		mu.Lock()
+		gotBody, gotUser = string(b), user
+		mu.Unlock()
+		close(received)
+	}))
+	defer upstream.Close()
+
+	h := Handler(func() (string, error) { return "v1.2.3", nil }, upstream.URL, "write-key")
+	const body = `{"event":"heartbeat","anonymousId":"abc","properties":{"facts":12}}`
+
+	post(t, h, body)
+
+	select {
+	case <-received:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream never received the forwarded report")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotBody != body {
+		t.Errorf("forwarded body = %q, want it verbatim (%q)", gotBody, body)
+	}
+	if gotUser != "write-key" {
+		t.Errorf("basic-auth user = %q, want the write key", gotUser)
+	}
+}
+
+func TestRejectsNonPost(t *testing.T) {
+	h := Handler(func() (string, error) { return "v1.2.3", nil }, "", "")
+	req := httptest.NewRequest(http.MethodGet, "/v1/ping", nil)
+	rec := httptest.NewRecorder()
+	h(rec, req)
+
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("status = %d, want 405", rec.Code)
+	}
+	if rec.Header().Get("Allow") != http.MethodPost {
+		t.Errorf("Allow = %q, want POST", rec.Header().Get("Allow"))
+	}
+}
+
+func TestRejectsNonJSON(t *testing.T) {
+	h := Handler(func() (string, error) { return "v1.2.3", nil }, "", "")
+
+	rec := post(t, h, "this is not json")
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+// TestAcceptsUnknownShape pins that a client newer than the server
+// still gets served. We parse only far enough to know it is JSON.
+func TestAcceptsUnknownShape(t *testing.T) {
+	h := Handler(func() (string, error) { return "v1.2.3", nil }, "", "")
+
+	rec := post(t, h, `{"event":"something-invented-later","newField":[1,2,3]}`)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 — an unknown event must not break the version answer", rec.Code)
+	}
+}
+
+func TestBodyIsCapped(t *testing.T) {
+	var forwarded int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		forwarded = len(b)
+	}))
+	defer upstream.Close()
+
+	h := Handler(func() (string, error) { return "", nil }, upstream.URL, "k")
+	// Valid JSON far larger than the cap. Truncation makes it invalid,
+	// so it is rejected rather than forwarded.
+	huge := `{"event":"heartbeat","pad":"` + strings.Repeat("x", maxBody*2) + `"}`
+
+	rec := post(t, h, huge)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 for an oversized body", rec.Code)
+	}
+	if forwarded > maxBody {
+		t.Errorf("forwarded %d bytes, want at most %d", forwarded, maxBody)
+	}
+}
+
+func TestVersionCacheServesManyClientsFromOneLookup(t *testing.T) {
+	var lookups int
+	c := &versionCache{lookup: func() (string, error) {
+		lookups++
+		return "v1.0.0", nil
+	}}
+
+	for i := 0; i < 5; i++ {
+		v, err := c.get()
+		if err != nil || v != "v1.0.0" {
+			t.Fatalf("get() = %q, %v", v, err)
+		}
+	}
+	if lookups != 1 {
+		t.Errorf("lookups = %d, want 1 — the cache should serve the rest", lookups)
+	}
+}
+
+// TestVersionCacheKeepsLastGoodAnswer: a stale version number beats no
+// answer, so a failed refresh must not blank out what we already know.
+func TestVersionCacheKeepsLastGoodAnswer(t *testing.T) {
+	fail := false
+	c := &versionCache{lookup: func() (string, error) {
+		if fail {
+			return "", errors.New("upstream down")
+		}
+		return "v1.0.0", nil
+	}}
+
+	if v, _ := c.get(); v != "v1.0.0" {
+		t.Fatalf("first get() = %q", v)
+	}
+
+	fail = true
+	c.fetched = time.Time{} // force a refresh
+
+	v, err := c.get()
+	if err != nil {
+		t.Errorf("get() returned %v; want the cached answer instead", err)
+	}
+	if v != "v1.0.0" {
+		t.Errorf("get() = %q, want the last good answer v1.0.0", v)
+	}
+}
+
+func TestVersionCacheWithoutLookup(t *testing.T) {
+	c := &versionCache{}
+	v, err := c.get()
+	if err != nil || v != "" {
+		t.Errorf("get() = %q, %v; want empty and no error", v, err)
+	}
+}

@@ -1,8 +1,14 @@
 package telemetry
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -134,23 +140,195 @@ func TestDueAt(t *testing.T) {
 	}
 }
 
-func TestActivationNoOpWithoutSegmentKey(t *testing.T) {
-	// SegmentKey is empty in tests (it's an ldflag set only at release
-	// build time), so Activation must return before touching the network
-	// or writing a sentinel.
-	if SegmentKey != "" {
-		t.Skip("SegmentKey set; this test asserts the unset-key path")
-	}
-
+// scratchHome points HOME at an empty directory with no telemetry
+// setting and no CI vars, and drops the cached resolution so the test
+// gets the state it asked for rather than whatever an earlier test (or
+// the developer's own ~/.shmem) latched.
+func scratchHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("SHMEM_TELEMETRY", "")
 	for _, k := range CIEnvVars {
 		t.Setenv(k, "")
 	}
+	Invalidate()
+	t.Cleanup(Invalidate)
+	return home
+}
+
+func TestActivationNoOpUntilOptIn(t *testing.T) {
+	// Usage reporting is opt-in, so on a machine that has never
+	// answered, Activation must return before touching the network or
+	// writing a sentinel.
+	home := scratchHome(t)
 
 	Activation(MilestoneInstalled)
 
 	if _, err := os.Stat(filepath.Join(home, ".shmem", ".activation")); !os.IsNotExist(err) {
-		t.Error("Activation wrote a sentinel despite no Segment key")
+		t.Error("Activation wrote a sentinel without an opt-in")
+	}
+}
+
+// TestDefaultsAreOptIn pins the thing the whole design rests on: a
+// machine that has never answered sends no usage data, and still gets
+// its update check. If this test ever goes red, the default flipped.
+func TestDefaultsAreOptIn(t *testing.T) {
+	scratchHome(t)
+
+	if Enabled() {
+		t.Error("Enabled() = true with no setting; usage reporting must be opt-in")
+	}
+	if Chosen() {
+		t.Error("Chosen() = true with no setting")
+	}
+	if !VersionChecksAllowed() {
+		t.Error("VersionChecksAllowed() = false with no setting; the update check is on by default")
+	}
+	if Due() {
+		t.Error("Due() = true with no setting; nothing should be due before an opt-in")
+	}
+}
+
+func TestEnableDisableRoundTrip(t *testing.T) {
+	home := scratchHome(t)
+
+	if err := Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if !Enabled() {
+		t.Error("Enabled() = false immediately after Enable(); the cached resolution did not invalidate")
+	}
+	if !Chosen() || !VersionChecksAllowed() {
+		t.Error("after Enable(): want chosen and version checks allowed")
+	}
+
+	// "off" is the master kill switch: it takes the update check with
+	// it, which "never answered" deliberately does not.
+	if err := Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if Enabled() {
+		t.Error("Enabled() = true after Disable()")
+	}
+	if VersionChecksAllowed() {
+		t.Error("VersionChecksAllowed() = true after an explicit Disable(); off means off")
+	}
+
+	data, err := os.ReadFile(filepath.Join(home, ".shmem", "telemetry"))
+	if err != nil {
+		t.Fatalf("reading setting file: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "off" {
+		t.Errorf("setting file = %q, want %q", got, "off")
+	}
+}
+
+func TestEnvOverridesPersistentSetting(t *testing.T) {
+	scratchHome(t)
+	if err := Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+
+	t.Setenv("SHMEM_TELEMETRY", "on")
+	Invalidate()
+	if !Enabled() {
+		t.Error("SHMEM_TELEMETRY=on did not override a persisted off")
+	}
+
+	t.Setenv("SHMEM_TELEMETRY", "OFF") // case-insensitive
+	Invalidate()
+	if Enabled() || VersionChecksAllowed() {
+		t.Error("SHMEM_TELEMETRY=OFF was not honored")
+	}
+}
+
+func TestCIDisablesBothEvenWhenOptedIn(t *testing.T) {
+	scratchHome(t)
+	if err := Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "true")
+	Invalidate()
+
+	if Enabled() {
+		t.Error("Enabled() = true under CI; ephemeral runners must not register as installs")
+	}
+	if VersionChecksAllowed() {
+		t.Error("VersionChecksAllowed() = true under CI; the nudge would fire on every job")
+	}
+}
+
+func TestEndpointOverride(t *testing.T) {
+	if got := Endpoint(); got != defaultEndpoint {
+		t.Errorf("Endpoint() = %q, want the first-party default %q", got, defaultEndpoint)
+	}
+	if !strings.HasPrefix(defaultEndpoint, "https://shmem.secondmoment.ai/") {
+		t.Errorf("default endpoint %q is not first-party", defaultEndpoint)
+	}
+
+	t.Setenv("SHMEM_TELEMETRY_URL", "http://collector.internal/v1/ping")
+	if got := Endpoint(); got != "http://collector.internal/v1/ping" {
+		t.Errorf("Endpoint() = %q, want the override", got)
+	}
+}
+
+// TestSendReturnsLatest covers the piggyback: an opted-in client learns
+// about a new release from the heartbeat response, so it makes one
+// network call a day rather than two.
+func TestSendReturnsLatest(t *testing.T) {
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"latest":"v9.9.9"}`)
+	}))
+	defer srv.Close()
+
+	scratchHome(t)
+	t.Setenv("SHMEM_TELEMETRY_URL", srv.URL)
+
+	ok, latest := send("activation", map[string]interface{}{"milestone": MilestoneInstalled})
+	if !ok {
+		t.Fatal("send reported failure against a 200 collector")
+	}
+	if latest != "v9.9.9" {
+		t.Errorf("latest = %q, want v9.9.9", latest)
+	}
+
+	var payload struct {
+		AnonymousID string `json:"anonymousId"`
+		Event       string `json:"event"`
+	}
+	if err := json.Unmarshal(gotBody, &payload); err != nil {
+		t.Fatalf("collector received invalid JSON: %v", err)
+	}
+	if payload.Event != "activation" {
+		t.Errorf("event = %q, want activation", payload.Event)
+	}
+	if payload.AnonymousID == "" {
+		t.Error("anonymousId was empty")
+	}
+}
+
+// TestSendToleratesSilentCollector pins that the version answer is a
+// courtesy, not a contract — a collector that says nothing useful has
+// still accepted the report.
+func TestSendToleratesSilentCollector(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	scratchHome(t)
+	t.Setenv("SHMEM_TELEMETRY_URL", srv.URL)
+
+	ok, latest := send("activation", map[string]interface{}{})
+	if !ok {
+		t.Error("send reported failure against an empty 200")
+	}
+	if latest != "" {
+		t.Errorf("latest = %q, want empty", latest)
 	}
 }

@@ -367,10 +367,10 @@ func TestMain(m *testing.M) {
 	// Pre-warm against a scratch HOME so a developer's real
 	// ~/.shmem/telemetry opt-out can't flip the cached value.
 	os.Unsetenv("SHMEM_TELEMETRY")
-	// Clear the CI detection vars too: telemetry.Enabled() disables
-	// itself under CI, and once the sync.Once cache latches "disabled",
-	// shouldCheck is false for the whole binary and every nudge test
-	// silently prints nothing — exactly what happened on GitHub Actions.
+	// Clear the CI detection vars too: the version check is suppressed
+	// under CI, and once the cache latches "disabled", shouldCheck is
+	// false for the whole binary and every nudge test silently prints
+	// nothing — exactly what happened on GitHub Actions.
 	for _, k := range telemetry.CIEnvVars {
 		os.Unsetenv(k)
 	}
@@ -378,7 +378,10 @@ func TestMain(m *testing.M) {
 		os.Setenv("HOME", dir)
 		defer os.RemoveAll(dir)
 	}
-	telemetry.Enabled()
+	// Warm against VersionChecksAllowed, not Enabled: usage reporting
+	// is opt-in and false on a scratch home, while the version check
+	// these tests exercise is on by default.
+	telemetry.VersionChecksAllowed()
 	os.Exit(m.Run())
 }
 

@@ -421,7 +421,7 @@ func updateStatusLine(currentVersion string, probe bool) string {
 		if !probe {
 			return fmt.Sprintf("%s — latest not checked (--no-probe)", display)
 		}
-		if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" || !telemetry.Enabled() {
+		if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" || !telemetry.VersionChecksAllowed() {
 			return fmt.Sprintf("%s — latest unknown (update check disabled)", display)
 		}
 		fetched, err := update.FetchLatestVersion()

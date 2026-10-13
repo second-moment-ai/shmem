@@ -651,14 +651,15 @@ shmem admin migrate-owner-identity --to alice --execute
 
 #### shmem admin telemetry
 
-Enable or disable anonymous usage telemetry. See [Telemetry](#telemetry) for what is collected.
+Turn anonymous usage reporting on or off. It is **off by default**. See [Telemetry](#telemetry) for what is sent once it is on.
 
 | Subcommand | Description |
 |------------|-------------|
-| `off` | Disable telemetry (writes `~/.shmem/telemetry`) |
-| `on` | Re-enable telemetry (removes the opt-out file) |
+| *(none)* | Show the current state of both usage reporting and the update check |
+| `on` | Turn usage reporting on (writes `on` to `~/.shmem/telemetry`) |
+| `off` | Turn it off, and silence the daily update check with it |
 
-You can also set `SHMEM_TELEMETRY=off` in your environment.
+You can also set `SHMEM_TELEMETRY=on` or `SHMEM_TELEMETRY=off` in your environment.
 
 ### shmem docs
 
@@ -1008,25 +1009,36 @@ When set, `shmem hook` subcommands return immediately without writing. `shmem as
 
 ### Telemetry
 
-shmem sends anonymous usage metrics to help guide development. They are **opt-out** and easy to disable.
+**shmem sends no usage data unless you turn it on.** It is off by default, and nothing below happens until you opt in.
+
+```bash
+shmem admin telemetry        # show what's on
+shmem admin telemetry on     # opt in — persistent, writes ~/.shmem/telemetry
+shmem admin telemetry off    # opt out, and silence the update check too
+```
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SHMEM_TELEMETRY` | Set to `off` to disable all usage telemetry | on |
+| `SHMEM_TELEMETRY` | `on` enables usage reporting; `off` disables it *and* the update check | unset — usage reporting off, update check on |
+| `SHMEM_TELEMETRY_URL` | Collector URL. Point it at your own endpoint, or anywhere, to keep reports inside your network | `https://shmem.secondmoment.ai/v1/ping` |
 
-To opt out:
+The environment variable takes precedence over the persistent setting.
 
-```bash
-shmem admin telemetry off    # persistent — writes ~/.shmem/telemetry
-# or, per environment:
-export SHMEM_TELEMETRY=off
-```
+There are three states, not two, because the update check and the usage heartbeat disclose very different things:
 
-Re-enable with `shmem admin telemetry on`. `SHMEM_TELEMETRY=off` takes precedence over the persistent setting.
+| Setting | Usage reporting | Update check |
+|---------|-----------------|--------------|
+| unset (default) | off | on |
+| `on` | on | on |
+| `off` | off | off |
 
-Telemetry is also disabled automatically when a CI environment is detected (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `TEAMCITY_VERSION`, or `JENKINS_URL` set to anything other than `false` or `0`). Ephemeral runners would otherwise register as new installs, since the anonymous ID derives from the machine's hostname.
+Leaving it unset sends nothing about you or your store. Setting it to `off` additionally stops the [update check](#update-check), on the reading that someone who says "off" means no network calls at all.
 
-Two kinds of event are sent:
+Reports go to `shmem.secondmoment.ai`, the same host shmem already syncs with. There is no third-party analytics vendor in the path, and no key baked into the binary — a build from source behaves exactly like the released one, which you can verify by reading [`internal/telemetry`](https://github.com/second-moment-ai/shmem/blob/main/internal/telemetry/telemetry.go).
+
+Usage reporting is also suppressed when a CI environment is detected (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `TEAMCITY_VERSION`, or `JENKINS_URL` set to anything other than `false` or `0`). Ephemeral runners would otherwise register as new installs, since the anonymous ID derives from the machine's hostname.
+
+Once on, two kinds of event are sent:
 
 **Heartbeat** (at most once per ~20h, from either `shmem` or `shmem-mcp` — whichever you run): a hashed anonymous machine ID, shmem version, OS/arch, fact count, rolling 7-day activity counts (recalls / asks / inserts, distinct callers), active weeks, the configured QA provider/model, and a hashed project name (for cardinality only). The last-sent timestamp lives at `~/.shmem/.last_heartbeat`.
 
@@ -1036,16 +1048,20 @@ Two kinds of event are sent:
 
 ### Update check
 
-shmem checks the GitHub Releases API at most once per ~20 hours and prints a small notice on stderr when the running binary is behind. The fetch is anonymous (no auth, no machine ID) and runs in a background goroutine after the command finishes — it never adds latency to your workflow.
+shmem checks at most once per ~20 hours whether a newer release exists, and prints a small notice on stderr when the running binary is behind. **The check sends no identifier of any kind** — no machine ID, no auth, no statistics — which is why it is on by default while the heartbeat above is not. It runs in a background goroutine after the command finishes, so it never adds latency.
+
+By default it reads the public GitHub Releases API for the [tap repository](https://github.com/second-moment-ai/homebrew-tap/releases). If you have opted in to usage reporting, the heartbeat response carries the same answer, so an opted-in machine makes one network call a day rather than two.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SHMEM_NO_UPDATE_CHECK` | Set to any value to disable the update-check nag | unset |
+| `SHMEM_NO_UPDATE_CHECK` | Set to any value to disable the update-check nag, leaving everything else alone | unset |
 
 The check is also suppressed when:
-- `SHMEM_TELEMETRY=off` is set (master kill switch — also disables the heartbeat above)
-- stderr is not a TTY (CI, pipes, hook subprocesses)
+- `SHMEM_TELEMETRY=off` is set, or `shmem admin telemetry off` was run (master kill switch)
+- running under CI
 - the binary is a development build (`shmem --version` shows `dev`)
-- the command is `init`, `install`, `hook`, `docs`, `version`, or `help`
+- the command is `init`, `install`, `hook`, `docs`, `version`, `help`, or `upgrade`
+
+When stderr is a terminal, a behind binary gets the full notice. When it is a pipe — which is every agent-mediated invocation — a single compact line is printed instead, at most once per 24 hours, so an agent driving shmem learns an upgrade exists without scripts drowning in repeats.
 
 State (last-check timestamp + cached latest version) lives at `~/.shmem/.update-check.json` and may be deleted safely at any time. When you upgrade, the next invocation refreshes the cache automatically.
