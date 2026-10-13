@@ -227,11 +227,11 @@ func TestResolveRefusesUnadoptableMatch(t *testing.T) {
 }
 
 func TestNormalizeEmailFoldsASCIIOnly(t *testing.T) {
-	if got := normalizeEmail(" Dana@Example.COM "); got != "dana@example.com" {
-		t.Errorf("normalizeEmail = %q", got)
+	if got := NormalizeEmail(" Dana@Example.COM "); got != "dana@example.com" {
+		t.Errorf("NormalizeEmail = %q", got)
 	}
 	// U+212A KELVIN SIGN lowercases to "k" under Unicode rules.
-	if got := normalizeEmail("\u212Aim@example.com"); got == "kim@example.com" {
+	if got := NormalizeEmail("\u212Aim@example.com"); got == "kim@example.com" {
 		t.Error("Kelvin sign folded to k; a lookalike could claim another account")
 	}
 }

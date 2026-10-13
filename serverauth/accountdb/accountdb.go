@@ -99,6 +99,9 @@ func Open(path, usersDir string) (*DB, error) {
 	for _, stmt := range []string{
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA synchronous=NORMAL`,
+		// The server and an operator's `shmem-mcp accounts` can write
+		// at once; wait out the other's lock instead of failing.
+		`PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS accounts (
 			email      TEXT PRIMARY KEY,
 			user       TEXT NOT NULL UNIQUE,
@@ -149,7 +152,7 @@ func (d *DB) Get(email string) (Account, bool, error) {
 	var created, last int64
 	err := d.db.QueryRow(
 		`SELECT email, user, root, created_at, last_login FROM accounts WHERE email = ?`,
-		normalizeEmail(email),
+		NormalizeEmail(email),
 	).Scan(&a.Email, &a.User, &a.Root, &created, &last)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Account{}, false, nil
@@ -167,7 +170,7 @@ func (d *DB) Get(email string) (Account, bool, error) {
 // the account's current id and root before its owner first logs in.
 // It fails if the email, user, or root is already taken.
 func (d *DB) Bind(email, user, root string) (Account, error) {
-	email = normalizeEmail(email)
+	email = NormalizeEmail(email)
 	if email == "" || user == "" || root == "" {
 		return Account{}, fmt.Errorf("bind: email, user and root are all required")
 	}
@@ -186,7 +189,7 @@ func (d *DB) Bind(email, user, root string) (Account, error) {
 // under usersDir. A returning account keeps its user and root; only its
 // last-login time moves.
 func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, error) {
-	email = normalizeEmail(email)
+	email = NormalizeEmail(email)
 	if email == "" {
 		return serverauth.Identity{}, fmt.Errorf("resolve: empty email")
 	}
@@ -249,7 +252,7 @@ func (d *DB) adoptable(email string) (user, root string, ok bool, err error) {
 	}
 	matches := 0
 	for u, r := range d.existing.Users() {
-		if normalizeEmail(u) == email {
+		if NormalizeEmail(u) == email {
 			matches++
 			user, root = u, r
 		}
@@ -269,6 +272,26 @@ func (d *DB) adoptable(email string) (user, root string, ok bool, err error) {
 		return "", "", false, fmt.Errorf("first sign-in for %s: its account is already bound to another login: %w", email, errAdoptConflict)
 	}
 	return user, root, true, nil
+}
+
+// All lists every account, ordered by email.
+func (d *DB) All() ([]Account, error) {
+	rows, err := d.db.Query(`SELECT email, user, root, created_at, last_login FROM accounts ORDER BY email`)
+	if err != nil {
+		return nil, fmt.Errorf("list accounts: %w", err)
+	}
+	defer rows.Close()
+	var out []Account
+	for rows.Next() {
+		var a Account
+		var created, last int64
+		if err := rows.Scan(&a.Email, &a.User, &a.Root, &created, &last); err != nil {
+			return nil, fmt.Errorf("list accounts: %w", err)
+		}
+		a.CreatedAt, a.LastLogin = time.Unix(created, 0), time.Unix(last, 0)
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // Users implements serverauth.Directory.
@@ -388,14 +411,15 @@ func slugForEmail(email string) string {
 	return s
 }
 
-// normalizeEmail lowercases and trims. The local part is technically
-// case-sensitive, but no real provider issues case-varying addresses,
-// and folding avoids two accounts for one person.
+// NormalizeEmail is the form emails are stored and matched in: trimmed
+// and lowercased. The local part is technically case-sensitive, but no
+// real provider issues case-varying addresses, and folding avoids two
+// accounts for one person.
 //
 // Folding is ASCII-only: Unicode case mapping folds some distinct
 // characters together (the Kelvin sign to "k"), which would let one
 // address claim another's account.
-func normalizeEmail(email string) string {
+func NormalizeEmail(email string) string {
 	b := []byte(strings.TrimSpace(email))
 	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {
