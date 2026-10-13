@@ -35,11 +35,7 @@ func runInitGeminiGlobal() error {
 		return err
 	}
 
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("resolve home dir: %w", err)
-	}
-	geminiMDPath := filepath.Join(homeDir, ".gemini", "GEMINI.md")
+	geminiMDPath := filepath.Join(geminiConfigDir(), "GEMINI.md")
 	if err := appendAgentDocSnippet(geminiMDPath, claudeMDSnippetCLI, "GEMINI.md"); err != nil {
 		return err
 	}
@@ -116,11 +112,7 @@ func runInitGeminiProject(isolate bool) error {
 // writeGeminiHooks is the user-level hook-wiring shared by
 // runInitGeminiGlobal and runInitGeminiProject. Idempotent.
 func writeGeminiHooks(shmemCmd string) error {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("resolve home dir: %w", err)
-	}
-	geminiDir := filepath.Join(homeDir, ".gemini")
+	geminiDir := geminiConfigDir()
 	if err := os.MkdirAll(geminiDir, 0700); err != nil {
 		return fmt.Errorf("create %s: %w", geminiDir, err)
 	}

@@ -65,13 +65,13 @@ func installHosts() []installHost {
 			label:  "Gemini CLI",
 			wiring: "capture hooks and a short recall note",
 			present: func() bool {
-				return dirExists(homePath(".gemini")) || onPath("gemini")
+				return dirExists(geminiConfigDir()) || onPath("gemini")
 			},
 			wire: func(shmemCmd, _ string) error {
 				if err := writeGeminiHooks(shmemCmd); err != nil {
 					return err
 				}
-				return appendAgentDocSnippet(homePath(".gemini", "GEMINI.md"), claudeMDSnippetCLI, "GEMINI.md")
+				return appendAgentDocSnippet(filepath.Join(geminiConfigDir(), "GEMINI.md"), claudeMDSnippetCLI, "GEMINI.md")
 			},
 		},
 		{
@@ -262,7 +262,9 @@ func runInstallImports() int {
 				noun = "memory"
 			}
 			fmt.Printf("%d %s %s\n", n, noun, dimDuration(time.Since(start)))
-			sessions += leadingInt(p.summary)
+			if n > 0 {
+				sessions += leadingInt(p.summary)
+			}
 		}
 		if sessions > 0 {
 			fmt.Printf("  ✓ imported %s\n", fmtCount(sessions, "past session"))

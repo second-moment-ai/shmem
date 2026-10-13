@@ -51,7 +51,7 @@ shmem install --provider anthropic   # skip LLM detection
 shmem install --no-import            # skip importing past sessions
 ```
 
-Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's config directory, and `CODEX_HOME` for Codex's.
+Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's config directory, `CODEX_HOME` for Codex's, `GEMINI_CLI_HOME` for Gemini CLI's, and `XDG_CONFIG_HOME` for OpenCode's.
 
 ### Already installed?
 

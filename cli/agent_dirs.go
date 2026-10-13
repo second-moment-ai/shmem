@@ -49,3 +49,17 @@ func openCodeConfigDir() string {
 	}
 	return filepath.Join(home, ".config", "opencode")
 }
+
+// geminiConfigDir returns Gemini CLI's user config directory:
+// $GEMINI_CLI_HOME/.gemini when set (Gemini CLI's own override), else
+// ~/.gemini.
+func geminiConfigDir() string {
+	if v := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME")); v != "" {
+		return filepath.Join(v, ".gemini")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".gemini")
+}

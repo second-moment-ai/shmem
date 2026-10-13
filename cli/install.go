@@ -47,7 +47,8 @@ func newInstallCmd() *cobra.Command {
     CLI, used headlessly (and said so)
 
 It never prompts and is safe to re-run. Claude Code's config directory
-honors CLAUDE_CONFIG_DIR, and Codex's honors CODEX_HOME.
+honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
+GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 
   shmem install                       # everything detected
   shmem install --for codex-cli       # wire one agent only
@@ -224,8 +225,8 @@ func detectConfiguredHosts() []string {
 	if dir := claudeConfigDir(); dir != "" {
 		mark(filepath.Join(dir, "settings.json"), "claude-code")
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		mark(filepath.Join(home, ".gemini", "settings.json"), "gemini-cli")
+	if dir := geminiConfigDir(); dir != "" {
+		mark(filepath.Join(dir, "settings.json"), "gemini-cli")
 	}
 	if dir, err := codexHomeDir(); err == nil {
 		mark(filepath.Join(dir, "hooks.json"), "codex-cli")

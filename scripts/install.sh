@@ -243,7 +243,11 @@ note ""
 # It runs from $TARGET_DIR even when that isn't on PATH yet; hooks it
 # writes then use the absolute path.
 if [ -z "${SHMEM_NO_SETUP:-}" ]; then
-  "$TARGET_DIR/shmem" install </dev/null
+  if ! "$TARGET_DIR/shmem" install </dev/null; then
+    note ""
+    note "shmem is installed, but setup didn't finish (see the error above)."
+    note "Fix that, then run \`shmem install\` again; it's safe to re-run."
+  fi
 fi
 
 if ! command -v shmem >/dev/null 2>&1; then

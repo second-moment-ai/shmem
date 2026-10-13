@@ -20,7 +20,7 @@ func TestAskDefaultRemote(t *testing.T) {
 
 	// No remote configured: not ok, so callers fall through to their
 	// own no-LLM handling.
-	if _, ok, err := AskDefaultRemote(context.Background(), "q"); ok || err != nil {
+	if _, ok, err := AskDefaultRemote(context.Background(), "q", AskOptions{}); ok || err != nil {
 		t.Fatalf("with no remote: ok=%v err=%v, want ok=false err=nil", ok, err)
 	}
 
@@ -40,7 +40,7 @@ func TestAskDefaultRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	answer, ok, err := AskDefaultRemote(context.Background(), "what was I working on?")
+	answer, ok, err := AskDefaultRemote(context.Background(), "what was I working on?", AskOptions{})
 	if !ok || err != nil {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}

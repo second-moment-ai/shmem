@@ -26,7 +26,7 @@ shmem install
 
 LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a running Ollama with a model pulled; a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`). The choice is written to `~/.shmem/.env`. With none, install prints how to add one and exits 0 — capture works without an LLM.
 
-Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code) and `CODEX_HOME` (Codex); the data root honors `SHMEM_ROOT`.
+Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Codex), `GEMINI_CLI_HOME` (Gemini CLI), and `XDG_CONFIG_HOME` (OpenCode); the data root honors `SHMEM_ROOT`.
 
 ### shmem init
 
@@ -147,7 +147,7 @@ Ask a question and get a grounded answer from memory. Runs the full question-ans
 shmem ask "What auth approach did we choose?"
 ```
 
-Needs an LLM (see `shmem install`). With none configured locally, `ask` answers through the default remote's QA when one is configured, and otherwise fails with a note on how to add one.
+Needs an LLM (see `shmem install`). With none configured locally, `ask` answers through the default remote's QA when one is configured (honoring `--project`; `--mine`, `--shared` and `--private` need a local LLM), and otherwise fails with a note on how to add one.
 
 ```
 [temporal | 8 facts | 0.6s]
@@ -991,6 +991,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_ROOT` | Root data directory | `~/.shmem` |
 | `CLAUDE_CONFIG_DIR` | Claude Code's config directory (Claude Code's own variable). `shmem install` writes hooks and the memory note there and imports transcripts from its `projects/`. | `~/.claude` |
 | `CODEX_HOME` | Codex's home directory (Codex's own variable). `shmem install` writes hooks there and imports its `sessions/`. | `~/.codex` |
+| `GEMINI_CLI_HOME` | Parent of Gemini CLI's `.gemini` config directory (Gemini CLI's own variable). `shmem install` writes hooks to `$GEMINI_CLI_HOME/.gemini/settings.json`. | home directory |
 | `SHMEM_DB_PATH` | Explicit DB path (advanced, overrides project system) | — |
 | `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
 | `SHMEM_EMBED_MODEL` | Enable the opt-in dense-embedding index by naming an embedding model (e.g. `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. Off by default — keyword + temporal indexes are the zero-config default. | — |

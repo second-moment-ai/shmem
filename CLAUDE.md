@@ -238,7 +238,7 @@ API keys go in `~/.shmem/.env` (loaded by both `shmem` and `shmem-mcp` on startu
 | `OPENAI_API_KEY` | OpenAI API key | — |
 | `SHMEM_OPENAI_API_KEY` | Alternative OpenAI key | — |
 | `SHMEM_OPENAI_BASE_URL` | Base URL for OpenAI-compatible APIs (Together AI, Groq, etc.) | `https://api.openai.com/v1` |
-| `CLAUDE_CONFIG_DIR` / `CODEX_HOME` | The agents' own config-dir overrides; `shmem install` honors them for writing hooks and finding history to import (default `~/.claude`, `~/.codex`). | — |
+| `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `GEMINI_CLI_HOME` | The agents' own config-dir overrides; `shmem install` honors them for writing hooks and finding history to import (default `~/.claude`, `~/.codex`, `~/.gemini`). OpenCode's config follows `XDG_CONFIG_HOME`. | — |
 | `SHMEM_NO_MODEL_PROBE` | Disable the live provider model-list lookup (used to verify the configured model in `admin status` / `config show` and to suggest replacements when a model is retired) | unset (probing on) |
 | `GEMINI_API_KEY` | Google Gemini API key | — |
 | `SHMEM_GEMINI_API_KEY` | Alternative Gemini key | — |

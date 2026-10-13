@@ -134,7 +134,7 @@ otherwise fails with setup instructions.`,
 			// `shmem install` shows, rather than guessing at an Ollama
 			// that isn't running.
 			if !qaAvailable {
-				answer, err := askWithoutLocalLLM(cmd.Context(), question)
+				answer, err := askWithoutLocalLLM(cmd.Context(), question, &scope)
 				if err != nil {
 					status = "llm_unavailable"
 					return err
@@ -337,16 +337,22 @@ func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 }
 
 // askWithoutLocalLLM answers through the default remote's QA when one is
-// configured, and otherwise returns the no-LLM setup note. The remote
-// answers from the facts synced to it, without this command's scoping
-// flags — a reasonable answer beats a refusal when there's no local LLM.
-func askWithoutLocalLLM(ctx context.Context, question string) (string, error) {
+// configured, and otherwise returns the no-LLM setup note. The remote's
+// ask_memory can narrow by project but not by ownership or sharing, so
+// --mine/--shared/--private are refused here rather than silently dropped.
+func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	answer, ok, err := remotedb.AskDefaultRemote(ctx, question)
+	if scope.Mine || scope.Shared || scope.Private {
+		if remotedb.HasDefaultRemote() {
+			return "", fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
+		}
+		return "", llm.NoQAProviderError(config.EnvFilePath())
+	}
+	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject()})
 	if !ok {
 		return "", llm.NoQAProviderError(config.EnvFilePath())
 	}
