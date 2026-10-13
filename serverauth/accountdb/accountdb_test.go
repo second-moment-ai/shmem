@@ -169,3 +169,48 @@ func TestSlugForEmail(t *testing.T) {
 		}
 	}
 }
+
+type staticDir map[string]string
+
+func (s staticDir) Users() map[string]string { return s }
+
+// Someone who had a keys.json key under their email keeps their account
+// and memory when they first sign in, instead of getting an empty one.
+func TestResolveAdoptsExistingAccount(t *testing.T) {
+	d, usersDir := openTemp(t)
+	d.AdoptExisting(staticDir{
+		"Dana@Example.com": "/data/users/dana",
+		"sparks":           "/data/users/sparks",
+	})
+	id, err := d.Resolve(context.Background(), "dana@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.User != "Dana@Example.com" || id.Root != "/data/users/dana" {
+		t.Errorf("Resolve = %+v; want the existing account id and root", id)
+	}
+	again, _ := d.Resolve(context.Background(), "dana@example.com")
+	if again != id {
+		t.Errorf("returning login = %+v, want %+v", again, id)
+	}
+	// An email with no matching account still gets a fresh one.
+	other, err := d.Resolve(context.Background(), "eve@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Root != filepath.Join(usersDir, "eve-example-com") {
+		t.Errorf("unmatched email root = %s", other.Root)
+	}
+}
+
+func TestResolveDoesNotGuessBetweenCaseVariants(t *testing.T) {
+	d, usersDir := openTemp(t)
+	d.AdoptExisting(staticDir{"x@example.com": "/data/a", "X@example.com": "/data/b"})
+	id, err := d.Resolve(context.Background(), "x@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.Root != filepath.Join(usersDir, "x-example-com") {
+		t.Errorf("ambiguous match adopted %s; want a fresh root", id.Root)
+	}
+}

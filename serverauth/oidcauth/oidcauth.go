@@ -298,6 +298,42 @@ func (v *Verifier) MetadataHandler() http.Handler {
 	})
 }
 
+// ClientMetadataPath is where the server publishes the OAuth client
+// metadata document for the shmem CLI.
+const ClientMetadataPath = "/oauth/shmem-cli.json"
+
+// ClientID is the OAuth client ID the shmem CLI signs in with: the URL
+// of a client metadata document this server publishes
+// (draft-ietf-oauth-client-id-metadata-document). The issuer fetches
+// the document to learn about the client, so nobody registers a client
+// or configures its ID. Each server is its own client.
+func (v *Verifier) ClientID() string {
+	u, _ := url.Parse(v.cfg.Resource) // validated in New
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: ClientMetadataPath}).String()
+}
+
+// ClientMetadataHandler serves the client metadata document at
+// ClientID. It must be reachable without authentication, by the issuer.
+func (v *Verifier) ClientMetadataHandler() http.Handler {
+	doc, _ := json.Marshal(map[string]any{
+		"client_id":   v.ClientID(),
+		"client_name": "shmem",
+		"client_uri":  "https://github.com/second-moment-ai/shmem",
+		// The CLI signs in with the device authorization grant (RFC
+		// 8628), so there is no redirect back to it and no secret to
+		// keep, and stays signed in by refreshing the access token.
+		"grant_types":                []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
+		"response_types":             []string{},
+		"token_endpoint_auth_method": "none",
+		"scope":                      "openid email profile offline_access",
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Write(doc)
+	})
+}
+
 // metadataURL is the absolute URL of the Protected Resource Metadata
 // for resource, per RFC 9728 §3.
 func metadataURL(resource string) (string, error) {

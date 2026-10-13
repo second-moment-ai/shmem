@@ -148,3 +148,56 @@ func TestHTTPAuth_FailsClosed(t *testing.T) {
 		t.Errorf("unloadable keys file, some token: status %d, want 401", resp.StatusCode)
 	}
 }
+
+// The CLI's OAuth client is the metadata document the server publishes:
+// public, and naming itself as its client ID.
+func TestHTTPAuth_ClientMetadata(t *testing.T) {
+	iss := oidctest.New(t)
+	srv, _ := authHTTPServer(t, iss, nil)
+	resp, err := http.Get(srv.URL + "/oauth/shmem-cli.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		ClientID   string   `json:"client_id"`
+		GrantTypes []string `json:"grant_types"`
+		AuthMethod string   `json:"token_endpoint_auth_method"`
+	}
+	json.NewDecoder(resp.Body).Decode(&doc)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || doc.ClientID != "https://memory.example.com/oauth/shmem-cli.json" ||
+		strings.Join(doc.GrantTypes, " ") != "urn:ietf:params:oauth:grant-type:device_code refresh_token" ||
+		doc.AuthMethod != "none" {
+		t.Errorf("client metadata: status %d, %+v", resp.StatusCode, doc)
+	}
+
+	// Without OIDC there is no client to describe.
+	plain, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: "/data/carol"}})
+	resp, err = http.Get(plain.URL + "/oauth/shmem-cli.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Error("client metadata served without OIDC")
+	}
+}
+
+// A keys.json user who starts signing in with the same email keeps
+// their data root: no second, empty account appears beside the first.
+func TestHTTPAuth_SignInAdoptsKeysJSONAccount(t *testing.T) {
+	iss := oidctest.New(t)
+	srv, root := authHTTPServer(t, iss, map[string]keysfile.Entry{
+		"sk-dana": {User: "dana@example.com", Root: "/data/dana"},
+	})
+	tok := iss.Token(t, map[string]any{"sub": "u1", "aud": testResource, "email": "dana@example.com"})
+	if resp := initialize(t, srv, tok); resp.StatusCode != http.StatusOK {
+		t.Fatalf("OIDC token: status %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(root, "users", "dana-example-com")); !os.IsNotExist(err) {
+		t.Errorf("a fresh root was created for an existing account (stat err %v)", err)
+	}
+	if got := userRegistry.Load().LookupRoot("dana@example.com"); got != "/data/dana" {
+		t.Errorf("dana's root = %q, want /data/dana", got)
+	}
+}

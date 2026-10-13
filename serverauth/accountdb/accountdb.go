@@ -59,6 +59,20 @@ type DB struct {
 
 	hooksMu     sync.Mutex
 	onProvision []func()
+
+	// existing lists accounts provisioned elsewhere (keys.json), which
+	// a first sign-in with a matching email adopts. See AdoptExisting.
+	existing serverauth.Directory
+}
+
+// AdoptExisting makes a first sign-in reuse an account that another
+// provider already knows. When a verified email matches an account id
+// in dir (case-insensitively), the new login is bound to that id and
+// its data root instead of a fresh one, so someone who had a keys.json
+// key keeps their memory when they start signing in. Call before
+// serving requests.
+func (d *DB) AdoptExisting(dir serverauth.Directory) {
+	d.existing = dir
 }
 
 var _ serverauth.Directory = (*DB)(nil)
@@ -194,6 +208,15 @@ func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, erro
 		return serverauth.Identity{User: a.User, Root: a.Root}, nil
 	}
 
+	if user, root, ok := d.adoptable(email); ok {
+		if err := d.insert(email, user, root); err != nil {
+			return serverauth.Identity{}, err
+		}
+		log.Printf("auth: bound %s to existing account %s → %s", email, user, root)
+		d.runHooks()
+		return serverauth.Identity{User: user, Root: root}, nil
+	}
+
 	root, err := d.claimRoot(email)
 	if err != nil {
 		return serverauth.Identity{}, err
@@ -206,6 +229,33 @@ func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, erro
 	log.Printf("auth: provisioned account %s → %s", email, root)
 	d.runHooks()
 	return serverauth.Identity{User: email, Root: root}, nil
+}
+
+// adoptable finds an account in the existing directory whose id is
+// this email, if there is exactly one and it isn't already bound here.
+func (d *DB) adoptable(email string) (user, root string, ok bool) {
+	if d.existing == nil {
+		return "", "", false
+	}
+	for u, r := range d.existing.Users() {
+		if normalizeEmail(u) != email {
+			continue
+		}
+		if ok {
+			// Two ids differing only in case: don't guess.
+			log.Printf("auth: %s matches more than one existing account; provisioning a new one", email)
+			return "", "", false
+		}
+		user, root, ok = u, r, true
+	}
+	if !ok {
+		return "", "", false
+	}
+	var taken int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM accounts WHERE user = ? OR root = ?`, user, root).Scan(&taken); err != nil || taken > 0 {
+		return "", "", false
+	}
+	return user, root, true
 }
 
 // Users implements serverauth.Directory.
