@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
@@ -92,7 +93,7 @@ Other filters:
 			// success, which dropped ~73% of real reaches.
 			status := "attempted"
 			callerUser := os.Getenv("SHMEM_CALLER_USER")
-			callerAgent := os.Getenv("SHMEM_CALLER_AGENT")
+			callerAgent := caller.Agent()
 			defer func() {
 				_ = memDB.Store.LogActivityWithStatus("recall", status, callerUser, callerAgent)
 				if status == "succeeded" {

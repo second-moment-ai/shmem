@@ -68,7 +68,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				return nil, nil, err
 			}
 			res, err := staging.Scan(projects.GetShmemRoot(), projects.GetActiveDBPath(), genLLM(),
-				time.Time{}, "", os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT"))
+				time.Time{}, "", os.Getenv("SHMEM_CALLER_USER"), callerFromRequest(request).Agent)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -165,7 +165,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			for _, f := range facts {
 				srcIDs = append(srcIDs, string(f.ID))
 			}
-			p := sharing.NewPublisher()
+			p := publisherFor(request)
 			id, err := p.MintFact(content, project, map[string]string{"distilled_from": strings.Join(srcIDs, ",")})
 			if err != nil {
 				return nil, nil, err
@@ -192,7 +192,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err := localOnly(request); err != nil {
 				return nil, nil, err
 			}
-			p := sharing.NewPublisher()
+			p := publisherFor(request)
 
 			ids := input.FactIDs
 			preAimed := ""
@@ -252,7 +252,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				// The mint went through the sync layer, so the delete does
 				// too: in hosted mode it reaches the server copy.
 				if minted != "" {
-					_, _ = deleteLocal(scopeFromRequest(request), []string{minted})
+					_, _ = deleteLocal(scopeFromRequest(request), []string{minted}, callerFromRequest(request).Agent)
 				}
 				return nil, nil, err
 			}
@@ -325,7 +325,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				return nil, nil, err
 			}
 			if err := staging.Discard(projects.GetShmemRoot(), input.NominationID,
-				os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT")); err != nil {
+				os.Getenv("SHMEM_CALLER_USER"), callerFromRequest(request).Agent); err != nil {
 				return nil, nil, err
 			}
 			return text("Discarded " + input.NominationID)
@@ -357,7 +357,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				since = t
 			}
-			rows, err := sharing.NewPublisher().ShareLog(input.Project, since, input.IncludePrivate)
+			rows, err := publisherFor(request).ShareLog(input.Project, since, input.IncludePrivate)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -389,7 +389,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			var body string
 			if strings.HasPrefix(input.FactID, "n-") {
 				p, err := staging.PreviewNomination(projects.GetShmemRoot(), projects.GetActiveDBPath(),
-					input.FactID, os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT"))
+					input.FactID, os.Getenv("SHMEM_CALLER_USER"), callerFromRequest(request).Agent)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -407,7 +407,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				body = nominationBody(p.Facts)
 			} else {
-				v, err := sharing.NewPublisher().VisibilityOf(input.FactID)
+				v, err := publisherFor(request).VisibilityOf(input.FactID)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -448,7 +448,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err := localOnly(request); err != nil {
 				return nil, nil, err
 			}
-			p := sharing.NewPublisher()
+			p := publisherFor(request)
 			memberships, err := p.SharesOf(input.FactID)
 			if err != nil {
 				return nil, nil, err
@@ -589,7 +589,9 @@ var scanInFlight atomic.Bool
 // nominations without a Stop hook. staging.ShouldScan is the same
 // ambient gate the Stop hook uses (sharing enabled AND activated,
 // cooldown, min-facts) so the two surfaces can't drift.
-func maybeBackgroundScan(scope RequestScope, routingLLM llm.LLM) {
+//
+// agent is the label of the client whose write triggered the scan.
+func maybeBackgroundScan(scope RequestScope, routingLLM llm.LLM, agent string) {
 	if scope.User != "" {
 		return
 	}
@@ -608,7 +610,7 @@ func maybeBackgroundScan(scope RequestScope, routingLLM llm.LLM) {
 		defer scanInFlight.Store(false)
 		defer func() { recover() }() // never take the server down
 		staging.Scan(root, projects.GetActiveDBPath(), genLLM,
-			time.Time{}, "", os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT"))
+			time.Time{}, "", os.Getenv("SHMEM_CALLER_USER"), agent)
 	}()
 }
 

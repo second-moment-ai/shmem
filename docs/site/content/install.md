@@ -457,7 +457,7 @@ Codex's hook install round-trips `config.toml` through a TOML library which stri
 
 ### Captures show the wrong `caller_agent`
 
-If `shmem` was installed by a different agent before you and that agent wrote `SHMEM_CALLER_AGENT=<other>` into `~/.shmem/.env`, your hooks will inherit that until you re-run `shmem install --auto` which bakes `--caller-agent <your-host>` directly into the hook command. Re-run the dispatcher.
+If `shmem` was installed by a different agent before you and that agent wrote `SHMEM_CALLER_AGENT=<other>` into `~/.shmem/.env`, your hooks inherit that until you re-run `shmem install --auto`, which bakes `--caller-agent <your-host>` directly into the hook command. Re-run the dispatcher, and remove the line from `~/.shmem/.env`: the label belongs to each tool, not the machine. (The old `claude-code` default there is ignored automatically.)
 
 ### Permissions error on `~/.shmem/db/`
 

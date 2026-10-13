@@ -8,12 +8,20 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/second-moment-ai/shmem/internal/caller"
 )
 
 // LoadEnvFile reads a KEY=VALUE file and sets env vars not already set.
 // Returns nil if the file does not exist. Lines starting with # are comments.
 // Supports optional "export " prefix and quoted values.
 func LoadEnvFile(path string) error {
+	return loadEnvFile(path, nil)
+}
+
+// loadEnvFile is LoadEnvFile with a skip hook: a key/value pair it reports
+// true for is left out.
+func loadEnvFile(path string, skip func(key, val string) bool) error {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return nil
@@ -48,6 +56,9 @@ func LoadEnvFile(path string) error {
 			}
 		}
 
+		if skip != nil && skip(key, val) {
+			continue
+		}
 		// Don't override existing env vars
 		if os.Getenv(key) == "" {
 			os.Setenv(key, val)
@@ -56,7 +67,26 @@ func LoadEnvFile(path string) error {
 	return scanner.Err()
 }
 
-var loadOnce sync.Once
+var (
+	loadOnce                 sync.Once
+	legacyCallerAgentIgnored bool
+)
+
+// LegacyCallerAgentIgnored reports whether the global env file carries the
+// caller-agent default that `shmem init` used to write, which loading skips.
+func LegacyCallerAgentIgnored() bool { return legacyCallerAgentIgnored }
+
+// skipLegacyCallerAgent drops SHMEM_CALLER_AGENT=claude-code from the global
+// file: init wrote it for every install, so it labeled terminal use, other
+// agents and unconfigured MCP clients as Claude Code. Any other value is a
+// deliberate setting and still applies.
+func skipLegacyCallerAgent(key, val string) bool {
+	if key == "SHMEM_CALLER_AGENT" && val == caller.LegacyEnvDefault {
+		legacyCallerAgentIgnored = true
+		return true
+	}
+	return false
+}
 
 // LoadShmemEnv loads ~/.shmem/.env (or $SHMEM_ROOT/.env).
 // Safe to call multiple times; only loads once. No-op if file is missing.
@@ -76,7 +106,7 @@ func LoadShmemEnv() {
 			fmt.Fprintf(os.Stderr, "shmem: warning: found %s — did you mean %s? The config file must be named .env (with a leading dot).\n",
 				filepath.Join(root, "env"), filepath.Join(root, ".env"))
 		}
-		if err := LoadEnvFile(filepath.Join(root, ".env")); err != nil {
+		if err := loadEnvFile(filepath.Join(root, ".env"), skipLegacyCallerAgent); err != nil {
 			fmt.Fprintf(os.Stderr, "shmem: warning: %v\n", err)
 		}
 	})

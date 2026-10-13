@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -29,8 +30,8 @@ func newHookCmd() *cobra.Command {
 	// `shmem init --for <host>` bakes the right value into the hook
 	// command in settings.json so each tool's facts are labeled correctly
 	// even when several tools share the same machine. Empty value falls
-	// through to SHMEM_CALLER_AGENT env (third-tier fallback for legacy
-	// installs and hand-edited configs).
+	// through to SHMEM_CALLER_AGENT, then to the agent detected from the
+	// environment (for legacy installs and hand-edited configs).
 	cmd.PersistentFlags().String("caller-agent", "", "Caller agent label (overrides SHMEM_CALLER_AGENT)")
 
 	cmd.AddCommand(
@@ -43,13 +44,12 @@ func newHookCmd() *cobra.Command {
 }
 
 // resolveCallerAgent returns the caller-agent label to stamp on facts
-// captured by this hook invocation. Precedence: --caller-agent flag,
-// then SHMEM_CALLER_AGENT env, then empty.
+// captured by this hook invocation: the --caller-agent flag, then
+// SHMEM_CALLER_AGENT, then the agent detected from the environment.
 func resolveCallerAgent(cmd *cobra.Command) string {
-	if v, _ := cmd.Flags().GetString("caller-agent"); v != "" {
-		return v
-	}
-	return os.Getenv("SHMEM_CALLER_AGENT")
+	flag, _ := cmd.Flags().GetString("caller-agent")
+	a, _ := caller.Resolve(flag, os.Getenv)
+	return a
 }
 
 // hookUserMessageInput is the JSON payload from Claude Code's UserPromptSubmit hook.

@@ -1,0 +1,69 @@
+// Package caller works out which agent is behind a shmem invocation, for the
+// caller_agent label stamped on facts and activity.
+package caller
+
+import (
+	"os"
+	"strings"
+)
+
+// Labels for the agents shmem can recognize, matching what their hooks pass
+// as --caller-agent, and for a person at a terminal.
+const (
+	ClaudeCode = "claude-code"
+	Codex      = "codex-cli"
+	CLI        = "cli"
+)
+
+// LegacyEnvDefault is the label `shmem init` used to write into the global
+// env file. Applied to every process, it labeled terminal use, other agents
+// and unconfigured MCP clients as Claude Code, so the env loader ignores
+// exactly this value from that file.
+const LegacyEnvDefault = ClaudeCode
+
+// DetectAgent names the coding agent whose environment this process runs
+// in, from the variables agents set on the commands they run, or returns ""
+// when there is none.
+func DetectAgent(getenv func(string) string) string {
+	// Codex first: a Codex started inside a Claude Code session inherits
+	// Claude's variables, but only Codex sets its own.
+	if getenv("CODEX_THREAD_ID") != "" || getenv("CODEX_SESSION_ID") != "" {
+		return Codex
+	}
+	if getenv("CLAUDECODE") == "1" || strings.HasPrefix(getenv("AI_AGENT"), "claude-code") {
+		return ClaudeCode
+	}
+	return ""
+}
+
+// Source says where a resolved label came from.
+type Source string
+
+const (
+	FromFlag     Source = "flag"
+	FromEnv      Source = "SHMEM_CALLER_AGENT"
+	FromDetected Source = "detected agent"
+	FromDefault  Source = "default"
+)
+
+// Resolve picks the label for a CLI invocation: an explicit flag, then
+// SHMEM_CALLER_AGENT, then the agent detected from the environment, then
+// CLI for a person at a terminal.
+func Resolve(flag string, getenv func(string) string) (string, Source) {
+	if flag != "" {
+		return flag, FromFlag
+	}
+	if v := getenv("SHMEM_CALLER_AGENT"); v != "" {
+		return v, FromEnv
+	}
+	if a := DetectAgent(getenv); a != "" {
+		return a, FromDetected
+	}
+	return CLI, FromDefault
+}
+
+// Agent is Resolve for the current process with no flag.
+func Agent() string {
+	a, _ := Resolve("", os.Getenv)
+	return a
+}

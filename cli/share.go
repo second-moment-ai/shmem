@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -415,7 +416,7 @@ func newShareShowCmd() *cobra.Command {
 			var out strings.Builder
 			if strings.HasPrefix(id, "n-") {
 				p, err := staging.PreviewNomination(projects.GetShmemRoot(), projects.GetActiveDBPath(),
-					id, os.Getenv("SHMEM_CALLER_USER"), os.Getenv("SHMEM_CALLER_AGENT"))
+					id, os.Getenv("SHMEM_CALLER_USER"), caller.Agent())
 				if err != nil {
 					return err
 				}
@@ -539,7 +540,7 @@ mode. The grant is recorded in the ledger; revoke with
 			audience := sharing.NormalizeGroup(with)
 			if _, err := shares.AppendUnder(projects.GetShmemRoot(), shares.Entry{
 				ActorUser:  getCallerUser(),
-				ActorAgent: os.Getenv("SHMEM_CALLER_AGENT"),
+				ActorAgent: caller.Agent(),
 				Action:     shares.ActionProjectShare,
 				Unit:       shares.UnitProject,
 				Selector:   project,
@@ -703,7 +704,7 @@ func newUnshareProjectCmd() *cobra.Command {
 			}
 			if _, err := shares.AppendUnder(root, shares.Entry{
 				ActorUser:  getCallerUser(),
-				ActorAgent: os.Getenv("SHMEM_CALLER_AGENT"),
+				ActorAgent: caller.Agent(),
 				Action:     shares.ActionProjectUnshare,
 				Unit:       shares.UnitProject,
 				Selector:   project,

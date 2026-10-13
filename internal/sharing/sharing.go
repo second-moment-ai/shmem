@@ -50,6 +50,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -74,13 +75,15 @@ type Publisher struct {
 	ActorAgent string
 }
 
-// NewPublisher builds a Publisher from the ambient environment.
+// NewPublisher builds a Publisher from the ambient environment. The actor
+// agent is the CLI's resolved label; MCP callers replace it with the label
+// of the client making the request.
 func NewPublisher() Publisher {
 	return Publisher{
 		Root:       projects.GetShmemRoot(),
 		DBPath:     projects.GetActiveDBPath(),
 		ActorUser:  os.Getenv("SHMEM_CALLER_USER"),
-		ActorAgent: os.Getenv("SHMEM_CALLER_AGENT"),
+		ActorAgent: caller.Agent(),
 	}
 }
 

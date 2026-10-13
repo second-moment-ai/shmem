@@ -207,7 +207,7 @@ everyone else's facts. For HTTP transports (`--transport sse` or `--transport st
 | `SHMEM_SERVER_DOMAIN` | The server's public host; MCP is served at `https://<host>/mcp`. Required with an issuer | — |
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports. Use `keys.json` | — |
 | `SHMEM_CALLER_USER` | Caller identity (user) | — |
-| `SHMEM_CALLER_AGENT` | Caller identity (agent) | — |
+| `SHMEM_CALLER_AGENT` | Caller identity (agent); set per tool, not globally | detected agent, or `cli` |
 
 The MCP server supports three transports: `--transport stdio` (default), `--transport sse`, and `--transport streamable-http`. HTTP transports bind to `--host` / `--port` (default `127.0.0.1:8705`). Bearer tokens for HTTP transports live in `<SHMEM_ROOT>/keys.json`.
 

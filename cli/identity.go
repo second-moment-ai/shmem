@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -44,7 +45,7 @@ func openActiveFactStore() (*store.FactStore, error) {
 // identityReport is the resolved view of both identities.
 type identityReport struct {
 	LocalUser  string // SHMEM_CALLER_USER — the author stamp
-	LocalAgent string // SHMEM_CALLER_AGENT
+	LocalAgent string // the caller-agent label this process stamps
 	Account    string // account identity on the default remote ("" if unknown)
 	Hosted     bool   // a default remote is configured
 	// Unsupported marks a remote too old to answer whoami. The account
@@ -58,7 +59,7 @@ type identityReport struct {
 func resolveIdentity(ctx context.Context) identityReport {
 	r := identityReport{
 		LocalUser:  os.Getenv("SHMEM_CALLER_USER"),
-		LocalAgent: os.Getenv("SHMEM_CALLER_AGENT"),
+		LocalAgent: caller.Agent(),
 		Hosted:     hostedEnabled(),
 	}
 	if !r.Hosted {

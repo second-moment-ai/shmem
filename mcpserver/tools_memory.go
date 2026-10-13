@@ -88,7 +88,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			// Hookless harnesses get the scan pipeline through the MCP
 			// surface: a debounced background scan after writes, and a
 			// notice line when nominations are waiting.
-			maybeBackgroundScan(scope, l)
+			maybeBackgroundScan(scope, l, identity.Agent)
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope)}},
 			}, nil, nil
@@ -111,7 +111,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			var result string
 			var err error
 			if scope.User == "" {
-				result, err = deleteLocal(scope, input.FactIDs)
+				result, err = deleteLocal(scope, input.FactIDs, callerFromRequest(request).Agent)
 			} else {
 				// Authenticated callers delete server-side; DeleteMemory
 				// retracts from the shared projects the caller can write.
