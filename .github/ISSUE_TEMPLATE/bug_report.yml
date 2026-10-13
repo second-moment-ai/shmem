@@ -1,0 +1,91 @@
+name: Bug report
+description: Something crashes, errors, or behaves differently than documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing. If you know the cause or the fix, say so here — a
+        clear description is faster for us to act on than a patch we'd have to
+        review, and you'll usually see it shipped sooner.
+
+        **Before you paste anything:** shmem's store holds whatever your agents
+        have been working on. Check command output and logs for API keys, file
+        paths, customer names and fact contents before they go into a public
+        issue.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got instead.
+      placeholder: |
+        I ran `shmem ask "..."` after importing my Claude Code history and got
+        an empty answer, but `shmem query` finds the facts.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: >
+        The smallest sequence that shows it. If it only happens with your own
+        data, say so — that's a useful fact, not a disqualification.
+      placeholder: |
+        1. shmem init
+        2. shmem import --from claude-code
+        3. shmem ask "what did I work on yesterday"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `shmem --version`.
+      placeholder: shmem version 0.3.12 (b838f7b5)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Linux (x86_64)
+        - Linux (arm64)
+        - Windows
+        - Other / in a container
+    validations:
+      required: true
+
+  - type: input
+    id: install-method
+    attributes:
+      label: How you installed it
+      placeholder: install.sh / npm / built from source / other
+    validations:
+      required: false
+
+  - type: input
+    id: harness
+    attributes:
+      label: Which agent or tool
+      description: If it involves an agent or MCP client, which one.
+      placeholder: Claude Code, Gemini CLI, Cursor, the CLI directly, ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or logs
+      description: >
+        Anything relevant. Re-run with `-v` if it helps. This is rendered as
+        code, so no backticks needed.
+      render: shell
+    validations:
+      required: false

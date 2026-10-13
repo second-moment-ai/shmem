@@ -1,0 +1,57 @@
+name: Missing capability or misleading docs
+description: shmem can't do something you needed, or the docs told you the wrong thing.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Both of these are worth filing. Docs that misled you are a bug in the
+        product as far as we're concerned — if you had to work something out
+        that the docs should have told you, we'd rather hear it than not.
+
+        Note that we don't accept pull requests ([GOVERNANCE.md](https://github.com/second-moment-ai/shmem/blob/main/GOVERNANCE.md)
+        explains why), so please describe it here rather than sending a patch.
+        If you need shmem to behave differently for your own use, the license
+        lets you fork it without asking us.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Which is it
+      options:
+        - Missing capability — shmem can't do this
+        - Misleading docs — the docs say something that isn't so
+        - Both — I tried to do it the way the docs described and it doesn't work that way
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What you were trying to do
+      description: The task, not the feature you think would solve it.
+      placeholder: |
+        I wanted to pull in review comments I left on other people's PRs, so my
+        agent could answer questions about decisions made in review.
+    validations:
+      required: true
+
+  - type: textarea
+    id: blocked
+    attributes:
+      label: What stopped you
+      description: >
+        Where it broke down, and what you did instead. If a doc page sent you
+        the wrong way, link it and quote the line.
+    validations:
+      required: true
+
+  - type: textarea
+    id: shape
+    attributes:
+      label: What would have worked
+      description: >
+        Optional, and a sketch is fine. We'd rather understand the problem than
+        receive a specification — but if you have a shape in mind, it helps.
+    validations:
+      required: false

@@ -1,0 +1,98 @@
+name: Wrong or empty answer
+description: shmem answered incorrectly, or found nothing when it should have.
+labels: ["retrieval"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is the most useful kind of issue we get, and the hardest for us to
+        find on our own — retrieval failures depend on your data, and we can't
+        see it.
+
+        You don't need to share the facts themselves. What they were *about* is
+        usually enough.
+
+        **Before you paste anything:** check for API keys, file paths, customer
+        names and fact contents. Paraphrasing is fine.
+
+  - type: dropdown
+    id: shape
+    attributes:
+      label: Which shape was it
+      options:
+        - Empty — it found nothing
+        - Wrong — it answered confidently and incorrectly
+        - Incomplete — it found some of what it needed
+        - Stale — it answered from facts that have since been superseded
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: What you asked
+      description: The question as you put it, or a close paraphrase.
+      placeholder: shmem ask "why did we switch off the embedding index"
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected it to find
+      description: >
+        Roughly what was in the store that should have surfaced — the topic,
+        when it was captured, and how it got there. Not the contents.
+      placeholder: |
+        A decision from about three weeks ago, captured by the Claude Code hook,
+        in the project `api-rewrite`.
+    validations:
+      required: true
+
+  - type: textarea
+    id: got
+    attributes:
+      label: What you got
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: query-check
+    attributes:
+      label: Does `shmem query` find it?
+      description: >
+        `shmem query "<keywords>"` searches without synthesis. If the facts come
+        back there but `ask` misses them, that separates retrieval from
+        synthesis and is the single most useful thing you can tell us.
+      placeholder: |
+        `shmem query "embedding index"` returns 4 facts including the right one,
+        but `shmem ask` says it has no information about it.
+    validations:
+      required: false
+
+  - type: input
+    id: size
+    attributes:
+      label: Roughly how many facts are in the store
+      description: From `shmem admin status`.
+      placeholder: ~12,000
+    validations:
+      required: false
+
+  - type: input
+    id: provider
+    attributes:
+      label: QA provider and model
+      description: "`SHMEM_QA_PROVIDER` and `SHMEM_QA_MODEL`, if you've set them."
+      placeholder: anthropic / claude-haiku-4-5-20251001
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: shmem version 0.3.12 (b838f7b5)
+    validations:
+      required: true
