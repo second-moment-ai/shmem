@@ -194,6 +194,103 @@ func TestVersionCacheKeepsLastGoodAnswer(t *testing.T) {
 	}
 }
 
+// TestForwardsAreBounded pins the ceiling on outbound fan-out. The
+// endpoint is unauthenticated, so without this a flood of anonymous
+// POSTs becomes a flood of outbound connections against the collector.
+func TestForwardsAreBounded(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		inside  int
+		peak    int
+		release = make(chan struct{})
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		inside++
+		if inside > peak {
+			peak = inside
+		}
+		mu.Unlock()
+		<-release // hold every relay open so they pile up
+		mu.Lock()
+		inside--
+		mu.Unlock()
+	}))
+	defer upstream.Close()
+
+	h := Handler(func() (string, error) { return "v1.2.3", nil }, upstream.URL, "k")
+
+	const flood = maxInFlightForwards * 4
+	for i := 0; i < flood; i++ {
+		rec := post(t, h, `{"event":"heartbeat"}`)
+		// Every client is still answered, flood or not — shedding the
+		// report must not turn into shedding the version answer.
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d, want 200", i, rec.Code)
+		}
+	}
+
+	// Give the spawned relays a moment to reach the upstream handler.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := inside
+		mu.Unlock()
+		if n >= maxInFlightForwards {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	got := peak
+	mu.Unlock()
+	close(release)
+
+	if got > maxInFlightForwards {
+		t.Errorf("peak concurrent forwards = %d, want at most %d", got, maxInFlightForwards)
+	}
+}
+
+// TestVersionCacheDoesNotBlockOnRefresh covers the serialization point
+// the cache used to be: a slow upstream lookup must not hold up
+// clients that could have been served the value we already have.
+func TestVersionCacheDoesNotBlockOnRefresh(t *testing.T) {
+	block := make(chan struct{})
+	c := &versionCache{lookup: func() (string, error) {
+		<-block
+		return "v2.0.0", nil
+	}}
+
+	// Warm it, then expire it.
+	close(block)
+	if v, _ := c.get(); v != "v2.0.0" {
+		t.Fatalf("warm-up get() = %q", v)
+	}
+	block = make(chan struct{})
+	c.lookup = func() (string, error) {
+		<-block
+		return "v3.0.0", nil
+	}
+	c.fetched = time.Time{}
+
+	done := make(chan string, 1)
+	go func() {
+		v, _ := c.get()
+		done <- v
+	}()
+
+	select {
+	case v := <-done:
+		if v != "v2.0.0" {
+			t.Errorf("get() = %q during a refresh, want the cached v2.0.0", v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("get() blocked behind an in-flight refresh instead of serving the cached value")
+	}
+	close(block)
+}
+
 func TestVersionCacheWithoutLookup(t *testing.T) {
 	c := &versionCache{}
 	v, err := c.get()

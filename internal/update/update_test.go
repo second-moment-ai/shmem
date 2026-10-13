@@ -433,6 +433,53 @@ func TestCachedStatus(t *testing.T) {
 	}
 }
 
+// TestRecordCheck_HonorsOptOut: the cached latest version is what every
+// notice reads, so RecordCheck must refuse to write it when the user
+// has opted out — whatever route the version arrived by. The regression
+// this guards is the heartbeat piggyback, which carries a version in
+// its response and would otherwise hand update notices to someone who
+// set SHMEM_NO_UPDATE_CHECK=1 while opting in to usage reporting.
+func TestRecordCheck_HonorsOptOut(t *testing.T) {
+	withScratchHome(t)
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
+
+	RecordCheck("v9.9.9")
+
+	if latest, behind := CachedStatus("v0.0.1"); latest != "" || behind {
+		t.Errorf("CachedStatus = (%q, %v) after an opted-out RecordCheck; want empty", latest, behind)
+	}
+}
+
+// TestAllowed covers the gate every update-learning path shares.
+func TestAllowed(t *testing.T) {
+	withScratchHome(t)
+
+	if !Allowed() {
+		t.Error("Allowed() = false by default; the update check is on unless asked otherwise")
+	}
+
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
+	if Allowed() {
+		t.Error("Allowed() = true with SHMEM_NO_UPDATE_CHECK set")
+	}
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "")
+
+	// An explicit telemetry "off" is the master kill switch; merely
+	// never opting in to usage reporting is not.
+	t.Setenv("SHMEM_TELEMETRY", "off")
+	telemetry.Invalidate()
+	if Allowed() {
+		t.Error("Allowed() = true with SHMEM_TELEMETRY=off")
+	}
+
+	t.Setenv("SHMEM_TELEMETRY", "")
+	telemetry.Invalidate()
+	t.Cleanup(telemetry.Invalidate)
+	if !Allowed() {
+		t.Error("Allowed() = false with usage reporting merely unset; the two must not share a switch")
+	}
+}
+
 func TestRecordCheck_HealsEmptyStateFile(t *testing.T) {
 	withScratchHome(t)
 	home, _ := os.UserHomeDir()

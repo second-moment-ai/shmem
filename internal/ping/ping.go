@@ -26,6 +26,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,6 +39,20 @@ const maxBody = 64 * 1024
 // client is on a 20h cadence of its own, so this only controls how
 // quickly a new release propagates to clients that ask in the meantime.
 const latestTTL = time.Hour
+
+// maxInFlightForwards bounds the outbound fan-out.
+//
+// This endpoint is unauthenticated, so the request rate is not ours to
+// control. Without a cap, one goroutine and one socket per accepted
+// POST turns anonymous inbound traffic into unbounded outbound
+// connections against the collector — a load amplifier pointed at
+// someone else, which is worse than being overloaded ourselves.
+//
+// Reports are best-effort by construction, so shedding them at
+// saturation is the right failure: the client was already answered,
+// and real heartbeats arrive once per machine per 20 hours, which this
+// is nowhere near.
+const maxInFlightForwards = 32
 
 // Latest is the function used to look up the newest released version.
 // A var so the server can supply its own source and tests can avoid the
@@ -54,7 +69,7 @@ type Latest func() (string, error)
 // default for anyone self-hosting who has no interest in collecting.
 func Handler(latest Latest, forwardURL, forwardKey string) http.HandlerFunc {
 	cache := &versionCache{lookup: latest}
-	fwd := &forwarder{url: forwardURL, key: forwardKey, client: &http.Client{Timeout: 5 * time.Second}}
+	fwd := newForwarder(forwardURL, forwardKey)
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -102,6 +117,11 @@ func HandlerFromEnv(latest Latest) http.HandlerFunc {
 
 // versionCache memoizes the latest-release lookup so that one upstream
 // call serves every client that asks within latestTTL.
+//
+// The lookup is never run with the mutex held. It did once, and that
+// made the cache a serialization point: every heartbeat arriving in
+// the seconds after the TTL expired blocked behind one client's
+// upstream fetch instead of getting the answer we already had.
 type versionCache struct {
 	lookup Latest
 
@@ -109,38 +129,89 @@ type versionCache struct {
 	value   string
 	fetched time.Time
 	err     error
+	// refreshing is non-nil while a refresh is in flight, and is
+	// closed when it finishes. It both collapses a stampede into one
+	// upstream call and gives a cold caller something to wait on.
+	refreshing chan struct{}
 }
 
 func (c *versionCache) get() (string, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Since(c.fetched) < latestTTL {
-		return c.value, c.err
-	}
 	if c.lookup == nil {
+		c.mu.Unlock()
 		return "", nil
 	}
-	v, err := c.lookup()
-	c.fetched = time.Now()
-	// Keep the last good answer on a failed refresh. A stale version
-	// number is a better answer than none; it is at worst a day of
-	// delay in telling someone to upgrade.
-	if err != nil {
-		if c.value != "" {
-			return c.value, nil
-		}
-		c.err = err
-		return "", err
+	if time.Since(c.fetched) < latestTTL {
+		v, err := c.value, c.err
+		c.mu.Unlock()
+		return v, err
 	}
-	c.value, c.err = v, nil
-	return v, nil
+	if c.refreshing == nil {
+		c.refreshing = make(chan struct{})
+		go c.refresh()
+	}
+	done, value := c.refreshing, c.value
+	c.mu.Unlock()
+
+	// Warm cache: answer now with what we have and let the refresh
+	// land for whoever asks next. An hour-stale version number is a
+	// fine answer; at worst it delays an upgrade notice by one cycle.
+	if value != "" {
+		return value, nil
+	}
+	// Cold cache — the first request after a restart, which has
+	// nothing to be stale about. Wait for the refresh that is already
+	// running, bounded by the lookup's own timeout.
+	<-done
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.value, c.err
 }
 
-// forwarder relays accepted reports to an analytics pipeline.
+func (c *versionCache) refresh() {
+	v, err := c.lookup()
+
+	c.mu.Lock()
+	c.fetched = time.Now()
+	// Keep the last good answer on a failed refresh. A stale version
+	// number is a better answer than none; it is at worst a cycle of
+	// delay in telling someone to upgrade.
+	if err != nil {
+		if c.value == "" {
+			c.err = err
+		}
+	} else {
+		c.value, c.err = v, nil
+	}
+	done := c.refreshing
+	c.refreshing = nil
+	c.mu.Unlock()
+
+	close(done)
+}
+
+// forwarder relays accepted reports to an analytics pipeline, with a
+// hard ceiling on how many relays can be in flight at once.
 type forwarder struct {
 	url    string
 	key    string
 	client *http.Client
+
+	// slots is a counting semaphore: a send takes one before spawning
+	// and returns it when the relay finishes. A full channel means
+	// drop, never queue — queueing under flood just moves the
+	// unbounded growth from goroutines into memory.
+	slots   chan struct{}
+	dropped atomic.Int64
+}
+
+func newForwarder(url, key string) *forwarder {
+	return &forwarder{
+		url:    url,
+		key:    key,
+		client: &http.Client{Timeout: 5 * time.Second},
+		slots:  make(chan struct{}, maxInFlightForwards),
+	}
 }
 
 // send relays one report, in the background. The client is waiting on
@@ -150,8 +221,20 @@ func (f *forwarder) send(body []byte) {
 	if f.url == "" || f.key == "" {
 		return
 	}
+	select {
+	case f.slots <- struct{}{}:
+	default:
+		// Saturated. Log sparsely — the whole point of being here is
+		// that something is sending a lot, and a line per dropped
+		// report would make the flood our logging problem too.
+		if n := f.dropped.Add(1); n == 1 || n%1000 == 0 {
+			log.Printf("telemetry forward saturated: %d reports dropped", n)
+		}
+		return
+	}
 	payload := append([]byte(nil), body...)
 	go func() {
+		defer func() { <-f.slots }()
 		req, err := http.NewRequest(http.MethodPost, f.url, bytes.NewReader(payload))
 		if err != nil {
 			return

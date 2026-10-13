@@ -356,6 +356,7 @@ shmem-mcp --transport sse --port 9000
 - **TOCTOU in project creation**: Uses atomic `os.Mkdir` instead of `Stat` + `MkdirAll`.
 - **Symlink following**: `DeleteProject` uses `os.Lstat` and refuses to delete symlinked projects.
 - **Auth on HTTP transports**: Bearer token auth via `keys.json` (or the deprecated `SHMEM_API_KEY`) with constant-time comparison, and optional OIDC access tokens (signature, issuer, audience, expiry, verified email). Configured auth that fails to load refuses all requests rather than running open.
+- **Unauthenticated `POST /v1/ping` fan-out**: the telemetry collector (`internal/ping`) is served without auth on every HTTP transport, because the machines reporting to it are anonymous by design. Bodies are capped at 64KiB, non-`POST` and non-JSON are rejected, and outbound forwarding is bounded by a semaphore so inbound request volume cannot translate into unbounded outbound connections against the configured collector. Forwarding is off unless `SHMEM_TELEMETRY_FORWARD_URL` **and** `SHMEM_TELEMETRY_FORWARD_KEY` are both set.
 
 ### Accepted risks
 
@@ -363,6 +364,7 @@ shmem-mcp --transport sse --port 9000
 - **SSRF via `SHMEM_OLLAMA_URL`**: The Ollama URL is used directly as an HTTP endpoint. A malicious value could point to internal services (e.g., cloud metadata endpoints). This is an admin-controlled environment variable, not user input — the person deploying shmem sets it.
 - **Group-based access control**: Cross-user project access uses group membership with invite/accept workflow and per-project `.permissions.json`. Groups are stored in a central `groups.json` with flock-based concurrent access protection. Within a project, `caller_user`/`caller_agent` are metadata filters, not per-fact access boundaries.
 - **Error message data leakage**: Some error paths may include prompt content or fact text. Low priority — errors go to stderr logs, not to end users in normal operation.
+- **Telemetry reports are forgeable**: anyone can POST a plausible heartbeat to `/v1/ping`, so the numbers downstream are only as trustworthy as any unauthenticated submission — treat a sudden spike as unexplained, not as growth. Accepted because the alternative is a credential, and a credential shipped to anonymous clients is not one. Not a regression: the Segment write key this replaced was injected at release time and sat extractable inside every published binary.
 
 ## Known Limitations
 

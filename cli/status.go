@@ -17,7 +17,6 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
-	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
 
@@ -421,7 +420,7 @@ func updateStatusLine(currentVersion string, probe bool) string {
 		if !probe {
 			return fmt.Sprintf("%s — latest not checked (--no-probe)", display)
 		}
-		if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" || !telemetry.VersionChecksAllowed() {
+		if !update.Allowed() {
 			return fmt.Sprintf("%s — latest unknown (update check disabled)", display)
 		}
 		fetched, err := update.FetchLatestVersion()
