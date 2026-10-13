@@ -3,7 +3,7 @@
 # shmem one-line installer.
 #
 # Usage (recommended):
-#   curl -fsSL https://shmem.secondmoment.ai/install | sh
+#   curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 #
 # What it does:
 #   - Detects OS (darwin, linux) and architecture (amd64, arm64)
@@ -156,7 +156,7 @@ if [ -z "$TAG" ]; then
     err "couldn't resolve the latest shmem release."
     err "Check network access to github.com, or pin a version from"
     err "https://github.com/second-moment-ai/homebrew-tap/releases, e.g."
-    err "  SHMEM_VERSION=vX.Y.Z curl -fsSL https://shmem.secondmoment.ai/install | sh"
+    err "  SHMEM_VERSION=vX.Y.Z curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh"
     exit 1
   fi
 fi

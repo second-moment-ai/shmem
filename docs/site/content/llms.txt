@@ -4,7 +4,7 @@
 
 ## Setup, for agents
 
-With a shell, run: `curl -fsSL https://shmem.secondmoment.ai/install | sh`
+With a shell, run: `curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh`
 It installs shmem and runs `shmem install`, which is non-interactive and idempotent: it wires every agent it detects, imports their past sessions, and picks an LLM to answer with. Relay its output to the user. Don't ask for API keys in chat; if no LLM was found, the output says how to add one.
 Then verify: `shmem ask "what was I working on last week?"`, and relay the answer.
 Without a shell, give the user that command to run in a terminal.

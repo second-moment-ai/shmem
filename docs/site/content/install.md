@@ -9,7 +9,7 @@
 With a shell, run one command:
 
 ```bash
-curl -fsSL https://shmem.secondmoment.ai/install | sh
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
 It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires every agent it finds on the machine, imports their past sessions, and picks an LLM to answer with. It never prompts and is safe to re-run. Then:
@@ -145,7 +145,7 @@ Keep the container's `shmem-mcp` and the host's `shmem` on the same release.
 
 ## Installing the binary another way
 
-The install script detects OS and architecture, downloads the latest release from the public `homebrew-tap` repo, and installs to `~/.local/bin` when that's on `$PATH` (otherwise `/usr/local/bin`, with sudo). Overrides: `SHMEM_INSTALL_DIR=...`, `SHMEM_NO_SUDO=1`, `SHMEM_VERSION=vX.Y.Z`, and `SHMEM_NO_SETUP=1` to install the binaries without running `shmem install`. The script is also served at `https://shmem.secondmoment.ai/docs/install.sh`.
+The install script detects OS and architecture, downloads the latest release from the public `homebrew-tap` repo, and installs to `~/.local/bin` when that's on `$PATH` (otherwise `/usr/local/bin`, with sudo). Overrides: `SHMEM_INSTALL_DIR=...`, `SHMEM_NO_SUDO=1`, `SHMEM_VERSION=vX.Y.Z`, and `SHMEM_NO_SETUP=1` to install the binaries without running `shmem install`.
 
 **Manual tarball (any platform, including Windows):** download `shmem_<version>_<os>_<arch>.tar.gz` from `https://github.com/second-moment-ai/homebrew-tap/releases` (`darwin_amd64`, `darwin_arm64`, `linux_amd64`, `linux_arm64`, `windows_amd64`), put `shmem` and `shmem-mcp` on `$PATH`, and run `shmem install`.
 
@@ -159,7 +159,7 @@ Memory stays on this machine; there is no account. When the user wants this memo
 
 ### `shmem: command not found` after install
 
-The binary went somewhere not on `$PATH` — the script says so and prints the `export PATH=...` line to add. Setup still ran; hooks use the absolute path. If neither `~/.local/bin/shmem` nor `/usr/local/bin/shmem` exists, retry with tracing: `curl -fsSL https://shmem.secondmoment.ai/install | sh -x`, and look for the first non-zero exit.
+The binary went somewhere not on `$PATH` — the script says so and prints the `export PATH=...` line to add. Setup still ran; hooks use the absolute path. If neither `~/.local/bin/shmem` nor `/usr/local/bin/shmem` exists, retry with tracing: `curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh -x`, and look for the first non-zero exit.
 
 ### An agent wasn't detected
 

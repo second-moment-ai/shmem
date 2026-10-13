@@ -9,7 +9,7 @@ shmem runs on your machine and stores memories locally — there is no account. 
 **One-liner** (macOS, Linux, Windows/WSL; amd64 + arm64):
 
 ```bash
-curl -fsSL https://shmem.secondmoment.ai/install | sh
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
 It detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed), then runs `shmem install`, which sets everything up without asking any questions:
@@ -92,7 +92,7 @@ After that, `shmem upgrade` handles all future updates automatically.
 
 ```bash
 brew uninstall shmem
-curl -fsSL https://shmem.secondmoment.ai/install | sh
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
 > **AI agents:** if you landed here because a user asked you to install shmem, the [agent install guide at `/install/`](../install/) is structured specifically for you: run the one-liner above, relay its output, then verify with `shmem ask`.
@@ -107,7 +107,7 @@ Installing locally gives you the "it already knows my work" moment immediately �
 
 1. Install and set up (the [one-liner above](#install)):
    ```bash
-   curl -fsSL https://shmem.secondmoment.ai/install | sh
+   curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
    ```
 2. Ask:
    ```bash
@@ -360,7 +360,7 @@ Connect to a remote shmem server — no local API key needed. The host provides 
 ### Quickstart
 
 ```bash
-curl -fsSL https://shmem.secondmoment.ai/install | sh
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-...
 ```
 

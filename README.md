@@ -36,7 +36,7 @@ page is the source, not this README.
 
 ```bash
 # macOS / Linux / WSL
-curl -fsSL https://shmem.secondmoment.ai/install | sh
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
 That installs `shmem` and `shmem-mcp`, then runs `shmem install`, which sets everything up without asking questions: it wires every agent it detects (Claude Code, Codex, Gemini CLI, OpenCode) with capture hooks, imports their past sessions, and picks an LLM to answer with — an API key in your environment, a local Ollama model, or your signed-in Claude Code or Codex. Then:
