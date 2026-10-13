@@ -77,9 +77,16 @@ func TestAccountsBind(t *testing.T) {
 // sign-in bound to it gets.
 func TestAccountsBindSingleTenant(t *testing.T) {
 	root := t.TempDir()
-	writeKeys(t, root, map[string]keysfile.Entry{"sk-1": {User: "me"}})
+	writeKeys(t, root, map[string]keysfile.Entry{"sk-1": {User: "me@example.com"}})
 	var out bytes.Buffer
-	if err := runAccounts(&out, root, []string{"bind", "me@example.com", "me"}); err != nil {
+	// Sign-in adopts only entries naming a root, so an email id without
+	// one still needs binding.
+	runAccounts(&out, root, nil)
+	if !regexp.MustCompile(`me@example.com\s+needs bind \(no root`).MatchString(out.String()) {
+		t.Errorf("root-less email id listed as adoptable:\n%s", out.String())
+	}
+	out.Reset()
+	if err := runAccounts(&out, root, []string{"bind", "me@example.com", "me@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "("+root+")") {

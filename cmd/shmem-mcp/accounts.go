@@ -48,15 +48,21 @@ func openAccounts(root string) (*accountdb.DB, error) {
 	return accountdb.Open(filepath.Join(root, "auth.db"), filepath.Join(root, "users"))
 }
 
-// keysAccounts maps each keys.json account id to its data root. An
-// entry without a root serves the server root itself (a single-tenant
-// server), so that is its root here too.
-func keysAccounts(root string) (map[string]string, error) {
+// keysAccount is a keys.json account: its data root, and whether the
+// entry names it. An entry without a root serves the server root itself
+// (a single-tenant server), so that is its root here too; sign-in never
+// adopts such an entry, which takes an explicit root.
+type keysAccount struct {
+	root     string
+	explicit bool
+}
+
+func keysAccounts(root string) (map[string]keysAccount, error) {
 	f, err := keysfile.Load(filepath.Join(root, "keys.json"))
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	out := map[string]keysAccount{}
 	if f == nil {
 		return out, nil
 	}
@@ -64,11 +70,11 @@ func keysAccounts(root string) (map[string]string, error) {
 		if e.User == "" {
 			continue
 		}
-		r := e.Root
-		if r == "" {
-			r = root
+		a := keysAccount{root: e.Root, explicit: e.Root != ""}
+		if !a.explicit {
+			a.root = root
 		}
-		out[e.User] = r
+		out[e.User] = a
 	}
 	return out, nil
 }
@@ -78,7 +84,8 @@ func bindAccount(w io.Writer, root, email, user string) error {
 	if err != nil {
 		return err
 	}
-	dataRoot, ok := keys[user]
+	acct, ok := keys[user]
+	dataRoot := acct.root
 	if !ok {
 		return fmt.Errorf("%q is not an account in %s", user, filepath.Join(root, "keys.json"))
 	}
@@ -133,12 +140,14 @@ func listAccounts(w io.Writer, root string) error {
 			state = bound[id]
 		case folded[accountdb.NormalizeEmail(id)] > 1:
 			state = "needs bind (ids differ only in case)"
+		case !keys[id].explicit:
+			state = "needs bind (no root in keys.json)"
 		case strings.Contains(id, "@"):
 			state = "on first sign-in as " + accountdb.NormalizeEmail(id)
 		default:
 			state = "needs bind (id isn't an email)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", id, state, keys[id])
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", id, state, keys[id].root)
 	}
 	for _, a := range signIns {
 		if _, inKeys := keys[a.User]; !inKeys {
