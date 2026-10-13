@@ -89,9 +89,18 @@ func (iss *Issuer) UserinfoCalls() int {
 }
 
 // Token signs claims with the issuer's key, filling in a valid iss,
-// exp, and iat unless the test sets them.
+// exp, and iat unless the test sets them, and email_verified: true
+// beside an email. A test sets "email_verified" to nil to leave the
+// claim out.
 func (iss *Issuer) Token(t testing.TB, claims map[string]any) string {
 	t.Helper()
+	_, hasEmail := claims["email"]
+	switch v, set := claims["email_verified"]; {
+	case set && v == nil:
+		delete(claims, "email_verified")
+	case !set && hasEmail:
+		claims["email_verified"] = true
+	}
 	if _, ok := claims["iss"]; !ok {
 		claims["iss"] = iss.URL
 	}

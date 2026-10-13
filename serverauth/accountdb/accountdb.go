@@ -59,6 +59,20 @@ type DB struct {
 
 	hooksMu     sync.Mutex
 	onProvision []func()
+
+	// existing lists accounts provisioned elsewhere (keys.json), which
+	// a first sign-in with a matching email adopts. See AdoptExisting.
+	existing serverauth.Directory
+}
+
+// AdoptExisting makes a first sign-in reuse an account that another
+// provider already knows. When a verified email matches an account id
+// in dir (case-insensitively), the new login is bound to that id and
+// its data root instead of a fresh one, so someone who had a keys.json
+// key keeps their memory when they start signing in. Call before
+// serving requests.
+func (d *DB) AdoptExisting(dir serverauth.Directory) {
+	d.existing = dir
 }
 
 var _ serverauth.Directory = (*DB)(nil)
@@ -194,6 +208,17 @@ func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, erro
 		return serverauth.Identity{User: a.User, Root: a.Root}, nil
 	}
 
+	if user, root, ok, err := d.adoptable(email); err != nil {
+		return serverauth.Identity{}, err
+	} else if ok {
+		if err := d.insert(email, user, root); err != nil {
+			return serverauth.Identity{}, err
+		}
+		log.Printf("auth: bound %s to existing account %s → %s", email, user, root)
+		d.runHooks()
+		return serverauth.Identity{User: user, Root: root}, nil
+	}
+
 	root, err := d.claimRoot(email)
 	if err != nil {
 		return serverauth.Identity{}, err
@@ -206,6 +231,44 @@ func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, erro
 	log.Printf("auth: provisioned account %s → %s", email, root)
 	d.runHooks()
 	return serverauth.Identity{User: email, Root: root}, nil
+}
+
+// errAdoptConflict refuses a first sign-in that matches an existing
+// account it can't cleanly adopt. Provisioning a new account instead
+// would reuse that account's id with a different root, merging two
+// people's identities.
+var errAdoptConflict = errors.New("an existing account matches but can't be adopted automatically; bind it explicitly with accountdb.Bind")
+
+// adoptable finds the account in the existing directory whose id is
+// this email. ok is false when none matches; an error means one or more
+// match but none can be adopted: ids differing only in case, or an
+// account already bound here.
+func (d *DB) adoptable(email string) (user, root string, ok bool, err error) {
+	if d.existing == nil {
+		return "", "", false, nil
+	}
+	matches := 0
+	for u, r := range d.existing.Users() {
+		if normalizeEmail(u) == email {
+			matches++
+			user, root = u, r
+		}
+	}
+	switch matches {
+	case 0:
+		return "", "", false, nil
+	case 1:
+	default:
+		return "", "", false, fmt.Errorf("first sign-in for %s: %d ids differ only in case: %w", email, matches, errAdoptConflict)
+	}
+	var taken int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM accounts WHERE user = ? OR root = ?`, user, root).Scan(&taken); err != nil {
+		return "", "", false, fmt.Errorf("check existing account: %w", err)
+	}
+	if taken > 0 {
+		return "", "", false, fmt.Errorf("first sign-in for %s: its account is already bound to another login: %w", email, errAdoptConflict)
+	}
+	return user, root, true, nil
 }
 
 // Users implements serverauth.Directory.
@@ -328,6 +391,16 @@ func slugForEmail(email string) string {
 // normalizeEmail lowercases and trims. The local part is technically
 // case-sensitive, but no real provider issues case-varying addresses,
 // and folding avoids two accounts for one person.
+//
+// Folding is ASCII-only: Unicode case mapping folds some distinct
+// characters together (the Kelvin sign to "k"), which would let one
+// address claim another's account.
 func normalizeEmail(email string) string {
-	return strings.ToLower(strings.TrimSpace(email))
+	b := []byte(strings.TrimSpace(email))
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }

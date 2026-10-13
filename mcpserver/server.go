@@ -1720,8 +1720,8 @@ var rejectAll = serverauth.VerifierFunc(func(context.Context, string) (serveraut
 //     provisioned on first login into auth.db.
 //
 // A request is authenticated if any provider accepts it. The returned
-// metadata maps the OAuth discovery paths to their handler; it is nil
-// without OIDC. configured reports whether any provider was asked for,
+// metadata maps the public OAuth documents (discovery, and the CLI's
+// client metadata) to their handler; it is nil without OIDC. configured reports whether any provider was asked for,
 // so the caller can fail closed when none came up.
 func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verifier, opts *auth.RequireBearerTokenOptions, metadata map[string]http.Handler, configured bool) {
 	var verifiers []serverauth.Verifier
@@ -1756,6 +1756,11 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		if err != nil {
 			log.Printf("WARNING: OIDC auth disabled (issuer %s): %v", cfg.Issuer, err)
 		} else {
+			// A first sign-in whose email is already a keys.json account
+			// id keeps that account's data root.
+			if len(dirs) > 0 {
+				accounts.AdoptExisting(serverauth.MergeDirectories(dirs...))
+			}
 			verifiers = append(verifiers, ov)
 			dirs = append(dirs, accounts)
 			onChange = append(onChange, func(fn func()) { accounts.OnProvision(fn) })
@@ -1764,6 +1769,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 			for _, p := range ov.MetadataPaths() {
 				metadata[p] = ov.MetadataHandler()
 			}
+			metadata[oidcauth.ClientMetadataPath] = ov.ClientMetadataHandler()
 			log.Printf("OIDC auth enabled: issuer=%s resource=%s", cfg.Issuer, cfg.Resource)
 		}
 	}

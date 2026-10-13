@@ -169,3 +169,69 @@ func TestSlugForEmail(t *testing.T) {
 		}
 	}
 }
+
+type staticDir map[string]string
+
+func (s staticDir) Users() map[string]string { return s }
+
+// Someone who had a keys.json key under their email keeps their account
+// and memory when they first sign in, instead of getting an empty one.
+func TestResolveAdoptsExistingAccount(t *testing.T) {
+	d, usersDir := openTemp(t)
+	d.AdoptExisting(staticDir{
+		"Dana@Example.com": "/data/users/dana",
+		"sparks":           "/data/users/sparks",
+	})
+	id, err := d.Resolve(context.Background(), "dana@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.User != "Dana@Example.com" || id.Root != "/data/users/dana" {
+		t.Errorf("Resolve = %+v; want the existing account id and root", id)
+	}
+	again, _ := d.Resolve(context.Background(), "dana@example.com")
+	if again != id {
+		t.Errorf("returning login = %+v, want %+v", again, id)
+	}
+	// An email with no matching account still gets a fresh one.
+	other, err := d.Resolve(context.Background(), "eve@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Root != filepath.Join(usersDir, "eve-example-com") {
+		t.Errorf("unmatched email root = %s", other.Root)
+	}
+}
+
+// A first sign-in that matches an existing account it can't adopt is
+// refused, not given a fresh account: that account would reuse the
+// existing id with another root, making two people one identity.
+func TestResolveRefusesUnadoptableMatch(t *testing.T) {
+	d, _ := openTemp(t)
+	d.AdoptExisting(staticDir{"x@example.com": "/data/a", "X@example.com": "/data/b"})
+	if id, err := d.Resolve(context.Background(), "x@example.com"); err == nil {
+		t.Errorf("ambiguous match resolved to %+v; want an error", id)
+	}
+
+	d2, _ := openTemp(t)
+	if _, err := d2.Bind("old@example.com", "dana@example.com", "/data/dana"); err != nil {
+		t.Fatal(err)
+	}
+	d2.AdoptExisting(staticDir{"dana@example.com": "/data/dana"})
+	if id, err := d2.Resolve(context.Background(), "dana@example.com"); err == nil {
+		t.Errorf("match already bound to another email resolved to %+v; want an error", id)
+	}
+	if n, _ := d2.Count(); n != 1 {
+		t.Errorf("Count = %d after a refused sign-in, want 1", n)
+	}
+}
+
+func TestNormalizeEmailFoldsASCIIOnly(t *testing.T) {
+	if got := normalizeEmail(" Dana@Example.COM "); got != "dana@example.com" {
+		t.Errorf("normalizeEmail = %q", got)
+	}
+	// U+212A KELVIN SIGN lowercases to "k" under Unicode rules.
+	if got := normalizeEmail("\u212Aim@example.com"); got == "kim@example.com" {
+		t.Error("Kelvin sign folded to k; a lookalike could claim another account")
+	}
+}
