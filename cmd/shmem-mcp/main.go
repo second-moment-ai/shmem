@@ -59,6 +59,14 @@ func main() {
 
 	config.LoadShmemEnv()
 
+	if len(os.Args) > 1 && os.Args[1] == "accounts" {
+		if err := runAccounts(os.Stdout, shmemRoot(), os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	transport := flag.String("transport", "stdio", "Transport protocol: stdio, sse, or streamable-http")
 	host := flag.String("host", "127.0.0.1", "Bind address for HTTP transports")
 	port := flag.Int("port", 8705, "Bind port for HTTP transports")
@@ -119,13 +127,8 @@ func main() {
 
 	// HTTP transports (sse or streamable-http)
 	apiKey := os.Getenv("SHMEM_API_KEY")
-	shmemRoot := os.Getenv("SHMEM_ROOT")
-	if shmemRoot == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			shmemRoot = filepath.Join(home, ".shmem")
-		}
-	}
-	keysFile, err := keysFilePath(shmemRoot)
+	root := shmemRoot()
+	keysFile, err := keysFilePath(root)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -136,7 +139,7 @@ func main() {
 	// roots. The keys.json read and userRegistry rebuild happen inside
 	// NewHTTPHandler, so nothing is loaded twice here.
 	if _, oidcOn := oidcauth.ConfigFromEnv(); keysFile != "" || oidcOn {
-		mcpserver.SetServerRoot(shmemRoot)
+		mcpserver.SetServerRoot(root)
 	}
 
 	handler := mcpserver.NewHTTPHandler(ctx, server, *transport, apiKey, keysFile, version)
