@@ -114,6 +114,9 @@ func TestVerify_Rejects(t *testing.T) {
 			"exp": time.Now().Add(time.Hour).Unix(),
 		}),
 		"not a JWT": "sk-a-static-key",
+		"email not an address": idp.Token(t, map[string]any{
+			"sub": "u", "aud": testAud, "email": "admin",
+		}),
 	}
 	for name, tok := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -270,5 +273,33 @@ func TestProtectedResourceMetadata(t *testing.T) {
 	}
 	if doc.Resource != "https://memory.example.com/mcp" || len(doc.AuthorizationServers) != 1 || doc.AuthorizationServers[0] != idp.URL {
 		t.Errorf("PRM = %+v", doc)
+	}
+}
+
+// An email no one has marked verified is refused: an account, and with
+// it an existing user's memory, is bound by email alone. Userinfo can
+// still confirm what the token leaves unsaid.
+func TestVerify_EmailVerifiedRequired(t *testing.T) {
+	idp := oidctest.New(t)
+	accts := &fakeAccounts{}
+	v := newVerifier(t, idp, accts)
+
+	idp.SetUserinfo(map[string]any{"sub": "u", "email": "x@example.com"})
+	_, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
+		"sub": "u", "aud": testAud, "email": "x@example.com", "email_verified": nil,
+	}))
+	if !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("no email_verified anywhere: err = %v, want ErrInvalidToken", err)
+	}
+	if len(accts.seen) != 0 {
+		t.Errorf("unmarked email reached Accounts: %v", accts.seen)
+	}
+
+	idp.SetUserinfo(map[string]any{"sub": "u2", "email": "y@example.com", "email_verified": true})
+	id, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
+		"sub": "u2", "aud": testAud, "email": "y@example.com", "email_verified": nil,
+	}))
+	if err != nil || id.User != "acct:y@example.com" {
+		t.Errorf("userinfo confirming the token's email: id %+v, err %v", id, err)
 	}
 }

@@ -203,14 +203,35 @@ func TestResolveAdoptsExistingAccount(t *testing.T) {
 	}
 }
 
-func TestResolveDoesNotGuessBetweenCaseVariants(t *testing.T) {
-	d, usersDir := openTemp(t)
+// A first sign-in that matches an existing account it can't adopt is
+// refused, not given a fresh account: that account would reuse the
+// existing id with another root, making two people one identity.
+func TestResolveRefusesUnadoptableMatch(t *testing.T) {
+	d, _ := openTemp(t)
 	d.AdoptExisting(staticDir{"x@example.com": "/data/a", "X@example.com": "/data/b"})
-	id, err := d.Resolve(context.Background(), "x@example.com")
-	if err != nil {
+	if id, err := d.Resolve(context.Background(), "x@example.com"); err == nil {
+		t.Errorf("ambiguous match resolved to %+v; want an error", id)
+	}
+
+	d2, _ := openTemp(t)
+	if _, err := d2.Bind("old@example.com", "dana@example.com", "/data/dana"); err != nil {
 		t.Fatal(err)
 	}
-	if id.Root != filepath.Join(usersDir, "x-example-com") {
-		t.Errorf("ambiguous match adopted %s; want a fresh root", id.Root)
+	d2.AdoptExisting(staticDir{"dana@example.com": "/data/dana"})
+	if id, err := d2.Resolve(context.Background(), "dana@example.com"); err == nil {
+		t.Errorf("match already bound to another email resolved to %+v; want an error", id)
+	}
+	if n, _ := d2.Count(); n != 1 {
+		t.Errorf("Count = %d after a refused sign-in, want 1", n)
+	}
+}
+
+func TestNormalizeEmailFoldsASCIIOnly(t *testing.T) {
+	if got := normalizeEmail(" Dana@Example.COM "); got != "dana@example.com" {
+		t.Errorf("normalizeEmail = %q", got)
+	}
+	// U+212A KELVIN SIGN lowercases to "k" under Unicode rules.
+	if got := normalizeEmail("\u212Aim@example.com"); got == "kim@example.com" {
+		t.Error("Kelvin sign folded to k; a lookalike could claim another account")
 	}
 }

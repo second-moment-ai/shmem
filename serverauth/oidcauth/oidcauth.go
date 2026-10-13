@@ -20,6 +20,7 @@ package oidcauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -219,13 +220,25 @@ func (c emailClaims) check() (string, error) {
 		return "", nil
 	}
 	// An unverified email is trivially spoofable and must never reach
-	// an account. The address itself stays out of the error, which
+	// an account. One not marked either way is treated the same, since
+	// an account (and with it, an existing user's memory) is bound by
+	// email alone. The address itself stays out of the error, which
 	// ends up in the server log.
-	if c.EmailVerified != nil && !bool(*c.EmailVerified) {
+	if c.EmailVerified == nil {
+		return "", errNotMarkedVerified
+	}
+	if !bool(*c.EmailVerified) {
 		return "", fmt.Errorf("%w: email not verified", serverauth.ErrInvalidToken)
+	}
+	if local, domain, ok := strings.Cut(email, "@"); !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return "", fmt.Errorf("%w: email claim is not an address", serverauth.ErrInvalidToken)
 	}
 	return email, nil
 }
+
+// errNotMarkedVerified is check's verdict on an email with no
+// email_verified claim.
+var errNotMarkedVerified = fmt.Errorf("%w: email not marked verified", serverauth.ErrInvalidToken)
 
 // email returns the caller's verified email: from the token's claims,
 // else from userinfo (some providers keep it out of access tokens).
@@ -234,7 +247,9 @@ func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (st
 	if err := tok.Claims(&claims); err != nil {
 		return "", fmt.Errorf("%w: email claims: %v", serverauth.ErrInvalidToken, err)
 	}
-	if email, err := claims.check(); err != nil || email != "" {
+	// A token's email without email_verified may still be confirmed
+	// by userinfo; anything else is final.
+	if email, err := claims.check(); (err != nil && !errors.Is(err, errNotMarkedVerified)) || email != "" {
 		return email, err
 	}
 
@@ -323,7 +338,6 @@ func (v *Verifier) ClientMetadataHandler() http.Handler {
 		// 8628), so there is no redirect back to it and no secret to
 		// keep, and stays signed in by refreshing the access token.
 		"grant_types":                []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
-		"response_types":             []string{},
 		"token_endpoint_auth_method": "none",
 		"scope":                      "openid email profile offline_access",
 	})
