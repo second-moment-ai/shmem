@@ -4,8 +4,8 @@
 
 **Please don't open a public issue for a security problem.**
 
-Email **[hello@secondmoment.ai](mailto:hello@secondmoment.ai)** with `security`
-in the subject line. If you'd rather use GitHub, [private vulnerability
+Email **[security@secondmoment.ai](mailto:security@secondmoment.ai)**. If you'd
+rather use GitHub, [private vulnerability
 reporting](https://github.com/second-moment-ai/shmem/security/advisories/new)
 opens an advisory visible only to you and the maintainers.
 
