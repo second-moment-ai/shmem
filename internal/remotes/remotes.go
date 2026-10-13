@@ -50,6 +50,11 @@ type Remote struct {
 	URL     string    `json:"url"`
 	Token   string    `json:"token"`
 	AddedAt time.Time `json:"added_at"`
+
+	// Session is set for a remote signed in with `shmem login`. Token
+	// is then a short-lived access token, renewed from the session as
+	// it expires; present it through Bearer, never directly.
+	Session *Session `json:"session,omitempty"`
 }
 
 // Store is the in-memory view of remotes.json. Mutations should go
@@ -208,6 +213,38 @@ func Add(name, url, token string) error {
 	})
 }
 
+// Put registers r under r.Name, replacing any remote of that name (an
+// existing one keeps its added_at), and makes it the default when there
+// is none. Used by sign-in, which replaces this machine's credential
+// for its remote.
+func Put(r Remote) error {
+	if err := ValidateName(r.Name); err != nil {
+		return err
+	}
+	if r.URL == "" {
+		return fmt.Errorf("%w: URL is required", ErrInvalidURL)
+	}
+	if r.Token == "" {
+		return fmt.Errorf("%w: token is required", ErrInvalidToken)
+	}
+	return withLock(func() error {
+		s, err := Load()
+		if err != nil {
+			return err
+		}
+		if old, ok := s.Remotes[r.Name]; ok && !old.AddedAt.IsZero() {
+			r.AddedAt = old.AddedAt
+		} else if r.AddedAt.IsZero() {
+			r.AddedAt = time.Now().UTC()
+		}
+		s.Remotes[r.Name] = r
+		if s.Default == "" {
+			s.Default = r.Name
+		}
+		return s.save()
+	})
+}
+
 // Remove deletes a remote. If it was the default and others remain,
 // promotes the lexically-first remaining remote to default — beats
 // silently leaving the system in a no-default state.
@@ -274,7 +311,15 @@ func ValidateName(name string) error {
 // RedactedToken returns the token with the middle masked. Used by CLI
 // list output so the full token doesn't end up in shell history /
 // terminal scrollback.
+// A signed-in remote shows its state instead: its token is a
+// short-lived access token, not something to copy anywhere.
 func (r Remote) RedactedToken() string {
+	if r.SignedOut() {
+		return "(signed out: run `shmem login`)"
+	}
+	if r.Session != nil {
+		return "(signed in)"
+	}
 	t := r.Token
 	if len(t) <= 12 {
 		return "****"

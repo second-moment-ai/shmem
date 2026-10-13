@@ -109,7 +109,7 @@ func runSyncStatus() error {
 	fmt.Println("Reachability")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, connErr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token})
+	conn, connErr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 	if connErr != nil {
 		fmt.Printf("  status: UNREACHABLE — %v\n", connErr)
 		fmt.Println("  (writes still queue locally and will sync when the remote comes back)")

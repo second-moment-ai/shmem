@@ -1,0 +1,357 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/remotes"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/mcpserver"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
+)
+
+// loginServer runs a real shmem-mcp HTTP handler over a fresh server
+// root. With iss non-nil, OIDC sign-in is on against it; keys, when
+// non-nil, become its keys.json. The client side gets its own SHMEM_ROOT.
+func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.Entry) string {
+	t.Helper()
+	serverRoot := t.TempDir()
+	if os.Getenv("SHMEM_ROOT") == "" || !strings.HasPrefix(os.Getenv("SHMEM_ROOT"), os.TempDir()) {
+		t.Setenv("SHMEM_ROOT", t.TempDir()) // the client's root, shared by every server in a test
+	}
+	t.Setenv("SHMEM_TELEMETRY", "off")
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
+	t.Setenv("SHMEM_OAUTH_ISSUER", "")
+	loginOpenBrowser = func(string) error { return nil }
+	t.Cleanup(func() { loginOpenBrowser = openBrowser })
+
+	keysPath := ""
+	if keys != nil {
+		keysPath = filepath.Join(serverRoot, "keys.json")
+		data, _ := json.Marshal(keysfile.File{Keys: keys})
+		if err := os.WriteFile(keysPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The handler needs the server's own URL (SHMEM_SERVER_DOMAIN),
+	// which exists only once the listener does.
+	var handler atomic.Pointer[http.Handler]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*handler.Load()).ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	if iss != nil {
+		t.Setenv("SHMEM_OAUTH_ISSUER", iss.URL)
+		t.Setenv("SHMEM_SERVER_DOMAIN", srv.URL)
+	}
+	mcpserver.SetServerRoot(serverRoot)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h := mcpserver.NewHTTPHandler(ctx, mcpserver.NewServer(llm.NewMockLLM(), "test", true), "streamable-http", "", keysPath, "test")
+	handler.Store(&h)
+	return srv.URL
+}
+
+// approveWhenAsked plays the person at the browser: once the CLI has
+// started its next device sign-in, approve it as email.
+func approveWhenAsked(t *testing.T, iss *oidctest.Issuer, email string) {
+	t.Helper()
+	seen := iss.DeviceRequests()
+	go func() {
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if iss.DeviceRequests() > seen {
+				iss.ApproveDevice(email)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+}
+
+func TestLoginLogout_SignIn(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	// The CLI signed in as the server's own client, for the server's
+	// MCP URL, asking for a refresh token, and no client ID was
+	// configured anywhere.
+	req := iss.LastDeviceRequest()
+	if req.ClientID != base+"/oauth/shmem-cli.json" || req.Resource != base+"/mcp" || !strings.Contains(req.Scope, "offline_access") {
+		t.Errorf("device request client_id=%q resource=%q scope=%q", req.ClientID, req.Resource, req.Scope)
+	}
+
+	r := defaultRemote(t)
+	if r.Name != "origin" || r.URL != base+"/mcp" || r.Session == nil || r.Session.RefreshToken == "" {
+		t.Fatalf("remote after login = %+v; want origin with a sign-in session", r)
+	}
+	if got := shsync.CachedAccount(""); got != "dana@example.com" {
+		t.Errorf("cached account = %q, want dana@example.com", got)
+	}
+
+	if err := runLogout(context.Background()); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if store, _ := remotes.Load(); len(store.Remotes) != 0 {
+		t.Errorf("remote still configured after logout: %+v", store.Remotes)
+	}
+	// The session ends at the provider, not just here.
+	if n := iss.LiveSessions(); n != 0 {
+		t.Errorf("%d live sessions after logout, want 0", n)
+	}
+}
+
+// Access tokens are short-lived; the CLI renews them as it goes and
+// keeps the rotated refresh token, so sync outlives any one token.
+func TestLogin_RenewsExpiringAccess(t *testing.T) {
+	iss := oidctest.New(t)
+	iss.SetAccessTTL(5 * time.Second) // inside the refresh margin: every use renews
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	before := defaultRemote(t)
+	n := iss.Refreshes()
+
+	if id := resolveIdentity(context.Background()); id.Err != nil || id.Account != "dana@example.com" {
+		t.Fatalf("after renewal: account %q, err %v", id.Account, id.Err)
+	}
+	after := defaultRemote(t)
+	if iss.Refreshes() <= n || after.Session.RefreshToken == before.Session.RefreshToken {
+		t.Errorf("no renewal recorded: refreshes %d→%d, session %+v", n, iss.Refreshes(), after.Session)
+	}
+}
+
+// Every hook is its own process, and the provider spends a refresh
+// token on use. Renewals racing on one machine must still leave it
+// signed in, with one live session.
+func TestLogin_ConcurrentRenewals(t *testing.T) {
+	iss := oidctest.New(t)
+	iss.SetAccessTTL(5 * time.Second)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		r := defaultRemote(t) // each its own copy, as separate processes have
+		go func() {
+			_, err := r.Bearer()(context.Background())
+			errs <- err
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent renewal: %v", err)
+		}
+	}
+	if r := defaultRemote(t); r.SignedOut() {
+		t.Error("signed out by racing renewals")
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Errorf("%d live sessions, want 1", n)
+	}
+}
+
+// When the provider ends the session (deactivated account, expiry),
+// the machine is marked signed out, says how to fix it, and signs in
+// again cleanly.
+func TestLogin_SessionEndedAtProvider(t *testing.T) {
+	iss := oidctest.New(t)
+	iss.SetAccessTTL(5 * time.Second)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	iss.EndSessions("dana@example.com")
+	id := resolveIdentity(context.Background())
+	if !errors.Is(id.Err, remotes.ErrSignedOut) || !strings.Contains(id.Err.Error(), "shmem login") {
+		t.Fatalf("after the session ended: err = %v; want a signed-out error naming shmem login", id.Err)
+	}
+	r := defaultRemote(t)
+	if !r.SignedOut() || !strings.Contains(r.RedactedToken(), "signed out") {
+		t.Errorf("remote not marked signed out: %+v", r.Session)
+	}
+	if !strings.Contains(signedOutNotice(), base+"/mcp") {
+		t.Errorf("no signed-out notice for the agent")
+	}
+
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), "", ""); err != nil {
+		t.Fatalf("login after sign-out: %v", err)
+	}
+	if r := defaultRemote(t); r.SignedOut() {
+		t.Error("still signed out after logging in again")
+	}
+	if signedOutNotice() != "" {
+		t.Error("signed-out notice persists after logging in again")
+	}
+}
+
+// Signing in again on a machine ends its previous session, so a
+// machine never accumulates live sign-ins.
+func TestLogin_AgainEndsPreviousSession(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	for i := 0; i < 2; i++ {
+		approveWhenAsked(t, iss, "dana@example.com")
+		if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+			t.Fatalf("login %d: %v", i+1, err)
+		}
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Errorf("%d live sessions after signing in twice, want 1", n)
+	}
+}
+
+// A keys.json user moving to sign-in keeps their account: same id,
+// same memory.
+func TestLogin_FromKeysJSONToSignIn(t *testing.T) {
+	iss := oidctest.New(t)
+	root := t.TempDir()
+	base := loginServer(t, iss, map[string]keysfile.Entry{"sk-dana": {User: "dana@example.com", Root: root}})
+	if err := runLogin(context.Background(), base+"/mcp", "sk-dana"); err != nil {
+		t.Fatalf("login --token: %v", err)
+	}
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), "", ""); err != nil {
+		t.Fatalf("sign-in: %v", err)
+	}
+	if got := shsync.CachedAccount(""); got != "dana@example.com" {
+		t.Errorf("account after moving to sign-in = %q", got)
+	}
+	if r := defaultRemote(t); r.Session == nil {
+		t.Error("remote still on the keys.json token")
+	}
+}
+
+func TestLogin_ServerWithoutSignIn(t *testing.T) {
+	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+
+	err := runLogin(context.Background(), base+"/mcp", "")
+	if err == nil || !strings.Contains(err.Error(), "--token") {
+		t.Fatalf("login without sign-in support: err = %v; want a pointer to --token", err)
+	}
+
+	// With a token from the operator, login is today's `remote add`.
+	if err := runLogin(context.Background(), base+"/mcp", "sk-carol"); err != nil {
+		t.Fatalf("login --token: %v", err)
+	}
+	if got := shsync.CachedAccount(""); got != "carol" {
+		t.Errorf("cached account = %q, want carol", got)
+	}
+	// Logout can't revoke an operator-issued token, but still stops syncing.
+	if err := runLogout(context.Background()); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if store, _ := remotes.Load(); len(store.Remotes) != 0 {
+		t.Error("remote still configured after logout")
+	}
+}
+
+func TestLogin_RejectedTokenIsAnError(t *testing.T) {
+	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	if err := runLogin(context.Background(), base+"/mcp", "sk-wrong"); err == nil {
+		t.Fatal("login with a token the server rejects succeeded")
+	}
+}
+
+func TestLogout_NotSignedIn(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	if err := runLogout(context.Background()); err != nil {
+		t.Errorf("logout with no remote: %v", err)
+	}
+}
+
+// Moving a machine to another server ends its session for the old one,
+// which nothing on the machine could reach afterwards.
+func TestLogin_SwitchingServersEndsOldSession(t *testing.T) {
+	iss := oidctest.New(t)
+	a := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), a+"/mcp", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	b := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	if err := runLogin(context.Background(), b+"/mcp", "sk-carol"); err != nil {
+		t.Fatalf("login to the second server: %v", err)
+	}
+	if n := iss.LiveSessions(); n != 0 {
+		t.Errorf("%d live sessions for the old server, want 0", n)
+	}
+	if r := defaultRemote(t); r.URL != b+"/mcp" || r.Token != "sk-carol" || r.Session != nil {
+		t.Errorf("remote after switching = %+v", r)
+	}
+}
+
+// A new credential the server rejects leaves the machine exactly as it
+// was: the previous remote and session, still working.
+func TestLogin_RejectedReplacementKeepsOldCredential(t *testing.T) {
+	iss := oidctest.New(t)
+	a := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), a+"/mcp", ""); err != nil {
+		t.Fatal(err)
+	}
+	before := defaultRemote(t)
+
+	b := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	if err := runLogin(context.Background(), b+"/mcp", "sk-wrong"); err == nil {
+		t.Fatal("login with a rejected token succeeded")
+	}
+	after := defaultRemote(t)
+	if after.URL != before.URL || after.Session == nil || after.Session.RefreshToken != before.Session.RefreshToken {
+		t.Errorf("remote changed after a failed login: %+v → %+v", before, after)
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Errorf("%d live sessions after a failed login, want 1 (untouched)", n)
+	}
+}
+
+func TestLogout_MalformedRemoteURL(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	if err := remotes.Put(remotes.Remote{Name: "origin", URL: "not-a-url", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLogout(context.Background()); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if store, _ := remotes.Load(); len(store.Remotes) != 0 {
+		t.Error("malformed remote not removed")
+	}
+}
+
+func defaultRemote(t *testing.T) remotes.Remote {
+	t.Helper()
+	store, err := remotes.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := store.DefaultRemote()
+	if !ok {
+		t.Fatal("no default remote")
+	}
+	return r
+}

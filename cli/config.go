@@ -298,7 +298,7 @@ func captureConfig() configSnapshot {
 		// Reachability probe — 5s budget; this is diagnostic, not a hot path.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if conn, connErr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token}); connErr == nil {
+		if conn, connErr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()}); connErr == nil {
 			_ = conn.Close()
 			snap.Remote = append(snap.Remote, configValue{Key: "reachability", Value: "OK", Source: "MCP initialize handshake"})
 		} else {

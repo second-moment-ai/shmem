@@ -100,7 +100,7 @@ func dialDefault(ctx context.Context) (rosterConn, error) {
 	if !ok {
 		return nil, fmt.Errorf("no default remote")
 	}
-	return remotedb.New(ctx, remotedb.Config{URL: remote.URL, Token: remote.Token})
+	return remotedb.New(ctx, remotedb.Config{URL: remote.URL, Bearer: remote.Bearer()})
 }
 
 // Readers lists who can read target: its owner plus the members of

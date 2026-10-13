@@ -263,3 +263,41 @@ func TestConcurrentAdd_FlockSerializes(t *testing.T) {
 		t.Errorf("after %d concurrent adds, got %d remotes", n, len(s.Remotes))
 	}
 }
+
+func TestPut_AddsThenReplaces(t *testing.T) {
+	withRoot(t)
+	if err := Put(Remote{Name: "origin", URL: "https://a.example.com/mcp", Token: "tok-1"}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := Load()
+	first, _ := s.Get("origin")
+	if s.Default != "origin" || first.Token != "tok-1" || first.AddedAt.IsZero() {
+		t.Fatalf("after first Put: default=%q remote=%+v", s.Default, first)
+	}
+
+	if err := Put(Remote{Name: "origin", URL: "https://b.example.com/mcp", Token: "tok-2"}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = Load()
+	r, _ := s.Get("origin")
+	if r.URL != "https://b.example.com/mcp" || r.Token != "tok-2" {
+		t.Errorf("Put did not replace: %+v", r)
+	}
+	if !r.AddedAt.Equal(first.AddedAt) {
+		t.Errorf("AddedAt changed on replace: %v → %v", first.AddedAt, r.AddedAt)
+	}
+
+	// A second remote doesn't take over the default.
+	if err := Put(Remote{Name: "backup", URL: "https://c.example.com/mcp", Token: "tok-3"}); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := Load(); s.Default != "origin" {
+		t.Errorf("default moved to %q", s.Default)
+	}
+	if err := Put(Remote{Name: "origin", URL: "", Token: "x"}); !errors.Is(err, ErrInvalidURL) {
+		t.Errorf("empty URL: err = %v", err)
+	}
+	if err := Put(Remote{Name: "origin", URL: "https://x", Token: ""}); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("empty token: err = %v", err)
+	}
+}

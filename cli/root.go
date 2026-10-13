@@ -70,6 +70,8 @@ func NewRootCmd(version string) *cobra.Command {
 		newShareCmd(),
 		newUnshareCmd(),
 		newWhoamiCmd(),
+		newLoginCmd(),
+		newLogoutCmd(),
 	)
 
 	// Hidden aliases for backward compatibility (shmem status, shmem project, etc.)

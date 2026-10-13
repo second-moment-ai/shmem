@@ -80,7 +80,7 @@ func openHosted(local *db.MemoryDB, remoteName string, dial bool) (*SyncedMemory
 		// Tight connect budget — hooks run synchronously.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		remote, _ = remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token})
+		remote, _ = remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 	}
 
 	synced, err := New(Config{Local: local, Remote: remote, Queue: queue, State: state, Account: state.Account})

@@ -321,7 +321,7 @@ func TestBearerTransport_AddsHeaderOnEveryRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := &http.Client{Transport: &bearerTransport{token: "sk-pinned"}}
+	client := &http.Client{Transport: &bearerTransport{bearer: func(context.Context) (string, error) { return "sk-pinned", nil }}}
 	for i := 0; i < 3; i++ {
 		req, _ := http.NewRequest("POST", srv.URL, strings.NewReader("{}"))
 		resp, err := client.Do(req)

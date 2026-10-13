@@ -972,7 +972,7 @@ func (p Publisher) ensureOwnProject(name string) error {
 	if r, ok := defaultRemote(); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_, _ = remotedb.CallToolOnce(ctx, r.URL, r.Token, "create_project", map[string]any{
+		_, _ = remotedb.CallToolOnce(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()}, "create_project", map[string]any{
 			"name": name, "description": "Shared space",
 		})
 	}
@@ -1003,7 +1003,7 @@ func (p Publisher) grantWarningFor(projectName string) string {
 		// is unparseable rather than nagging wrongly.
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		out, err := remotedb.CallToolOnce(ctx, r.URL, r.Token, "project_info", map[string]any{"name": projectName})
+		out, err := remotedb.CallToolOnce(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()}, "project_info", map[string]any{"name": projectName})
 		if err != nil {
 			return ""
 		}
@@ -1046,7 +1046,7 @@ func NormalizeGroup(s string) string {
 // re-sharing a fact someone else authored cannot rewrite its author.
 func dialRemote(r remotes.Remote, authorStamp string) (*remotedb.RemoteMemoryDB, context.Context, context.CancelFunc, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	conn, err := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token, AuthorStamp: authorStamp})
+	conn, err := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer(), AuthorStamp: authorStamp})
 	if err != nil {
 		cancel()
 		return nil, nil, nil, fmt.Errorf("connect to remote: %w", err)

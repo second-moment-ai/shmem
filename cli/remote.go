@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -68,25 +69,7 @@ Example:
 			if noPush {
 				return nil
 			}
-
-			// Upload existing local facts so the new remote starts in sync.
-			// Skip silently if the local DB is empty (fresh install).
-			memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not open local DB to check fact count: %v\n", err)
-				return nil
-			}
-			count, err := memDB.Store.Len()
-			memDB.Close()
-			if err != nil || count == 0 {
-				return nil
-			}
-
-			fmt.Printf("\nUploading %d local facts to %q...\n", count, name)
-			if pushErr := runPushAll(name, 100, 4); pushErr != nil {
-				fmt.Fprintf(os.Stderr, "warning: initial upload failed: %v\n", pushErr)
-				fmt.Fprintf(os.Stderr, "Re-run `shmem push --all` to retry (idempotent).\n")
-			}
+			uploadLocalFacts(name)
 			return nil
 		},
 	}
@@ -176,7 +159,11 @@ care (will end up in shell history / scrollback).`,
 			}
 			fmt.Printf("Name:    %s\n", r.Name)
 			fmt.Printf("URL:     %s\n", r.URL)
-			fmt.Printf("Token:   %s\n", r.Token)
+			if r.Session != nil {
+				fmt.Printf("Auth:    %s, via shmem login\n", strings.Trim(r.RedactedToken(), "()"))
+			} else {
+				fmt.Printf("Token:   %s\n", r.Token)
+			}
 			fmt.Printf("Added:   %s\n", r.AddedAt.Format("2006-01-02 15:04:05 UTC"))
 			if r.Name == s.Default {
 				fmt.Printf("Default: yes\n")
@@ -199,5 +186,26 @@ func newRemoteSetDefaultCmd() *cobra.Command {
 			fmt.Printf("Default remote is now %q.\n", name)
 			return nil
 		},
+	}
+}
+
+// uploadLocalFacts pushes every local fact to a newly configured remote
+// so it starts in sync. Silent when the local DB is empty (a fresh
+// install); failures are warnings, since `shmem push --all` retries.
+func uploadLocalFacts(name string) {
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not open local DB to check fact count: %v\n", err)
+		return
+	}
+	count, err := memDB.Store.Len()
+	memDB.Close()
+	if err != nil || count == 0 {
+		return
+	}
+	fmt.Printf("\nUploading %d local facts to %q...\n", count, name)
+	if pushErr := runPushAll(name, 100, 4); pushErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: initial upload failed: %v\n", pushErr)
+		fmt.Fprintf(os.Stderr, "Re-run `shmem push --all` to retry (idempotent).\n")
 	}
 }
