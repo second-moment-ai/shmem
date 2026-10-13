@@ -14,11 +14,19 @@
 // every release there. The API is unauthenticated and the once-per-20h
 // cadence keeps us well under GitHub's 60 req/hour anonymous limit.
 //
+// This check is on by default, and deliberately so: it sends no
+// identifier of any kind, and a user running a binary with a known bug
+// is better off hearing about it. That is why it does not share a
+// switch with the usage heartbeat, which is opt-in — see the package
+// comment on internal/telemetry.
+//
 // Honored opt-outs (any one suppresses the check entirely):
 //   - SHMEM_TELEMETRY=off, or ~/.shmem/telemetry == "off"
-//     (master kill switch; also disables Segment heartbeat)
-//   - SHMEM_NO_UPDATE_CHECK=1 (finer-grained: leaves telemetry alone)
+//     (master kill switch: the user said no network calls, and this is
+//     a network call)
+//   - SHMEM_NO_UPDATE_CHECK=1 (finer-grained: leaves the rest alone)
 //   - current version is "dev" or empty (unreleased build)
+//   - running under CI
 //
 // Display is gated separately from the check, and skipped entirely for
 // init/install/hook/docs/version/help/upgrade. On a TTY, a behind binary gets
@@ -139,18 +147,37 @@ func MaybeNotify(currentVersion string, stderr io.Writer, calledCmd string) {
 // scratch home.
 var refreshers sync.WaitGroup
 
+// Allowed reports whether shmem may learn about new releases at all —
+// by fetching, or by any other route. Every path that writes the
+// cached latest version must consult it, not just the fetcher: the
+// user's complaint is "stop telling me about upgrades", and a notice
+// is equally unwanted whether the version behind it arrived from the
+// releases API or rode along on something else.
+//
+// That is not hypothetical. The heartbeat response carries the latest
+// version as a convenience, and recording it without this check let an
+// opted-in user who had set SHMEM_NO_UPDATE_CHECK=1 — the pairing the
+// docs explicitly endorse — get update notices anyway.
+//
+// Note the telemetry gate is VersionChecksAllowed, not Enabled: usage
+// reporting is opt-in and off for most people, and that must not take
+// the version check down with it.
+func Allowed() bool {
+	if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" {
+		return false
+	}
+	// Master kill switch — an explicit telemetry "off" also suppresses
+	// the version check. They said "no phone home"; the GitHub release
+	// fetch is also a phone home.
+	return telemetry.VersionChecksAllowed()
+}
+
 // shouldCheck gates the version check itself — the explicit opt-outs
 // and unreleased builds, nothing else. Display is gated separately so
 // that machines used only through agents and hooks still refresh the
 // cache.
 func shouldCheck(currentVersion string) bool {
-	if os.Getenv("SHMEM_NO_UPDATE_CHECK") != "" {
-		return false
-	}
-	// Master kill switch — if the user opted out of telemetry, also
-	// suppress the version check. They explicitly said "no phone
-	// home"; the GitHub release fetch is also a phone home.
-	if !telemetry.Enabled() {
+	if !Allowed() {
 		return false
 	}
 	if currentVersion == "" || currentVersion == "dev" {
@@ -243,7 +270,14 @@ func writeState(s cachedState) error {
 // fetch the latest release themselves (e.g. `admin status`'s live probe)
 // use it so one probe heals an empty or torn cache for every other
 // surface — the nudge, the MCP get_stats notice.
+//
+// It is a no-op when the user has opted out of update checks: this
+// cache is what every notice reads, so writing it would route around
+// the opt-out no matter where the version came from.
 func RecordCheck(latest string) {
+	if !Allowed() {
+		return
+	}
 	state, _ := readState()
 	state.LastCheck = time.Now().UTC()
 	state.LatestVersion = latest

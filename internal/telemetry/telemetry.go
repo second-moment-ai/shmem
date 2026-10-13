@@ -1,7 +1,25 @@
 // Package telemetry sends anonymous usage metrics to help improve shmem.
 //
-// Telemetry is opt-out: set SHMEM_TELEMETRY=off or run `shmem admin telemetry off`.
-// No fact content, queries, or user identity is ever sent.
+// Usage reporting is opt-IN. Nothing is sent until you turn it on with
+// `shmem admin telemetry on` or SHMEM_TELEMETRY=on. No fact content,
+// queries, or user identity is ever sent.
+//
+// Two things are deliberately separate here, because they carry very
+// different information:
+//
+//   - The usage heartbeat below carries a stable machine-derived ID and
+//     aggregate statistics about your store. That is a real disclosure,
+//     so it is off until you ask for it.
+//   - The once-a-day update check (internal/update) carries no
+//     identifier at all — it reads a version number from a public API.
+//     It is on by default, and VersionChecksAllowed gates it. Setting
+//     SHMEM_TELEMETRY=off turns off both: we read that as "no network
+//     calls of any kind".
+//
+// Everything that is sent goes to shmem.secondmoment.ai, the same host
+// shmem already syncs with. There is no third-party analytics vendor in
+// the path and no build-time key, so a binary built from this source
+// behaves exactly like the one we release.
 package telemetry
 
 import (
@@ -10,40 +28,78 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/store"
 )
 
-// SegmentKey is the Segment write key, set at build time via ldflags.
-var SegmentKey string
-
 // Version is set at build time.
 var Version string
 
-const segmentEndpoint = "https://api.segment.io/v1/track"
+// defaultEndpoint is the first-party collector. It replaced a
+// third-party analytics endpoint whose write key had to be injected at
+// release time, which meant a release build phoned home and a build
+// from this source did not — an asymmetry nobody auditing the tree
+// could have explained from the tree.
+const defaultEndpoint = "https://shmem.secondmoment.ai/v1/ping"
+
+// Endpoint returns the collector URL. SHMEM_TELEMETRY_URL overrides it,
+// so an organization can point shmem at a collector of its own (or at a
+// black hole) without patching the binary.
+func Endpoint() string {
+	if u := strings.TrimSpace(os.Getenv("SHMEM_TELEMETRY_URL")); u != "" {
+		return u
+	}
+	return defaultEndpoint
+}
+
+// settingPath is the persistent on/off setting written by Enable and
+// Disable. Absent means "never chose", which reads as off for usage
+// reporting and on for the update check.
+func settingPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".shmem", "telemetry"), nil
+}
+
+// choice is the resolved three-way setting.
+type choice int
+
+const (
+	// choiceUnset means the user has never answered. Usage reporting
+	// stays off; the update check runs.
+	choiceUnset choice = iota
+	choiceOn
+	choiceOff
+)
 
 var (
-	once     sync.Once
-	disabled bool
+	mu       sync.Mutex
+	loaded   bool
+	resolved choice
+	ciRun    bool
 )
 
 // CIEnvVars name the CI systems whose ephemeral runners would otherwise
 // register as installs. Every runner gets a fresh hostname, so AnonymousID
 // mints a new ID per job and one weekly workflow reads as a steady trickle
 // of new users. The e2e smoke test is the concrete case: it installs a
-// *released* tarball, Segment key baked in, and drives the real CLI — so
-// nothing downstream can tell it apart from a person.
+// *released* tarball and drives the real CLI, so nothing downstream can
+// tell it apart from a person.
 //
-// Exported so tests in other packages that pre-warm Enabled's sync.Once
+// Exported so tests in other packages that pre-warm the resolved-setting
 // cache (e.g. internal/update's TestMain) can clear these vars first and
-// get a deterministic "enabled" state whether or not the tests themselves
-// run under CI.
+// get a deterministic state whether or not the tests themselves run
+// under CI.
 var CIEnvVars = []string{
 	"CI",
 	"GITHUB_ACTIONS",
@@ -69,49 +125,99 @@ func inCI() bool {
 	return false
 }
 
-// Enabled returns true if telemetry is not disabled.
+// current reads the environment and the persistent setting, caching the
+// result. The cache is what keeps `shmem hook` — which runs on every
+// agent turn — from stat-ing the home directory repeatedly; Invalidate
+// drops it when the setting is written during this same process.
+func current() (choice, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if !loaded {
+		resolved, ciRun = readSetting(), inCI()
+		loaded = true
+	}
+	return resolved, ciRun
+}
+
+// Invalidate drops the cached setting so the next read picks up a
+// change made during this process. Enable and Disable call it: `shmem
+// init` asks the opt-in question and then fires a milestone, and
+// without this the answer would not take effect until the next command.
+func Invalidate() {
+	mu.Lock()
+	loaded = false
+	mu.Unlock()
+}
+
+func readSetting() choice {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("SHMEM_TELEMETRY"))) {
+	case "off":
+		return choiceOff
+	case "on":
+		return choiceOn
+	}
+	path, err := settingPath()
+	if err != nil {
+		return choiceUnset
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return choiceUnset
+	}
+	switch string(bytes.TrimSpace(data)) {
+	case "off":
+		return choiceOff
+	case "on":
+		return choiceOn
+	}
+	return choiceUnset
+}
+
+// Enabled reports whether usage reporting may send. It is false unless
+// the user explicitly turned it on, and always false under CI.
 func Enabled() bool {
-	once.Do(func() {
-		if os.Getenv("SHMEM_TELEMETRY") == "off" {
-			disabled = true
-			return
-		}
-		if inCI() {
-			disabled = true
-			return
-		}
-		// Check persistent setting
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return
-		}
-		data, err := os.ReadFile(home + "/.shmem/telemetry")
-		if err == nil && string(bytes.TrimSpace(data)) == "off" {
-			disabled = true
-		}
-	})
-	return !disabled
+	c, ci := current()
+	return c == choiceOn && !ci
 }
 
-// Disable writes the opt-out file.
-func Disable() error {
-	home, err := os.UserHomeDir()
+// Chosen reports whether the user has answered the opt-in question
+// either way. Callers use it to decide whether to offer; nobody should
+// be asked twice.
+func Chosen() bool {
+	c, _ := current()
+	return c != choiceUnset
+}
+
+// VersionChecksAllowed reports whether the once-a-day update check may
+// run. On by default — it sends no identifier and answers a question
+// the user benefits from — and off only when the user explicitly chose
+// "off", which we take to mean no network calls at all. Also off under
+// CI, where the per-runner state file makes the notice fire on every
+// single job.
+func VersionChecksAllowed() bool {
+	c, ci := current()
+	return c != choiceOff && !ci
+}
+
+// Disable records an explicit "off". This also suppresses the update
+// check; see VersionChecksAllowed.
+func Disable() error { return writeSetting("off") }
+
+// Enable records an explicit "on", turning usage reporting on.
+func Enable() error { return writeSetting("on") }
+
+func writeSetting(v string) error {
+	path, err := settingPath()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(home+"/.shmem", 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(home+"/.shmem/telemetry", []byte("off\n"), 0600)
-}
-
-// Enable removes the opt-out file.
-func Enable() error {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	if err := os.WriteFile(path, []byte(v+"\n"), 0600); err != nil {
 		return err
 	}
-	os.Remove(home + "/.shmem/telemetry")
+	Invalidate()
 	return nil
 }
 
@@ -143,7 +249,7 @@ func heartbeatPath() (string, error) {
 // every agent turn, so that cost matters. Heartbeat re-checks the interval
 // itself; this is an optimisation, not the gate.
 func Due() bool {
-	if !Enabled() || SegmentKey == "" {
+	if !Enabled() {
 		return false
 	}
 	path, err := heartbeatPath()
@@ -167,22 +273,28 @@ func dueAt(path string) bool {
 	return time.Since(t) >= heartbeatInterval
 }
 
-// Heartbeat sends a daily usage heartbeat if telemetry is enabled.
+// Heartbeat sends a daily usage heartbeat if usage reporting is on.
 // It checks a timestamp file to avoid sending more than once per day.
-// This is non-blocking and best-effort — errors are silently ignored.
-func Heartbeat(projectName string, st *store.FactStore, qaProvider, qaModel string) {
-	if !Enabled() || SegmentKey == "" {
-		return
+// This is best-effort — errors are silently ignored.
+//
+// It returns the latest released version if the collector volunteered
+// one, so an opted-in machine learns about a new release from the same
+// request rather than making a second call to GitHub. Callers pass a
+// non-empty result to update.RecordCheck. (This package cannot call
+// that itself: internal/update imports this one.)
+func Heartbeat(projectName string, st *store.FactStore, qaProvider, qaModel string) (latest string) {
+	if !Enabled() {
+		return ""
 	}
 
 	heartbeatFile, err := heartbeatPath()
 	if err != nil {
-		return
+		return ""
 	}
 	if data, err := os.ReadFile(heartbeatFile); err == nil {
 		if t, err := time.Parse(time.RFC3339, string(bytes.TrimSpace(data))); err == nil {
 			if time.Since(t) < heartbeatInterval {
-				return // already sent today
+				return "" // already sent today
 			}
 		}
 	}
@@ -197,7 +309,7 @@ func Heartbeat(projectName string, st *store.FactStore, qaProvider, qaModel stri
 
 	callers, _ := st.DistinctCallers("")
 
-	ok := send("heartbeat", map[string]interface{}{
+	ok, latest := send("heartbeat", map[string]interface{}{
 		"version":        Version,
 		"os":             runtime.GOOS,
 		"arch":           runtime.GOARCH,
@@ -216,13 +328,14 @@ func Heartbeat(projectName string, st *store.FactStore, qaProvider, qaModel stri
 	if ok {
 		os.WriteFile(heartbeatFile, []byte(time.Now().UTC().Format(time.RFC3339)), 0600)
 	}
+	return latest
 }
 
 // Activation milestones. Each fires at most once per install and together
 // they form the funnel the heartbeat cannot express: heartbeats only start
 // arriving once shmem-mcp is already running and only repeat every 20h, so
 // someone who installs, hits a wall, and quits inside a day never appears
-// at all. That population is exactly what paid acquisition produces.
+// at all.
 const (
 	// MilestoneInstalled fires on the first run of any shmem command.
 	MilestoneInstalled = "installed"
@@ -281,7 +394,7 @@ func record(path, milestone string) {
 // never silently dropping a milestone — duplicates wash out under the
 // distinct-count queries the funnel is built from, missing events do not.
 func Activation(milestone string) {
-	if !Enabled() || SegmentKey == "" {
+	if !Enabled() {
 		return
 	}
 	path, err := activationPath()
@@ -291,22 +404,23 @@ func Activation(milestone string) {
 	if fired(path, milestone) {
 		return
 	}
-	if send("activation", map[string]interface{}{
+	if ok, _ := send("activation", map[string]interface{}{
 		"milestone": milestone,
 		"version":   Version,
 		"os":        runtime.GOOS,
 		"arch":      runtime.GOARCH,
-	}) {
+	}); ok {
 		record(path, milestone)
 	}
 }
 
-// send posts one Segment track call and reports whether it was accepted.
+// send posts one event and reports whether it was accepted, along with
+// the latest released version if the response carried one.
 //
 // Sent synchronously with a short timeout: goroutines don't reliably
 // complete in STDIO mode, where pipe-based stdin blocks the Go runtime's
 // network poller on some platforms.
-func send(event string, props map[string]interface{}) bool {
+func send(event string, props map[string]interface{}) (ok bool, latest string) {
 	body, err := json.Marshal(map[string]interface{}{
 		"anonymousId": AnonymousID(),
 		"event":       event,
@@ -314,24 +428,37 @@ func send(event string, props map[string]interface{}) bool {
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
-		return false
+		return false, ""
 	}
 
-	req, err := http.NewRequest("POST", segmentEndpoint, bytes.NewReader(body))
+	req, err := http.NewRequest("POST", Endpoint(), bytes.NewReader(body))
 	if err != nil {
-		return false
+		return false, ""
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(SegmentKey, "")
+	req.Header.Set("User-Agent", "shmem/"+Version)
 
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return false, ""
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return false, ""
+	}
 
-	return resp.StatusCode < 300
+	// The response is a courtesy, not a contract: a collector that
+	// returns nothing (or something else entirely) is still a
+	// successful send.
+	var r struct {
+		Latest string `json:"latest"`
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err == nil {
+		_ = json.Unmarshal(data, &r)
+	}
+	return true, r.Latest
 }
 
 // anonymizeProject hashes the project name so we can see cardinality

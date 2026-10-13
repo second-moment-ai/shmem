@@ -25,6 +25,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/ping"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -93,10 +94,10 @@ func ValidateLLMConfig() {
 	}
 }
 
-// SendHeartbeat sends a daily anonymous telemetry heartbeat.
-// Best-effort, non-blocking — errors are silently ignored.
+// SendHeartbeat sends a daily anonymous telemetry heartbeat, if the
+// user has opted in. Best-effort — errors are silently ignored.
 func SendHeartbeat(l llm.LLM) {
-	// Due() subsumes the enabled/key checks and additionally skips the
+	// Due() subsumes the enabled check and additionally skips the
 	// database open on startups that would be dropped by the 20h gate.
 	if !telemetry.Due() {
 		return
@@ -113,7 +114,11 @@ func SendHeartbeat(l llm.LLM) {
 	qaProvider, _ := llm.FirstEnv(llm.QAProviderChain...)
 	qaModel, _ := llm.FirstEnv(llm.QAModelChain...)
 
-	telemetry.Heartbeat(projectName, memDB.Store, qaProvider, qaModel)
+	if latest := telemetry.Heartbeat(projectName, memDB.Store, qaProvider, qaModel); latest != "" {
+		// Same request answered today's update check; cache it so the
+		// CLI's notice and get_stats see it without a second call.
+		update.RecordCheck(latest)
+	}
 }
 
 // --- Request scoping (multi-tenant) ---
@@ -1810,15 +1815,21 @@ func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *a
 }
 
 // withPublicEndpoints wraps h in a mux that serves the unauthenticated
-// endpoints: GET /health for external monitors, and the OAuth
-// discovery documents in public (path → handler). Everything else
-// routes to h unchanged, which enforces auth as normal.
+// endpoints: GET /health for external monitors, POST /v1/ping for
+// opted-in clients reporting usage, and the OAuth discovery documents
+// in public (path → handler). Everything else routes to h unchanged,
+// which enforces auth as normal.
+//
+// /v1/ping cannot be authenticated — the machines that post to it are
+// anonymous and hold no credential with us, which is the point of an
+// anonymous report. See internal/ping.
 func withPublicEndpoints(h http.Handler, version string, public map[string]http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, "{\"status\":\"ok\",\"version\":%q}\n", version)
 	})
+	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(update.FetchLatestVersion))
 	for path, ph := range public {
 		mux.Handle("GET "+path, ph)
 	}

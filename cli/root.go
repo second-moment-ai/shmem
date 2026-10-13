@@ -142,5 +142,10 @@ func sendHeartbeat() {
 
 	qaProvider, _ := llm.FirstEnv(llm.QAProviderChain...)
 	qaModel, _ := llm.FirstEnv(llm.QAModelChain...)
-	telemetry.Heartbeat(projects.GetCurrentProject(), memDB.Store, qaProvider, qaModel)
+	if latest := telemetry.Heartbeat(projects.GetCurrentProject(), memDB.Store, qaProvider, qaModel); latest != "" {
+		// The heartbeat response carries the latest release, so an
+		// opted-in machine has already answered today's update check
+		// and need not also call GitHub.
+		update.RecordCheck(latest)
+	}
 }

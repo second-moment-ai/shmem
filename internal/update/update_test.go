@@ -367,10 +367,10 @@ func TestMain(m *testing.M) {
 	// Pre-warm against a scratch HOME so a developer's real
 	// ~/.shmem/telemetry opt-out can't flip the cached value.
 	os.Unsetenv("SHMEM_TELEMETRY")
-	// Clear the CI detection vars too: telemetry.Enabled() disables
-	// itself under CI, and once the sync.Once cache latches "disabled",
-	// shouldCheck is false for the whole binary and every nudge test
-	// silently prints nothing — exactly what happened on GitHub Actions.
+	// Clear the CI detection vars too: the version check is suppressed
+	// under CI, and once the cache latches "disabled", shouldCheck is
+	// false for the whole binary and every nudge test silently prints
+	// nothing — exactly what happened on GitHub Actions.
 	for _, k := range telemetry.CIEnvVars {
 		os.Unsetenv(k)
 	}
@@ -378,7 +378,10 @@ func TestMain(m *testing.M) {
 		os.Setenv("HOME", dir)
 		defer os.RemoveAll(dir)
 	}
-	telemetry.Enabled()
+	// Warm against VersionChecksAllowed, not Enabled: usage reporting
+	// is opt-in and false on a scratch home, while the version check
+	// these tests exercise is on by default.
+	telemetry.VersionChecksAllowed()
 	os.Exit(m.Run())
 }
 
@@ -427,6 +430,53 @@ func TestCachedStatus(t *testing.T) {
 	// Build-tagged suffix and missing v-prefix both compare correctly.
 	if _, behind := CachedStatus("0.2.6 (abc123)"); !behind {
 		t.Error("suffixed version should still compare as behind")
+	}
+}
+
+// TestRecordCheck_HonorsOptOut: the cached latest version is what every
+// notice reads, so RecordCheck must refuse to write it when the user
+// has opted out — whatever route the version arrived by. The regression
+// this guards is the heartbeat piggyback, which carries a version in
+// its response and would otherwise hand update notices to someone who
+// set SHMEM_NO_UPDATE_CHECK=1 while opting in to usage reporting.
+func TestRecordCheck_HonorsOptOut(t *testing.T) {
+	withScratchHome(t)
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
+
+	RecordCheck("v9.9.9")
+
+	if latest, behind := CachedStatus("v0.0.1"); latest != "" || behind {
+		t.Errorf("CachedStatus = (%q, %v) after an opted-out RecordCheck; want empty", latest, behind)
+	}
+}
+
+// TestAllowed covers the gate every update-learning path shares.
+func TestAllowed(t *testing.T) {
+	withScratchHome(t)
+
+	if !Allowed() {
+		t.Error("Allowed() = false by default; the update check is on unless asked otherwise")
+	}
+
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
+	if Allowed() {
+		t.Error("Allowed() = true with SHMEM_NO_UPDATE_CHECK set")
+	}
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "")
+
+	// An explicit telemetry "off" is the master kill switch; merely
+	// never opting in to usage reporting is not.
+	t.Setenv("SHMEM_TELEMETRY", "off")
+	telemetry.Invalidate()
+	if Allowed() {
+		t.Error("Allowed() = true with SHMEM_TELEMETRY=off")
+	}
+
+	t.Setenv("SHMEM_TELEMETRY", "")
+	telemetry.Invalidate()
+	t.Cleanup(telemetry.Invalidate)
+	if !Allowed() {
+		t.Error("Allowed() = false with usage reporting merely unset; the two must not share a switch")
 	}
 }
 

@@ -290,9 +290,54 @@ func runInit(mcpMode, isolate bool) error {
 	fmt.Printf("  %s status\n", shmemCmd)
 	fmt.Printf("  %s ask \"what was the last thing we discussed?\"\n", shmemCmd)
 
+	// Ask once, after setup has succeeded — the only moment where the
+	// question is neither an interruption nor a cold open. Fires the
+	// milestone afterwards so an opt-in here is counted.
+	maybeOfferTelemetry(os.Stdin, os.Stdout)
+
 	telemetry.Activation(telemetry.MilestoneConfigured)
 
 	return nil
+}
+
+// maybeOfferTelemetry puts the opt-in question once, to a human, and
+// takes silence for no.
+//
+// Three rules it must not break. It only runs on a TTY: a prompt in an
+// agent-driven or scripted `shmem init` would hang, and a question
+// nobody sees is not consent. It only runs if the user has never
+// answered, in either direction. And the default is no — an opt-in
+// prompt whose empty answer means yes is an opt-out prompt wearing a
+// costume.
+func maybeOfferTelemetry(stdin io.Reader, stdout io.Writer) {
+	if telemetry.Chosen() {
+		return
+	}
+	f, ok := stdin.(*os.File)
+	if !ok || !isatty.IsTerminal(f.Fd()) {
+		return
+	}
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, "One ask: shmem doesn't report any usage back to us unless you say so.")
+	fmt.Fprintln(stdout, "If you turn it on, once a day it sends how many facts you have, how")
+	fmt.Fprintln(stdout, "often you read them, and which model you use — never their content,")
+	fmt.Fprintln(stdout, "your queries, or anything identifying you.")
+	fmt.Fprintf(stdout, "  Details: %s\n", telemetryDocsURL)
+	fmt.Fprint(stdout, "\nTurn on anonymous usage reporting? [y/N]: ")
+
+	line, err := bufio.NewReader(stdin).ReadString('\n')
+	if err != nil {
+		return
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y") {
+		fmt.Fprintln(stdout, "Left off. Change your mind any time: shmem admin telemetry on")
+		return
+	}
+	if err := telemetry.Enable(); err != nil {
+		fmt.Fprintf(stdout, "Couldn't save that setting (%v) — leaving it off.\n", err)
+		return
+	}
+	fmt.Fprintln(stdout, "Thank you. Turn it back off any time: shmem admin telemetry off")
 }
 
 // runInitClaudeCodeGlobal installs shmem hooks at the user level

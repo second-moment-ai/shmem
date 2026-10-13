@@ -22,7 +22,7 @@ builds:
       - amd64
       - arm64
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X github.com/second-moment-ai/shmem/internal/telemetry.SegmentKey={{ .Env.SHMEM_SEGMENT_KEY }}
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}}
 
   - id: shmem-mcp
     main: ./cmd/shmem-mcp
@@ -37,7 +37,7 @@ builds:
       - amd64
       - arm64
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X github.com/second-moment-ai/shmem/internal/telemetry.SegmentKey={{ .Env.SHMEM_SEGMENT_KEY }} -X github.com/second-moment-ai/shmem/internal/telemetry.Version={{.Version}}
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X github.com/second-moment-ai/shmem/internal/telemetry.Version={{.Version}}
 
 archives:
   - id: default

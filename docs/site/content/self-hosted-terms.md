@@ -44,7 +44,9 @@ These Terms of Use ("Terms") form a binding agreement between Second Moment AI, 
 
 <h2 id="telemetry">6. Telemetry</h2>
 
-The Software transmits Telemetry to us on a periodic basis (approximately once per day) through our analytics provider. This Telemetry is limited to the Software's installation, performance, activity, version, and configuration characteristics and is designed to exclude personal data — we do not collect the content of your Customer Data. We use Telemetry to understand aggregate product usage and health.
+The Software transmits Telemetry only if you enable it, and does not do so by default. If you enable it, the Software transmits Telemetry to us on a periodic basis (approximately once per day), directly to infrastructure we operate. This Telemetry is limited to the Software's installation, performance, activity, version, and configuration characteristics and is designed to exclude personal data — we do not collect the content of your Customer Data. We use Telemetry to understand aggregate product usage and health. You may enable or disable Telemetry at any time, as described in the Software's documentation.
+
+Separately, and regardless of the Telemetry setting, the Software checks approximately once per day whether a newer version has been released. That check transmits no identifier, no account information, and no data about you or your installation.
 
 <h2 id="third-party-models">7. Third-Party Model Providers</h2>
 
