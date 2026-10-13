@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -125,4 +126,28 @@ func CachedAccount(remoteName string) string {
 		return ""
 	}
 	return state.Account
+}
+
+// ResetAccountState starts the named remote's sync over for account:
+// every cursor is dropped, so the next pull reads that account's whole
+// history instead of resuming where another account's sync stopped.
+func ResetAccountState(remoteName, account string) error {
+	store, err := remotes.Load()
+	if err != nil {
+		return err
+	}
+	r, ok := store.Get(remoteName)
+	if !ok {
+		return fmt.Errorf("%w: %q", remotes.ErrNotFound, remoteName)
+	}
+	root, ok := hostedRoot()
+	if !ok {
+		return fmt.Errorf("no shmem root for sync state")
+	}
+	dir := filepath.Join(root, ".sync")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	st := &State{path: filepath.Join(dir, "state.json"), RemoteURL: r.URL, Account: account}
+	return st.Save()
 }

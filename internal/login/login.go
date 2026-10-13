@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -65,20 +66,47 @@ type Plan struct {
 // httpTimeout bounds each discovery and API call.
 const httpTimeout = 15 * time.Second
 
+// client is the HTTP client for every sign-in call. It follows no
+// redirects: Go re-sends a POST body on a 307 or 308, which would hand
+// a refresh token to wherever a token endpoint pointed.
 func client(hc *http.Client) *http.Client {
 	if hc != nil {
 		return hc
 	}
-	return &http.Client{Timeout: httpTimeout}
+	return &http.Client{
+		Timeout:       httpTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
-// Origin returns scheme://host of a server URL.
+// Origin returns scheme://host of a server URL. Sign-in sends
+// credentials, so the URL must be https, except on a loopback host.
 func Origin(serverURL string) (string, error) {
 	u, err := url.Parse(serverURL)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return "", fmt.Errorf("server URL must look like https://host/mcp, got %q", serverURL)
 	}
+	if u.Scheme == "http" && !loopback(u.Hostname()) {
+		return "", fmt.Errorf("sign-in needs https: %q", serverURL)
+	}
 	return u.Scheme + "://" + u.Host, nil
+}
+
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// secureEndpoint checks a URL taken from metadata before credentials
+// are sent to it: absolute, and https unless on a loopback host.
+func secureEndpoint(what, raw string) error {
+	if _, err := Origin(raw); err != nil {
+		return fmt.Errorf("the identity provider's %s is unusable: %w", what, err)
+	}
+	return nil
 }
 
 // Discover finds how to sign in to the server at mcpURL.
@@ -97,6 +125,7 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		candidates = append([]string{candidates[0] + "/" + p}, candidates...)
 	}
 	var prm struct {
+		Resource             string   `json:"resource"`
 		AuthorizationServers []string `json:"authorization_servers"`
 	}
 	found := false
@@ -113,7 +142,25 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	if !found {
 		return nil, ErrNoSignIn
 	}
+	// The server names its own resource URL, which is what tokens must
+	// be issued for and where its client ID lives. It must be on the
+	// host asked about (RFC 9728 §3.3); a URL typed without /mcp or
+	// with a trailing slash resolves to it.
+	resource := mcpURL
+	if prm.Resource != "" {
+		ro, err := Origin(prm.Resource)
+		if err != nil {
+			return nil, fmt.Errorf("the server's metadata names an unusable resource: %w", err)
+		}
+		if ro != origin {
+			return nil, fmt.Errorf("%s says its address is %s; sign in with --remote %s", mcpURL, prm.Resource, prm.Resource)
+		}
+		resource = prm.Resource
+	}
 	issuer := strings.TrimSuffix(prm.AuthorizationServers[0], "/")
+	if err := secureEndpoint("issuer", issuer); err != nil {
+		return nil, err
+	}
 
 	var as struct {
 		Issuer                      string   `json:"issuer"`
@@ -142,6 +189,19 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	if as.DeviceAuthorizationEndpoint == "" || as.TokenEndpoint == "" {
 		return nil, ErrNoDeviceGrant
 	}
+	for what, ep := range map[string]string{
+		"device endpoint": as.DeviceAuthorizationEndpoint,
+		"token endpoint":  as.TokenEndpoint,
+	} {
+		if err := secureEndpoint(what, ep); err != nil {
+			return nil, err
+		}
+	}
+	if as.RevocationEndpoint != "" {
+		if err := secureEndpoint("revocation endpoint", as.RevocationEndpoint); err != nil {
+			return nil, err
+		}
+	}
 	scopes := []string{"openid", "email", "profile"}
 	// Some providers issue a refresh token only when asked for
 	// offline_access; asking one that doesn't list it can fail the
@@ -152,7 +212,7 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		}
 	}
 	return &Plan{
-		MCPURL:        mcpURL,
+		MCPURL:        resource,
 		Origin:        origin,
 		Issuer:        issuer,
 		DeviceAuthURL: as.DeviceAuthorizationEndpoint,
@@ -192,6 +252,9 @@ func (p *Plan) SignIn(ctx context.Context, hc *http.Client, show func(Prompt)) (
 	if err != nil {
 		return nil, fmt.Errorf("starting sign-in: %w", err)
 	}
+	if da.Interval < 0 {
+		da.Interval = 0 // the library's default; a negative one panics it
+	}
 	show(Prompt{URL: da.VerificationURI, Code: da.UserCode, URLWithCode: da.VerificationURIComplete, Expires: da.Expiry})
 	tok, err := cfg.DeviceAccessToken(ctx, da, resource)
 	if err != nil {
@@ -200,11 +263,7 @@ func (p *Plan) SignIn(ctx context.Context, hc *http.Client, show func(Prompt)) (
 	if tok.RefreshToken == "" {
 		return nil, ErrNoRefresh
 	}
-	g := &Grant{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, Expiry: tok.Expiry}
-	if g.Expiry.IsZero() {
-		g.Expiry = expiry(0)
-	}
-	return g, nil
+	return &Grant{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, Expiry: clampExpiry(tok.Expiry)}, nil
 }
 
 // Grant is the result of a sign-in or a refresh.
@@ -287,11 +346,29 @@ func postForm(ctx context.Context, hc *http.Client, endpoint string, form url.Va
 	return client(hc).Do(req)
 }
 
+// maxTTL caps how long an access token is trusted before renewing, so
+// an absurd expires_in can't overflow or pin a token.
+const maxTTL = 24 * time.Hour
+
 func expiry(expiresIn int64) time.Time {
 	if expiresIn <= 0 {
 		return time.Now().Add(defaultTTL)
 	}
+	if expiresIn > int64(maxTTL/time.Second) {
+		return time.Now().Add(maxTTL)
+	}
 	return time.Now().Add(time.Duration(expiresIn) * time.Second)
+}
+
+func clampExpiry(t time.Time) time.Time {
+	now := time.Now()
+	switch {
+	case t.IsZero():
+		return now.Add(defaultTTL)
+	case t.After(now.Add(maxTTL)):
+		return now.Add(maxTTL)
+	}
+	return t
 }
 
 // getJSON GETs url into v. ok is false on 404 (nothing there).

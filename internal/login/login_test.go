@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,5 +129,58 @@ func TestRefresh(t *testing.T) {
 
 	if _, err := Refresh(context.Background(), nil, srv.URL, "cid", "", "rt-old"); !errors.Is(err, ErrSessionEnded) {
 		t.Errorf("refused refresh: err = %v, want ErrSessionEnded", err)
+	}
+}
+
+// Sign-in sends credentials, so everything it talks to must be https,
+// loopback aside.
+func TestDiscover_RequiresHTTPS(t *testing.T) {
+	if _, err := Discover(context.Background(), nil, "http://shmem.example.com/mcp"); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Errorf("plain-http server: err = %v, want an https error", err)
+	}
+	base := stub(t, func(b string) map[string]any {
+		return map[string]any{
+			"/.well-known/oauth-protected-resource": map[string]any{"authorization_servers": []string{"http://idp.example.com"}},
+		}
+	})
+	if _, err := Discover(context.Background(), nil, base+"/mcp"); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Errorf("plain-http issuer: err = %v, want an https error", err)
+	}
+}
+
+// The server's metadata names its resource URL; tokens are requested
+// for that, and the client ID derives from it.
+func TestDiscover_UsesServerResource(t *testing.T) {
+	base := stub(t, func(b string) map[string]any {
+		as := map[string]any{"issuer": b, "device_authorization_endpoint": b + "/d", "token_endpoint": b + "/t"}
+		return map[string]any{
+			"/.well-known/oauth-protected-resource":   map[string]any{"resource": b + "/mcp", "authorization_servers": []string{b}},
+			"/.well-known/oauth-authorization-server": as,
+		}
+	})
+	p, err := Discover(context.Background(), nil, base+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.MCPURL != base+"/mcp" || p.ClientID != base+"/oauth/shmem-cli.json" {
+		t.Errorf("plan = %+v; want the server's resource URL", p)
+	}
+
+	other := stub(t, func(b string) map[string]any {
+		return map[string]any{
+			"/.well-known/oauth-protected-resource": map[string]any{"resource": "https://elsewhere.example.com/mcp", "authorization_servers": []string{b}},
+		}
+	})
+	if _, err := Discover(context.Background(), nil, other+"/mcp"); err == nil || !strings.Contains(err.Error(), "elsewhere.example.com") {
+		t.Errorf("resource on another host: err = %v, want one naming it", err)
+	}
+}
+
+func TestExpiryClamped(t *testing.T) {
+	if e := expiry(1 << 62); e.Before(time.Now()) || e.After(time.Now().Add(maxTTL+time.Minute)) {
+		t.Errorf("huge expires_in → %v", e)
+	}
+	if e := clampExpiry(time.Time{}); time.Until(e) > defaultTTL || time.Until(e) <= 0 {
+		t.Errorf("zero expiry → %v", e)
 	}
 }

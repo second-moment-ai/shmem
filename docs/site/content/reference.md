@@ -45,7 +45,7 @@ shmem logout
 
 The machine stays signed in until `shmem logout`, or until the provider ends the session: it expires, it is revoked, or the account is deactivated. Then shmem reports the remote as signed out (in `shmem remote list`, in errors, and once an hour to your agent through the prompt hook); memory keeps saving locally and syncs after the next `shmem login`.
 
-Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`). For a server without it, `--token` uses a token from its `keys.json`, like `shmem remote add`.
+Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. A URL typed without `/mcp` resolves to the address the server publishes for itself. Signing in as a different account on the same server starts that account's sync over, and this machine's local memory uploads to it. For a server without it, `--token` uses a token from its `keys.json`, like `shmem remote add`.
 
 `shmem logout` ends this machine's session at the identity provider (when it offers a revocation endpoint) and removes the remote. Memory already on the machine stays. A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
 

@@ -355,3 +355,85 @@ func defaultRemote(t *testing.T) remotes.Remote {
 	}
 	return r
 }
+
+// A URL typed without /mcp resolves to the server's own resource URL.
+func TestLogin_ResolvesServerURL(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base, ""); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if r := defaultRemote(t); r.URL != base+"/mcp" || r.Session.Resource != base+"/mcp" {
+		t.Errorf("remote = %s (resource %s), want %s/mcp", r.URL, r.Session.Resource, base)
+	}
+}
+
+// Hooks keep renewing the old session while a sign-in waits for
+// approval. Login must end the session as it is now, not as it was
+// when the wait began.
+func TestLogin_EndsTheOldSessionAsRotated(t *testing.T) {
+	iss := oidctest.New(t)
+	iss.SetAccessTTL(5 * time.Second)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	seen := iss.DeviceRequests()
+	go func() {
+		for iss.DeviceRequests() == seen {
+			time.Sleep(10 * time.Millisecond)
+		}
+		// A hook renews the old session mid-wait.
+		r, _ := remotes.Load()
+		old, _ := r.DefaultRemote()
+		if _, err := old.Bearer()(context.Background()); err != nil {
+			t.Errorf("renewal during the wait: %v", err)
+		}
+		iss.ApproveDevice("dana@example.com")
+	}()
+	if err := runLogin(context.Background(), "", ""); err != nil {
+		t.Fatalf("second login: %v", err)
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Errorf("%d live sessions, want 1: the rotated old session outlived the login", n)
+	}
+}
+
+// Signing in as a different account on the same server starts that
+// account's sync from scratch rather than at the old account's cursor.
+func TestLogin_SwitchingAccountsResetsSync(t *testing.T) {
+	base := loginServer(t, nil, map[string]keysfile.Entry{
+		"sk-carol": {User: "carol", Root: t.TempDir()},
+		"sk-erin":  {User: "erin", Root: t.TempDir()},
+	})
+	if err := runLogin(context.Background(), base+"/mcp", "sk-carol"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLogin(context.Background(), "", "sk-erin"); err != nil {
+		t.Fatalf("login as another account: %v", err)
+	}
+	if got := shsync.CachedAccount(""); got != "erin" {
+		t.Errorf("cached account = %q, want erin", got)
+	}
+}
+
+// Removing a signed-in remote ends its session.
+func TestRemoteRemove_EndsSession(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newRemoteRemoveCmd()
+	cmd.SetArgs([]string{"origin"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := iss.LiveSessions(); n != 0 {
+		t.Errorf("%d live sessions after removing the remote, want 0", n)
+	}
+}

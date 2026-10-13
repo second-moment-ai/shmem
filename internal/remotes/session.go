@@ -47,6 +47,10 @@ func (r Remote) SignedOut() bool {
 // so a request never carries a token that lapses in flight.
 const refreshMargin = time.Minute
 
+// renewTimeout bounds one renewal, independent of the request that
+// needed it.
+const renewTimeout = 20 * time.Second
+
 // now is the clock; a var so tests can move it.
 var now = time.Now
 
@@ -74,7 +78,13 @@ func (r Remote) Bearer() func(context.Context) (string, error) {
 		if cur.fresh() {
 			return cur.Token, nil
 		}
-		next, err := renew(ctx, cur)
+		// The refresh runs detached from the request's deadline (a
+		// hook's is two seconds): the provider spends the old refresh
+		// token as soon as it answers, so abandoning the response
+		// would lose the only live one.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewTimeout)
+		defer cancel()
+		next, err := renew(rctx, cur)
 		if err != nil {
 			return "", err
 		}

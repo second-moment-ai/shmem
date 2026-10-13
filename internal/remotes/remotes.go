@@ -215,25 +215,33 @@ func Add(name, url, token string) error {
 
 // Put registers r under r.Name, replacing any remote of that name (an
 // existing one keeps its added_at), and makes it the default when there
-// is none. Used by sign-in, which replaces this machine's credential
-// for its remote.
+// is none.
 func Put(r Remote) error {
+	_, _, err := Swap(r)
+	return err
+}
+
+// Swap is Put that also returns the remote it replaced, read under the
+// same lock. Sign-in uses it: the copy on disk is the only current one,
+// since hooks rotate a session's refresh token as they renew it.
+func Swap(r Remote) (prev Remote, replaced bool, err error) {
 	if err := ValidateName(r.Name); err != nil {
-		return err
+		return Remote{}, false, err
 	}
 	if r.URL == "" {
-		return fmt.Errorf("%w: URL is required", ErrInvalidURL)
+		return Remote{}, false, fmt.Errorf("%w: URL is required", ErrInvalidURL)
 	}
 	if r.Token == "" {
-		return fmt.Errorf("%w: token is required", ErrInvalidToken)
+		return Remote{}, false, fmt.Errorf("%w: token is required", ErrInvalidToken)
 	}
-	return withLock(func() error {
+	err = withLock(func() error {
 		s, err := Load()
 		if err != nil {
 			return err
 		}
-		if old, ok := s.Remotes[r.Name]; ok && !old.AddedAt.IsZero() {
-			r.AddedAt = old.AddedAt
+		prev, replaced = s.Remotes[r.Name]
+		if replaced && !prev.AddedAt.IsZero() {
+			r.AddedAt = prev.AddedAt
 		} else if r.AddedAt.IsZero() {
 			r.AddedAt = time.Now().UTC()
 		}
@@ -243,23 +251,34 @@ func Put(r Remote) error {
 		}
 		return s.save()
 	})
+	return prev, replaced, err
 }
 
 // Remove deletes a remote. If it was the default and others remain,
 // promotes the lexically-first remaining remote to default — beats
 // silently leaving the system in a no-default state.
 func Remove(name string) error {
+	_, err := Take(name)
+	return err
+}
+
+// Take is Remove that also returns the remote it removed, read under
+// the same lock, so a caller can end that remote's current session.
+func Take(name string) (Remote, error) {
 	if err := ValidateName(name); err != nil {
-		return err
+		return Remote{}, err
 	}
-	return withLock(func() error {
+	var taken Remote
+	err := withLock(func() error {
 		s, err := Load()
 		if err != nil {
 			return err
 		}
-		if _, exists := s.Remotes[name]; !exists {
+		r, exists := s.Remotes[name]
+		if !exists {
 			return fmt.Errorf("%w: %q", ErrNotFound, name)
 		}
+		taken = r
 		delete(s.Remotes, name)
 		if s.Default == name {
 			s.Default = ""
@@ -274,6 +293,7 @@ func Remove(name string) error {
 		}
 		return s.save()
 	})
+	return taken, err
 }
 
 // SetDefault changes which remote is the default.

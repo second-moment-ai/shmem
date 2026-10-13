@@ -116,9 +116,12 @@ func newRemoteRemoveCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			if err := remotes.Remove(name); err != nil {
+			r, err := remotes.Take(name)
+			if err != nil {
 				return err
 			}
+			// A signed-in remote's session ends with it.
+			endSession(cmd.Context(), r)
 			fmt.Printf("Removed remote %q.\n", name)
 			// If the removed entry was the default and another was promoted,
 			// tell the user — easier than making them re-check `remote list`.

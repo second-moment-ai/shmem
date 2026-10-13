@@ -14,6 +14,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // loginPullTimeout bounds the catch-up pull after signing in.
@@ -69,7 +70,6 @@ func runLogin(ctx context.Context, server, token string) error {
 			server = current.URL
 		}
 	}
-	firstSync := !hasRemote || current.URL != server
 
 	next := remotes.Remote{Name: name, URL: server, Token: token}
 	if token == "" {
@@ -91,44 +91,68 @@ func runLogin(ctx context.Context, server, token string) error {
 		if err != nil {
 			return err
 		}
+		// The server's own name for itself, which a URL typed without
+		// /mcp or through an alias resolves to.
+		next.URL = plan.MCPURL
 		next.Token = g.AccessToken
 		next.Session = &remotes.Session{
 			TokenURL:     plan.TokenURL,
 			RevokeURL:    plan.RevokeURL,
 			ClientID:     plan.ClientID,
-			Resource:     server,
+			Resource:     plan.MCPURL,
 			RefreshToken: g.RefreshToken,
 			Expiry:       g.Expiry,
 		}
 	}
+	// Who this machine synced as on this server, before the new
+	// credential's whoami overwrites it.
+	prevAccount := ""
+	if hasRemote && current.URL == next.URL {
+		prevAccount = shsync.CachedAccount(name)
+	}
 
 	// Save the new credential and confirm the server accepts it before
 	// touching the old one, so a failed sign-in never leaves this
-	// machine without a working credential.
-	if err := remotes.Put(next); err != nil {
+	// machine without a working credential. Swap hands back the old
+	// remote as it is on disk now: the sign-in may have waited minutes
+	// for approval, while hooks rotated its refresh token.
+	prev, replaced, err := remotes.Swap(next)
+	if err != nil {
 		return err
 	}
 	id := resolveIdentity(ctx)
 	if id.Err != nil {
-		if hasRemote {
-			_ = remotes.Put(current)
+		var ours remotes.Remote
+		if replaced {
+			ours, _, _ = remotes.Swap(prev)
 		} else {
-			_ = remotes.Remove(name)
+			ours, _ = remotes.Take(name)
 		}
-		endSession(ctx, next)
-		return fmt.Errorf("%s rejected this machine's new credential: %v\nNothing changed", server, id.Err)
+		endSession(ctx, ours)
+		return fmt.Errorf("%s rejected this machine's new credential: %v\nNothing changed", next.URL, id.Err)
 	}
 
 	// End the session this replaced, so a machine never piles up live
 	// sign-ins. A token the server's operator issued isn't ours to
 	// revoke; say so when sign-in replaces one.
-	if hasRemote {
+	if replaced {
 		switch {
-		case current.Session != nil && current.Session.RefreshToken != "":
-			endSession(ctx, current)
-		case current.Session == nil && next.Session != nil:
-			fmt.Fprintf(os.Stderr, "note: the token this machine used before still works on %s until its operator removes it.\n", current.URL)
+		case prev.Session != nil:
+			endSession(ctx, prev)
+		case next.Session != nil:
+			fmt.Fprintf(os.Stderr, "note: the token this machine used before still works on %s until its operator removes it.\n", prev.URL)
 		}
+	}
+
+	firstSync := !replaced || prev.URL != next.URL
+	if prevAccount != "" && id.Account != "" && id.Account != prevAccount {
+		// Another account on the same server: its history starts over
+		// rather than resuming at the old account's cursor.
+		fmt.Fprintf(os.Stderr, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", prevAccount, id.Account)
+		if err := shsync.ResetAccountState(name, id.Account); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: resetting sync state: %v\n", err)
+		}
+		firstSync = true
 	}
 
 	fmt.Printf("\n  ✓ signed in as %s\n", orUnset(id.Account))
@@ -139,7 +163,7 @@ func runLogin(ctx context.Context, server, token string) error {
 	if err := runPullSinceCursor(name, loginPullTimeout); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: catching up from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
 	}
-	fmt.Printf("\nThis machine now syncs with %s. On another machine: install shmem, then shmem login.\n", server)
+	fmt.Printf("\nThis machine now syncs with %s. On another machine: install shmem, then shmem login.\n", next.URL)
 	return nil
 }
 
@@ -168,13 +192,15 @@ func runLogout(ctx context.Context) error {
 		fmt.Println("Not signed in: this machine doesn't sync with a server.")
 		return nil
 	}
+	// Take returns the remote as removed, with its current session.
+	r, err = remotes.Take(r.Name)
+	if err != nil {
+		return err
+	}
 	if r.Session == nil {
 		fmt.Println("This machine's token came from the server's operator, so the server still accepts it; ask them to revoke it.")
 	} else {
 		endSession(ctx, r)
-	}
-	if err := remotes.Remove(r.Name); err != nil {
-		return err
 	}
 	fmt.Printf("Signed out of %s. Memory on this machine stays; it no longer syncs.\n", r.URL)
 	return nil
