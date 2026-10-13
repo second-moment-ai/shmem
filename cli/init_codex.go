@@ -45,11 +45,11 @@ func runInitCodexGlobal() error {
 		return err
 	}
 
-	homeDir, err := os.UserHomeDir()
+	codexDir, err := codexHomeDir()
 	if err != nil {
-		return fmt.Errorf("resolve home dir: %w", err)
+		return err
 	}
-	agentsMDPath := filepath.Join(homeDir, ".codex", "AGENTS.md")
+	agentsMDPath := filepath.Join(codexDir, "AGENTS.md")
 	if err := appendAgentDocSnippet(agentsMDPath, claudeMDSnippetCLI, "AGENTS.md"); err != nil {
 		return err
 	}
@@ -142,11 +142,10 @@ func runInitCodexProject(isolate bool) error {
 // only reshuffles shmem entries to the canonical form and is a no-op
 // for the feature flag if already set.
 func writeCodexHooksAndFeature(shmemCmd string) error {
-	homeDir, err := os.UserHomeDir()
+	codexDir, err := codexHomeDir()
 	if err != nil {
-		return fmt.Errorf("resolve home dir: %w", err)
+		return err
 	}
-	codexDir := filepath.Join(homeDir, ".codex")
 	if err := os.MkdirAll(codexDir, 0700); err != nil {
 		return fmt.Errorf("create %s: %w", codexDir, err)
 	}

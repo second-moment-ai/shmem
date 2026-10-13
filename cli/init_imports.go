@@ -42,7 +42,7 @@ func probeImportSources() []importProbe {
 		return nil
 	}
 	var out []importProbe
-	if p := probeClaudeCode(home); p != nil {
+	if p := probeClaudeCode(claudeConfigDir()); p != nil {
 		out = append(out, *p)
 	}
 	if p := probeCursor(home); p != nil {
@@ -66,10 +66,10 @@ func probeImportSources() []importProbe {
 	return out
 }
 
-// probeClaudeCode looks for ~/.claude/projects/<project>/*.jsonl
+// probeClaudeCode looks for <claude config dir>/projects/<project>/*.jsonl
 // transcripts and reports the total session count across projects.
-func probeClaudeCode(home string) *importProbe {
-	root := filepath.Join(home, ".claude", "projects")
+func probeClaudeCode(claudeDir string) *importProbe {
+	root := filepath.Join(claudeDir, "projects")
 	matches, err := filepath.Glob(filepath.Join(root, "*", "*.jsonl"))
 	if err != nil || len(matches) == 0 {
 		return nil

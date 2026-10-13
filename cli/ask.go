@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -9,10 +10,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/caller"
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -46,8 +49,10 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --shared          only shared facts
   --private         only private facts (default mix is private + shared)
 
-Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
-(e.g. "anthropic" or "ollama") and appropriate credentials.`,
+Requires an LLM: an API key, a local Ollama model, or a signed-in agent
+CLI (Claude Code or Codex), as configured by ` + "`shmem install`" + `. With
+none, ask uses the hosted server's QA when a remote is configured, and
+otherwise fails with setup instructions.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			question := strings.Join(args, " ")
@@ -71,8 +76,14 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 				dbPath = projects.GetActiveDBPath()
 			}
 
-			// Open DB with routing LLM
-			routingLLM := getLLM()
+			// Open DB with routing LLM. Without any local LLM there is
+			// nothing to route with either; skip building one so the
+			// no-LLM note isn't preceded by a routing-fallback warning.
+			qaAvailable := llm.QAProviderAvailable()
+			var routingLLM llm.LLM = llm.NewMockLLM()
+			if qaAvailable {
+				routingLLM = getLLM()
+			}
 			memDB, err := db.Open(dbPath, routingLLM, nil)
 			if err != nil {
 				return fmt.Errorf("open MemoryDB: %w", err)
@@ -115,6 +126,21 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 				status = "no_facts"
 				fmt.Fprintln(os.Stderr, "No memories found.")
 				printLegacyMigrationHint(os.Stderr, stats.FactCount)
+				return nil
+			}
+
+			// With no local LLM, answer from the hosted server's QA when
+			// a remote is set up; otherwise fail with the same setup note
+			// `shmem install` shows, rather than guessing at an Ollama
+			// that isn't running.
+			if !qaAvailable {
+				answer, err := askWithoutLocalLLM(cmd.Context(), question)
+				if err != nil {
+					status = "llm_unavailable"
+					return err
+				}
+				status = "succeeded"
+				fmt.Println(answer)
 				return nil
 			}
 
@@ -308,4 +334,21 @@ func getQALLM(fallback llm.LLM) llm.LLM {
 // could skip retrieval entirely; that gate is gone.
 func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 	return qa.NewPipeline(memDB, qaLLM)
+}
+
+// askWithoutLocalLLM answers through the default remote's QA when one is
+// configured, and otherwise returns the no-LLM setup note. The remote
+// answers from the facts synced to it, without this command's scoping
+// flags — a reasonable answer beats a refusal when there's no local LLM.
+func askWithoutLocalLLM(ctx context.Context, question string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	answer, ok, err := remotedb.AskDefaultRemote(ctx, question)
+	if !ok {
+		return "", llm.NoQAProviderError(config.EnvFilePath())
+	}
+	return answer, err
 }

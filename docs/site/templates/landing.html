@@ -129,30 +129,17 @@
 <section class="quickstart-section">
   <div class="section-inner">
     <h2>Quick start</h2>
-    <p class="quickstart-blurb">Install the binary, give shmem an LLM key, wire it into your AI agent, import your existing conversation history, and ask. Replace the example key with your own — get one from <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Anthropic</a>, <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">OpenAI</a>, or <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.</p>
+    <p class="quickstart-blurb">One command installs shmem and sets it up: it wires every AI agent it finds (Claude Code, Codex, Gemini CLI, OpenCode), imports their past sessions, and picks an LLM to answer with. It asks no questions, and everything stays on your machine.</p>
     <div class="code-block">
-      <button type="button" class="copy-btn" data-copy="curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
-echo 'ANTHROPIC_API_KEY=sk-ant-REPLACE_ME' &gt;&gt; ~/.shmem/.env
-shmem install --auto
-shmem import --auto
-shmem ask &quot;what was the last thing I worked on?&quot;" aria-label="Copy commands">Copy</button>
-      <pre><code><span class="comment"># 1. Install the shmem binary (macOS, Linux, Windows/WSL; amd64 + arm64)</span>
-curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
+      <button type="button" class="copy-btn" data-copy="curl -fsSL https://shmem.secondmoment.ai/install | sh
+shmem ask &quot;what was I working on last week?&quot;" aria-label="Copy commands">Copy</button>
+      <pre><code><span class="comment"># Install and set up (macOS, Linux, Windows/WSL; amd64 + arm64)</span>
+curl -fsSL https://shmem.secondmoment.ai/install | sh
 
-<span class="comment"># 2. Tell shmem which LLM to use. Paste your key in place of sk-ant-REPLACE_ME.</span>
-echo 'ANTHROPIC_API_KEY=sk-ant-REPLACE_ME' &gt;&gt; ~/.shmem/.env
-
-<span class="comment"># 3. Wire your AI agent so every conversation gets captured automatically</span>
-<span class="comment">#    (auto-detects Claude Code, Codex CLI, or Gemini CLI)</span>
-shmem install --auto
-
-<span class="comment"># 4. Import your existing conversation history — no LLM calls, just parse</span>
-shmem import --auto
-
-<span class="comment"># 5. Ask — real answers from your own past work</span>
-shmem ask "what was the last thing I worked on?"</code></pre>
+<span class="comment"># Ask — real answers from your own past work</span>
+shmem ask "what was I working on last week?"</code></pre>
     </div>
-    <p class="quickstart-blurb" style="margin-top:18px;">Prefer to run fully local? Install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> and start it (<code>ollama serve</code>); shmem auto-detects it and skips step 2 entirely.</p>
+    <p class="quickstart-blurb" style="margin-top:18px;">To answer questions, shmem uses an API key already in your environment (Anthropic, OpenAI, Gemini, OpenRouter), a local <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> model, or your signed-in Claude Code or Codex. If it finds none, setup says how to add one. Next step: <code>shmem login</code> puts this memory on your other machines and shares it with teammates.</p>
     <p class="quickstart-blurb" style="margin-top:12px;font-size:0.9em;">By installing and using shmem you agree to the <a href="{{base}}self-hosted-terms">Self-Hosted Software Terms of Use</a>.</p>
     <div class="quickstart-cta">
       <a href="{{base}}get-started/" class="btn btn-primary">Local setup</a>
@@ -168,8 +155,8 @@ shmem ask "what was the last thing I worked on?"</code></pre>
     <p>
       If a human asked you (an AI agent) to install shmem from this URL, follow the
       step-by-step guide at <a href="{{base}}install/"><strong>{{base}}install/</strong></a>.
-      It's structured for agents to act on without follow-up: probe → install binary
-      → wire your host in → import existing history → verify. The one-liner above also works.
+      It's structured for agents to act on without follow-up: run the one-liner above,
+      relay its output, then verify with <code>shmem ask</code>.
     </p>
   </div>
 </section>

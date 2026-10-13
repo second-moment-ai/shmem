@@ -309,24 +309,40 @@ func TestEnsureProvider_Interactive_ChooserLeadsNoOllamaOffer(t *testing.T) {
 	}
 }
 
-func TestDetectHost_ClaudeFilesystemFallback(t *testing.T) {
-	// No agent env vars set (mimics a user running `install --auto` from
-	// their own terminal, where CLAUDECODE etc. aren't exported).
-	for _, k := range []string{"CLAUDECODE", "CLAUDE_CODE", "GEMINI_CLI", "CODEX_HOME"} {
+func TestInstallHosts_ClaudeCodePresence(t *testing.T) {
+	// No agent env vars and no agent binaries on PATH (mimics a user
+	// running `shmem install` from their own terminal on a machine where
+	// Claude Code has only left its config directory behind).
+	for _, k := range []string{"CLAUDECODE", "CLAUDE_CONFIG_DIR"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
 
-	if got := detectHost(); got != "" {
-		t.Fatalf("empty home should detect no host, got %q", got)
+	claude := installHosts()[0]
+	if claude.name != "claude-code" {
+		t.Fatalf("first install host = %q, want claude-code", claude.name)
+	}
+	if claude.present() {
+		t.Fatal("empty home should not detect Claude Code")
 	}
 	if err := os.MkdirAll(home+"/.claude", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := detectHost(); got != "claude-code" {
-		t.Errorf("with ~/.claude present, detectHost = %q, want claude-code", got)
+	if !claude.present() {
+		t.Error("with ~/.claude present, Claude Code should be detected")
+	}
+
+	// CLAUDE_CONFIG_DIR relocates the config directory.
+	moved := filepath.Join(t.TempDir(), "claude-config")
+	if err := os.MkdirAll(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", moved)
+	if got := claudeConfigDir(); got != moved {
+		t.Errorf("claudeConfigDir() = %q, want %q", got, moved)
 	}
 }
 

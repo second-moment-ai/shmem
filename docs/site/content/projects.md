@@ -15,7 +15,7 @@ Installs predating v0.1.33 kept a separate database per project. That layout is 
 
 ## Should I use projects, or just `default`?
 
-**Use projects.** Run `shmem init` in each repo you work in.
+**Use projects for the repos you'll want to scope or share.** `shmem install` captures every session without any per-repo setup — live sessions land in `default`, imported history is tagged by where it happened, and `shmem ask` searches all of it. Run `shmem init` in a repo when you want it to have its own tag.
 
 Projects are shmem's unit of organization and sharing, and they line up with how other agent tools already scope work to a directory — so tagging by repo matches the boundary you're already thinking in. Sharing is per-project: when you grant a teammate access, the project is what you grant. A single undifferentiated store gives you nothing to hand over.
 
@@ -25,7 +25,7 @@ You're not choosing isolation. Because everything lives in one database and quer
 
 ## Should I import my existing history?
 
-**Yes — import everything.** `shmem import --auto` at the end of `shmem init`, or any time after.
+**Yes — import everything.** `shmem install` imports your agents' past sessions automatically; `shmem import --auto` picks up anything added later.
 
 shmem is more useful the more of your past work it can see, and an empty store is the single biggest reason a new install feels useless. Retrieval is ranked rather than exhaustive, so additional history competes for the top slots rather than crowding anything out.
 

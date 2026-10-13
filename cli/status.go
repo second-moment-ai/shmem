@@ -250,11 +250,11 @@ func checkHooks(cwd string) bool {
 		hasShmemHooks(filepath.Join(cwd, ".claude", "settings.local.json")) {
 		return true
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	dir := claudeConfigDir()
+	if dir == "" {
 		return false
 	}
-	return hasShmemHooks(filepath.Join(home, ".claude", "settings.json"))
+	return hasShmemHooks(filepath.Join(dir, "settings.json"))
 }
 
 func hasShmemHooks(path string) bool {
@@ -300,11 +300,10 @@ const maxClaudeJSONSize = 32 << 20
 // so only a shmem server counts: one that runs shmem-mcp, or whose URL is a
 // configured shmem remote.
 func hasClaudeJSONShmemMCP(cwd string) bool {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	path := claudeJSONPath()
+	if path == "" {
 		return false
 	}
-	path := filepath.Join(home, ".claude.json")
 	if fi, err := os.Stat(path); err != nil || fi.Size() > maxClaudeJSONSize {
 		return false
 	}

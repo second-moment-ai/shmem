@@ -571,11 +571,7 @@ func readCwdFromSession(path string) string {
 
 // discoverClaudeSessions scans ~/.claude/projects/ for JSONL transcript files.
 func discoverClaudeSessions(claudeProject string, since time.Time) ([]sessionInfo, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("get home dir: %w", err)
-	}
-	baseDir := filepath.Join(home, ".claude", "projects")
+	baseDir := filepath.Join(claudeConfigDir(), "projects")
 
 	var projectDirs []string
 	if claudeProject != "" {

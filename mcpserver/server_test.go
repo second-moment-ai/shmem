@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -272,6 +273,10 @@ func TestListSources(t *testing.T) {
 func TestAskMemory(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
+	// Isolate from the real remotes.json: with no local LLM, AskMemory
+	// would otherwise answer through the developer's own remote.
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	t.Setenv("SHMEM_QA_PROVIDER", "ollama")
 	l := newTestLLM()
 	result, err := AskMemory(l, RequestScope{}, "What is the meaning of life?", "", "", "")
 	if err != nil {
@@ -381,5 +386,28 @@ func TestGetCallerIdentityEmpty(t *testing.T) {
 	}
 	if identity.Agent != "" {
 		t.Errorf("agent = %q, want empty", identity.Agent)
+	}
+}
+
+// With no local LLM and no remote, ask_memory returns the setup note as
+// an error rather than raw facts or an Ollama connection failure.
+func TestAskMemory_NoLLMReturnsSetupNote(t *testing.T) {
+	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	for _, k := range append(append([]string{}, llm.QAProviderChain...),
+		"ANTHROPIC_API_KEY", "SHMEM_ANTHROPIC_KEY", "OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY",
+		"GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY", "OPENROUTER_API_KEY", "SHMEM_OPENROUTER_API_KEY") {
+		t.Setenv(k, "")
+	}
+	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
+	l := newTestLLM()
+	_, _ = addMemory(l, "we chose per-seat proration", "user")
+
+	_, err := AskMemory(l, RequestScope{}, "what proration do we use?", "", "", "")
+	if !errors.Is(err, llm.ErrNoQAProvider) {
+		t.Fatalf("AskMemory error = %v, want ErrNoQAProvider", err)
+	}
+	if !strings.Contains(err.Error(), "shmem install") {
+		t.Errorf("error should carry the setup note; got %v", err)
 	}
 }

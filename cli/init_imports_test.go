@@ -22,7 +22,7 @@ func TestProbeClaudeCode(t *testing.T) {
 	home := withFakeHome(t)
 
 	t.Run("empty home returns nil", func(t *testing.T) {
-		if got := probeClaudeCode(home); got != nil {
+		if got := probeClaudeCode(filepath.Join(home, ".claude")); got != nil {
 			t.Errorf("expected nil, got %+v", got)
 		}
 	})
@@ -37,7 +37,7 @@ func TestProbeClaudeCode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		got := probeClaudeCode(home)
+		got := probeClaudeCode(filepath.Join(home, ".claude"))
 		if got == nil {
 			t.Fatal("expected non-nil probe result")
 		}
@@ -54,7 +54,7 @@ func TestProbeClaudeCode(t *testing.T) {
 		root := filepath.Join(home2, ".claude", "projects", "p")
 		_ = os.MkdirAll(root, 0755)
 		_ = os.WriteFile(filepath.Join(root, "x.jsonl"), []byte{}, 0644)
-		got := probeClaudeCode(home2)
+		got := probeClaudeCode(filepath.Join(home2, ".claude"))
 		if got == nil {
 			t.Fatal("expected non-nil")
 		}

@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -29,6 +30,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ping"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
@@ -1181,6 +1183,27 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 			telemetry.Activation(telemetry.MilestoneFirstRead)
 		}
 	}()
+
+	// No local LLM: a local server answers through the default remote's
+	// QA when one is set up, and otherwise returns the setup note, so the
+	// calling agent always gets an answer or a reason, never raw facts.
+	// Authenticated (hosted) callers never take this path: the hosted
+	// server's own provider is the answer for them.
+	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question)
+		if !ok {
+			status = "llm_unavailable"
+			return "", llm.NoQAProviderError(config.EnvFilePath())
+		}
+		if rerr != nil {
+			status = "llm_unavailable"
+			return "", rerr
+		}
+		status = "succeeded"
+		return answer, nil
+	}
 
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)

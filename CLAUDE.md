@@ -223,7 +223,7 @@ API keys go in `~/.shmem/.env` (loaded by both `shmem` and `shmem-mcp` on startu
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SHMEM_QA_PROVIDER` | QA synthesis provider: `ollama`, `anthropic`, `bedrock`, `vertex`, `openai`, `gemini`, `openrouter`, or `mock` | `ollama` |
+| `SHMEM_QA_PROVIDER` | QA synthesis provider: `ollama`, `anthropic`, `bedrock`, `vertex`, `openai`, `gemini`, `openrouter`, `claude-cli`, `codex-cli`, or `mock`. `claude-cli` / `codex-cli` answer through a signed-in Claude Code (`claude -p`, Haiku by default) or Codex (`codex exec`) headlessly — no API key, but each answer spends the user's agent plan; `shmem install` picks one only as a last resort and says so. With nothing configured or detectable, `ask` (CLI and MCP) uses the default remote's QA if one is set, else fails with setup instructions. | auto-detect (`shmem install` writes it) |
 | `SHMEM_QA_MODEL` | Model for QA synthesis (ask_memory). For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`, or `eu.`/`apac.` in those partitions) — current Anthropic models on Bedrock reject the bare foundation-model ID on invoke. Unset → defaults to the Haiku 4.5 profile for the region. For `vertex`, the model name selects the family: `gemini-*` (default `gemini-2.5-flash`) or `claude-*` (e.g. `claude-haiku-4-5@20251001` — Claude is served only from some locations, so set `SHMEM_VERTEX_LOCATION` accordingly). | provider-specific |
 | `SHMEM_LLM_PROVIDER` | Routing provider (for large trees) | `ollama` |
 | `SHMEM_LLM_MODEL` | Model name for routing | `qwen2.5:1.5b` (ollama) / `claude-haiku-4-5-20251001` (anthropic) / `gpt-5.6-luna` (openai) |
@@ -238,6 +238,7 @@ API keys go in `~/.shmem/.env` (loaded by both `shmem` and `shmem-mcp` on startu
 | `OPENAI_API_KEY` | OpenAI API key | — |
 | `SHMEM_OPENAI_API_KEY` | Alternative OpenAI key | — |
 | `SHMEM_OPENAI_BASE_URL` | Base URL for OpenAI-compatible APIs (Together AI, Groq, etc.) | `https://api.openai.com/v1` |
+| `CLAUDE_CONFIG_DIR` / `CODEX_HOME` | The agents' own config-dir overrides; `shmem install` honors them for writing hooks and finding history to import (default `~/.claude`, `~/.codex`). | — |
 | `SHMEM_NO_MODEL_PROBE` | Disable the live provider model-list lookup (used to verify the configured model in `admin status` / `config show` and to suggest replacements when a model is retired) | unset (probing on) |
 | `GEMINI_API_KEY` | Google Gemini API key | — |
 | `SHMEM_GEMINI_API_KEY` | Alternative Gemini key | — |
@@ -249,7 +250,7 @@ API keys go in `~/.shmem/.env` (loaded by both `shmem` and `shmem-mcp` on startu
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `SHMEM_SHARING` | Sharing is opt-in: set to `on` to enable the sharing surfaces (CLI verbs, agent tools, ambient scans, notices); anything else leaves them all disabled. Once on, `SHMEM_SCAN=off` silences just the ambient scan while leaving the explicit verbs working. | off |
-| `SHMEM_CALLER_USER` | Caller identity: user (e.g., "you@yourmachine"). Stamped on facts. Belongs in `~/.shmem/.env` (where `shmem init` writes it), **not** in a committed `.mcp.json` — a hardcoded value there overrides every collaborator's own identity. | — |
+| `SHMEM_CALLER_USER` | Caller identity: user (e.g., "you@yourmachine"). Stamped on facts. Belongs in `~/.shmem/.env` (where `shmem install` and `shmem init` write it), **not** in a committed `.mcp.json` — a hardcoded value there overrides every collaborator's own identity. | — |
 | `SHMEM_CALLER_AGENT` | Caller identity: agent (e.g., "claude-code"). Stamped on facts. Set per tool (an MCP `env` block, a hook's `--caller-agent`), not in `~/.shmem/.env`, where the old `claude-code` default is ignored. Unset, the CLI uses the agent running it (Claude Code, Codex) or `cli`, and `shmem-mcp` uses the client's handshake name. | detected |
 | `SHMEM_OAUTH_ISSUER` | Per-user OIDC login on HTTP transports (`serverauth/oidcauth`); accounts provisioned on first login into `<root>/auth.db` | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host; MCP is at `https://<host>/mcp`, which OIDC tokens must be issued for. Required with an issuer | — |

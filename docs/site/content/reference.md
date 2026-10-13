@@ -10,9 +10,27 @@ For which of these surfaces we promise not to break — and what happens when we
 
 All commands below are invoked as `shmem <subcommand>` unless noted. Run any command with `-h` for inline help.
 
+### shmem install
+
+Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, Gemini CLI, OpenCode), import their past sessions (Claude Code, Codex, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
+
+```bash
+shmem install
+```
+
+| Flag | What it does |
+|------|--------------|
+| `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `gemini-cli`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
+| `--provider <name>` | Skip LLM detection and use this provider (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`). |
+| `--no-import` | Skip importing past sessions. |
+
+LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a running Ollama with a model pulled; a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`). The choice is written to `~/.shmem/.env`. With none, install prints how to add one and exits 0 — capture works without an LLM.
+
+Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code) and `CODEX_HOME` (Codex); the data root honors `SHMEM_ROOT`.
+
 ### shmem init
 
-Set up shmem in the current project. Interactive wizard that configures everything in one step.
+Per-repo setup: give the current directory its own project tag and project-level agent config. Not needed to get started — `shmem install` already captures every session.
 
 ```bash
 cd your-project
@@ -28,7 +46,7 @@ By default writes hooks and memory rules without an MCP server (CLI mode). Flags
 | `--gemini` | Install hooks at `~/.gemini/settings.json` for Gemini CLI. Captures `BeforeAgent` (user prompt) and `AfterAgent` (model response). User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--codex` / `--mcp`. |
 | `--codex` | Install hooks at `~/.codex/hooks.json` for OpenAI Codex CLI and set `[features] hooks = true` in `~/.codex/config.toml`. Captures `UserPromptSubmit`, `PostToolUse`, and `Stop`. User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--gemini` / `--mcp`. |
 
-To wire this client to a remote shmem server, first run `shmem remote add origin <url> --token <token>` and then run `shmem init` — the hosted-sync layer activates automatically when a default remote is configured.
+To wire this client to a remote shmem server, run `shmem remote add origin <url> --token <token>` — the hosted-sync layer activates automatically when a default remote is configured.
 
 ### shmem login / shmem logout
 
@@ -128,6 +146,8 @@ Ask a question and get a grounded answer from memory. Runs the full question-ans
 ```bash
 shmem ask "What auth approach did we choose?"
 ```
+
+Needs an LLM (see `shmem install`). With none configured locally, `ask` answers through the default remote's QA when one is configured, and otherwise fails with a note on how to add one.
 
 ```
 [temporal | 8 facts | 0.6s]
@@ -739,6 +759,8 @@ Use when the user asks about past work, decisions, or conversations. Retrieves r
 
 The pipeline classifies the question type, extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs a type-specific prompt, and returns a clean answer.
 
+With no LLM configured on a local server, `ask_memory` answers through the default remote's QA when one is configured, and otherwise returns an error with setup instructions — never unsynthesized facts.
+
 Auto-broaden also applies: a question that returns zero facts under the auto-default project triggers a second pipeline run against all projects, with the broaden note prepended to the answer.
 
 ### add_memory
@@ -967,6 +989,8 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_DEFAULT_SCOPE` | **Deprecated** — set `SHMEM_DEFAULT_PROJECT=ALL` instead, so one variable answers "which project do reads default to". Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. | — |
 | `SHMEM_PROJECT` | **Deprecated for the `shmem` CLI** — prints a one-shot warning when consulted. Use `SHMEM_DEFAULT_PROJECT` (or a `.shmem/project` marker) instead. **Still the canonical config mechanism for `shmem-mcp`** — set per server instance in `.mcp.json`. | — |
 | `SHMEM_ROOT` | Root data directory | `~/.shmem` |
+| `CLAUDE_CONFIG_DIR` | Claude Code's config directory (Claude Code's own variable). `shmem install` writes hooks and the memory note there and imports transcripts from its `projects/`. | `~/.claude` |
+| `CODEX_HOME` | Codex's home directory (Codex's own variable). `shmem install` writes hooks there and imports its `sessions/`. | `~/.codex` |
 | `SHMEM_DB_PATH` | Explicit DB path (advanced, overrides project system) | — |
 | `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
 | `SHMEM_EMBED_MODEL` | Enable the opt-in dense-embedding index by naming an embedding model (e.g. `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. Off by default — keyword + temporal indexes are the zero-config default. | — |
@@ -985,9 +1009,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 |----------|-------------|---------|
 | `SHMEM_PROVIDER` | Provider for **both** roles — QA synthesis and routing. The simplest way to configure shmem: one choice, both jobs. A role-specific variable below overrides it for that role. | auto-detect |
 | `SHMEM_MODEL` | Model for **both** roles. Overridden per role by `SHMEM_QA_MODEL` / `SHMEM_LLM_MODEL`. | provider default |
-| `SHMEM_LLM_PROVIDER` | Routing/summarization provider: `ollama`, `anthropic`, `bedrock`, `vertex`, `openai`, `gemini`, `openrouter`, or `mock` | `ollama` |
+| `SHMEM_LLM_PROVIDER` | Routing/summarization provider: `ollama`, `anthropic`, `bedrock`, `vertex`, `openai`, `gemini`, `openrouter`, `claude-cli`, `codex-cli`, or `mock` | `ollama` |
 | `SHMEM_LLM_MODEL` | Routing model | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
-| `SHMEM_QA_PROVIDER` | Provider for `ask_memory` synthesis. If unset, falls back to `SHMEM_LLM_PROVIDER`, then auto-detects from available API keys (anthropic > openai > gemini > openrouter), then `ollama`. `shmem init` writes this on first run so the resolved value is visible at the `.env` layer rather than only at runtime. | auto-detect |
+| `SHMEM_QA_PROVIDER` | Provider for `ask_memory` synthesis. `claude-cli` / `codex-cli` answer through a signed-in Claude Code (`claude -p`, Haiku unless `SHMEM_QA_MODEL` says otherwise) or Codex (`codex exec`) — no API key, but each answer uses the agent plan. If unset, falls back to `SHMEM_LLM_PROVIDER`, then auto-detects from available API keys (anthropic > openai > gemini > openrouter), then a reachable Ollama; with none of these, `ask` uses a configured remote's QA or fails with setup instructions. `shmem install` writes this so the resolved value is visible at the `.env` layer rather than only at runtime. | auto-detect |
 | `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`, or the `eu.`/`apac.` prefix in those partitions) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 4.5 profile for your region. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
 | `SHMEM_AWS_REGION` | AWS region for the `bedrock` provider. Falls back to the AWS chain (`AWS_REGION` / profile region) if unset. | — |

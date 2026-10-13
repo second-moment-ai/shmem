@@ -246,8 +246,8 @@ func runInit(mcpMode, isolate bool) error {
 		return fmt.Errorf("write settings.json: %w", err)
 	}
 	fmt.Println("  wrote .claude/settings.json")
-	if home, herr := os.UserHomeDir(); herr == nil {
-		userSettings := filepath.Join(home, ".claude", "settings.json")
+	if dir := claudeConfigDir(); dir != "" {
+		userSettings := filepath.Join(dir, "settings.json")
 		for event := range hookEventSubcommand {
 			if len(shmemHookCommandsForEvent(userSettings, event)) > 0 {
 				fmt.Println("  note: user-level shmem hooks found at ~/.claude/settings.json —")
@@ -357,9 +357,9 @@ func runInitClaudeCodeGlobal() error {
 		fmt.Println()
 	}
 
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("resolve home dir: %w", err)
+	claudeDir := claudeConfigDir()
+	if claudeDir == "" {
+		return fmt.Errorf("resolve Claude Code config dir: no home directory")
 	}
 
 	// Make sure the default project exists — globally-installed hooks fall
@@ -376,7 +376,6 @@ func runInitClaudeCodeGlobal() error {
 		return err
 	}
 
-	claudeDir := filepath.Join(homeDir, ".claude")
 	if err := os.MkdirAll(claudeDir, 0700); err != nil {
 		return fmt.Errorf("create %s: %w", claudeDir, err)
 	}
@@ -885,7 +884,7 @@ func writeCallerIdentityToEnv() error {
 }
 
 // hasExistingShmemConfig reports whether the user has previously
-// configured shmem on this machine. Signal: ~/.shmem/.env exists —
+// configured shmem on this machine. Signal: the .env file exists —
 // that file is written on every first init (caller identity, provider
 // key) and is the cheapest reliable indicator of "this user has used
 // shmem before."
@@ -894,11 +893,7 @@ func writeCallerIdentityToEnv() error {
 // existing default project (preferred when they already have facts)
 // vs. create a fresh per-cwd project (the legacy default).
 func hasExistingShmemConfig() bool {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false
-	}
-	_, err = os.Stat(filepath.Join(home, ".shmem", ".env"))
+	_, err := os.Stat(config.EnvFilePath())
 	return err == nil
 }
 

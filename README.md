@@ -35,18 +35,27 @@ page is the source, not this README.
 ## Install
 
 ```bash
-# macOS / Linux
-curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
+# macOS / Linux / WSL
+curl -fsSL https://shmem.secondmoment.ai/install | sh
 ```
 
-Already installed? `shmem upgrade`.
+That installs `shmem` and `shmem-mcp`, then runs `shmem install`, which sets everything up without asking questions: it wires every agent it detects (Claude Code, Codex, Gemini CLI, OpenCode) with capture hooks, imports their past sessions, and picks an LLM to answer with — an API key in your environment, a local Ollama model, or your signed-in Claude Code or Codex. Then:
+
+```bash
+shmem ask "what was I working on last week?"
+```
+
+Everything stays local; there is no account. `shmem login` is the next step when you want this memory on other machines or shared with teammates.
+
+Already installed? `shmem upgrade`, then `shmem install` again to pick up new agents or keys.
 
 Or download the [latest release tarball](https://github.com/second-moment-ai/homebrew-tap/releases/latest)
-for your platform:
+for your platform, then run `shmem install`:
 
 ```bash
 tar xzf shmem_*.tar.gz
 cp shmem_*/shmem shmem_*/shmem-mcp /usr/local/bin/   # or anywhere on your PATH
+shmem install
 ```
 
 Or build from source:
@@ -54,28 +63,21 @@ Or build from source:
 ```bash
 git clone https://github.com/second-moment-ai/shmem && cd shmem
 make install    # installs to $GOPATH/bin
+shmem install
 ```
 
 ## Getting started
 
-Two commands set up everything for Claude Code:
+Your agent calls `shmem ask` / `shmem query` via its shell, and the hooks `shmem install` wrote auto-save every turn. No MCP server involved for Claude Code, Codex, or Gemini CLI.
+
+If you're using a client without shell access (Claude Desktop, Cursor) or want a repo to have its own project tag, use `shmem init` inside the repo:
 
 ```bash
-cd your-project
-shmem init                          # configure hooks + memory rules (CLI mode, default)
-shmem import --from claude-code     # import existing Claude Code conversations (optional)
-```
-
-`shmem init` defaults to CLI mode: your agent calls `shmem ask` / `shmem query` via Bash, and hooks in `.claude/settings.json` auto-save every turn. No MCP server involved. The import step pulls in your existing conversation history from `~/.claude/projects/`, so shmem is useful immediately — no need to wait for new conversations.
-
-If you're using a client without shell access (Claude Desktop, Cursor) or connecting to a remote server, use one of:
-
-```bash
+shmem init              # project-scoped hooks + memory rules for this repo
 shmem init --mcp        # configure a local MCP server (stdio) for Desktop/Cursor
-shmem init --hosted     # connect to a remote shmem server (prompts for URL + token)
 ```
 
-**First-run note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database — so `shmem ask "..."` searches across everything by default. Use `--here` to scope to your current directory's project, `--project NAME` to scope to any tag, or `--mine` to filter to facts you authored. After `shmem import --from claude` you'll have years of agent context queryable in seconds. See [docs/site/content/projects.md](docs/site/content/projects.md) for the full model.
+**First-run note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database — so `shmem ask "..."` searches across everything by default. Use `--here` to scope to your current directory's project, `--project NAME` to scope to any tag, or `--mine` to filter to facts you authored. See [docs/site/content/projects.md](docs/site/content/projects.md) for the full model.
 
 For detailed setup options (local Ollama, Anthropic API, team server), see [**Get Started**](docs/site/content/get-started.md).
 
@@ -144,7 +146,7 @@ For clients without shell access (Claude Desktop, Cursor) or for remote/team dep
 ```
 
 API keys go in `~/.shmem/.env`, not in `.mcp.json`. Caller identity
-(`SHMEM_CALLER_USER`) also lives in `~/.shmem/.env` — `shmem init` writes it
+(`SHMEM_CALLER_USER`) also lives in `~/.shmem/.env` — `shmem install` writes it
 there, so a committed `.mcp.json` doesn't stamp one developer's identity on
 everyone else's facts. For HTTP transports (`--transport sse` or `--transport streamable-http`), put bearer tokens in `keys.json` in the server's root, or set `SHMEM_OAUTH_ISSUER` for per-user login. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
 

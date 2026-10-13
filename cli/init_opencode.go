@@ -27,11 +27,7 @@ func runInitOpenCodeGlobal() error {
 		return err
 	}
 
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("resolve home dir: %w", err)
-	}
-	configPath := filepath.Join(homeDir, ".config", "opencode", "opencode.json")
+	configPath := filepath.Join(openCodeConfigDir(), "opencode.json")
 	if err := writeOpenCodeMCPConfig(configPath, shmemMCP, true); err != nil {
 		return err
 	}
