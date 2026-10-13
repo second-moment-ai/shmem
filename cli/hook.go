@@ -90,9 +90,10 @@ func newHookUserMessageCmd() *cobra.Command {
 				return nil
 			}
 
-			// The scan delta (new nominations, auto-shares) rides into
-			// the conversation as additionalContext with this prompt.
-			deliverScanDelta()
+			// A signed-out warning and the scan delta (new nominations,
+			// auto-shares) ride into the conversation as
+			// additionalContext with this prompt.
+			deliverHookContext()
 
 			// Keep the local copy of shared projects current between
 			// explicit reads, without blocking the prompt.

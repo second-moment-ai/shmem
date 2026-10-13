@@ -21,7 +21,12 @@ import (
 
 type Config struct {
 	URL   string // MCP endpoint, e.g. https://shmem.secondmoment.ai/mcp
-	Token string // bearer for Authorization header
+	Token string // bearer for Authorization header, when it never changes
+
+	// Bearer, when set, supplies the bearer per request instead of
+	// Token, so a session outlives its short-lived access tokens. See
+	// remotes.Remote.Bearer.
+	Bearer func(context.Context) (string, error)
 
 	HTTPClient    *http.Client // override; nil → default with 30s timeout
 	ClientVersion string       // reported in initialize handshake
@@ -57,8 +62,13 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("remotedb: URL is required")
 	}
-	if cfg.Token == "" {
-		return nil, fmt.Errorf("remotedb: bearer token is required")
+	bearer := cfg.Bearer
+	if bearer == nil {
+		if cfg.Token == "" {
+			return nil, fmt.Errorf("remotedb: bearer token is required")
+		}
+		tok := cfg.Token
+		bearer = func(context.Context) (string, error) { return tok, nil }
 	}
 
 	httpClient := cfg.HTTPClient
@@ -69,7 +79,7 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 	// httptest (default transport) and production (custom transports).
 	httpClient = &http.Client{
 		Timeout:   httpClient.Timeout,
-		Transport: &bearerTransport{token: cfg.Token, base: httpClient.Transport},
+		Transport: &bearerTransport{bearer: bearer, base: httpClient.Transport},
 	}
 
 	version := cfg.ClientVersion
@@ -333,14 +343,21 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 // --- internal helpers ---
 
 type bearerTransport struct {
-	token string
-	base  http.RoundTripper
+	bearer func(context.Context) (string, error)
+	base   http.RoundTripper
 }
 
 func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tok, err := b.bearer(req.Context())
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
 	// Clone to avoid mutating caller's headers (the SDK may retry).
 	r2 := req.Clone(req.Context())
-	r2.Header.Set("Authorization", "Bearer "+b.token)
+	r2.Header.Set("Authorization", "Bearer "+tok)
 	base := b.base
 	if base == nil {
 		base = http.DefaultTransport

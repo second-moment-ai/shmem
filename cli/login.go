@@ -1,0 +1,256 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
+)
+
+// loginPullTimeout bounds the catch-up pull after signing in.
+const loginPullTimeout = 10 * time.Minute
+
+// loginOpenBrowser opens the sign-in page; a var so tests don't launch
+// a browser.
+var loginOpenBrowser = openBrowser
+
+func newLoginCmd() *cobra.Command {
+	var server, token string
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Sign this machine in to a shmem server, so memory syncs across machines",
+		Long: `Signs this machine in to your shmem account. Memory written here syncs
+to your account, and memory from your other signed-in machines syncs here.
+
+You approve the sign-in in a browser, on any device: shmem prints a URL
+and a code. This machine then stays signed in, renewing its access as it
+goes, until you run ` + "`shmem logout`" + ` or your sign-in session ends at the
+server's identity provider (for example, if your account is deactivated).
+When it ends, memory keeps saving here and syncs after the next login.
+
+With no flags, signs in to the server this machine already syncs with,
+or to the hosted server (` + login.DefaultServer + `). --remote picks
+another server, e.g. a self-hosted one. --token skips the browser and
+uses a token the server's operator gave you.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			return runLogin(ctx, server, token)
+		},
+	}
+	cmd.Flags().StringVar(&server, "remote", "", "Server MCP URL (default: this machine's remote, else "+login.DefaultServer+")")
+	cmd.Flags().StringVar(&token, "token", "", "Use a token from the server's operator instead of signing in")
+	return cmd
+}
+
+func runLogin(ctx context.Context, server, token string) error {
+	store, err := remotes.Load()
+	if err != nil {
+		return err
+	}
+	name := "origin"
+	current, hasRemote := store.DefaultRemote()
+	if hasRemote {
+		name = current.Name
+	}
+	if server == "" {
+		server = login.DefaultServer
+		if hasRemote {
+			server = current.URL
+		}
+	}
+
+	next := remotes.Remote{Name: name, URL: server, Token: token}
+	if token == "" {
+		plan, err := login.Discover(ctx, nil, server)
+		if errors.Is(err, login.ErrNoSignIn) {
+			return fmt.Errorf("%s doesn't offer sign-in. If its operator gave you a token:\n  shmem login --remote %s --token <token>", server, server)
+		}
+		if err != nil {
+			return err
+		}
+		g, err := plan.SignIn(ctx, nil, func(p login.Prompt) {
+			fmt.Printf("To sign in, open   %s\nand enter code:    %s\n\nWaiting…\n", p.URL, p.Code)
+			open := p.URLWithCode
+			if open == "" {
+				open = p.URL
+			}
+			_ = loginOpenBrowser(open) // best effort; the URL is printed above
+		})
+		if err != nil {
+			return err
+		}
+		// The server's own name for itself, which a URL typed without
+		// /mcp or through an alias resolves to.
+		next.URL = plan.MCPURL
+		next.Token = g.AccessToken
+		next.Session = &remotes.Session{
+			TokenURL:     plan.TokenURL,
+			RevokeURL:    plan.RevokeURL,
+			ClientID:     plan.ClientID,
+			Resource:     plan.MCPURL,
+			RefreshToken: g.RefreshToken,
+			Expiry:       g.Expiry,
+		}
+	}
+	// Who this machine synced as on this server, before the new
+	// credential's whoami overwrites it.
+	prevAccount := ""
+	if hasRemote && current.URL == next.URL {
+		prevAccount = shsync.CachedAccount(name)
+	}
+
+	// Save the new credential and confirm the server accepts it before
+	// touching the old one, so a failed sign-in never leaves this
+	// machine without a working credential. Swap hands back the old
+	// remote as it is on disk now: the sign-in may have waited minutes
+	// for approval, while hooks rotated its refresh token.
+	prev, replaced, err := remotes.Swap(next)
+	if err != nil {
+		return err
+	}
+	id := resolveIdentity(ctx)
+	if id.Err != nil {
+		var ours remotes.Remote
+		if replaced {
+			ours, _, _ = remotes.Swap(prev)
+		} else {
+			ours, _ = remotes.Take(name)
+		}
+		endSession(ctx, ours)
+		return fmt.Errorf("%s rejected this machine's new credential: %v\nNothing changed", next.URL, id.Err)
+	}
+
+	// End the session this replaced, so a machine never piles up live
+	// sign-ins. A token the server's operator issued isn't ours to
+	// revoke; say so when sign-in replaces one.
+	if replaced {
+		switch {
+		case prev.Session != nil:
+			endSession(ctx, prev)
+		case next.Session != nil:
+			fmt.Fprintf(os.Stderr, "note: the token this machine used before still works on %s until its operator removes it.\n", prev.URL)
+		}
+	}
+
+	firstSync := !replaced || prev.URL != next.URL
+	if prevAccount != "" && id.Account != "" && id.Account != prevAccount {
+		// Another account on the same server: its history starts over
+		// rather than resuming at the old account's cursor.
+		fmt.Fprintf(os.Stderr, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", prevAccount, id.Account)
+		if err := shsync.ResetAccountState(name, id.Account); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: resetting sync state: %v\n", err)
+		}
+		firstSync = true
+	}
+
+	fmt.Printf("\n  ✓ signed in as %s\n", orUnset(id.Account))
+
+	if firstSync {
+		uploadLocalFacts(name)
+	}
+	if err := runPullSinceCursor(name, loginPullTimeout); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: catching up from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
+	}
+	fmt.Printf("\nThis machine now syncs with %s. On another machine: install shmem, then shmem login.\n", next.URL)
+	return nil
+}
+
+func newLogoutCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout",
+		Short: "Sign this machine out and stop syncing",
+		Long: `Ends this machine's sign-in session and removes the remote, so this
+machine stops syncing. Memory already on this machine stays.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			return runLogout(ctx)
+		},
+	}
+}
+
+func runLogout(ctx context.Context) error {
+	store, err := remotes.Load()
+	if err != nil {
+		return err
+	}
+	r, ok := store.DefaultRemote()
+	if !ok {
+		fmt.Println("Not signed in: this machine doesn't sync with a server.")
+		return nil
+	}
+	// Take returns the remote as removed, with its current session.
+	r, err = remotes.Take(r.Name)
+	if err != nil {
+		return err
+	}
+	if r.Session == nil {
+		fmt.Println("This machine's token came from the server's operator, so the server still accepts it; ask them to revoke it.")
+	} else {
+		endSession(ctx, r)
+	}
+	fmt.Printf("Signed out of %s. Memory on this machine stays; it no longer syncs.\n", r.URL)
+	return nil
+}
+
+// endSession revokes a sign-in session this machine no longer uses, at
+// its identity provider. It warns rather than fails: the local copy is
+// being discarded either way, and a provider without a revocation
+// endpoint ends the session when it expires.
+func endSession(ctx context.Context, r remotes.Remote) {
+	s := r.Session
+	if s == nil || s.RevokeURL == "" || s.RefreshToken == "" {
+		return
+	}
+	if err := login.Revoke(ctx, nil, s.RevokeURL, s.ClientID, s.RefreshToken); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\nThe session ends when it expires at the identity provider.\n", err)
+	}
+}
+
+// signedOutNotice tells the agent that this machine's sign-in has
+// ended ("" while it hasn't). Memory still saves locally and syncs
+// after the next login, so it is a nudge, not an error.
+func signedOutNotice() string {
+	s, err := remotes.Load()
+	if err != nil {
+		return ""
+	}
+	r, ok := s.DefaultRemote()
+	if !ok || !r.SignedOut() {
+		return ""
+	}
+	return fmt.Sprintf("shmem is signed out of %s: memory is saving on this machine but not syncing. Tell the user, briefly, to run `shmem login` to sign in again.", r.URL)
+}
+
+// signedOutReminderEvery spaces out the signed-out notice, so the agent
+// isn't told on every prompt.
+const signedOutReminderEvery = time.Hour
+
+// signedOutReminder is signedOutNotice at most once per
+// signedOutReminderEvery.
+func signedOutReminder() string {
+	msg := signedOutNotice()
+	if msg == "" {
+		return ""
+	}
+	stamp := filepath.Join(projects.GetShmemRoot(), ".signed-out-notice")
+	if fi, err := os.Stat(stamp); err == nil && time.Since(fi.ModTime()) < signedOutReminderEvery {
+		return ""
+	}
+	_ = os.WriteFile(stamp, nil, 0o600)
+	_ = os.Chtimes(stamp, time.Now(), time.Now())
+	return msg
+}

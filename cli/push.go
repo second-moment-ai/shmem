@@ -311,7 +311,7 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 	rs := make([]*remotedb.RemoteMemoryDB, workers)
 	for i := 0; i < workers; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		conn, cerr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token})
+		conn, cerr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 		cancel()
 		if cerr != nil {
 			for j := 0; j < i; j++ {

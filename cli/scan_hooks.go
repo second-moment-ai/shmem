@@ -57,17 +57,39 @@ func maybeSpawnScan(cwd string) {
 	c.Process.Release()
 }
 
-// deliverScanDelta is called from the UserPromptSubmit hook. When the
-// scan produced anything since the last delivery, it prints the Claude
-// Code hook JSON that injects a compact status update as
-// additionalContext — drafts are offered, auto-shares are announced.
-func deliverScanDelta() {
-	if os.Getenv("SHMEM_SCAN") == "off" {
+// deliverHookContext is called from the UserPromptSubmit hook. It
+// prints the Claude Code hook JSON that injects what shmem has to tell
+// the agent as additionalContext, if anything: a signed-out warning,
+// and the scan delta.
+func deliverHookContext() {
+	var parts []string
+	for _, p := range []string{signedOutReminder(), scanDelta()} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) == 0 {
 		return
+	}
+	out := map[string]any{
+		"hookSpecificOutput": map[string]any{
+			"hookEventName":     "UserPromptSubmit",
+			"additionalContext": strings.Join(parts, "\n\n"),
+		},
+	}
+	json.NewEncoder(os.Stdout).Encode(out)
+}
+
+// scanDelta is a compact status update on what the scan produced since
+// the last delivery ("" if nothing): drafts are offered, auto-shares
+// are announced.
+func scanDelta() string {
+	if os.Getenv("SHMEM_SCAN") == "off" {
+		return ""
 	}
 	root := projects.GetShmemRoot()
 	if staging.SharingDisabled() {
-		return
+		return ""
 	}
 	since := staging.LastDelivered(root)
 	if since.IsZero() {
@@ -75,7 +97,7 @@ func deliverScanDelta() {
 	}
 	delta, err := staging.DeltaSince(root, since)
 	if err != nil || delta.Empty() {
-		return
+		return ""
 	}
 	staging.SetLastDelivered(root, time.Now())
 
@@ -105,12 +127,5 @@ func deliverScanDelta() {
 		}
 		b.WriteString(". Preview any nomination's exact content first with `shmem share show <n-id>` (or the share_show tool). If (and only if) the user is at a natural pause, briefly offer to share — on yes run `shmem share <n-id>` (or the share_facts tool); on no, `shmem share discard <n-id>` or just drop it.")
 	}
-
-	out := map[string]any{
-		"hookSpecificOutput": map[string]any{
-			"hookEventName":     "UserPromptSubmit",
-			"additionalContext": b.String(),
-		},
-	}
-	json.NewEncoder(os.Stdout).Encode(out)
+	return b.String()
 }

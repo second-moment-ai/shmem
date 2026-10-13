@@ -30,6 +30,25 @@ By default writes hooks and memory rules without an MCP server (CLI mode). Flags
 
 To wire this client to a remote shmem server, first run `shmem remote add origin <url> --token <token>` and then run `shmem init` — the hosted-sync layer activates automatically when a default remote is configured.
 
+### shmem login / shmem logout
+
+Sign this machine in to a shmem server so its memory syncs with your account across machines.
+
+```bash
+shmem login                                      # the server this machine syncs with, else the hosted one
+shmem login --remote https://shmem.example.com/mcp
+shmem login --remote https://shmem.example.com/mcp --token sk-...   # operator-issued token, no browser
+shmem logout
+```
+
+`shmem login` prints a URL and a code. Approve the sign-in there, in a browser on any device; this is the OAuth device authorization grant. The machine is then signed in to the server's identity provider, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. On the first sign-in to a server, existing local memory is uploaded; every sign-in then pulls what your other machines wrote. Signing in again replaces this machine's session and ends the old one.
+
+The machine stays signed in until `shmem logout`, or until the provider ends the session: it expires, it is revoked, or the account is deactivated. Then shmem reports the remote as signed out (in `shmem remote list`, in errors, and once an hour to your agent through the prompt hook); memory keeps saving locally and syncs after the next `shmem login`.
+
+Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. A URL typed without `/mcp` resolves to the address the server publishes for itself. Signing in as a different account on the same server starts that account's sync over, and this machine's local memory uploads to it. For a server without it, `--token` uses a token from its `keys.json`, like `shmem remote add`.
+
+`shmem logout` ends this machine's session at the identity provider (when it offers a revocation endpoint) and removes the remote. Memory already on the machine stays. A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
+
 ### `shmem remote add | list | remove | show | set-default`
 
 Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.

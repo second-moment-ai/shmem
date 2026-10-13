@@ -157,7 +157,7 @@ func openHostedSyncFor(local *db.MemoryDB, remoteName string) (*sync.SyncedMemor
 	// remote=nil; SyncedMemoryDB handles that by skipping pushes.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	remote, rerr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token})
+	remote, rerr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 	if rerr != nil && globalFlags.Verbose {
 		fmt.Fprintf(os.Stderr, "warning: hosted remote unreachable; queuing writes for later (%v)\n", rerr)
 	}

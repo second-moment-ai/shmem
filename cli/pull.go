@@ -281,7 +281,7 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	defer memDB.Close()
 
 	connCtx, connCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	conn, cerr := remotedb.New(connCtx, remotedb.Config{URL: r.URL, Token: r.Token})
+	conn, cerr := remotedb.New(connCtx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 	connCancel()
 	if cerr != nil {
 		return fmt.Errorf("connect to remote: %w", cerr)

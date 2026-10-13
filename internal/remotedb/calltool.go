@@ -28,8 +28,8 @@ func (r *RemoteMemoryDB) CallTool(ctx context.Context, name string, args map[str
 
 // CallToolOnce opens a session against url/token, invokes one tool,
 // and closes. For one-shot admin calls outside a sync session.
-func CallToolOnce(ctx context.Context, url, token, name string, args map[string]any) (string, error) {
-	conn, err := New(ctx, Config{URL: url, Token: token})
+func CallToolOnce(ctx context.Context, cfg Config, name string, args map[string]any) (string, error) {
+	conn, err := New(ctx, cfg)
 	if err != nil {
 		return "", err
 	}

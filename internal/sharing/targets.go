@@ -153,7 +153,7 @@ func fetchReachableRefs() ([]string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), targetListTimeout)
 	defer cancel()
-	conn, err := remotedb.New(ctx, remotedb.Config{URL: r.URL, Token: r.Token})
+	conn, err := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 	if err != nil {
 		return nil, false
 	}

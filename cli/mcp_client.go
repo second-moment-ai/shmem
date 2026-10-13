@@ -42,7 +42,7 @@ func callRemoteTool(ctx context.Context, toolName string, args map[string]any) (
 	transport := &mcp.StreamableClientTransport{
 		Endpoint: r.URL,
 		HTTPClient: &http.Client{
-			Transport: &bearerTransport{token: r.Token, base: http.DefaultTransport},
+			Transport: &bearerTransport{bearer: r.Bearer(), base: http.DefaultTransport},
 			Timeout:   30 * time.Second,
 		},
 		// We're a one-shot CLI caller (initialize → tools/call → close); we
@@ -84,13 +84,20 @@ func callRemoteTool(ctx context.Context, toolName string, args map[string]any) (
 // header. We clone the request to avoid mutating the caller's copy —
 // the SDK reuses request objects across retries.
 type bearerTransport struct {
-	token string
-	base  http.RoundTripper
+	bearer func(context.Context) (string, error)
+	base   http.RoundTripper
 }
 
 func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tok, err := b.bearer(req.Context())
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
 	r := req.Clone(req.Context())
-	r.Header.Set("Authorization", "Bearer "+b.token)
+	r.Header.Set("Authorization", "Bearer "+tok)
 	return b.base.RoundTrip(r)
 }
 

@@ -1,5 +1,6 @@
 // Package oidctest runs a minimal OpenID Connect issuer for tests:
-// discovery, a JWKS with one RSA key, and userinfo. It signs whatever
+// discovery, a JWKS with one RSA key, userinfo, and the device and
+// refresh grants with rotating refresh tokens and revocation. It signs whatever
 // claims a test asks for, so tests can exercise both valid tokens and
 // every way a token can be wrong.
 package oidctest
@@ -11,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +31,26 @@ type Issuer struct {
 	mu        sync.Mutex
 	userinfo  map[string]any
 	userinfoN int
+	devices   map[string]*DeviceRequest // by device code
+	lastCode  string
+	sessions  map[string]session // live refresh tokens
+	issuedRT  int
+	refreshes int
+	accessTTL time.Duration
+}
+
+// session is what a refresh token renews: who signed in, for what.
+type session struct {
+	email, aud string
+}
+
+// DeviceRequest is one device authorization request the issuer has
+// received (RFC 8628), as the client sent it.
+type DeviceRequest struct {
+	ClientID string
+	Scope    string
+	Resource string
+	email    string // set by ApproveDevice
 }
 
 // New starts an issuer that is shut down when the test ends.
@@ -38,9 +60,14 @@ func New(t testing.TB) *Issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	iss := &Issuer{key: key, kid: "test-key-1"}
+	iss := &Issuer{key: key, kid: "test-key-1", sessions: map[string]session{}, accessTTL: time.Hour}
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every endpoint answers JSON; OAuth clients parse a token
+		// response by its content type.
+		w.Header().Set("Content-Type", "application/json")
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	iss.URL = srv.URL
 
@@ -51,6 +78,10 @@ func New(t testing.TB) *Issuer {
 			"token_endpoint":                        iss.URL + "/token",
 			"jwks_uri":                              iss.URL + "/jwks",
 			"userinfo_endpoint":                     iss.URL + "/userinfo",
+			"device_authorization_endpoint":         iss.URL + "/device_authorization",
+			"revocation_endpoint":                   iss.URL + "/revoke",
+			"grant_types_supported":                 []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
+			"scopes_supported":                      []string{"openid", "email", "profile", "offline_access"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 		})
 	})
@@ -71,7 +102,174 @@ func New(t testing.TB) *Issuer {
 		iss.userinfoN++
 		json.NewEncoder(w).Encode(iss.userinfo)
 	})
+	mux.HandleFunc("POST /device_authorization", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		iss.mu.Lock()
+		defer iss.mu.Unlock()
+		if iss.devices == nil {
+			iss.devices = map[string]*DeviceRequest{}
+		}
+		code := fmt.Sprintf("device-code-%d", len(iss.devices)+1)
+		iss.devices[code] = &DeviceRequest{
+			ClientID: r.Form.Get("client_id"),
+			Scope:    r.Form.Get("scope"),
+			Resource: r.Form.Get("resource"),
+		}
+		iss.lastCode = code
+		json.NewEncoder(w).Encode(map[string]any{
+			"device_code":               code,
+			"user_code":                 "TEST-CODE",
+			"verification_uri":          iss.URL + "/activate",
+			"verification_uri_complete": iss.URL + "/activate?user_code=TEST-CODE",
+			"expires_in":                600,
+			"interval":                  1,
+		})
+	})
+	fail := func(w http.ResponseWriter, code string) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": code})
+	}
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			fail(w, "invalid_request")
+			return
+		}
+		switch r.Form.Get("grant_type") {
+		case "urn:ietf:params:oauth:grant-type:device_code":
+			iss.mu.Lock()
+			req, ok := iss.devices[r.Form.Get("device_code")]
+			var email string
+			if ok {
+				email = req.email
+			}
+			iss.mu.Unlock()
+			switch {
+			case !ok:
+				fail(w, "invalid_grant")
+			case email == "":
+				fail(w, "authorization_pending")
+			default:
+				aud := req.Resource
+				if aud == "" {
+					aud = req.ClientID
+				}
+				iss.grant(t, w, session{email: email, aud: aud})
+			}
+		case "refresh_token":
+			// Rotation: the presented token is spent either way.
+			iss.mu.Lock()
+			sess, ok := iss.sessions[r.Form.Get("refresh_token")]
+			delete(iss.sessions, r.Form.Get("refresh_token"))
+			iss.refreshes++
+			iss.mu.Unlock()
+			if !ok {
+				fail(w, "invalid_grant")
+				return
+			}
+			if res := r.Form.Get("resource"); res != "" {
+				sess.aud = res
+			}
+			iss.grant(t, w, sess)
+		default:
+			fail(w, "unsupported_grant_type")
+		}
+	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		iss.mu.Lock()
+		delete(iss.sessions, r.Form.Get("token"))
+		iss.mu.Unlock()
+		w.Write([]byte("{}"))
+	})
 	return iss
+}
+
+// grant answers a token request for sess: an access token for its
+// audience and a new refresh token.
+func (iss *Issuer) grant(t testing.TB, w http.ResponseWriter, sess session) {
+	iss.mu.Lock()
+	iss.issuedRT++
+	rt := fmt.Sprintf("refresh-%d", iss.issuedRT)
+	iss.sessions[rt] = sess
+	ttl := iss.accessTTL
+	iss.mu.Unlock()
+	json.NewEncoder(w).Encode(map[string]any{
+		"access_token": iss.Token(t, map[string]any{
+			"sub": "device-user", "aud": sess.aud, "email": sess.email,
+			"exp": time.Now().Add(ttl).Unix(),
+		}),
+		"token_type":    "Bearer",
+		"expires_in":    int(ttl / time.Second),
+		"refresh_token": rt,
+	})
+}
+
+// SetAccessTTL sets the lifetime of access tokens issued from now on.
+func (iss *Issuer) SetAccessTTL(d time.Duration) {
+	iss.mu.Lock()
+	iss.accessTTL = d
+	iss.mu.Unlock()
+}
+
+// EndSessions revokes every refresh token issued to email, as a
+// provider does when the account is deactivated.
+func (iss *Issuer) EndSessions(email string) {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	for rt, s := range iss.sessions {
+		if s.email == email {
+			delete(iss.sessions, rt)
+		}
+	}
+}
+
+// LiveSessions reports how many refresh tokens are still redeemable.
+func (iss *Issuer) LiveSessions() int {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	return len(iss.sessions)
+}
+
+// Refreshes reports how many refresh-token requests the issuer has had.
+func (iss *Issuer) Refreshes() int {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	return iss.refreshes
+}
+
+// ApproveDevice signs in as email on the most recent device
+// authorization request, as a person would at the verification URL.
+// The client's next poll gets an access token whose aud is the
+// resource it asked for (or its client ID if it asked for none).
+func (iss *Issuer) ApproveDevice(email string) {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	if req := iss.devices[iss.lastCode]; req != nil {
+		req.email = email
+	}
+}
+
+// DeviceRequests reports how many device authorization requests the
+// issuer has received.
+func (iss *Issuer) DeviceRequests() int {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	return len(iss.devices)
+}
+
+// LastDeviceRequest returns the most recent device authorization
+// request, or nil if there was none.
+func (iss *Issuer) LastDeviceRequest() *DeviceRequest {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	if req := iss.devices[iss.lastCode]; req != nil {
+		c := *req
+		return &c
+	}
+	return nil
 }
 
 // SetUserinfo sets the claims /userinfo returns.
