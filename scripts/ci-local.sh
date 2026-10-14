@@ -25,14 +25,17 @@
 
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+# Resolve this file's path before the cd below, so usage() can still read it
+# when the script was invoked by a relative path.
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$SELF")/.."
 
 ALL_JOBS="test e2e plugin-manifest release-config licenses security"
 ONLY=""
 SKIP=""
 INSTALL_TOOLS=0
 
-usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -107,18 +110,32 @@ run_job() {
   fi
 }
 
+# tool_is_current <binary> <module@version>: true when the binary on PATH exists
+# and, for a pinned version, was built from exactly that module version. An
+# older install of the same tool can classify differently (see job_licenses),
+# so a pinned tool that is merely present is not good enough. @latest only
+# needs to exist.
+tool_is_current() {
+  local bin="$1" mod="${2%@*}" ver="${2##*@}" path
+  path="$(command -v "$bin" 2>/dev/null)" || return 1
+  [ "$ver" = "latest" ] && return 0
+  go version -m "$path" 2>/dev/null \
+    | awk -v m="$mod" -v v="$ver" '$1 == "mod" && $2 == m && $3 == v { found = 1 } END { exit !found }'
+}
+
 # need_tool <binary> <module@version>: fail with the install command, or
-# install into the temp tools dir when --install-tools was given.
+# install into the temp tools dir when --install-tools was given. An install
+# in the temp dir is put first on PATH, so it wins over any other copy.
 need_tool() {
   local bin="$1" mod="$2"
-  if command -v "$bin" >/dev/null 2>&1; then return 0; fi
+  if tool_is_current "$bin" "$mod"; then return 0; fi
   if [ "$INSTALL_TOOLS" -eq 1 ]; then
     echo "installing $mod"
     GOBIN="$TOOLS_BIN" go install "$mod"
     export PATH="$TOOLS_BIN:$PATH"
     return 0
   fi
-  echo "ci-local: $bin not found. Install it, or rerun with --install-tools:" >&2
+  echo "ci-local: $bin is missing or not the version CI uses ($mod). Install it, or rerun with --install-tools:" >&2
   echo "  go install $mod" >&2
   return 1
 }
