@@ -232,24 +232,27 @@ func endSession(ctx context.Context, r remotes.Remote) {
 		access := r.Token
 		if time.Until(s.Expiry) < time.Minute {
 			g, err := login.Refresh(ctx, nil, s.TokenURL, s.ClientID, s.Resource, refresh)
-			if errors.Is(err, login.ErrSessionEnded) {
+			switch {
+			case errors.Is(err, login.ErrSessionEnded):
 				return // nothing left to end
+			case err != nil:
+				// No token to log out with; revoking (below) needs none.
+				access = ""
+			default:
+				access = g.AccessToken
+				if g.RefreshToken != "" {
+					refresh = g.RefreshToken
+				}
 			}
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "warning: %v\nThe session ends when it expires at the identity provider.\n", err)
+		}
+		if access != "" {
+			err := login.Logout(ctx, nil, s.LogoutURL, access)
+			if err == nil {
 				return
 			}
-			access = g.AccessToken
-			if g.RefreshToken != "" {
-				refresh = g.RefreshToken
+			if !errors.Is(err, login.ErrNotSupported) {
+				fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			}
-		}
-		err := login.Logout(ctx, nil, s.LogoutURL, access)
-		if err == nil {
-			return
-		}
-		if !errors.Is(err, login.ErrNotSupported) {
-			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 		}
 	}
 	if s.RevokeURL == "" {

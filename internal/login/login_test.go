@@ -243,3 +243,31 @@ func TestSignInBrowser_Callback(t *testing.T) {
 		t.Errorf("err = %v, want the provider's access_denied", err)
 	}
 }
+
+// /auth/cli is optional: a server that fails to serve it still gets
+// the standard client, rather than failing sign-in.
+func TestDiscover_CLIConfigUnavailable(t *testing.T) {
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			json.NewEncoder(w).Encode(map[string]any{"authorization_servers": []string{base}})
+		case "/.well-known/oauth-authorization-server":
+			json.NewEncoder(w).Encode(map[string]any{"issuer": base, "authorization_endpoint": base + "/a", "token_endpoint": base + "/t"})
+		case "/auth/cli":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	base = srv.URL
+	p, err := Discover(context.Background(), nil, base+"/mcp")
+	if err != nil {
+		t.Fatalf("Discover with a failing /auth/cli: %v", err)
+	}
+	if p.ClientID != base+"/oauth/shmem-cli.json" || p.LogoutURL != "" {
+		t.Errorf("plan = %+v; want the standard client", p)
+	}
+}

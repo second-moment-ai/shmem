@@ -217,9 +217,9 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	// standard client: its client metadata document.
 	clientID, logoutURL := origin+oidcauth.ClientMetadataPath, ""
 	var cli oidcauth.CLIConfig
-	if ok, err := getJSON(ctx, hc, origin+oidcauth.CLIConfigPath, &cli); err != nil {
-		return nil, fmt.Errorf("reading %s%s: %w", origin, oidcauth.CLIConfigPath, err)
-	} else if ok {
+	// It is optional, so failing to read it (a server error, a timeout)
+	// falls back to the standard client rather than failing sign-in.
+	if ok, err := getJSON(ctx, hc, origin+oidcauth.CLIConfigPath, &cli); err == nil && ok {
 		if cli.ClientID != "" {
 			clientID = cli.ClientID
 		}
