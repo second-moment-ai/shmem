@@ -39,9 +39,15 @@ var (
 	// ErrNoSignIn means the server doesn't offer sign-in (no OAuth
 	// metadata); it takes tokens issued out of band, if any.
 	ErrNoSignIn = errors.New("this server doesn't offer sign-in; ask its operator for a token and use --token")
-	// ErrNoDeviceGrant means the server's identity provider can't sign
-	// in a device that has no browser redirect of its own.
-	ErrNoDeviceGrant = errors.New("this server's identity provider doesn't support device sign-in")
+	// ErrNoSignInFlow means the server's identity provider offers
+	// neither browser nor device sign-in.
+	ErrNoSignInFlow = errors.New("this server's identity provider offers no sign-in flow shmem supports")
+	// ErrNoDeviceGrant means the identity provider can't sign in a
+	// device that has no browser of its own (--device).
+	ErrNoDeviceGrant = errors.New("this server's identity provider doesn't support device sign-in; sign in without --device")
+	// ErrNoBrowserFlow means the identity provider offers only device
+	// sign-in.
+	ErrNoBrowserFlow = errors.New("this server's identity provider doesn't support browser sign-in; use --device")
 	// ErrNoRefresh means the identity provider signed the device in
 	// but issued no refresh token, so the sign-in would lapse within
 	// minutes.
@@ -56,10 +62,12 @@ type Plan struct {
 	MCPURL        string // the server's MCP endpoint
 	Origin        string // scheme://host of the server
 	Issuer        string
-	DeviceAuthURL string
+	AuthURL       string // authorization endpoint, for browser sign-in; empty when unsupported
+	DeviceAuthURL string // device authorization endpoint; empty when unsupported
 	TokenURL      string
 	RevokeURL     string // empty when the provider has no revocation endpoint
 	ClientID      string
+	LogoutURL     string // the server's logout endpoint (oidcauth.LogoutPath); empty when it has none
 	Scopes        []string
 }
 
@@ -164,6 +172,7 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 
 	var as struct {
 		Issuer                      string   `json:"issuer"`
+		AuthorizationEndpoint       string   `json:"authorization_endpoint"`
 		DeviceAuthorizationEndpoint string   `json:"device_authorization_endpoint"`
 		TokenEndpoint               string   `json:"token_endpoint"`
 		RevocationEndpoint          string   `json:"revocation_endpoint"`
@@ -186,22 +195,44 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	if strings.TrimSuffix(as.Issuer, "/") != issuer {
 		return nil, fmt.Errorf("identity provider metadata names issuer %q, expected %q", as.Issuer, issuer)
 	}
-	if as.DeviceAuthorizationEndpoint == "" || as.TokenEndpoint == "" {
-		return nil, ErrNoDeviceGrant
+	if as.TokenEndpoint == "" || (as.AuthorizationEndpoint == "" && as.DeviceAuthorizationEndpoint == "") {
+		return nil, ErrNoSignInFlow
 	}
 	for what, ep := range map[string]string{
-		"device endpoint": as.DeviceAuthorizationEndpoint,
-		"token endpoint":  as.TokenEndpoint,
+		"token endpoint":         as.TokenEndpoint,
+		"authorization endpoint": as.AuthorizationEndpoint,
+		"device endpoint":        as.DeviceAuthorizationEndpoint,
+		"revocation endpoint":    as.RevocationEndpoint,
 	} {
+		if ep == "" {
+			continue
+		}
 		if err := secureEndpoint(what, ep); err != nil {
 			return nil, err
 		}
 	}
-	if as.RevocationEndpoint != "" {
-		if err := secureEndpoint("revocation endpoint", as.RevocationEndpoint); err != nil {
-			return nil, err
+
+	// The server says which client to sign in as and where to log out
+	// (oidcauth.CLIConfigPath). A server without that document gets the
+	// standard client: its client metadata document.
+	clientID, logoutURL := origin+oidcauth.ClientMetadataPath, ""
+	var cli oidcauth.CLIConfig
+	if ok, err := getJSON(ctx, hc, origin+oidcauth.CLIConfigPath, &cli); err != nil {
+		return nil, fmt.Errorf("reading %s%s: %w", origin, oidcauth.CLIConfigPath, err)
+	} else if ok {
+		if cli.ClientID != "" {
+			clientID = cli.ClientID
+		}
+		// The logout endpoint gets this machine's token, so it must be
+		// the server's own.
+		if cli.Logout != "" {
+			if lo, err := Origin(cli.Logout); err != nil || lo != origin {
+				return nil, fmt.Errorf("the server's sign-in config names a logout endpoint on another host: %q", cli.Logout)
+			}
+			logoutURL = cli.Logout
 		}
 	}
+
 	scopes := []string{"openid", "email", "profile"}
 	// Some providers issue a refresh token only when asked for
 	// offline_access; asking one that doesn't list it can fail the
@@ -215,10 +246,12 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		MCPURL:        resource,
 		Origin:        origin,
 		Issuer:        issuer,
+		AuthURL:       as.AuthorizationEndpoint,
 		DeviceAuthURL: as.DeviceAuthorizationEndpoint,
 		TokenURL:      as.TokenEndpoint,
 		RevokeURL:     as.RevocationEndpoint,
-		ClientID:      origin + oidcauth.ClientMetadataPath,
+		ClientID:      clientID,
+		LogoutURL:     logoutURL,
 		Scopes:        scopes,
 	}, nil
 }
@@ -231,21 +264,17 @@ type Prompt struct {
 	Expires     time.Time
 }
 
-// SignIn runs the device authorization grant: it asks the provider for
-// a code, hands it to show, and polls until the person approves it,
+// SignInDevice runs the device authorization grant (RFC 8628), for a
+// machine with no browser of its own: it asks the provider for a code,
+// hands it to show, and polls until the person approves it elsewhere,
 // denies it, or it expires. The tokens are requested for the server's
 // MCP URL, so the server accepts them. ErrNoRefresh when the provider
 // issues no refresh token.
-func (p *Plan) SignIn(ctx context.Context, hc *http.Client, show func(Prompt)) (*Grant, error) {
-	cfg := &oauth2.Config{
-		ClientID: p.ClientID,
-		Scopes:   p.Scopes,
-		Endpoint: oauth2.Endpoint{
-			DeviceAuthURL: p.DeviceAuthURL,
-			TokenURL:      p.TokenURL,
-			AuthStyle:     oauth2.AuthStyleInParams,
-		},
+func (p *Plan) SignInDevice(ctx context.Context, hc *http.Client, show func(Prompt)) (*Grant, error) {
+	if p.DeviceAuthURL == "" {
+		return nil, ErrNoDeviceGrant
 	}
+	cfg := p.oauthConfig("")
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client(hc))
 	resource := oauth2.SetAuthURLParam("resource", p.MCPURL)
 	da, err := cfg.DeviceAuth(ctx, resource)
@@ -260,11 +289,146 @@ func (p *Plan) SignIn(ctx context.Context, hc *http.Client, show func(Prompt)) (
 	if err != nil {
 		return nil, fmt.Errorf("sign-in did not complete: %w", err)
 	}
+	return grantOf(tok)
+}
+
+// browserWait bounds how long browser sign-in waits for the person.
+const browserWait = 10 * time.Minute
+
+// SignInBrowser runs the authorization-code grant with PKCE through the
+// browser, to a redirect on a loopback port this process listens on
+// (RFC 8252). open launches the browser at the sign-in URL; show prints
+// the URL too, for when no browser opens.
+func (p *Plan) SignInBrowser(ctx context.Context, hc *http.Client, open func(string) error, show func(string)) (*Grant, error) {
+	if p.AuthURL == "" {
+		return nil, ErrNoBrowserFlow
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listening for the sign-in redirect: %w", err)
+	}
+	defer ln.Close()
+	redirect := fmt.Sprintf("http://127.0.0.1:%d/callback", ln.Addr().(*net.TCPAddr).Port)
+
+	cfg := p.oauthConfig(redirect)
+	verifier := oauth2.GenerateVerifier()
+	state := oauth2.GenerateVerifier()
+	resource := oauth2.SetAuthURLParam("resource", p.MCPURL)
+	authURL := cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), resource)
+
+	type result struct {
+		code string
+		err  error
+	}
+	got := make(chan result, 1)
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/callback" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		var res result
+		switch {
+		case q.Get("state") != state:
+			// Not this sign-in's redirect: ignore it, keep waiting.
+			http.Error(w, "unexpected sign-in response", http.StatusBadRequest)
+			return
+		case q.Get("error") != "":
+			res.err = fmt.Errorf("sign-in failed: %s %s", q.Get("error"), q.Get("error_description"))
+		case q.Get("code") == "":
+			res.err = errors.New("sign-in failed: no authorization code")
+		default:
+			res.code = q.Get("code")
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if res.err != nil {
+			fmt.Fprint(w, callbackPage("Sign-in failed", "Return to your terminal for details."))
+		} else {
+			fmt.Fprint(w, callbackPage("Signed in to shmem", "You can close this tab and return to your terminal."))
+		}
+		select {
+		case got <- res:
+		default:
+		}
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	show(authURL)
+	_ = open(authURL) // best effort; the URL is printed
+
+	wait, cancel := context.WithTimeout(ctx, browserWait)
+	defer cancel()
+	var res result
+	select {
+	case res = <-got:
+	case <-wait.Done():
+		return nil, fmt.Errorf("sign-in did not complete: %w", wait.Err())
+	}
+	if res.err != nil {
+		return nil, res.err
+	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, client(hc))
+	tok, err := cfg.Exchange(ctx, res.code, oauth2.VerifierOption(verifier), resource)
+	if err != nil {
+		return nil, fmt.Errorf("completing sign-in: %w", err)
+	}
+	return grantOf(tok)
+}
+
+func callbackPage(title, body string) string {
+	return `<!doctype html><meta charset="utf-8"><title>` + title + `</title>` +
+		`<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem">` +
+		`<h1 style="font-size:1.4rem">` + title + `</h1><p>` + body + `</p></body>`
+}
+
+func (p *Plan) oauthConfig(redirect string) *oauth2.Config {
+	return &oauth2.Config{
+		ClientID:    p.ClientID,
+		Scopes:      p.Scopes,
+		RedirectURL: redirect,
+		Endpoint: oauth2.Endpoint{
+			AuthURL:       p.AuthURL,
+			DeviceAuthURL: p.DeviceAuthURL,
+			TokenURL:      p.TokenURL,
+			AuthStyle:     oauth2.AuthStyleInParams,
+		},
+	}
+}
+
+func grantOf(tok *oauth2.Token) (*Grant, error) {
 	if tok.RefreshToken == "" {
 		return nil, ErrNoRefresh
 	}
 	return &Grant{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, Expiry: clampExpiry(tok.Expiry)}, nil
 }
+
+// Logout asks the server to end the session accessToken belongs to, at
+// its identity provider (oidcauth.LogoutPath). ErrNotSupported when the
+// server or its provider can't.
+func Logout(ctx context.Context, hc *http.Client, logoutURL, accessToken string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, logoutURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	resp, err := client(hc).Do(req)
+	if err != nil {
+		return fmt.Errorf("ending the session: %w", err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotImplemented, http.StatusNotFound, http.StatusMethodNotAllowed:
+		return ErrNotSupported
+	default:
+		return fmt.Errorf("ending the session: %s", statusError(resp))
+	}
+}
+
+// ErrNotSupported means the server can't end sessions on request.
+var ErrNotSupported = errors.New("the server can't end sessions on request")
 
 // Grant is the result of a sign-in or a refresh.
 type Grant struct {

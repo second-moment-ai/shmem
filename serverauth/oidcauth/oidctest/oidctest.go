@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -37,6 +38,21 @@ type Issuer struct {
 	issuedRT  int
 	refreshes int
 	accessTTL time.Duration
+
+	browserUser string                       // who is signed in at /authorize; see SignInBrowser
+	codes       map[string]*AuthorizeRequest // pending authorization codes
+	lastAuth    *AuthorizeRequest
+}
+
+// AuthorizeRequest is one browser authorization request the issuer
+// has received, as the client sent it.
+type AuthorizeRequest struct {
+	ClientID    string
+	RedirectURI string
+	Scope       string
+	Resource    string
+	challenge   string
+	email       string
 }
 
 // session is what a refresh token renews: who signed in, for what.
@@ -74,10 +90,10 @@ func New(t testing.TB) *Issuer {
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"issuer":                                iss.URL,
-			"authorization_endpoint":                iss.URL + "/authorize",
 			"token_endpoint":                        iss.URL + "/token",
 			"jwks_uri":                              iss.URL + "/jwks",
 			"userinfo_endpoint":                     iss.URL + "/userinfo",
+			"authorization_endpoint":                iss.URL + "/authorize",
 			"device_authorization_endpoint":         iss.URL + "/device_authorization",
 			"revocation_endpoint":                   iss.URL + "/revoke",
 			"grant_types_supported":                 []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
@@ -158,6 +174,24 @@ func New(t testing.TB) *Issuer {
 				}
 				iss.grant(t, w, session{email: email, aud: aud})
 			}
+		case "authorization_code":
+			iss.mu.Lock()
+			req, ok := iss.codes[r.Form.Get("code")]
+			delete(iss.codes, r.Form.Get("code"))
+			iss.mu.Unlock()
+			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			switch {
+			case !ok, r.Form.Get("redirect_uri") != req.RedirectURI, r.Form.Get("client_id") != req.ClientID:
+				fail(w, "invalid_grant")
+			case b64(sum[:]) != req.challenge:
+				fail(w, "invalid_grant") // PKCE
+			default:
+				aud := req.Resource
+				if aud == "" {
+					aud = req.ClientID
+				}
+				iss.grant(t, w, session{email: req.email, aud: aud})
+			}
 		case "refresh_token":
 			// Rotation: the presented token is spent either way.
 			iss.mu.Lock()
@@ -176,6 +210,35 @@ func New(t testing.TB) *Issuer {
 		default:
 			fail(w, "unsupported_grant_type")
 		}
+	})
+	// Browser sign-in: the person at the browser is whoever
+	// SignInBrowser named; the redirect carries a code at once.
+	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		iss.mu.Lock()
+		email := iss.browserUser
+		req := &AuthorizeRequest{
+			ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), Scope: q.Get("scope"),
+			Resource: q.Get("resource"), challenge: q.Get("code_challenge"), email: email,
+		}
+		iss.lastAuth = req
+		if email == "" || q.Get("code_challenge_method") != "S256" {
+			iss.mu.Unlock()
+			http.Error(w, "no one is signed in, or no PKCE", http.StatusBadRequest)
+			return
+		}
+		if iss.codes == nil {
+			iss.codes = map[string]*AuthorizeRequest{}
+		}
+		code := fmt.Sprintf("code-%d", len(iss.codes)+1+iss.issuedRT)
+		iss.codes[code] = req
+		iss.mu.Unlock()
+		u, _ := url.Parse(req.RedirectURI)
+		v := u.Query()
+		v.Set("code", code)
+		v.Set("state", q.Get("state"))
+		u.RawQuery = v.Encode()
+		http.Redirect(w, r, u.String(), http.StatusFound)
 	})
 	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
@@ -198,7 +261,7 @@ func (iss *Issuer) grant(t testing.TB, w http.ResponseWriter, sess session) {
 	iss.mu.Unlock()
 	json.NewEncoder(w).Encode(map[string]any{
 		"access_token": iss.Token(t, map[string]any{
-			"sub": "device-user", "aud": sess.aud, "email": sess.email,
+			"sub": "device-user", "aud": sess.aud, "email": sess.email, "sid": "sid-" + rt,
 			"exp": time.Now().Add(ttl).Unix(),
 		}),
 		"token_type":    "Bearer",
@@ -238,6 +301,26 @@ func (iss *Issuer) Refreshes() int {
 	iss.mu.Lock()
 	defer iss.mu.Unlock()
 	return iss.refreshes
+}
+
+// SignInBrowser makes email the person signed in at the browser: each
+// later browser authorization request is approved as them.
+func (iss *Issuer) SignInBrowser(email string) {
+	iss.mu.Lock()
+	iss.browserUser = email
+	iss.mu.Unlock()
+}
+
+// LastAuthorizeRequest returns the most recent browser authorization
+// request, or nil if there was none.
+func (iss *Issuer) LastAuthorizeRequest() *AuthorizeRequest {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	if iss.lastAuth == nil {
+		return nil
+	}
+	c := *iss.lastAuth
+	return &c
 }
 
 // ApproveDevice signs in as email on the most recent device

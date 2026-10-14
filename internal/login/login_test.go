@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -61,12 +62,12 @@ func TestDiscover_Failures(t *testing.T) {
 		want error
 	}{
 		"no resource metadata": {func(string) map[string]any { return nil }, ErrNoSignIn},
-		"no device endpoint": {func(b string) map[string]any {
+		"no sign-in endpoint": {func(b string) map[string]any {
 			return map[string]any{
 				"/.well-known/oauth-protected-resource": map[string]any{"authorization_servers": []string{b}},
 				"/.well-known/openid-configuration":     map[string]any{"issuer": b, "token_endpoint": b + "/token"},
 			}
-		}, ErrNoDeviceGrant},
+		}, ErrNoSignInFlow},
 	} {
 		base := stub(t, tc.docs)
 		if _, err := Discover(context.Background(), nil, base+"/mcp"); !errors.Is(err, tc.want) {
@@ -182,5 +183,63 @@ func TestExpiryClamped(t *testing.T) {
 	}
 	if e := clampExpiry(time.Time{}); time.Until(e) > defaultTTL || time.Until(e) <= 0 {
 		t.Errorf("zero expiry → %v", e)
+	}
+}
+
+// The server's sign-in config picks the client and the logout endpoint;
+// a logout endpoint on another host is refused, since it gets this
+// machine's token.
+func TestDiscover_ServerCLIConfig(t *testing.T) {
+	docs := func(logout string) func(b string) map[string]any {
+		return func(b string) map[string]any {
+			if logout == "self" {
+				logout = b + "/auth/logout"
+			}
+			return map[string]any{
+				"/.well-known/oauth-protected-resource":   map[string]any{"authorization_servers": []string{b}},
+				"/.well-known/oauth-authorization-server": map[string]any{"issuer": b, "authorization_endpoint": b + "/a", "token_endpoint": b + "/t"},
+				"/auth/cli": map[string]any{"client_id": "cli-app", "logout_endpoint": logout},
+			}
+		}
+	}
+	base := stub(t, docs("self"))
+	p, err := Discover(context.Background(), nil, base+"/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ClientID != "cli-app" || p.LogoutURL != base+"/auth/logout" || p.AuthURL != base+"/a" || p.DeviceAuthURL != "" {
+		t.Errorf("plan = %+v", p)
+	}
+	if _, err := p.SignInDevice(context.Background(), nil, func(Prompt) {}); !errors.Is(err, ErrNoDeviceGrant) {
+		t.Errorf("device sign-in without a device endpoint: %v", err)
+	}
+
+	other := stub(t, docs("https://elsewhere.example.com/auth/logout"))
+	if _, err := Discover(context.Background(), nil, other+"/mcp"); err == nil {
+		t.Error("logout endpoint on another host accepted")
+	}
+}
+
+// A redirect with the wrong state is ignored (it isn't this sign-in's),
+// and a provider error ends the sign-in with that error.
+func TestSignInBrowser_Callback(t *testing.T) {
+	p := &Plan{AuthURL: "https://idp.example.com/authorize", TokenURL: "https://idp.example.com/token", ClientID: "c", MCPURL: "https://m.example.com/mcp"}
+	open := func(raw string) error {
+		u, _ := url.Parse(raw)
+		q := u.Query()
+		cb := q.Get("redirect_uri")
+		go func() {
+			if r, err := http.Get(cb + "?state=forged&code=stolen"); err == nil {
+				r.Body.Close()
+			}
+			if r, err := http.Get(cb + "?state=" + url.QueryEscape(q.Get("state")) + "&error=access_denied"); err == nil {
+				r.Body.Close()
+			}
+		}()
+		return nil
+	}
+	_, err := p.SignInBrowser(context.Background(), nil, open, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "access_denied") {
+		t.Errorf("err = %v, want the provider's access_denied", err)
 	}
 }
