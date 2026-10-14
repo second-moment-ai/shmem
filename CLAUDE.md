@@ -187,9 +187,10 @@ gopls format on save; edits made without one (scripts, agents) must run
 ```
 cmd/
   shmem/main.go          # CLI binary
-  shmem-mcp/main.go      # MCP server binary
+  shmem-mcp/main.go      # MCP server binary (calls servermain.Main)
 cli/                     # CLI subcommands (init, add, ask, query, delete, hook, docs at top level; status, project, group, build, migrate under admin)
 mcpserver/server.go      # MCP tool functions (36 tools, testable without MCP)
+servermain/              # The shmem-mcp program as a package, for builds that wrap it
 serverauth/              # HTTP auth: Verifier/Directory interfaces; keysfile/ (keys.json), oidcauth/ (OIDC tokens), accountdb/ (auth.db)
 internal/
   types/                 # Fact, Source, CallerIdentity

@@ -1,5 +1,5 @@
 //go:build !unix
 
-package main
+package servermain
 
 func sameOwner(string) error { return nil }
