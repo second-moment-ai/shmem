@@ -321,20 +321,44 @@ Mark as CORRECT if:
 - Equivalent phrasings, rephrasings, or different grammatical person (e.g. "my sister" and "her sister" referring to the same person are EQUIVALENT — don't penalize first-person vs third-person phrasing)
 - The generated answer provides component figures that correctly sum/compute to the ground truth's total (e.g. "$416 + $440" is CORRECT for a ground truth of "$856", since 416+440=856) — do the arithmetic yourself before marking incorrect
 - IMPORTANT: Both answers indicate the information is NOT available, NOT mentioned, or NOT in the context — even if phrased differently. For example, "You don't see Dr. Johnson, you see Dr. Smith" is equivalent to "Not enough information, you mentioned Dr. Smith not Dr. Johnson." Both convey the same thing: no info about the asked entity.
-- The answer correctly identifies that the question asks about entity X but only entity Y is mentioned (same conclusion as ground truth), even when phrased as directly answering with entity Y — including a comparative question resolved using only the confirmed entity while explicitly noting the other entity/event isn't mentioned or hasn't occurred (e.g. "X happened first; Y was never mentioned as completed" is equivalent to "not enough info, Y not mentioned")
+- The answer correctly identifies that the question asks about entity X but only entity Y is mentioned (same conclusion as ground truth), even when phrased as directly answering with entity Y — but ONLY when the answer explicitly states that the other entity/event isn't mentioned or hasn't occurred (e.g. "X happened first; Y was never mentioned as completed" is equivalent to "not enough info, Y not mentioned"). An answer that simply picks between the options without saying anything is missing does NOT qualify — judge it by the selection rule below.
+
+SELECTION QUESTIONS — read this before judging any question that offers a choice:
+If the question asks which of several named options applies ("which did I do first, X or Y?", "which did I buy, A or B?"), the answer is CORRECT only if it SELECTS the ground truth option as its answer. Naming the other option as the answer is INCORRECT even when the ground truth option also appears in the sentence — which it usually does, because these answers are phrased as comparisons.
+
+For example, if the ground truth is "the red one" then "The blue one — you got it before the red one" is INCORRECT. The words "the red one" are present, but they are not the answer; they are the thing being compared against. Ask yourself what the answer SELECTS, not what it MENTIONS.
 
 Mark as INCORRECT if:
 - The core facts/numbers are wrong (e.g., different count, wrong name, wrong date) with no reconciling arithmetic
 - The answer is "I don't know" when the ground truth has a specific answer
 - The answer contradicts the ground truth
+- The answer selects a different option than the ground truth on a selection question (see above), regardless of what else it mentions
 - One answer says info IS available while the other says it is NOT
 - The answer confidently asserts unstated information as fact (e.g. assumes an unmentioned duration/value) while the ground truth says that information was never provided
 
 Respond with JSON: {"correct": true or false, "explanation": "brief reason"}`, question, generated, groundTruth)
 }
 
-// quickJudgeMatch checks if the generated answer matches ground truth via normalization.
-// Returns (matched, explanation). If matched, no LLM judge call is needed.
+// quickJudgeMatch short-circuits the LLM judge when the answer is literally the
+// ground truth. Returns (matched, explanation); on a miss the caller falls
+// through to the judge, which is the only thing here that can read meaning.
+//
+// It deliberately does NOT accept the ground truth appearing somewhere inside a
+// longer answer. That containment rule used to live here, and it credited any
+// answer that merely mentioned the right string:
+//
+//	ground truth "the red one"
+//	answer       "The blue one — you got it before the red one"   -> credited
+//
+// On questions that offer a choice, the correct option is almost always named
+// in the answer, because the answer is phrased as a comparison. So a model
+// picking at random scored about half of them, and a model with no memory at
+// all scored 55% on that shape against 19% on everything else. Short ground
+// truths made it worse still: "4" is a substring of "about 14 days".
+//
+// Letting those fall through costs a judge call each. That is the right trade:
+// the judge prompt has an explicit rule for selection questions, and a wrong
+// verdict is more expensive than a Haiku call.
 func quickJudgeMatch(generated, groundTruth string) (bool, string) {
 	generated = strings.ReplaceAll(generated, `\`, "")
 	groundTruth = strings.ReplaceAll(groundTruth, `\`, "")
@@ -342,7 +366,7 @@ func quickJudgeMatch(generated, groundTruth string) (bool, string) {
 	nonAlphaNum := regexp.MustCompile(`[^a-z0-9 ]`)
 	genClean := nonAlphaNum.ReplaceAllString(strings.ToLower(generated), "")
 	gtClean := nonAlphaNum.ReplaceAllString(strings.ToLower(groundTruth), "")
-	if genClean != "" && gtClean != "" && (genClean == gtClean || strings.Contains(genClean, gtClean)) {
+	if genClean != "" && gtClean != "" && genClean == gtClean {
 		return true, "exact match after normalization"
 	}
 	return false, ""

@@ -149,6 +149,35 @@ func fullContextMode() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
+// chronoMode reports whether retrieved facts should be sorted by timestamp
+// before they reach the prompt.
+//
+// FormatContext groups facts into date and session blocks in the order it
+// first sees each date, so the ORDER facts arrive in becomes the order the
+// model reads the history. Retrieval returns them by relevance, which means a
+// recalled history can jump backwards and forwards in time; the long-context
+// arm feeds them chronologically because that is how the transcript is stored.
+// At comparable fact counts the long-context arm scores higher on questions
+// that span sessions, and this switch exists to find out how much of that is
+// ordering rather than content.
+//
+// Set SHMEM_TEST_STUDY_CHRONO=1 to enable.
+func chronoMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_CHRONO")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// sortChronologically orders facts oldest-first, leaving equal timestamps in
+// their retrieved order so relevance still breaks ties within a session.
+func sortChronologically(facts []types.Fact) []types.Fact {
+	out := make([]types.Fact, len(facts))
+	copy(out, facts)
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Timestamp.Before(out[j].Timestamp)
+	})
+	return out
+}
+
 // allFactsForItem converts every turn of every haystack session into facts, in
 // the same shape buildDBForItem inserts them, so the long-context arm differs
 // from the retrieval arm only in WHICH facts reach the prompt — not how they
@@ -495,6 +524,10 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	if fullCtx {
 		t.Logf("  SHMEM_TEST_STUDY_FULL_CONTEXT=1: bypassing retrieval, sending the whole transcript to QA")
 	}
+	chrono := chronoMode()
+	if chrono {
+		t.Logf("  SHMEM_TEST_STUDY_CHRONO=1: sorting retrieved facts oldest-first before the prompt")
+	}
 
 	for i, item := range items {
 		if existing, ok := existingResults[item.QuestionID]; ok {
@@ -536,10 +569,15 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		result, recallResult := evaluateRetrieval(memDB, item, cfg.MaxFacts)
 		memDB.Close()
 
+		retrieved := recallResult.Facts
+		if chrono {
+			retrieved = sortChronologically(retrieved)
+		}
+
 		work = append(work, workItem{
 			idx:         i,
 			item:        item,
-			facts:       recallResult.Facts,
+			facts:       retrieved,
 			recall:      result.Recall,
 			groundTruth: item.answerString(),
 		})
