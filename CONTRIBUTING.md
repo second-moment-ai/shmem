@@ -37,6 +37,11 @@ make test
 Editors running gopls format on save. Edits made without one, including by
 scripts and agents, need `make fmt` before committing.
 
+To run everything CI runs (build and tests, the e2e smoke tests, the manifest
+and release-config checks, the license check and `govulncheck`) and get one
+summary, use `scripts/ci-local.sh`. `--only` and `--skip` pick jobs, and
+`--install-tools` installs `go-licenses` and `govulncheck` if they are missing.
+
 ## CI and review
 
 Every PR runs the test suite, an end-to-end smoke test, `gosec`,
