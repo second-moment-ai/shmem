@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -57,6 +58,7 @@ const judgeModel = "claude-sonnet-5"
 type StudyConfig struct {
 	MaxFacts     int          `json:"max_facts"`
 	MaxQuestions int          `json:"max_questions"` // 0 = all questions
+	Stratified   bool         `json:"stratified"`    // sample MaxQuestions proportionally across question types
 	Concurrency  int          `json:"concurrency"`   // default parallel QA+judge workers (0 = 1)
 	OutputDir    string       `json:"output_dir"`
 	Models       []ModelEntry `json:"models"`
@@ -126,6 +128,91 @@ type StudyQuestionResult struct {
 func shmemOffMode() bool {
 	v := os.Getenv("SHMEM_TEST_STUDY_NO_CONTEXT")
 	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// fullContextMode reports whether the harness should bypass retrieval and pass
+// the question's ENTIRE haystack to the QA model. This is the long-context
+// baseline: "what does the model score if you just paste the whole history in?"
+//
+// Set SHMEM_TEST_STUDY_FULL_CONTEXT=1 to enable. It is the other end of the
+// axis from shmemOffMode: empty context, retrieved context, whole transcript.
+// The prompt scaffolding is identical in all three, so the only variable is
+// what occupies the context slot.
+//
+// Note the dataset choice does the real work here. Against the oracle corpus
+// the haystack is already filtered to the sessions holding the answer (~2 per
+// question), so this arm is close to a cheat. The honest comparison is the
+// _s variant, where the haystack is that user's whole history (~48 sessions,
+// ~120k tokens) and the model has to find the answer in it.
+func fullContextMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_FULL_CONTEXT")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// allFactsForItem converts every turn of every haystack session into facts, in
+// the same shape buildDBForItem inserts them, so the long-context arm differs
+// from the retrieval arm only in WHICH facts reach the prompt — not how they
+// are rendered.
+func allFactsForItem(item longMemEvalItem) []types.Fact {
+	var facts []types.Fact
+	for i, sessionID := range item.HaystackSessionIDs {
+		if i >= len(item.HaystackSessions) || i >= len(item.HaystackDates) {
+			break
+		}
+		timestamp := parseLMEDate(item.HaystackDates[i])
+		for turnIdx, turn := range item.HaystackSessions[i] {
+			source := types.SourceUser
+			if turn.Role == "assistant" {
+				source = types.SourceLLM
+			}
+			facts = append(facts, types.Fact{
+				Content:   fmt.Sprintf("[%s] %s", turn.Role, turn.Content),
+				Source:    source,
+				Timestamp: timestamp,
+				Metadata: map[string]string{
+					"session_id": sessionID,
+					"turn_idx":   fmt.Sprintf("%d", turnIdx),
+				},
+			})
+		}
+	}
+	return facts
+}
+
+// stratifiedSample draws n items spread proportionally across question types.
+// A head slice is not a small version of this benchmark: the dataset is grouped
+// by type, so items[:20] is 20 temporal-reasoning questions and nothing else.
+// Selection is deterministic — every arm of an ablation must see the same
+// questions for the comparison to mean anything.
+func stratifiedSample(items []longMemEvalItem, n int) []longMemEvalItem {
+	byType := make(map[string][]longMemEvalItem)
+	var order []string
+	for _, it := range items {
+		if _, seen := byType[it.QuestionType]; !seen {
+			order = append(order, it.QuestionType)
+		}
+		byType[it.QuestionType] = append(byType[it.QuestionType], it)
+	}
+	sort.Strings(order)
+
+	var out []longMemEvalItem
+	for _, qt := range order {
+		group := byType[qt]
+		take := int(math.Round(float64(n) * float64(len(group)) / float64(len(items))))
+		if take < 1 {
+			take = 1
+		}
+		if take > len(group) {
+			take = len(group)
+		}
+		// Even stride through the group rather than its head, so the sample
+		// isn't biased toward whatever ordering the corpus happens to carry.
+		stride := float64(len(group)) / float64(take)
+		for k := 0; k < take; k++ {
+			out = append(out, group[int(float64(k)*stride)])
+		}
+	}
+	return out
 }
 
 // --- Prebuilt DB cache ---
@@ -249,16 +336,28 @@ func TestLongMemEvalStudy(t *testing.T) {
 	// Load dataset
 	items := loadLongMemEval(t)
 	if cfg.MaxQuestions > 0 && cfg.MaxQuestions < len(items) {
-		t.Logf("Limiting to %d/%d questions", cfg.MaxQuestions, len(items))
-		items = items[:cfg.MaxQuestions]
+		if cfg.Stratified {
+			items = stratifiedSample(items, cfg.MaxQuestions)
+			t.Logf("Stratified sample: %d/%d questions, proportional by type", len(items), 500)
+		} else {
+			// The dataset is grouped by question type, so a head slice is a
+			// single-category sample, not a small version of the benchmark.
+			t.Logf("Limiting to %d questions by file order — NOT representative; set \"stratified\": true for a comparable subsample", cfg.MaxQuestions)
+			items = items[:cfg.MaxQuestions]
+		}
 	}
 
-	// Pre-build all DBs once — skipped in shmem-off mode (no retrieval needed).
+	// Pre-build all DBs once. Both ablation arms skip it: neither consults
+	// the retrieval index, so building one would only cost time.
 	var dbs []prebuiltDB
-	if shmemOffMode() {
+	switch {
+	case shmemOffMode():
 		t.Logf("SHMEM_TEST_STUDY_NO_CONTEXT=1: skipping DB prebuild (no retrieval)")
 		dbs = make([]prebuiltDB, len(items))
-	} else {
+	case fullContextMode():
+		t.Logf("SHMEM_TEST_STUDY_FULL_CONTEXT=1: skipping DB prebuild (whole transcript goes to the model)")
+		dbs = make([]prebuiltDB, len(items))
+	default:
 		dbs = buildAllDBs(t, items)
 	}
 
@@ -392,6 +491,10 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	if noCtx {
 		t.Logf("  SHMEM_TEST_STUDY_NO_CONTEXT=1: bypassing retrieval, sending empty context to QA")
 	}
+	fullCtx := fullContextMode()
+	if fullCtx {
+		t.Logf("  SHMEM_TEST_STUDY_FULL_CONTEXT=1: bypassing retrieval, sending the whole transcript to QA")
+	}
 
 	for i, item := range items {
 		if existing, ok := existingResults[item.QuestionID]; ok {
@@ -406,6 +509,17 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				item:        item,
 				facts:       nil,
 				recall:      0,
+				groundTruth: item.answerString(),
+			})
+			continue
+		}
+
+		if fullCtx {
+			work = append(work, workItem{
+				idx:         i,
+				item:        item,
+				facts:       allFactsForItem(item),
+				recall:      1, // every gold turn is present by construction
 				groundTruth: item.answerString(),
 			})
 			continue
@@ -597,6 +711,10 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 	if noCtx {
 		t.Logf("Sequential %s: SHMEM_TEST_STUDY_NO_CONTEXT=1, bypassing retrieval (empty context)", model.Name)
 	}
+	fullCtx := fullContextMode()
+	if fullCtx {
+		t.Logf("Sequential %s: SHMEM_TEST_STUDY_FULL_CONTEXT=1, bypassing retrieval (whole transcript)", model.Name)
+	}
 
 	// Rate limiting: enforce minimum interval between QA calls
 	var minInterval time.Duration
@@ -623,6 +741,15 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 				AnswerSessionIDs: item.AnswerSessionIDs,
 				Recall:           0,
 			}
+		} else if fullCtx {
+			// long-context baseline: the whole transcript, no retrieval.
+			result = lmeResult{
+				QuestionID:       item.QuestionID,
+				QuestionType:     item.QuestionType,
+				AnswerSessionIDs: item.AnswerSessionIDs,
+				Recall:           1,
+			}
+			recallResult = types.RecallResult{Facts: allFactsForItem(item)}
 		} else {
 			// Load prebuilt DB
 			dbConfig := db.DefaultMemoryConfig()
@@ -789,6 +916,10 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	if noCtx {
 		t.Logf("  SHMEM_TEST_STUDY_NO_CONTEXT=1: batch path bypassing retrieval (empty context)")
 	}
+	fullCtx := fullContextMode()
+	if fullCtx {
+		t.Logf("  SHMEM_TEST_STUDY_FULL_CONTEXT=1: batch path bypassing retrieval (whole transcript)")
+	}
 
 	for i, item := range items {
 		if existing, ok := existingResults[item.QuestionID]; ok {
@@ -802,6 +933,9 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		if noCtx {
 			facts = nil
 			recallScore = 0
+		} else if fullCtx {
+			facts = allFactsForItem(item)
+			recallScore = 1
 		} else {
 			dbConfig := db.DefaultMemoryConfig()
 			dbConfig.FullScanThreshold = 10000
