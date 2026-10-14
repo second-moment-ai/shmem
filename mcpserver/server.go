@@ -166,6 +166,16 @@ var (
 
 // SetServerRoot sets the shmem root used to locate groups.json. Called
 // once at startup; the value is constant for the life of the process.
+// oidcProvider adapts OIDC sign-in to the identity provider; nil means
+// oidcauth.Standard. See SetOIDCProvider.
+var oidcProvider oidcauth.Provider
+
+// SetOIDCProvider sets the identity-provider adapter OIDC sign-in uses
+// (when SHMEM_OAUTH_ISSUER enables it). Call before NewHTTPHandler.
+// Builds of shmem-mcp for a specific identity provider set it from
+// their main; the default follows the standards.
+func SetOIDCProvider(p oidcauth.Provider) { oidcProvider = p }
+
 func SetServerRoot(root string) {
 	serverRoot = root
 }
@@ -1692,7 +1702,7 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		panic("unsupported transport: " + transport)
 	}
 
-	verifier, opts, metadata, configured := buildAuth(ctx, apiKey, keysFile)
+	verifier, opts, routes, configured := buildAuth(ctx, apiKey, keysFile)
 	switch {
 	case verifier != nil:
 		handler = serverauth.RequireBearerToken(verifier, opts)(handler)
@@ -1705,7 +1715,7 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
 	}
 
-	return withPublicEndpoints(handler, version, metadata)
+	return withAuthRoutes(handler, version, routes)
 }
 
 // rejectAll is the verifier of a server whose configured auth failed
@@ -1725,10 +1735,12 @@ var rejectAll = serverauth.VerifierFunc(func(context.Context, string) (serveraut
 //     provisioned on first login into auth.db.
 //
 // A request is authenticated if any provider accepts it. The returned
-// metadata maps the public OAuth documents (discovery, and the CLI's
-// client metadata) to their handler; it is nil without OIDC. configured reports whether any provider was asked for,
+// routes maps the auth endpoints beside MCP (pattern → handler), each
+// enforcing its own auth: the public OAuth documents (discovery, the
+// CLI's client metadata and sign-in config) and the logout endpoint.
+// It is nil without OIDC. configured reports whether any provider was asked for,
 // so the caller can fail closed when none came up.
-func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verifier, opts *auth.RequireBearerTokenOptions, metadata map[string]http.Handler, configured bool) {
+func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verifier, opts *auth.RequireBearerTokenOptions, routes map[string]http.Handler, configured bool) {
 	var verifiers []serverauth.Verifier
 	var dirs []serverauth.Directory
 	var onChange []func(func())
@@ -1756,6 +1768,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	}
 
 	if cfg, ok := oidcauth.ConfigFromEnv(); ok {
+		cfg.Provider = oidcProvider
 		configured = true
 		ov, accounts, err := setupOIDC(ctx, cfg)
 		if err != nil {
@@ -1770,17 +1783,20 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 			dirs = append(dirs, accounts)
 			onChange = append(onChange, func(fn func()) { accounts.OnProvision(fn) })
 			opts = ov.BearerOptions()
-			metadata = make(map[string]http.Handler)
-			for _, p := range ov.MetadataPaths() {
-				metadata[p] = ov.MetadataHandler()
+			routes = map[string]http.Handler{
+				"GET " + oidcauth.ClientMetadataPath: ov.ClientMetadataHandler(),
+				"GET " + oidcauth.CLIConfigPath:      ov.CLIConfigHandler(),
+				"POST " + oidcauth.LogoutPath:        ov.LogoutHandler(),
 			}
-			metadata[oidcauth.ClientMetadataPath] = ov.ClientMetadataHandler()
+			for _, p := range ov.MetadataPaths() {
+				routes["GET "+p] = ov.MetadataHandler()
+			}
 			log.Printf("OIDC auth enabled: issuer=%s resource=%s", cfg.Issuer, cfg.Resource)
 		}
 	}
 
 	if len(verifiers) == 0 {
-		return nil, opts, metadata, configured
+		return nil, opts, routes, configured
 	}
 	// Cross-user resolution sees every provider's accounts, and is
 	// rebuilt whenever any of them changes.
@@ -1788,7 +1804,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	for _, register := range onChange {
 		register(refresh)
 	}
-	return serverauth.Chain(verifiers...), opts, metadata, configured
+	return serverauth.Chain(verifiers...), opts, routes, configured
 }
 
 // setupOIDC opens the account database and performs OIDC discovery.
@@ -1814,24 +1830,24 @@ func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *a
 	return v, accounts, nil
 }
 
-// withPublicEndpoints wraps h in a mux that serves the unauthenticated
-// endpoints: GET /health for external monitors, POST /v1/ping for
-// opted-in clients reporting usage, and the OAuth discovery documents
-// in public (path → handler). Everything else routes to h unchanged,
-// which enforces auth as normal.
+// withAuthRoutes wraps h in a mux that also serves the unauthenticated
+// endpoints, GET /health for external monitors and POST /v1/ping for
+// opted-in clients reporting usage, and the auth endpoints in routes
+// (pattern → handler), each of which enforces its own auth. Everything
+// else routes to h unchanged, which enforces auth as normal.
 //
 // /v1/ping cannot be authenticated — the machines that post to it are
 // anonymous and hold no credential with us, which is the point of an
 // anonymous report. See internal/ping.
-func withPublicEndpoints(h http.Handler, version string, public map[string]http.Handler) http.Handler {
+func withAuthRoutes(h http.Handler, version string, routes map[string]http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, "{\"status\":\"ok\",\"version\":%q}\n", version)
 	})
 	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(update.FetchLatestVersion))
-	for path, ph := range public {
-		mux.Handle("GET "+path, ph)
+	for pattern, rh := range routes {
+		mux.Handle(pattern, rh)
 	}
 	mux.Handle("/", h)
 	return mux

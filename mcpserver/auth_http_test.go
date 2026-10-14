@@ -166,7 +166,7 @@ func TestHTTPAuth_ClientMetadata(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&doc)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || doc.ClientID != "https://memory.example.com/oauth/shmem-cli.json" ||
-		strings.Join(doc.GrantTypes, " ") != "urn:ietf:params:oauth:grant-type:device_code refresh_token" ||
+		strings.Join(doc.GrantTypes, " ") != "authorization_code urn:ietf:params:oauth:grant-type:device_code refresh_token" ||
 		doc.AuthMethod != "none" {
 		t.Errorf("client metadata: status %d, %+v", resp.StatusCode, doc)
 	}
@@ -199,5 +199,46 @@ func TestHTTPAuth_SignInAdoptsKeysJSONAccount(t *testing.T) {
 	}
 	if got := userRegistry.Load().LookupRoot("dana@example.com"); got != "/data/dana" {
 		t.Errorf("dana's root = %q, want /data/dana", got)
+	}
+}
+
+// The CLI's sign-in config is public; logout needs a token, and the
+// standard provider can't end sessions on request.
+func TestHTTPAuth_CLIConfigAndLogout(t *testing.T) {
+	iss := oidctest.New(t)
+	srv, _ := authHTTPServer(t, iss, nil)
+
+	resp, err := http.Get(srv.URL + "/auth/cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		ClientID string `json:"client_id"`
+		Logout   string `json:"logout_endpoint"`
+	}
+	json.NewDecoder(resp.Body).Decode(&cfg)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || cfg.ClientID != "https://memory.example.com/oauth/shmem-cli.json" || cfg.Logout != "https://memory.example.com/auth/logout" {
+		t.Errorf("CLI config: status %d, %+v", resp.StatusCode, cfg)
+	}
+
+	logout := func(token string) int {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/auth/logout", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	if got := logout(""); got != http.StatusUnauthorized {
+		t.Errorf("logout without a token: %d, want 401", got)
+	}
+	tok := iss.Token(t, map[string]any{"sub": "u1", "aud": testResource, "sid": "s1", "email": "dana@example.com"})
+	if got := logout(tok); got != http.StatusNotImplemented {
+		t.Errorf("logout with the standard provider: %d, want 501", got)
 	}
 }
