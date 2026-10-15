@@ -1254,7 +1254,7 @@ func anthropicTemperature(model string, value float64) param.Opt[float64] {
 // deny-list must produce an omitted temperature field, which for the SDK
 // means the zero-valued Opt.
 func TestAnthropicTemperature_DelegatesToSharedDenyList(t *testing.T) {
-	for _, model := range []string{"claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-fable-5-1"} {
+	for _, model := range []string{"claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-5-5"} {
 		if got := anthropicTemperature(model, 0.0); got.Valid() {
 			t.Errorf("anthropicTemperature(%q) = set, want omitted — the batch "+
 				"path would 400 on every request", model)

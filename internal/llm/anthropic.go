@@ -223,6 +223,13 @@ func FirstTextBlock(content []anthropic.ContentBlockUnion) string {
 // live against the Messages API). fable-5-1 needs no entry — the
 // "claude-fable-5" prefix already covers it. Read the list as "every model
 // from opus-4-7 onward", not as a set of individual quirks.
+//
+// And again on 2026-10-15 for haiku-5 (confirmed live against the Messages
+// API). The 5.5 refresh was almost covered for free, since opus-5-5 and
+// sonnet-5-5 prefix-match the opus-5 and sonnet-5 entries, but haiku had no
+// 5-series entry at all and so was the one current model still sending the
+// field. Entries are deliberately the family prefix ("claude-haiku-5", not
+// "claude-haiku-5-5") so a point release or a dated id needs no further bump.
 func anthropicTemperature(model string, value float64) param.Opt[float64] {
 	if anthropicSupportsTemperature(model) {
 		return param.NewOpt(value)
@@ -257,6 +264,7 @@ func anthropicSupportsTemperature(model string) bool {
 		"claude-sonnet-5",
 		"claude-fable-5",
 		"claude-mythos-5",
+		"claude-haiku-5",
 	}
 	for _, p := range deniedPrefixes {
 		if strings.HasPrefix(m, p) {
