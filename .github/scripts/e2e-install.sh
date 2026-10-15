@@ -135,18 +135,31 @@ sid="11111111-2222-3333-4444-555555555555"
   printf '{"type":"assistant","timestamp":"2026-01-02T03:05:05Z","sessionId":"%s","cwd":"/home/e2e/demo","message":{"role":"assistant","content":[{"type":"text","text":"We chose a write-through cache. Recorded under E2E-IMPORT-SENTINEL."}]}}\n' "$sid"
 } > "$proj/$sid.jsonl"
 
-if out="$("$SHMEM" import --from claude-code 2>&1)"; then
+if import_out="$("$SHMEM" import --from claude-code 2>&1)"; then
   pass "import --from claude-code exits 0"
 else
-  fail "import --from claude-code" "non-zero exit: $out"
+  fail "import --from claude-code" "non-zero exit: $import_out"
 fi
 
 # Exit 0 is not evidence: the cursor importer exits 0 on Linux having found
 # nothing, because it only looks at the macOS path. Assert the content landed.
-if "$SHMEM" query --global E2E-IMPORT-SENTINEL 2>/dev/null | grep -q 'E2E-IMPORT-SENTINEL'; then
+#
+# Capture the query output before searching it. Piping `query` straight into
+# `grep -q` is flaky under pipefail: grep exits on the first match, and if
+# shmem still has lines to write it dies of SIGPIPE (141), which fails the
+# pipeline even though the sentinel was found.
+query_out="$("$SHMEM" query --global E2E-IMPORT-SENTINEL 2>&1)"
+query_rc=$?
+if [ "$query_rc" -eq 0 ] && printf '%s\n' "$query_out" | grep -q 'E2E-IMPORT-SENTINEL'; then
   pass "imported facts are retrievable"
 else
-  fail "import content" "import exited 0 but the sentinel is not searchable — a silent empty import"
+  fail "import content" "sentinel not found by query --global (exit $query_rc)"
+  echo "        --- import output ---"
+  printf '%s\n' "$import_out" | sed 's/^/        /'
+  echo "        --- query output ---"
+  printf '%s\n' "$query_out" | sed 's/^/        /'
+  echo "        --- status ---"
+  "$SHMEM" status --no-probe 2>&1 | sed 's/^/        /'
 fi
 
 # ---------------------------------------------------------------- answering
