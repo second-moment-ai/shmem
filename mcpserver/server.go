@@ -1678,6 +1678,17 @@ func RunSTDIO(ctx context.Context, server *mcp.Server) error {
 func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, apiKey string, keysFile string, version string) http.Handler {
 	getServer := func(_ *http.Request) *mcp.Server { return server }
 
+	verifier, opts, routes, configured := buildAuth(ctx, apiKey, keysFile)
+
+	// The SDK's DNS-rebinding protection refuses requests that arrive on
+	// a loopback address with a non-localhost Host header. It guards an
+	// unauthenticated local server, which a malicious page could reach
+	// through the browser. Behind a reverse proxy on the same host, every
+	// request looks like that, so a server that requires a bearer token
+	// (which a rebinding page never has) turns the check off; an open
+	// server keeps it.
+	authed := verifier != nil || configured
+
 	var handler http.Handler
 	switch transport {
 	case "streamable-http":
@@ -1693,16 +1704,16 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		// flag here makes the proxy unnecessary. Backward-compatible:
 		// the MCP spec mandates clients accept either content type.
 		handler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
-			JSONResponse: true,
+			JSONResponse:               true,
+			DisableLocalhostProtection: authed,
 		})
 	case "sse":
-		handler = mcp.NewSSEHandler(getServer, nil)
+		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: authed})
 	default:
 		// Should not happen — caller validates.
 		panic("unsupported transport: " + transport)
 	}
 
-	verifier, opts, routes, configured := buildAuth(ctx, apiKey, keysFile)
 	switch {
 	case verifier != nil:
 		handler = serverauth.RequireBearerToken(verifier, opts)(handler)
