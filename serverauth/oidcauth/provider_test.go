@@ -117,7 +117,7 @@ func TestLogoutHandler(t *testing.T) {
 }
 
 // The client metadata document lets the CLI sign in through the
-// browser, to a loopback redirect, as well as by the device grant.
+// browser, to a loopback redirect.
 func TestClientMetadataDocument(t *testing.T) {
 	v := newWithProvider(t, oidctest.New(t), nil)
 	rec := httptest.NewRecorder()
@@ -127,7 +127,7 @@ func TestClientMetadataDocument(t *testing.T) {
 		RedirectURIs []string `json:"redirect_uris"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &doc)
-	if len(doc.RedirectURIs) != 1 || doc.RedirectURIs[0] != LoopbackRedirect || len(doc.GrantTypes) != 3 {
+	if len(doc.RedirectURIs) != 1 || doc.RedirectURIs[0] != LoopbackRedirect || len(doc.GrantTypes) != 2 {
 		t.Errorf("client metadata = %+v", doc)
 	}
 }

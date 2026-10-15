@@ -74,22 +74,11 @@ func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.En
 	return srv.URL
 }
 
-// approveWhenAsked plays the person at the browser: once the CLI has
-// started its next device sign-in, approve it as email.
+// approveWhenAsked plays the person at the browser: the CLI's next
+// sign-ins are approved as email.
 func approveWhenAsked(t *testing.T, iss *oidctest.Issuer, email string) {
 	t.Helper()
 	iss.SignInBrowser(email)
-	seen := iss.DeviceRequests()
-	go func() {
-		deadline := time.Now().Add(20 * time.Second)
-		for time.Now().Before(deadline) {
-			if iss.DeviceRequests() > seen {
-				iss.ApproveDevice(email)
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}()
 }
 
 func TestLoginLogout_SignIn(t *testing.T) {
@@ -97,7 +86,7 @@ func TestLoginLogout_SignIn(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
 
-	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 
@@ -137,7 +126,7 @@ func TestLogin_RenewsExpiringAccess(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second) // inside the refresh margin: every use renews
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	before := defaultRemote(t)
@@ -160,7 +149,7 @@ func TestLogin_ConcurrentRenewals(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 		t.Fatal(err)
 	}
 	errs := make(chan error, 8)
@@ -192,7 +181,7 @@ func TestLogin_SessionEndedAtProvider(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +199,7 @@ func TestLogin_SessionEndedAtProvider(t *testing.T) {
 	}
 
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), "", "", false); err != nil {
+	if err := runLogin(context.Background(), "", ""); err != nil {
 		t.Fatalf("login after sign-out: %v", err)
 	}
 	if r := defaultRemote(t); r.SignedOut() {
@@ -228,7 +217,7 @@ func TestLogin_AgainEndsPreviousSession(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	for i := 0; i < 2; i++ {
 		approveWhenAsked(t, iss, "dana@example.com")
-		if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+		if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 			t.Fatalf("login %d: %v", i+1, err)
 		}
 	}
@@ -243,11 +232,11 @@ func TestLogin_FromKeysJSONToSignIn(t *testing.T) {
 	iss := oidctest.New(t)
 	root := t.TempDir()
 	base := loginServer(t, iss, map[string]keysfile.Entry{"sk-dana": {User: "dana@example.com", Root: root}})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-dana", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-dana"); err != nil {
 		t.Fatalf("login --token: %v", err)
 	}
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), "", "", false); err != nil {
+	if err := runLogin(context.Background(), "", ""); err != nil {
 		t.Fatalf("sign-in: %v", err)
 	}
 	if got := shsync.CachedAccount(""); got != "dana@example.com" {
@@ -261,13 +250,13 @@ func TestLogin_FromKeysJSONToSignIn(t *testing.T) {
 func TestLogin_ServerWithoutSignIn(t *testing.T) {
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
 
-	err := runLogin(context.Background(), base+"/mcp", "", false)
+	err := runLogin(context.Background(), base+"/mcp", "")
 	if err == nil || !strings.Contains(err.Error(), "--token") {
 		t.Fatalf("login without sign-in support: err = %v; want a pointer to --token", err)
 	}
 
 	// With a token from the operator, login is today's `remote add`.
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-carol"); err != nil {
 		t.Fatalf("login --token: %v", err)
 	}
 	if got := shsync.CachedAccount(""); got != "carol" {
@@ -284,7 +273,7 @@ func TestLogin_ServerWithoutSignIn(t *testing.T) {
 
 func TestLogin_RejectedTokenIsAnError(t *testing.T) {
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-wrong", false); err == nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-wrong"); err == nil {
 		t.Fatal("login with a token the server rejects succeeded")
 	}
 }
@@ -302,12 +291,12 @@ func TestLogin_SwitchingServersEndsOldSession(t *testing.T) {
 	iss := oidctest.New(t)
 	a := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), a+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), a+"/mcp", ""); err != nil {
 		t.Fatal(err)
 	}
 
 	b := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
-	if err := runLogin(context.Background(), b+"/mcp", "sk-carol", false); err != nil {
+	if err := runLogin(context.Background(), b+"/mcp", "sk-carol"); err != nil {
 		t.Fatalf("login to the second server: %v", err)
 	}
 	if n := iss.LiveSessions(); n != 0 {
@@ -324,13 +313,13 @@ func TestLogin_RejectedReplacementKeepsOldCredential(t *testing.T) {
 	iss := oidctest.New(t)
 	a := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), a+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), a+"/mcp", ""); err != nil {
 		t.Fatal(err)
 	}
 	before := defaultRemote(t)
 
 	b := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
-	if err := runLogin(context.Background(), b+"/mcp", "sk-wrong", false); err == nil {
+	if err := runLogin(context.Background(), b+"/mcp", "sk-wrong"); err == nil {
 		t.Fatal("login with a rejected token succeeded")
 	}
 	after := defaultRemote(t)
@@ -373,7 +362,7 @@ func TestLogin_ResolvesServerURL(t *testing.T) {
 	iss := oidctest.New(t)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base, "", false); err != nil {
+	if err := runLogin(context.Background(), base, ""); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	if r := defaultRemote(t); r.URL != base+"/mcp" || r.Session.Resource != base+"/mcp" {
@@ -389,25 +378,22 @@ func TestLogin_EndsTheOldSessionAsRotated(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 		t.Fatal(err)
 	}
 
-	seen := iss.DeviceRequests()
-	go func() {
-		for iss.DeviceRequests() == seen {
-			time.Sleep(10 * time.Millisecond)
-		}
-		// A hook renews the old session mid-wait.
+	// A hook renews the old session while the person is still at the
+	// browser; only then does the sign-in complete.
+	browser := loginOpenBrowser
+	loginOpenBrowser = func(u string) error {
 		r, _ := remotes.Load()
 		old, _ := r.DefaultRemote()
 		if _, err := old.Bearer()(context.Background()); err != nil {
-			t.Errorf("renewal during the wait: %v", err)
+			t.Errorf("renewal during the sign-in: %v", err)
 		}
-		iss.ApproveDevice("dana@example.com")
-	}()
-	// --device, so the sign-in waits for approval while the hook runs.
-	if err := runLogin(context.Background(), "", "", true); err != nil {
+		return browser(u)
+	}
+	if err := runLogin(context.Background(), "", ""); err != nil {
 		t.Fatalf("second login: %v", err)
 	}
 	if n := iss.LiveSessions(); n != 1 {
@@ -422,10 +408,10 @@ func TestLogin_SwitchingAccountsResetsSync(t *testing.T) {
 		"sk-carol": {User: "carol", Root: t.TempDir()},
 		"sk-erin":  {User: "erin", Root: t.TempDir()},
 	})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-carol"); err != nil {
 		t.Fatal(err)
 	}
-	if err := runLogin(context.Background(), "", "sk-erin", false); err != nil {
+	if err := runLogin(context.Background(), "", "sk-erin"); err != nil {
 		t.Fatalf("login as another account: %v", err)
 	}
 	if got := shsync.CachedAccount(""); got != "erin" {
@@ -438,7 +424,7 @@ func TestRemoteRemove_EndsSession(t *testing.T) {
 	iss := oidctest.New(t)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 		t.Fatal(err)
 	}
 	cmd := newRemoteRemoveCmd()
@@ -448,24 +434,6 @@ func TestRemoteRemove_EndsSession(t *testing.T) {
 	}
 	if n := iss.LiveSessions(); n != 0 {
 		t.Errorf("%d live sessions after removing the remote, want 0", n)
-	}
-}
-
-// --device signs in by code, for a machine with no browser.
-func TestLogin_Device(t *testing.T) {
-	iss := oidctest.New(t)
-	base := loginServer(t, iss, nil)
-	loginOpenBrowser = func(string) error { t.Error("--device opened a browser"); return nil }
-	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", "", true); err != nil {
-		t.Fatalf("login --device: %v", err)
-	}
-	req := iss.LastDeviceRequest()
-	if req == nil || req.ClientID != base+"/oauth/shmem-cli.json" || req.Resource != base+"/mcp" {
-		t.Errorf("device request = %+v", req)
-	}
-	if got := shsync.CachedAccount(""); got != "dana@example.com" {
-		t.Errorf("cached account = %q", got)
 	}
 }
 
@@ -490,7 +458,7 @@ func TestLogout_ServerEndsSession(t *testing.T) {
 	t.Cleanup(func() { mcpserver.SetOIDCProvider(nil) })
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
 		t.Fatal(err)
 	}
 	if r := defaultRemote(t); r.Session.LogoutURL != base+"/auth/logout" {

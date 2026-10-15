@@ -26,16 +26,14 @@ var loginOpenBrowser = openBrowser
 
 func newLoginCmd() *cobra.Command {
 	var server, token string
-	var device bool
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Sign this machine in to a shmem server, so memory syncs across machines",
 		Long: `Signs this machine in to your shmem account. Memory written here syncs
 to your account, and memory from your other signed-in machines syncs here.
 
-You sign in through your browser, which shmem opens. On a machine with
-no browser (over SSH, say), --device prints a URL and a code to enter in
-a browser anywhere. This machine then stays signed in, renewing its access as it
+You sign in through your browser, which shmem opens; the browser hands
+the result back to shmem on a local port. This machine then stays signed in, renewing its access as it
 goes, until you run ` + "`shmem logout`" + ` or your sign-in session ends at the
 server's identity provider (for example, if your account is deactivated).
 When it ends, memory keeps saving here and syncs after the next login.
@@ -48,16 +46,15 @@ uses a token the server's operator gave you.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			return runLogin(ctx, server, token, device)
+			return runLogin(ctx, server, token)
 		},
 	}
 	cmd.Flags().StringVar(&server, "remote", "", "Server MCP URL (default: this machine's remote, else "+login.DefaultServer+")")
 	cmd.Flags().StringVar(&token, "token", "", "Use a token from the server's operator instead of signing in")
-	cmd.Flags().BoolVar(&device, "device", false, "Sign in from another device's browser, by code (for SSH or a machine with no browser)")
 	return cmd
 }
 
-func runLogin(ctx context.Context, server, token string, device bool) error {
+func runLogin(ctx context.Context, server, token string) error {
 	store, err := remotes.Load()
 	if err != nil {
 		return err
@@ -83,16 +80,9 @@ func runLogin(ctx context.Context, server, token string, device bool) error {
 		if err != nil {
 			return err
 		}
-		var g *login.Grant
-		if device {
-			g, err = plan.SignInDevice(ctx, nil, func(p login.Prompt) {
-				fmt.Printf("To sign in, open   %s\nand enter code:    %s\n\nWaiting…\n", p.URL, p.Code)
-			})
-		} else {
-			g, err = plan.SignInBrowser(ctx, nil, loginOpenBrowser, func(u string) {
-				fmt.Printf("Signing in through your browser. If it didn't open, visit:\n  %s\n\nWaiting… (no browser on this machine? shmem login --device)\n", u)
-			})
-		}
+		g, err := plan.SignInBrowser(ctx, nil, loginOpenBrowser, func(u string) {
+			fmt.Printf("Signing in through your browser. If it didn't open, visit:\n  %s\n\nWaiting…\n", u)
+		})
 		if err != nil {
 			return err
 		}

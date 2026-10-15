@@ -36,11 +36,11 @@ func TestDiscover(t *testing.T) {
 		return map[string]any{
 			"/.well-known/oauth-protected-resource/mcp": map[string]any{"authorization_servers": []string{b + "/idp"}},
 			"/idp/.well-known/oauth-authorization-server": map[string]any{
-				"issuer":                        b + "/idp",
-				"device_authorization_endpoint": b + "/idp/device",
-				"token_endpoint":                b + "/idp/token",
-				"revocation_endpoint":           b + "/idp/revoke",
-				"scopes_supported":              []string{"openid", "email", "offline_access"},
+				"issuer":                 b + "/idp",
+				"authorization_endpoint": b + "/idp/authorize",
+				"token_endpoint":         b + "/idp/token",
+				"revocation_endpoint":    b + "/idp/revoke",
+				"scopes_supported":       []string{"openid", "email", "offline_access"},
 			},
 		}
 	})
@@ -49,7 +49,7 @@ func TestDiscover(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Plan{MCPURL: base + "/mcp", Origin: base, Issuer: base + "/idp",
-		DeviceAuthURL: base + "/idp/device", TokenURL: base + "/idp/token", RevokeURL: base + "/idp/revoke",
+		AuthURL: base + "/idp/authorize", TokenURL: base + "/idp/token", RevokeURL: base + "/idp/revoke",
 		ClientID: base + "/oauth/shmem-cli.json", Scopes: []string{"openid", "email", "profile", "offline_access"}}
 	if !reflect.DeepEqual(*p, want) {
 		t.Errorf("Discover = %+v\nwant       %+v", *p, want)
@@ -80,7 +80,7 @@ func TestDiscover_Failures(t *testing.T) {
 	base := stub(t, func(b string) map[string]any {
 		return map[string]any{
 			"/.well-known/oauth-protected-resource":   map[string]any{"authorization_servers": []string{b}},
-			"/.well-known/oauth-authorization-server": map[string]any{"issuer": "https://evil.example.com", "device_authorization_endpoint": b + "/d", "token_endpoint": b + "/t"},
+			"/.well-known/oauth-authorization-server": map[string]any{"issuer": "https://evil.example.com", "authorization_endpoint": b + "/a", "token_endpoint": b + "/t"},
 		}
 	})
 	if _, err := Discover(context.Background(), nil, base+"/mcp"); err == nil {
@@ -153,7 +153,7 @@ func TestDiscover_RequiresHTTPS(t *testing.T) {
 // for that, and the client ID derives from it.
 func TestDiscover_UsesServerResource(t *testing.T) {
 	base := stub(t, func(b string) map[string]any {
-		as := map[string]any{"issuer": b, "device_authorization_endpoint": b + "/d", "token_endpoint": b + "/t"}
+		as := map[string]any{"issuer": b, "authorization_endpoint": b + "/a", "token_endpoint": b + "/t"}
 		return map[string]any{
 			"/.well-known/oauth-protected-resource":   map[string]any{"resource": b + "/mcp", "authorization_servers": []string{b}},
 			"/.well-known/oauth-authorization-server": as,
@@ -207,11 +207,8 @@ func TestDiscover_ServerCLIConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.ClientID != "cli-app" || p.LogoutURL != base+"/auth/logout" || p.AuthURL != base+"/a" || p.DeviceAuthURL != "" {
+	if p.ClientID != "cli-app" || p.LogoutURL != base+"/auth/logout" || p.AuthURL != base+"/a" {
 		t.Errorf("plan = %+v", p)
-	}
-	if _, err := p.SignInDevice(context.Background(), nil, func(Prompt) {}); !errors.Is(err, ErrNoDeviceGrant) {
-		t.Errorf("device sign-in without a device endpoint: %v", err)
 	}
 
 	other := stub(t, docs("https://elsewhere.example.com/auth/logout"))
