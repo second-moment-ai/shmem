@@ -242,3 +242,38 @@ func TestHTTPAuth_CLIConfigAndLogout(t *testing.T) {
 		t.Errorf("logout with the standard provider: %d, want 501", got)
 	}
 }
+
+// Behind a reverse proxy on the same host, requests arrive on loopback
+// with the public Host header. A server that requires a token accepts
+// them; an open server keeps refusing them (DNS-rebinding protection).
+func TestHTTPAuth_ProxiedHost(t *testing.T) {
+	send := func(srv *httptest.Server, token string) int {
+		body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(body))
+		req.Host = "shmem.example.com"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	authed, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	if got := send(authed, "sk-carol"); got != http.StatusOK {
+		t.Errorf("authenticated server, proxied Host: %d, want 200", got)
+	}
+	if got := send(authed, ""); got != http.StatusUnauthorized {
+		t.Errorf("authenticated server, proxied Host, no token: %d, want 401", got)
+	}
+
+	open, _ := authHTTPServer(t, nil, nil)
+	if got := send(open, ""); got != http.StatusForbidden {
+		t.Errorf("open server, proxied Host: %d, want 403 (rebinding protection kept)", got)
+	}
+}

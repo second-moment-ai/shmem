@@ -921,6 +921,8 @@ The keys file is always `keys.json` in the root; `SHMEM_KEYS_FILE` is no longer 
 
 If any auth is configured but none of it loads (for example, an unreadable `keys.json` and no other provider), the server refuses every request rather than run unauthenticated.
 
+Behind a reverse proxy on the same host (TLS termination forwarding to `127.0.0.1:8705`), requests reach `shmem-mcp` on loopback carrying your public `Host` header. With auth configured that is accepted. A server running without auth refuses such requests (403, `invalid Host header`), as protection against DNS rebinding: put auth on it, or have the proxy send `Host: 127.0.0.1:8705` upstream.
+
 **Per-user login (OIDC)**: set `SHMEM_OAUTH_ISSUER` and `shmem-mcp` also accepts OAuth access tokens from that OpenID Connect provider, so MCP clients that support OAuth (such as Claude Desktop connectors) can log each person in as themselves. The provider runs the login; `shmem-mcp` validates the token's signature, issuer, audience, and expiry, and takes the caller's verified email from the token or the provider's userinfo endpoint. SAML identity providers work through any OIDC broker in front of them.
 
 ```bash
