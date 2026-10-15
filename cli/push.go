@@ -95,7 +95,7 @@ Local DB is never modified — push is purely additive on the remote.`,
 // Exit semantics (v0.2.4): distinguishes clean-partial-drain (deadline
 // hit, 0 failures, some skipped) from hard failure (any failed delivery
 // or non-deadline error). Pre-v0.2.4 the deadline-hit case returned
-// ctx.Err nonzero even when failed=0 — Jon's bug report called this
+// ctx.Err nonzero even when failed=0, which a bug report called
 // out as confusing: "Pushed: sent=283 failed=0 skipped=757; Error:
 // context deadline exceeded" looks alarming but is expected partial
 // progress that re-running drains. Now: failed=0 + deadline → exit 0

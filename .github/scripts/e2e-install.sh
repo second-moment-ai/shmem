@@ -51,7 +51,7 @@ else
 fi
 
 # ------------------------------------------------- store permissions (#327)
-# David Beyer found the fact DB created world-readable 0644 while the docs
+# The fact DB was once created world-readable 0644 while the docs
 # promised 0600 — SQLite honours umask and nothing chmod'd. Fixed in PR #338.
 # Asserted here so it cannot regress silently.
 echo ""
@@ -94,8 +94,8 @@ fi
 
 # --------------------------------------------------- host wiring (install)
 # `shmem install --auto` is the step that makes capture happen at all. If it
-# silently no-ops, every later session looks fine and records nothing — the
-# shape of Diego's two-month silent failure.
+# silently no-ops, every later session looks fine and records nothing — a
+# failure that once went unnoticed for two months.
 echo ""
 echo "--- Host wiring: shmem install --for claude-code ---"
 mkdir -p "$HOME/.claude"
@@ -123,8 +123,8 @@ fi
 
 # ------------------------------------------------------- historical import
 # A new user's first impression is whether their existing history shows up.
-# Joshua Haas's first answers were literally empty because import discarded
-# context; Jon's were empty because they landed in a different project DB.
+# Early users' first answers came back empty, once because import discarded
+# context and once because the facts landed in a different project DB.
 echo ""
 echo "--- Historical import: claude-code transcripts ---"
 proj="$HOME/.claude/projects/-home-e2e-demo"

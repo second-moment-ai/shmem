@@ -80,7 +80,7 @@ func TestLogAuthFailure_NeverLogsTheToken(t *testing.T) {
 	resetAuthFailureLogger(t)
 	buf := captureLog(t)
 
-	const secret = "sk-diego-supersecret-value-9f3a"
+	const secret = "sk-carol-supersecret-value-9f3a"
 	logAuthFailure(req(t), secret, ErrInvalidToken)
 
 	got := buf.String()
@@ -129,7 +129,7 @@ func TestLogAuthFailure_FirstIsImmediateThenRateLimited(t *testing.T) {
 // The SDK adapter must actually call the logger — the helper being
 // correct is worth nothing if the rejection path doesn't reach it.
 func TestTokenVerifier_LogsOnRejection(t *testing.T) {
-	v := TokenVerifier(StaticKey("right-key", Identity{User: "diego"}))
+	v := TokenVerifier(StaticKey("right-key", Identity{User: "carol"}))
 
 	t.Run("rejection logs", func(t *testing.T) {
 		resetAuthFailureLogger(t)
