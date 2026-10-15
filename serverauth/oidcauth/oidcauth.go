@@ -392,12 +392,10 @@ func (v *Verifier) ClientMetadataHandler() http.Handler {
 		"client_id":   v.ClientID(),
 		"client_name": "shmem",
 		"client_uri":  "https://github.com/second-moment-ai/shmem",
-		// The CLI signs in through the browser with a loopback
-		// redirect (RFC 8252: any port on 127.0.0.1), or with the
-		// device authorization grant (RFC 8628) where no browser can
-		// reach it. It keeps no secret, and stays signed in by
-		// refreshing the access token.
-		"grant_types":                []string{"authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
+		// The CLI signs in through the browser with a loopback redirect
+		// (RFC 8252: any port on 127.0.0.1). It keeps no secret, and
+		// stays signed in by refreshing the access token.
+		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"redirect_uris":              []string{LoopbackRedirect},
 		"token_endpoint_auth_method": "none",

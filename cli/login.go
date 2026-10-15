@@ -32,8 +32,8 @@ func newLoginCmd() *cobra.Command {
 		Long: `Signs this machine in to your shmem account. Memory written here syncs
 to your account, and memory from your other signed-in machines syncs here.
 
-You approve the sign-in in a browser, on any device: shmem prints a URL
-and a code. This machine then stays signed in, renewing its access as it
+You sign in through your browser, which shmem opens; the browser hands
+the result back to shmem on a local port. This machine then stays signed in, renewing its access as it
 goes, until you run ` + "`shmem logout`" + ` or your sign-in session ends at the
 server's identity provider (for example, if your account is deactivated).
 When it ends, memory keeps saving here and syncs after the next login.
@@ -80,13 +80,8 @@ func runLogin(ctx context.Context, server, token string) error {
 		if err != nil {
 			return err
 		}
-		g, err := plan.SignIn(ctx, nil, func(p login.Prompt) {
-			fmt.Printf("To sign in, open   %s\nand enter code:    %s\n\nWaiting…\n", p.URL, p.Code)
-			open := p.URLWithCode
-			if open == "" {
-				open = p.URL
-			}
-			_ = loginOpenBrowser(open) // best effort; the URL is printed above
+		g, err := plan.SignInBrowser(ctx, nil, loginOpenBrowser, func(u string) {
+			fmt.Printf("Signing in through your browser. If it didn't open, visit:\n  %s\n\nWaiting…\n", u)
 		})
 		if err != nil {
 			return err
@@ -98,6 +93,7 @@ func runLogin(ctx context.Context, server, token string) error {
 		next.Session = &remotes.Session{
 			TokenURL:     plan.TokenURL,
 			RevokeURL:    plan.RevokeURL,
+			LogoutURL:    plan.LogoutURL,
 			ClientID:     plan.ClientID,
 			Resource:     plan.MCPURL,
 			RefreshToken: g.RefreshToken,
@@ -206,16 +202,53 @@ func runLogout(ctx context.Context) error {
 	return nil
 }
 
-// endSession revokes a sign-in session this machine no longer uses, at
-// its identity provider. It warns rather than fails: the local copy is
-// being discarded either way, and a provider without a revocation
-// endpoint ends the session when it expires.
+// endSession ends a sign-in session this machine no longer uses: it
+// asks the server to end it at the identity provider, or, where the
+// server can't, revokes the refresh token itself (RFC 7009). It warns
+// rather than fails: the local copy is being discarded either way, and
+// otherwise the session ends when it expires.
 func endSession(ctx context.Context, r remotes.Remote) {
 	s := r.Session
-	if s == nil || s.RevokeURL == "" || s.RefreshToken == "" {
+	if s == nil || s.RefreshToken == "" {
 		return
 	}
-	if err := login.Revoke(ctx, nil, s.RevokeURL, s.ClientID, s.RefreshToken); err != nil {
+	refresh := s.RefreshToken
+	if s.LogoutURL != "" {
+		// The logout call needs a current access token. r may no
+		// longer be in remotes.json, so a stale one is refreshed here
+		// rather than through Remote.Bearer, and the refresh token
+		// that replaces the spent one is what any revocation below
+		// must name.
+		access := r.Token
+		if time.Until(s.Expiry) < time.Minute {
+			g, err := login.Refresh(ctx, nil, s.TokenURL, s.ClientID, s.Resource, refresh)
+			switch {
+			case errors.Is(err, login.ErrSessionEnded):
+				return // nothing left to end
+			case err != nil:
+				// No token to log out with; revoking (below) needs none.
+				access = ""
+			default:
+				access = g.AccessToken
+				if g.RefreshToken != "" {
+					refresh = g.RefreshToken
+				}
+			}
+		}
+		if access != "" {
+			err := login.Logout(ctx, nil, s.LogoutURL, access)
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, login.ErrNotSupported) {
+				fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+			}
+		}
+	}
+	if s.RevokeURL == "" {
+		return
+	}
+	if err := login.Revoke(ctx, nil, s.RevokeURL, s.ClientID, refresh); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %v\nThe session ends when it expires at the identity provider.\n", err)
 	}
 }

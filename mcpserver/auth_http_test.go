@@ -166,7 +166,7 @@ func TestHTTPAuth_ClientMetadata(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&doc)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || doc.ClientID != "https://memory.example.com/oauth/shmem-cli.json" ||
-		strings.Join(doc.GrantTypes, " ") != "authorization_code urn:ietf:params:oauth:grant-type:device_code refresh_token" ||
+		strings.Join(doc.GrantTypes, " ") != "authorization_code refresh_token" ||
 		doc.AuthMethod != "none" {
 		t.Errorf("client metadata: status %d, %+v", resp.StatusCode, doc)
 	}
