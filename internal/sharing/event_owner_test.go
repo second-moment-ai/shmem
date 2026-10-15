@@ -36,13 +36,13 @@ func stageHostedRoot(t *testing.T, account string) string {
 // drifted fact (writer-is-owner with the device stamp).
 func TestStampEventOwnerUsesCachedAccount(t *testing.T) {
 	stageHostedRoot(t, "dan@example.com")
-	p := Publisher{ActorUser: "dhaas@dan-mbp", ActorAgent: "test"}
+	p := Publisher{ActorUser: "dan@laptop", ActorAgent: "test"}
 
 	ev := p.stampEventOwner(p.buildEventFact("share", []string{"a", "b"}))
 	if ev.OwnerUser != "dan@example.com" {
 		t.Fatalf("local event fact owner = %q, want the cached account dan@example.com", ev.OwnerUser)
 	}
-	if ev.CallerUser != "dhaas@dan-mbp" {
+	if ev.CallerUser != "dan@laptop" {
 		t.Fatalf("event fact caller = %q — the device stamp must be preserved", ev.CallerUser)
 	}
 }
@@ -53,7 +53,7 @@ func TestStampEventOwnerUsesCachedAccount(t *testing.T) {
 // someone else's fact and fail the server's self-attribution check.
 func TestBuildEventFactLeavesWireOwnerEmpty(t *testing.T) {
 	stageHostedRoot(t, "dan@example.com")
-	p := Publisher{ActorUser: "dhaas@dan-mbp", ActorAgent: "test"}
+	p := Publisher{ActorUser: "dan@laptop", ActorAgent: "test"}
 
 	if f := p.buildEventFact("share", []string{"a"}); f.OwnerUser != "" {
 		t.Fatalf("wire event fact owner = %q, want empty (canonicalized at push time)", f.OwnerUser)
@@ -64,7 +64,7 @@ func TestStampEventOwnerLocalOnlyKeepsWriterIsOwner(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
 	t.Setenv("HOME", root)
-	p := Publisher{ActorUser: "dhaas@dan-mbp", ActorAgent: "test"}
+	p := Publisher{ActorUser: "dan@laptop", ActorAgent: "test"}
 
 	if ev := p.stampEventOwner(p.buildEventFact("unshare", []string{"a"})); ev.OwnerUser != "" {
 		t.Fatalf("event fact owner = %q, want empty (store falls back to writer-is-owner)", ev.OwnerUser)
