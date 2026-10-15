@@ -60,6 +60,26 @@ func TestClassifyHTTP(t *testing.T) {
 			want:   KindModelNotFound,
 		},
 		{
+			// The literal Anthropic payload for sending `temperature` to a
+			// model family that has deprecated it. It collides with the
+			// "deprecated" model marker, and before the parameter check ran
+			// first it was diagnosed as a retired model — a "no such model"
+			// headline and a list of replacements, for a live model whose
+			// only problem was a field shmem should not have sent.
+			name:   "deprecated parameter 400 is not a dead model",
+			status: 400,
+			body:   `{"type":"error","error":{"type":"invalid_request_error","message":"` + "`temperature`" + ` is deprecated for this model."}}`,
+			want:   KindBadRequest,
+		},
+		{
+			// Same complaint without the backticks, since the formatting is
+			// not contract.
+			name:   "deprecated parameter without backticks",
+			status: 400,
+			body:   `{"error":{"message":"temperature is deprecated for this model."}}`,
+			want:   KindBadRequest,
+		},
+		{
 			name:   "unsupported parameter 400 is not a model problem",
 			status: 400,
 			body:   `{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`,
@@ -342,5 +362,37 @@ func TestRankAlternatives_PrefersShmemDefault(t *testing.T) {
 	got = rankAlternatives("gpt-5.3-chat-latest", live, 3, "gpt-9.9-unicorn")
 	if indexOf(got, "gpt-9.9-unicorn") >= 0 {
 		t.Errorf("must not suggest a model absent from the live list: %v", got)
+	}
+}
+
+// A deprecated-parameter 400 must not render as a dead model. The whole
+// point of classifying it apart is the text the user actually reads: the
+// old diagnosis led with "no such model" and offered replacements, which
+// sends someone to change a setting that was never wrong. The model id is
+// live and correctly configured, and the remediation has to say so.
+func TestProviderError_DeprecatedParamDoesNotReadAsDeadModel(t *testing.T) {
+	detail := "`temperature` is deprecated for this model."
+	pe := &ProviderError{
+		Provider: "anthropic",
+		Model:    "claude-haiku-5-5",
+		Kind:     classifyHTTP(400, `{"error":{"message":"`+detail+`"}}`),
+		Status:   400,
+		Detail:   detail,
+	}
+	if pe.Kind != KindBadRequest {
+		t.Fatalf("Kind = %q, want %q", pe.Kind, KindBadRequest)
+	}
+
+	got := pe.Error()
+	for _, unwanted := range []string{"no such model", "has been retired", "no access to it"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("Error() contains %q — reads as a dead model:\n%s", unwanted, got)
+		}
+	}
+	if !strings.Contains(got, "shmem bug") {
+		t.Errorf("Error() does not name this as a shmem bug:\n%s", got)
+	}
+	if !strings.Contains(got, "claude-haiku-5-5") {
+		t.Errorf("Error() omits the model id:\n%s", got)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -211,6 +212,16 @@ func (e *ProviderError) remediation() []string {
 		if e.Provider == "ollama" {
 			out = append(out, "fix: is Ollama running? Try `ollama serve`, or set SHMEM_QA_PROVIDER=mock for keyword-only mode")
 		}
+	case KindBadRequest:
+		// The parameter-deprecation case is shmem's bug, not the user's:
+		// the model is live and correctly configured, and nothing they can
+		// change in their own env fixes it. Say so, so the error does not
+		// read as another "pick a different model".
+		if paramDeprecatedRe.MatchString(strings.ToLower(e.Detail)) {
+			out = append(out,
+				fmt.Sprintf("%s is a live, valid model — it just no longer accepts a request parameter shmem sends, so this is a shmem bug rather than a problem with your config", e.Model),
+				"fix: upgrade shmem (`shmem upgrade`); if it persists on the latest version, please report it with the detail line below")
+		}
 	}
 	return out
 }
@@ -297,6 +308,24 @@ var modelNotFoundMarkers = []string{
 	"has been retired",
 }
 
+// paramDeprecatedRe matches a provider complaint about a deprecated request
+// *parameter*, as opposed to a deprecated model.
+//
+// These collide on the word "deprecated", which modelNotFoundMarkers matches
+// because retired models are frequently retired into a 400 rather than a 404.
+// Anthropic's newest model families reject an explicit `temperature` with
+// "`temperature` is deprecated for this model." — a request-shape problem on
+// a perfectly live model. Classified as a dead model, that produced a
+// confidently wrong diagnosis: a "no such model" headline, a live model-list
+// probe, and a remediation telling the user to switch models, with the real
+// cause visible only in the trailing detail line.
+//
+// The discriminator is that the subject of "is deprecated" is a parameter we
+// send, so the pattern requires one to be named. "The model gpt-old is
+// deprecated and no longer supported" names none and still reads as a dead
+// model. Backticks are optional because they are formatting, not contract.
+var paramDeprecatedRe = regexp.MustCompile("`?\\b(temperature|top_p|top_k)\\b`? is deprecated")
+
 // classifyHTTP maps an HTTP status + response body to an ErrKind.
 //
 // Status alone is not enough: a 404 is a dead model when the body talks
@@ -336,6 +365,13 @@ func classifyHTTP(status int, body string) ErrKind {
 		}
 		return KindRateLimit
 	case status == 400 || status == 422:
+		// A deprecated *parameter* is not a deprecated model, and the two
+		// share the word. This has to come first: the model markers would
+		// otherwise claim the temperature complaint and diagnose a live
+		// model as retired.
+		if paramDeprecatedRe.MatchString(lower) {
+			return KindBadRequest
+		}
 		// Deprecated models are frequently retired *into* a 400 rather
 		// than a 404, so check the model markers before giving up.
 		if mentionsModel {
