@@ -156,10 +156,71 @@ func buildDBForItem(t *testing.T, item longMemEvalItem, tmpDir string) (*db.Memo
 	return memDB, factCount, buildDuration
 }
 
+// typeBudgets is the per-question-type retrieval budget, calibrated as the
+// smallest k at which 95% of that type's questions have ALL their gold
+// evidence inside the budget (measured over the full 500 on the long-haystack
+// corpus; see benchmarks/results/retrieval_500/).
+//
+// A flat budget is wrong in both directions at once. single-session-user
+// reaches full coverage at 8 facts, so 50 is six times what it needs, while
+// multi-session needs 107 and at 50 is missing evidence on one question in
+// seven before the reader ever sees it. Values carry a small margin over the
+// measured requirement.
+var typeBudgets = map[string]int{
+	"single-session-user":       15,
+	"knowledge-update":          25,
+	"single-session-assistant":  30,
+	"temporal-reasoning":        85,
+	"single-session-preference": 100,
+	"multi-session":             110,
+}
+
+// leanTypeBudgets trades evidence coverage for context size on purpose.
+//
+// typeBudgets maximises accuracy and costs ~5x fewer tokens than the whole
+// transcript. The token multiple is the product claim, so the question this
+// table answers is whether an ASYMMETRIC cut beats a flat one at equal cost:
+// the four cheap types stay at their measured coverage floor, while the two
+// expensive ones (temporal-reasoning and multi-session, 53% of the corpus
+// between them) are cut well below theirs. If accuracy holds up better here
+// than at a flat budget of comparable size, allocation is worth more than
+// volume and the product should ship a per-shape table rather than one number.
+var leanTypeBudgets = map[string]int{
+	"single-session-user":       8,
+	"knowledge-update":          19,
+	"single-session-assistant":  26,
+	"temporal-reasoning":        45,
+	"single-session-preference": 40,
+	"multi-session":             55,
+}
+
+// budgetForItem picks the retrieval budget. SHMEM_BENCH_TYPE_BUDGETS=1 selects
+// the accuracy-calibrated per-type table and =lean the cost-calibrated one;
+// otherwise the caller's flat budget stands.
+//
+// This keys off the benchmark's own question-type label rather than shmem's
+// classifier on purpose: it isolates whether the BUDGET hypothesis holds from
+// whether the classifier assigns the right shape, which are separate questions
+// with separate fixes.
+func budgetForItem(item longMemEvalItem, maxFacts int) int {
+	table := typeBudgets
+	switch os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") {
+	case "1":
+	case "lean":
+		table = leanTypeBudgets
+	default:
+		return maxFacts
+	}
+	if b, ok := table[item.QuestionType]; ok {
+		return b
+	}
+	return maxFacts
+}
+
 func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (lmeResult, types.RecallResult) {
 	// For small haystacks, retrieve ALL facts (matching Python behavior)
 	storeLen, _ := memDB.Len()
-	effectiveMax := maxFacts
+	effectiveMax := budgetForItem(item, maxFacts)
 	if storeLen <= 200 && storeLen > effectiveMax {
 		effectiveMax = storeLen
 	}

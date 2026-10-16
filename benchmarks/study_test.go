@@ -331,6 +331,13 @@ func loadExistingResults(path string) map[string]StudyQuestionResult {
 // --- Main study test ---
 
 func TestLongMemEvalStudy(t *testing.T) {
+	// A study arm costs real money, so prove the retrieval configuration is
+	// the one being claimed BEFORE spending it. A missing API key makes the
+	// embedder nil and shmem falls back to keyword-only, which would quietly
+	// bill a full run for a duplicate of the baseline arm.
+	requireWorkingEmbedder(t)
+	t.Logf("Score combination: %s", benchMemoryConfig().ScoreCombination)
+
 	// Load config
 	configPath := os.Getenv("STUDY_CONFIG")
 	if configPath == "" {
@@ -364,6 +371,37 @@ func TestLongMemEvalStudy(t *testing.T) {
 
 	// Load dataset
 	items := loadLongMemEval(t)
+
+	// LONGMEMEVAL_ID_FILE restricts the run to an explicit list of question
+	// ids, one per line. A prompt change needs a tight loop against the
+	// questions it targets plus a control group, and paying for all 500 to see
+	// 30 of them makes iteration cost more than it informs. Results stay
+	// comparable because the ids are scored against the same questions from a
+	// previous full run.
+	if idFile := os.Getenv("LONGMEMEVAL_ID_FILE"); idFile != "" {
+		raw, err := os.ReadFile(idFile)
+		if err != nil {
+			t.Fatalf("LONGMEMEVAL_ID_FILE %s: %v", idFile, err)
+		}
+		want := make(map[string]bool)
+		for _, line := range strings.Split(string(raw), "\n") {
+			if id := strings.TrimSpace(line); id != "" {
+				want[id] = true
+			}
+		}
+		filtered := make([]longMemEvalItem, 0, len(want))
+		for _, item := range items {
+			if want[item.QuestionID] {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) != len(want) {
+			t.Fatalf("LONGMEMEVAL_ID_FILE listed %d ids but only %d matched the corpus", len(want), len(filtered))
+		}
+		items = filtered
+		t.Logf("LONGMEMEVAL_ID_FILE: restricted to %d questions", len(items))
+	}
+
 	if cfg.MaxQuestions > 0 && cfg.MaxQuestions < len(items) {
 		if cfg.Stratified {
 			items = stratifiedSample(items, cfg.MaxQuestions)
