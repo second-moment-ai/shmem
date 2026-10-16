@@ -31,7 +31,7 @@ The 14 affected questions are `0862e8bf`, `118b2229`, `2ebe6c90`, `370a8ff4`,
 `4f54b7c9`, `5025383b`, `60472f9c`, `6d550036`, `a2f3aa27`, `ad7109d1`,
 `gpt4_7abb270c`, `gpt4_d12ceb0e`, `gpt4_d31cdae3`, `gpt4_d6585ce8`.
 
-## What that is worth
+## What that is worth: 0.6 points
 
 Retrieval was run over both corpora for those 14 questions at a budget of 50.
 The retrieved fact sets differ — 24 to 48 of 50 facts shared, since the extra
@@ -39,7 +39,27 @@ distractors compete for budget — but **gold-evidence recall is identical on
 all 14**, including the one question that scores 0.75 under both. Every answer
 session retrieved from one corpus is retrieved from the other.
 
-So the evidence reaching the reader did not change, on 14 of 500 questions,
-with the rest of the corpus identical. The arms below are read as measured.
-Anything published from them should name the corpus, and anything new should
-be run against upstream bytes, which is now the default.
+That is not sufficient, and assuming it was would have been wrong. Identical
+evidence does not imply an identical answer, because the reader also sees the
+distractors that came with it. Running the 14 end to end, per-type budgets,
+Opus 5 reader, Sonnet 5 judge, three replicates each:
+
+    locally modified corpus   11/14   (78.6%, all three replicates)
+    upstream corpus            8/14   (57.1%, all three replicates)
+
+Every question is stable across replicates within an arm, and the same three
+questions flip between arms every time: `4f54b7c9` (multi-session),
+`ad7109d1` (single-session-user), `gpt4_d6585ce8` (temporal-reasoning). All
+three have gold recall 1.00 under BOTH corpora — the reader had the evidence
+and missed anyway, because the surrounding distractors changed.
+
+The pipeline is therefore deterministic here, and the other 486 questions have
+byte-identical inputs, so the correction substitutes directly:
+
+    per-type budgets, modified corpus   471/500   94.2%
+    per-type budgets, upstream corpus   468/500   93.6%
+
+**Treat 93.6% as the per-type number.** The other arms in this directory are
+subject to the same correction of up to three questions and have not been
+re-measured; their relative ordering is unaffected, since the 14 questions are
+common to every arm.
