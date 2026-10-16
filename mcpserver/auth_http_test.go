@@ -277,3 +277,27 @@ func TestHTTPAuth_ProxiedHost(t *testing.T) {
 		t.Errorf("open server, proxied Host: %d, want 403 (rebinding protection kept)", got)
 	}
 }
+
+// /health names a non-standard build when one is set, and omits the
+// field for the standard build.
+func TestHealthBuild(t *testing.T) {
+	get := func() map[string]string {
+		srv, _ := authHTTPServer(t, nil, nil)
+		resp, err := http.Get(srv.URL + "/health")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var h map[string]string
+		json.NewDecoder(resp.Body).Decode(&h)
+		return h
+	}
+	if h := get(); h["status"] != "ok" || h["version"] != "test" || h["build"] != "" {
+		t.Errorf("standard build: %v", h)
+	}
+	SetBuild("hosted-abc1234")
+	t.Cleanup(func() { build.Store(nil) })
+	if h := get(); h["build"] != "hosted-abc1234" || h["version"] != "test" {
+		t.Errorf("named build: %v", h)
+	}
+}
