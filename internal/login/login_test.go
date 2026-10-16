@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -35,11 +36,11 @@ func TestDiscover(t *testing.T) {
 		return map[string]any{
 			"/.well-known/oauth-protected-resource/mcp": map[string]any{"authorization_servers": []string{b + "/idp"}},
 			"/idp/.well-known/oauth-authorization-server": map[string]any{
-				"issuer":                        b + "/idp",
-				"device_authorization_endpoint": b + "/idp/device",
-				"token_endpoint":                b + "/idp/token",
-				"revocation_endpoint":           b + "/idp/revoke",
-				"scopes_supported":              []string{"openid", "email", "offline_access"},
+				"issuer":                 b + "/idp",
+				"authorization_endpoint": b + "/idp/authorize",
+				"token_endpoint":         b + "/idp/token",
+				"revocation_endpoint":    b + "/idp/revoke",
+				"scopes_supported":       []string{"openid", "email", "offline_access"},
 			},
 		}
 	})
@@ -48,7 +49,7 @@ func TestDiscover(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Plan{MCPURL: base + "/mcp", Origin: base, Issuer: base + "/idp",
-		DeviceAuthURL: base + "/idp/device", TokenURL: base + "/idp/token", RevokeURL: base + "/idp/revoke",
+		AuthURL: base + "/idp/authorize", TokenURL: base + "/idp/token", RevokeURL: base + "/idp/revoke",
 		ClientID: base + "/oauth/shmem-cli.json", Scopes: []string{"openid", "email", "profile", "offline_access"}}
 	if !reflect.DeepEqual(*p, want) {
 		t.Errorf("Discover = %+v\nwant       %+v", *p, want)
@@ -61,12 +62,12 @@ func TestDiscover_Failures(t *testing.T) {
 		want error
 	}{
 		"no resource metadata": {func(string) map[string]any { return nil }, ErrNoSignIn},
-		"no device endpoint": {func(b string) map[string]any {
+		"no sign-in endpoint": {func(b string) map[string]any {
 			return map[string]any{
 				"/.well-known/oauth-protected-resource": map[string]any{"authorization_servers": []string{b}},
 				"/.well-known/openid-configuration":     map[string]any{"issuer": b, "token_endpoint": b + "/token"},
 			}
-		}, ErrNoDeviceGrant},
+		}, ErrNoSignInFlow},
 	} {
 		base := stub(t, tc.docs)
 		if _, err := Discover(context.Background(), nil, base+"/mcp"); !errors.Is(err, tc.want) {
@@ -79,7 +80,7 @@ func TestDiscover_Failures(t *testing.T) {
 	base := stub(t, func(b string) map[string]any {
 		return map[string]any{
 			"/.well-known/oauth-protected-resource":   map[string]any{"authorization_servers": []string{b}},
-			"/.well-known/oauth-authorization-server": map[string]any{"issuer": "https://evil.example.com", "device_authorization_endpoint": b + "/d", "token_endpoint": b + "/t"},
+			"/.well-known/oauth-authorization-server": map[string]any{"issuer": "https://evil.example.com", "authorization_endpoint": b + "/a", "token_endpoint": b + "/t"},
 		}
 	})
 	if _, err := Discover(context.Background(), nil, base+"/mcp"); err == nil {
@@ -152,7 +153,7 @@ func TestDiscover_RequiresHTTPS(t *testing.T) {
 // for that, and the client ID derives from it.
 func TestDiscover_UsesServerResource(t *testing.T) {
 	base := stub(t, func(b string) map[string]any {
-		as := map[string]any{"issuer": b, "device_authorization_endpoint": b + "/d", "token_endpoint": b + "/t"}
+		as := map[string]any{"issuer": b, "authorization_endpoint": b + "/a", "token_endpoint": b + "/t"}
 		return map[string]any{
 			"/.well-known/oauth-protected-resource":   map[string]any{"resource": b + "/mcp", "authorization_servers": []string{b}},
 			"/.well-known/oauth-authorization-server": as,
@@ -182,5 +183,88 @@ func TestExpiryClamped(t *testing.T) {
 	}
 	if e := clampExpiry(time.Time{}); time.Until(e) > defaultTTL || time.Until(e) <= 0 {
 		t.Errorf("zero expiry → %v", e)
+	}
+}
+
+// The server's sign-in config picks the client and the logout endpoint;
+// a logout endpoint on another host is refused, since it gets this
+// machine's token.
+func TestDiscover_ServerCLIConfig(t *testing.T) {
+	docs := func(logout string) func(b string) map[string]any {
+		return func(b string) map[string]any {
+			if logout == "self" {
+				logout = b + "/auth/logout"
+			}
+			return map[string]any{
+				"/.well-known/oauth-protected-resource":   map[string]any{"authorization_servers": []string{b}},
+				"/.well-known/oauth-authorization-server": map[string]any{"issuer": b, "authorization_endpoint": b + "/a", "token_endpoint": b + "/t"},
+				"/auth/cli": map[string]any{"client_id": "cli-app", "logout_endpoint": logout},
+			}
+		}
+	}
+	base := stub(t, docs("self"))
+	p, err := Discover(context.Background(), nil, base+"/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ClientID != "cli-app" || p.LogoutURL != base+"/auth/logout" || p.AuthURL != base+"/a" {
+		t.Errorf("plan = %+v", p)
+	}
+
+	other := stub(t, docs("https://elsewhere.example.com/auth/logout"))
+	if _, err := Discover(context.Background(), nil, other+"/mcp"); err == nil {
+		t.Error("logout endpoint on another host accepted")
+	}
+}
+
+// A redirect with the wrong state is ignored (it isn't this sign-in's),
+// and a provider error ends the sign-in with that error.
+func TestSignInBrowser_Callback(t *testing.T) {
+	p := &Plan{AuthURL: "https://idp.example.com/authorize", TokenURL: "https://idp.example.com/token", ClientID: "c", MCPURL: "https://m.example.com/mcp"}
+	open := func(raw string) error {
+		u, _ := url.Parse(raw)
+		q := u.Query()
+		cb := q.Get("redirect_uri")
+		go func() {
+			if r, err := http.Get(cb + "?state=forged&code=stolen"); err == nil {
+				r.Body.Close()
+			}
+			if r, err := http.Get(cb + "?state=" + url.QueryEscape(q.Get("state")) + "&error=access_denied"); err == nil {
+				r.Body.Close()
+			}
+		}()
+		return nil
+	}
+	_, err := p.SignInBrowser(context.Background(), nil, open, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "access_denied") {
+		t.Errorf("err = %v, want the provider's access_denied", err)
+	}
+}
+
+// /auth/cli is optional: a server that fails to serve it still gets
+// the standard client, rather than failing sign-in.
+func TestDiscover_CLIConfigUnavailable(t *testing.T) {
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			json.NewEncoder(w).Encode(map[string]any{"authorization_servers": []string{base}})
+		case "/.well-known/oauth-authorization-server":
+			json.NewEncoder(w).Encode(map[string]any{"issuer": base, "authorization_endpoint": base + "/a", "token_endpoint": base + "/t"})
+		case "/auth/cli":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	base = srv.URL
+	p, err := Discover(context.Background(), nil, base+"/mcp")
+	if err != nil {
+		t.Fatalf("Discover with a failing /auth/cli: %v", err)
+	}
+	if p.ClientID != base+"/oauth/shmem-cli.json" || p.LogoutURL != "" {
+		t.Errorf("plan = %+v; want the standard client", p)
 	}
 }

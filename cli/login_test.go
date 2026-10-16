@@ -18,6 +18,7 @@ import (
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
 )
 
@@ -33,7 +34,16 @@ func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.En
 	t.Setenv("SHMEM_TELEMETRY", "off")
 	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
 	t.Setenv("SHMEM_OAUTH_ISSUER", "")
-	loginOpenBrowser = func(string) error { return nil }
+	// The "browser" follows the sign-in URL: the test issuer approves it
+	// as whoever approveWhenAsked named and redirects to the CLI.
+	loginOpenBrowser = func(u string) error {
+		go func() {
+			if resp, err := http.Get(u); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
 	t.Cleanup(func() { loginOpenBrowser = openBrowser })
 
 	keysPath := ""
@@ -64,21 +74,11 @@ func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.En
 	return srv.URL
 }
 
-// approveWhenAsked plays the person at the browser: once the CLI has
-// started its next device sign-in, approve it as email.
+// approveWhenAsked plays the person at the browser: the CLI's next
+// sign-ins are approved as email.
 func approveWhenAsked(t *testing.T, iss *oidctest.Issuer, email string) {
 	t.Helper()
-	seen := iss.DeviceRequests()
-	go func() {
-		deadline := time.Now().Add(20 * time.Second)
-		for time.Now().Before(deadline) {
-			if iss.DeviceRequests() > seen {
-				iss.ApproveDevice(email)
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}()
+	iss.SignInBrowser(email)
 }
 
 func TestLoginLogout_SignIn(t *testing.T) {
@@ -90,12 +90,13 @@ func TestLoginLogout_SignIn(t *testing.T) {
 		t.Fatalf("login: %v", err)
 	}
 
-	// The CLI signed in as the server's own client, for the server's
-	// MCP URL, asking for a refresh token, and no client ID was
-	// configured anywhere.
-	req := iss.LastDeviceRequest()
-	if req.ClientID != base+"/oauth/shmem-cli.json" || req.Resource != base+"/mcp" || !strings.Contains(req.Scope, "offline_access") {
-		t.Errorf("device request client_id=%q resource=%q scope=%q", req.ClientID, req.Resource, req.Scope)
+	// The CLI signed in through the browser as the server's own
+	// client, for the server's MCP URL, to a loopback redirect, asking
+	// for a refresh token, and no client ID was configured anywhere.
+	req := iss.LastAuthorizeRequest()
+	if req == nil || req.ClientID != base+"/oauth/shmem-cli.json" || req.Resource != base+"/mcp" ||
+		!strings.Contains(req.Scope, "offline_access") || !strings.HasPrefix(req.RedirectURI, "http://127.0.0.1:") {
+		t.Errorf("authorize request = %+v", req)
 	}
 
 	r := defaultRemote(t)
@@ -381,19 +382,17 @@ func TestLogin_EndsTheOldSessionAsRotated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	seen := iss.DeviceRequests()
-	go func() {
-		for iss.DeviceRequests() == seen {
-			time.Sleep(10 * time.Millisecond)
-		}
-		// A hook renews the old session mid-wait.
+	// A hook renews the old session while the person is still at the
+	// browser; only then does the sign-in complete.
+	browser := loginOpenBrowser
+	loginOpenBrowser = func(u string) error {
 		r, _ := remotes.Load()
 		old, _ := r.DefaultRemote()
 		if _, err := old.Bearer()(context.Background()); err != nil {
-			t.Errorf("renewal during the wait: %v", err)
+			t.Errorf("renewal during the sign-in: %v", err)
 		}
-		iss.ApproveDevice("dana@example.com")
-	}()
+		return browser(u)
+	}
 	if err := runLogin(context.Background(), "", ""); err != nil {
 		t.Fatalf("second login: %v", err)
 	}
@@ -435,5 +434,48 @@ func TestRemoteRemove_EndsSession(t *testing.T) {
 	}
 	if n := iss.LiveSessions(); n != 0 {
 		t.Errorf("%d live sessions after removing the remote, want 0", n)
+	}
+}
+
+// endingProvider is an identity-provider adapter that ends sessions on
+// the server's request, and signs the CLI in as its own client.
+type endingProvider struct {
+	oidcauth.Standard
+	ended chan string
+}
+
+func (p endingProvider) EndSession(_ context.Context, c oidcauth.Claims) error {
+	p.ended <- c.SessionID
+	return nil
+}
+
+// A server whose identity provider ends sessions on request is asked
+// to, at logout; the CLI then doesn't revoke the token itself.
+func TestLogout_ServerEndsSession(t *testing.T) {
+	iss := oidctest.New(t)
+	p := endingProvider{ended: make(chan string, 1)}
+	mcpserver.SetOIDCProvider(p)
+	t.Cleanup(func() { mcpserver.SetOIDCProvider(nil) })
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := defaultRemote(t); r.Session.LogoutURL != base+"/auth/logout" {
+		t.Fatalf("session logout URL = %q", r.Session.LogoutURL)
+	}
+	if err := runLogout(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sid := <-p.ended:
+		if sid == "" {
+			t.Error("the server ended a session without its sid")
+		}
+	default:
+		t.Fatal("logout didn't ask the server to end the session")
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Errorf("%d live sessions; the CLI revoked the token although the server ended the session", n)
 	}
 }

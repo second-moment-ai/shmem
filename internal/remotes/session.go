@@ -15,6 +15,9 @@ import (
 type Session struct {
 	TokenURL  string `json:"token_url"`
 	RevokeURL string `json:"revoke_url,omitempty"`
+	// LogoutURL is the server's endpoint for ending this session at its
+	// identity provider; empty when the server has none.
+	LogoutURL string `json:"logout_url,omitempty"`
 	ClientID  string `json:"client_id"`
 	Resource  string `json:"resource"`
 	// RefreshToken is cleared once the provider refuses it, which marks

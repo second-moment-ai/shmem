@@ -35,13 +35,79 @@ type MemoryConfig struct {
 
 	// Query settings
 	DefaultMaxFacts  int    `json:"default_max_facts"`
-	ScoreCombination string `json:"score_combination"` // "max", "sum", "weighted"
+	ScoreCombination string `json:"score_combination"` // "max", "sum", "weighted", "rrf"
 
 	// Weights for weighted combination. SemanticWeight applies to the dense
-	// embedding index.
+	// embedding index. Under "rrf" these weight each index's rank
+	// contribution instead of its raw score.
 	KeywordWeight  float64 `json:"keyword_weight"`
 	TemporalWeight float64 `json:"temporal_weight"`
 	SemanticWeight float64 `json:"semantic_weight"`
+
+	// RRFK is the rank-fusion damping constant: a fact's contribution from
+	// one index is weight/(RRFK + rank). Larger values flatten the curve, so
+	// being #1 in one index matters less and agreement across indexes
+	// matters more. 60 is the value from the original RRF paper and the de
+	// facto default in search engines. Only read when ScoreCombination is
+	// "rrf"; 0 means use the default.
+	RRFK int `json:"rrf_k"`
+}
+
+// defaultRRFK is the damping constant from Cormack et al., "Reciprocal Rank
+// Fusion outperforms Condorcet and individual Rank Learning Methods" (2009).
+const defaultRRFK = 60
+
+// floorScore keeps unmatched facts present but ranked last under score
+// fusion, so a caller asking for more facts than any index matched still gets
+// a full result rather than a short one.
+const floorScore = 0.001
+
+// minRRFWeight is the smallest index weight RRF will treat as meaningful when
+// computing where the unmatched floor has to sit. Weights are configurable, so
+// the floor is derived from this rather than from whatever the caller set.
+const minRRFWeight = 0.1
+
+// ranked is one fact and its fused score, ready for ordering.
+type ranked struct {
+	factID types.FactID
+	score  float64
+}
+
+// sortRanked orders facts best-first, breaking ties by fact ID.
+//
+// The tie-break is load-bearing, not cosmetic: rankedList is built by ranging
+// over a map, so its initial order is randomized per process, and full-scan
+// puts every unmatched fact at an identical floor score. Without a total
+// order, two runs over the same store return different facts at the budget
+// boundary.
+func sortRanked(list []ranked) {
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].score != list[j].score {
+			return list[i].score > list[j].score
+		}
+		return list[i].factID < list[j].factID
+	})
+}
+
+// indexWeight returns the configured weight for a named index, defaulting to
+// 1.0 for an index with no explicit weight so that an unweighted setup fuses
+// its inputs evenly.
+func (db *MemoryDB) indexWeight(indexName string) float64 {
+	switch indexName {
+	case "keyword":
+		if db.config.KeywordWeight > 0 {
+			return db.config.KeywordWeight
+		}
+	case "temporal":
+		if db.config.TemporalWeight > 0 {
+			return db.config.TemporalWeight
+		}
+	case "embedding":
+		if db.config.SemanticWeight > 0 {
+			return db.config.SemanticWeight
+		}
+	}
+	return 1.0
 }
 
 // DefaultMemoryConfig returns sensible defaults.
@@ -431,6 +497,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 
 	allResults := make(map[types.FactID]float64)
 	indexContributions := make(map[string]map[types.FactID]float64)
+	// Each index's own ordering, best first. Rank fusion needs positions
+	// rather than scores, because the scores are not commensurable: keyword
+	// relevance is normalized against the best hit in its own result set, so
+	// its top hit is always exactly 1.0, while cosine similarity is an
+	// absolute value in [0,1]. Combining those numerically lets the keyword
+	// head dominate whatever the other indexes think.
+	indexRankings := make(map[string][]types.FactID)
 
 	// When a time filter is active we must not let the per-index top-N
 	// truncate before the filter runs — otherwise low-IDF queries (terms
@@ -465,92 +538,139 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 
 	fullScan := storeLen < db.config.FullScanThreshold
 
+	// Per-index candidate limit. Full scan asks each index for the whole
+	// store so the ranking covers everything; above the threshold each index
+	// contributes a bounded candidate pool.
+	perIndexLimit := indexLimit
 	if fullScan {
-		// Full-scan mode: use keyword index for all facts
-		if db.keywordIndex != nil {
-			kwResults := db.keywordIndex.Query(query, storeLen)
-			for _, sf := range kwResults {
-				allResults[sf.FactID] = sf.Score
-			}
-			// Include ALL facts with minimum score — use index IDs, not Store.All()
-			for _, fid := range db.keywordIndex.AllFactIDs() {
-				if _, exists := allResults[fid]; !exists {
-					allResults[fid] = 0.001
-				}
-			}
-		} else {
-			// Fallback: score all facts with ScoreRelevanceSimple
-			allFacts, err := db.Store.All()
-			if err != nil {
-				return types.RecallResult{Query: query}, err
-			}
-			for _, f := range allFacts {
-				score := llm.ScoreRelevanceSimple(query, f.Content)
-				if score < 0.001 {
-					score = 0.001
-				}
-				allResults[f.ID] = score
-			}
-		}
-	} else {
-		// Use indexes for larger datasets
-		if db.keywordIndex != nil {
-			kwResults := db.keywordIndex.Query(query, indexLimit)
-			contrib := make(map[types.FactID]float64)
+		perIndexLimit = storeLen
+	}
+
+	// Every enabled index is consulted in BOTH modes. It used to be only the
+	// keyword index below FullScanThreshold, which silently made the opt-in
+	// embedding index dead code for any store under 10k facts — i.e. for
+	// almost every real store, and for every question in the benchmark.
+	var fallbackScored bool
+	if db.keywordIndex != nil {
+		kwResults := db.keywordIndex.Query(query, perIndexLimit)
+		if len(kwResults) > 0 {
+			contrib := make(map[types.FactID]float64, len(kwResults))
+			order := make([]types.FactID, 0, len(kwResults))
 			for _, sf := range kwResults {
 				contrib[sf.FactID] = sf.Score
+				order = append(order, sf.FactID)
 			}
 			indexContributions["keyword"] = contrib
+			indexRankings["keyword"] = order
 		}
-
-		if db.temporalIndex != nil {
-			isTemporal := classifyTemporalRegex(query) != ""
-			if isTemporal {
-				tempResults := db.temporalIndex.Query(query, indexLimit)
-				contrib := make(map[types.FactID]float64)
-				for _, sf := range tempResults {
-					contrib[sf.FactID] = sf.Score
-				}
-				indexContributions["temporal"] = contrib
+	} else if fullScan {
+		// No keyword index: score every fact directly. This is the only path
+		// that needs Store.All(), so it stays inside the full-scan case.
+		allFacts, err := db.Store.All()
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+		for _, f := range allFacts {
+			score := llm.ScoreRelevanceSimple(query, f.Content)
+			if score < floorScore {
+				score = floorScore
 			}
+			allResults[f.ID] = score
 		}
+		fallbackScored = true
+	}
 
-		if db.embeddingIndex != nil {
-			embResults := db.embeddingIndex.Query(query, indexLimit)
-			contrib := make(map[types.FactID]float64)
-			for _, sf := range embResults {
+	// The temporal index contributes candidates only above the full-scan
+	// threshold, as it always has. Adding it to the full-scan path was tried
+	// and measured: it ranks by recency, which is close to orthogonal to
+	// relevance here, and cost ~2 points of session recall@5 on LongMemEval.
+	// Below the threshold it still does its real job further down — temporal
+	// EXPANSION around the top anchors — which is a different mechanism.
+	if !fullScan && db.temporalIndex != nil && classifyTemporalRegex(query) != "" {
+		tempResults := db.temporalIndex.Query(query, perIndexLimit)
+		if len(tempResults) > 0 {
+			contrib := make(map[types.FactID]float64, len(tempResults))
+			order := make([]types.FactID, 0, len(tempResults))
+			for _, sf := range tempResults {
 				contrib[sf.FactID] = sf.Score
+				order = append(order, sf.FactID)
 			}
-			indexContributions["embedding"] = contrib
+			indexContributions["temporal"] = contrib
+			indexRankings["temporal"] = order
 		}
 	}
 
-	// Combine scores from different indexes
-	for indexName, results := range indexContributions {
-		for factID, score := range results {
-			switch db.config.ScoreCombination {
-			case "max":
-				if existing, ok := allResults[factID]; !ok || score > existing {
-					allResults[factID] = score
+	if db.embeddingIndex != nil {
+		embResults := db.embeddingIndex.Query(query, perIndexLimit)
+		if len(embResults) > 0 {
+			contrib := make(map[types.FactID]float64, len(embResults))
+			order := make([]types.FactID, 0, len(embResults))
+			for _, sf := range embResults {
+				contrib[sf.FactID] = sf.Score
+				order = append(order, sf.FactID)
+			}
+			indexContributions["embedding"] = contrib
+			indexRankings["embedding"] = order
+		}
+	}
+
+	// Combine scores from different indexes.
+	//
+	// "rrf" fuses RANKS, everything else fuses scores. Rank fusion is the
+	// scale-free option: a fact scores sum(weight / (k + rank)) over the
+	// indexes that returned it, so an index cannot win by having a larger
+	// numeric range than its peers, and facts several indexes agree on rise
+	// above facts any one index loves.
+	if db.config.ScoreCombination == "rrf" {
+		rrfK := db.config.RRFK
+		if rrfK <= 0 {
+			rrfK = defaultRRFK
+		}
+		for indexName, order := range indexRankings {
+			weight := db.indexWeight(indexName)
+			for rank, factID := range order {
+				allResults[factID] += weight / float64(rrfK+rank+1)
+			}
+		}
+	} else {
+		for indexName, results := range indexContributions {
+			for factID, score := range results {
+				switch db.config.ScoreCombination {
+				case "max":
+					if existing, ok := allResults[factID]; !ok || score > existing {
+						allResults[factID] = score
+					}
+				case "sum":
+					allResults[factID] += score
+				case "weighted":
+					allResults[factID] += score * db.indexWeight(indexName)
+				default:
+					// Default to max
+					if existing, ok := allResults[factID]; !ok || score > existing {
+						allResults[factID] = score
+					}
 				}
-			case "sum":
-				allResults[factID] += score
-			case "weighted":
-				weight := 1.0
-				switch indexName {
-				case "keyword":
-					weight = db.config.KeywordWeight
-				case "temporal":
-					weight = db.config.TemporalWeight
-				case "embedding":
-					weight = db.config.SemanticWeight
-				}
-				allResults[factID] += score * weight
-			default:
-				// Default to max
-				if existing, ok := allResults[factID]; !ok || score > existing {
-					allResults[factID] = score
-				}
+			}
+		}
+	}
+
+	// Full scan guarantees a ranking over the whole store, so facts that no
+	// index matched still have to appear — below everything that did. The
+	// floor has to sit under the smallest score any fusion scheme can
+	// produce, which for RRF is weight/(k+storeLen) and shrinks as the store
+	// grows; a fixed 0.001 would outrank genuine matches in a large store.
+	if fullScan && !fallbackScored && db.keywordIndex != nil {
+		floor := floorScore
+		if db.config.ScoreCombination == "rrf" {
+			rrfK := db.config.RRFK
+			if rrfK <= 0 {
+				rrfK = defaultRRFK
+			}
+			floor = minRRFWeight / float64(rrfK+storeLen+1) / 2
+		}
+		for _, fid := range db.keywordIndex.AllFactIDs() {
+			if _, exists := allResults[fid]; !exists {
+				allResults[fid] = floor
 			}
 		}
 	}
@@ -589,17 +709,11 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	// Sort by combined score
-	type ranked struct {
-		factID types.FactID
-		score  float64
-	}
 	rankedList := make([]ranked, 0, len(allResults))
 	for fid, score := range allResults {
 		rankedList = append(rankedList, ranked{fid, score})
 	}
-	sort.Slice(rankedList, func(i, j int) bool {
-		return rankedList[i].score > rankedList[j].score
-	})
+	sortRanked(rankedList)
 
 	// Temporal expansion
 	temporalHint := classifyTemporalRegex(query)
@@ -640,9 +754,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			for fid, score := range originalScores {
 				rankedList = append(rankedList, ranked{fid, score})
 			}
-			sort.Slice(rankedList, func(i, j int) bool {
-				return rankedList[i].score > rankedList[j].score
-			})
+			sortRanked(rankedList)
 		}
 	}
 

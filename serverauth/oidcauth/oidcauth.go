@@ -48,6 +48,16 @@ type Config struct {
 	// token's aud must name it. ConfigFromEnv derives it from
 	// SHMEM_SERVER_DOMAIN.
 	Resource string
+	// Provider adapts sign-in to the identity provider's quirks. Nil
+	// means Standard.
+	Provider Provider
+}
+
+func (c Config) provider() Provider {
+	if c.Provider == nil {
+		return Standard{}
+	}
+	return c.Provider
 }
 
 // ConfigFromEnv reads Config from the environment. ok is false when
@@ -144,17 +154,10 @@ func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) 
 
 // Verify implements serverauth.Verifier.
 func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identity, error) {
-	tok, err := v.verifier.Verify(ctx, token)
+	tok, err := v.verify(ctx, token)
 	if err != nil {
-		// Not a valid token from this issuer, or not a JWT at all (a
-		// static key reaches here when it misses the keys.json set).
-		// go-oidc's message names the failed check and never the token.
-		return serverauth.Identity{}, fmt.Errorf("%w: %v", serverauth.ErrInvalidToken, err)
+		return serverauth.Identity{}, err
 	}
-	if !v.audienceOK(tok.Audience) {
-		return serverauth.Identity{}, fmt.Errorf("%w: audience %v not accepted", serverauth.ErrInvalidToken, tok.Audience)
-	}
-
 	email, err := v.email(ctx, tok, token)
 	if err != nil {
 		return serverauth.Identity{}, err
@@ -164,6 +167,57 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 		return serverauth.Identity{}, fmt.Errorf("oidc: resolve account for sub %s: %w", tok.Subject, err)
 	}
 	return id, nil
+}
+
+// verify checks a token's signature, issuer, expiry and audience.
+func (v *Verifier) verify(ctx context.Context, token string) (*oidc.IDToken, error) {
+	tok, err := v.verifier.Verify(ctx, token)
+	if err != nil {
+		// Not a valid token from this issuer, or not a JWT at all (a
+		// static key reaches here when it misses the keys.json set).
+		// go-oidc's message names the failed check and never the token.
+		return nil, fmt.Errorf("%w: %v", serverauth.ErrInvalidToken, err)
+	}
+	if v.audienceOK(tok.Audience) {
+		return tok, nil
+	}
+	c, err := claimsOf(tok)
+	if err != nil {
+		return nil, fmt.Errorf("%w: claims: %v", serverauth.ErrInvalidToken, err)
+	}
+	if !v.cfg.provider().AcceptsToken(c) {
+		return nil, fmt.Errorf("%w: audience %v not accepted", serverauth.ErrInvalidToken, tok.Audience)
+	}
+	return tok, nil
+}
+
+// claims verifies a token and returns the claims a Provider decides by.
+func (v *Verifier) claims(ctx context.Context, token string) (Claims, error) {
+	tok, err := v.verify(ctx, token)
+	if err != nil {
+		return Claims{}, err
+	}
+	return claimsOf(tok)
+}
+
+func claimsOf(tok *oidc.IDToken) (Claims, error) {
+	var extra struct {
+		ClientID  string `json:"client_id"`
+		SessionID string `json:"sid"`
+	}
+	if err := tok.Claims(&extra); err != nil {
+		return Claims{}, err
+	}
+	return Claims{Subject: tok.Subject, Audience: tok.Audience, ClientID: extra.ClientID, SessionID: extra.SessionID}, nil
+}
+
+// bearer returns the request's bearer token.
+func bearer(r *http.Request) (string, bool) {
+	f := strings.Fields(r.Header.Get("Authorization"))
+	if len(f) != 2 || !strings.EqualFold(f[0], "Bearer") {
+		return "", false
+	}
+	return f[1], true
 }
 
 // audienceOK reports whether the token was issued for this server: its
@@ -313,6 +367,10 @@ func (v *Verifier) MetadataHandler() http.Handler {
 	})
 }
 
+// LoopbackRedirect is the redirect URI the CLI's browser sign-in uses,
+// on whatever port it listens on (RFC 8252 §7.3).
+const LoopbackRedirect = "http://127.0.0.1/callback"
+
 // ClientMetadataPath is where the server publishes the OAuth client
 // metadata document for the shmem CLI.
 const ClientMetadataPath = "/oauth/shmem-cli.json"
@@ -334,10 +392,12 @@ func (v *Verifier) ClientMetadataHandler() http.Handler {
 		"client_id":   v.ClientID(),
 		"client_name": "shmem",
 		"client_uri":  "https://github.com/second-moment-ai/shmem",
-		// The CLI signs in with the device authorization grant (RFC
-		// 8628), so there is no redirect back to it and no secret to
-		// keep, and stays signed in by refreshing the access token.
-		"grant_types":                []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
+		// The CLI signs in through the browser with a loopback redirect
+		// (RFC 8252: any port on 127.0.0.1). It keeps no secret, and
+		// stays signed in by refreshing the access token.
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"redirect_uris":              []string{LoopbackRedirect},
 		"token_endpoint_auth_method": "none",
 		"scope":                      "openid email profile offline_access",
 	})
