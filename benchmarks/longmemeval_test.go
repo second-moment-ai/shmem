@@ -10,6 +10,8 @@
 package benchmarks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -412,10 +414,49 @@ func evaluateAnswerStringMatch(generated, groundTruth string) bool {
 
 // --- Dataset loader ---
 
+// corpusInfo identifies the exact corpus a run was measured against.
+//
+// LongMemEval ships two corpora that differ by a factor of ~75 in haystack
+// size, and a score means nothing without knowing which one produced it:
+// oracle holds only the evidence sessions, while _s buries that evidence in
+// ~48 sessions of distractors. Scores differ by tens of points between them.
+//
+// Recording a path is not enough, because a path says nothing about what the
+// bytes are. A local copy of _s used here through 2026-10 turned out to have
+// had 15 non-empty distractor sessions removed from 14 questions by a step
+// nobody kept — discovered only by diffing it against upstream. So the digest
+// goes in every result file, and a result whose Digest does not match the
+// published upstream value is a result measured against something else.
+type corpusInfo struct {
+	Path      string `json:"path"`
+	Digest    string `json:"sha256"`
+	Bytes     int64  `json:"bytes"`
+	Questions int    `json:"questions"`
+	Sessions  int    `json:"sessions"` // total across all questions
+	Turns     int    `json:"turns"`    // total across all sessions
+	Upstream  string `json:"upstream"` // which published corpus this matches, or ""
+}
+
+// Published upstream digests, from
+// https://huggingface.co/datasets/xiaowu0162/longmemeval (unchanged since
+// 2024-10-13; later commits are file renames only). scripts/fetch-datasets.sh
+// verifies downloads against the same values.
+var upstreamCorpora = map[string]string{
+	"821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c": "longmemeval_oracle",
+	"08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894": "longmemeval_s",
+}
+
+// loadedCorpus describes the corpus the current run loaded. Result writers
+// embed it so a result file is self-identifying.
+var loadedCorpus corpusInfo
+
 func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	dataPath := os.Getenv("LONGMEMEVAL_PATH")
 	if dataPath == "" {
+		// _s first: it is the corpus every published shmem number uses, so a
+		// machine that has both should not quietly measure the easy one.
 		candidates := []string{
+			"../data/longmemeval/longmemeval_s.json",
 			"../data/longmemeval/longmemeval_oracle.json",
 		}
 		for _, p := range candidates {
@@ -426,7 +467,7 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 		}
 	}
 	if dataPath == "" {
-		t.Skip("LongMemEval dataset not found. Set LONGMEMEVAL_PATH.")
+		t.Skip("LongMemEval dataset not found. Run scripts/fetch-datasets.sh, or set LONGMEMEVAL_PATH.")
 	}
 
 	data, err := os.ReadFile(dataPath)
@@ -439,16 +480,49 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 		t.Fatalf("Parse dataset: %v", err)
 	}
 
+	loadedCorpus = describeCorpus(dataPath, data, items)
+
 	typeCounts := make(map[string]int)
 	for _, item := range items {
 		typeCounts[item.QuestionType]++
 	}
-	t.Logf("Loaded %d questions", len(items))
+	t.Logf("Corpus: %s", loadedCorpus.Path)
+	t.Logf("  sha256     %s", loadedCorpus.Digest)
+	if loadedCorpus.Upstream != "" {
+		t.Logf("  matches    upstream %s", loadedCorpus.Upstream)
+	} else {
+		t.Logf("  matches    NO published upstream corpus — results are not comparable to anyone else's")
+	}
+	t.Logf("  questions  %d", loadedCorpus.Questions)
+	t.Logf("  haystack   %d sessions, %d turns (%.1f sessions, %.0f turns per question)",
+		loadedCorpus.Sessions, loadedCorpus.Turns,
+		float64(loadedCorpus.Sessions)/float64(loadedCorpus.Questions),
+		float64(loadedCorpus.Turns)/float64(loadedCorpus.Questions))
 	for qtype, count := range typeCounts {
 		t.Logf("  %s: %d", qtype, count)
 	}
 
 	return items
+}
+
+func describeCorpus(path string, raw []byte, items []longMemEvalItem) corpusInfo {
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:])
+
+	info := corpusInfo{
+		Path:      path,
+		Digest:    digest,
+		Bytes:     int64(len(raw)),
+		Questions: len(items),
+		Upstream:  upstreamCorpora[digest],
+	}
+	for _, item := range items {
+		info.Sessions += len(item.HaystackSessions)
+		for _, session := range item.HaystackSessions {
+			info.Turns += len(session)
+		}
+	}
+	return info
 }
 
 // --- Test: Retrieval only (no LLM needed) ---
@@ -660,6 +734,7 @@ func saveQAResults(t *testing.T, path, qaModel string, resultsByType map[string]
 
 	output := map[string]interface{}{
 		"benchmark":    "LongMemEval",
+		"corpus":       loadedCorpus,
 		"qa_model":     qaModel,
 		"max_facts":    50,
 		"total_facts":  totalFacts,

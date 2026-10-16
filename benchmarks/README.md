@@ -24,11 +24,49 @@ you are actually running the benchmarks:
 
 ```
 --- SKIP: TestLongMemEval (0.00s)
-    longmemeval_test.go:414: LongMemEval dataset not found. Set LONGMEMEVAL_PATH.
+    longmemeval_test.go:429: LongMemEval dataset not found. Run scripts/fetch-datasets.sh, or set LONGMEMEVAL_PATH.
 ```
 
 Override the location with `LONGMEMEVAL_PATH` or `LOCOMO_PATH` if you keep the
 corpora elsewhere.
+
+### Which LongMemEval corpus
+
+There are two, and the difference is most of what a score means:
+
+| corpus | size | haystack | what a score tells you |
+|---|---|---|---|
+| `longmemeval_oracle.json` | 15 MB | ~2 sessions per question, evidence only | near-ceiling for any retriever; useful as a smoke test |
+| `longmemeval_s.json` | 265 MB | ~50 sessions, ~494 turns per question | the corpus the paper reports on, and the one every published shmem number uses |
+
+Both are fetched by default. When `LONGMEMEVAL_PATH` is unset the harness
+prefers `_s`, so a machine holding both does not quietly measure the easy one.
+
+**Never quote a LongMemEval number without naming its corpus.** To make that
+hard to get wrong, every run prints the corpus it loaded and its SHA-256, and
+every result file embeds the same under a `corpus` key:
+
+```
+Corpus: ../data/longmemeval/longmemeval_s.json
+  sha256     08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894
+  matches    upstream longmemeval_s
+  questions  500
+  haystack   25112 sessions, 246930 turns (50.2 sessions, 494 turns per question)
+```
+
+`matches upstream <name>` means the bytes are identical to what HuggingFace
+publishes. If it instead says the corpus matches no published upstream, the
+numbers from that run are not comparable to anyone else's — including ours.
+
+That check exists because of a real incident: a locally modified copy of `_s`
+was used from 2026-02 to 2026-10. Diffing it against upstream showed it had
+623 empty (zero-turn) sessions dropped, which is inert — `buildDBForItem`
+inserts per turn, so a zero-turn session contributes no facts — plus **15
+non-empty distractor sessions removed from 14 questions**, by a step nobody
+kept. On those 14 questions, retrieval returns a different mix of distractors
+(24–48 of 50 facts shared) but **identical gold-evidence recall**, so the
+evidence reaching the reader was unchanged. The harness now runs on upstream
+bytes and records the digest so this cannot recur silently.
 
 ## Results
 

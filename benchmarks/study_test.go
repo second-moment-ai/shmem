@@ -88,9 +88,13 @@ type ModelEntry struct {
 // --- Per-model output ---
 
 type StudyModelResult struct {
-	ModelName       string                     `json:"model_name"`
-	Provider        string                     `json:"provider"`
-	ModelID         string                     `json:"model_id"`
+	ModelName string `json:"model_name"`
+	Provider  string `json:"provider"`
+	ModelID   string `json:"model_id"`
+	// Corpus is what the accuracy below was measured against. Without it an
+	// accuracy is uninterpretable: the oracle and _s corpora differ by ~75x
+	// in haystack size and tens of points in score.
+	Corpus          corpusInfo                 `json:"corpus"`
 	OverallAccuracy float64                    `json:"overall_accuracy"`
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
@@ -1152,6 +1156,7 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry,
 		ModelName:       model.Name,
 		Provider:        model.Provider,
 		ModelID:         model.Model,
+		Corpus:          loadedCorpus,
 		OverallAccuracy: float64(qaCorrect) / float64(len(results)),
 		AvgQALatencyMs:  totalQALatency / float64(len(results)),
 		TotalTimeS:      totalTime.Seconds(),
