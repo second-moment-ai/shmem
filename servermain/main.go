@@ -26,6 +26,10 @@ import (
 type Options struct {
 	// Version and Commit identify the build (goreleaser ldflags).
 	Version, Commit string
+	// Build names a build other than the standard one in /health's
+	// "build" field (for example, which wrapper commit it came from).
+	// Empty, the standard build's, omits the field.
+	Build string
 	// OIDCProvider adapts per-user sign-in to a specific identity
 	// provider (see oidcauth.Provider). Nil follows the standards.
 	OIDCProvider oidcauth.Provider
@@ -38,6 +42,9 @@ func Main(o Options) {
 	version, commit := o.Version, o.Commit
 	if o.OIDCProvider != nil {
 		mcpserver.SetOIDCProvider(o.OIDCProvider)
+	}
+	if o.Build != "" {
+		mcpserver.SetBuild(o.Build)
 	}
 
 	// SHMEM_PROJECT is the canonical config mechanism for MCP server

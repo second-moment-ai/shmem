@@ -6,6 +6,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -166,6 +167,16 @@ var (
 
 // SetServerRoot sets the shmem root used to locate groups.json. Called
 // once at startup; the value is constant for the life of the process.
+// build names a build of shmem-mcp other than the standard one, for
+// /health; see SetBuild.
+var build atomic.Pointer[string]
+
+// SetBuild names this build of shmem-mcp in /health's "build" field,
+// for a build that wraps the standard program (see servermain), so
+// an operator can tell it apart from the release binary of the same
+// version. The standard build sets none, and /health omits the field.
+func SetBuild(name string) { build.Store(&name) }
+
 // oidcProvider adapts OIDC sign-in to the identity provider; nil means
 // oidcauth.Standard. See SetOIDCProvider.
 var oidcProvider oidcauth.Provider
@@ -1854,7 +1865,15 @@ func withAuthRoutes(h http.Handler, version string, routes map[string]http.Handl
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, "{\"status\":\"ok\",\"version\":%q}\n", version)
+		health := struct {
+			Status  string `json:"status"`
+			Version string `json:"version"`
+			Build   string `json:"build,omitempty"`
+		}{Status: "ok", Version: version}
+		if b := build.Load(); b != nil {
+			health.Build = *b
+		}
+		json.NewEncoder(w).Encode(health)
 	})
 	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(update.FetchLatestVersion))
 	for pattern, rh := range routes {
