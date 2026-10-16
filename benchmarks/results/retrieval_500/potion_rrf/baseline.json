@@ -1,5 +1,5 @@
 {
-  "corpus": "/Users/sparks/repos/shmem.old/data/longmemeval/longmemeval_s_cleaned.json",
+  "corpus": "longmemeval_s_cleaned.json",
   "num_questions": 500,
   "elapsed_s": 35.886822333,
   "overall": {

@@ -589,7 +589,10 @@ func reportRetrievalMetrics(t *testing.T, qs []questionMetrics, elapsed time.Dur
 		return
 	}
 	report := retrievalReport{
-		Corpus:       os.Getenv("LONGMEMEVAL_PATH"),
+		// Base name only. These reports are committed to a public repo, and
+		// LONGMEMEVAL_PATH is routinely absolute, so the full path would
+		// publish the operator's home directory and user name.
+		Corpus:       filepath.Base(os.Getenv("LONGMEMEVAL_PATH")),
 		NumQuestions: len(qs),
 		ElapsedS:     elapsed.Seconds(),
 		Overall:      overall,
