@@ -16,9 +16,9 @@ import (
 // `shmem admin sync-status` is the diagnostic one-shot for hosted-mode
 // users. Surfaces what someone debugging a sync issue needs to see all
 // at once: configured remote, sync cursor, pending queue state, and
-// remote reachability. Spec-clue from Jon's first-week debugging — he
-// kept asking "is the remote reachable, what's my cursor, and how
-// many writes are queued" separately; this consolidates.
+// remote reachability. Debugging sync meant asking "is the remote
+// reachable, what's my cursor, and how many writes are queued"
+// separately; this consolidates them.
 
 func newSyncStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{

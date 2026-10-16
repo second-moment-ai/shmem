@@ -284,7 +284,7 @@ func (s *SyncedMemoryDB) Insert(content string, source types.Source, ts time.Tim
 
 // PullPageStats describes one page of a pull operation. Passed to the
 // optional PullOptions.OnPage callback so CLI front-ends can render
-// progress; pre-v0.2.2 had no progress signal at all (Jon's bug report
+// progress; pre-v0.2.2 had no progress signal at all (a bug report
 // asked for "page number, batch size, cursor, sent/skipped/failed
 // counts").
 type PullPageStats struct {
@@ -327,8 +327,7 @@ type PullOptions struct {
 // the pre-v0.2.2 implementation. Previously this method fetched
 // exactly one page and ignored hasMore, leaving any client more than
 // 1000 facts behind permanently out of sync unless an operator
-// manually advanced ~/.shmem/.sync/state.json (Jon's initial bug
-// report).
+// manually advanced ~/.shmem/.sync/state.json.
 func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) error {
 	if s.remote == nil {
 		return nil

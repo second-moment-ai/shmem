@@ -1710,7 +1710,7 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		// list_facts_since responses) trip the Go MCP SDK's SSE
 		// scanner / Cloudflare's response buffer / WARP route framing,
 		// surfacing as "request terminated without response" on the
-		// client. Jon's debugging workaround was a localhost proxy
+		// client. One debugging workaround was a localhost proxy
 		// that did exactly this SSE→JSON conversion; flipping the
 		// flag here makes the proxy unnecessary. Backward-compatible:
 		// the MCP spec mandates clients accept either content type.

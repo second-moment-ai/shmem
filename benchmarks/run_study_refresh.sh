@@ -68,7 +68,7 @@ PY
 # of credit, rather than burning hours retrying a 429.
 for shard in ${SHARDS:-ant1 ant2 ant3 ant4 oai or1 or2}; do
   STUDY_CONFIG="$SHARD_DIR/$shard.json" \
-  LONGMEMEVAL_PATH="${LONGMEMEVAL_PATH:-/Users/sparks/repos/shmem/data/longmemeval/longmemeval_oracle.json}" \
+  LONGMEMEVAL_PATH="${LONGMEMEVAL_PATH:-$(pwd)/data/longmemeval/longmemeval_oracle.json}" \
   go test -v -timeout 0 ./benchmarks/ -run TestLongMemEvalStudy \
     > "$LOG_DIR/$shard.log" 2>&1 &
   echo "launched $shard (pid $!) -> $LOG_DIR/$shard.log"
