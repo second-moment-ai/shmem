@@ -57,7 +57,14 @@ fetch() {
   if command -v curl >/dev/null 2>&1; then
     curl -fL --progress-bar "$url" -o "$out"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q --show-progress "$url" -O "$out"
+    # BusyBox wget (Alpine and other minimal images) has no --show-progress and
+    # exits non-zero on an unrecognized option, which under `set -e` would end
+    # the run. A progress bar is not worth failing the download over.
+    if wget --help 2>&1 | grep -q -- --show-progress; then
+      wget -q --show-progress "$url" -O "$out"
+    else
+      wget -q "$url" -O "$out"
+    fi
   else
     echo "fetch-datasets: need curl or wget" >&2; exit 1
   fi

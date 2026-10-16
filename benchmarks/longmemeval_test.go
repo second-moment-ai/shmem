@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -428,7 +429,13 @@ func evaluateAnswerStringMatch(generated, groundTruth string) bool {
 // goes in every result file, and a result whose Digest does not match the
 // published upstream value is a result measured against something else.
 type corpusInfo struct {
-	Path      string `json:"path"`
+	// Name is the corpus file's base name, never the path it was read from.
+	// Result files under benchmarks/results/ are committed and public, and
+	// LONGMEMEVAL_PATH is routinely absolute — run_study_refresh.sh builds it
+	// with $(pwd) — so recording the resolved path would publish the
+	// operator's home directory. The digest below identifies the bytes far
+	// more precisely than a path would anyway.
+	Name      string `json:"name"`
 	Digest    string `json:"sha256"`
 	Bytes     int64  `json:"bytes"`
 	Questions int    `json:"questions"`
@@ -486,7 +493,8 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	for _, item := range items {
 		typeCounts[item.QuestionType]++
 	}
-	t.Logf("Corpus: %s", loadedCorpus.Path)
+	// The resolved path is logged (logs are local) but never recorded.
+	t.Logf("Corpus: %s  [%s]", loadedCorpus.Name, dataPath)
 	t.Logf("  sha256     %s", loadedCorpus.Digest)
 	if loadedCorpus.Upstream != "" {
 		t.Logf("  matches    upstream %s", loadedCorpus.Upstream)
@@ -510,7 +518,7 @@ func describeCorpus(path string, raw []byte, items []longMemEvalItem) corpusInfo
 	digest := hex.EncodeToString(sum[:])
 
 	info := corpusInfo{
-		Path:      path,
+		Name:      filepath.Base(path),
 		Digest:    digest,
 		Bytes:     int64(len(raw)),
 		Questions: len(items),
@@ -528,6 +536,13 @@ func describeCorpus(path string, raw []byte, items []longMemEvalItem) corpusInfo
 // --- Test: Retrieval only (no LLM needed) ---
 
 func TestLongMemEvalRetrieval(t *testing.T) {
+	// Preferring _s turns this from a few seconds into a minute or two, since
+	// it builds a ~490-turn store per question. That is the right default for
+	// a benchmark but not for someone running `go test ./...` with the corpora
+	// on disk, so -short opts out.
+	if testing.Short() {
+		t.Skip("skipping the full-haystack retrieval run under -short")
+	}
 	items := loadLongMemEval(t)
 
 	maxFacts := 50

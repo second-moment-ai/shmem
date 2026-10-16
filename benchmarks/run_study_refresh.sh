@@ -14,12 +14,33 @@
 # <model>.json.batch lets a killed shard re-attach to its in-flight batch
 # instead of paying for a resubmit.
 #
+# LONGMEMEVAL_PATH is REQUIRED and has no default, because the default used to
+# be the oracle corpus and that silently decided what the leaderboard measured.
+# On oracle the store is small enough that evaluateRetrieval returns the whole
+# haystack, so retrieval never runs and every model is handed its evidence:
+# the published 2026-09 refresh has recall exactly 1.0000 on all 500 questions
+# for all 24 models. That table ranks READERS. It is not a measurement of
+# shmem, and it is not comparable to a number from _s.
+#
+# Pick deliberately, knowing the cost — the two corpora differ by ~20x in
+# context per question, so an _s run bills roughly that much more per model:
+#   data/longmemeval/longmemeval_oracle.json   reader quality, evidence given
+#   data/longmemeval/longmemeval_s.json        the end-to-end system
+#
 # Usage:
-#   ./run_study_refresh.sh            # full 500-question run
-#   ./run_study_refresh.sh 25         # 25-question pilot (same output dir)
+#   LONGMEMEVAL_PATH=$(pwd)/data/longmemeval/longmemeval_s.json ./run_study_refresh.sh
+#   LONGMEMEVAL_PATH=... ./run_study_refresh.sh 25    # 25-question pilot
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
+
+if [ -z "${LONGMEMEVAL_PATH:-}" ]; then
+  echo "run_study_refresh: set LONGMEMEVAL_PATH — there is no default on purpose." >&2
+  echo "  oracle gives every model its evidence and measures the reader;" >&2
+  echo "  _s makes retrieval do the work and measures the system." >&2
+  echo "  e.g. LONGMEMEVAL_PATH=\$(pwd)/data/longmemeval/longmemeval_s.json $0 $*" >&2
+  exit 1
+fi
 
 MAX_Q="${1:-0}"
 MASTER="benchmarks/study_config_refresh_2026_09.json"
@@ -68,7 +89,7 @@ PY
 # of credit, rather than burning hours retrying a 429.
 for shard in ${SHARDS:-ant1 ant2 ant3 ant4 oai or1 or2}; do
   STUDY_CONFIG="$SHARD_DIR/$shard.json" \
-  LONGMEMEVAL_PATH="${LONGMEMEVAL_PATH:-$(pwd)/data/longmemeval/longmemeval_oracle.json}" \
+  LONGMEMEVAL_PATH="$LONGMEMEVAL_PATH" \
   go test -v -timeout 0 ./benchmarks/ -run TestLongMemEvalStudy \
     > "$LOG_DIR/$shard.log" 2>&1 &
   echo "launched $shard (pid $!) -> $LOG_DIR/$shard.log"
