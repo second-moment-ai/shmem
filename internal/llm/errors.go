@@ -323,8 +323,15 @@ var modelNotFoundMarkers = []string{
 // The discriminator is that the subject of "is deprecated" is a parameter we
 // send, so the pattern requires one to be named. "The model gpt-old is
 // deprecated and no longer supported" names none and still reads as a dead
-// model. Backticks are optional because they are formatting, not contract.
-var paramDeprecatedRe = regexp.MustCompile("`?\\b(temperature|top_p|top_k)\\b`? is deprecated")
+// model.
+//
+// Quoting around the name is formatting, not contract, so any of it is
+// tolerated and none is required: Anthropic uses backticks today, but a
+// provider writing 'temperature' or "temperature" means the same thing, and
+// in a raw JSON body the latter arrives escaped as \"temperature\". Matching
+// only backticks would quietly send those bodies back to the dead-model
+// diagnosis this exists to prevent.
+var paramDeprecatedRe = regexp.MustCompile("[`'\"\\\\]*\\b(temperature|top_p|top_k)\\b[`'\"\\\\]* is deprecated")
 
 // classifyHTTP maps an HTTP status + response body to an ErrKind.
 //

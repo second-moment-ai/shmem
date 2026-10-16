@@ -80,6 +80,31 @@ func TestClassifyHTTP(t *testing.T) {
 			want:   KindBadRequest,
 		},
 		{
+			// Single quotes are as plausible as backticks from another
+			// provider, and mean the same thing.
+			name:   "deprecated parameter in single quotes",
+			status: 400,
+			body:   `{"error":{"message":"'temperature' is deprecated for this model."}}`,
+			want:   KindBadRequest,
+		},
+		{
+			// Double quotes around the name arrive backslash-escaped in the
+			// raw JSON body, so the character next to the name is a
+			// backslash rather than the quote.
+			name:   "deprecated parameter in escaped double quotes",
+			status: 400,
+			body:   `{"error":{"message":"\"temperature\" is deprecated for this model."}}`,
+			want:   KindBadRequest,
+		},
+		{
+			// A parameter other than temperature, to pin that the pattern
+			// is about request parameters rather than one special-cased name.
+			name:   "deprecated top_p is also a parameter complaint",
+			status: 400,
+			body:   `{"error":{"message":"` + "`top_p`" + ` is deprecated for this model."}}`,
+			want:   KindBadRequest,
+		},
+		{
 			name:   "unsupported parameter 400 is not a model problem",
 			status: 400,
 			body:   `{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`,
