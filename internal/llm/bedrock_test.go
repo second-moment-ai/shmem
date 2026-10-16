@@ -122,6 +122,19 @@ func TestAnthropicSupportsTemperature_BedrockPrefixes(t *testing.T) {
 		"claude-opus-5":              false,
 		"us.anthropic.claude-opus-5": false,
 		"claude-fable-5-1":           false,
+		// haiku-5 (2026-10-15). The 5.5 refresh was nearly covered for
+		// free — opus-5-5 and sonnet-5-5 prefix-match the entries above —
+		// but haiku had no 5-series entry, making haiku-5-5 the one
+		// current model still sending the field and 400ing on every call.
+		"claude-haiku-5-5":                     false,
+		"claude-haiku-5-5-20260401":            false,
+		"anthropic.claude-haiku-5-5":           false,
+		"us.anthropic.claude-haiku-5-5-v1:0":   false,
+		"eu.anthropic.claude-haiku-5-5-v1:0":   false,
+		"apac.anthropic.claude-haiku-5-5-v1:0": false,
+		// The haiku-5 prefix must not swallow the 4.5 line, which still
+		// accepts temperature and is shmem's default model.
+		"claude-haiku-4-5": true,
 	}
 	for model, want := range cases {
 		if got := anthropicSupportsTemperature(model); got != want {
