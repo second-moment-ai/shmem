@@ -58,6 +58,15 @@ func EmbedderFromEnv() Embedder {
 	provider := EmbedProviderFromEnv()
 
 	switch strings.ToLower(provider) {
+	case "potion":
+		// Local static embeddings: in-process, no daemon, no key, no CGO.
+		e, err := NewPotionEmbedder(model)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "shmem: embedding disabled: %v\n", err)
+			return nil
+		}
+		return e
+
 	case "ollama":
 		baseURL := os.Getenv("SHMEM_OLLAMA_URL")
 		return NewOllamaEmbedder(model, baseURL)
