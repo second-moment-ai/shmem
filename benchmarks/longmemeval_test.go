@@ -96,9 +96,27 @@ func parseLMEDate(dateStr string) time.Time {
 
 // --- Build and evaluate ---
 
-func buildDBForItem(t *testing.T, item longMemEvalItem, tmpDir string) (*db.MemoryDB, int, time.Duration) {
+// benchMemoryConfig is the MemoryDB config every benchmark store is built
+// with. The env toggles let an arm be selected without editing the harness.
+func benchMemoryConfig() db.MemoryConfig {
 	config := db.DefaultMemoryConfig()
 	config.FullScanThreshold = 10000
+	// SHMEM_BENCH_FUSION selects the score-combination mode: "max" (the
+	// current default) or "rrf".
+	if mode := os.Getenv("SHMEM_BENCH_FUSION"); mode != "" {
+		config.ScoreCombination = mode
+	}
+	// SHMEM_BENCH_NO_TEMPORAL isolates the temporal index out of an arm. It
+	// ranks by recency, which is close to orthogonal to relevance on this
+	// dataset, so it has to be separable from the fusion question.
+	if os.Getenv("SHMEM_BENCH_NO_TEMPORAL") == "1" {
+		config.EnableTemporalIndex = false
+	}
+	return config
+}
+
+func buildDBForItem(t *testing.T, item longMemEvalItem, tmpDir string) (*db.MemoryDB, int, time.Duration) {
+	config := benchMemoryConfig()
 
 	memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), config)
 	if err != nil {
