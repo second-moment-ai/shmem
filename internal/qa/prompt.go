@@ -14,7 +14,18 @@ import "fmt"
 // "I cannot determine", "insufficient information") rather than a vague
 // "be confident" instruction that models interpret as license to
 // hallucinate.
-const antiRefusalClause = `Even when the context is incomplete or only partially explicit, commit to your best inference based on what IS in the context. Do not respond with "Not enough information", "I cannot determine", "insufficient information", or similar refusals — those are never acceptable responses unless the question is asking about a topic that is genuinely, entirely absent from the context.`
+// The escape hatch is deliberately about the FACT ASKED FOR, not the topic.
+// Scoped to the topic, it almost never fires: a question like "how many plants
+// do I have in total" lands on a context full of plants, so the clause reads as
+// "commit", and the model manufactures a total by adding up records that were
+// never meant to be summed. Measured on LongMemEval's 30 unanswerable
+// questions, that produced confident invented specifics ("8 plants in total",
+// "15 days total") and 13/30 correct. Inference from what is present is the
+// behavior we want; fabricating a value nobody stated is not, and the
+// difference is the asked-for fact, not the subject matter.
+const antiRefusalClause = `Even when the context is incomplete or only partially explicit, commit to your best inference based on what IS in the context. Do not respond with "Not enough information", "I cannot determine", "insufficient information", or similar refusals — those are never acceptable when the context does contain the fact being asked about, even indirectly or by implication.
+
+The exception is a question whose premise the context does not support. If it asks for a specific detail the user never stated — a count, a total, a duration, a date, a name — do not assemble one by adding up, averaging, or combining records that were not presented as parts of it. Say plainly that the information was not mentioned, then state what the context DOES say about the topic.`
 
 // irrelevanceClause tells the model what to do when retrieval returns facts
 // unrelated to the question.

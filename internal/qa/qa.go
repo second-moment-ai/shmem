@@ -42,15 +42,32 @@ const (
 //
 // Synthesis-leaning types get a generous budget bounded by the downstream
 // 150K-token context budget (which is the real ceiling); point-lookup types
-// stay tight (extra facts are noise there). These numbers are PROVISIONAL —
-// they're the knobs the offline-judge / LongMemEval recalibration sweep will
-// set empirically. The old 8/20 came from an A/B run WITHOUT read-time noise
-// down-weighting; with down-weighting demoting tool/self-answer noise, a
-// larger synthesis budget surfaces signal rather than noise.
+// stay tight (extra facts are noise there). The old 8/20 came from an A/B run
+// WITHOUT read-time noise down-weighting; with down-weighting demoting
+// tool/self-answer noise, a larger synthesis budget surfaces signal rather
+// than noise.
+//
+// These were marked provisional pending a LongMemEval recalibration sweep.
+// That sweep ran 2026-10 against the long-haystack corpus: for each question
+// type, the smallest budget at which 95% of questions have ALL their gold
+// evidence inside the budget.
+//
+//	single-session-user         8     knowledge-update   19
+//	single-session-assistant   26     temporal-reasoning 81
+//	single-session-preference  99     multi-session     107
+//
+// Synthesis at 120 was already right. Temporal at 40 was starving its own
+// questions — they need roughly twice that, and below it the evidence is
+// missing before the reader ever sees it. Knowledge-update was marginally
+// short; it stays the tightest budget deliberately, because it is the one
+// type where extra facts measurably HURT (superseded values compete with
+// current ones), which is why raising it only to 25 took that type from
+// 83.3% to 95.8% on the calibration set while the arm that sent the entire
+// transcript scored worst of all on it.
 const (
 	maxFactsSynthesis = 120 // aggregative / preference / default — token budget binds
-	maxFactsTemporal  = 40  // temporal — recency window, moderate
-	maxFactsPoint     = 12  // knowledge-update — a point lookup wants few
+	maxFactsTemporal  = 85  // temporal — measured 81 for 95% evidence coverage
+	maxFactsPoint     = 25  // knowledge-update — measured 19; stays tight, extra facts are noise
 )
 
 // shapeBudget picks the retrieval cap: the caller's number when they
