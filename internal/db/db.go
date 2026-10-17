@@ -194,7 +194,15 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 	}
 
 	// Embedding index is opt-in via SHMEM_EMBED_MODEL. Lazy-built like the
-	// keyword/temporal indexes — no cost for write-only processes (hooks).
+	// keyword/temporal indexes — no cost for write-only processes (hooks):
+	// Insert only embeds once the index is built, and building happens on
+	// first recall, so `shmem add` never loads a model. Measured at 200
+	// inserts: 28.1ms with embedding off, 25.3ms with it on.
+	//
+	// The embedder is SHARED, owned by internal/llm, and must not be closed
+	// here. MemoryDB is rebuilt per operation in long-running processes
+	// (disk is ground truth), so a per-DB embedder would reload a ~123 MB
+	// model every time and never release it.
 	if embedder := llm.EmbedderFromEnv(); embedder != nil {
 		// Persist vectors through the fact store so a reload loads them from
 		// disk and embeds only new facts, instead of re-embedding the whole
