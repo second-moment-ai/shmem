@@ -1,0 +1,162 @@
+{
+  "model_name": "claude-opus-5",
+  "provider": "anthropic",
+  "model_id": "claude-opus-5",
+  "overall_accuracy": 0.9166666666666666,
+  "avg_qa_latency_ms": 4945.354083333334,
+  "total_time_s": 23.793413458,
+  "by_type": {
+    "knowledge-update": {
+      "count": 2,
+      "accuracy": 1,
+      "avg_latency_ms": 1768.291
+    },
+    "multi-session": {
+      "count": 3,
+      "accuracy": 0.6666666666666666,
+      "avg_latency_ms": 6930.138333333333
+    },
+    "single-session-assistant": {
+      "count": 1,
+      "accuracy": 1,
+      "avg_latency_ms": 2075.006
+    },
+    "single-session-preference": {
+      "count": 1,
+      "accuracy": 1,
+      "avg_latency_ms": 14950.218
+    },
+    "single-session-user": {
+      "count": 2,
+      "accuracy": 1,
+      "avg_latency_ms": 975.2455
+    },
+    "temporal-reasoning": {
+      "count": 3,
+      "accuracy": 1,
+      "avg_latency_ms": 5347.179
+    }
+  },
+  "per_question": [
+    {
+      "question_id": "6a1eabeb",
+      "question_type": "knowledge-update",
+      "ground_truth": "25 minutes and 50 seconds (or 25:50)",
+      "generated_answer": "25:50 — that's the personal best you mentioned most recently (on May 30, 2023) and are hoping to beat in your upcoming charity 5K.",
+      "qa_correct": true,
+      "qa_latency_ms": 2115.042,
+      "judge_latency_ms": 970.551,
+      "recall": 1
+    },
+    {
+      "question_id": "22d2cb42",
+      "question_type": "knowledge-update",
+      "ground_truth": "The music shop on Main St.",
+      "generated_answer": "Rhythm Central, the music shop on Main St.",
+      "qa_correct": true,
+      "qa_latency_ms": 1421.54,
+      "judge_latency_ms": 1300.646,
+      "recall": 1
+    },
+    {
+      "question_id": "0a995998",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "2 — your navy blue blazer at the dry cleaner, and the exchanged pair of boots waiting at Zara.",
+      "qa_correct": false,
+      "qa_latency_ms": 8450.608,
+      "judge_latency_ms": 988.562,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e05b82a6",
+      "question_type": "multi-session",
+      "ground_truth": "10 times",
+      "generated_answer": "10 rides total (3 on Revenge of the Mummy, 1 on Xcelerator, 3 on Space Mountain: Ghost Galaxy, and 3 at SeaWorld San Diego — Mako, Kraken, and Manta)",
+      "qa_correct": true,
+      "qa_latency_ms": 7580.696,
+      "judge_latency_ms": 1163.776,
+      "recall": 1
+    },
+    {
+      "question_id": "91b15a6e",
+      "question_type": "multi-session",
+      "ground_truth": "$5,150",
+      "generated_answer": "$5,150 (the $5,000 necklace plus at least $150 for the restored antique vanity)",
+      "qa_correct": true,
+      "qa_latency_ms": 4759.111,
+      "judge_latency_ms": 1497.276,
+      "recall": 1
+    },
+    {
+      "question_id": "7161e7e2",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Admon was assigned to the 8 am - 4 pm (Day Shift) on Sundays.",
+      "generated_answer": "In the final version (with names, Sunday–Saturday, 2023/05/24), Admon was on the 8 am – 4 pm Day Shift on Sunday.",
+      "qa_correct": true,
+      "qa_latency_ms": 2075.006,
+      "judge_latency_ms": 1426.268,
+      "recall": 1
+    },
+    {
+      "question_id": "8a2466db",
+      "question_type": "single-session-preference",
+      "ground_truth": "The user would prefer responses that suggest resources specifically tailored to Adobe Premiere Pro, especially those that delve into its advanced settings. They might not prefer general video editing resources or resources related to other video editing software.",
+      "generated_answer": "The user would prefer a structured, categorized list (YouTube channels, books, online courses on Udemy/LinkedIn Learning/Skillshare, and forums like r/premierepro) of Adobe Premiere Pro–specific resources that go beyond the beginner \"how to cut a clip\" level — especially ones covering Lumetri Color, Curves, creative LUTs and achieving a cinematic grade, plus workflow topics they've already shown interest in like proxies, multi-cam, Media Encoder exports, and Dynamic Link with After Effects. Given their photography background (Nikon D750, natural-light portrait workshop), they'd value resources that connect color/exposure fundamentals to grading, and given their question about live video vs. animation for training, resources on instructional/explainer video production would land well. They would not prefer generic \"intro to video editing\" advice, recommendations that push them toward switching to DaVinci Resolve, Final Cut, or mobile apps, or a vague answer without named channels, book titles, and platforms they can go look up immediately.",
+      "qa_correct": true,
+      "qa_latency_ms": 14950.218,
+      "judge_latency_ms": 1609.779,
+      "recall": 1
+    },
+    {
+      "question_id": "e47becba",
+      "question_type": "single-session-user",
+      "ground_truth": "Business Administration",
+      "generated_answer": "Business Administration",
+      "qa_correct": true,
+      "qa_latency_ms": 909.271,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "60d45044",
+      "question_type": "single-session-user",
+      "ground_truth": "Japanese short-grain rice",
+      "generated_answer": "Japanese short-grain rice.",
+      "qa_correct": true,
+      "qa_latency_ms": 1041.22,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_59149c77",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+      "generated_answer": "7 days (MoMA on Jan 8, 2023; the Met's \"Ancient Civilizations\" exhibit on Jan 15, 2023).",
+      "qa_correct": true,
+      "qa_latency_ms": 4570.963,
+      "judge_latency_ms": 996.9,
+      "recall": 1
+    },
+    {
+      "question_id": "eac54adc",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "19 days ago. 20 days (including the last day) is also acceptable.",
+      "generated_answer": "About 19 days earlier (website launched ~Feb 10, contract signed Mar 1, 2023).",
+      "qa_correct": true,
+      "qa_latency_ms": 5114.849,
+      "judge_latency_ms": 1447.497,
+      "recall": 1
+    },
+    {
+      "question_id": "a3838d2b",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "4",
+      "generated_answer": "4 charity events — \"Dance for a Cause\" (May 1), \"Walk for Wildlife\" (June), the charity golf tournament (July 17), and the \"Food for Thought\" gala (September 25).",
+      "qa_correct": true,
+      "qa_latency_ms": 6355.725,
+      "judge_latency_ms": 1106.298,
+      "recall": 1
+    }
+  ]
+}
