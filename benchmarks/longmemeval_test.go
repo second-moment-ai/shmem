@@ -480,20 +480,28 @@ var supersededCorpora = map[string]string{
 // embed it so a result file is self-identifying.
 var loadedCorpus corpusInfo
 
+// corpusCandidates is where the harness looks when LONGMEMEVAL_PATH is unset,
+// in order. The long-haystack corpus comes first because it is what every
+// published shmem retrieval number uses, so a machine holding both does not
+// quietly measure the easy one. _s_cleaned is the authors' current release;
+// the bare _s name is the retired 2024 one, listed only so an old checkout
+// still finds something and is told what it found.
+//
+// TestFetchedFilenamesAreWhatTheLoaderLooksFor keeps these in step with the
+// names scripts/fetch-datasets.sh writes.
+var corpusCandidates = []string{
+	"../data/longmemeval/longmemeval_s_cleaned.json",
+	"../data/longmemeval/longmemeval_s.json",
+	"../data/longmemeval/longmemeval_oracle.json",
+}
+
+// defaultCorpusCandidates renders the candidate list for assertions.
+func defaultCorpusCandidates() string { return strings.Join(corpusCandidates, "\n") }
+
 func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	dataPath := os.Getenv("LONGMEMEVAL_PATH")
 	if dataPath == "" {
-		// The long-haystack corpus first: it is what every published shmem
-		// retrieval number uses, so a machine holding both should not quietly
-		// measure the easy one. _s_cleaned is the authors' current release;
-		// the bare _s name is the retired 2024 one, listed only so an old
-		// checkout still finds something and gets told what it found.
-		candidates := []string{
-			"../data/longmemeval/longmemeval_s_cleaned.json",
-			"../data/longmemeval/longmemeval_s.json",
-			"../data/longmemeval/longmemeval_oracle.json",
-		}
-		for _, p := range candidates {
+		for _, p := range corpusCandidates {
 			if _, err := os.Stat(p); err == nil {
 				dataPath = p
 				break

@@ -14,6 +14,17 @@
 #   scripts/fetch-datasets.sh longmemeval  # both LongMemEval corpora
 #   scripts/fetch-datasets.sh oracle       # just the small one
 #   scripts/fetch-datasets.sh s            # just the long-haystack one
+#   scripts/fetch-datasets.sh --check      # verify the URLs without downloading
+#
+# --check exists because this script was broken for roughly a year and nothing
+# noticed. Upstream renamed longmemeval_oracle.json to longmemeval_oracle on
+# 2024-11-07, the fetch started 404ing, and CI stayed green throughout: every
+# benchmark test skips cleanly when its dataset is absent, so a dataset that
+# can no longer be downloaded looks exactly like a dataset nobody asked for.
+#
+# It issues HEAD requests only — a couple of KB, no corpus — and checks that
+# each URL still resolves and still reports the size we pinned. That is enough
+# to catch a rename, a withdrawal, or a corpus being replaced in place.
 #
 # Every benchmark test skips cleanly when its dataset is absent, so running
 # this is optional unless you are actually running the benchmarks.
@@ -196,12 +207,68 @@ fetch_s() {
   write_license
 }
 
+# check_url NAME REMOTE EXPECTED_BYTES -- HEAD only, no download.
+check_url() {
+  name=$1; remote=$2; want_bytes=$3
+  url="$LME_BASE/$remote"
+
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "fetch-datasets: --check needs curl" >&2
+    return 1
+  fi
+
+  # -L so we land on the CDN response that carries the real size; HF answers
+  # the first request with a small redirect pointer. Take the LAST status and
+  # content-length in the chain. Header names are case-insensitive, so
+  # lowercase before matching rather than relying on gawk's IGNORECASE.
+  headers=$(curl -sIL --max-time 60 "$url" 2>/dev/null | tr -d '\r' | tr '[:upper:]' '[:lower:]')
+  if [ -z "$headers" ]; then
+    echo "  $name: FAILED — no response from $url" >&2
+    return 1
+  fi
+
+  status=$(printf '%s\n' "$headers" | awk '/^http\//{s=$2} END{print s}')
+  length=$(printf '%s\n' "$headers" | awk '/^content-length:/{l=$2} END{print l}')
+
+  if [ "$status" != "200" ]; then
+    echo "  $name: FAILED — HTTP $status for $url" >&2
+    echo "    The corpus moved or was withdrawn. Check the authors' README:" >&2
+    echo "    https://github.com/xiaowu0162/LongMemEval" >&2
+    return 1
+  fi
+  if [ "$length" != "$want_bytes" ]; then
+    echo "  $name: FAILED — upstream reports $length bytes, we pinned $want_bytes" >&2
+    echo "    The corpus was replaced in place. Every number measured against" >&2
+    echo "    the pinned digest needs rechecking before the pin is updated." >&2
+    return 1
+  fi
+  echo "  $name: ok — HTTP 200, $length bytes as pinned"
+}
+
+check_urls() {
+  echo "fetch-datasets: checking upstream URLs (HEAD only, no download)"
+  rc=0
+  check_url oracle longmemeval_oracle.json "$ORACLE_BYTES" || rc=1
+  check_url s longmemeval_s_cleaned.json "$S_BYTES" || rc=1
+  if [ "$rc" -ne 0 ]; then
+    echo "fetch-datasets: upstream does not match what this script expects." >&2
+    return 1
+  fi
+  echo "fetch-datasets: upstream is as expected"
+}
+
 case "${1:-all}" in
+  --check|check)
+    # No trailer: this mode is for CI, and the LoCoMo note is advice for humans
+    # who are about to run benchmarks.
+    check_urls
+    exit $?
+    ;;
   all|longmemeval) fetch_oracle; fetch_s ;;
   oracle)          fetch_oracle ;;
   s|longmemeval_s) fetch_s ;;
   *)
-    echo "fetch-datasets: unknown dataset '$1' (known: longmemeval, oracle, s)" >&2
+    echo "fetch-datasets: unknown dataset '$1' (known: longmemeval, oracle, s, --check)" >&2
     exit 1
     ;;
 esac
