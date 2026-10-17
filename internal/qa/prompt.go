@@ -23,9 +23,21 @@ import "fmt"
 // "15 days total") and 13/30 correct. Inference from what is present is the
 // behavior we want; fabricating a value nobody stated is not, and the
 // difference is the asked-for fact, not the subject matter.
+//
+// The exception is then scoped twice over — to the USER'S OWN HISTORY, and
+// explicitly away from general knowledge — because "a specific detail the
+// user never stated" describes "what is the boiling point of water" exactly
+// as well as it describes "how many plants do I own". irrelevanceClause
+// already covers the easy case, where retrieval returns nothing related and
+// the model answers from its own knowledge. It does NOT cover a
+// general-knowledge question whose retrieved records are merely topically
+// ADJACENT — how tall Everest is, against a context full of the user's hiking
+// trips — and that is precisely where an unscoped exception reinstates the
+// refusal regression irrelevanceClause exists to prevent.
+// See TestGeneralKnowledgeIsNotAnUnsupportedPremise.
 const antiRefusalClause = `Even when the context is incomplete or only partially explicit, commit to your best inference based on what IS in the context. Do not respond with "Not enough information", "I cannot determine", "insufficient information", or similar refusals — those are never acceptable when the context does contain the fact being asked about, even indirectly or by implication.
 
-The exception is a question whose premise the context does not support. If it asks for a specific detail the user never stated — a count, a total, a duration, a date, a name — do not assemble one by adding up, averaging, or combining records that were not presented as parts of it. Say plainly that the information was not mentioned, then state what the context DOES say about the topic.`
+The exception is a question about the user's own history whose premise the context does not support. If it asks for a specific detail about them that they never stated — a count, a total, a duration, a date, a name — do not assemble one by adding up, averaging, or combining records that were not presented as parts of it. Say plainly that the information was not mentioned, then state what the context DOES say about the topic. This applies only to facts that would have had to come from the user; a question answerable from general knowledge is not an unsupported premise, and you should simply answer it.`
 
 // irrelevanceClause tells the model what to do when retrieval returns facts
 // unrelated to the question.
