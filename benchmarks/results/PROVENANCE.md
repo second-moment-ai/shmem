@@ -6,60 +6,52 @@ here instead.
 
 ## What they were measured against
 
-    corpus   longmemeval_s, locally modified
+    corpus   longmemeval_s_cleaned.json
     sha256   d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442
     bytes    277383467
-    source   a local file dating from 2026-02, derived from upstream by a step
-             that was not kept
+    source   https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned
 
-Upstream `longmemeval_s` is
-`08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894`
-(278025796 bytes), unchanged since 2024-10-13.
+**This is the LongMemEval authors' current release, downloaded unmodified.**
+The local copy is byte-identical to what they publish. Their README has
+pointed at this release since 2025-09:
 
-## How the two differ
+> **[2025/09]** We have further cleaned up the history sessions to prevent
+> interference on answer correctness.
 
-Diffed field by field:
+## A correction, since the wrong version was briefly recorded here
 
-- Same 500 question ids, same `answer_session_ids`, same question-type counts.
-- Every surviving session byte-identical, in the original order.
-- **623 empty (zero-turn) sessions dropped.** Inert: `buildDBForItem` inserts
-  one fact per turn, so a zero-turn session contributes nothing either way.
-- **15 non-empty 12-turn distractor sessions removed from 14 questions.** Not
-  duplicates, not evidence, no shared date or content pattern, no explanation.
+An earlier revision of this file described the corpus as "locally modified"
+with "no record of how it was produced", and reported a correction of
+94.2% → 93.6%. **Both were wrong, and the correction is withdrawn.**
 
-The 14 affected questions are `0862e8bf`, `118b2229`, `2ebe6c90`, `370a8ff4`,
-`4f54b7c9`, `5025383b`, `60472f9c`, `6d550036`, `a2f3aa27`, `ad7109d1`,
-`gpt4_7abb270c`, `gpt4_d12ceb0e`, `gpt4_d31cdae3`, `gpt4_d6585ce8`.
+What happened: the file was diffed against `xiaowu0162/longmemeval`, the
+authors' **2024-10** release, and the differences were read as local damage.
+They are the authors' own cleaning. The 2024 repo is superseded; the file we
+have is current.
 
-## What that is worth: 0.6 points
+Against that retired corpus, `_s_cleaned` differs by:
 
-Retrieval was run over both corpora for those 14 questions at a budget of 50.
-The retrieved fact sets differ — 24 to 48 of 50 facts shared, since the extra
-distractors compete for budget — but **gold-evidence recall is identical on
-all 14**, including the one question that scores 0.75 under both. Every answer
-session retrieved from one corpus is retrieved from the other.
+- **623 empty (zero-turn) sessions.** Inert either way — `buildDBForItem`
+  inserts one fact per turn, so a zero-turn session contributes nothing.
+- **15 non-empty distractor sessions across 14 questions**, removed by the
+  authors for interfering with answer correctness.
 
-That is not sufficient, and assuming it was would have been wrong. Identical
-evidence does not imply an identical answer, because the reader also sees the
-distractors that came with it. Running the 14 end to end, per-type budgets,
-Opus 5 reader, Sonnet 5 judge, three replicates each:
+Measured end to end on those 14 questions, per-type budgets, Opus 5 reader,
+Sonnet 5 judge, three replicates each, deterministic every time:
 
-    locally modified corpus   11/14   (78.6%, all three replicates)
-    upstream corpus            8/14   (57.1%, all three replicates)
+    longmemeval_s_cleaned (current)   11/14   78.6%
+    longmemeval_s         (retired)    8/14   57.1%
 
-Every question is stable across replicates within an arm, and the same three
-questions flip between arms every time: `4f54b7c9` (multi-session),
-`ad7109d1` (single-session-user), `gpt4_d6585ce8` (temporal-reasoning). All
-three have gold recall 1.00 under BOTH corpora — the reader had the evidence
-and missed anyway, because the surrounding distractors changed.
+The retired corpus scores **worse**, which is the direction the authors'
+change predicts: they removed distractors that were interfering with
+correctness. The same three questions flip every replicate — `4f54b7c9`,
+`ad7109d1`, `gpt4_d6585ce8` — each with gold-evidence recall 1.00 under both,
+so the reader had the evidence and was pushed off it by the interfering
+distractors.
 
-The pipeline is therefore deterministic here, and the other 486 questions have
-byte-identical inputs, so the correction substitutes directly:
+## What these arms are worth
 
-    per-type budgets, modified corpus   471/500   94.2%
-    per-type budgets, upstream corpus   468/500   93.6%
-
-**Treat 93.6% as the per-type number.** The other arms in this directory are
-subject to the same correction of up to three questions and have not been
-re-measured; their relative ordering is unaffected, since the 14 questions are
-common to every arm.
+**94.2% for per-type budgets stands.** It was measured against the current
+upstream corpus, and it is reproducible by anyone who runs
+`scripts/fetch-datasets.sh`, which now fetches that corpus and verifies its
+digest. The same holds for the other arms in this directory.
