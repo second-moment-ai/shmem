@@ -3,6 +3,7 @@ package benchmarks
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -10,6 +11,9 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 )
 
 // Retrieval-only evaluation: how well does recall RANK the evidence, with no
@@ -144,17 +148,35 @@ func TestLongMemEvalRetrievalMetrics(t *testing.T) {
 		}
 	}
 
-	tmpRoot, err := os.MkdirTemp("", "lme-retrieval-*")
-	if err != nil {
-		t.Fatalf("temp root: %v", err)
+	// RETRIEVAL_METRICS_DB_CACHE keeps the per-question stores between runs.
+	// Without it every arm rebuilds from scratch, which is free for the
+	// keyword index but means re-embedding the whole corpus for any arm that
+	// uses the embedding index — the expensive part of a hybrid experiment.
+	tmpRoot := os.Getenv("RETRIEVAL_METRICS_DB_CACHE")
+	keepDBs := tmpRoot != ""
+	if keepDBs {
+		if err := os.MkdirAll(tmpRoot, 0o755); err != nil {
+			t.Fatalf("db cache %s: %v", tmpRoot, err)
+		}
+		t.Logf("Reusing per-question stores under %s", tmpRoot)
+	} else {
+		var err error
+		tmpRoot, err = os.MkdirTemp("", "lme-retrieval-*")
+		if err != nil {
+			t.Fatalf("temp root: %v", err)
+		}
+		defer os.RemoveAll(tmpRoot)
 	}
-	defer os.RemoveAll(tmpRoot)
+
+	requireWorkingEmbedder(t)
 
 	perQuestion := make([]questionMetrics, 0, len(items))
 	start := time.Now()
 
 	for i, item := range items {
-		qm := evaluateRetrievalRanking(t, item, filepath.Join(tmpRoot, fmt.Sprintf("q%d", i)))
+		// Key the cache by question ID, not loop index, so a different
+		// subsample size cannot alias one question's store onto another's.
+		qm := evaluateRetrievalRanking(t, item, filepath.Join(tmpRoot, item.QuestionID), keepDBs)
 		perQuestion = append(perQuestion, qm)
 
 		if (i+1)%100 == 0 {
@@ -172,20 +194,49 @@ func TestLongMemEvalRetrievalMetrics(t *testing.T) {
 // recall@k is defined for every k and NDCG has the full ordering. Truncating
 // to a budget here would conflate "the ranker put this session low" with "the
 // budget cut it off", which are different problems with different fixes.
-func evaluateRetrievalRanking(t *testing.T, item longMemEvalItem, dir string) questionMetrics {
+func evaluateRetrievalRanking(t *testing.T, item longMemEvalItem, dir string, reuse bool) questionMetrics {
 	t.Helper()
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
-	defer os.RemoveAll(dir)
+	if !reuse {
+		defer os.RemoveAll(dir)
+	}
 
-	memDB, factCount, _ := buildDBForItem(t, item, dir)
+	// A cached store already holds this question's facts (and, for a hybrid
+	// arm, its vectors). Re-running buildDBForItem would insert them a second
+	// time, so open the store instead.
+	var memDB *db.MemoryDB
+	var factCount int
+	if reuse && storeAlreadyBuilt(dir) {
+		var err error
+		memDB, err = db.NewMemoryDB(dir, llm.NewMockLLM(), benchMemoryConfig())
+		if err != nil {
+			t.Fatalf("open cached store %s: %v", dir, err)
+		}
+		n, err := memDB.Len()
+		if err != nil {
+			t.Fatalf("cached store len: %v", err)
+		}
+		factCount = n
+	} else {
+		memDB, factCount, _ = buildDBForItem(t, item, dir)
+	}
 	defer memDB.Close()
 
 	storeLen, err := memDB.Len()
 	if err != nil {
 		t.Fatalf("store len: %v", err)
+	}
+	// A store holding more facts than the question has turns means the corpus
+	// was inserted on top of itself. Duplicates do not announce themselves in
+	// the metrics: they shift BM25's IDF and let one turn occupy several top-k
+	// slots, so an arm measured against a doubled store is quietly incomparable
+	// to one measured against a clean store. Fail loudly instead.
+	if want := expectedFactCount(item); storeLen != want {
+		t.Fatalf("store for %s holds %d facts, expected %d — cache is stale or the corpus was inserted twice; wipe RETRIEVAL_METRICS_DB_CACHE",
+			item.QuestionID, storeLen, want)
 	}
 
 	queryStart := time.Now()
@@ -274,6 +325,83 @@ func evaluateRetrievalRanking(t *testing.T, item longMemEvalItem, dir string) qu
 		GoldTurnRanks:    goldTurnRanks,
 		LatencyMs:        latencyMs,
 	}
+}
+
+// requireWorkingEmbedder fails the run when SHMEM_EMBED_MODEL asks for a
+// hybrid arm but the embedder cannot actually embed.
+//
+// shmem treats a broken embedder as a soft failure by design — it logs a line
+// to stderr and carries on keyword-only, which is right for a memory tool and
+// wrong for a benchmark. A missing API key then yields a complete, plausible,
+// fast result set that is secretly the baseline arm under another name. Prove
+// the embedder works before spending an hour measuring it, and record what it
+// is so the arm's identity is in its own log.
+func requireWorkingEmbedder(t *testing.T) {
+	t.Helper()
+
+	model := os.Getenv("SHMEM_EMBED_MODEL")
+	if model == "" {
+		t.Logf("Embedding index: OFF (SHMEM_EMBED_MODEL unset) — keyword/temporal only")
+		return
+	}
+
+	embedder := llm.EmbedderFromEnv()
+	if embedder == nil {
+		t.Fatalf("SHMEM_EMBED_MODEL=%q but no embedder was constructed (provider %q) — "+
+			"this arm would silently run keyword-only; see the stderr line above for the reason",
+			model, llm.EmbedProviderFromEnv())
+	}
+
+	probeStart := time.Now()
+	vecs, err := embedder.Embed([]string{"shmem embedder preflight"})
+	probe := time.Since(probeStart)
+	if err != nil {
+		t.Fatalf("embedder %s failed its preflight: %v", embedder.ModelID(), err)
+	}
+	if len(vecs) != 1 || len(vecs[0]) == 0 {
+		t.Fatalf("embedder %s returned no usable vector on preflight", embedder.ModelID())
+	}
+	t.Logf("Embedding index: ON — model %s, %d dims, first embed %s (includes any model load)",
+		embedder.ModelID(), len(vecs[0]), probe.Round(time.Millisecond))
+}
+
+// expectedFactCount mirrors buildDBForItem's insert loop: one fact per turn,
+// over the sessions that have both a session id and a date.
+func expectedFactCount(item longMemEvalItem) int {
+	n := 0
+	for i := range item.HaystackSessionIDs {
+		if i >= len(item.HaystackSessions) || i >= len(item.HaystackDates) {
+			break
+		}
+		n += len(item.HaystackSessions[i])
+	}
+	return n
+}
+
+// storeAlreadyBuilt reports whether a cached store directory holds a built
+// SQLite store, as opposed to an empty directory we just created.
+//
+// The store is NOT at the top level: MemoryDB puts it in a subdirectory
+// (<dir>/facts/shmem.db), so a non-recursive scan finds nothing, reports "not
+// built" for a perfectly good cache, and silently re-inserts the whole corpus
+// on top of itself. That duplication is invisible in the metrics — it just
+// quietly makes every arm incomparable to every other — so walk the tree.
+func storeAlreadyBuilt(dir string) bool {
+	built := false
+	_ = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+		if err != nil || built {
+			return nil //nolint:nilerr // a missing cache dir just means "not built"
+		}
+		if e.IsDir() || filepath.Ext(e.Name()) != ".db" {
+			return nil
+		}
+		if info, ierr := e.Info(); ierr == nil && info.Size() > 0 {
+			built = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return built
 }
 
 // stratifiedSampleForRetrieval keeps the type mix of a subsample honest. The
@@ -461,7 +589,10 @@ func reportRetrievalMetrics(t *testing.T, qs []questionMetrics, elapsed time.Dur
 		return
 	}
 	report := retrievalReport{
-		Corpus:       os.Getenv("LONGMEMEVAL_PATH"),
+		// Base name only. These reports are committed to a public repo, and
+		// LONGMEMEVAL_PATH is routinely absolute, so the full path would
+		// publish the operator's home directory and user name.
+		Corpus:       filepath.Base(os.Getenv("LONGMEMEVAL_PATH")),
 		NumQuestions: len(qs),
 		ElapsedS:     elapsed.Seconds(),
 		Overall:      overall,
