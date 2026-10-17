@@ -90,9 +90,13 @@ type ModelEntry struct {
 // --- Per-model output ---
 
 type StudyModelResult struct {
-	ModelName       string                     `json:"model_name"`
-	Provider        string                     `json:"provider"`
-	ModelID         string                     `json:"model_id"`
+	ModelName string `json:"model_name"`
+	Provider  string `json:"provider"`
+	ModelID   string `json:"model_id"`
+	// Corpus is what the accuracy below was measured against. Without it an
+	// accuracy is uninterpretable: the oracle and _s corpora differ by ~75x
+	// in haystack size and tens of points in score.
+	Corpus          corpusInfo                 `json:"corpus"`
 	OverallAccuracy float64                    `json:"overall_accuracy"`
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
@@ -310,7 +314,16 @@ func buildAllDBs(t *testing.T, items []longMemEvalItem) []prebuiltDB {
 
 // --- Resume support ---
 
-func loadExistingResults(path string) map[string]StudyQuestionResult {
+// loadExistingResults reads answers from a previous run of the same model so
+// an interrupted arm can continue instead of paying for every question again.
+//
+// It refuses to resume across a corpus change. The saved answers are kept
+// verbatim and the file is rewritten stamped with the CURRENT corpus, so
+// resuming a run whose first half read a different corpus would silently
+// publish one accuracy over two different haystacks, labelled as one. A
+// pre-corpus-key file (anything written before results recorded a digest) is
+// unknown rather than matching, and is treated the same way.
+func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResult {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
@@ -319,6 +332,21 @@ func loadExistingResults(path string) map[string]StudyQuestionResult {
 	var existing StudyModelResult
 	if err := json.Unmarshal(data, &existing); err != nil {
 		return nil
+	}
+	if len(existing.PerQuestion) == 0 {
+		return nil
+	}
+
+	if existing.Corpus.Digest != loadedCorpus.Digest {
+		was := existing.Corpus.Digest
+		if was == "" {
+			was = "unrecorded (written before results carried a corpus)"
+		}
+		t.Fatalf("refusing to resume %s: it holds %d answers measured against a different corpus\n"+
+			"  on disk: %s\n"+
+			"  now:     %s (%s)\n"+
+			"Delete the file to start this arm over, or point LONGMEMEVAL_PATH at the original corpus.",
+			path, len(existing.PerQuestion), was, loadedCorpus.Digest, loadedCorpus.Name)
 	}
 
 	results := make(map[string]StudyQuestionResult, len(existing.PerQuestion))
@@ -454,7 +482,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	outputPath := filepath.Join(cfg.OutputDir, model.Name+".json")
 
 	// Resume: load existing results
-	existingResults := loadExistingResults(outputPath)
+	existingResults := loadExistingResults(t, outputPath)
 	resumeCount := len(existingResults)
 	if resumeCount > 0 {
 		t.Logf("Resuming %s: %d questions already done", model.Name, resumeCount)
@@ -1324,6 +1352,7 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry,
 		ModelName:       model.Name,
 		Provider:        model.Provider,
 		ModelID:         model.Model,
+		Corpus:          loadedCorpus,
 		OverallAccuracy: float64(qaCorrect) / float64(len(results)),
 		AvgQALatencyMs:  totalQALatency / float64(len(results)),
 		TotalTimeS:      totalTime.Seconds(),
@@ -1346,10 +1375,16 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 		return
 	}
 
+	// Corpus rides along per entry, because a leaderboard is exactly where
+	// mixing corpora does the most damage: the table sorts by accuracy, and a
+	// model measured on oracle outranks a better model measured on _s purely
+	// by having been handed the evidence. The digest makes that visible in the
+	// file; the check below makes it visible on the terminal.
 	type ComparisonEntry struct {
 		ModelName       string                     `json:"model_name"`
 		Provider        string                     `json:"provider"`
 		ModelID         string                     `json:"model_id"`
+		Corpus          corpusInfo                 `json:"corpus"`
 		OverallAccuracy float64                    `json:"overall_accuracy"`
 		AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 		TotalTimeS      float64                    `json:"total_time_s"`
@@ -1377,11 +1412,32 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			ModelName:       result.ModelName,
 			Provider:        result.Provider,
 			ModelID:         result.ModelID,
+			Corpus:          result.Corpus,
 			OverallAccuracy: result.OverallAccuracy,
 			AvgQALatencyMs:  result.AvgQALatencyMs,
 			TotalTimeS:      result.TotalTimeS,
 			ByType:          result.ByType,
 		})
+	}
+
+	// One leaderboard, one corpus. A file written before results carried a
+	// corpus has an empty digest, which counts as its own distinct group
+	// rather than matching whatever it sits next to.
+	corpora := make(map[string][]string)
+	for _, c := range comparison {
+		corpora[c.Corpus.Digest] = append(corpora[c.Corpus.Digest], c.ModelName)
+	}
+	if len(corpora) > 1 {
+		t.Errorf("%s mixes %d corpora — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
+		for digest, models := range corpora {
+			label := digest
+			if label == "" {
+				label = "unrecorded (written before results carried a corpus)"
+			} else if name := upstreamCorpora[digest]; name != "" {
+				label = name + " " + digest[:12]
+			}
+			t.Errorf("  %s: %s", label, strings.Join(models, ", "))
+		}
 	}
 
 	// Sort by accuracy descending

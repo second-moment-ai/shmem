@@ -63,6 +63,23 @@ print(" ".join(shards))
 PY
 [ $? -eq 0 ] || { echo "shard generation failed"; exit 1; }
 
+# The oracle corpus below is deliberate — do not "fix" it to _s.
+#
+# This study ranks READERS, not the system. The published page says so in its
+# Setup ("the comparison isolates reasoning over context rather than retrieval
+# quality") and again under Known Limitations ("LongMemEval at 50 facts
+# measures reading comprehension over retrieved context. It does not measure
+# retrieval on a corpus where the right facts are hard to find — see LoCoMo
+# below, where they are").
+#
+# Oracle is what makes that true: it holds retrieval constant AND perfect, so
+# the model column is the only variable. A reader seeing `recall` of exactly
+# 1.0000 on all 500 questions is looking at the design working, not at a bug.
+#
+# An _s run answers a different question, costs roughly 20x more per model, and
+# produces a leaderboard not comparable to this one. Set LONGMEMEVAL_PATH
+# explicitly if that is what you want.
+#
 # SHARDS lets a run skip shards whose provider is unavailable — e.g. the
 # 2026-09 run continued on the other six while the OpenAI account was out
 # of credit, rather than burning hours retrying a 429.

@@ -10,9 +10,12 @@
 package benchmarks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -454,13 +457,93 @@ func evaluateAnswerStringMatch(generated, groundTruth string) bool {
 
 // --- Dataset loader ---
 
+// corpusInfo identifies the exact corpus a run was measured against.
+//
+// LongMemEval ships two corpora that differ by a factor of ~75 in haystack
+// size, and a score means nothing without knowing which one produced it:
+// oracle holds only the evidence sessions, while _s buries that evidence in
+// ~48 sessions of distractors. Scores differ by tens of points between them.
+//
+// Recording a path is not enough, because a path says nothing about what the
+// bytes are. A local copy of _s used here through 2026-10 turned out to have
+// had 15 non-empty distractor sessions removed from 14 questions by a step
+// nobody kept — discovered only by diffing it against upstream. So the digest
+// goes in every result file, and a result whose Digest does not match the
+// published upstream value is a result measured against something else.
+type corpusInfo struct {
+	// Name is the corpus file's base name, never the path it was read from.
+	// Result files under benchmarks/results/ are committed and public, and
+	// LONGMEMEVAL_PATH is routinely absolute — run_study_refresh.sh builds it
+	// with $(pwd) — so recording the resolved path would publish the
+	// operator's home directory. The digest below identifies the bytes far
+	// more precisely than a path would anyway.
+	Name      string `json:"name"`
+	Digest    string `json:"sha256"`
+	Bytes     int64  `json:"bytes"`
+	Questions int    `json:"questions"`
+	Sessions  int    `json:"sessions"` // total across all questions
+	Turns     int    `json:"turns"`    // total across all sessions
+	Upstream  string `json:"upstream"` // which published corpus this matches, or ""
+	// Superseded names a real upstream release that has since been replaced.
+	// Set only when Upstream is empty.
+	Superseded string `json:"superseded,omitempty"`
+}
+
+// Published upstream digests. The current release is `longmemeval-cleaned`
+// (2025-09-19), which is what the authors' own README tells you to download
+// and what scripts/fetch-datasets.sh verifies against:
+//
+//	[2025/09] We have further cleaned up the history sessions to prevent
+//	          interference on answer correctness.
+//
+// The 2024-10 repo is superseded, and silently measuring against it is the
+// specific mistake worth catching: its _s differs from _s_cleaned by 623 empty
+// sessions (inert) plus 15 distractor sessions the authors removed for
+// interfering with answer correctness. Measured on shmem, those 15 cost three
+// questions of the fourteen they touch — 0.6 points on the full corpus — all
+// in the direction of the retired corpus scoring WORSE. So a run against it
+// does not look broken, it just looks slightly weaker, which is exactly the
+// kind of difference nobody chases down.
+//
+// The oracle file is byte-identical in both repos.
+var upstreamCorpora = map[string]string{
+	"821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c": "longmemeval_oracle",
+	"d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442": "longmemeval_s_cleaned",
+}
+
+// supersededCorpora are real upstream releases that have since been replaced.
+// Naming them is better than calling them unrecognized: "this is the 2024
+// corpus, the authors replaced it" is actionable, "unknown corpus" is not.
+var supersededCorpora = map[string]string{
+	"08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894": "longmemeval_s (2024-10 release, superseded by longmemeval_s_cleaned)",
+}
+
+// loadedCorpus describes the corpus the current run loaded. Result writers
+// embed it so a result file is self-identifying.
+var loadedCorpus corpusInfo
+
+// corpusCandidates is where the harness looks when LONGMEMEVAL_PATH is unset,
+// in order. The long-haystack corpus comes first because it is what every
+// published shmem retrieval number uses, so a machine holding both does not
+// quietly measure the easy one. _s_cleaned is the authors' current release;
+// the bare _s name is the retired 2024 one, listed only so an old checkout
+// still finds something and is told what it found.
+//
+// TestFetchedFilenamesAreWhatTheLoaderLooksFor keeps these in step with the
+// names scripts/fetch-datasets.sh writes.
+var corpusCandidates = []string{
+	"../data/longmemeval/longmemeval_s_cleaned.json",
+	"../data/longmemeval/longmemeval_s.json",
+	"../data/longmemeval/longmemeval_oracle.json",
+}
+
+// defaultCorpusCandidates renders the candidate list for assertions.
+func defaultCorpusCandidates() string { return strings.Join(corpusCandidates, "\n") }
+
 func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	dataPath := os.Getenv("LONGMEMEVAL_PATH")
 	if dataPath == "" {
-		candidates := []string{
-			"../data/longmemeval/longmemeval_oracle.json",
-		}
-		for _, p := range candidates {
+		for _, p := range corpusCandidates {
 			if _, err := os.Stat(p); err == nil {
 				dataPath = p
 				break
@@ -468,7 +551,7 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 		}
 	}
 	if dataPath == "" {
-		t.Skip("LongMemEval dataset not found. Set LONGMEMEVAL_PATH.")
+		t.Skip("LongMemEval dataset not found. Run scripts/fetch-datasets.sh, or set LONGMEMEVAL_PATH.")
 	}
 
 	data, err := os.ReadFile(dataPath)
@@ -481,11 +564,31 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 		t.Fatalf("Parse dataset: %v", err)
 	}
 
+	loadedCorpus = describeCorpus(dataPath, data, items)
+
 	typeCounts := make(map[string]int)
 	for _, item := range items {
 		typeCounts[item.QuestionType]++
 	}
-	t.Logf("Loaded %d questions", len(items))
+	// The resolved path is logged (logs are local) but never recorded.
+	t.Logf("Corpus: %s  [%s]", loadedCorpus.Name, dataPath)
+	t.Logf("  sha256     %s", loadedCorpus.Digest)
+	switch {
+	case loadedCorpus.Upstream != "":
+		t.Logf("  matches    upstream %s", loadedCorpus.Upstream)
+	case loadedCorpus.Superseded != "":
+		t.Logf("  matches    %s", loadedCorpus.Superseded)
+		t.Logf("  WARNING    this corpus was RETIRED by its authors. Numbers from it are")
+		t.Logf("             not comparable to published shmem results. Run")
+		t.Logf("             scripts/fetch-datasets.sh to get the current release.")
+	default:
+		t.Logf("  matches    NO published upstream corpus — results are not comparable to anyone else's")
+	}
+	t.Logf("  questions  %d", loadedCorpus.Questions)
+	t.Logf("  haystack   %d sessions, %d turns (%.1f sessions, %.0f turns per question)",
+		loadedCorpus.Sessions, loadedCorpus.Turns,
+		float64(loadedCorpus.Sessions)/float64(loadedCorpus.Questions),
+		float64(loadedCorpus.Turns)/float64(loadedCorpus.Questions))
 	for qtype, count := range typeCounts {
 		t.Logf("  %s: %d", qtype, count)
 	}
@@ -493,9 +596,39 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	return items
 }
 
+func describeCorpus(path string, raw []byte, items []longMemEvalItem) corpusInfo {
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:])
+
+	info := corpusInfo{
+		Name:      filepath.Base(path),
+		Digest:    digest,
+		Bytes:     int64(len(raw)),
+		Questions: len(items),
+		Upstream:  upstreamCorpora[digest],
+	}
+	if info.Upstream == "" {
+		info.Superseded = supersededCorpora[digest]
+	}
+	for _, item := range items {
+		info.Sessions += len(item.HaystackSessions)
+		for _, session := range item.HaystackSessions {
+			info.Turns += len(session)
+		}
+	}
+	return info
+}
+
 // --- Test: Retrieval only (no LLM needed) ---
 
 func TestLongMemEvalRetrieval(t *testing.T) {
+	// Preferring _s turns this from a few seconds into a minute or two, since
+	// it builds a ~490-turn store per question. That is the right default for
+	// a benchmark but not for someone running `go test ./...` with the corpora
+	// on disk, so -short opts out.
+	if testing.Short() {
+		t.Skip("skipping the full-haystack retrieval run under -short")
+	}
 	items := loadLongMemEval(t)
 
 	maxFacts := 50
@@ -702,6 +835,7 @@ func saveQAResults(t *testing.T, path, qaModel string, resultsByType map[string]
 
 	output := map[string]interface{}{
 		"benchmark":    "LongMemEval",
+		"corpus":       loadedCorpus,
 		"qa_model":     qaModel,
 		"max_facts":    50,
 		"total_facts":  totalFacts,

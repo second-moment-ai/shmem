@@ -1,0 +1,54 @@
+# Are the benchmark corpora still where we think they are?
+#
+# This repo went roughly a year with a fetch script that 404'd and nobody
+# noticed. Upstream renamed longmemeval_oracle.json to longmemeval_oracle on
+# 2024-11-07; every benchmark test skips cleanly when its dataset is absent,
+# so a corpus that could no longer be downloaded looked exactly like a corpus
+# nobody had asked for. In CI a skip and a pass are the same colour.
+#
+# The check costs two HEAD requests — a couple of KB. It never downloads a
+# corpus: the long haystack is 265 MB, nothing in CI reads it, and paying that
+# on every run to learn something that changes once a year would be absurd.
+#
+# It is also not on every push. Upstream does not move between two commits of
+# ours, so a per-push run would only bolt a network dependency onto an
+# otherwise hermetic suite. Weekly catches upstream drift. The paths filter
+# catches edits to the script itself, which is when a mistake is actually
+# likely — the pins and the URL are edited together and can disagree.
+#
+# The offline half runs in ci.yml on every push instead, as ordinary Go tests
+# (TestFetchScriptPinsMatchHarness and friends): they assert that the script's
+# pinned digests agree with the harness's upstreamCorpora map and that neither
+# has drifted onto a retired corpus. No network, no dataset.
+name: Datasets
+
+on:
+  schedule:
+    # Mondays, 07:00 UTC. Upstream changes on the order of once a year, so
+    # weekly is already far more often than needed; the point is bounded
+    # staleness, not speed.
+    - cron: '0 7 * * 1'
+  push:
+    paths:
+      - 'scripts/fetch-datasets.sh'
+      - '.github/workflows/datasets.yml'
+  pull_request:
+    paths:
+      - 'scripts/fetch-datasets.sh'
+      - '.github/workflows/datasets.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Lint the fetch script
+        run: shellcheck scripts/fetch-datasets.sh
+
+      - name: Check upstream dataset URLs (HEAD only, no download)
+        run: scripts/fetch-datasets.sh --check
