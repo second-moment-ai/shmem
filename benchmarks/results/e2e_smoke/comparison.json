@@ -1,0 +1,42 @@
+[
+  {
+    "model_name": "claude-opus-5",
+    "provider": "anthropic",
+    "model_id": "claude-opus-5",
+    "overall_accuracy": 0.9166666666666666,
+    "avg_qa_latency_ms": 4945.354083333334,
+    "total_time_s": 23.793413458,
+    "by_type": {
+      "knowledge-update": {
+        "count": 2,
+        "accuracy": 1,
+        "avg_latency_ms": 1768.291
+      },
+      "multi-session": {
+        "count": 3,
+        "accuracy": 0.6666666666666666,
+        "avg_latency_ms": 6930.138333333333
+      },
+      "single-session-assistant": {
+        "count": 1,
+        "accuracy": 1,
+        "avg_latency_ms": 2075.006
+      },
+      "single-session-preference": {
+        "count": 1,
+        "accuracy": 1,
+        "avg_latency_ms": 14950.218
+      },
+      "single-session-user": {
+        "count": 2,
+        "accuracy": 1,
+        "avg_latency_ms": 975.2455
+      },
+      "temporal-reasoning": {
+        "count": 3,
+        "accuracy": 1,
+        "avg_latency_ms": 5347.179
+      }
+    }
+  }
+]

@@ -1,0 +1,172 @@
+{
+  "model_name": "claude-opus-5",
+  "provider": "anthropic",
+  "model_id": "claude-opus-5",
+  "overall_accuracy": 0.5714285714285714,
+  "avg_qa_latency_ms": 8007.340928571429,
+  "total_time_s": 36.981655458,
+  "by_type": {
+    "knowledge-update": {
+      "count": 1,
+      "accuracy": 1,
+      "avg_latency_ms": 2084.194
+    },
+    "multi-session": {
+      "count": 5,
+      "accuracy": 0.6,
+      "avg_latency_ms": 10040.208600000002
+    },
+    "single-session-user": {
+      "count": 3,
+      "accuracy": 0.6666666666666666,
+      "avg_latency_ms": 2253.836
+    },
+    "temporal-reasoning": {
+      "count": 5,
+      "accuracy": 0.4,
+      "avg_latency_ms": 10611.2056
+    }
+  },
+  "per_question": [
+    {
+      "question_id": "118b2229",
+      "question_type": "single-session-user",
+      "ground_truth": "45 minutes each way",
+      "generated_answer": "45 minutes each way — so about 1.5 hours round trip daily (as you mentioned on 5/22 while asking about audiobooks for your commute).",
+      "qa_correct": true,
+      "qa_latency_ms": 1838.284,
+      "judge_latency_ms": 990.201,
+      "recall": 1
+    },
+    {
+      "question_id": "ad7109d1",
+      "question_type": "single-session-user",
+      "ground_truth": "500 Mbps",
+      "generated_answer": "1 Gbps — that's what you told me on 2023/05/30 when we were discussing WiFi extenders for your 1,500 sq ft, two-floor home. (Back on 05/24 you'd mentioned upgrading to 500 Mbps about three weeks prior, so 1 Gbps is the more current figure.)",
+      "qa_correct": false,
+      "qa_latency_ms": 3445.446,
+      "judge_latency_ms": 1288.733,
+      "recall": 1
+    },
+    {
+      "question_id": "0862e8bf",
+      "question_type": "single-session-user",
+      "ground_truth": "Luna",
+      "generated_answer": "Luna",
+      "qa_correct": true,
+      "qa_latency_ms": 1477.778,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "6d550036",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "6 — the Nigeria rural water project (planning), the cloud migration effort he's leading now, the June product feature launch with his team of five engineers, his in-progress solo Data Mining class project, plus two he already led: the Marketing Research class data analysis team and the high-priority project delivered two months early.",
+      "qa_correct": false,
+      "qa_latency_ms": 18505.493,
+      "judge_latency_ms": 1189.364,
+      "recall": 0.75
+    },
+    {
+      "question_id": "gpt4_d12ceb0e",
+      "question_type": "multi-session",
+      "ground_truth": "59.6",
+      "generated_answer": "About 59.6 years old on average (ages: you 32, mom 55, dad 58, grandma 75, grandpa 78 — total 298 across 5 people).",
+      "qa_correct": true,
+      "qa_latency_ms": 9606.779,
+      "judge_latency_ms": 1252.437,
+      "recall": 1
+    },
+    {
+      "question_id": "60472f9c",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "2 — your Data Mining course group project (the Bike Sharing dataset one) and your Database Systems course group project, which you track on separate Trello boards alongside your thesis.",
+      "qa_correct": true,
+      "qa_latency_ms": 7199.963,
+      "judge_latency_ms": 964.813,
+      "recall": 1
+    },
+    {
+      "question_id": "4f54b7c9",
+      "question_type": "multi-session",
+      "ground_truth": "5",
+      "generated_answer": "6 — the inherited antique armchair, the antique tea set from cousin Rachel, your dad's vintage typewriter, your grandmother's vintage diamond necklace, your great-aunt's antique music box, and your mom's depression-era glassware.",
+      "qa_correct": false,
+      "qa_latency_ms": 7997.046,
+      "judge_latency_ms": 973.21,
+      "recall": 1
+    },
+    {
+      "question_id": "5025383b",
+      "question_type": "multi-session",
+      "ground_truth": "photography and cooking",
+      "generated_answer": "Photography (shooting and editing photos in Lightroom) and cooking — both led the user to join online communities where they learn techniques, share work, and get feedback.",
+      "qa_correct": true,
+      "qa_latency_ms": 6891.762,
+      "judge_latency_ms": 999.006,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_7abb270c",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "Science Museum, Museum of Contemporary Art, Metropolitan Museum of Art, Museum of History, Modern Art Museum, Natural History Museum",
+      "generated_answer": "Earliest to latest: 1) Science Museum – \"Space Exploration,\" Jan 15; 2) Metropolitan Museum of Art – \"Ancient Egyptian Artifacts,\" Feb 10; 3) Museum of History – conservation lab tour, Feb 15 (midday); 4) Contemporary Art Museum – \"Women in Art,\" Feb 15 (later that day); 5) Modern Art Museum – \"The Evolution of Abstract Expressionism\" tour, Feb 17; 6) Natural History Museum – \"Dinosaur Fossils,\" Mar 4. (The Museum of Contemporary Art feminist‑art lecture series was also attended, \"recently\" as of Jan 15, so it would come before the Science Museum visit.)",
+      "qa_correct": false,
+      "qa_latency_ms": 25472.933,
+      "judge_latency_ms": 2680.176,
+      "recall": 1
+    },
+    {
+      "question_id": "2ebe6c90",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "21 days. 22 days (including the last day) is also acceptable.",
+      "generated_answer": "- 31 − 10 = 21 days",
+      "qa_correct": true,
+      "qa_latency_ms": 5447.656,
+      "judge_latency_ms": 969.829,
+      "recall": 1
+    },
+    {
+      "question_id": "370a8ff4",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "15",
+      "generated_answer": "About 11.5 weeks — precisely 81 days (11 weeks and 4 days) passed between your flu recovery on January 19, 2023 and your 10th outdoor jog on April 10, 2023.",
+      "qa_correct": false,
+      "qa_latency_ms": 6141.468,
+      "judge_latency_ms": 1075.494,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d6585ce8",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The order of the concerts I attended is: 1. Billie Eilish concert at the Wells Fargo Center in Philly, 2. Free outdoor concert series in the park, 3. Music festival in Brooklyn, 4. Jazz night at a local bar, 5. Queen + Adam Lambert concert at the Prudential Center in Newark, NJ.",
+      "generated_answer": "1) Billie Eilish concert at the Wells Fargo Center in Philadelphia with your sister — March 18; 2) the free outdoor concert series in the park — March 25; 3) the indie music festival in Brooklyn with friends (where you saw Glass Animals) — around April 1; 4) jazz night at a local bar — April 8.",
+      "qa_correct": false,
+      "qa_latency_ms": 8734.075,
+      "judge_latency_ms": 1333.192,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_d31cdae3",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "The family road trip across the American Southwest",
+      "generated_answer": "The family road trip across the American Southwest came first — it happened \"a few years ago,\" whereas the solo backpacking trip through Europe (Italy, Switzerland, and Germany) was just last summer, in 2022.",
+      "qa_correct": true,
+      "qa_latency_ms": 7259.896,
+      "judge_latency_ms": 1065.177,
+      "recall": 1
+    },
+    {
+      "question_id": "a2f3aa27",
+      "question_type": "knowledge-update",
+      "ground_truth": "1300",
+      "generated_answer": "Close to 1,300 — that's what you estimated on May 25th (up from the 1,250 you reported earlier that same day).",
+      "qa_correct": true,
+      "qa_latency_ms": 2084.194,
+      "judge_latency_ms": 868.171,
+      "recall": 1
+    }
+  ]
+}
