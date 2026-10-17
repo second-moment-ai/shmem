@@ -1,0 +1,42 @@
+[
+  {
+    "model_name": "glm-5.3-flash",
+    "provider": "openrouter",
+    "model_id": "z-ai/glm-5.3-flash",
+    "overall_accuracy": 0.904,
+    "avg_qa_latency_ms": 7810.898510000001,
+    "total_time_s": 1192.929028791,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9230769230769231,
+        "avg_latency_ms": 3629.8223589743584
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8120300751879699,
+        "avg_latency_ms": 15839.873451127825
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9642857142857143,
+        "avg_latency_ms": 1476.421732142857
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 20611.25983333333
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 1569.2962857142854
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 5298.885639097744
+      }
+    }
+  }
+]
