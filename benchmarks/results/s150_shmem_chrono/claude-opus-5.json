@@ -1,0 +1,232 @@
+{
+  "model_name": "claude-opus-5",
+  "provider": "anthropic",
+  "model_id": "claude-opus-5",
+  "overall_accuracy": 0.95,
+  "avg_qa_latency_ms": 3119.5504499999997,
+  "total_time_s": 14.812932,
+  "by_type": {
+    "knowledge-update": {
+      "count": 13,
+      "accuracy": 1,
+      "avg_latency_ms": 2262.6175384615385
+    },
+    "multi-session": {
+      "count": 4,
+      "accuracy": 0.75,
+      "avg_latency_ms": 7110.28975
+    },
+    "single-session-assistant": {
+      "count": 1,
+      "accuracy": 1,
+      "avg_latency_ms": 1837.766
+    },
+    "single-session-user": {
+      "count": 2,
+      "accuracy": 1,
+      "avg_latency_ms": 1349.028
+    }
+  },
+  "per_question": [
+    {
+      "question_id": "6a1eabeb",
+      "question_type": "knowledge-update",
+      "ground_truth": "25 minutes and 50 seconds (or 25:50)",
+      "generated_answer": "25:50 — that's the personal best you mentioned on 2023/05/30 while training for your next charity 5K (earlier, on 5/23, you'd cited a 27:12 PB).",
+      "qa_correct": true,
+      "qa_latency_ms": 2095.026,
+      "judge_latency_ms": 1971.624,
+      "recall": 1
+    },
+    {
+      "question_id": "852ce960",
+      "question_type": "knowledge-update",
+      "ground_truth": "$400,000",
+      "generated_answer": "$400,000 — that's the pre-approval amount from Wells Fargo you mentioned most recently (on November 30, 2023, when discussing cable/TV setup for your new home in the 78749 zip code). Earlier, back on August 11, you had mentioned a $350,000 pre-approval against a $325,000 purchase price.",
+      "qa_correct": true,
+      "qa_latency_ms": 3301.99,
+      "judge_latency_ms": 1968.199,
+      "recall": 1
+    },
+    {
+      "question_id": "71315a70",
+      "question_type": "knowledge-update",
+      "ground_truth": "10-12 hours",
+      "generated_answer": "10–12 hours (as of your 2023/06/17 update) — up from the 5–6 hours you'd logged on 2023/06/11.",
+      "qa_correct": true,
+      "qa_latency_ms": 2222.523,
+      "judge_latency_ms": 1141.688,
+      "recall": 1
+    },
+    {
+      "question_id": "07741c44",
+      "question_type": "knowledge-update",
+      "ground_truth": "under my bed",
+      "generated_answer": "Under your bed — you'd been storing them there, which is why they started to smell (though you're now planning to move them to a shoe rack in your closet).",
+      "qa_correct": true,
+      "qa_latency_ms": 1651.101,
+      "judge_latency_ms": 2070.659,
+      "recall": 1
+    },
+    {
+      "question_id": "031748ae",
+      "question_type": "knowledge-update",
+      "ground_truth": "When you just started your new role as Senior Software Engineer, you led 4 engineers. Now, you lead 5 engineers",
+      "generated_answer": "When you started as Senior Software Engineer you led a team of 4 engineers (as you clarified on 2023/05/11 — 4 engineers plus your manager Rachel for the City View Rooftop outing). As of your 2023/10/24 update, you now lead a team of 5 engineers.",
+      "qa_correct": true,
+      "qa_latency_ms": 2378.911,
+      "judge_latency_ms": 2005.398,
+      "recall": 1
+    },
+    {
+      "question_id": "08e075c7",
+      "question_type": "knowledge-update",
+      "ground_truth": "9 months",
+      "generated_answer": "As of your 2023/09/02 conversation, you'd been using your Fitbit Charge 3 for 9 months (up from the 6 months you mentioned back on 2023/06/18) — so roughly 9 months now.",
+      "qa_correct": true,
+      "qa_latency_ms": 2953.131,
+      "judge_latency_ms": 1006.329,
+      "recall": 1
+    },
+    {
+      "question_id": "b6019101",
+      "question_type": "knowledge-update",
+      "ground_truth": "5",
+      "generated_answer": "Per your most recent update (May 29, 2023), 5 MCU films — out of 12 films total in the last 3 months. (Earlier, on May 20, you'd said 4.)",
+      "qa_correct": true,
+      "qa_latency_ms": 2683.496,
+      "judge_latency_ms": 1144.296,
+      "recall": 1
+    },
+    {
+      "question_id": "6071bd76",
+      "question_type": "knowledge-update",
+      "ground_truth": "You switched to less water (5 ounces) per tablespoon of coffee.",
+      "generated_answer": "Less — you went from 1 tablespoon per 6 ounces of water (Feb 11, 2023) to 1 tablespoon per 5 ounces (June 30, 2023), so a stronger brew with less water per tablespoon.",
+      "qa_correct": true,
+      "qa_latency_ms": 1955.613,
+      "judge_latency_ms": 1173.992,
+      "recall": 1
+    },
+    {
+      "question_id": "c4ea545c",
+      "question_type": "knowledge-update",
+      "ground_truth": "Yes",
+      "generated_answer": "Yes — you've stepped it up. Back on June 1 you corrected the schedule to say you hit the gym three days a week (Tuesdays, Thursdays, and Saturdays), but as of your August 15 message you said you've been consistent at four times a week, with a post-workout smoothie reward on Saturday.",
+      "qa_correct": true,
+      "qa_latency_ms": 3352.26,
+      "judge_latency_ms": 1766.919,
+      "recall": 1
+    },
+    {
+      "question_id": "2133c1b5",
+      "question_type": "knowledge-update",
+      "ground_truth": "3 months",
+      "generated_answer": "About 3 months — you've been in your studio apartment in Harajuku for three months now (as you mentioned on 2023/10/15), and you've said the commute to work is really convenient.",
+      "qa_correct": true,
+      "qa_latency_ms": 2952.017,
+      "judge_latency_ms": 1061.566,
+      "recall": 1
+    },
+    {
+      "question_id": "7a87bd0c",
+      "question_type": "knowledge-update",
+      "ground_truth": "4 weeks",
+      "generated_answer": "4 weeks (as of your 2023/09/30 message).",
+      "qa_correct": true,
+      "qa_latency_ms": 1587.299,
+      "judge_latency_ms": 1124.011,
+      "recall": 1
+    },
+    {
+      "question_id": "0e4e4c46",
+      "question_type": "knowledge-update",
+      "ground_truth": "132 points",
+      "generated_answer": "132 points",
+      "qa_correct": true,
+      "qa_latency_ms": 1126.843,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "0ddfec37",
+      "question_type": "knowledge-update",
+      "ground_truth": "15",
+      "generated_answer": "15",
+      "qa_correct": true,
+      "qa_latency_ms": 1153.818,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "88432d0a",
+      "question_type": "multi-session",
+      "ground_truth": "4",
+      "generated_answer": "5 times — an apple pie in the cast iron skillet, a sourdough bread loaf, a chocolate cake for your sister's birthday, a whole wheat baguette, and a batch of cookies baked with the convection setting.",
+      "qa_correct": false,
+      "qa_latency_ms": 11857.353,
+      "judge_latency_ms": 1177.983,
+      "recall": 1
+    },
+    {
+      "question_id": "1f2b8d4f",
+      "question_type": "multi-session",
+      "ground_truth": "$750",
+      "generated_answer": "$750 — the luxury boots cost $800, while a similar pair was found at a budget store for just $50.",
+      "qa_correct": true,
+      "qa_latency_ms": 5634.976,
+      "judge_latency_ms": 1130.355,
+      "recall": 1
+    },
+    {
+      "question_id": "0100672e",
+      "question_type": "multi-session",
+      "ground_truth": "$12",
+      "generated_answer": "About $12 per mug — you spent $60 total on 5 coffee mugs for your coworkers.",
+      "qa_correct": true,
+      "qa_latency_ms": 4510.7,
+      "judge_latency_ms": 946.867,
+      "recall": 1
+    },
+    {
+      "question_id": "8cf4d046",
+      "question_type": "multi-session",
+      "ground_truth": "3.83",
+      "generated_answer": "About 3.83 out of 4.0 — the average of your undergraduate GPA of 3.86 (University of Mumbai, 83%) and your graduate GPA of 3.8 (Master's in Data Science, UIUC).",
+      "qa_correct": true,
+      "qa_latency_ms": 6438.13,
+      "judge_latency_ms": 1144.537,
+      "recall": 1
+    },
+    {
+      "question_id": "fca762bc",
+      "question_type": "single-session-assistant",
+      "ground_truth": "Memrise",
+      "generated_answer": "Memrise — it uses mnemonics to help learners memorize words, phrases, and grammatical concepts (from our 2023/05/25 chat about your Japanese learning).",
+      "qa_correct": true,
+      "qa_latency_ms": 1837.766,
+      "judge_latency_ms": 1322.434,
+      "recall": 1
+    },
+    {
+      "question_id": "e47becba",
+      "question_type": "single-session-user",
+      "ground_truth": "Business Administration",
+      "generated_answer": "Business Administration",
+      "qa_correct": true,
+      "qa_latency_ms": 1409.356,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "58bf7951",
+      "question_type": "single-session-user",
+      "ground_truth": "The Glass Menagerie",
+      "generated_answer": "The Glass Menagerie by Tennessee Williams.",
+      "qa_correct": true,
+      "qa_latency_ms": 1288.7,
+      "judge_latency_ms": 2365.093,
+      "recall": 1
+    }
+  ]
+}
