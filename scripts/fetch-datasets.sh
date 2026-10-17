@@ -20,37 +20,53 @@
 #
 # Two LongMemEval corpora, and the difference decides what a number means:
 #
-#   longmemeval_oracle   15 MB   ~2 sessions per question. Only the evidence,
-#                                no distractors. A retrieval system scores near
-#                                its ceiling here because there is almost
-#                                nothing to retrieve past.
-#   longmemeval_s       265 MB   ~48 sessions, median 491 turns per question.
-#                                The evidence is buried in distractors. This is
-#                                the corpus the LongMemEval paper reports on,
-#                                and the one every published shmem number uses.
+#   longmemeval_oracle          15 MB   ~2 sessions per question. Only the
+#                                       evidence, no distractors. A retrieval
+#                                       system scores near its ceiling here
+#                                       because there is nothing to retrieve
+#                                       past. This is what the model
+#                                       leaderboard uses, deliberately: it
+#                                       holds retrieval constant so the reader
+#                                       is the only variable.
+#   longmemeval_s_cleaned      265 MB   ~48 sessions, median 491 turns per
+#                                       question, evidence buried in
+#                                       distractors. What the paper reports on
+#                                       and what every published shmem
+#                                       RETRIEVAL number uses.
 #
-# Both are fetched by default. Quoting a number without naming the corpus it
-# came from is the single easiest way to mislead, including yourself, so the
-# harness records the corpus path and SHA-256 in every result file.
+# Both come from the authors' CURRENT release, `longmemeval-cleaned`:
 #
-# Upstream serves these WITHOUT a .json extension (they were renamed on
-# 2024-11-07). Requesting the .json name returns 404, which is how this script
-# silently stopped working; the local extension is added on write because the
-# tests look for *.json.
+#   [2025/09] We have further cleaned up the history sessions to prevent
+#             interference on answer correctness.
+#
+# That is why the file is named _s_cleaned and not _s. The older repo
+# (xiaowu0162/longmemeval, 2024-10) is SUPERSEDED: its _s still contains 623
+# empty sessions and 15 distractor sessions the authors later removed for
+# interfering with answer correctness, and measured on shmem those 15 cost
+# three questions out of the fourteen they touch. Fetching from it would
+# quietly produce numbers against a retired dataset, so this script does not
+# offer it, and the harness flags its digest as superseded if it sees it.
+#
+# Quoting a number without naming the corpus it came from is the easiest way
+# to mislead, including yourself, so the harness records the corpus name and
+# SHA-256 in every result file.
+#
+# Upstream serves these at their plain names; the oracle file is byte-identical
+# in both repos, so only _s actually changed.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 LME_DIR=data/longmemeval
-LME_BASE=https://huggingface.co/datasets/xiaowu0162/longmemeval/resolve/main
+LME_BASE=https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main
 
-# Upstream content has not changed since 2024-10-13 (later commits are file
-# renames only), so these are fixed. A mismatch means the corpus moved under
-# us and every number measured against it needs rechecking.
+# The cleaned release has not changed since it was published on 2025-09-19.
+# A mismatch means the corpus moved under us and every number measured against
+# it needs rechecking.
 ORACLE_SHA=821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c
 ORACLE_BYTES=15388478
-S_SHA=08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894
-S_BYTES=278025796
+S_SHA=d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442
+S_BYTES=277383467
 
 fetch() {
   url=$1; out=$2
@@ -169,13 +185,13 @@ LIC
 }
 
 fetch_oracle() {
-  fetch_corpus oracle longmemeval_oracle longmemeval_oracle.json \
+  fetch_corpus oracle longmemeval_oracle.json longmemeval_oracle.json \
     "$ORACLE_SHA" "$ORACLE_BYTES" "~15 MB"
   write_license
 }
 
 fetch_s() {
-  fetch_corpus s longmemeval_s longmemeval_s.json \
+  fetch_corpus s longmemeval_s_cleaned.json longmemeval_s_cleaned.json \
     "$S_SHA" "$S_BYTES" "~265 MB"
   write_license
 }

@@ -32,41 +32,64 @@ corpora elsewhere.
 
 ### Which LongMemEval corpus
 
-There are two, and the difference is most of what a score means:
+Fetch from the authors' **current** release, `longmemeval-cleaned`. Their
+README has pointed there since 2025-09:
+
+> **[2025/09]** We have further cleaned up the history sessions to prevent
+> interference on answer correctness.
+
+There are two corpora in it, and the difference is most of what a score means:
 
 | corpus | size | haystack | what a score tells you |
 |---|---|---|---|
-| `longmemeval_oracle.json` | 15 MB | ~2 sessions per question, evidence only | near-ceiling for any retriever; useful as a smoke test |
-| `longmemeval_s.json` | 265 MB | ~50 sessions, ~494 turns per question | the corpus the paper reports on, and the one every published shmem number uses |
+| `longmemeval_oracle.json` | 15 MB | ~2 sessions per question, evidence only | near-ceiling for any retriever; this is what the model leaderboard uses, deliberately, to hold retrieval constant so the reader is the only variable |
+| `longmemeval_s_cleaned.json` | 265 MB | ~48 sessions, ~494 turns per question | the corpus the paper reports on, and what every published shmem retrieval number uses |
 
 Both are fetched by default. When `LONGMEMEVAL_PATH` is unset the harness
-prefers `_s`, so a machine holding both does not quietly measure the easy one.
+prefers the long-haystack corpus, so a machine holding both does not quietly
+measure the easy one.
 
-**Never quote a LongMemEval number without naming its corpus.** To make that
-hard to get wrong, every run prints the corpus it loaded and its SHA-256, and
-every result file embeds the same under a `corpus` key:
+**Never quote a LongMemEval number without naming its corpus.** Every run
+prints the corpus it loaded and its SHA-256, and every result file embeds the
+same under a `corpus` key:
 
 ```
-Corpus: ../data/longmemeval/longmemeval_s.json
-  sha256     08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894
-  matches    upstream longmemeval_s
+Corpus: longmemeval_s_cleaned.json  [../data/longmemeval/longmemeval_s_cleaned.json]
+  sha256     d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442
+  matches    upstream longmemeval_s_cleaned
   questions  500
-  haystack   25112 sessions, 246930 turns (50.2 sessions, 494 turns per question)
+  haystack   23867 sessions, 246750 turns (47.7 sessions, 494 turns per question)
 ```
 
-`matches upstream <name>` means the bytes are identical to what HuggingFace
-publishes. If it instead says the corpus matches no published upstream, the
-numbers from that run are not comparable to anyone else's — including ours.
+#### The retired 2024 corpus
 
-That check exists because of a real incident: a locally modified copy of `_s`
-was used from 2026-02 to 2026-10. Diffing it against upstream showed it had
-623 empty (zero-turn) sessions dropped, which is inert — `buildDBForItem`
-inserts per turn, so a zero-turn session contributes no facts — plus **15
-non-empty distractor sessions removed from 14 questions**, by a step nobody
-kept. On those 14 questions, retrieval returns a different mix of distractors
-(24–48 of 50 facts shared) but **identical gold-evidence recall**, so the
-evidence reaching the reader was unchanged. The harness now runs on upstream
-bytes and records the digest so this cannot recur silently.
+The older repo, `xiaowu0162/longmemeval`, still serves a `longmemeval_s` that
+the authors have since replaced. Against `_s_cleaned` it carries 623 extra
+empty sessions — inert, since `buildDBForItem` inserts per turn — plus **15
+distractor sessions the authors removed for interfering with answer
+correctness**.
+
+Those 15 are not cosmetic. Measured end to end on the 14 questions they touch,
+three replicates each, deterministic every time:
+
+| corpus | correct |
+|---|---|
+| `_s_cleaned` (current) | 11/14 |
+| `_s` (retired) | 8/14 |
+
+Three questions, which is 0.6 points on the full 500 — and the retired corpus
+scores **worse**, so a run against it looks merely weaker rather than broken.
+That is exactly the kind of difference nobody chases down, which is why the
+harness names the digest and says so outright:
+
+```
+  matches    longmemeval_s (2024-10 release, superseded by longmemeval_s_cleaned)
+  WARNING    this corpus was RETIRED by its authors. Numbers from it are
+             not comparable to published shmem results.
+```
+
+The oracle file is byte-identical in both repos, so the leaderboard is
+unaffected.
 
 ## Results
 

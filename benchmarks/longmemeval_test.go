@@ -442,15 +442,38 @@ type corpusInfo struct {
 	Sessions  int    `json:"sessions"` // total across all questions
 	Turns     int    `json:"turns"`    // total across all sessions
 	Upstream  string `json:"upstream"` // which published corpus this matches, or ""
+	// Superseded names a real upstream release that has since been replaced.
+	// Set only when Upstream is empty.
+	Superseded string `json:"superseded,omitempty"`
 }
 
-// Published upstream digests, from
-// https://huggingface.co/datasets/xiaowu0162/longmemeval (unchanged since
-// 2024-10-13; later commits are file renames only). scripts/fetch-datasets.sh
-// verifies downloads against the same values.
+// Published upstream digests. The current release is `longmemeval-cleaned`
+// (2025-09-19), which is what the authors' own README tells you to download
+// and what scripts/fetch-datasets.sh verifies against:
+//
+//	[2025/09] We have further cleaned up the history sessions to prevent
+//	          interference on answer correctness.
+//
+// The 2024-10 repo is superseded, and silently measuring against it is the
+// specific mistake worth catching: its _s differs from _s_cleaned by 623 empty
+// sessions (inert) plus 15 distractor sessions the authors removed for
+// interfering with answer correctness. Measured on shmem, those 15 cost three
+// questions of the fourteen they touch — 0.6 points on the full corpus — all
+// in the direction of the retired corpus scoring WORSE. So a run against it
+// does not look broken, it just looks slightly weaker, which is exactly the
+// kind of difference nobody chases down.
+//
+// The oracle file is byte-identical in both repos.
 var upstreamCorpora = map[string]string{
 	"821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c": "longmemeval_oracle",
-	"08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894": "longmemeval_s",
+	"d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442": "longmemeval_s_cleaned",
+}
+
+// supersededCorpora are real upstream releases that have since been replaced.
+// Naming them is better than calling them unrecognized: "this is the 2024
+// corpus, the authors replaced it" is actionable, "unknown corpus" is not.
+var supersededCorpora = map[string]string{
+	"08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894": "longmemeval_s (2024-10 release, superseded by longmemeval_s_cleaned)",
 }
 
 // loadedCorpus describes the corpus the current run loaded. Result writers
@@ -460,9 +483,13 @@ var loadedCorpus corpusInfo
 func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	dataPath := os.Getenv("LONGMEMEVAL_PATH")
 	if dataPath == "" {
-		// _s first: it is the corpus every published shmem number uses, so a
-		// machine that has both should not quietly measure the easy one.
+		// The long-haystack corpus first: it is what every published shmem
+		// retrieval number uses, so a machine holding both should not quietly
+		// measure the easy one. _s_cleaned is the authors' current release;
+		// the bare _s name is the retired 2024 one, listed only so an old
+		// checkout still finds something and gets told what it found.
 		candidates := []string{
+			"../data/longmemeval/longmemeval_s_cleaned.json",
 			"../data/longmemeval/longmemeval_s.json",
 			"../data/longmemeval/longmemeval_oracle.json",
 		}
@@ -496,9 +523,15 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	// The resolved path is logged (logs are local) but never recorded.
 	t.Logf("Corpus: %s  [%s]", loadedCorpus.Name, dataPath)
 	t.Logf("  sha256     %s", loadedCorpus.Digest)
-	if loadedCorpus.Upstream != "" {
+	switch {
+	case loadedCorpus.Upstream != "":
 		t.Logf("  matches    upstream %s", loadedCorpus.Upstream)
-	} else {
+	case loadedCorpus.Superseded != "":
+		t.Logf("  matches    %s", loadedCorpus.Superseded)
+		t.Logf("  WARNING    this corpus was RETIRED by its authors. Numbers from it are")
+		t.Logf("             not comparable to published shmem results. Run")
+		t.Logf("             scripts/fetch-datasets.sh to get the current release.")
+	default:
 		t.Logf("  matches    NO published upstream corpus — results are not comparable to anyone else's")
 	}
 	t.Logf("  questions  %d", loadedCorpus.Questions)
@@ -523,6 +556,9 @@ func describeCorpus(path string, raw []byte, items []longMemEvalItem) corpusInfo
 		Bytes:     int64(len(raw)),
 		Questions: len(items),
 		Upstream:  upstreamCorpora[digest],
+	}
+	if info.Upstream == "" {
+		info.Superseded = supersededCorpora[digest]
 	}
 	for _, item := range items {
 		info.Sessions += len(item.HaystackSessions)
