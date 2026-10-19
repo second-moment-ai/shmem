@@ -826,6 +826,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 
 	// Select facts by token budget or max_facts
 	var facts []types.Fact
+	var scores []float64
 	var tokensUsed int
 
 	if tokenBudget > 0 {
@@ -866,6 +867,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		)
 		for _, s := range selected {
 			facts = append(facts, s.fact)
+			scores = append(scores, s.score)
 		}
 		tokensUsed = used
 	} else {
@@ -881,14 +883,25 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
+		// GetMany preserves input order (pinned by TestGetMany_PreservesOrder)
+		// but skips ids it cannot find, so the scores are looked up by id
+		// rather than by index: one missing fact must not shift every score
+		// after it onto the wrong fact.
+		scoreByID := make(map[types.FactID]float64, len(topIDs))
+		for _, r := range rankedList[:len(topIDs)] {
+			scoreByID[r.factID] = r.score
+		}
+		scores = make([]float64, 0, len(facts))
 		for _, f := range facts {
 			tokensUsed += f.TokenCount()
+			scores = append(scores, scoreByID[f.ID])
 		}
 	}
 
 	return types.RecallResult{
 		Query:       query,
 		Facts:       facts,
+		Scores:      scores,
 		LLMCalls:    0,
 		TokenBudget: tokenBudget,
 		TokensUsed:  tokensUsed,
