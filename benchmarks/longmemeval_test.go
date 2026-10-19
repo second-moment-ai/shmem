@@ -72,6 +72,11 @@ type lmeResult struct {
 	LatencyMs           float64
 	BuildMs             float64
 	NumFacts            int
+	// Budget is the retrieval budget this question actually ran with, after
+	// budgetForItem resolved any per-type table. Recorded because a flat run
+	// and a per-type run are otherwise indistinguishable in the result file,
+	// which is how the committed per-type numbers became unreproducible.
+	Budget int
 	// QA fields
 	GeneratedAnswer string
 	GroundTruth     string
@@ -208,9 +213,10 @@ var leanTypeBudgets = map[string]int{
 // whether the classifier assigns the right shape, which are separate questions
 // with separate fixes.
 func budgetForItem(item longMemEvalItem, maxFacts int) int {
-	table := typeBudgets
+	var table map[string]int
 	switch os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") {
 	case "1":
+		table = typeBudgets
 	case "lean":
 		table = leanTypeBudgets
 	default:
@@ -222,10 +228,52 @@ func budgetForItem(item longMemEvalItem, maxFacts int) int {
 	return maxFacts
 }
 
+// budgetMode returns the raw SHMEM_BENCH_TYPE_BUDGETS value, and budgetTable
+// the per-type table it selects (nil when the flat budget stands). Both are
+// recorded in result files so a run's budget policy is readable rather than
+// inferred.
+func budgetMode() string { return os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") }
+
+func budgetTable() map[string]int {
+	switch budgetMode() {
+	case "1":
+		return typeBudgets
+	case "lean":
+		return leanTypeBudgets
+	}
+	return nil
+}
+
+// describeBudget renders the active budget policy for the preflight log.
+func describeBudget(maxFacts int) string {
+	table := budgetTable()
+	if table == nil {
+		return fmt.Sprintf("flat %d", maxFacts)
+	}
+	keys := make([]string, 0, len(table))
+	for k := range table {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, table[k]))
+	}
+	return fmt.Sprintf("per-type (%s): %s [flat %d for unlisted types]",
+		budgetMode(), strings.Join(parts, ", "), maxFacts)
+}
+
 func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (lmeResult, types.RecallResult) {
+	// The budget decision lives here, not at the call sites. Every caller of
+	// this function IS "the benchmark's retrieval", so all of them must honour
+	// SHMEM_BENCH_TYPE_BUDGETS; routing it per-site is what let the study run
+	// flat while its result files were labelled per-type, and a fourth call
+	// site would have reintroduced that the moment one was added.
+	budget := budgetForItem(item, maxFacts)
+
 	// For small haystacks, retrieve ALL facts (matching Python behavior)
 	storeLen, _ := memDB.Len()
-	effectiveMax := maxFacts
+	effectiveMax := budget
 	if storeLen <= 200 && storeLen > effectiveMax {
 		effectiveMax = storeLen
 	}
@@ -240,6 +288,7 @@ func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (
 			QuestionType:     item.QuestionType,
 			AnswerSessionIDs: item.AnswerSessionIDs,
 			LatencyMs:        latencyMs,
+			Budget:           effectiveMax,
 		}, recallResult
 	}
 
@@ -285,6 +334,7 @@ func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (
 		Recall:              recall,
 		LatencyMs:           latencyMs,
 		NumFacts:            len(recallResult.Facts),
+		Budget:              effectiveMax,
 	}, recallResult
 }
 
