@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -24,8 +26,14 @@ const loginPullTimeout = 10 * time.Minute
 // a browser.
 var loginOpenBrowser = openBrowser
 
+// loginConfirmSwitch asks whether to switch this machine from one
+// account to another; a var so tests can answer. Without a terminal
+// there is nobody to ask, so the answer is no.
+var loginConfirmSwitch = confirmSwitchOnTerminal
+
 func newLoginCmd() *cobra.Command {
 	var server, token string
+	var switchAccount bool
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Sign this machine in to a shmem server, so memory syncs across machines",
@@ -41,20 +49,25 @@ When it ends, memory keeps saving here and syncs after the next login.
 With no flags, signs in to the server this machine already syncs with,
 or to the hosted server (` + login.DefaultServer + `). --remote picks
 another server, e.g. a self-hosted one. --token skips the browser and
-uses a token the server's operator gave you.`,
+uses a token the server's operator gave you.
+
+Signing in as a different account than the one this machine syncs as
+moves this machine's memory to that account, so shmem asks first.
+--switch-account answers yes, for scripts.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			return runLogin(ctx, server, token)
+			return runLogin(ctx, server, token, switchAccount)
 		},
 	}
 	cmd.Flags().StringVar(&server, "remote", "", "Server MCP URL (default: this machine's remote, else "+login.DefaultServer+")")
 	cmd.Flags().StringVar(&token, "token", "", "Use a token from the server's operator instead of signing in")
+	cmd.Flags().BoolVar(&switchAccount, "switch-account", false, "Switch this machine to the account you sign in as, without asking")
 	return cmd
 }
 
-func runLogin(ctx context.Context, server, token string) error {
+func runLogin(ctx context.Context, server, token string, switchAccount bool) error {
 	store, err := remotes.Load()
 	if err != nil {
 		return err
@@ -128,6 +141,25 @@ func runLogin(ctx context.Context, server, token string) error {
 		return fmt.Errorf("%s rejected this machine's new credential: %v\nNothing changed", next.URL, id.Err)
 	}
 
+	// Another account on the same server, most often from signing in
+	// with a different email than usual. Continuing uploads this
+	// machine's memory to that account, so it takes a yes; without
+	// one, put the old credential back as if nothing happened.
+	switching := prevAccount != "" && id.Account != "" && id.Account != prevAccount
+	if switching && !switchAccount && !loginConfirmSwitch(prevAccount, id.Account) {
+		var ours remotes.Remote
+		if replaced {
+			ours, _, _ = remotes.Swap(prev)
+		} else {
+			ours, _ = remotes.Take(name)
+		}
+		endSession(ctx, ours)
+		// Checking the new credential cached its account; put back
+		// the one this machine still syncs as.
+		cacheAccountIdentity(prevAccount)
+		return fmt.Errorf("not switched: this machine still syncs as %s.\nTo sign in as %s, run shmem login again and use that account's email. To move this machine to %s anyway: shmem login --switch-account", prevAccount, prevAccount, id.Account)
+	}
+
 	// End the session this replaced, so a machine never piles up live
 	// sign-ins. A token the server's operator issued isn't ours to
 	// revoke; say so when sign-in replaces one.
@@ -141,7 +173,7 @@ func runLogin(ctx context.Context, server, token string) error {
 	}
 
 	firstSync := !replaced || prev.URL != next.URL
-	if prevAccount != "" && id.Account != "" && id.Account != prevAccount {
+	if switching {
 		// Another account on the same server: its history starts over
 		// rather than resuming at the old account's cursor.
 		fmt.Fprintf(os.Stderr, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", prevAccount, id.Account)
@@ -286,4 +318,21 @@ func signedOutReminder() string {
 	_ = os.WriteFile(stamp, nil, 0o600)
 	_ = os.Chtimes(stamp, time.Now(), time.Now())
 	return msg
+}
+
+// confirmSwitchOnTerminal asks on the terminal whether to move this
+// machine from one account to another, defaulting to no.
+func confirmSwitchOnTerminal(from, to string) bool {
+	if !isInteractive() {
+		return false
+	}
+	fmt.Printf("\nThis machine syncs as %s, but you signed in as %s.\n", from, to)
+	fmt.Printf("Switching makes it sync as %s and uploads its local memory to that account.\n", to)
+	fmt.Printf("If you meant %s, answer no and sign in again with that account's email.\n", from)
+	fmt.Printf("Switch to %s? [y/N]: ", to)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
 }
