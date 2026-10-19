@@ -34,7 +34,7 @@ var loginConfirmSwitch = confirmSwitchOnTerminal
 
 func newLoginCmd() *cobra.Command {
 	var server, token string
-	var switchAccount bool
+	var switchAccount, noBrowser bool
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Sign this machine in to a shmem server, so memory syncs across machines",
@@ -54,21 +54,27 @@ uses a token the server's operator gave you.
 
 Signing in as a different account than the one this machine syncs as
 moves this machine's memory to that account, so shmem asks first.
---switch-account answers yes, for scripts.`,
+--switch-account answers yes, for scripts.
+
+--no-browser prints the sign-in address instead of opening it, for
+signing in from a different browser or profile (a private window, say).
+That browser must run on this machine, since it hands the result back
+on a local port.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			return runLogin(ctx, server, token, switchAccount)
+			return runLogin(ctx, server, token, switchAccount, noBrowser)
 		},
 	}
 	cmd.Flags().StringVar(&server, "remote", "", "Server MCP URL (default: this machine's remote, else "+login.DefaultServer+")")
 	cmd.Flags().StringVar(&token, "token", "", "Use a token from the server's operator instead of signing in")
 	cmd.Flags().BoolVar(&switchAccount, "switch-account", false, "Switch this machine to the account you sign in as, without asking")
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Print the sign-in address instead of opening a browser")
 	return cmd
 }
 
-func runLogin(ctx context.Context, server, token string, switchAccount bool) error {
+func runLogin(ctx context.Context, server, token string, switchAccount, noBrowser bool) error {
 	store, err := remotes.Load()
 	if err != nil {
 		return err
@@ -94,9 +100,8 @@ func runLogin(ctx context.Context, server, token string, switchAccount bool) err
 		if err != nil {
 			return err
 		}
-		g, err := plan.SignInBrowser(ctx, nil, loginOpenBrowser, func(u string) {
-			fmt.Printf("Signing in through your browser. If it didn't open, visit:\n  %s\n\nWaiting…\n", u)
-		})
+		open, show := signInOpener(noBrowser)
+		g, err := plan.SignInBrowser(ctx, nil, open, show)
 		if err != nil {
 			return err
 		}
@@ -351,4 +356,18 @@ func sameServer(a, b string) bool {
 		return a == b
 	}
 	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
+// signInOpener returns how sign-in shows its address: opened in the
+// browser, or with --no-browser only printed, for the user to open
+// wherever they choose.
+func signInOpener(noBrowser bool) (open func(string) error, show func(string)) {
+	if noBrowser {
+		return func(string) error { return nil }, func(u string) {
+			fmt.Printf("To sign in, open this address in a browser on this machine:\n  %s\n\nWaiting…\n", u)
+		}
+	}
+	return loginOpenBrowser, func(u string) {
+		fmt.Printf("Signing in through your browser. If it didn't open, visit:\n  %s\n\nWaiting…\n", u)
+	}
 }
