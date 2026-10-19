@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
 // whoami calls the whoami tool over a local session and returns its
@@ -42,6 +44,25 @@ func TestWhoamiLocalAccountUnknown(t *testing.T) {
 	defer EnableLocalSync()()
 	if got, isErr := whoami(t); !isErr || !strings.Contains(got, "shmem whoami") {
 		t.Errorf("whoami = %q (error %v), want an error pointing at `shmem whoami`", got, isErr)
+	}
+}
+
+// A sign-in that has ended isn't reported as the machine's account.
+func TestWhoamiLocalSignedOut(t *testing.T) {
+	localInstall(t)
+	cacheAccount(t)
+	store, err := remotes.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := store.DefaultRemote()
+	r.Session = &remotes.Session{TokenURL: "https://issuer.example.com/token"} // no refresh token: signed out
+	if err := remotes.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	defer EnableLocalSync()()
+	if got, isErr := whoami(t); !isErr || !strings.Contains(got, "shmem login") || strings.Contains(got, testAccount) {
+		t.Errorf("whoami = %q (error %v), want a signed-out error pointing at `shmem login`", got, isErr)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -354,8 +355,13 @@ func localWhoami(scope RequestScope) (string, error) {
 	if !sync.RemoteConfigured("") {
 		return "", fmt.Errorf("this is a local shmem server and this machine isn't signed in to a hosted account; run `shmem login` to sign in")
 	}
+	if store, err := remotes.Load(); err == nil {
+		if r, ok := store.DefaultRemote(); ok && r.SignedOut() {
+			return "", fmt.Errorf("this machine's sign-in to %s has ended; run `shmem login` to sign in again", r.URL)
+		}
+	}
 	if account := sync.CachedAccount(""); account != "" {
 		return account, nil
 	}
-	return "", fmt.Errorf("this local shmem server syncs with a hosted account it hasn't identified yet; run `shmem whoami` in a terminal")
+	return "", fmt.Errorf("this local shmem server hasn't learned which hosted account it syncs with; run `shmem whoami` in a terminal (if that says the remote predates whoami, the server is too old to tell)")
 }
