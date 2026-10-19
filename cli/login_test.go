@@ -426,7 +426,7 @@ func answerSwitch(t *testing.T, yes bool) *bool {
 	t.Helper()
 	asked := new(bool)
 	orig := loginConfirmSwitch
-	loginConfirmSwitch = func(from, to string) bool { *asked = true; return yes }
+	loginConfirmSwitch = func(_ context.Context, from, to string) bool { *asked = true; return yes }
 	t.Cleanup(func() { loginConfirmSwitch = orig })
 	return asked
 }
@@ -461,6 +461,52 @@ func TestLogin_DeclinedAccountSwitchKeepsOldAccount(t *testing.T) {
 	}
 	if n := iss.LiveSessions(); n != 1 {
 		t.Errorf("%d live sessions after a declined switch, want 1 (the original)", n)
+	}
+}
+
+// While the switch question waits, the machine still syncs as its old
+// account: hooks running meanwhile must not write as, or to, the new one.
+func TestLogin_NothingChangesWhileAskingToSwitch(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+		t.Fatal(err)
+	}
+	before := defaultRemote(t)
+
+	orig := loginConfirmSwitch
+	t.Cleanup(func() { loginConfirmSwitch = orig })
+	loginConfirmSwitch = func(context.Context, string, string) bool {
+		if got := shsync.CachedAccount(""); got != "dana@example.com" {
+			t.Errorf("while asking: cached account = %q, want dana@example.com", got)
+		}
+		if r := defaultRemote(t); r.Session == nil || r.Session.RefreshToken != before.Session.RefreshToken {
+			t.Error("while asking: the new credential was already saved")
+		}
+		return false
+	}
+	approveWhenAsked(t, iss, "erin@example.com")
+	if err := runLogin(context.Background(), "", "", false); err == nil {
+		t.Fatal("declined switch succeeded")
+	}
+}
+
+// A saved URL spelled differently from the server's own (a trailing
+// slash) still counts as the same server, so switching still asks.
+func TestLogin_SwitchAsksDespiteURLSpelling(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	if err := runLogin(context.Background(), base+"/mcp/", "sk-carol", false); err != nil {
+		t.Fatal(err)
+	}
+	asked := answerSwitch(t, false)
+	approveWhenAsked(t, iss, "erin@example.com")
+	if err := runLogin(context.Background(), "", "", false); err == nil {
+		t.Fatal("declined switch succeeded")
+	}
+	if !*asked {
+		t.Error("switching accounts didn't ask when the saved URL had a trailing slash")
 	}
 }
 

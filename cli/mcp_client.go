@@ -38,7 +38,12 @@ func callRemoteTool(ctx context.Context, toolName string, args map[string]any) (
 	if !ok {
 		return "", fmt.Errorf("no default remote configured; run `shmem remote add origin <url> --token <token>` first")
 	}
+	return callToolOn(ctx, r, toolName, args)
+}
 
+// callToolOn calls a tool on r, which need not be saved in remotes.json:
+// login checks a new credential with it before saving the credential.
+func callToolOn(ctx context.Context, r remotes.Remote, toolName string, args map[string]any) (string, error) {
 	transport := &mcp.StreamableClientTransport{
 		Endpoint: r.URL,
 		HTTPClient: &http.Client{

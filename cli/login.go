@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -113,52 +114,48 @@ func runLogin(ctx context.Context, server, token string, switchAccount bool) err
 			Expiry:       g.Expiry,
 		}
 	}
-	// Who this machine synced as on this server, before the new
-	// credential's whoami overwrites it.
+	// Who this machine synced as on this server. Same server means
+	// same scheme and host: a saved URL spelled differently (a trailing
+	// slash, no /mcp) still names this server.
 	prevAccount := ""
-	if hasRemote && current.URL == next.URL {
+	if hasRemote && sameServer(current.URL, next.URL) {
 		prevAccount = shsync.CachedAccount(name)
 	}
 
-	// Save the new credential and confirm the server accepts it before
-	// touching the old one, so a failed sign-in never leaves this
-	// machine without a working credential. Swap hands back the old
-	// remote as it is on disk now: the sign-in may have waited minutes
-	// for approval, while hooks rotated its refresh token.
-	prev, replaced, err := remotes.Swap(next)
-	if err != nil {
-		return err
+	// Check the new credential before saving it, so a rejected or
+	// declined sign-in never touches what this machine syncs with, and
+	// hooks never write as an account the user hasn't agreed to.
+	// The access token is checked as issued: renewing it goes through
+	// remotes.json, where next isn't yet.
+	account, err := callToolOn(ctx, remotes.Remote{Name: next.Name, URL: next.URL, Token: next.Token}, "whoami", map[string]any{})
+	switch {
+	case err != nil && isUnknownToolErr(err):
+		account = ""
+	case err != nil:
+		endSession(context.WithoutCancel(ctx), next)
+		return fmt.Errorf("%s rejected this machine's new credential: %v\nNothing changed", next.URL, err)
 	}
-	id := resolveIdentity(ctx)
-	if id.Err != nil {
-		var ours remotes.Remote
-		if replaced {
-			ours, _, _ = remotes.Swap(prev)
-		} else {
-			ours, _ = remotes.Take(name)
-		}
-		endSession(ctx, ours)
-		return fmt.Errorf("%s rejected this machine's new credential: %v\nNothing changed", next.URL, id.Err)
-	}
+	account = strings.TrimSpace(account)
 
 	// Another account on the same server, most often from signing in
-	// with a different email than usual. Continuing uploads this
-	// machine's memory to that account, so it takes a yes; without
-	// one, put the old credential back as if nothing happened.
-	switching := prevAccount != "" && id.Account != "" && id.Account != prevAccount
-	if switching && !switchAccount && !loginConfirmSwitch(prevAccount, id.Account) {
-		var ours remotes.Remote
-		if replaced {
-			ours, _, _ = remotes.Swap(prev)
-		} else {
-			ours, _ = remotes.Take(name)
-		}
-		endSession(ctx, ours)
-		// Checking the new credential cached its account; put back
-		// the one this machine still syncs as.
-		cacheAccountIdentity(prevAccount)
-		return fmt.Errorf("not switched: this machine still syncs as %s.\nTo sign in as %s, run shmem login again and use that account's email. To move this machine to %s anyway: shmem login --switch-account", prevAccount, prevAccount, id.Account)
+	// with a different email than usual. Switching uploads this
+	// machine's memory to that account, so it takes a yes.
+	switching := prevAccount != "" && account != "" && account != prevAccount
+	if switching && !switchAccount && !loginConfirmSwitch(ctx, prevAccount, account) {
+		endSession(context.WithoutCancel(ctx), next)
+		return fmt.Errorf("not switched: this machine still syncs as %s.\nTo sign in as %s, run shmem login again and use that account's email. To move this machine to %s anyway: shmem login --switch-account", prevAccount, prevAccount, account)
 	}
+
+	// Swap hands back the old remote as it is on disk now: the sign-in
+	// may have waited minutes for approval, while hooks rotated its
+	// refresh token.
+	prev, replaced, err := remotes.Swap(next)
+	if err != nil {
+		endSession(context.WithoutCancel(ctx), next)
+		return err
+	}
+	// Hooks stamp owner_user from the cached account.
+	cacheAccountIdentity(account)
 
 	// End the session this replaced, so a machine never piles up live
 	// sign-ins. A token the server's operator issued isn't ours to
@@ -176,14 +173,14 @@ func runLogin(ctx context.Context, server, token string, switchAccount bool) err
 	if switching {
 		// Another account on the same server: its history starts over
 		// rather than resuming at the old account's cursor.
-		fmt.Fprintf(os.Stderr, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", prevAccount, id.Account)
-		if err := shsync.ResetAccountState(name, id.Account); err != nil {
+		fmt.Fprintf(os.Stderr, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", prevAccount, account)
+		if err := shsync.ResetAccountState(name, account); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: resetting sync state: %v\n", err)
 		}
 		firstSync = true
 	}
 
-	fmt.Printf("\n  ✓ signed in as %s\n", orUnset(id.Account))
+	fmt.Printf("\n  ✓ signed in as %s\n", orUnset(account))
 
 	if firstSync {
 		uploadLocalFacts(name)
@@ -321,8 +318,9 @@ func signedOutReminder() string {
 }
 
 // confirmSwitchOnTerminal asks on the terminal whether to move this
-// machine from one account to another, defaulting to no.
-func confirmSwitchOnTerminal(from, to string) bool {
+// machine from one account to another, defaulting to no. Ctrl-C (a
+// cancelled ctx) is a no.
+func confirmSwitchOnTerminal(ctx context.Context, from, to string) bool {
 	if !isInteractive() {
 		return false
 	}
@@ -330,9 +328,27 @@ func confirmSwitchOnTerminal(from, to string) bool {
 	fmt.Printf("Switching makes it sync as %s and uploads its local memory to that account.\n", to)
 	fmt.Printf("If you meant %s, answer no and sign in again with that account's email.\n", from)
 	fmt.Printf("Switch to %s? [y/N]: ", to)
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		answer <- line
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Println()
 		return false
+	case line := <-answer:
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
 	}
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
+}
+
+// sameServer reports whether two server URLs name the same server:
+// same scheme and host, whatever the path.
+func sameServer(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || ua.Host == "" {
+		return a == b
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
