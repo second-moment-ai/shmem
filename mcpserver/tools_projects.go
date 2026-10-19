@@ -12,6 +12,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -69,11 +71,19 @@ func addProjectTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "whoami",
 			Annotations: annReadOnly,
-			Description: "Use to check which account identity your token authenticates as on this server. Returns the canonical account name that owns your facts and is checked when you share.",
+			Description: "Use to check which account identity your token authenticates as on this server. Returns the canonical account name that owns your facts and is checked when you share. On a local server, it is the hosted account this machine is signed in to.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
+				if account, err := localWhoami(scope); account != "" || err != nil {
+					if err != nil {
+						return nil, nil, err
+					}
+					return &mcp.CallToolResult{
+						Content: []mcp.Content{&mcp.TextContent{Text: account}},
+					}, nil, nil
+				}
 				return nil, nil, fmt.Errorf("no authenticated identity on this request (unauthenticated server?)")
 			}
 			return &mcp.CallToolResult{
@@ -331,4 +341,27 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 		return nil
 	})
 	return result, err
+}
+
+// localWhoami answers whoami for a local server's own request, which
+// carries no token: the account is the one this machine signed in as,
+// learned by its last whoami, push or pull. Empty for any other
+// request, so a hosted or unauthenticated HTTP server never reports its
+// host machine's account to a caller.
+func localWhoami(scope RequestScope) (string, error) {
+	if !localSyncEnabled.Load() || scope.User != "" || scope.Root != "" {
+		return "", nil
+	}
+	if !sync.RemoteConfigured("") {
+		return "", fmt.Errorf("this is a local shmem server and this machine isn't signed in to a hosted account; run `shmem login` to sign in")
+	}
+	if store, err := remotes.Load(); err == nil {
+		if r, ok := store.DefaultRemote(); ok && r.SignedOut() {
+			return "", fmt.Errorf("this machine's sign-in to %s has ended; run `shmem login` to sign in again", r.URL)
+		}
+	}
+	if account := sync.CachedAccount(""); account != "" {
+		return account, nil
+	}
+	return "", fmt.Errorf("this local shmem server hasn't learned which hosted account it syncs with; run `shmem whoami` in a terminal (if that says the remote predates whoami, the server is too old to tell)")
 }
