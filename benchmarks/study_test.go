@@ -537,6 +537,9 @@ func TestLongMemEvalStudy(t *testing.T) {
 		cfg.OutputDir = requireFilteredOutputDir(t, cfg.OutputDir)
 		t.Logf("Filtered run: writing to %s", cfg.OutputDir)
 	}
+	// Before the DB prebuild below, so a misconfigured trace run fails in a
+	// second rather than after building a store per question.
+	requireTraceIsSafe(t, cfg.filter)
 
 	// Created only now that cfg.OutputDir is final. Creating it earlier left
 	// an empty directory from the config's output_dir behind on every
@@ -1635,7 +1638,16 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry, cfg StudyConf
 		PerQuestion:      results,
 	}
 
-	data, _ := json.MarshalIndent(output, "", "  ")
+	// Not `data, _ :=`. When every question in a run failed, len(results) is
+	// 0, the accuracy divisions are 0/0 = NaN, and json rejects NaN -- so the
+	// discarded error produced a 0-BYTE result file, which then fails to
+	// parse on the next run's resume. An unwritten file is the correct
+	// outcome there: resume treats it as "nothing done yet" and retries.
+	data, err := json.MarshalIndent(output, "", "  ")
+	if err != nil {
+		t.Logf("WARN: not saving %s: %v (no questions completed?)", path, err)
+		return
+	}
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Logf("WARN: save %s: %v", path, err)
 	}

@@ -347,6 +347,21 @@ func newTraceWriter(t *testing.T, model string, filter *questionFilter) *traceWr
 	if dir == "" {
 		return nil
 	}
+	requireTraceIsSafe(t, filter)
+	return &traceWriter{dir: dir, model: model}
+}
+
+// requireTraceIsSafe validates the tracing setup. Called once from
+// TestLongMemEvalStudy before the DB prebuild, so a misconfigured run fails in
+// a second rather than after building 500 stores, and again from
+// newTraceWriter so the rules hold for any future caller.
+func requireTraceIsSafe(t *testing.T, filter *questionFilter) {
+	t.Helper()
+
+	dir := os.Getenv("SHMEM_BENCH_TRACE_DIR")
+	if dir == "" {
+		return
+	}
 
 	if filter == nil {
 		t.Fatalf("SHMEM_BENCH_TRACE_DIR is set but LONGMEMEVAL_ID_FILE is not.\n"+
@@ -370,8 +385,6 @@ func newTraceWriter(t *testing.T, model string, filter *questionFilter) *traceWr
 			"prompts and answers. Use a directory outside it, or set\n"+
 			"SHMEM_BENCH_TRACE_ALLOW_RESULTS=1 if you are certain.", dir)
 	}
-
-	return &traceWriter{dir: dir, model: model}
 }
 
 func traceMax(t *testing.T) int {
