@@ -388,9 +388,34 @@ func mapQuestionType(lmeType string) qa.QuestionType {
 // that used its whole output budget without answering: that is the model's
 // answer, not an outage, so it is scored as an empty answer. Dropping it
 // would shrink the denominator and raise the model's accuracy.
+//
+// runQA carries that contract; answerQuestion is its original three-value
+// shape, kept so callers that do not record traces stay unchanged.
 func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 	lmeType string, questionDate string) (string, float64, error) {
 
+	out, err := runQA(question, facts, qaLLM, lmeType, questionDate)
+	return out.Answer, out.LatencyMs, err
+}
+
+// qaOutcome is everything one QA call produced, including the inputs. The
+// study paths only ever kept the extracted answer, so the prompt the model
+// actually saw was unrecoverable afterwards -- which is the single most
+// useful thing to look at when an answer is wrong.
+type qaOutcome struct {
+	Prompt    string
+	Raw       string
+	Answer    string
+	LatencyMs float64
+	// Note says why Answer is empty when the call did not fail, so a trace
+	// can tell a model that answered nothing from one that was cut off.
+	Note string
+}
+
+// buildQAPrompt assembles the prompt for one question. Extracted because the
+// batch path re-implemented it inline, and two copies of a prompt builder is
+// how two execution paths end up measuring different things.
+func buildQAPrompt(question, lmeType, questionDate string, facts []types.Fact) (string, qa.QuestionType) {
 	questionType := mapQuestionType(lmeType)
 
 	// Format context (matching Python's format_facts_as_context)
@@ -402,24 +427,35 @@ func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 		dateForPrompt = time.Now().Format("2006/01/02")
 	}
 
-	// Build type-specific prompt
-	prompt := qa.BuildPrompt(question, context, questionType, dateForPrompt, true)
+	return qa.BuildPrompt(question, context, questionType, dateForPrompt, true), questionType
+}
 
-	// Generate answer
+// qaNoteBudgetExhausted marks an answer left empty because the model spent
+// its whole output budget before answering.
+const qaNoteBudgetExhausted = "output budget exhausted"
+
+// runQA answers one question and reports what it took to do so.
+func runQA(question string, facts []types.Fact, qaLLM llm.LLM,
+	lmeType string, questionDate string) (qaOutcome, error) {
+
+	prompt, questionType := buildQAPrompt(question, lmeType, questionDate, facts)
+
 	start := time.Now()
 	rawResponse, err := qaLLM.Generate(prompt)
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
 
+	out := qaOutcome{Prompt: prompt, Raw: rawResponse, LatencyMs: latencyMs}
 	if errors.Is(err, llm.ErrOutputBudgetExhausted) {
-		return "", latencyMs, nil
+		// Scored as an empty answer, not dropped: see answerQuestion.
+		out.Note = qaNoteBudgetExhausted
+		return out, nil
 	}
 	if err != nil {
-		return "", latencyMs, fmt.Errorf("QA call: %w", err)
+		return out, fmt.Errorf("QA call: %w", err)
 	}
 
-	// Extract answer
-	answer := qa.ExtractAnswer(rawResponse, questionType)
-	return answer, latencyMs, nil
+	out.Answer = qa.ExtractAnswer(rawResponse, questionType)
+	return out, nil
 }
 
 // buildJudgePrompt constructs the LLM judge prompt for evaluating answer correctness.
@@ -542,13 +578,31 @@ func parseJudgeResponse(response, generated, groundTruth string) (bool, string) 
 	return false, response[:min(100, len(response))]
 }
 
-// llmJudgeAnswer uses LLM as judge to evaluate answer correctness.
-// Returns (is_correct, explanation, latency_ms).
-func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
-	lmeType string) (bool, string, float64) {
+// judgeOutcome records how a verdict was reached, not just what it was.
+//
+// Source matters as much as Correct: a question resolved by quickJudgeMatch
+// never reached the judge, so attributing its verdict to the judge model
+// would misdescribe the run. The rationale was being computed and discarded
+// by all three study paths.
+type judgeOutcome struct {
+	Correct   bool
+	Prompt    string // empty when quick-matched: no judge call was made
+	Raw       string
+	Rationale string
+	Source    string // "quick_match" | "llm" | "string_fallback"
+	LatencyMs float64
+}
+
+// runJudge evaluates one answer and reports how it decided.
+func runJudge(question, generated, groundTruth string, judgeLLM llm.LLM,
+	lmeType string) judgeOutcome {
 
 	if matched, explanation := quickJudgeMatch(generated, groundTruth); matched {
-		return true, explanation, 0
+		return judgeOutcome{
+			Correct:   true,
+			Rationale: explanation,
+			Source:    "quick_match",
+		}
 	}
 
 	prompt := buildJudgePrompt(question, generated, groundTruth, lmeType)
@@ -559,11 +613,33 @@ func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
 
 	if err != nil {
 		// Fallback to string matching
-		return evaluateAnswerStringMatch(generated, groundTruth), fmt.Sprintf("fallback: %v", err), latencyMs
+		return judgeOutcome{
+			Correct:   evaluateAnswerStringMatch(generated, groundTruth),
+			Prompt:    prompt,
+			Rationale: fmt.Sprintf("fallback: %v", err),
+			Source:    "string_fallback",
+			LatencyMs: latencyMs,
+		}
 	}
 
 	correct, explanation := parseJudgeResponse(response, generated, groundTruth)
-	return correct, explanation, latencyMs
+	return judgeOutcome{
+		Correct:   correct,
+		Prompt:    prompt,
+		Raw:       response,
+		Rationale: explanation,
+		Source:    "llm",
+		LatencyMs: latencyMs,
+	}
+}
+
+// llmJudgeAnswer is the original three-value shape, kept so locomo_test.go and
+// other non-tracing callers stay unchanged.
+func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
+	lmeType string) (bool, string, float64) {
+
+	out := runJudge(question, generated, groundTruth, judgeLLM, lmeType)
+	return out.Correct, out.Rationale, out.LatencyMs
 }
 
 // evaluateAnswerStringMatch is a simple string-matching fallback.

@@ -115,3 +115,46 @@ The multi-model leaderboard is a separate, longer run: see
 parallel `go test` processes and writes to `results/study_2026_09_refresh/`.
 The published page is regenerated from that output with
 `gen_benchmarks_tables.py` and `assemble_benchmarks_page.py`.
+
+## Inspecting one question
+
+A result file records the verdict, not the evidence: eight fields per question,
+with no question text, no retrieved facts, no prompt and no judge rationale.
+When an answer is wrong that is exactly the wrong half to keep.
+
+Set `SHMEM_BENCH_TRACE_DIR` to capture the other half — the question, every
+retrieved fact with its rank, score and whether it came from a gold session,
+the assembled prompt, the raw answer, and the judge's verdict with its
+rationale and how it was reached. One JSON file per question.
+`score_combination` is recorded verbatim, so `""` means the default (rank
+fusion when the embedding index contributes, max otherwise). An empty answer
+with `qa_note: "output budget exhausted"` was cut off, not left blank.
+
+    LONGMEMEVAL_ID_FILE=ids.txt \
+    STUDY_OUTPUT_DIR=/tmp/scratch \
+    SHMEM_BENCH_TRACE_DIR=/tmp/traces \
+      go test -run TestLongMemEvalStudy -v -timeout 0 ./benchmarks/
+
+Tracing **requires** `LONGMEMEVAL_ID_FILE`, and the run refuses to start
+without it. Traces hold prompts and answers verbatim, so a 500-question run
+would write the whole corpus to disk in readable form — the same hazard the
+warning above describes, multiplied by every fact retrieved. Limiting the run
+with `max_questions` is not accepted as a substitute: those ids are implicit,
+so nobody reviewed what would be written. `SHMEM_BENCH_TRACE_MAX` (default 50)
+caps the id list, and a trace directory inside `benchmarks/results/` is refused
+unless `SHMEM_BENCH_TRACE_ALLOW_RESULTS=1`, because that tree is committed.
+
+Because a filtered run also requires its own `STUDY_OUTPUT_DIR`, full traces
+can only ever appear next to a throwaway result file, never next to a paid
+500-question arm.
+
+`benchmarks/traces/` is gitignored.
+
+## Retrieval budgets
+
+`SHMEM_BENCH_TYPE_BUDGETS=1` selects the accuracy-calibrated per-type table and
+`=lean` the cost-calibrated one; otherwise the config's `max_facts` stands. The
+resolved policy is printed in the preflight and recorded in every result file
+(`budget_mode`, `budget_table`, and a per-question `budget`), so a run's
+retrieval configuration can be read off its output rather than inferred from
+whichever revision produced it.
