@@ -629,6 +629,8 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		t.Logf("Question filter active: resume DISABLED, all %d listed questions will be re-asked", len(items))
 	}
 
+	tracer, traceCtx := newTraceContext(t, model, cfg, "parallel")
+
 	modelStart := time.Now()
 
 	// Batch API path (Anthropic only)
@@ -684,6 +686,9 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		// retrieves, so no budget was applied and recording one would
 		// misdescribe the run.
 		budget int
+		// trace is nil unless tracing is enabled; every method on it is a
+		// no-op on nil, so the paths below need no branches.
+		trace *questionTrace
 	}
 
 	var work []workItem
@@ -710,23 +715,32 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 		if noCtx {
 			// shmem-off baseline: no retrieval at all. Facts is empty, recall is 0.
+			tr := startTrace(tracer, traceCtx, item, 0)
+			tr.recordRetrieval(item, nil, nil, 0, 0)
 			work = append(work, workItem{
 				idx:         i,
 				item:        item,
 				facts:       nil,
 				recall:      0,
 				groundTruth: item.answerString(),
+				trace:       tr,
 			})
 			continue
 		}
 
 		if fullCtx {
+			all := allFactsForItem(item)
+			tr := startTrace(tracer, traceCtx, item, 0)
+			// Synthetic result: the ablation arms never rank, so scores are
+			// nil and readers must treat them as unknown rather than zero.
+			tr.recordRetrieval(item, all, nil, 1, 0)
 			work = append(work, workItem{
 				idx:         i,
 				item:        item,
-				facts:       allFactsForItem(item),
+				facts:       all,
 				recall:      1, // every gold turn is present by construction
 				groundTruth: item.answerString(),
+				trace:       tr,
 			})
 			continue
 		}
@@ -747,6 +761,17 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			retrieved = sortChronologically(retrieved)
 		}
 
+		tr := startTrace(tracer, traceCtx, item, result.Budget)
+		// Scores are aligned to Recall's ORDER. The chrono arm re-sorts the
+		// facts, so after that the alignment is gone and reporting the scores
+		// anyway would attribute each one to the wrong fact -- worse than
+		// reporting none, because it looks authoritative. nil means unknown.
+		traceScores := recallResult.Scores
+		if chrono {
+			traceScores = nil
+		}
+		tr.recordRetrieval(item, retrieved, traceScores, result.Recall, result.LatencyMs)
+
 		work = append(work, workItem{
 			idx:         i,
 			item:        item,
@@ -754,6 +779,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			recall:      result.Recall,
 			groundTruth: item.answerString(),
 			budget:      result.Budget,
+			trace:       tr,
 		})
 	}
 
@@ -795,12 +821,17 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			defer func() { <-sem }()
 
 			// QA
-			generated, qaLatency, qaErr := answerQuestion(
+			qaOut, qaErr := runQA(
 				w.item.Question, w.facts, qaLLM,
 				w.item.QuestionType, w.item.QuestionDate,
 			)
+			generated, qaLatency := qaOut.Answer, qaOut.LatencyMs
+			w.trace.recordQA(qaOut, qaErr)
 
 			if qaErr != nil {
+				// Write the failed trace too: "the call errored" is itself
+				// worth being able to read back.
+				tracer.write(t, w.trace)
 				// Leave results[i] zero-valued. completedOnly filters on
 				// QuestionID != "", so an unwritten slot is simply absent
 				// from the saved file and resume retries it — which is the
@@ -813,9 +844,12 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			atomic.StoreInt64(&consecutiveFailures, 0)
 
 			// Judge
-			correct, _, judgeLatency := llmJudgeAnswer(
+			judgeOut := runJudge(
 				w.item.Question, generated, w.groundTruth, judgeLLM, w.item.QuestionType,
 			)
+			correct, judgeLatency := judgeOut.Correct, judgeOut.LatencyMs
+			w.trace.recordJudge(judgeOut)
+			tracer.write(t, w.trace)
 
 			results[i] = StudyQuestionResult{
 				QuestionID:      w.item.QuestionID,
@@ -937,6 +971,8 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 	}
 	lastQACall := time.Time{}
 
+	tracer, traceCtx := newTraceContext(t, model, cfg, "sequential")
+
 	for i, item := range items {
 		// Check resume
 		if existing, ok := existingResults[item.QuestionID]; ok {
@@ -980,6 +1016,9 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 		groundTruth := item.answerString()
 
+		tr := startTrace(tracer, traceCtx, item, result.Budget)
+		tr.recordRetrieval(item, recallResult.Facts, recallResult.Scores, result.Recall, result.LatencyMs)
+
 		// Rate limit: wait if needed before QA call
 		if minInterval > 0 && !lastQACall.IsZero() {
 			elapsed := time.Since(lastQACall)
@@ -990,12 +1029,15 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 		// QA
 		lastQACall = time.Now()
-		generated, qaLatency, qaErr := answerQuestion(
+		qaOut, qaErr := runQA(
 			item.Question, recallResult.Facts, qaLLM,
 			item.QuestionType, item.QuestionDate,
 		)
+		generated, qaLatency := qaOut.Answer, qaOut.LatencyMs
+		tr.recordQA(qaOut, qaErr)
 
 		if qaErr != nil {
+			tracer.write(t, tr)
 			// Do NOT fall through and score this question — see
 			// answerQuestion's doc comment. The question is left absent
 			// from the results file so resume retries it next run.
@@ -1011,9 +1053,12 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		consecutiveFailures = 0
 
 		// Judge
-		correct, _, judgeLatency := llmJudgeAnswer(
+		judgeOut := runJudge(
 			item.Question, generated, groundTruth, judgeLLM, item.QuestionType,
 		)
+		correct, judgeLatency := judgeOut.Correct, judgeOut.LatencyMs
+		tr.recordJudge(judgeOut)
+		tracer.write(t, tr)
 
 		qr := StudyQuestionResult{
 			QuestionID:      item.QuestionID,
@@ -1101,6 +1146,7 @@ type batchWorkItem struct {
 	qaPrompt    string
 	// budget is 0 for the no-context and full-context arms; see workItem.
 	budget int
+	trace  *questionTrace
 }
 
 // runStudyModelBatch runs a model using the Anthropic Batch API (50% cheaper).
@@ -1120,6 +1166,8 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		opts = append(opts, option.WithAPIKey(key))
 	}
 	client := anthropic.NewClient(opts...)
+
+	tracer, traceCtx := newTraceContext(t, model, cfg, "batch")
 
 	batchStatePath := outputPath + ".batch"
 	state := loadBatchState(batchStatePath)
@@ -1146,6 +1194,8 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		var facts []types.Fact
 		var recallScore float64
 		var budget int
+		var scores []float64
+		var retrievalMs float64
 
 		if noCtx {
 			facts = nil
@@ -1167,15 +1217,24 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			facts = recallResult.Facts
 			recallScore = result.Recall
 			budget = result.Budget
+			scores = recallResult.Scores
+			retrievalMs = result.LatencyMs
 		}
 
-		questionType := mapQuestionType(item.QuestionType)
-		factContext := qa.FormatContext(facts, 0)
-		dateForPrompt := item.QuestionDate
-		if dateForPrompt == "" {
-			dateForPrompt = time.Now().Format("2006/01/02")
+		// Shared with the other two paths: this block used to re-implement
+		// buildQAPrompt, and two copies of a prompt builder is how two
+		// execution paths end up measuring subtly different things.
+		prompt, _ := buildQAPrompt(item.Question, item.QuestionType, item.QuestionDate, facts)
+
+		tr := startTrace(tracer, traceCtx, item, budget)
+		tr.recordRetrieval(item, facts, scores, recallScore, retrievalMs)
+		if tr != nil {
+			tr.QAPrompt = prompt
+			// Written now, before the batch is submitted, so a run killed
+			// during the poll loop still leaves the retrieval evidence on
+			// disk. Phase 4 rewrites it with the answer and verdict.
+			tracer.write(t, tr)
 		}
-		prompt := qa.BuildPrompt(item.Question, factContext, questionType, dateForPrompt, true)
 
 		work = append(work, batchWorkItem{
 			idx:         i,
@@ -1185,6 +1244,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			groundTruth: item.answerString(),
 			qaPrompt:    prompt,
 			budget:      budget,
+			trace:       tr,
 		})
 	}
 
@@ -1242,6 +1302,10 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 	// Collect QA results
 	t.Logf("  Streaming QA results...")
+	// Billed token counts, available ONLY on this path. The other two paths
+	// go through llm.LLM.Generate, which returns text and no usage, so their
+	// traces carry estimates and say so.
+	qaUsage := make(map[string][2]int64, len(work))
 	stream := client.Messages.Batches.ResultsStreaming(context.Background(), qaBatch.ID)
 	for stream.Next() {
 		entry := stream.Current()
@@ -1250,6 +1314,10 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			// Content[0] is not always the answer — see llm.FirstTextBlock.
 			text := strings.TrimSpace(llm.FirstTextBlock(result.Message.Content))
 			qaAnswers[entry.CustomID] = text
+			qaUsage[entry.CustomID] = [2]int64{
+				result.Message.Usage.InputTokens,
+				result.Message.Usage.OutputTokens,
+			}
 		} else {
 			t.Logf("  WARN: QA request %s: %s", entry.CustomID, entry.Result.Type)
 		}
@@ -1389,6 +1457,27 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	for _, w := range work {
 		answer := qaExtracted[w.item.QuestionID]
 		correct := judgeResults[w.item.QuestionID]
+
+		if w.trace != nil {
+			raw := qaAnswers["qa-"+w.item.QuestionID]
+			w.trace.recordQA(qaOutcome{
+				Prompt: w.qaPrompt,
+				Raw:    raw,
+				Answer: answer,
+			}, nil)
+			if u, ok := qaUsage["qa-"+w.item.QuestionID]; ok {
+				w.trace.recordBatchUsage(u[0], u[1])
+			}
+			// The batch path judges in bulk, so the per-question rationale
+			// is not recoverable here the way it is on the other two paths;
+			// record the verdict and say where it came from rather than
+			// implying a rationale we do not have.
+			w.trace.recordJudge(judgeOutcome{
+				Correct: correct,
+				Source:  "batch",
+			})
+			tracer.write(t, w.trace)
+		}
 
 		newResults = append(newResults, StudyQuestionResult{
 			QuestionID:      w.item.QuestionID,

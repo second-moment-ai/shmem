@@ -85,3 +85,12 @@ Thumbs.db
 
 # Sharded study run scratch: generated per-run from study_config_refresh_*.json
 benchmarks/.shards/
+
+# Benchmark traces hold the prompt and every retrieved fact verbatim. Unlike
+# benchmarks/results/, which is deliberately NOT ignored (the /results/ rule
+# above is anchored at the repo root), traces are never committed.
+benchmarks/traces/
+
+# data/ may be a symlink to a corpus store shared between worktrees, so the
+# /data/ rule above (which matches a directory) does not cover it.
+/data
