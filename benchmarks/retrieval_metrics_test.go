@@ -437,7 +437,13 @@ func stratifiedSampleForRetrieval(items []longMemEvalItem, n int) []longMemEvalI
 }
 
 type retrievalReport struct {
-	Corpus       string                        `json:"corpus"`
+	// Corpus is the full corpusInfo, not just a base name: the study results
+	// carry a digest and these did not, so two retrieval reports could not be
+	// told apart when the corpus moved under them.
+	Corpus corpusInfo `json:"corpus"`
+	// Subset is set when RETRIEVAL_METRICS_LIMIT narrowed the run, so a
+	// partial report can never be mistaken for the full-500 baseline.
+	Subset       bool                          `json:"subset,omitempty"`
 	NumQuestions int                           `json:"num_questions"`
 	ElapsedS     float64                       `json:"elapsed_s"`
 	Overall      map[string]float64            `json:"overall"`
@@ -588,18 +594,26 @@ func reportRetrievalMetrics(t *testing.T, qs []questionMetrics, elapsed time.Dur
 		t.Logf("WARN: cannot create %s: %v", outDir, err)
 		return
 	}
+	limited := os.Getenv("RETRIEVAL_METRICS_LIMIT") != ""
 	report := retrievalReport{
-		// Base name only. These reports are committed to a public repo, and
-		// LONGMEMEVAL_PATH is routinely absolute, so the full path would
-		// publish the operator's home directory and user name.
-		Corpus:       filepath.Base(os.Getenv("LONGMEMEVAL_PATH")),
+		Corpus:       loadedCorpus,
+		Subset:       limited,
 		NumQuestions: len(qs),
 		ElapsedS:     elapsed.Seconds(),
 		Overall:      overall,
 		ByType:       byType,
 		PerQuestion:  qs,
 	}
-	path := filepath.Join(outDir, "baseline.json")
+
+	// A limited run is not the baseline and must not be filed as one. The
+	// output path was fixed at baseline.json regardless of RETRIEVAL_METRICS_
+	// LIMIT, so a 20-question smoke silently replaced the committed full-500
+	// report -- with a file that looks exactly like it, only wrong.
+	name := "baseline.json"
+	if limited {
+		name = fmt.Sprintf("subset-%d.json", len(qs))
+	}
+	path := filepath.Join(outDir, name)
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		t.Logf("WARN: marshal report: %v", err)

@@ -98,3 +98,76 @@ func TestBudgetIsRecordedEvenWhenFlat(t *testing.T) {
 		t.Errorf("describeBudget(50) = %q, want %q", got, "flat 50")
 	}
 }
+
+// TestStratifiedSampleReturnsExactlyN pins the allocation fix.
+//
+// Each type used to be rounded independently with math.Round plus a floor of
+// 1, so the parts did not sum to the whole: asking for 20 could return 21 or
+// 22. That is not cosmetic -- "the run is limited to N" is load-bearing when
+// deciding whether a run is small enough to write verbatim traces for, and a
+// sample that can exceed its own bound cannot carry that argument.
+func TestStratifiedSampleReturnsExactlyN(t *testing.T) {
+	// Roughly the real LongMemEval shape: six types, very uneven.
+	sizes := map[string]int{
+		"single-session-user":       70,
+		"single-session-assistant":  56,
+		"single-session-preference": 30,
+		"knowledge-update":          78,
+		"temporal-reasoning":        130,
+		"multi-session":             136,
+	}
+	var items []longMemEvalItem
+	for qt, nq := range sizes {
+		for i := 0; i < nq; i++ {
+			items = append(items, longMemEvalItem{
+				QuestionID:   fmt.Sprintf("%s-%03d", qt, i),
+				QuestionType: qt,
+			})
+		}
+	}
+
+	for _, n := range []int{1, 3, 6, 7, 10, 13, 20, 25, 50, 101, 150, 499} {
+		got := stratifiedSample(items, n)
+		if len(got) != n {
+			t.Errorf("stratifiedSample(n=%d) returned %d items", n, len(got))
+		}
+		seen := make(map[string]bool)
+		for _, it := range got {
+			seen[it.QuestionID] = true
+		}
+		if len(seen) != len(got) {
+			t.Errorf("n=%d: sample contains duplicates (%d unique of %d)", n, len(seen), len(got))
+		}
+	}
+
+	// n at or above the corpus size returns everything, unchanged.
+	if got := stratifiedSample(items, len(items)+10); len(got) != len(items) {
+		t.Errorf("n > len(items) returned %d, want %d", len(got), len(items))
+	}
+}
+
+// Every type must still appear once there is room for one of each.
+func TestStratifiedSampleCoversEveryTypeAtExactN(t *testing.T) {
+	sizes := map[string]int{"a": 400, "b": 60, "c": 30, "d": 5, "e": 3, "f": 2}
+	var items []longMemEvalItem
+	for qt, nq := range sizes {
+		for i := 0; i < nq; i++ {
+			items = append(items, longMemEvalItem{
+				QuestionID:   fmt.Sprintf("%s-%03d", qt, i),
+				QuestionType: qt,
+			})
+		}
+	}
+
+	got := stratifiedSample(items, len(sizes)) // exactly one slot per type
+	if len(got) != len(sizes) {
+		t.Fatalf("returned %d items, want %d", len(got), len(sizes))
+	}
+	seen := make(map[string]bool)
+	for _, it := range got {
+		seen[it.QuestionType] = true
+	}
+	if len(seen) != len(sizes) {
+		t.Errorf("covered %d types, want all %d: %v", len(seen), len(sizes), seen)
+	}
+}

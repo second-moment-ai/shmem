@@ -239,6 +239,10 @@ func allFactsForItem(item longMemEvalItem) []types.Fact {
 // Selection is deterministic — every arm of an ablation must see the same
 // questions for the comparison to mean anything.
 func stratifiedSample(items []longMemEvalItem, n int) []longMemEvalItem {
+	if n >= len(items) {
+		return items
+	}
+
 	byType := make(map[string][]longMemEvalItem)
 	var order []string
 	for _, it := range items {
@@ -249,20 +253,85 @@ func stratifiedSample(items []longMemEvalItem, n int) []longMemEvalItem {
 	}
 	sort.Strings(order)
 
-	var out []longMemEvalItem
+	// Largest-remainder allocation, so the sample is EXACTLY n.
+	//
+	// Rounding each type independently does not add up: six types each rounded
+	// to nearest, plus a floor of 1 for rare types, returned more than the n
+	// asked for. That matters beyond tidiness -- "I limited the run to 20" was
+	// being used as a stand-in for an explicit id list when deciding whether a
+	// run is small enough to write verbatim traces for, and an unbounded
+	// sample cannot carry that argument.
+	type alloc struct {
+		qt   string
+		size int
+		take int
+		rem  float64
+	}
+	allocs := make([]*alloc, 0, len(order))
+	assigned := 0
 	for _, qt := range order {
-		group := byType[qt]
-		take := int(math.Round(float64(n) * float64(len(group)) / float64(len(items))))
-		if take < 1 {
+		size := len(byType[qt])
+		exact := float64(n) * float64(size) / float64(len(items))
+		take := int(math.Floor(exact))
+		// Keep rare types represented, but only when there is room for one of
+		// each; below that, honouring n wins and the shortfall is reported.
+		if take < 1 && n >= len(order) {
 			take = 1
 		}
-		if take > len(group) {
-			take = len(group)
+		if take > size {
+			take = size
+		}
+		assigned += take
+		allocs = append(allocs, &alloc{qt: qt, size: size, take: take, rem: exact - math.Floor(exact)})
+	}
+
+	// Hand out the leftover to the largest fractional remainders first.
+	for assigned < n {
+		best := -1
+		for i, a := range allocs {
+			if a.take >= a.size {
+				continue
+			}
+			if best == -1 || a.rem > allocs[best].rem {
+				best = i
+			}
+		}
+		if best == -1 {
+			break // every group exhausted
+		}
+		allocs[best].take++
+		allocs[best].rem = -1 // one extra per group per pass, then re-compete
+		assigned++
+	}
+
+	// The >=1 floor can overshoot; take back from the biggest allocations.
+	for assigned > n {
+		best := -1
+		for i, a := range allocs {
+			if a.take <= 1 {
+				continue
+			}
+			if best == -1 || a.take > allocs[best].take {
+				best = i
+			}
+		}
+		if best == -1 {
+			break
+		}
+		allocs[best].take--
+		assigned--
+	}
+
+	out := make([]longMemEvalItem, 0, assigned)
+	for _, a := range allocs {
+		group := byType[a.qt]
+		if a.take == 0 {
+			continue
 		}
 		// Even stride through the group rather than its head, so the sample
 		// isn't biased toward whatever ordering the corpus happens to carry.
-		stride := float64(len(group)) / float64(take)
-		for k := 0; k < take; k++ {
+		stride := float64(len(group)) / float64(a.take)
+		for k := 0; k < a.take; k++ {
 			out = append(out, group[int(float64(k)*stride)])
 		}
 	}
@@ -384,8 +453,18 @@ func TestLongMemEvalStudy(t *testing.T) {
 	// the one being claimed BEFORE spending it. A missing API key makes the
 	// embedder nil and shmem falls back to keyword-only, which would quietly
 	// bill a full run for a duplicate of the baseline arm.
-	requireWorkingEmbedder(t)
-	t.Logf("Score combination: %s", benchMemoryConfig().ScoreCombination)
+	//
+	// Scoped to the arms that actually retrieve: the no-context and
+	// full-context arms never consult the index, so failing them over an
+	// unavailable embedder blocks a run that could not have been affected
+	// by it.
+	retrieves := !shmemOffMode() && !fullContextMode()
+	if retrieves {
+		requireWorkingEmbedder(t)
+		t.Logf("Score combination: %s", benchMemoryConfig().ScoreCombination)
+	} else {
+		t.Logf("Ablation arm does not retrieve; skipping embedder preflight")
+	}
 
 	// Load config
 	configPath := os.Getenv("STUDY_CONFIG")
