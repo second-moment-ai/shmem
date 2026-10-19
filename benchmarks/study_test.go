@@ -62,6 +62,11 @@ type StudyConfig struct {
 	Concurrency  int          `json:"concurrency"`   // default parallel QA+judge workers (0 = 1)
 	OutputDir    string       `json:"output_dir"`
 	Models       []ModelEntry `json:"models"`
+
+	// filter is set from LONGMEMEVAL_ID_FILE, not from the config file.
+	// Unexported so json.Unmarshal leaves it alone; cfg already reaches all
+	// three execution paths, so this needs no signature changes.
+	filter *questionFilter
 }
 
 type ModelEntry struct {
@@ -106,9 +111,14 @@ type StudyModelResult struct {
 	// budgets these make a run's retrieval configuration readable off the
 	// result file instead of inferred from the code that happened to be
 	// checked out when it ran.
-	BudgetMode  string                `json:"budget_mode"`
-	BudgetTable map[string]int        `json:"budget_table,omitempty"`
-	PerQuestion []StudyQuestionResult `json:"per_question"`
+	BudgetMode  string         `json:"budget_mode"`
+	BudgetTable map[string]int `json:"budget_table,omitempty"`
+	// QuestionFilter is set when the run covered an explicit id list rather
+	// than the whole corpus. Absent means a full run; present means this
+	// accuracy describes a subset and must not be ranked against one that
+	// does not carry the same digest.
+	QuestionFilter *filterInfo           `json:"question_filter,omitempty"`
+	PerQuestion    []StudyQuestionResult `json:"per_question"`
 }
 
 type StudyTypeResult struct {
@@ -420,31 +430,18 @@ func TestLongMemEvalStudy(t *testing.T) {
 	// LONGMEMEVAL_ID_FILE restricts the run to an explicit list of question
 	// ids, one per line. A prompt change needs a tight loop against the
 	// questions it targets plus a control group, and paying for all 500 to see
-	// 30 of them makes iteration cost more than it informs. Results stay
-	// comparable because the ids are scored against the same questions from a
-	// previous full run.
-	if idFile := os.Getenv("LONGMEMEVAL_ID_FILE"); idFile != "" {
-		raw, err := os.ReadFile(idFile)
-		if err != nil {
-			t.Fatalf("LONGMEMEVAL_ID_FILE %s: %v", idFile, err)
-		}
-		want := make(map[string]bool)
-		for _, line := range strings.Split(string(raw), "\n") {
-			if id := strings.TrimSpace(line); id != "" {
-				want[id] = true
-			}
-		}
-		filtered := make([]longMemEvalItem, 0, len(want))
-		for _, item := range items {
-			if want[item.QuestionID] {
-				filtered = append(filtered, item)
-			}
-		}
-		if len(filtered) != len(want) {
-			t.Fatalf("LONGMEMEVAL_ID_FILE listed %d ids but only %d matched the corpus", len(want), len(filtered))
-		}
-		items = filtered
-		t.Logf("LONGMEMEVAL_ID_FILE: restricted to %d questions", len(items))
+	// 30 of them makes iteration cost more than it informs.
+	//
+	// A filtered run is quarantined: its own output dir (so it cannot
+	// overwrite a full arm), resume disabled (so the change being tested is
+	// actually re-measured rather than read back from the previous run), and
+	// the id list stamped into the result file (so 30 questions can never be
+	// ranked against 500).
+	cfg.filter = loadQuestionFilter(t)
+	if cfg.filter != nil {
+		items = cfg.filter.apply(t, items)
+		cfg.OutputDir = requireFilteredOutputDir(t, cfg.OutputDir)
+		t.Logf("Filtered run: writing to %s", cfg.OutputDir)
 	}
 
 	if cfg.MaxQuestions > 0 && cfg.MaxQuestions < len(items) {
@@ -541,6 +538,16 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	resumeCount := len(existingResults)
 	if resumeCount > 0 {
 		t.Logf("Resuming %s: %d questions already done", model.Name, resumeCount)
+	}
+
+	if cfg.filter != nil {
+		// Resuming a filtered run defeats it. The loop is "change something,
+		// re-ask these ids, compare" -- and a resumed id returns the previous
+		// run's answer, so the change under test is never measured.
+		protectExistingResult(t, outputPath)
+		existingResults = nil
+		resumeCount = 0
+		t.Logf("Question filter active: resume DISABLED, all %d listed questions will be re-asked", len(items))
 	}
 
 	modelStart := time.Now()
@@ -779,7 +786,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				// Incremental save
 				mu.Lock()
 				allSoFar := append(append([]StudyQuestionResult{}, skippedResults...), completedResults...)
-				saveStudyResults(t, outputPath, model, allSoFar, time.Since(modelStart))
+				saveStudyResults(t, outputPath, model, cfg, allSoFar, time.Since(modelStart))
 				mu.Unlock()
 			}
 		}(i, w)
@@ -806,7 +813,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	allResults := append(skippedResults, completedOnly(results)...)
 
 	// Final save
-	saveStudyResults(t, outputPath, model, allResults, totalTime)
+	saveStudyResults(t, outputPath, model, cfg, allResults, totalTime)
 
 	// Print summary
 	qaCorrect := 0
@@ -957,14 +964,14 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 				time.Since(modelStart).Seconds())
 
 			// Incremental save
-			saveStudyResults(t, outputPath, model, allResults, time.Since(modelStart))
+			saveStudyResults(t, outputPath, model, cfg, allResults, time.Since(modelStart))
 		}
 	}
 
 	totalTime := time.Since(modelStart)
 
 	// Final save
-	saveStudyResults(t, outputPath, model, allResults, totalTime)
+	saveStudyResults(t, outputPath, model, cfg, allResults, totalTime)
 
 	// Print summary
 	qaCorrect := 0
@@ -1104,7 +1111,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 	if len(work) == 0 {
 		t.Logf("  All questions already answered, skipping batch")
-		saveStudyResults(t, outputPath, model, skippedResults, time.Since(modelStart))
+		saveStudyResults(t, outputPath, model, cfg, skippedResults, time.Since(modelStart))
 		return
 	}
 
@@ -1318,7 +1325,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	allResults := append(skippedResults, newResults...)
 	totalTime := time.Since(modelStart)
 
-	saveStudyResults(t, outputPath, model, allResults, totalTime)
+	saveStudyResults(t, outputPath, model, cfg, allResults, totalTime)
 
 	// Clean up batch state file
 	os.Remove(batchStatePath)
@@ -1373,7 +1380,7 @@ func pollBatch(t *testing.T, client anthropic.Client, batchID, modelName, phase 
 	}
 }
 
-func saveStudyResults(t *testing.T, path string, model ModelEntry,
+func saveStudyResults(t *testing.T, path string, model ModelEntry, cfg StudyConfig,
 	results []StudyQuestionResult, totalTime time.Duration) {
 
 	// Compute aggregates
@@ -1427,6 +1434,7 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry,
 		ByType:          btMap,
 		BudgetMode:      budgetMode(),
 		BudgetTable:     budgetTable(),
+		QuestionFilter:  cfg.filter.info(),
 		PerQuestion:     results,
 	}
 
@@ -1459,6 +1467,7 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 		AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 		TotalTimeS      float64                    `json:"total_time_s"`
 		ByType          map[string]StudyTypeResult `json:"by_type"`
+		QuestionFilter  *filterInfo                `json:"question_filter,omitempty"`
 	}
 
 	var comparison []ComparisonEntry
@@ -1487,24 +1496,41 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			AvgQALatencyMs:  result.AvgQALatencyMs,
 			TotalTimeS:      result.TotalTimeS,
 			ByType:          result.ByType,
+			QuestionFilter:  result.QuestionFilter,
 		})
 	}
 
 	// One leaderboard, one corpus. A file written before results carried a
 	// corpus has an empty digest, which counts as its own distinct group
 	// rather than matching whatever it sits next to.
+	// The filter digest joins the corpus digest in the key for the same
+	// reason the corpus is there: a 30-question arm and a 500-question arm
+	// are not comparable, and the table sorts by accuracy without saying so.
 	corpora := make(map[string][]string)
 	for _, c := range comparison {
-		corpora[c.Corpus.Digest] = append(corpora[c.Corpus.Digest], c.ModelName)
+		key := c.Corpus.Digest
+		if c.QuestionFilter != nil {
+			key += " +filter:" + c.QuestionFilter.Digest
+		}
+		corpora[key] = append(corpora[key], c.ModelName)
 	}
 	if len(corpora) > 1 {
-		t.Errorf("%s mixes %d corpora — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
+		t.Errorf("%s mixes %d corpus/filter groups — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
 		for digest, models := range corpora {
 			label := digest
-			if label == "" {
+			corpusDigest, filterPart, hasFilter := strings.Cut(digest, " +filter:")
+			switch {
+			case corpusDigest == "":
 				label = "unrecorded (written before results carried a corpus)"
-			} else if name := upstreamCorpora[digest]; name != "" {
-				label = name + " " + digest[:12]
+			default:
+				if name := upstreamCorpora[corpusDigest]; name != "" {
+					label = name + " " + corpusDigest[:12]
+				} else {
+					label = corpusDigest
+				}
+			}
+			if hasFilter {
+				label += " restricted to id list " + filterPart
 			}
 			t.Errorf("  %s: %s", label, strings.Join(models, ", "))
 		}
