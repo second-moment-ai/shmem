@@ -654,8 +654,6 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		t.Logf("Question filter active: resume DISABLED, all %d listed questions will be re-asked", len(items))
 	}
 
-	tracer, traceCtx := newTraceContext(t, model, cfg, "parallel")
-
 	modelStart := time.Now()
 
 	// Batch API path (Anthropic only)
@@ -696,6 +694,11 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			outputPath, existingResults, resumeCount, modelStart)
 		return
 	}
+
+	// Created here, not above the dispatch: the sequential and batch paths
+	// build their own, and announcing the trace directory twice for one run
+	// reads like two runs.
+	tracer, traceCtx := newTraceContext(t, model, cfg, "parallel")
 
 	// --- Parallel path ---
 	t.Logf("Running %s with concurrency=%d", model.Name, concurrency)
