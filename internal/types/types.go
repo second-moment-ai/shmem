@@ -146,8 +146,16 @@ type CallerIdentity struct {
 
 // RecallResult holds the result of a recall query.
 type RecallResult struct {
-	Query       string
-	Facts       []Fact
+	Query string
+	Facts []Fact
+	// Scores is aligned 1:1 with Facts: Scores[i] is the fused index score
+	// that put Facts[i] at that rank.
+	//
+	// Nil when the path that produced this result did not rank — callers must
+	// read nil as "unknown", never as a slice of zeros. It exists so a
+	// benchmark trace can show WHY a gold fact fell below the budget, which
+	// rank alone cannot answer.
+	Scores      []float64
 	LLMCalls    int
 	TokenBudget int // 0 means no budget
 	TokensUsed  int
