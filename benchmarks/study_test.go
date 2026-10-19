@@ -515,11 +515,6 @@ func TestLongMemEvalStudy(t *testing.T) {
 		cfg.OutputDir = "results/study"
 	}
 
-	// Create output dir
-	if err := os.MkdirAll(cfg.OutputDir, 0755); err != nil {
-		t.Fatalf("Create output dir: %v", err)
-	}
-
 	// Load dataset
 	items := loadLongMemEval(t)
 
@@ -538,6 +533,13 @@ func TestLongMemEvalStudy(t *testing.T) {
 		items = cfg.filter.apply(t, items)
 		cfg.OutputDir = requireFilteredOutputDir(t, cfg.OutputDir)
 		t.Logf("Filtered run: writing to %s", cfg.OutputDir)
+	}
+
+	// Created only now that cfg.OutputDir is final. Creating it earlier left
+	// an empty directory from the config's output_dir behind on every
+	// filtered run -- inside benchmarks/results/, which is committed.
+	if err := os.MkdirAll(cfg.OutputDir, 0755); err != nil {
+		t.Fatalf("Create output dir: %v", err)
 	}
 
 	if cfg.MaxQuestions > 0 && cfg.MaxQuestions < len(items) {
