@@ -168,7 +168,7 @@ func TestContextTokenRatio(t *testing.T) {
 		}
 		blob, err := json.MarshalIndent(map[string]any{
 			"score_combination": benchMemoryConfig().ScoreCombination,
-			"type_budgets":      os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") == "1",
+			"type_budgets":      os.Getenv("SHMEM_BENCH_TYPE_BUDGETS"),
 			"median_full":       median(fullToks),
 			"median_shmem":      median(shmemToks),
 			"median_ratio":      median(ratios),

@@ -101,7 +101,14 @@ type StudyModelResult struct {
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
 	ByType          map[string]StudyTypeResult `json:"by_type"`
-	PerQuestion     []StudyQuestionResult      `json:"per_question"`
+	// BudgetMode is the raw SHMEM_BENCH_TYPE_BUDGETS value ("" when flat) and
+	// BudgetTable the table it selected. Together with the per-question
+	// budgets these make a run's retrieval configuration readable off the
+	// result file instead of inferred from the code that happened to be
+	// checked out when it ran.
+	BudgetMode  string                `json:"budget_mode"`
+	BudgetTable map[string]int        `json:"budget_table,omitempty"`
+	PerQuestion []StudyQuestionResult `json:"per_question"`
 }
 
 type StudyTypeResult struct {
@@ -119,6 +126,10 @@ type StudyQuestionResult struct {
 	QALatencyMs     float64 `json:"qa_latency_ms"`
 	JudgeLatencyMs  float64 `json:"judge_latency_ms"`
 	Recall          float64 `json:"recall"`
+	// Budget is the retrieval budget this question ran with. Per-question
+	// because a per-type table gives different questions different budgets,
+	// so a single run-level number could not describe the run.
+	Budget int `json:"budget"`
 }
 
 // shmemOffMode reports whether the harness should bypass retrieval and pass
@@ -388,6 +399,12 @@ func TestLongMemEvalStudy(t *testing.T) {
 	if cfg.MaxFacts <= 0 {
 		cfg.MaxFacts = 50
 	}
+	// Same reasoning as the embedder preflight above: prove the configuration
+	// before spending on it. A run that silently used a flat budget while the
+	// operator believed it was per-type is not detectable after the fact --
+	// which is exactly how the committed per-type numbers became
+	// unreproducible from the code that claimed to produce them.
+	t.Logf("Retrieval budget: %s", describeBudget(cfg.MaxFacts))
 	if cfg.OutputDir == "" {
 		cfg.OutputDir = "results/study"
 	}
@@ -577,6 +594,10 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		facts       []types.Fact
 		recall      float64
 		groundTruth string
+		// budget is 0 for the no-context and full-context arms: neither
+		// retrieves, so no budget was applied and recording one would
+		// misdescribe the run.
+		budget int
 	}
 
 	var work []workItem
@@ -646,6 +667,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			facts:       retrieved,
 			recall:      result.Recall,
 			groundTruth: item.answerString(),
+			budget:      result.Budget,
 		})
 	}
 
@@ -718,6 +740,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				QALatencyMs:     qaLatency,
 				JudgeLatencyMs:  judgeLatency,
 				Recall:          w.recall,
+				Budget:          w.budget,
 			}
 
 			done := atomic.AddInt64(&completed, 1)
@@ -915,6 +938,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			QALatencyMs:     qaLatency,
 			JudgeLatencyMs:  judgeLatency,
 			Recall:          result.Recall,
+			Budget:          result.Budget,
 		}
 		allResults = append(allResults, qr)
 
@@ -989,6 +1013,8 @@ type batchWorkItem struct {
 	recall      float64
 	groundTruth string
 	qaPrompt    string
+	// budget is 0 for the no-context and full-context arms; see workItem.
+	budget int
 }
 
 // runStudyModelBatch runs a model using the Anthropic Batch API (50% cheaper).
@@ -1033,6 +1059,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 		var facts []types.Fact
 		var recallScore float64
+		var budget int
 
 		if noCtx {
 			facts = nil
@@ -1053,6 +1080,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			memDB.Close()
 			facts = recallResult.Facts
 			recallScore = result.Recall
+			budget = result.Budget
 		}
 
 		questionType := mapQuestionType(item.QuestionType)
@@ -1070,6 +1098,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			recall:      recallScore,
 			groundTruth: item.answerString(),
 			qaPrompt:    prompt,
+			budget:      budget,
 		})
 	}
 
@@ -1282,6 +1311,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			GeneratedAnswer: answer,
 			QACorrect:       correct,
 			Recall:          w.recall,
+			Budget:          w.budget,
 		})
 	}
 
@@ -1395,6 +1425,8 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry,
 		AvgQALatencyMs:  totalQALatency / float64(len(results)),
 		TotalTimeS:      totalTime.Seconds(),
 		ByType:          btMap,
+		BudgetMode:      budgetMode(),
+		BudgetTable:     budgetTable(),
 		PerQuestion:     results,
 	}
 
