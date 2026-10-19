@@ -86,7 +86,7 @@ func TestLoginLogout_SignIn(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
 
-	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 
@@ -126,7 +126,7 @@ func TestLogin_RenewsExpiringAccess(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second) // inside the refresh margin: every use renews
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	before := defaultRemote(t)
@@ -149,7 +149,7 @@ func TestLogin_ConcurrentRenewals(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 		t.Fatal(err)
 	}
 	errs := make(chan error, 8)
@@ -181,7 +181,7 @@ func TestLogin_SessionEndedAtProvider(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -199,7 +199,7 @@ func TestLogin_SessionEndedAtProvider(t *testing.T) {
 	}
 
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), "", ""); err != nil {
+	if err := runLogin(context.Background(), "", "", false); err != nil {
 		t.Fatalf("login after sign-out: %v", err)
 	}
 	if r := defaultRemote(t); r.SignedOut() {
@@ -217,7 +217,7 @@ func TestLogin_AgainEndsPreviousSession(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	for i := 0; i < 2; i++ {
 		approveWhenAsked(t, iss, "dana@example.com")
-		if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+		if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 			t.Fatalf("login %d: %v", i+1, err)
 		}
 	}
@@ -232,11 +232,11 @@ func TestLogin_FromKeysJSONToSignIn(t *testing.T) {
 	iss := oidctest.New(t)
 	root := t.TempDir()
 	base := loginServer(t, iss, map[string]keysfile.Entry{"sk-dana": {User: "dana@example.com", Root: root}})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-dana"); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-dana", false); err != nil {
 		t.Fatalf("login --token: %v", err)
 	}
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), "", ""); err != nil {
+	if err := runLogin(context.Background(), "", "", false); err != nil {
 		t.Fatalf("sign-in: %v", err)
 	}
 	if got := shsync.CachedAccount(""); got != "dana@example.com" {
@@ -250,13 +250,13 @@ func TestLogin_FromKeysJSONToSignIn(t *testing.T) {
 func TestLogin_ServerWithoutSignIn(t *testing.T) {
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
 
-	err := runLogin(context.Background(), base+"/mcp", "")
+	err := runLogin(context.Background(), base+"/mcp", "", false)
 	if err == nil || !strings.Contains(err.Error(), "--token") {
 		t.Fatalf("login without sign-in support: err = %v; want a pointer to --token", err)
 	}
 
 	// With a token from the operator, login is today's `remote add`.
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol"); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false); err != nil {
 		t.Fatalf("login --token: %v", err)
 	}
 	if got := shsync.CachedAccount(""); got != "carol" {
@@ -273,7 +273,7 @@ func TestLogin_ServerWithoutSignIn(t *testing.T) {
 
 func TestLogin_RejectedTokenIsAnError(t *testing.T) {
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-wrong"); err == nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-wrong", false); err == nil {
 		t.Fatal("login with a token the server rejects succeeded")
 	}
 }
@@ -291,12 +291,12 @@ func TestLogin_SwitchingServersEndsOldSession(t *testing.T) {
 	iss := oidctest.New(t)
 	a := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), a+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), a+"/mcp", "", false); err != nil {
 		t.Fatal(err)
 	}
 
 	b := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
-	if err := runLogin(context.Background(), b+"/mcp", "sk-carol"); err != nil {
+	if err := runLogin(context.Background(), b+"/mcp", "sk-carol", false); err != nil {
 		t.Fatalf("login to the second server: %v", err)
 	}
 	if n := iss.LiveSessions(); n != 0 {
@@ -313,13 +313,13 @@ func TestLogin_RejectedReplacementKeepsOldCredential(t *testing.T) {
 	iss := oidctest.New(t)
 	a := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), a+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), a+"/mcp", "", false); err != nil {
 		t.Fatal(err)
 	}
 	before := defaultRemote(t)
 
 	b := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
-	if err := runLogin(context.Background(), b+"/mcp", "sk-wrong"); err == nil {
+	if err := runLogin(context.Background(), b+"/mcp", "sk-wrong", false); err == nil {
 		t.Fatal("login with a rejected token succeeded")
 	}
 	after := defaultRemote(t)
@@ -362,7 +362,7 @@ func TestLogin_ResolvesServerURL(t *testing.T) {
 	iss := oidctest.New(t)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base, ""); err != nil {
+	if err := runLogin(context.Background(), base, "", false); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	if r := defaultRemote(t); r.URL != base+"/mcp" || r.Session.Resource != base+"/mcp" {
@@ -378,7 +378,7 @@ func TestLogin_EndsTheOldSessionAsRotated(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +393,7 @@ func TestLogin_EndsTheOldSessionAsRotated(t *testing.T) {
 		}
 		return browser(u)
 	}
-	if err := runLogin(context.Background(), "", ""); err != nil {
+	if err := runLogin(context.Background(), "", "", false); err != nil {
 		t.Fatalf("second login: %v", err)
 	}
 	if n := iss.LiveSessions(); n != 1 {
@@ -401,21 +401,151 @@ func TestLogin_EndsTheOldSessionAsRotated(t *testing.T) {
 	}
 }
 
-// Signing in as a different account on the same server starts that
-// account's sync from scratch rather than at the old account's cursor.
+// Signing in as a different account on the same server, when asked
+// to, starts that account's sync from scratch rather than at the old
+// account's cursor.
 func TestLogin_SwitchingAccountsResetsSync(t *testing.T) {
 	base := loginServer(t, nil, map[string]keysfile.Entry{
 		"sk-carol": {User: "carol", Root: t.TempDir()},
 		"sk-erin":  {User: "erin", Root: t.TempDir()},
 	})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol"); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := runLogin(context.Background(), "", "sk-erin"); err != nil {
+	if err := runLogin(context.Background(), "", "sk-erin", true); err != nil {
 		t.Fatalf("login as another account: %v", err)
 	}
 	if got := shsync.CachedAccount(""); got != "erin" {
 		t.Errorf("cached account = %q, want erin", got)
+	}
+}
+
+// answerSwitch makes the account-switch question answer yes or no, and
+// records whether it was asked.
+func answerSwitch(t *testing.T, yes bool) *bool {
+	t.Helper()
+	asked := new(bool)
+	orig := loginConfirmSwitch
+	loginConfirmSwitch = func(_ context.Context, from, to string) bool { *asked = true; return yes }
+	t.Cleanup(func() { loginConfirmSwitch = orig })
+	return asked
+}
+
+// Signing in as another account by mistake, and saying no, leaves the
+// machine on the account it had: same credential, same session, and
+// the new one ended.
+func TestLogin_DeclinedAccountSwitchKeepsOldAccount(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+		t.Fatal(err)
+	}
+	before := defaultRemote(t)
+
+	asked := answerSwitch(t, false)
+	approveWhenAsked(t, iss, "dana.personal@example.com")
+	err := runLogin(context.Background(), "", "", false)
+	if err == nil || !strings.Contains(err.Error(), "--switch-account") {
+		t.Fatalf("declined switch: err = %v, want a refusal naming --switch-account", err)
+	}
+	if !*asked {
+		t.Error("switching accounts didn't ask")
+	}
+	if got := shsync.CachedAccount(""); got != "dana@example.com" {
+		t.Errorf("cached account = %q, want dana@example.com", got)
+	}
+	after := defaultRemote(t)
+	if after.Session == nil || after.Session.RefreshToken != before.Session.RefreshToken {
+		t.Errorf("credential changed after a declined switch: %+v → %+v", before, after)
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Errorf("%d live sessions after a declined switch, want 1 (the original)", n)
+	}
+}
+
+// While the switch question waits, the machine still syncs as its old
+// account: hooks running meanwhile must not write as, or to, the new one.
+func TestLogin_NothingChangesWhileAskingToSwitch(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+		t.Fatal(err)
+	}
+	before := defaultRemote(t)
+
+	orig := loginConfirmSwitch
+	t.Cleanup(func() { loginConfirmSwitch = orig })
+	loginConfirmSwitch = func(context.Context, string, string) bool {
+		if got := shsync.CachedAccount(""); got != "dana@example.com" {
+			t.Errorf("while asking: cached account = %q, want dana@example.com", got)
+		}
+		if r := defaultRemote(t); r.Session == nil || r.Session.RefreshToken != before.Session.RefreshToken {
+			t.Error("while asking: the new credential was already saved")
+		}
+		return false
+	}
+	approveWhenAsked(t, iss, "erin@example.com")
+	if err := runLogin(context.Background(), "", "", false); err == nil {
+		t.Fatal("declined switch succeeded")
+	}
+}
+
+// A saved URL spelled differently from the server's own (a trailing
+// slash) still counts as the same server, so switching still asks.
+func TestLogin_SwitchAsksDespiteURLSpelling(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	if err := runLogin(context.Background(), base+"/mcp/", "sk-carol", false); err != nil {
+		t.Fatal(err)
+	}
+	asked := answerSwitch(t, false)
+	approveWhenAsked(t, iss, "erin@example.com")
+	if err := runLogin(context.Background(), "", "", false); err == nil {
+		t.Fatal("declined switch succeeded")
+	}
+	if !*asked {
+		t.Error("switching accounts didn't ask when the saved URL had a trailing slash")
+	}
+}
+
+// Saying yes switches accounts, as --switch-account does.
+func TestLogin_ConfirmedAccountSwitch(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+		t.Fatal(err)
+	}
+	answerSwitch(t, true)
+	approveWhenAsked(t, iss, "erin@example.com")
+	if err := runLogin(context.Background(), "", "", false); err != nil {
+		t.Fatalf("confirmed switch: %v", err)
+	}
+	if got := shsync.CachedAccount(""); got != "erin@example.com" {
+		t.Errorf("cached account = %q, want erin@example.com", got)
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Errorf("%d live sessions after switching, want 1", n)
+	}
+}
+
+// Signing in again as the same account never asks.
+func TestLogin_SameAccountDoesNotAsk(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
+		t.Fatal(err)
+	}
+	asked := answerSwitch(t, false)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), "", "", false); err != nil {
+		t.Fatalf("second sign-in: %v", err)
+	}
+	if *asked {
+		t.Error("asked about switching when the account didn't change")
 	}
 }
 
@@ -424,7 +554,7 @@ func TestRemoteRemove_EndsSession(t *testing.T) {
 	iss := oidctest.New(t)
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 		t.Fatal(err)
 	}
 	cmd := newRemoteRemoveCmd()
@@ -458,7 +588,7 @@ func TestLogout_ServerEndsSession(t *testing.T) {
 	t.Cleanup(func() { mcpserver.SetOIDCProvider(nil) })
 	base := loginServer(t, iss, nil)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), base+"/mcp", ""); err != nil {
+	if err := runLogin(context.Background(), base+"/mcp", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if r := defaultRemote(t); r.Session.LogoutURL != base+"/auth/logout" {
