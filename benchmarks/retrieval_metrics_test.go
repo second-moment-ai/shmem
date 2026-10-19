@@ -407,33 +407,16 @@ func storeAlreadyBuilt(dir string) bool {
 // stratifiedSampleForRetrieval keeps the type mix of a subsample honest. The
 // corpus is grouped by question type, so a head slice is a single-category
 // sample rather than a small version of the benchmark.
+// stratifiedSampleForRetrieval delegates to the study sampler.
+//
+// It used to be a second copy of the same algorithm, and the copies drifted:
+// the study one was corrected to largest-remainder allocation so it returns
+// exactly n, while this one kept rounding each type independently with a
+// floor of 1 -- so RETRIEVAL_METRICS_LIMIT=20 quietly measured 19 questions.
+// One implementation, so the next correction cannot reach only half the
+// callers.
 func stratifiedSampleForRetrieval(items []longMemEvalItem, n int) []longMemEvalItem {
-	groups := make(map[string][]longMemEvalItem)
-	var order []string
-	for _, it := range items {
-		if _, seen := groups[it.QuestionType]; !seen {
-			order = append(order, it.QuestionType)
-		}
-		groups[it.QuestionType] = append(groups[it.QuestionType], it)
-	}
-	sort.Strings(order)
-
-	var out []longMemEvalItem
-	for _, qtype := range order {
-		g := groups[qtype]
-		take := int(math.Round(float64(n) * float64(len(g)) / float64(len(items))))
-		if take < 1 {
-			take = 1
-		}
-		if take > len(g) {
-			take = len(g)
-		}
-		stride := float64(len(g)) / float64(take)
-		for i := 0; i < take; i++ {
-			out = append(out, g[int(float64(i)*stride)])
-		}
-	}
-	return out
+	return stratifiedSample(items, n)
 }
 
 type retrievalReport struct {

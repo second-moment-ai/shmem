@@ -106,6 +106,11 @@ type StudyModelResult struct {
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
 	ByType          map[string]StudyTypeResult `json:"by_type"`
+	// Arm is "retrieval", "no_context" or "full_context". Without it a
+	// no-context floor and a retrieval arm are two files holding an accuracy
+	// and nothing that distinguishes them -- the arm lived only in whatever
+	// directory name the operator chose.
+	Arm string `json:"arm"`
 	// BudgetMode is the raw SHMEM_BENCH_TYPE_BUDGETS value ("" when flat) and
 	// BudgetTable the table it selected. Together with the per-question
 	// budgets these make a run's retrieval configuration readable off the
@@ -172,6 +177,18 @@ func shmemOffMode() bool {
 func fullContextMode() bool {
 	v := os.Getenv("SHMEM_TEST_STUDY_FULL_CONTEXT")
 	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// armMode names the arm a run measured, so a no-context result cannot be
+// read as a retrieval one that happened to find nothing.
+func armMode() string {
+	switch {
+	case shmemOffMode():
+		return "no_context"
+	case fullContextMode():
+		return "full_context"
+	}
+	return "retrieval"
 }
 
 // chronoMode reports whether retrieved facts should be sorted by timestamp
@@ -1511,6 +1528,7 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry, cfg StudyConf
 		AvgQALatencyMs:  totalQALatency / float64(len(results)),
 		TotalTimeS:      totalTime.Seconds(),
 		ByType:          btMap,
+		Arm:             armMode(),
 		BudgetMode:      budgetMode(),
 		BudgetTable:     budgetTable(),
 		QuestionFilter:  cfg.filter.info(),
@@ -1547,6 +1565,7 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 		TotalTimeS      float64                    `json:"total_time_s"`
 		ByType          map[string]StudyTypeResult `json:"by_type"`
 		QuestionFilter  *filterInfo                `json:"question_filter,omitempty"`
+		Arm             string                     `json:"arm,omitempty"`
 	}
 
 	var comparison []ComparisonEntry
@@ -1576,6 +1595,7 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			TotalTimeS:      result.TotalTimeS,
 			ByType:          result.ByType,
 			QuestionFilter:  result.QuestionFilter,
+			Arm:             result.Arm,
 		})
 	}
 
@@ -1591,13 +1611,19 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 		if c.QuestionFilter != nil {
 			key += " +filter:" + c.QuestionFilter.Digest
 		}
+		if c.Arm != "" && c.Arm != "retrieval" {
+			key += " +arm:" + c.Arm
+		}
 		corpora[key] = append(corpora[key], c.ModelName)
 	}
 	if len(corpora) > 1 {
 		t.Errorf("%s mixes %d corpus/filter groups — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
 		for digest, models := range corpora {
 			label := digest
-			corpusDigest, filterPart, hasFilter := strings.Cut(digest, " +filter:")
+			// Arm is appended last, so strip it first; otherwise a run with an
+			// arm but no filter leaves "+arm:..." glued to the corpus digest.
+			rest, armPart, hasArm := strings.Cut(digest, " +arm:")
+			corpusDigest, filterPart, hasFilter := strings.Cut(rest, " +filter:")
 			switch {
 			case corpusDigest == "":
 				label = "unrecorded (written before results carried a corpus)"
@@ -1607,6 +1633,9 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 				} else {
 					label = corpusDigest
 				}
+			}
+			if hasArm {
+				label += " [" + armPart + " arm]"
 			}
 			if hasFilter {
 				label += " restricted to id list " + filterPart
