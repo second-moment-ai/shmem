@@ -121,11 +121,16 @@ otherwise fails with setup instructions.`,
 			// If the unified DB is empty, surface a hint about the migration if
 			// legacy per-project DBs are detected on disk. For users who have
 			// already migrated, the unified DB is the answer and there's no
-			// "other project" to point at.
+			// "other project" to point at. With nothing to answer with
+			// either, repeat the setup note: on a new machine this is often
+			// the first ask, and it should say how to make answers work.
 			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
 				status = "no_facts"
 				fmt.Fprintln(os.Stderr, "No memories found.")
 				printLegacyMigrationHint(os.Stderr, stats.FactCount)
+				if !qaAvailable && !remotedb.HasDefaultRemote() {
+					fmt.Fprintf(os.Stderr, "\n%s\n", llm.NoQAProviderHelp(config.EnvFilePath()))
+				}
 				return nil
 			}
 
