@@ -105,7 +105,11 @@ func Execute(version, commit string) {
 	if commit != "" && commit != "none" {
 		versionStr = fmt.Sprintf("%s (%s)", version, commit)
 	}
-	err := NewRootCmd(versionStr).Execute()
+	cmd, err := NewRootCmd(versionStr).ExecuteC()
+
+	// Connect any agent installed since setup, so a new Claude Code or
+	// Codex captures without the user rerunning install.
+	maybeConnectNewAgents(cmd)
 
 	// Fire the install milestone after the command runs, on both the
 	// success and failure paths. A first-ever invocation that errors

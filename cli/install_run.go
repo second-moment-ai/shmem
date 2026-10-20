@@ -169,9 +169,11 @@ func runInstall(opts installOpts) error {
 		fmt.Printf("  ✓ %s detected: %s\n", h.label, h.wiring)
 		wired++
 	}
+	// Later runs connect agents installed after this one.
+	recordPresentAgents()
 	if wired == 0 {
 		fmt.Println("  · no supported agents found (Claude Code, Codex, Gemini CLI, OpenCode).")
-		fmt.Println("    Install one, then run shmem install again.")
+		fmt.Println("    Install one and shmem connects it the next time it runs.")
 	} else {
 		fmt.Println("    (new agent sessions capture automatically)")
 	}

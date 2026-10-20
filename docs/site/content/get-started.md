@@ -47,7 +47,7 @@ What `shmem install` does, in order:
 3. **Imports past sessions** from Claude Code, Codex, Cursor, Cline, and OpenCode. No LLM calls — it's parse-and-insert. A ChatGPT export or GitHub history it finds is pointed at, not imported (`shmem import --from chatgpt`, `shmem import --from github`).
 4. **Finds an LLM to answer questions** — see [LLM provider options](#llm-provider-options).
 
-It is idempotent: re-run `shmem install` after installing another agent or adding an API key. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `gemini-cli`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing. To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
+You don't need to run it again when you add things later. An agent installed afterwards is connected, and its past sessions imported, the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An LLM set up afterwards is picked up the next time you ask. An agent that was already present and left unwired (for example by `--for`) stays as you left it. Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `gemini-cli`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing. To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
 
 **Manual tarball** (for version pinning or air-gapped installs). Tarballs are published to GitHub releases:
 

@@ -47,7 +47,7 @@ shmem ask "what was I working on last week?"
 
 Everything stays local; there is no account. `shmem login` is the next step when you want this memory on other machines or shared with teammates.
 
-Already installed? `shmem upgrade`, then `shmem install` again to pick up new agents or keys.
+Already installed? `shmem upgrade`, then `shmem install` once to connect agents you already have. After that, agents and keys you add are picked up on their own.
 
 Or download the [latest release tarball](https://github.com/second-moment-ai/homebrew-tap/releases/latest)
 for your platform, then run `shmem install`:
