@@ -194,10 +194,19 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 			continue
 		}
 
+		// A span partly shared to this target already: nominate only the
+		// rest. Sharing refuses a fact the target already holds, so the
+		// shared part would block the whole span. (A distilled
+		// nomination ships one new fact, so it keeps its whole span.)
+		if !nom.Distill && target != "" {
+			if rest := notIn(nom.SourceIDs, sharedSources[target]); len(rest) > 0 {
+				nom.SourceIDs = rest
+			}
+		}
+
 		// Everything already shared to this target, nothing new →
-		// duplicate. (The
-		// coverage list catches most of these upstream; this is the
-		// deterministic backstop.)
+		// duplicate. (The coverage list catches most of these upstream;
+		// this is the deterministic backstop.)
 		if allIn(nom.SourceIDs, sharedSources[target]) || settledSpan(settled, nom.SourceIDs, target) {
 			continue
 		}
@@ -462,6 +471,17 @@ func allIn(ids []string, sharedSources map[string]string) bool {
 		}
 	}
 	return len(ids) > 0
+}
+
+// notIn returns the ids not in sharedSources, in order.
+func notIn(ids []string, sharedSources map[string]string) []string {
+	var out []string
+	for _, id := range ids {
+		if _, ok := sharedSources[id]; !ok {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // settledItems lists nominations already shared (manually or by rule).

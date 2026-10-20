@@ -233,6 +233,39 @@ func TestScanSingleRuleNoDuplicates(t *testing.T) {
 	}
 }
 
+// Overlapping spans under one share rule: the second shares only the
+// facts the first didn't, instead of being blocked by the overlap.
+func TestScanSameTargetOverlapSharesDelta(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: team\n    criteria: work on the storage layer\n    mode: share\n    target: team-notes\n")
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false},
+	 {"title": "A2", "summary": "s", "rule": "team", "fact_indices": [1, 2], "distill": false}]`}
+	for i := 0; i < 2; i++ {
+		res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := 2 * (1 - i); len(res.AutoShared) != want || len(res.Blocked) != 0 || len(res.Nominations) != 0 {
+			t.Fatalf("scan %d: want %d auto-shares and nothing blocked: %+v", i+1, want, res)
+		}
+	}
+	if got := spaceMembers(t, dbPath, "team-notes", ids); got != 3 {
+		t.Errorf("team-notes holds %d of the facts, want all 3", got)
+	}
+	ib, _ := Open(root)
+	items, _ := ib.List(StatusAutoShared)
+	ib.Close()
+	spans := map[int]int{}
+	for _, it := range items {
+		spans[len(it.SourceIDs)]++
+	}
+	if len(items) != 2 || spans[2] != 1 || spans[1] != 1 {
+		t.Fatalf("want a 2-fact share and a 1-fact delta share: %+v", items)
+	}
+}
+
 // The evaluator sees each rule's target and each coverage entry's
 // target, so "already captured" can be judged per target.
 func TestEvaluatePromptLabelsTargets(t *testing.T) {
