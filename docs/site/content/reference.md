@@ -579,7 +579,7 @@ WAW:     3/4 active weeks (last 28 days)
 QA LLM:  anthropic/claude-haiku-4-5-20251001 (OK — provider serves this model)
 Config:  /Users/you/.shmem/.env
 
-Setup: OK — CLI mode (hooks configured, no MCP server)
+Setup: OK — capturing from Claude Code, Codex
 ```
 
 The QA line verifies the configured model against the provider's live
@@ -607,7 +607,7 @@ reported without failing the setup, so there's time to act on it:
 ```
 QA LLM:  openai/gpt-4.1-nano (OK for now — openai retires this model on 2026-10-23 (59 days); pick a replacement before then)
 
-Setup: OK — hooks and MCP server configured
+Setup: OK — capturing from Claude Code (hooks and MCP server)
 ```
 
 | Flag | Description |
