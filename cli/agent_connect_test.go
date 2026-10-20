@@ -74,19 +74,24 @@ func TestConnectNewAgents_UnrecordedMachineOnlyRecords(t *testing.T) {
 	}
 }
 
-// From a hook, the check runs at most once a day.
-func TestMaybeConnectNewAgents_HookRateLimited(t *testing.T) {
+// From a hook, the check runs at most once a day, and the work goes to a
+// detached process rather than the hook's own time budget.
+func TestMaybeConnectNewAgents_HookSpawnsAtMostDaily(t *testing.T) {
 	_, _, binDir := installSandbox(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
 	runInstallCaptured(t, installOpts{noImport: true})
 	plantBin(t, binDir, "codex")
+	spawned := 0
+	orig := spawnConnectAgents
+	spawnConnectAgents = func() { spawned++ }
+	t.Cleanup(func() { spawnConnectAgents = orig })
 
 	hook := &cobra.Command{Use: "hook"}
 	sub := &cobra.Command{Use: "stop"}
 	hook.AddCommand(sub)
 
 	maybeConnectNewAgents(sub)
-	if codexHooksWired(t) {
+	if spawned != 0 {
 		t.Fatal("install just checked; a hook shouldn't check again within the day")
 	}
 
@@ -94,7 +99,90 @@ func TestMaybeConnectNewAgents_HookRateLimited(t *testing.T) {
 	f.CheckedAt = time.Now().Add(-2 * hookConnectInterval)
 	saveAgentsSeen(f)
 	maybeConnectNewAgents(sub)
+	if spawned != 1 {
+		t.Errorf("a day later, with a new agent, the hook should spawn the connect; spawned=%d", spawned)
+	}
+	if codexHooksWired(t) {
+		t.Error("the hook itself must not wire or import; that's the detached process's job")
+	}
+}
+
+// install --no-import carries forward: an agent connected later is wired,
+// but its history isn't imported.
+func TestConnectNewAgents_HonorsNoImport(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	if f, _ := loadAgentsSeen(); !f.NoImport {
+		t.Fatal("agents.json should record --no-import")
+	}
+	plantBin(t, binDir, "codex")
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !codexHooksWired(t) || strings.Contains(out.String(), "imported") {
+		t.Errorf("want Codex wired without an import; out=%q", out.String())
+	}
+}
+
+// Plumbing and other-database runs don't connect anything.
+func TestMaybeConnectNewAgents_SkipsPlumbingAndOtherDBs(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+
+	root := &cobra.Command{Use: "shmem"}
+	complete := &cobra.Command{Use: cobra.ShellCompRequestCmd, Hidden: true}
+	ask := &cobra.Command{Use: "ask"}
+	root.AddCommand(complete, ask)
+
+	maybeConnectNewAgents(complete)
+	t.Setenv("SHMEM_DB_PATH", t.TempDir())
+	maybeConnectNewAgents(ask)
+	if codexHooksWired(t) {
+		t.Error("completion and a SHMEM_DB_PATH run shouldn't connect agents")
+	}
+
+	t.Setenv("SHMEM_DB_PATH", "")
+	maybeConnectNewAgents(ask)
 	if !codexHooksWired(t) {
-		t.Error("a day later, the hook should connect Codex")
+		t.Error("a normal command should connect the new agent")
+	}
+}
+
+// An agent whose wiring fails isn't recorded, so the next run retries it.
+func TestConnectNewAgents_RetriesFailedWiring(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+	dir, err := codexHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(dir, "hooks.json")
+	if err := os.WriteFile(hooks, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "found Codex, but couldn't connect it") {
+		t.Fatalf("want the failure reported; got %q", out.String())
+	}
+	if f, _ := loadAgentsSeen(); !f.Seen["codex-cli"].IsZero() {
+		t.Fatal("a failed agent must not be recorded as seen")
+	}
+
+	if err := os.Remove(hooks); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "connected Codex") || !codexHooksWired(t) {
+		t.Errorf("the next run should retry and connect Codex; got %q", out.String())
 	}
 }

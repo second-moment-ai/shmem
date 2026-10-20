@@ -170,7 +170,7 @@ func runInstall(opts installOpts) error {
 		wired++
 	}
 	// Later runs connect agents installed after this one.
-	recordPresentAgents()
+	recordPresentAgents(opts.noImport)
 	if wired == 0 {
 		fmt.Println("  · no supported agents found (Claude Code, Codex, Gemini CLI, OpenCode).")
 		fmt.Println("    Install one and shmem connects it the next time it runs.")
@@ -322,7 +322,7 @@ func installProvider(explicit string) bool {
 		fmt.Printf("    No API key found, so shmem asks %s headlessly. Each\n", label)
 		fmt.Printf("    answer uses your %s plan and takes a few seconds. For\n", label)
 		fmt.Printf("    faster answers, add an API key to %s and run\n", tildePath(envFile))
-		fmt.Println("    shmem install again.")
+		fmt.Println("    shmem install --provider anthropic (or openai, gemini).")
 	}
 	return true
 }
