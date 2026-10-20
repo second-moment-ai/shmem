@@ -248,6 +248,9 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			if broadenedFrom != "" {
 				fmt.Fprintf(os.Stderr, "(no facts in project=%s — broadened to all projects)\n\n", broadenedFrom)
 			}
+			if result.TimeWindow != nil {
+				fmt.Fprintf(os.Stderr, "(time: %s)\n\n", result.TimeWindow.Describe())
+			}
 
 			if globalFlags.Verbose {
 				// Surface active filters so the user can see *why* a

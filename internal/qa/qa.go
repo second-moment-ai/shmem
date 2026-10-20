@@ -3,7 +3,6 @@ package qa
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -128,6 +127,9 @@ type Result struct {
 	FactIDs     []string
 	RetrievalMs float64
 	SynthesisMs float64
+	// TimeWindow is the window a time phrase in the question set, or nil
+	// when there was none. Callers show TimeWindow.Describe() to the user.
+	TimeWindow *TimeWindow
 }
 
 // FactFilter is a function that returns true if a fact should be included.
@@ -198,74 +200,6 @@ func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, 
 	return shapeBudget(questionType, callerMaxFacts, explicit)
 }
 
-// extractTimeFilter extracts relative time references from a question and
-// returns a RecallOptions with the inferred Since/Before bounds.
-// Examples: "in the last hour" → since=now-1h, "yesterday" → since=yesterday 00:00, before=today 00:00
-var relTimePatterns = []struct {
-	re       *regexp.Regexp
-	duration func([]string) (since, before time.Duration) // relative to now
-}{
-	{regexp.MustCompile(`(?i)\b(?:in the )?last (\d+)\s*minutes?\b`), func(m []string) (time.Duration, time.Duration) {
-		n, _ := strconv.Atoi(m[1])
-		return time.Duration(n) * time.Minute, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(?:in the )?last (\d+)\s*hours?\b`), func(m []string) (time.Duration, time.Duration) {
-		n, _ := strconv.Atoi(m[1])
-		return time.Duration(n) * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(?:in the )?last (\d+)\s*days?\b`), func(m []string) (time.Duration, time.Duration) {
-		n, _ := strconv.Atoi(m[1])
-		return time.Duration(n) * 24 * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(?:in the )?last (\d+)\s*weeks?\b`), func(m []string) (time.Duration, time.Duration) {
-		n, _ := strconv.Atoi(m[1])
-		return time.Duration(n) * 7 * 24 * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(?:in the )?(?:last|past) hour\b`), func(_ []string) (time.Duration, time.Duration) {
-		return time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\btoday\b`), func(_ []string) (time.Duration, time.Duration) {
-		return 24 * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\byesterday\b`), func(_ []string) (time.Duration, time.Duration) {
-		return 48 * time.Hour, 24 * time.Hour
-	}},
-	{regexp.MustCompile(`(?i)\b(?:this|the past) week\b`), func(_ []string) (time.Duration, time.Duration) {
-		return 7 * 24 * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\blast week\b`), func(_ []string) (time.Duration, time.Duration) {
-		return 14 * 24 * time.Hour, 7 * 24 * time.Hour
-	}},
-	{regexp.MustCompile(`(?i)\b(?:this|the past) month\b`), func(_ []string) (time.Duration, time.Duration) {
-		return 30 * 24 * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(?:recently|just now|just)\b`), func(_ []string) (time.Duration, time.Duration) {
-		return time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(\d+)\s*minutes? ago\b`), func(m []string) (time.Duration, time.Duration) {
-		n, _ := strconv.Atoi(m[1])
-		return time.Duration(n+5) * time.Minute, time.Duration(max(n-5, 0)) * time.Minute
-	}},
-}
-
-func extractTimeFilter(question string, now time.Time) db.RecallOptions {
-	for _, p := range relTimePatterns {
-		m := p.re.FindStringSubmatch(question)
-		if m != nil {
-			sinceDur, beforeDur := p.duration(m)
-			var opts db.RecallOptions
-			if sinceDur > 0 {
-				opts.Since = now.Add(-sinceDur)
-			}
-			if beforeDur > 0 {
-				opts.Before = now.Add(-beforeDur)
-			}
-			return opts
-		}
-	}
-	return db.RecallOptions{}
-}
-
 // AskOptions holds optional parameters for Pipeline.Ask.
 type AskOptions struct {
 	// Now overrides the current time for temporal reasoning and time filters.
@@ -329,38 +263,6 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d\n", questionType, resolvedMaxFacts)
 	}
 
-	// Extract time filters from question and try filtered recall first.
-	// If the time window returns no results, fall back to unfiltered recall
-	// (the time reference was likely narrative, not a wallclock filter).
-	timeFilter := extractTimeFilter(question, now)
-
-	// Read-time query-aware relevance: demote low-signal facts (captured tool
-	// outputs, past-answer echoes, harness boilerplate) for this question type
-	// so substantive facts rank into the top-N. nil when the kill switch is
-	// set; benchmark callers (direct Recall, no option) are unaffected.
-	timeFilter.Downweight = buildDownweight(questionType)
-
-	t0 := time.Now()
-	var recallResult types.RecallResult
-
-	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
-		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, timeFilter)
-		if err == nil && len(filtered.Facts) > 0 {
-			recallResult = filtered
-		}
-	}
-
-	if len(recallResult.Facts) == 0 {
-		var err2 error
-		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight})
-		if err2 != nil {
-			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
-			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
-				fmt.Errorf("recall: %w", err2)
-		}
-	}
-	retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
-
 	// keep applies the caller's filter (project scoping, private-project
 	// exclusion, --mine, …) and drops facts whose content is the user's
 	// question verbatim (modulo case/whitespace/trailing punctuation). When
@@ -371,6 +273,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// experiment attributed 36% of shmem-on losses to this exact failure
 	// mode (71/199 comparisons). Excluding those rows the win rate goes
 	// from 40.5% → 46.9% — ~+6pp expected on the headline once this lands.
+	//
+	// It runs on each recall before the time-window decisions below, so
+	// those judge only facts the caller can actually be shown.
 	normPrompt := normalizeForPromptMatch(question)
 	keep := func(f types.Fact) bool {
 		if filter != nil && !filter(f) {
@@ -378,15 +283,76 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
 	}
-	recallResult.Facts = keepFacts(recallResult.Facts, keep)
+
+	// Read-time query-aware relevance: demote low-signal facts (captured tool
+	// outputs, past-answer echoes, harness boilerplate) for this question type
+	// so substantive facts rank into the top-N. nil when the kill switch is
+	// set; benchmark callers (direct Recall, no option) are unaffected.
+	overallOpts := db.RecallOptions{Downweight: buildDownweight(questionType)}
+
+	// A time phrase sets a window. An exact one ("in the last 3 hours")
+	// filters retrieval, falling back to all of memory when the window is
+	// empty. Any other ("last week", "recently") says roughly when, not
+	// which facts to drop: the in-window facts are guaranteed part of the
+	// budget and the best facts overall fill the rest. See TimeWindow.
+	window, hasWindow := extractTimeWindow(question, now)
+	soft := hasWindow && !window.Exact
+	windowOpts := overallOpts
+	windowOpts.Since, windowOpts.Before = window.Since, window.Before
+
+	t0 := time.Now()
+	var recallResult types.RecallResult
+
+	if hasWindow {
+		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, windowOpts)
+		if err == nil {
+			recallResult = filtered
+			recallResult.Facts = keepFacts(recallResult.Facts, keep)
+		}
+	}
+
+	if soft || len(recallResult.Facts) == 0 {
+		overall, err := p.DB.Recall(question, resolvedMaxFacts, 0, overallOpts)
+		if err != nil {
+			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
+			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
+				fmt.Errorf("recall: %w", err)
+		}
+		overall.Facts = keepFacts(overall.Facts, keep)
+		if soft {
+			overall.Facts = mergeWindowFirst(recallResult.Facts, overall.Facts, resolvedMaxFacts)
+		}
+		window.Widened = hasWindow && window.Exact
+		recallResult = overall
+	}
+	retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
+
+	var reportWindow *TimeWindow
+	if hasWindow {
+		reportWindow = &window
+	}
 
 	// A self-question ("what do you know about me?") shares no keywords
 	// with the asker's own facts, so keyword recall surfaces little of
 	// them. Sample the asker's facts by author and put them ahead of the
-	// keyword-ranked set, which backfills.
+	// keyword-ranked set, which backfills. A soft window gets the same
+	// split as keyword recall, or a busy fortnight would fill every slot.
 	if questionType == QuestionSelf && len(asker) > 0 {
 		t := time.Now()
-		mine, err := askerFacts(p.DB.Store, asker, resolvedMaxFacts, timeFilter, keep)
+		var mine []types.Fact
+		var err error
+		switch {
+		case soft:
+			var inWindow, overall []types.Fact
+			if inWindow, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, windowOpts, keep); err == nil {
+				overall, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, overallOpts, keep)
+			}
+			mine = mergeWindowFirst(inWindow, overall, resolvedMaxFacts)
+		case hasWindow && !window.Widened:
+			mine, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, windowOpts, keep)
+		default:
+			mine, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, overallOpts, keep)
+		}
 		if err != nil {
 			warn.Warnf("retrieval", "sampling the asker's own facts failed; answering from keyword recall alone: %v", err)
 		}
@@ -396,6 +362,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	if len(recallResult.Facts) == 0 {
 		return Result{
+			TimeWindow:   reportWindow,
 			Answer:       "No relevant memories found.",
 			RawResponse:  "No relevant memories found.",
 			QuestionType: questionType,
@@ -478,6 +445,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	if err != nil {
 		return Result{
+			TimeWindow:     reportWindow,
 			QuestionType:   questionType,
 			FactsConsulted: len(recallResult.Facts),
 			FactIDs:        factIDs,
@@ -490,6 +458,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	answer := ExtractAnswer(rawResponse, questionType)
 
 	return Result{
+		TimeWindow:     reportWindow,
 		Answer:         answer,
 		RawResponse:    rawResponse,
 		QuestionType:   questionType,
