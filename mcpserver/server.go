@@ -30,6 +30,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ping"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -1189,6 +1190,12 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// calling agent always gets an answer or a reason, never raw facts.
 	// Authenticated (hosted) callers never take this path: the hosted
 	// server's own provider is the answer for them.
+	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() && !remotedb.HasDefaultRemote() {
+		// An LLM set up since install (a key, Ollama, a Claude Code or
+		// Codex sign-in) is found and saved here, so it works without
+		// rerunning install.
+		qasetup.Adopt()
+	}
 	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()

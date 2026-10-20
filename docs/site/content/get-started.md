@@ -225,7 +225,7 @@ It takes the first of these it finds, records it in `~/.shmem/.env`, and says wh
 4. a running Ollama with a model pulled (shmem's default `qwen2.5:1.5b` if present, otherwise the first non-embedding model)
 5. a signed-in Claude Code or Codex CLI, used headlessly — see `claude-cli` / `codex-cli` below
 
-If none is found, install prints a note instead, and `shmem ask` fails with the same note until you add one:
+If none is found, install prints a note instead, and `shmem ask` shows the same note until you add one. You don't need to run install again afterwards: when nothing is configured, `shmem ask` (and the `ask_memory` MCP tool) runs the same search and saves what it finds to `~/.shmem/.env`.
 
 ```
 shmem needs an LLM to answer questions, and found none on this machine.
@@ -236,7 +236,7 @@ Memories are saved either way; answers start working once you add one:
   - a local model: install Ollama and run `ollama pull qwen2.5:1.5b`
   - or sign in to Claude Code or Codex, and shmem will answer through it
 
-then run `shmem install` again to pick it up.
+shmem picks it up the next time you ask.
 ```
 
 With no local LLM but a [hosted remote](#hosted) configured, `shmem ask` (and the `ask_memory` MCP tool) answers through the hosted server's QA instead.

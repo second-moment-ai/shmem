@@ -116,6 +116,7 @@ func envSandbox(t *testing.T) string {
 
 	for _, k := range []string{
 		"SHMEM_QA_PROVIDER",
+		"SHMEM_LLM_PROVIDER",
 		"SHMEM_QA_MODEL",
 		"SHMEM_OPENAI_BASE_URL",
 		"SHMEM_ANTHROPIC_KEY",

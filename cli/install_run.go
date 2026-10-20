@@ -12,6 +12,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
@@ -293,12 +294,12 @@ func installProvider(explicit string) bool {
 	}
 
 	if p := os.Getenv("SHMEM_QA_PROVIDER"); p != "" {
-		fmt.Printf("  ✓ answers via %s (already configured)\n", providerLabel(p))
+		fmt.Printf("  ✓ answers via %s (already configured)\n", qasetup.Label(p))
 		return true
 	}
 
-	choice := detectInstallProvider()
-	if choice.provider == "" {
+	choice := qasetup.Detect()
+	if choice.Provider == "" {
 		fmt.Println("  ! no LLM found for answering questions")
 		for _, ln := range strings.Split(llm.NoQAProviderHelp(tildePath(envFile)), "\n") {
 			if ln == "" {
@@ -309,109 +310,19 @@ func installProvider(explicit string) bool {
 		}
 		return false
 	}
-	if err := writeProviderEnv(choice.provider); err != nil {
+	if err := qasetup.Save(choice); err != nil {
 		fmt.Printf("  ✗ could not save provider: %v\n", err)
 		return false
 	}
-	for k, v := range choice.env {
-		if err := writeEnvFile(k, v); err != nil {
-			fmt.Printf("  ✗ could not save %s: %v\n", k, err)
-			return false
-		}
-	}
-	fmt.Printf("  ✓ answers via %s\n", choice.via)
-	if llm.IsAgentCLIProvider(choice.provider) {
-		label := llm.AgentCLILabel(choice.provider)
+	fmt.Printf("  ✓ answers via %s\n", choice.Via)
+	if llm.IsAgentCLIProvider(choice.Provider) {
+		label := llm.AgentCLILabel(choice.Provider)
 		fmt.Printf("    No API key found, so shmem asks %s headlessly. Each\n", label)
 		fmt.Printf("    answer uses your %s plan and takes a few seconds. For\n", label)
 		fmt.Printf("    faster answers, add an API key to %s and run\n", tildePath(envFile))
 		fmt.Println("    shmem install again.")
 	}
 	return true
-}
-
-type providerChoice struct {
-	provider string
-	via      string            // how it was found, for the ✓ line
-	env      map[string]string // extra settings to record alongside it
-}
-
-// detectInstallProvider walks the provider chain documented on `shmem
-// install`, cheapest and most deliberate signal first. Explicit keys beat
-// everything; a signed-in agent CLI is last because it spends the user's
-// plan and is the slowest to answer.
-func detectInstallProvider() providerChoice {
-	keyVars := map[string]string{
-		"anthropic":  "ANTHROPIC_API_KEY",
-		"openai":     "OPENAI_API_KEY",
-		"gemini":     "GEMINI_API_KEY",
-		"openrouter": "OPENROUTER_API_KEY",
-	}
-	if p := detectProviderFromKeys(); p != "" {
-		return providerChoice{provider: p, via: fmt.Sprintf("%s (%s)", providerLabel(p), keyVars[p])}
-	}
-
-	// Claude Code configured for a cloud provider is a strong, specific
-	// signal: the user already has working Claude access there.
-	if os.Getenv("CLAUDE_CODE_USE_BEDROCK") == "1" {
-		env := map[string]string{}
-		if r := firstNonEmptyEnv("AWS_REGION", "AWS_DEFAULT_REGION"); r != "" {
-			env["SHMEM_AWS_REGION"] = r
-		}
-		return providerChoice{provider: "bedrock", via: "Claude on Bedrock (from Claude Code's settings)", env: env}
-	}
-	if os.Getenv("CLAUDE_CODE_USE_VERTEX") == "1" && os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID") != "" {
-		env := map[string]string{
-			"SHMEM_VERTEX_PROJECT": os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID"),
-			"SHMEM_QA_MODEL":       "claude-haiku-4-5@20251001",
-		}
-		if r := os.Getenv("CLOUD_ML_REGION"); r != "" {
-			env["SHMEM_VERTEX_LOCATION"] = r
-		}
-		return providerChoice{provider: "vertex", via: "Claude on Vertex AI (from Claude Code's settings)", env: env}
-	}
-
-	if models, err := llm.OllamaModels(time.Second); err == nil {
-		if m := llm.PickOllamaModel(models); m != "" {
-			return providerChoice{provider: "ollama", via: fmt.Sprintf("Ollama (%s)", m), env: map[string]string{"SHMEM_QA_MODEL": m}}
-		}
-	}
-
-	for _, p := range []string{llm.ProviderClaudeCLI, llm.ProviderCodexCLI} {
-		if llm.AgentCLISignedIn(p) {
-			return providerChoice{provider: p, via: fmt.Sprintf("your %s sign-in (%s)", llm.AgentCLILabel(p), agentCLICommand(p))}
-		}
-	}
-	return providerChoice{}
-}
-
-func agentCLICommand(provider string) string {
-	if provider == llm.ProviderCodexCLI {
-		return "codex exec"
-	}
-	return "claude -p"
-}
-
-func providerLabel(p string) string {
-	switch p {
-	case "anthropic":
-		return "Anthropic"
-	case "openai":
-		return "OpenAI"
-	case "gemini":
-		return "Gemini"
-	case "openrouter":
-		return "OpenRouter"
-	case "ollama":
-		return "Ollama"
-	case "bedrock":
-		return "Bedrock"
-	case "vertex":
-		return "Vertex AI"
-	case llm.ProviderClaudeCLI, llm.ProviderCodexCLI:
-		return llm.AgentCLILabel(p) + " (" + agentCLICommand(p) + ")"
-	}
-	return p
 }
 
 // quietly runs fn with stdout and stderr discarded. install reuses the
@@ -463,15 +374,6 @@ func tildePath(p string) string {
 		return "~" + p[len(home):]
 	}
 	return p
-}
-
-func firstNonEmptyEnv(names ...string) string {
-	for _, n := range names {
-		if v := os.Getenv(n); v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // leadingInt parses the count at the start of a probe summary ("214

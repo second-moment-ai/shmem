@@ -162,7 +162,7 @@ func TestNoQAProviderError(t *testing.T) {
 	if !errors.Is(err, ErrNoQAProvider) {
 		t.Error("NoQAProviderError should unwrap to ErrNoQAProvider")
 	}
-	if !strings.Contains(err.Error(), "/home/user/.shmem/.env") || !strings.Contains(err.Error(), "shmem install") {
+	if !strings.Contains(err.Error(), "/home/user/.shmem/.env") || !strings.Contains(err.Error(), "next time you ask") {
 		t.Errorf("note should name the env file and the fix; got:\n%s", err)
 	}
 }

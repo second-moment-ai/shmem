@@ -21,6 +21,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
@@ -707,24 +708,10 @@ func waitForOllama(timeout time.Duration) bool {
 	return false
 }
 
-// detectProviderFromKeys mirrors internal/llm/registry.go's detectProvider:
-// returns the provider name implied by which API keys are currently
-// available, or "" if none. Kept duplicated rather than imported to
-// avoid pulling the llm package's other deps into init.go.
+// detectProviderFromKeys returns the provider implied by which API keys
+// are set, or "" if none.
 func detectProviderFromKeys() string {
-	if os.Getenv("SHMEM_ANTHROPIC_KEY") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
-		return "anthropic"
-	}
-	if os.Getenv("SHMEM_OPENAI_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
-		return "openai"
-	}
-	if os.Getenv("SHMEM_GEMINI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != "" {
-		return "gemini"
-	}
-	if os.Getenv("SHMEM_OPENROUTER_API_KEY") != "" || os.Getenv("OPENROUTER_API_KEY") != "" {
-		return "openrouter"
-	}
-	return ""
+	return qasetup.KeysProvider()
 }
 
 // isInteractive reports whether stdin is attached to a real TTY. False
@@ -955,64 +942,12 @@ func writeShmemProjectFile(cwd, projectName string) error {
 // writing both keys makes the choice explicit and user-editable
 // instead. See #482.
 func writeProviderEnv(provider string) error {
-	if err := writeEnvFile("SHMEM_QA_PROVIDER", provider); err != nil {
-		return err
-	}
-	if os.Getenv("SHMEM_LLM_PROVIDER") != "" {
-		return nil
-	}
-	return writeEnvFile("SHMEM_LLM_PROVIDER", provider)
+	return qasetup.WriteProvider(provider)
 }
 
 // writeEnvFile saves a key=value pair to ~/.shmem/.env.
-// Updates existing keys in-place, preserving other content.
 func writeEnvFile(envVarName, value string) error {
-	envPath := config.EnvFilePath()
-	dir := filepath.Dir(envPath)
-
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
-	}
-
-	// Read existing file (if any) and update in place
-	var lines []string
-	found := false
-
-	if data, err := os.ReadFile(envPath); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			trimmed := strings.TrimSpace(line)
-			raw := strings.TrimPrefix(trimmed, "export ")
-			if eq := strings.IndexByte(raw, '='); eq >= 0 {
-				key := strings.TrimSpace(raw[:eq])
-				if key == envVarName {
-					lines = append(lines, envVarName+"="+value)
-					found = true
-					continue
-				}
-			}
-			lines = append(lines, line)
-		}
-	}
-
-	// Drop trailing empty lines produced by a final newline in the source,
-	// so appending a new key doesn't introduce a spurious blank line.
-	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
-		lines = lines[:len(lines)-1]
-	}
-
-	if !found {
-		lines = append(lines, envVarName+"="+value)
-	}
-
-	content := strings.Join(lines, "\n")
-	if !strings.HasSuffix(content, "\n") {
-		content += "\n"
-	}
-
-	if err := os.WriteFile(envPath, []byte(content), 0600); err != nil {
-		return fmt.Errorf("write %s: %w", envPath, err)
-	}
-	return nil
+	return config.SetEnvFileValue(envVarName, value)
 }
 
 func appendClaudeMDSnippet(path string) error {

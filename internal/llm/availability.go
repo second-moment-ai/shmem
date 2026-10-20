@@ -29,7 +29,7 @@ Memories are saved either way; answers start working once you add one:
   - a local model: install Ollama and run `+"`ollama pull %s`"+`
   - or sign in to Claude Code or Codex, and shmem will answer through it
 
-then run `+"`shmem install`"+` again to pick it up.`, envFile, DefaultOllamaModel)
+shmem picks it up the next time you ask.`, envFile, DefaultOllamaModel)
 }
 
 // NoQAProviderError is ErrNoQAProvider carrying the setup note as its

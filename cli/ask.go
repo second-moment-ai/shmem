@@ -15,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -80,6 +81,9 @@ otherwise fails with setup instructions.`,
 			// nothing to route with either; skip building one so the
 			// no-LLM note isn't preceded by a routing-fallback warning.
 			qaAvailable := llm.QAProviderAvailable()
+			if !qaAvailable && !remotedb.HasDefaultRemote() {
+				qaAvailable = adoptQAProvider()
+			}
 			var routingLLM llm.LLM = llm.NewMockLLM()
 			if qaAvailable {
 				routingLLM = getLLM()
@@ -362,4 +366,16 @@ func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlag
 		return "", llm.NoQAProviderError(config.EnvFilePath())
 	}
 	return answer, err
+}
+
+// adoptQAProvider looks for an LLM set up since install (a key, Ollama, a
+// Claude Code or Codex sign-in) and, when it finds one, saves it so the
+// check doesn't run again. It reports whether one was found.
+func adoptQAProvider() bool {
+	c, ok := qasetup.Adopt()
+	if !ok {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "Answering through %s, found just now; saved to %s.\n\n", c.Via, tildePath(config.EnvFilePath()))
+	return true
 }
