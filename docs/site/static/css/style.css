@@ -203,6 +203,29 @@ body {
   border-color: #333;
 }
 
+.btn-light {
+  background: var(--text);
+  color: var(--bg);
+}
+
+.btn-light:hover {
+  background: #ffffff;
+  box-shadow: 0 0 24px var(--accent-glow);
+}
+
+.btn-light.copied {
+  background: var(--accent);
+  color: white;
+}
+
+.hero-cta-hint {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.hero-cta-hint a { color: var(--text-secondary); }
+
 /* --- Sections --- */
 
 .section-inner {

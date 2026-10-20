@@ -4,8 +4,9 @@
     <h1 class="hero-title">Memory that<br>understands.</h1>
     <p class="hero-subtitle">shmem doesn't just store conversations — it answers questions about them. 95% accuracy on temporal reasoning, knowledge updates, and multi-session recall. One binary, any agent.</p>
     <div class="hero-cta">
-      <a href="{{base}}get-started/" class="btn btn-primary">Get Started</a>
+      <button type="button" class="btn btn-light copy-btn-onboard" data-copy="Install shmem: https://shmem.secondmoment.ai/docs/" data-copied-label="Copied — paste it into your agent">Onboard your agent</button>
     </div>
+    <p class="hero-cta-hint">Copies a one-line prompt for Claude Code, Codex, Gemini CLI, or any agent. Prefer to do it yourself? <a href="{{base}}get-started/">Get started</a>.</p>
   </div>
 </section>
 
@@ -175,12 +176,12 @@ shmem ask "what was the last thing I worked on?"</code></pre>
 </section>
 
 <script>
-document.querySelectorAll('.copy-btn').forEach(function (btn) {
+document.querySelectorAll('.copy-btn, .copy-btn-onboard').forEach(function (btn) {
   btn.addEventListener('click', function () {
     var text = btn.getAttribute('data-copy') || '';
     var done = function () {
       var prev = btn.textContent;
-      btn.textContent = 'Copied';
+      btn.textContent = btn.getAttribute('data-copied-label') || 'Copied';
       btn.classList.add('copied');
       setTimeout(function () { btn.textContent = prev; btn.classList.remove('copied'); }, 1500);
     };
