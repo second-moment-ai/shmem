@@ -2,6 +2,7 @@ package staging
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/second-moment-ai/shmem/internal/shares"
 )
@@ -43,8 +44,11 @@ func Discard(root, id, actorUser, actorAgent string) error {
 // ResolveNomination marks a nomination shared after a manual share, so
 // status stops listing it. Accepts the nomination id, the distilled
 // fact id, or any span member id; missing rows are fine (facts shared
-// outside any nomination).
-func ResolveNomination(root, id string) {
+// outside any nomination). A span member id resolves only a nomination
+// aimed at one of targets (or unaimed) when targets are given: the same
+// span may be staged once per target, and sharing it to one must not
+// close another's.
+func ResolveNomination(root, id string, targets ...string) {
 	ib, err := Open(root)
 	if err != nil {
 		return
@@ -58,6 +62,9 @@ func ResolveNomination(root, id string) {
 		if it.ID == id || it.DistilledID == id {
 			ib.SetStatus(it.ID, StatusShared, it.DistilledID)
 			return
+		}
+		if it.Target != "" && len(targets) > 0 && !slices.Contains(targets, it.Target) {
+			continue
 		}
 		for _, src := range it.SourceIDs {
 			if src == id {

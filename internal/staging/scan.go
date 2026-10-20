@@ -28,8 +28,8 @@ import (
 //   - everything already shared to the
 //     same target                            → skipped
 //
-// An unaimed nomination has no target yet, so for it "the same target"
-// is any target.
+// An unaimed nomination or pending item has no target yet, so it
+// matches any target.
 //
 // Rules in share mode share their nominations immediately — loudly:
 // every auto-share returns in the result for the caller to announce,
@@ -136,12 +136,13 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 	pending, _ := ib.List(StatusStaged)
 	coverage := coverageTitles(pending, activeShares)
 
-	noms, err := Evaluate(l, facts, cfg.RulesFor(project), cfg.Never, coverage)
+	noms, err := Evaluate(l, facts, cfg.aimedRulesFor(project), cfg.Never, coverage)
 	if err != nil {
 		return res, err
 	}
 
 	discarded := discardedSpans(ib)
+	settled := settledItems(ib)
 	for _, nom := range noms {
 		if anyOverlap(nom.SourceIDs, discarded) {
 			continue // the user already said no to this span
@@ -197,7 +198,7 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 		// duplicate. (The
 		// coverage list catches most of these upstream; this is the
 		// deterministic backstop.)
-		if allIn(nom.SourceIDs, sharedSources[target]) {
+		if allIn(nom.SourceIDs, sharedSources[target]) || settledSpan(settled, nom.SourceIDs, target) {
 			continue
 		}
 
@@ -328,6 +329,10 @@ func sharedState(root, dbPath string) ([]shares.Entry, map[string]map[string]str
 		}
 		activeShares = append(activeShares, e)
 		markShared(sharedSources, e.Target, []string{e.Selector})
+		// A redacted share placed a stand-in; its source is covered too.
+		if src := e.Refs["redacted_source"]; src != "" {
+			markShared(sharedSources, e.Target, []string{src})
+		}
 	}
 	// Expand distilled provenance: a shared distilled fact covers its
 	// sources in its target.
@@ -362,12 +367,11 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 }
 
 // mergeIntoPending folds a nomination into an overlapping pending one
-// aimed at the same target (any, for an unaimed nomination): span union;
-// when the pending nomination is distilled, re-distill over the union.
-// Only still-staged items merge — widening one a rule already
-// auto-shared would claim facts that were never shared — and an aimed
-// nomination only within its target, so a moment matching rules aimed
-// at two targets stays two nominations. Returns the updated info (nil when nothing overlapped) and
+// for the same target: span union; when the pending nomination is
+// distilled, re-distill over the union. Only still-staged items merge —
+// widening one a rule already auto-shared would claim facts that were
+// never shared — and an unaimed side matches any target, so only a
+// moment matching rules aimed at two targets stays two nominations. Returns the updated info (nil when nothing overlapped) and
 // an error the caller MUST treat as "skip this nomination" — falling
 // through to create a fresh one would duplicate the overlapping span,
 // and (for a distilled nomination) a persist or re-distill failure must
@@ -375,7 +379,7 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, pending []Item) (*NomInfo, error) {
 	for idx := range pending {
 		it := &pending[idx]
-		if it.Status != StatusStaged || (target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
+		if it.Status != StatusStaged || (target != "" && it.Target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
 			continue
 		}
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
@@ -458,6 +462,31 @@ func allIn(ids []string, sharedSources map[string]string) bool {
 		}
 	}
 	return len(ids) > 0
+}
+
+// settledItems lists nominations already shared (manually or by rule).
+func settledItems(ib *DB) []Item {
+	var out []Item
+	for _, status := range []string{StatusShared, StatusAutoShared} {
+		items, _ := ib.List(status)
+		out = append(out, items...)
+	}
+	return out
+}
+
+// settledSpan reports whether exactly this span was already shared as a
+// nomination for target. The ledger can miss it — a share edited by
+// hand ships a fact with no provenance — so this is the backstop. A
+// manually shared unaimed nomination keeps no target, so it counts for
+// every target.
+func settledSpan(settled []Item, ids []string, target string) bool {
+	h := spanHash(ids)
+	for _, it := range settled {
+		if (it.Target == "" || target == "" || it.Target == target) && spanHash(it.SourceIDs) == h {
+			return true
+		}
+	}
+	return false
 }
 
 func discardedSpans(ib *DB) map[string]bool {

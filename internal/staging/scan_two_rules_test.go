@@ -238,13 +238,19 @@ func TestScanSingleRuleNoDuplicates(t *testing.T) {
 func TestEvaluatePromptLabelsTargets(t *testing.T) {
 	var prompt string
 	l := promptLLM{out: "[]", prompt: &prompt}
-	rules := []Rule{{Title: "bugs", Criteria: "storage misbehavior", Target: "bug-reports"}}
+	cfg := RulesConfig{Rules: []Rule{
+		{Title: "bugs", Criteria: "storage misbehavior", Target: "bug-reports"},
+		{Title: "team", Criteria: "storage work", Mode: ModeShare}, // shares to the default target
+		{Title: "ideas", Criteria: "loose ideas"},                  // draft, unaimed
+	}}
 	pending := []Item{{Title: "Pending moment", Target: "team-notes"}}
-	if _, err := Evaluate(l, testFacts(1), rules, nil, coverageTitles(pending, nil)); err != nil {
+	if _, err := Evaluate(l, testFacts(1), cfg.aimedRulesFor(""), nil, coverageTitles(pending, nil)); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		"- bugs: storage misbehavior (target: bug-reports)",
+		"- team: storage work (target: team-memories)",
+		"- ideas: loose ideas\n",
 		"- Pending moment (nominated for team-notes)",
 		"one nomination per such target",
 	} {
@@ -307,6 +313,78 @@ func TestStagingMigratesSpanIndexPerTarget(t *testing.T) {
 	}
 	if ok, err := d.Add(Item{Title: "dup", SourceIDs: []string{"f1", "f2"}, Target: "team-notes"}); ok || err != nil {
 		t.Errorf("same span, same target must be refused as a duplicate: %v %v", ok, err)
+	}
+}
+
+// Sharing a span member to one target resolves only that target's
+// nomination; the other target's stays staged.
+func TestResolveNominationByFactIsPerTarget(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"team-notes", "bug-reports"} {
+		if ok, err := ib.Add(Item{Title: target, SourceIDs: []string{"f1", "f2"}, Target: target}); !ok || err != nil {
+			t.Fatalf("add %s: %v %v", target, ok, err)
+		}
+	}
+	ib.Close()
+
+	ResolveNomination(root, "f1", "bug-reports")
+
+	ib, _ = Open(root)
+	defer ib.Close()
+	all, _ := ib.List("")
+	for _, it := range all {
+		want := StatusStaged
+		if it.Target == "bug-reports" {
+			want = StatusShared
+		}
+		if it.Status != want {
+			t.Errorf("%s nomination is %s, want %s", it.Target, it.Status, want)
+		}
+	}
+}
+
+// A span already shared as an unaimed nomination is not re-nominated
+// for a target, even when the ledger can't tie the share to its facts
+// (a hand-edited share ships a fact with no provenance).
+func TestScanSkipsSpanSettledUnaimed(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	ib, _ := Open(root)
+	it := Item{ID: NewID(), Title: "earlier", SourceIDs: []string{string(ids[0]), string(ids[1])}}
+	ib.Add(it)
+	ib.SetStatus(it.ID, StatusShared, "")
+	ib.Close()
+
+	l := scanLLM{nomination: `[{"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Empty() {
+		t.Fatalf("a settled span must not be re-shared: %+v", res)
+	}
+}
+
+// An aimed nomination overlapping an unaimed staged one merges into it,
+// as before, rather than staging the facts twice.
+func TestScanAimedMergesIntoUnaimed(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: team\n    criteria: work on the storage layer\n    target: team-notes\n")
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "default", "fact_indices": [0, 1], "distill": false},
+	 {"title": "B", "summary": "s", "rule": "team", "fact_indices": [1, 2], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || len(res.Updated) != 1 || res.Updated[0].Facts != 3 {
+		t.Fatalf("want one nomination grown to three facts: %+v", res)
 	}
 }
 

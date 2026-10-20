@@ -264,7 +264,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				staging.ResolveNomination(p.Root, input.NominationID)
 			} else {
 				for _, id := range sourceIDs {
-					staging.ResolveNomination(p.Root, id)
+					staging.ResolveNomination(p.Root, id, target)
 				}
 			}
 			note := ""
