@@ -25,8 +25,9 @@ const evaluatePromptTemplate = `You review an agent-work activity log and nomina
 Nominate a moment ONLY if it clearly matches one of these rules:
 %s%s%s
 Requirements:
-- Be selective: at most 3 nominations, and 0 is a normal answer. Nominate only clearly-complete, clearly-valuable moments — not routine activity, not work still in progress.
-- Do NOT re-nominate anything in the "already captured" list unless the log contains meaningfully NEW information about it.
+- Be selective: at most 3 moments, and 0 is a normal answer. Nominate only clearly-complete, clearly-valuable moments — not routine activity, not work still in progress.
+- A moment may match several rules. Name the single most specific one — except when it matches rules aimed at different targets (marked "(target: …)"): then emit one nomination per such target, with the same fact indices, each naming its own rule.
+- Do NOT re-nominate anything in the "already captured" list for the same target unless the log contains meaningfully NEW information about it. Something captured for one target may still be nominated under a rule aimed at another.
 - For each nomination, list the fact indices (the [N] markers below) that constitute the moment: the outcome plus the decisions/failures that led to it.
 - Set "distill": false when the facts are clean, self-contained, and readable as-is — they will be shared VERBATIM. Set "distill": true when the span is long, messy (tool noise, fragments), or when sharing it verbatim would violate a NEVER rule — a cleaned summary will be generated instead.
 - If a moment matches a NEVER rule and cannot be usefully shared even as a cleaned summary, do not nominate it at all.
@@ -75,7 +76,11 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 
 	ruleBlock := ""
 	for _, r := range append([]Rule{defaultRule}, rules...) {
-		ruleBlock += fmt.Sprintf("- %s: %s\n", r.Title, r.Criteria)
+		aim := ""
+		if r.Target != "" {
+			aim = " (target: " + r.Target + ")"
+		}
+		ruleBlock += fmt.Sprintf("- %s: %s%s\n", r.Title, r.Criteria, aim)
 	}
 	neverBlock := ""
 	if len(never) > 0 {

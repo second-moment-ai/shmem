@@ -18,12 +18,18 @@ import (
 // evaluate against the rules (and never-rules), and produce
 // NOMINATIONS — a span of existing facts to share as-is, or a distilled
 // fact minted on the spot (the only time content is generated).
-// Deduplicated against everything that already exists:
+// Deduplicated against everything that already exists, per target — a
+// moment matching rules aimed at two targets is delivered to both:
 //
-//   - overlap with a discarded span        → skipped (the user said no)
-//   - overlap with a pending nomination    → merged into it (span
+//   - overlap with a discarded span          → skipped (the user said no)
+//   - overlap with a pending nomination for
+//     the same target                        → merged into it (span
 //     union; distilled nominations re-distill)
-//   - everything already shared            → skipped
+//   - everything already shared to the
+//     same target                            → skipped
+//
+// An unaimed nomination has no target yet, so for it "the same target"
+// is any target.
 //
 // Rules in share mode share their nominations immediately — loudly:
 // every auto-share returns in the result for the caller to announce,
@@ -141,33 +147,9 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 			continue // the user already said no to this span
 		}
 
-		// Merge into an overlapping pending nomination: span union;
-		// distilled nominations re-distill over the union. The pending
-		// slice is updated in place so a second nomination overlapping
-		// the same item unions against the GROWN span, not a stale
-		// snapshot.
-		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, pending)
-		if err != nil {
-			// A persist or re-distill failure on an overlapping item:
-			// skip, don't fall through and create a duplicate nomination
-			// for the same span (which would linger — Add's dedup keys on
-			// the new item's own span hash, never the existing one's).
-			continue
-		}
-		if merged != nil {
-			res.Updated = append(res.Updated, *merged)
-			continue
-		}
-
-		// Everything already shared, nothing new → duplicate. (The
-		// coverage list catches most of these upstream; this is the
-		// deterministic backstop.)
-		if allIn(nom.SourceIDs, sharedSources) {
-			continue
-		}
-
-		// Fresh moment. The matched rule's mode decides what happens;
-		// its target (share or draft) pre-aims the nomination.
+		// The matched rule's mode decides what happens; its target
+		// (share or draft) pre-aims the nomination. Resolved first:
+		// every dedup step below is per target.
 		mode, target := cfg.ModeFor(nom.Rule, nom.Project)
 		if nom.CrossProject {
 			// A span crossing projects has no single project to route by;
@@ -192,6 +174,34 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 				mode, target = ModeDraft, ""
 			}
 		}
+
+		// Merge into an overlapping staged nomination for the same
+		// target: span union; distilled nominations re-distill over the
+		// union. The pending slice is updated in place so a second
+		// nomination overlapping the same item unions against the GROWN
+		// span, not a stale snapshot.
+		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, target, pending)
+		if err != nil {
+			// A persist or re-distill failure on an overlapping item:
+			// skip, don't fall through and create a duplicate nomination
+			// for the same span (which would linger — Add's dedup keys on
+			// the new item's own span hash, never the existing one's).
+			continue
+		}
+		if merged != nil {
+			res.Updated = append(res.Updated, *merged)
+			continue
+		}
+
+		// Everything already shared to this target, nothing new →
+		// duplicate. (The
+		// coverage list catches most of these upstream; this is the
+		// deterministic backstop.)
+		if allIn(nom.SourceIDs, sharedSources[target]) {
+			continue
+		}
+
+		// Fresh moment.
 		it := Item{ID: NewID(), Title: nom.Title, Summary: nom.Summary, Rule: nom.Rule,
 			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote}
 		if nom.Distill {
@@ -213,10 +223,18 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 		if aerr != nil || !added {
 			continue
 		}
+		it.Status = StatusStaged
 		pending = append(pending, it)
 
 		if mode == ModeShare && target != "" {
-			res = autoShare(res, pub, ib, it, target)
+			var status string
+			res, status = autoShare(res, pub, ib, it, target)
+			if status == StatusAutoShared {
+				// Shared: no longer a merge candidate, and its span now
+				// counts as shared to target for later nominations.
+				pending[len(pending)-1].Status = status
+				markShared(sharedSources, target, it.SourceIDs)
+			}
 			continue // auto-shared items report under shared:, not nominated:
 		}
 		res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
@@ -265,8 +283,8 @@ func maxTimestamp(facts []types.Fact) time.Time {
 // autoShare shares a fresh nomination per its share-mode rule. Never
 // silent: the result carries every auto-share for the caller to
 // announce, and a failure fails closed — the nomination stays pending
-// with a visible note.
-func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target string) ScanResult {
+// with a visible note. Returns the item's resulting status.
+func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target string) (ScanResult, string) {
 	ids := it.SourceIDs
 	if it.DistilledID != "" {
 		ids = []string{it.DistilledID}
@@ -275,7 +293,7 @@ func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target st
 	if err != nil {
 		ib.SetNote(it.ID, "auto-share blocked: "+err.Error())
 		res.Blocked = append(res.Blocked, it.ID)
-		return res
+		return res, StatusStaged
 	}
 	ib.SetStatus(it.ID, StatusAutoShared, it.DistilledID)
 	ib.SetNote(it.ID, "rule: "+it.Rule)
@@ -283,16 +301,18 @@ func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target st
 		ID: it.ID, Title: it.Title, Target: shareRes.Target,
 		Rule: it.Rule, FactIDs: ids,
 	})
-	return res
+	return res, StatusAutoShared
 }
 
-// sharedState derives the set of actively-shared fact ids (→ their
-// ledger entries) and a map from SOURCE fact id → the shared distilled
-// fact covering it. The ledger drives this (shares minus unshares);
-// live placement is the memberships relation, which `share show` reads.
-func sharedState(root, dbPath string) (map[string]*shares.Entry, map[string]string) {
-	activeShares := map[string]*shares.Entry{}
-	sharedSources := map[string]string{}
+// sharedState derives the active fact-share ledger entries and, per
+// target, a map from SOURCE fact id → the shared fact covering it (the
+// fact itself, or a shared distilled fact distilled from it). The ""
+// key holds every target's sources: an unaimed nomination counts a share
+// anywhere. The ledger drives this (shares minus unshares); live
+// placement is the memberships relation, which `share show` reads.
+func sharedState(root, dbPath string) ([]shares.Entry, map[string]map[string]string) {
+	var activeShares []shares.Entry
+	sharedSources := map[string]map[string]string{}
 	ledger, err := shares.Open(root)
 	if err != nil {
 		return activeShares, sharedSources
@@ -302,23 +322,23 @@ func sharedState(root, dbPath string) (map[string]*shares.Entry, map[string]stri
 	if err != nil {
 		return activeShares, sharedSources
 	}
-	for i := range active {
-		if active[i].Unit != shares.UnitFact {
+	for _, e := range active {
+		if e.Unit != shares.UnitFact {
 			continue
 		}
-		e := active[i]
-		activeShares[e.Selector] = &e
-		sharedSources[e.Selector] = e.Selector
+		activeShares = append(activeShares, e)
+		markShared(sharedSources, e.Target, []string{e.Selector})
 	}
 	// Expand distilled provenance: a shared distilled fact covers its
-	// sources.
+	// sources in its target.
 	if len(activeShares) > 0 {
 		if memDB, derr := db.Open(dbPath, llm.NewMockLLM(), nil); derr == nil {
-			for id := range activeShares {
-				if f, gerr := memDB.Get(types.FactID(id)); gerr == nil && f != nil {
+			for _, e := range activeShares {
+				if f, gerr := memDB.Get(types.FactID(e.Selector)); gerr == nil && f != nil {
 					for _, src := range strings.Split(f.Metadata["distilled_from"], ",") {
 						if src = strings.TrimSpace(src); src != "" {
-							sharedSources[src] = id
+							sharedSources[e.Target][src] = e.Selector
+							sharedSources[""][src] = e.Selector
 						}
 					}
 				}
@@ -329,17 +349,33 @@ func sharedState(root, dbPath string) (map[string]*shares.Entry, map[string]stri
 	return activeShares, sharedSources
 }
 
-// mergeIntoPending folds a nomination into an overlapping pending one:
-// span union; when the pending nomination is distilled, re-distill over
-// the union. Returns the updated info (nil when nothing overlapped) and
+// markShared records ids as shared to target (and so to "", anywhere).
+func markShared(sharedSources map[string]map[string]string, target string, ids []string) {
+	for _, t := range []string{target, ""} {
+		if sharedSources[t] == nil {
+			sharedSources[t] = map[string]string{}
+		}
+		for _, id := range ids {
+			sharedSources[t][id] = id
+		}
+	}
+}
+
+// mergeIntoPending folds a nomination into an overlapping pending one
+// aimed at the same target (any, for an unaimed nomination): span union;
+// when the pending nomination is distilled, re-distill over the union.
+// Only still-staged items merge — widening one a rule already
+// auto-shared would claim facts that were never shared — and an aimed
+// nomination only within its target, so a moment matching rules aimed
+// at two targets stays two nominations. Returns the updated info (nil when nothing overlapped) and
 // an error the caller MUST treat as "skip this nomination" — falling
 // through to create a fresh one would duplicate the overlapping span,
 // and (for a distilled nomination) a persist or re-distill failure must
 // leave the item consistent rather than half-updated.
-func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, pending []Item) (*NomInfo, error) {
+func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, pending []Item) (*NomInfo, error) {
 	for idx := range pending {
 		it := &pending[idx]
-		if !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
+		if it.Status != StatusStaged || (target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
 			continue
 		}
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
@@ -450,21 +486,27 @@ const (
 
 // coverageTitles lists what the evaluator should treat as already
 // captured: the most-recent pending nomination headlines and shared
-// snippets, each capped (pending is newest-first).
-func coverageTitles(pending []Item, activeShares map[string]*shares.Entry) []string {
+// snippets, each capped (pending is newest-first) and labeled with its
+// target, since a moment captured for one target may still be due to
+// another.
+func coverageTitles(pending []Item, activeShares []shares.Entry) []string {
 	var out []string
 	for _, it := range pending {
 		if len(out) >= maxCoveragePending {
 			break
 		}
-		out = append(out, it.Title+" (nominated)")
+		if it.Target != "" {
+			out = append(out, it.Title+" (nominated for "+it.Target+")")
+		} else {
+			out = append(out, it.Title+" (nominated)")
+		}
 	}
 	for _, e := range activeShares {
 		if len(out) >= maxCoverage {
 			break
 		}
 		if s := e.Refs["snippet"]; s != "" {
-			out = append(out, s+" (shared)")
+			out = append(out, s+" (shared to "+e.Target+")")
 		}
 	}
 	return out
