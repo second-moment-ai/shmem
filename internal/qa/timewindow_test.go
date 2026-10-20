@@ -1,6 +1,7 @@
 package qa
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +164,60 @@ func TestAsk_ExactWindow(t *testing.T) {
 	}
 	if d := res.TimeWindow.Describe(); !strings.Contains(d, "searched all of it") {
 		t.Errorf("Describe() = %q, want it to say the window was widened", d)
+	}
+}
+
+// The caller's filter runs before the window decisions. An exact window
+// holding only facts the caller can't see is empty for this caller, so Ask
+// widens instead of answering from nothing.
+func TestAsk_ExactWindowJudgesOnlyVisibleFacts(t *testing.T) {
+	now := time.Date(2026, 10, 19, 18, 0, 0, 0, time.UTC)
+	inProject := func(name string) func(types.Fact) bool {
+		return func(f types.Fact) bool { return f.Metadata["project"] == name }
+	}
+	facts := []types.Fact{
+		{ID: "other", Content: "deploy: rolled out the hotfix", Source: types.SourceUser,
+			Timestamp: now.Add(-time.Hour), Metadata: map[string]string{"project": "other"}},
+		{ID: "mine", Content: "deploy: first rollout of the service", Source: types.SourceUser,
+			Timestamp: now.AddDate(0, 0, -10), Metadata: map[string]string{"project": "mine"}},
+	}
+	p, cap := newTestPipeline(t, facts, "ok")
+	res, err := p.Ask("what deploy happened in the last 3 hours?", 10, inProject("mine"), AskOptions{Now: now})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if !strings.Contains(cap.lastPrompt, "first rollout") {
+		t.Errorf("window held only another project's fact, but Ask did not widen:\n%s", cap.lastPrompt)
+	}
+	if res.TimeWindow == nil || !res.TimeWindow.Widened {
+		t.Errorf("TimeWindow = %+v, want widened", res.TimeWindow)
+	}
+}
+
+// A self-question with a soft phrase splits the asker's own sample the same
+// way: a busy window can't take every slot.
+func TestAsk_SelfQuestionSoftWindowKeepsOlderFacts(t *testing.T) {
+	now := time.Date(2026, 10, 19, 18, 0, 0, 0, time.UTC)
+	var facts []types.Fact
+	for i := 0; i < 6; i++ {
+		facts = append(facts, selfFact(fmt.Sprintf("recent-%d", i), "alice",
+			fmt.Sprintf("I reviewed pull request number %d today.", i), types.SourceUser, now.Add(-time.Duration(i+1)*time.Hour)))
+	}
+	for i := 0; i < 6; i++ {
+		facts = append(facts, selfFact(fmt.Sprintf("old-%d", i), "alice",
+			fmt.Sprintf("I hike trail number %d on weekends.", i), types.SourceUser, now.AddDate(0, -2, -i)))
+	}
+
+	p, cap := newTestPipeline(t, facts, "ok")
+	_, err := p.Ask("what have you learned about me recently?", 4, nil,
+		AskOptions{Now: now, Asker: []string{"alice"}, MaxFactsExplicit: true})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if !strings.Contains(cap.lastPrompt, "I hike trail") {
+		t.Errorf("in-window facts crowded out all of the asker's older facts:\n%s", cap.lastPrompt)
+	}
+	if !strings.Contains(cap.lastPrompt, "I reviewed pull request") {
+		t.Errorf("no in-window fact reached the prompt:\n%s", cap.lastPrompt)
 	}
 }

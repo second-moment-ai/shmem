@@ -263,11 +263,32 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d\n", questionType, resolvedMaxFacts)
 	}
 
+	// keep applies the caller's filter (project scoping, private-project
+	// exclusion, --mine, …) and drops facts whose content is the user's
+	// question verbatim (modulo case/whitespace/trailing punctuation). When
+	// the corpus already contains the prompt — common when shmem hooks
+	// capture the maintainer's own messages — retrieval surfaces the prompt
+	// as a top fact, and synthesis then narrates "this question was asked
+	// on YYYY/MM/DD…" instead of answering. PR #156's offline-judge
+	// experiment attributed 36% of shmem-on losses to this exact failure
+	// mode (71/199 comparisons). Excluding those rows the win rate goes
+	// from 40.5% → 46.9% — ~+6pp expected on the headline once this lands.
+	//
+	// It runs on each recall before the time-window decisions below, so
+	// those judge only facts the caller can actually be shown.
+	normPrompt := normalizeForPromptMatch(question)
+	keep := func(f types.Fact) bool {
+		if filter != nil && !filter(f) {
+			return false
+		}
+		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
+	}
+
 	// Read-time query-aware relevance: demote low-signal facts (captured tool
 	// outputs, past-answer echoes, harness boilerplate) for this question type
 	// so substantive facts rank into the top-N. nil when the kill switch is
 	// set; benchmark callers (direct Recall, no option) are unaffected.
-	timeFilter := db.RecallOptions{Downweight: buildDownweight(questionType)}
+	overallOpts := db.RecallOptions{Downweight: buildDownweight(questionType)}
 
 	// A time phrase sets a window. An exact one ("in the last 3 hours")
 	// filters retrieval, falling back to all of memory when the window is
@@ -275,28 +296,30 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// which facts to drop: the in-window facts are guaranteed part of the
 	// budget and the best facts overall fill the rest. See TimeWindow.
 	window, hasWindow := extractTimeWindow(question, now)
-	if hasWindow {
-		timeFilter.Since, timeFilter.Before = window.Since, window.Before
-	}
+	soft := hasWindow && !window.Exact
+	windowOpts := overallOpts
+	windowOpts.Since, windowOpts.Before = window.Since, window.Before
 
 	t0 := time.Now()
 	var recallResult types.RecallResult
 
 	if hasWindow {
-		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, timeFilter)
-		if err == nil && len(filtered.Facts) > 0 {
+		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, windowOpts)
+		if err == nil {
 			recallResult = filtered
+			recallResult.Facts = keepFacts(recallResult.Facts, keep)
 		}
 	}
 
-	if !hasWindow || !window.Exact || len(recallResult.Facts) == 0 {
-		overall, err := p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight})
+	if soft || len(recallResult.Facts) == 0 {
+		overall, err := p.DB.Recall(question, resolvedMaxFacts, 0, overallOpts)
 		if err != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
 			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
 				fmt.Errorf("recall: %w", err)
 		}
-		if hasWindow && !window.Exact {
+		overall.Facts = keepFacts(overall.Facts, keep)
+		if soft {
 			overall.Facts = mergeWindowFirst(recallResult.Facts, overall.Facts, resolvedMaxFacts)
 		}
 		window.Widened = hasWindow && window.Exact
@@ -309,32 +332,27 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		reportWindow = &window
 	}
 
-	// keep applies the caller's filter (project scoping, private-project
-	// exclusion, --mine, …) and drops facts whose content is the user's
-	// question verbatim (modulo case/whitespace/trailing punctuation). When
-	// the corpus already contains the prompt — common when shmem hooks
-	// capture the maintainer's own messages — retrieval surfaces the prompt
-	// as a top fact, and synthesis then narrates "this question was asked
-	// on YYYY/MM/DD…" instead of answering. PR #156's offline-judge
-	// experiment attributed 36% of shmem-on losses to this exact failure
-	// mode (71/199 comparisons). Excluding those rows the win rate goes
-	// from 40.5% → 46.9% — ~+6pp expected on the headline once this lands.
-	normPrompt := normalizeForPromptMatch(question)
-	keep := func(f types.Fact) bool {
-		if filter != nil && !filter(f) {
-			return false
-		}
-		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
-	}
-	recallResult.Facts = keepFacts(recallResult.Facts, keep)
-
 	// A self-question ("what do you know about me?") shares no keywords
 	// with the asker's own facts, so keyword recall surfaces little of
 	// them. Sample the asker's facts by author and put them ahead of the
-	// keyword-ranked set, which backfills.
+	// keyword-ranked set, which backfills. A soft window gets the same
+	// split as keyword recall, or a busy fortnight would fill every slot.
 	if questionType == QuestionSelf && len(asker) > 0 {
 		t := time.Now()
-		mine, err := askerFacts(p.DB.Store, asker, resolvedMaxFacts, timeFilter, keep)
+		var mine []types.Fact
+		var err error
+		switch {
+		case soft:
+			var inWindow, overall []types.Fact
+			if inWindow, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, windowOpts, keep); err == nil {
+				overall, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, overallOpts, keep)
+			}
+			mine = mergeWindowFirst(inWindow, overall, resolvedMaxFacts)
+		case hasWindow && !window.Widened:
+			mine, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, windowOpts, keep)
+		default:
+			mine, err = askerFacts(p.DB.Store, asker, resolvedMaxFacts, overallOpts, keep)
+		}
 		if err != nil {
 			warn.Warnf("retrieval", "sampling the asker's own facts failed; answering from keyword recall alone: %v", err)
 		}
