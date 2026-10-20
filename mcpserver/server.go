@@ -1254,6 +1254,9 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result.QuestionType, result.FactsConsulted, result.RetrievalMs, result.SynthesisMs)
 
 	body := result.RawResponse
+	if result.TimeWindow != nil {
+		body = fmt.Sprintf("(time: %s)\n\n%s", result.TimeWindow.Describe(), body)
+	}
 	if broadenedFrom != "" {
 		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
 	}
