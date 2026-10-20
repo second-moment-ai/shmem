@@ -87,6 +87,11 @@ when it is:
   supported platform.
 - **Work someone will start within about a month.**
 
+**A security hole, or data reaching the wrong reader, never goes in a public
+issue, PR description or follow-up list.** Report it privately as
+[SECURITY.md](SECURITY.md) describes, and tell the user. Issue text here is
+public, and a labeled P0 points readers straight at an unpatched hole.
+
 Everything else goes under **Follow-ups** in the PR description. When a PR has
 more than a few, collect them in one issue labeled `follow-up` and link it from
 the PR. Search open issues first, and comment on a match instead of filing a
