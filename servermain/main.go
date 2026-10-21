@@ -67,10 +67,15 @@ func Main(o Options) {
 	host := flag.String("host", "127.0.0.1", "Bind address for HTTP transports")
 	port := flag.Int("port", 8705, "Bind port for HTTP transports")
 	showVersion := flag.Bool("version", false, "Print version and exit")
+	selfReplaceCheck := flag.Bool(mcpserver.SelfReplaceCheckFlag, false, "Print the session handoff protocol this build can resume, and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("shmem-mcp %s (%s)\n", version, commit)
+		os.Exit(0)
+	}
+	if *selfReplaceCheck {
+		fmt.Println(mcpserver.SelfReplaceProtocol)
 		os.Exit(0)
 	}
 

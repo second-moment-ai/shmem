@@ -101,6 +101,20 @@ func TestStdioServerReplacesItself(t *testing.T) {
 	if strings.Count(log, "Starting shmem MCP server") != 2 {
 		t.Errorf("want the server to start twice (original and replacement):\n%s", log)
 	}
+	// A downgrade to a build that can't resume the session is refused: the
+	// running server keeps serving.
+	old := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo shmem-mcp 0.0.1; exit 0; fi\necho \"flag provided but not defined: $1\" >&2; exit 2\n"
+	if err := os.WriteFile(bin+".new", []byte(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(bin+".new", bin); err != nil {
+		t.Fatal(err)
+	}
+	c.call(5, "tools/list", `{}`)
+	if log := stderr.String(); !strings.Contains(log, "can't take over this session") {
+		t.Errorf("stderr lacks the refused downgrade:\n%s", log)
+	}
+
 	// exec keeps the pid: the process the client started is still serving.
 	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("the original process is gone: %v", err)

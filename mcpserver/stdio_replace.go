@@ -22,26 +22,37 @@ import (
 // it over the old file, but every agent session keeps running the binary
 // it started with until the agent restarts it, and an old binary can
 // refuse stores the new CLI has already migrated. So a stdio server
-// watches its own executable: when a message arrives and the file at the
-// startup path is no longer the one it started from, the server lets
-// in-flight requests finish and execs the new binary in place. The
-// process keeps its pid and its stdin/stdout pipes, and the new server
-// resumes the MCP session from state handed over in a temp file, starting
-// with the message that triggered the swap, so the agent never sees a
-// disconnect.
+// watches its own executable: when a message arrives, the file at the
+// startup path is no longer the one it started from, and nothing is in
+// flight, the server execs the new binary in place. The process keeps
+// its pid and its stdin/stdout pipes, and the new server resumes the MCP
+// session from state handed over in a temp file, starting with the
+// message that triggered the swap, so the agent never sees a disconnect.
 
 const (
 	// replaceStateEnv names the handoff file a replacement server resumes from.
 	replaceStateEnv = "SHMEM_MCP_HANDOFF"
 	// selfReplaceEnv set to "off" disables self-replacement.
 	selfReplaceEnv = "SHMEM_MCP_SELF_REPLACE"
-	// replaceIdleTimeout bounds the wait for in-flight requests before a
-	// swap. Past it, the running binary serves the message and the swap is
-	// retried at the next one.
-	replaceIdleTimeout = 60 * time.Second
-	// replaceCheckTimeout bounds the new binary's --version check.
+	// replaceCheckTimeout bounds the new binary's handoff check.
 	replaceCheckTimeout = 10 * time.Second
 )
+
+// SelfReplaceCheckFlag makes shmem-mcp print SelfReplaceProtocol and exit.
+// A server execs a replacement only if it prints the same line, so it
+// never hands its session to a binary that can't resume it (a downgrade
+// to a build from before self-replacement, or a future handoff format).
+const (
+	SelfReplaceCheckFlag = "self-replace-check"
+	SelfReplaceProtocol  = "shmem-mcp self-replace 1"
+)
+
+// startEnv is the environment before servermain loads ~/.shmem/.env into
+// it. A replacement gets this one, so it reads .env afresh.
+var startEnv = os.Environ()
+
+// execSelfFunc is execSelf; tests stub it.
+var execSelfFunc = execSelf
 
 // StdioOptions configures RunSTDIO.
 type StdioOptions struct {
@@ -157,14 +168,12 @@ type stdioSession struct {
 	state    replaceState    // Pending unused
 	inflight map[string]bool // client requests not yet answered
 	outbound map[string]bool // server requests the client hasn't answered
-	changed  chan struct{}   // closed and replaced when a request completes
 }
 
 func newStdioSession() *stdioSession {
 	return &stdioSession{
 		inflight: map[string]bool{},
 		outbound: map[string]bool{},
-		changed:  make(chan struct{}),
 	}
 }
 
@@ -256,36 +265,14 @@ func (s *stdioSession) observeOutgoing(data []byte) {
 
 // done removes id from a pending set; s.mu must be held.
 func (s *stdioSession) done(set map[string]bool, id string) {
-	if !set[id] {
-		return
-	}
 	delete(set, id)
-	close(s.changed)
-	s.changed = make(chan struct{})
 }
 
-// waitIdle waits until no request is waiting on a response, and reports
-// whether that happened within timeout.
-func (s *stdioSession) waitIdle(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		s.mu.Lock()
-		idle := len(s.inflight) == 0 && len(s.outbound) == 0
-		changed := s.changed
-		s.mu.Unlock()
-		if idle {
-			return true
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return false
-		}
-		select {
-		case <-changed:
-		case <-time.After(remaining):
-			return false
-		}
-	}
+// idle reports whether no request is waiting on a response.
+func (s *stdioSession) idle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.inflight) == 0 && len(s.outbound) == 0
 }
 
 func (s *stdioSession) snapshot() replaceState {
@@ -376,9 +363,9 @@ func (w *observingWriter) Close() error { return nil }
 type exeWatch struct {
 	path  string
 	start os.FileInfo
-	// broken is a replacement that failed its --version check; it isn't
+	// checked passed the handoff check; broken failed it and isn't
 	// retried until the file changes again.
-	broken os.FileInfo
+	checked, broken os.FileInfo
 }
 
 // newExeWatch returns nil if the executable can't be located, which
@@ -417,6 +404,7 @@ type replacer struct {
 	reader        *replacingReader
 	writer        *observingWriter
 	beforeReplace func()
+	deferred      bool // logged that the swap waits for a quiet moment
 }
 
 // maybeReplace execs the new binary if one is installed, handing it the
@@ -426,13 +414,23 @@ func (r *replacer) maybeReplace(pending []byte) {
 	if !ok {
 		return
 	}
-	if err := checkRunnable(r.exe.path); err != nil {
-		log.Printf("%s was replaced, but the new binary doesn't run (%v); staying on this one", r.exe.path, err)
-		r.exe.broken = info
-		return
+	if r.exe.checked == nil || !os.SameFile(r.exe.checked, info) {
+		if err := checkReplacement(r.exe.path); err != nil {
+			log.Printf("%s was replaced, but the new binary can't take over this session (%v); staying on this one", r.exe.path, err)
+			r.exe.broken = info
+			return
+		}
+		r.exe.checked = info
 	}
-	if !r.session.waitIdle(replaceIdleTimeout) {
-		log.Printf("%s was replaced; requests still running, will switch at the next message", r.exe.path)
+	// Never wait here: this goroutine is the only stdin reader, and
+	// blocking it would hold up every message, cancellations included.
+	// Until requests and background writes finish, this binary serves
+	// messages and the swap is retried at the next one.
+	if !r.session.idle() || backgroundBusy() {
+		if !r.deferred {
+			log.Printf("%s was replaced; will switch once running work finishes", r.exe.path)
+			r.deferred = true
+		}
 		return
 	}
 	state := r.session.snapshot()
@@ -449,17 +447,32 @@ func (r *replacer) maybeReplace(pending []byte) {
 		r.beforeReplace()
 	}
 	log.Printf("%s was replaced; switching to the new binary", r.exe.path)
-	env := append(withoutEnv(os.Environ(), replaceStateEnv), replaceStateEnv+"="+handoff)
-	err = execSelf(r.exe.path, os.Args, env)
+	env := append(withoutEnv(startEnv, replaceStateEnv), replaceStateEnv+"="+handoff)
+	err = execSelfFunc(r.exe.path, os.Args, env)
 	// Background work has stopped, so this server can't carry on.
 	os.Remove(handoff)
 	log.Fatalf("switching to the new binary: %v; restart this agent's shmem connection", err)
 }
 
-func checkRunnable(path string) error {
+// checkReplacement confirms the binary at path can resume a handed-over
+// session.
+func checkReplacement(path string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), replaceCheckTimeout)
 	defer cancel()
-	return exec.CommandContext(ctx, path, "--version").Run()
+	out, err := exec.CommandContext(ctx, path, "--"+SelfReplaceCheckFlag).Output()
+	if err != nil {
+		return err
+	}
+	if got := strings.TrimSpace(string(out)); got != SelfReplaceProtocol {
+		return fmt.Errorf("it reports %q, not %q", got, SelfReplaceProtocol)
+	}
+	return nil
+}
+
+// backgroundBusy reports whether a write's background push or share scan
+// is still running; a swap would cut it off mid-write.
+func backgroundBusy() bool {
+	return drainsPending.Load() > 0 || scanInFlight.Load()
 }
 
 func writeReplaceState(st replaceState) (string, error) {
