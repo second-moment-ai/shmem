@@ -1663,16 +1663,6 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	return server
 }
 
-// RunSTDIO starts the MCP server on stdin/stdout.
-func RunSTDIO(ctx context.Context, server *mcp.Server) error {
-	transport := &mcp.StdioTransport{}
-	session, err := server.Connect(ctx, transport, nil)
-	if err != nil {
-		return fmt.Errorf("connect STDIO: %w", err)
-	}
-	return session.Wait()
-}
-
 // NewHTTPHandler creates an http.Handler for the given transport type.
 // Supports "streamable-http" and "sse".
 //

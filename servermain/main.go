@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -110,10 +111,16 @@ func Main(o Options) {
 			defer close(tickerDone)
 			mcpserver.RunSyncTicker(syncCtx, 0)
 		}()
-		err := mcpserver.RunSTDIO(ctx, server)
-		stopSync()
-		<-tickerDone
-		disableSync()
+		var stopOnce sync.Once
+		stopBackground := func() {
+			stopOnce.Do(func() {
+				stopSync()
+				<-tickerDone
+				disableSync()
+			})
+		}
+		err := mcpserver.RunSTDIO(ctx, server, mcpserver.StdioOptions{BeforeReplace: stopBackground})
+		stopBackground()
 		if err != nil {
 			log.Fatalf("Server error: %v", err)
 		}
