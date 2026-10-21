@@ -227,7 +227,7 @@ func runShareSpan(ids []string, f *shareFlags) error {
 		// covered the original fact would linger forever. The original ids
 		// are what a pending nomination's span holds.
 		for _, id := range ids {
-			staging.ResolveNomination(p.Root, id)
+			staging.ResolveNomination(p.Root, id, targets...)
 		}
 	}
 	return nil
