@@ -150,6 +150,24 @@ func TestMaybeConnectNewAgents_SkipsPlumbingAndOtherDBs(t *testing.T) {
 	}
 }
 
+// The hidden top-level aliases are typed by people (`shmem status` is in
+// the docs), so they connect agents like any other command.
+func TestMaybeConnectNewAgents_HiddenAliasConnects(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+
+	status, _, err := NewRootCmd("test").Find([]string{"status"})
+	if err != nil || !status.Hidden || status.Parent().Name() != "shmem" {
+		t.Fatalf("want the hidden top-level status alias; got %v (err %v)", status, err)
+	}
+	maybeConnectNewAgents(status)
+	if !codexHooksWired(t) {
+		t.Error("`shmem status` should connect the new agent")
+	}
+}
+
 // An agent whose wiring fails isn't recorded, so the next run retries it.
 func TestConnectNewAgents_RetriesFailedWiring(t *testing.T) {
 	_, _, binDir := installSandbox(t)

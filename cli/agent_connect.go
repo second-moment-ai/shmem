@@ -191,19 +191,21 @@ func newConnectAgentsCmd() *cobra.Command {
 }
 
 // maybeConnectNewAgents runs connectNewAgents after a command, unless the
-// command is setup or plumbing (hidden, shell completion), shmem isn't set
-// up yet, the command targets another database, or the run is an agent
+// command is setup or plumbing (shell completion, connect-agents itself),
+// shmem isn't set up yet, the command targets another database, or the run is an agent
 // CLI answering for shmem. From a hook it checks at most daily, and hands
 // the work to a detached process: a first import can outlast the hook's
 // time budget.
 func maybeConnectNewAgents(cmd *cobra.Command) {
-	if cmd == nil || cmd.Hidden || strings.HasPrefix(cmd.Name(), "__") ||
+	// Not cmd.Hidden: the top-level `status`, `project` and `group` aliases
+	// are hidden, and people type them.
+	if cmd == nil || strings.HasPrefix(cmd.Name(), "__") ||
 		os.Getenv("SHMEM_INCOGNITO") != "" || projects.DBPathOverride() != "" ||
 		!hasExistingShmemConfig() {
 		return
 	}
 	switch cmd.Name() {
-	case "install", "init", "uninstall", "upgrade", "help", "completion", "docs", "shmem":
+	case "install", "init", "uninstall", "upgrade", "help", "completion", "docs", "shmem", connectAgentsCmdName:
 		return
 	}
 	inHook := false
