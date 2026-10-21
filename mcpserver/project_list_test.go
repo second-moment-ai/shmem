@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,9 +61,11 @@ func TestListAllProjectsScopedEmptyStore(t *testing.T) {
 	}
 }
 
-// Untagged facts are not a project. They must not show up as a
-// nameless entry in the listing.
-func TestListAllProjectsScopedSkipsUntagged(t *testing.T) {
+// Facts in the default project carry no membership row, so
+// FactCountsByProject reports them under the empty tag. They belong to
+// `default` and must be counted there, not dropped as untagged and not
+// listed under a blank name.
+func TestListAllProjectsScopedCountsDefaultProject(t *testing.T) {
 	isolateProjectEnv(t)
 	t.Setenv("SHMEM_CALLER_USER", "")
 	t.Setenv("SHMEM_CALLER_AGENT", "")
@@ -69,8 +73,8 @@ func TestListAllProjectsScopedSkipsUntagged(t *testing.T) {
 	scope := RequestScope{Root: t.TempDir(), User: "alice", Owner: "alice"}
 	l := newTestLLM()
 	addScoped(t, l, scope, "alpha", "the staging bucket lives in us-east-1")
-	if _, err := AddMemory(l, scope, "a fact with no project tag", "user", GetCallerIdentity()); err != nil {
-		t.Fatalf("AddMemory(untagged): %v", err)
+	if _, err := AddMemory(l, scope, "a fact in the default project", "user", GetCallerIdentity()); err != nil {
+		t.Fatalf("AddMemory(default): %v", err)
 	}
 
 	result, err := ListAllProjects(scope)
@@ -80,10 +84,53 @@ func TestListAllProjectsScopedSkipsUntagged(t *testing.T) {
 	if !strings.Contains(result, "alpha (1 facts)") {
 		t.Errorf("expected alpha, got: %s", result)
 	}
+	if !strings.Contains(result, "default (1 facts)") {
+		t.Errorf("expected default with 1 fact, got: %s", result)
+	}
 	for _, line := range strings.Split(result, "\n") {
 		if strings.HasPrefix(line, "   (") || strings.TrimSpace(line) == "(1 facts)" {
-			t.Errorf("untagged facts listed as a nameless project: %q", result)
+			t.Errorf("a project listed under a blank name: %q", result)
 		}
+	}
+}
+
+// A store holding nothing but default-project facts still has a
+// project. This is the shape the listing used to get wrong.
+func TestListAllProjectsScopedOnlyDefaultProject(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_CALLER_USER", "")
+	t.Setenv("SHMEM_CALLER_AGENT", "")
+
+	scope := RequestScope{Root: t.TempDir(), User: "alice", Owner: "alice"}
+	l := newTestLLM()
+	if _, err := AddMemory(l, scope, "the cache is flushed on deploy", "user", GetCallerIdentity()); err != nil {
+		t.Fatalf("AddMemory: %v", err)
+	}
+
+	result, err := ListAllProjects(scope)
+	if err != nil {
+		t.Fatalf("ListAllProjects: %v", err)
+	}
+	if !strings.Contains(result, "default (1 facts)") {
+		t.Errorf("expected default with 1 fact, got: %s", result)
+	}
+}
+
+// An unreadable projects directory is an error, not a silently
+// shortened listing.
+func TestListAllProjectsScopedUnreadableProjectsDir(t *testing.T) {
+	isolateProjectEnv(t)
+
+	root := t.TempDir()
+	// A regular file where the directory belongs: ReadDir fails with
+	// something other than not-exist.
+	if err := os.WriteFile(filepath.Join(root, "projects"), []byte("not a directory"), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	scope := RequestScope{Root: root, User: "alice", Owner: "alice"}
+	if _, err := ListAllProjects(scope); err == nil {
+		t.Error("expected an error when the projects directory cannot be read")
 	}
 }
 

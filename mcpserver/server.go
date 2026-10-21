@@ -1434,21 +1434,28 @@ type projectListing struct {
 // DB, so a tag that was registered (or has a directory) but holds no
 // facts yet still appears in a listing. Scoped roots carry no registry,
 // so only their directories are scanned.
-func legacyProjectEntries(scope RequestScope) map[string]projectListing {
+//
+// A missing directory is an empty result; any other read failure is
+// returned, so an unreadable registry surfaces as an error instead of
+// silently shortening the listing.
+func legacyProjectEntries(scope RequestScope) (map[string]projectListing, error) {
 	out := map[string]projectListing{}
 	if scope.Root == "" {
 		known, err := projects.ListProjects()
 		if err != nil {
-			return out
+			return nil, err
 		}
 		for _, p := range known {
 			out[p.Name] = projectListing{Description: p.Description}
 		}
-		return out
+		return out, nil
 	}
 	entries, err := os.ReadDir(filepath.Join(scope.Root, "projects"))
 	if err != nil {
-		return out
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("read projects dir: %w", err)
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -1459,7 +1466,7 @@ func legacyProjectEntries(scope RequestScope) map[string]projectListing {
 		}
 		out[entry.Name()] = projectListing{}
 	}
-	return out
+	return out, nil
 }
 
 // ListAllProjects lists all available memory projects.
@@ -1481,14 +1488,19 @@ func ListAllProjects(scope RequestScope) (string, error) {
 		return "", fmt.Errorf("failed to list projects: %w — the unified database may be unreadable", err)
 	}
 
-	entries := legacyProjectEntries(scope)
+	entries, err := legacyProjectEntries(scope)
+	if err != nil {
+		return "", fmt.Errorf("failed to list projects: %w — check that the projects directory exists and is readable", err)
+	}
 	for tag, n := range counts {
-		// The empty tag is the bucket of untagged facts, not a project.
+		// Facts in the default project carry no membership row, so
+		// FactCountsByProject reports them under the empty tag. That
+		// is the default project, not a bucket of untagged facts.
 		if tag == "" {
-			continue
+			tag = projects.DefaultProject
 		}
 		e := entries[tag]
-		e.FactCount = n
+		e.FactCount += n
 		entries[tag] = e
 	}
 
