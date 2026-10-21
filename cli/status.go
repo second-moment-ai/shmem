@@ -393,7 +393,10 @@ func hasClaudeJSONShmemMCP(cwd string) bool {
 }
 
 // usageLine describes how many of the last 4 weeks had an ask or search.
+// ActiveWeeks counts calendar weeks over 28 days, which can touch 5 of
+// them, so 4 is the most it reports.
 func usageLine(activeWeeks int) string {
+	activeWeeks = min(activeWeeks, 4)
 	if activeWeeks == 0 {
 		return "no asks or searches in the last 4 weeks"
 	}
