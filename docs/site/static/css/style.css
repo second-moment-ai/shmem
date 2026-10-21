@@ -204,28 +204,16 @@ body {
   border-color: #333;
 }
 
-.btn-light {
-  background: var(--text);
-  color: var(--bg);
+/* Quiet text button with an icon, beside a primary one. */
+.btn-ghost {
+  gap: 8px;
+  background: transparent;
+  color: var(--text-secondary);
 }
 
-.btn-light:hover {
-  background: #ffffff;
-  box-shadow: 0 0 24px var(--accent-glow);
-}
-
-.btn-light.copied {
-  background: var(--accent);
-  color: white;
-}
-
-.hero-cta-hint {
-  margin-top: 14px;
-  font-size: 13px;
-  color: var(--text-muted);
-}
-
-.hero-cta-hint a { color: var(--text-secondary); }
+.btn-ghost:hover { color: var(--text); }
+.btn-ghost.copied { color: var(--accent-hover); }
+.btn-icon { flex-shrink: 0; }
 
 .hero-cta-prompt {
   margin-top: 14px;
