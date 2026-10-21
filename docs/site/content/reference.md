@@ -575,7 +575,7 @@ Path:    /Users/you/.shmem/projects/my-project
 Facts:   247
 Sources: llm=98, user=142, tool=7
 Last:    2026-02-28 14:30 (5h ago)
-WAW:     3/4 active weeks (last 28 days)
+Used:    asked or searched in 3 of the last 4 weeks
 QA LLM:  anthropic/claude-haiku-4-5-20251001 (OK — provider serves this model)
 Config:  /Users/you/.shmem/.env
 
