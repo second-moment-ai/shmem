@@ -71,6 +71,32 @@ answer comments you disagree with, giving your reasoning. A PR is ready to
 merge when CI is green and the review is addressed. **The user merges PRs**,
 after reviewing them.
 
+Before pushing more commits to a PR's branch, check that it is still open
+(`gh pr view <n> --json state`). A push to a merged PR's branch reaches nothing;
+put the change on a new branch from `origin/main` and open a new PR.
+
+### Filing follow-up issues
+
+Work turns up things worth doing later. Most of them don't need their own
+issue; a stream of small issues buries the ones that matter. File one only
+when it is:
+
+- **P0 or P1**, labeled to match. P0 is data loss, data reaching the wrong
+  reader, or a security hole. P1 is a silent failure: a wrong or empty result
+  with no error, capture stopping unnoticed, or a core flow broken on a
+  supported platform.
+- **Work someone will start within about a month.**
+
+**A security hole, or data reaching the wrong reader, never goes in a public
+issue, PR description or follow-up list.** Report it privately as
+[SECURITY.md](SECURITY.md) describes, and tell the user. Issue text here is
+public, and a labeled P0 points readers straight at an unpatched hole.
+
+Everything else goes under **Follow-ups** in the PR description. When a PR has
+more than a few, collect them in one issue labeled `follow-up` and link it from
+the PR. Search open issues first, and comment on a match instead of filing a
+duplicate.
+
 ### GitHub comments are attributed to the authenticated user
 
 When posting a **comment** to GitHub (on an issue, PR, or review thread),
