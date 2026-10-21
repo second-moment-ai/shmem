@@ -1423,73 +1423,106 @@ func ListSources(l llm.LLM, scope RequestScope) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// ListAllProjects lists all available memory projects.
-func ListAllProjects(scope RequestScope) (string, error) {
-	if scope.Root != "" {
-		return listProjectsScoped(scope)
-	}
-	projectList, err := projects.ListProjects()
-	if err != nil {
-		return "", fmt.Errorf("failed to list projects: %w — check that ~/.shmem/projects/ exists and is readable", err)
-	}
-
-	current := projects.GetCurrentProject()
-
-	if len(projectList) == 0 {
-		return "No projects found.", nil
-	}
-
-	lines := []string{"Available projects:"}
-	for _, p := range projectList {
-		marker := ""
-		if p.Name == current {
-			marker = " *"
-		}
-		desc := ""
-		if p.Description != "" {
-			desc = " - " + p.Description
-		}
-		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s", p.Name, p.FactCount, desc, marker))
-	}
-	lines = append(lines, "\n* = current project")
-	return strings.Join(lines, "\n"), nil
+// projectListing is one project in a listing: a tag on facts in the
+// unified DB, with the fact count and whatever the registry knows.
+type projectListing struct {
+	FactCount   int
+	Description string
 }
 
-// listProjectsScoped lists projects within a user's scoped root.
-func listProjectsScoped(scope RequestScope) (string, error) {
-	projectsRoot := filepath.Join(scope.Root, "projects")
-	entries, err := os.ReadDir(projectsRoot)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "No projects found.", nil
+// legacyProjectEntries returns the projects known outside the unified
+// DB, so a tag that was registered (or has a directory) but holds no
+// facts yet still appears in a listing. Scoped roots carry no registry,
+// so only their directories are scanned.
+func legacyProjectEntries(scope RequestScope) map[string]projectListing {
+	out := map[string]projectListing{}
+	if scope.Root == "" {
+		known, err := projects.ListProjects()
+		if err != nil {
+			return out
 		}
-		return "", fmt.Errorf("read projects dir: %w", err)
+		for _, p := range known {
+			out[p.Name] = projectListing{Description: p.Description}
+		}
+		return out
 	}
-
-	current := scope.Project
-	if current == "" {
-		current = projects.DefaultProject
+	entries, err := os.ReadDir(filepath.Join(scope.Root, "projects"))
+	if err != nil {
+		return out
 	}
-
-	var lines []string
-	lines = append(lines, "Available projects:")
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		name := entry.Name()
-		if projects.ValidateProjectName(name) != nil {
+		if projects.ValidateProjectName(entry.Name()) != nil {
 			continue
 		}
-		marker := ""
-		if name == current {
-			marker = " *"
-		}
-		lines = append(lines, fmt.Sprintf("  %s%s", name, marker))
+		out[entry.Name()] = projectListing{}
+	}
+	return out
+}
+
+// ListAllProjects lists all available memory projects.
+//
+// In the unified-memory model a project is a tag stamped on facts, not
+// a directory — per-project directories only exist where someone ran
+// `project create`. So the listing counts DISTINCT tags in the unified
+// DB and unions in the legacy entries, rather than enumerating
+// directories and reporting an empty store when there are none.
+func ListAllProjects(scope RequestScope) (string, error) {
+	memDB, _, err := LoadDBScoped(llm.NewMockLLM(), scope)
+	if err != nil {
+		return "", fmt.Errorf("failed to list projects: %w", err)
+	}
+	defer memDB.Close()
+
+	counts, err := memDB.Store.FactCountsByProject()
+	if err != nil {
+		return "", fmt.Errorf("failed to list projects: %w — the unified database may be unreadable", err)
 	}
 
-	if len(lines) == 1 {
+	entries := legacyProjectEntries(scope)
+	for tag, n := range counts {
+		// The empty tag is the bucket of untagged facts, not a project.
+		if tag == "" {
+			continue
+		}
+		e := entries[tag]
+		e.FactCount = n
+		entries[tag] = e
+	}
+
+	if len(entries) == 0 {
 		return "No projects found.", nil
+	}
+
+	current := scope.Project
+	if current == "" {
+		if scope.Root != "" {
+			current = projects.DefaultProject
+		} else {
+			current = projects.GetCurrentProject()
+		}
+	}
+
+	names := make([]string, 0, len(entries))
+	for n := range entries {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	lines := []string{"Available projects:"}
+	for _, n := range names {
+		e := entries[n]
+		marker := ""
+		if n == current {
+			marker = " *"
+		}
+		desc := ""
+		if e.Description != "" {
+			desc = " - " + e.Description
+		}
+		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s", n, e.FactCount, desc, marker))
 	}
 	lines = append(lines, "\n* = current project")
 	return strings.Join(lines, "\n"), nil
