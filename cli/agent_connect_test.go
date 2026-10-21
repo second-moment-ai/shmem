@@ -204,3 +204,40 @@ func TestConnectNewAgents_RetriesFailedWiring(t *testing.T) {
 		t.Errorf("the next run should retry and connect Codex; got %q", out.String())
 	}
 }
+
+// Connecting an agent also looks for an LLM, as install does: with none set
+// up, a new Claude Code's sign-in is adopted for answers.
+func TestConnectNewAgents_AdoptsNewAgentForQA(t *testing.T) {
+	root, claudeDir, binDir := installSandbox(t)
+	os.RemoveAll(claudeDir) // no Claude Code at install
+	runInstallCaptured(t, installOpts{noImport: true})
+	fake := "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\": true}'; fi\n"
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "connected Claude Code") ||
+		!strings.Contains(out.String(), "answering through your Claude Code sign-in") {
+		t.Errorf("want Claude Code connected and adopted for answers; got %q", out.String())
+	}
+	env, _ := os.ReadFile(filepath.Join(root, ".env"))
+	if !strings.Contains(string(env), "SHMEM_QA_PROVIDER=claude-cli") {
+		t.Errorf(".env should record the adopted provider; got:\n%s", env)
+	}
+}
+
+// With an LLM already set up, connecting an agent leaves it alone.
+func TestConnectNewAgents_KeepsExistingQA(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "connected Codex") || strings.Contains(out.String(), "answering through") {
+		t.Errorf("want Codex connected without touching QA; got %q", out.String())
+	}
+}

@@ -13,7 +13,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/flock"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 )
 
 // Agents installed after shmem are connected the next time shmem runs, so
@@ -120,7 +123,9 @@ func freshAgents(f agentsSeenFile) []installHost {
 }
 
 // connectNewAgents wires each agent that has appeared since shmem last
-// looked, imports its history, and reports each on out. An agent is
+// looked, imports its history, and reports each on out. Like install, it
+// then looks for an LLM to answer with when none is set up, so a new
+// agent's sign-in answers questions too. An agent is
 // recorded as seen only once it's wired, so a failure is retried (and
 // reported) on the next run. A machine shmem has never recorded (set up
 // before this existed) is only recorded: the agents on it were already
@@ -152,6 +157,7 @@ func connectNewAgents(out io.Writer) {
 	}
 
 	shmemCmd, shmemMCP := resolveBinaryPaths()
+	qaChecked := false
 	for _, h := range fresh {
 		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
 			fmt.Fprintf(out, "shmem: found %s, but couldn't connect it: %v\nRun `shmem install` to retry.\n", h.label, err)
@@ -163,6 +169,14 @@ func connectNewAgents(out io.Writer) {
 			if quietly(importersByHint[hint]) == nil {
 				if after, _ := cheapFactCount(); after > before {
 					msg += fmt.Sprintf("; imported %d memories from its past sessions", after-before)
+				}
+			}
+		}
+		if !qaChecked {
+			qaChecked = true
+			if !llm.QAProviderAvailable() && !remotedb.HasDefaultRemote() {
+				if c, ok := qasetup.Adopt(); ok {
+					msg += "; answering through " + c.Via
 				}
 			}
 		}
@@ -190,7 +204,7 @@ func newConnectAgentsCmd() *cobra.Command {
 	}
 }
 
-// maybeConnectNewAgents runs connectNewAgents after a command, unless the
+// maybeConnectNewAgents runs connectNewAgents before a command, unless the
 // command is setup or plumbing (shell completion, connect-agents itself),
 // shmem isn't set up yet, the command targets another database, or the run is an agent
 // CLI answering for shmem. From a hook it checks at most daily, and hands
