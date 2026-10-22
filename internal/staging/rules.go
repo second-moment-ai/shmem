@@ -172,6 +172,26 @@ func (c RulesConfig) RulesFor(project string) []Rule {
 	return out
 }
 
+// aimedRulesFor is RulesFor with each rule's Target set to where its
+// nominations go (ModeFor), so the evaluator sees a share rule that
+// falls back to a default target as aimed there too.
+func (c RulesConfig) aimedRulesFor(project string) []Rule {
+	var out []Rule
+	for _, r := range c.Rules {
+		_, r.Target = c.ModeFor(r.Title, project)
+		out = append(out, r)
+	}
+	for _, p := range c.Projects {
+		if project == "" || p.Project == project {
+			for _, r := range p.Rules {
+				_, r.Target = c.ModeFor(r.Title, p.Project)
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
 // DefaultTarget returns settings.default-target, falling back to
 // "team-memories".
 func (c RulesConfig) DefaultTarget() string {
