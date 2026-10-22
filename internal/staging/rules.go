@@ -130,8 +130,7 @@ never:
 `
 
 // LoadRulesConfig parses share-rules.yml. A missing file returns an
-// empty config (the built-in default prompt still nominates, in draft
-// mode).
+// empty config, which nominates nothing.
 func LoadRulesConfig(root string) (RulesConfig, error) {
 	var cfg RulesConfig
 	data, err := os.ReadFile(RulesPath(root))
@@ -167,6 +166,29 @@ func (c RulesConfig) RulesFor(project string) []Rule {
 	for _, p := range c.Projects {
 		if project == "" || p.Project == project {
 			out = append(out, p.Rules...)
+		}
+	}
+	return out
+}
+
+// InertShareProjects names the projects set to mode: share whose setting
+// never applies: every rule that reaches their facts sets its own mode,
+// and only a rule without one inherits the project's.
+func (c RulesConfig) InertShareProjects() []string {
+	var out []string
+	for _, p := range c.Projects {
+		if p.Mode != ModeShare {
+			continue
+		}
+		inert := true
+		for _, r := range c.RulesFor(p.Project) {
+			if r.Mode != ModeShare && r.Mode != ModeDraft {
+				inert = false
+				break
+			}
+		}
+		if inert {
+			out = append(out, p.Project)
 		}
 	}
 	return out

@@ -105,6 +105,18 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 	if err != nil {
 		return res, err
 	}
+	// The user's rules are the whole standard: shmem adds none of its own
+	// (the starter file EnsureRulesFile writes is where defaults live). A
+	// file with no rules nominates nothing, so skip the evaluation.
+	for _, p := range cfg.InertShareProjects() {
+		res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
+			"project %q is set to mode: share, but every rule that applies to it sets its own mode, so nothing auto-shares under the project setting; add a rule without a mode, or fix it with: shmem share rules --edit", p))
+	}
+	rules := cfg.aimedRulesFor(project)
+	if len(rules) == 0 {
+		SetLastEval(root, time.Now())
+		return res, nil
+	}
 	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}
 	// Lazy: the remote's shared-project listing is fetched only if some
 	// nomination actually aims at a foreign target, once per scan.
@@ -136,7 +148,7 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 	pending, _ := ib.List(StatusStaged)
 	coverage := coverageTitles(pending, activeShares)
 
-	noms, err := Evaluate(l, facts, cfg.aimedRulesFor(project), cfg.Never, coverage)
+	noms, err := Evaluate(l, facts, rules, cfg.Never, coverage)
 	if err != nil {
 		return res, err
 	}

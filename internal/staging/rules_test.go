@@ -107,8 +107,8 @@ func TestModeFor(t *testing.T) {
 	if mode, target := cfg.ModeFor("plain", "proj"); mode != ModeShare || target != "g/proj" {
 		t.Errorf("project default: %s %s", mode, target)
 	}
-	// The built-in default rule inherits the project default too.
-	if mode, target := cfg.ModeFor("default", "proj"); mode != ModeShare || target != "g/proj" {
+	// A title the config doesn't name inherits the project default too.
+	if mode, target := cfg.ModeFor("unnamed", "proj"); mode != ModeShare || target != "g/proj" {
 		t.Errorf("default rule under project share: %s %s", mode, target)
 	}
 	if mode, _ := cfg.ModeFor("plain", "other"); mode != ModeDraft {
@@ -124,7 +124,7 @@ func TestModeFor(t *testing.T) {
 	if mode, target := fallback.ModeFor("bare-share", ""); mode != ModeShare || target != "notes" {
 		t.Errorf("rule default-target fallback: %s %s", mode, target)
 	}
-	if mode, target := fallback.ModeFor("default", "p2"); mode != ModeShare || target != "notes" {
+	if mode, target := fallback.ModeFor("unnamed", "p2"); mode != ModeShare || target != "notes" {
 		t.Errorf("project default-target fallback: %s %s", mode, target)
 	}
 	if (RulesConfig{}).DefaultTarget() != "team-memories" {
