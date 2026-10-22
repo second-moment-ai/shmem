@@ -1,0 +1,225 @@
+package mcpserver
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestStdioSessionTracksRequests(t *testing.T) {
+	s := newStdioSession()
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"c","version":"1"}}}` + "\n"))
+	if s.idle() {
+		t.Fatal("idle with initialize unanswered")
+	}
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"))
+	if !s.idle() {
+		t.Fatal("not idle after initialize was answered")
+	}
+
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n"))
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","id":"a","method":"logging/setLevel","params":{"level":"debug"}}` + "\n"))
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}` + "\n"))
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":"a","result":{}}` + "\n"))
+	if s.idle() {
+		t.Fatal("idle with tools/call unanswered")
+	}
+	// A cancelled request may never be answered.
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}` + "\n"))
+	if !s.idle() {
+		t.Fatal("not idle after the request was cancelled")
+	}
+
+	// A request the server sent waits on the client's response.
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":9,"method":"roots/list"}` + "\n"))
+	if s.idle() {
+		t.Fatal("idle with a server request unanswered")
+	}
+	s.observeIncoming([]byte(`[{"jsonrpc":"2.0","id":9,"result":{}}]` + "\n"))
+	if !s.idle() {
+		t.Fatal("not idle after the client answered (in a batch)")
+	}
+
+	st := s.snapshot()
+	if !strings.Contains(string(st.Initialize), `"protocolVersion":"2025-06-18"`) || string(st.Initialized) != "{}" || st.LogLevel != "debug" {
+		t.Fatalf("state = %+v", st)
+	}
+	ss, err := st.sessionState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ss.InitializeParams == nil || ss.InitializeParams.ClientInfo.Name != "c" || ss.InitializedParams == nil || ss.LogLevel != "debug" {
+		t.Fatalf("session state = %+v", ss)
+	}
+}
+
+// readAll drains r the way json.Decoder does, in small reads.
+func readAll(t *testing.T, r io.Reader) string {
+	t.Helper()
+	var out bytes.Buffer
+	buf := make([]byte, 7)
+	for {
+		n, err := r.Read(buf)
+		out.Write(buf[:n])
+		if err == io.EOF {
+			return out.String()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestReplacingReaderOffersEachLine(t *testing.T) {
+	in := "{\"id\":1,\"method\":\"a\"}\n{\"id\":2,\"method\":\"b\"}\n{\"id\":3,\"method\":\"c\"}"
+	r := &replacingReader{in: bufio.NewReader(strings.NewReader(in)), session: newStdioSession()}
+	var offered []string
+	r.replace = func(pending []byte) { offered = append(offered, string(pending)) }
+
+	if got := readAll(t, r); got != in {
+		t.Fatalf("served %q, want %q", got, in)
+	}
+	// Each offer carries the new line and everything read after it.
+	want := []string{in, in[strings.Index(in, "{\"id\":2"):], "{\"id\":3,\"method\":\"c\"}"}
+	if len(offered) != len(want) {
+		t.Fatalf("offered %d times, want %d: %q", len(offered), len(want), offered)
+	}
+	for i := range want {
+		if offered[i] != want[i] {
+			t.Errorf("offer %d = %q, want %q", i, offered[i], want[i])
+		}
+	}
+	if r.session.idle() {
+		t.Error("served requests not tracked as in flight")
+	}
+}
+
+func TestReplacingReaderServesHandedOverInputFirst(t *testing.T) {
+	// A handoff can end mid-line; the rest of that line is still on stdin.
+	r := &replacingReader{
+		in:      bufio.NewReader(strings.NewReader("tail\"}\n{\"next\":1}\n")),
+		queued:  []byte("{\"first\":1}\n{\"split\":\"he"),
+		session: newStdioSession(),
+	}
+	var offered []string
+	r.replace = func(pending []byte) { offered = append(offered, string(pending)) }
+
+	want := "{\"first\":1}\n{\"split\":\"hetail\"}\n{\"next\":1}\n"
+	if got := readAll(t, r); got != want {
+		t.Fatalf("served %q, want %q", got, want)
+	}
+	// The first offer must include the queued input and stdin's buffer,
+	// so a second swap loses nothing.
+	if len(offered) == 0 || !strings.HasPrefix(offered[0], "{\"first\":1}\n{\"split\":\"he") {
+		t.Fatalf("first offer = %q", offered)
+	}
+}
+
+func TestReplaceStateRoundTrip(t *testing.T) {
+	st := replaceState{
+		Initialize:  json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"1"}}`),
+		Initialized: json.RawMessage(`{}`),
+		LogLevel:    "info",
+		Pending:     []byte("{\"id\":5}\n"),
+	}
+	path, err := writeReplaceState(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadReplaceState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Pending) != string(st.Pending) || got.LogLevel != "info" {
+		t.Fatalf("got %+v", got)
+	}
+	if _, err := loadReplaceState(path); err == nil {
+		t.Fatal("handoff file was not removed after loading")
+	}
+}
+
+func TestWithoutEnv(t *testing.T) {
+	got := withoutEnv([]string{"A=1", replaceStateEnv + "=/tmp/x", "B=2"}, replaceStateEnv)
+	if strings.Join(got, ",") != "A=1,B=2" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// fakeReplacement installs, at a fresh path the watch treats as its own
+// executable, a script that answers the handoff check with probe.
+func fakeReplacement(t *testing.T, probe string) *exeWatch {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "shmem-mcp")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho '" + probe + "'\n"
+	if err := os.WriteFile(path+".new", []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	return &exeWatch{path: path, start: start}
+}
+
+func stubExec(t *testing.T) *int {
+	t.Helper()
+	calls := 0
+	prev := execSelfFunc
+	execSelfFunc = func(string, []string, []string) error {
+		calls++
+		t.Fatal("exec reached")
+		return nil
+	}
+	t.Cleanup(func() { execSelfFunc = prev })
+	return &calls
+}
+
+func TestMaybeReplaceDefersWhileBusy(t *testing.T) {
+	if !canExecSelf {
+		t.Skip("no self-replacement on this platform")
+	}
+	stubExec(t)
+	session := newStdioSession()
+	session.observeIncoming([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`))
+	r := &replacer{exe: fakeReplacement(t, SelfReplaceProtocol), session: session, writer: &observingWriter{w: io.Discard, session: session}}
+
+	r.maybeReplace([]byte("{}\n")) // returns at once: a request is in flight
+	if r.exe.checked == nil {
+		t.Fatal("the replacement was not checked")
+	}
+
+	// A write's background push holds it off too.
+	session.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	drainsPending.Add(1)
+	r.maybeReplace([]byte("{}\n"))
+	drainsPending.Add(-1)
+}
+
+func TestMaybeReplaceRefusesBinaryWithoutHandoff(t *testing.T) {
+	if !canExecSelf {
+		t.Skip("no self-replacement on this platform")
+	}
+	stubExec(t)
+	session := newStdioSession()
+	// An older build answers the probe with a usage error, not the protocol.
+	r := &replacer{exe: fakeReplacement(t, "flag provided but not defined"), session: session, writer: &observingWriter{w: io.Discard, session: session}}
+
+	r.maybeReplace([]byte("{}\n"))
+	if r.exe.broken == nil {
+		t.Fatal("a binary that can't resume the session was not marked broken")
+	}
+	if _, ok := r.exe.replaced(); ok {
+		t.Fatal("a broken replacement is still offered")
+	}
+}

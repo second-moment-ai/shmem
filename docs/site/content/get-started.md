@@ -38,6 +38,8 @@ shmem upgrade --version v0.2.13   # pin a specific version
 
 `shmem upgrade` fetches the latest release and replaces the running binaries in place. Works the same on every platform shmem supports. The once-per-day update-check nag points at this command directly.
 
+Agents already connected to shmem don't need a restart: on macOS and Linux, each running `shmem-mcp` switches to the new binary at its next request, keeping the agent's session.
+
 ### Migrating from Homebrew
 
 Homebrew support is deprecated. If you installed via `brew install second-moment-ai/tap/shmem`:
