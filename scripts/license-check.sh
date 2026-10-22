@@ -39,7 +39,7 @@ fi
 # ncruces/go-strftime on darwin but not linux — so a single-platform scan
 # produces an inventory that only matches the machine that generated it.
 # We release all of these, so the inventory is the union across all of them.
-PLATFORMS="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64"
+PLATFORMS="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT

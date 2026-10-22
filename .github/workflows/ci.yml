@@ -45,6 +45,34 @@ jobs:
       - name: Test
         run: go test ./...
 
+  # The tests run on Linux (and macOS in e2e.yml), but releases also ship
+  # Windows binaries. A Unix-only call compiles fine here and fails only at
+  # release time, so build every release target (.goreleaser.yaml builds
+  # each goos x goarch pair) on every PR.
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Generate docs
+        run: go run docs/generate.go
+
+      - name: Build each release target
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          status=0
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            echo "::group::$target"
+            GOOS=${target%/*} GOARCH=${target#*/} go build ./... || { echo "::error::build failed for $target"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
+
   e2e:
     runs-on: ubuntu-latest
     needs: test
@@ -194,7 +222,7 @@ jobs:
   # which determines the channel) whenever CI fails on a push to main.
   notify-failure:
     runs-on: ubuntu-latest
-    needs: [test, e2e, plugin-manifest, public-snapshot, release-config, licenses]
+    needs: [test, cross-build, e2e, plugin-manifest, public-snapshot, release-config, licenses]
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - name: Post failure to Slack
