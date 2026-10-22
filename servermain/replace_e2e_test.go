@@ -39,7 +39,6 @@ func TestStdioServerReplacesItself(t *testing.T) {
 		"SHMEM_ROOT="+filepath.Join(home, ".shmem"),
 		"SHMEM_QA_PROVIDER=mock",
 		"SHMEM_LLM_PROVIDER=mock",
-		"SHMEM_MCP_SELF_REPLACE=",
 	)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -32,8 +32,6 @@ import (
 const (
 	// replaceStateEnv names the handoff file a replacement server resumes from.
 	replaceStateEnv = "SHMEM_MCP_HANDOFF"
-	// selfReplaceEnv set to "off" disables self-replacement.
-	selfReplaceEnv = "SHMEM_MCP_SELF_REPLACE"
 	// replaceCheckTimeout bounds the new binary's handoff check.
 	replaceCheckTimeout = 10 * time.Second
 )
@@ -91,7 +89,7 @@ func RunSTDIO(ctx context.Context, server *mcp.Server, opts StdioOptions) error 
 		resumed = true
 	}
 
-	if canExecSelf && os.Getenv(selfReplaceEnv) != "off" {
+	if canExecSelf {
 		if watch := newExeWatch(); watch != nil {
 			reader.replace = (&replacer{
 				exe:           watch,
