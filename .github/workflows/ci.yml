@@ -47,7 +47,8 @@ jobs:
 
   # The tests run on Linux (and macOS in e2e.yml), but releases also ship
   # Windows binaries. A Unix-only call compiles fine here and fails only at
-  # release time, so build every release target on every PR.
+  # release time, so build every release target (.goreleaser.yaml builds
+  # each goos x goarch pair) on every PR.
   cross-build:
     runs-on: ubuntu-latest
     steps:
@@ -65,7 +66,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           status=0
-          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
             echo "::group::$target"
             GOOS=${target%/*} GOARCH=${target#*/} go build ./... || { echo "::error::build failed for $target"; status=1; }
             echo "::endgroup::"
