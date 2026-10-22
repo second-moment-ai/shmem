@@ -435,3 +435,64 @@ func TestPublisherSharesSameFactsToTwoTargets(t *testing.T) {
 	}
 	wantBothTargets(t, dbPath, ids, []int{0, 1}, []int{0, 1})
 }
+
+// The evaluator sees only the user's rules: shmem adds no built-in rule
+// that could claim a moment one of them covers.
+func TestEvaluatePromptHasOnlyUserRules(t *testing.T) {
+	var prompt string
+	l := promptLLM{out: "[]", prompt: &prompt}
+	rules := []Rule{{Title: "team", Criteria: "work on the storage layer", Mode: ModeShare, Target: "team-notes"}}
+	if _, err := Evaluate(l, testFacts(1), rules, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "- team: work on the storage layer (target: team-notes)\n") {
+		t.Errorf("prompt lacks the user's rule:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "- default:") {
+		t.Errorf("prompt offers a built-in rule alongside the user's:\n%s", prompt)
+	}
+}
+
+// A moment the user's share rule covers is auto-shared, not drafted under
+// a rule the user never wrote.
+func TestScanShareRuleIsTheOnlyRule(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 2)
+	writeRules(t, root, `rules:
+  - title: team
+    criteria: work on the storage layer
+    mode: share
+    target: team-notes
+`)
+	var prompt string
+	l := promptLLM{out: `[{"title": "Storage work", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false}]`, prompt: &prompt}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, "- default:") {
+		t.Errorf("scan offered the evaluator a built-in rule:\n%s", prompt)
+	}
+	if got := autoSharedTargets(res); got["team-notes"] != 1 {
+		t.Errorf("auto-shared %v, want one share to team-notes", got)
+	}
+}
+
+// A rules file with no rules nominates nothing, without calling the LLM.
+func TestScanWithNoRulesNominatesNothing(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 2)
+	writeRules(t, root, "settings:\n  default-target: team-notes\nrules: []\n")
+	var prompt string
+	l := promptLLM{out: `[{"title": "Anything", "summary": "s", "rule": "x", "fact_indices": [0], "distill": false}]`, prompt: &prompt}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompt != "" {
+		t.Error("evaluated with no rules")
+	}
+	if len(res.Nominations)+len(res.AutoShared) != 0 {
+		t.Errorf("nominated with no rules: %+v", res)
+	}
+}

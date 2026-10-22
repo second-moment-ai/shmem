@@ -1,6 +1,6 @@
 // Package staging is the staging area for sharing: a scan proposes
 // NOMINATIONS — share-worthy moments surfaced by the user's
-// natural-language rules plus a built-in default prompt — which are
+// natural-language rules — which are
 // STAGED here until they are shared or discarded. A nomination is either
 // a SPAN of existing facts (shared as-is) or points at a DISTILLED fact
 // the scan minted (a new fact with distilled_from provenance). Rules

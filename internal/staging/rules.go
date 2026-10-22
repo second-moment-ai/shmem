@@ -130,8 +130,7 @@ never:
 `
 
 // LoadRulesConfig parses share-rules.yml. A missing file returns an
-// empty config (the built-in default prompt still nominates, in draft
-// mode).
+// empty config, which nominates nothing.
 func LoadRulesConfig(root string) (RulesConfig, error) {
 	var cfg RulesConfig
 	data, err := os.ReadFile(RulesPath(root))

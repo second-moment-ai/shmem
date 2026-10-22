@@ -11,7 +11,7 @@ at [sharing](../sharing/).
 
 `shmem share scan` (run by hooks after sessions, by agents via
 `scan_shares`, or by hand) gathers your new captures since the last
-scan, evaluates them against your rules plus a built-in default, and
+scan, evaluates them against your rules, and
 produces **nominations**: a span of existing facts to share as-is, or a
 distilled fact minted on the spot. Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
@@ -157,14 +157,16 @@ Note that a nomination keeps the target aimed at scan time: fixing a
 rule does **not** re-aim already-staged nominations — share those with
 an explicit `--to`.
 
-## The built-in default rule
+## Default rules
 
-Even with no rules file, every scan applies one built-in draft-mode
-standard: *"completed outcomes a teammate would benefit from hearing
-about: finished work with its key decisions and rationale, discovered
-gotchas, or dead-ends that cost real time."* The default template adds
-`milestones`, `decisions`, `dead-ends`, and `gotchas` as explicit
-draft rules you can edit or delete.
+Your rules are the whole standard: shmem adds none of its own. The
+first scan writes a starter file whose `milestones`, `decisions`,
+`dead-ends`, and `gotchas` rules are explicit drafts you can edit or
+delete. A file with no rules nominates nothing.
+
+A project's `mode: share` applies to the unmarked rules that match its
+facts, so a sharing project needs at least one rule without a `mode`
+(global, or in the project's own `rules:`).
 
 The defaults framework, if you're writing rules for someone: prefer
 **completion-anchored** criteria (things that *finished*), **high value
