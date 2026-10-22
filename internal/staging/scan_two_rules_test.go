@@ -496,3 +496,35 @@ func TestScanWithNoRulesNominatesNothing(t *testing.T) {
 		t.Errorf("nominated with no rules: %+v", res)
 	}
 }
+
+// A project's mode: share applies only through rules without a mode of
+// their own; with none, the scan says the setting does nothing.
+func TestScanWarnsOfInertShareProject(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 2)
+	writeRules(t, root, `rules:
+  - title: milestones
+    criteria: something shipped
+    mode: draft
+projects:
+  - project: proj
+    mode: share
+    target: team-notes
+`)
+	var prompt string
+	res, err := Scan(root, dbPath, promptLLM{out: "[]", prompt: &prompt}, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], `project "proj" is set to mode: share`) {
+		t.Errorf("warnings = %q", res.Warnings)
+	}
+
+	cfg := RulesConfig{
+		Rules:    []Rule{{Title: "milestones", Criteria: "c", Mode: ModeDraft}},
+		Projects: []ProjectRule{{Project: "proj", Mode: ModeShare, Rules: []Rule{{Title: "work", Criteria: "c"}}}},
+	}
+	if got := cfg.InertShareProjects(); len(got) != 0 {
+		t.Errorf("a project with an unmarked rule is not inert: %v", got)
+	}
+}

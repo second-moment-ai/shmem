@@ -171,6 +171,29 @@ func (c RulesConfig) RulesFor(project string) []Rule {
 	return out
 }
 
+// InertShareProjects names the projects set to mode: share whose setting
+// never applies: every rule that reaches their facts sets its own mode,
+// and only a rule without one inherits the project's.
+func (c RulesConfig) InertShareProjects() []string {
+	var out []string
+	for _, p := range c.Projects {
+		if p.Mode != ModeShare {
+			continue
+		}
+		inert := true
+		for _, r := range c.RulesFor(p.Project) {
+			if r.Mode != ModeShare && r.Mode != ModeDraft {
+				inert = false
+				break
+			}
+		}
+		if inert {
+			out = append(out, p.Project)
+		}
+	}
+	return out
+}
+
 // aimedRulesFor is RulesFor with each rule's Target set to where its
 // nominations go (ModeFor), so the evaluator sees a share rule that
 // falls back to a default target as aimed there too.
