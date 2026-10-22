@@ -7,14 +7,14 @@ import (
 )
 
 // colorOn reports whether human-facing output may use ANSI styling: only
-// when stdout is a terminal, and never under NO_COLOR (no-color.org) or
-// TERM=dumb. It is checked per call, not cached, because install swaps
-// os.Stdout while it runs quiet helpers.
+// when stdout is a terminal that interprets escape codes, and never under
+// NO_COLOR (no-color.org) or TERM=dumb. It is checked per call, not cached,
+// because install swaps os.Stdout while it runs quiet helpers.
 func colorOn() bool {
 	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	return isatty.IsTerminal(os.Stdout.Fd())
+	return isatty.IsTerminal(os.Stdout.Fd()) && enableVT(os.Stdout)
 }
 
 func paint(code, s string) string {
