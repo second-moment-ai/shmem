@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/second-moment-ai/shmem/internal/flock"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
@@ -88,7 +87,7 @@ func saveAgentsSeen(f agentsSeenFile) {
 // lockAgentsSeen takes the lock that serializes connecting, so concurrent
 // hooks can't both claim the same agent. Nil when another process holds it.
 func lockAgentsSeen() func() {
-	return flock.TryLock(agentsSeenPath() + ".lock")
+	return tryLockAgents(agentsSeenPath() + ".lock")
 }
 
 // recordPresentAgents marks every agent on this machine as seen. Install
