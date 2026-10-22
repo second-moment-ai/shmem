@@ -54,7 +54,7 @@ func TestInstall_WiresClaudeConfigDirAndExplainsMissingLLM(t *testing.T) {
 
 	for _, want := range []string{
 		"memory created at",
-		"Claude Code detected",
+		"Claude Code found: installed capture hooks",
 		"no past sessions here",
 		"no LLM found",
 		"shmem login",
@@ -63,7 +63,10 @@ func TestInstall_WiresClaudeConfigDirAndExplainsMissingLLM(t *testing.T) {
 			t.Errorf("install output missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "Codex detected") {
+	if strings.Contains(out, "\x1b[") {
+		t.Errorf("output to a pipe must not carry color codes:\n%q", out)
+	}
+	if strings.Contains(out, "Codex found") {
 		t.Errorf("Codex has no config dir and no binary here; it shouldn't be wired:\n%s", out)
 	}
 

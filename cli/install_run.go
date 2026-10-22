@@ -26,7 +26,7 @@ type installOpts struct {
 type installHost struct {
 	name    string // canonical, as accepted by --for
 	label   string // product name shown to the user
-	wiring  string // what wiring it gets, for the ✓ line
+	wiring  string // what install puts in place, for the ✓ line
 	present func() bool
 	wire    func(shmemCmd, shmemMCP string) error
 }
@@ -36,7 +36,7 @@ func installHosts() []installHost {
 		{
 			name:   "claude-code",
 			label:  "Claude Code",
-			wiring: "capture hooks and a short recall note",
+			wiring: "capture hooks and a recall note in CLAUDE.md",
 			present: func() bool {
 				return os.Getenv("CLAUDECODE") == "1" || dirExists(claudeConfigDir()) || onPath("claude")
 			},
@@ -45,7 +45,7 @@ func installHosts() []installHost {
 		{
 			name:   "codex-cli",
 			label:  "Codex",
-			wiring: "capture hooks and a short recall note",
+			wiring: "capture hooks and a recall note in AGENTS.md",
 			present: func() bool {
 				dir, err := codexHomeDir()
 				return (err == nil && dirExists(dir)) || onPath("codex")
@@ -64,7 +64,7 @@ func installHosts() []installHost {
 		{
 			name:   "gemini-cli",
 			label:  "Gemini CLI",
-			wiring: "capture hooks and a short recall note",
+			wiring: "capture hooks and a recall note in GEMINI.md",
 			present: func() bool {
 				return dirExists(geminiConfigDir()) || onPath("gemini")
 			},
@@ -78,7 +78,7 @@ func installHosts() []installHost {
 		{
 			name:   "opencode",
 			label:  "OpenCode",
-			wiring: "memory tools (MCP) and capture plugin",
+			wiring: "memory tools (MCP) and a capture plugin",
 			present: func() bool {
 				return dirExists(openCodeConfigDir()) || onPath("opencode")
 			},
@@ -130,8 +130,7 @@ func runInstall(opts installOpts) error {
 		hosts = only
 	}
 
-	fmt.Println("Welcome to shmem, long-term memory for you")
-	fmt.Println("and your agents.")
+	fmt.Printf("Welcome to %s, long-term memory for you and your agents.\n", bold("shmem"))
 	fmt.Println()
 
 	// 1. The store.
@@ -150,9 +149,9 @@ func runInstall(opts installOpts) error {
 		return err
 	}
 	if hadStore {
-		fmt.Printf("  ✓ memory at %s\n", tildePath(projects.GetShmemRoot()))
+		fmt.Printf("  %s memory at %s\n", markOK(), tildePath(projects.GetShmemRoot()))
 	} else {
-		fmt.Printf("  ✓ memory created at %s\n", tildePath(projects.GetShmemRoot()))
+		fmt.Printf("  %s memory created at %s\n", markOK(), tildePath(projects.GetShmemRoot()))
 	}
 
 	// 2. Agents.
@@ -163,19 +162,19 @@ func runInstall(opts installOpts) error {
 			continue
 		}
 		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
-			fmt.Printf("  ✗ %s: %v\n", h.label, err)
+			fmt.Printf("  %s %s: %v\n", markFail(), bold(h.label), err)
 			continue
 		}
-		fmt.Printf("  ✓ %s detected: %s\n", h.label, h.wiring)
+		fmt.Printf("  %s %s found: installed %s\n", markOK(), bold(h.label), h.wiring)
 		wired++
 	}
 	// Later runs connect agents installed after this one.
 	recordPresentAgents(opts.noImport)
 	if wired == 0 {
-		fmt.Println("  · no supported agents found (Claude Code, Codex, Gemini CLI, OpenCode).")
-		fmt.Println("    Install one and shmem connects it the next time it runs.")
+		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Gemini CLI, OpenCode).\n", markNote())
+		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
 	} else {
-		fmt.Println("    (new agent sessions capture automatically)")
+		fmt.Println(dim("    From now on, their sessions are saved to memory automatically."))
 	}
 
 	// 3. Past sessions.
@@ -185,7 +184,7 @@ func runInstall(opts installOpts) error {
 	}
 	factsAfter, _ := cheapFactCount()
 	if imported == 0 && factsAfter == 0 {
-		fmt.Println("  · no past sessions here. Used shmem elsewhere? shmem login")
+		fmt.Printf("  %s no past sessions here. Used shmem elsewhere? %s\n", markNote(), cyan("shmem login"))
 	}
 
 	// 4. An LLM to answer with.
@@ -193,26 +192,24 @@ func runInstall(opts installOpts) error {
 
 	telemetry.Activation(telemetry.MilestoneConfigured)
 
-	fmt.Println()
-	fmt.Println("Setup is done. Everything is local; there is")
-	fmt.Println("no account. From here:")
-	fmt.Println()
-	fmt.Println(`  shmem ask "what was I working on last week?"`)
+	var askNote string
 	switch {
 	case !haveLLM:
-		fmt.Println("      works once an LLM is set up (see above)")
+		askNote = "works once an LLM is set up (see above)"
 	case factsAfter > factsBefore && imported > 0:
-		fmt.Println("      it already remembers your imported sessions")
+		askNote = "it already remembers your imported sessions"
 	case factsAfter > 0:
-		fmt.Println("      it already remembers your past sessions")
+		askNote = "it already remembers your past sessions"
 	default:
-		fmt.Println("      after your next agent session")
+		askNote = "after your next agent session"
 	}
 	fmt.Println()
-	fmt.Println("  shmem login")
-	fmt.Println("      when you want this memory on your other")
-	fmt.Println("      machines, or shared with teammates.")
-	fmt.Println("      Memories stay local until then")
+	fmt.Printf("%s Everything is on this machine; there is no account.\n", bold("Setup is done."))
+	fmt.Println()
+	fmt.Println("  " + cyan(`shmem ask "what was I working on last week?"`))
+	fmt.Println(dim("      " + askNote))
+	fmt.Println("  " + cyan("shmem login"))
+	fmt.Println(dim("      to use this memory on your other machines or share it with teammates"))
 	return nil
 }
 
@@ -244,19 +241,19 @@ func runInstallImports() int {
 	}
 	sessions := 0
 	if len(auto) > 0 {
-		fmt.Println("  · importing past sessions")
+		fmt.Printf("  %s importing past sessions\n", markNote())
 		for _, p := range auto {
 			count := p.summary
 			if n := leadingInt(p.summary); n > 0 {
 				count = fmt.Sprint(n)
 			}
-			fmt.Printf("      %s (%s) … ", p.label, count)
+			fmt.Printf("      %s (%s) %s ", p.label, count, dim("…"))
 			before, _ := cheapFactCount()
 			start := time.Now()
 			err := quietly(importersByHint[p.hint])
 			after, _ := cheapFactCount()
 			if err != nil {
-				fmt.Printf("failed: %v\n", err)
+				fmt.Printf("%s %v\n", red("failed:"), err)
 				continue
 			}
 			n := after - before
@@ -264,17 +261,21 @@ func runInstallImports() int {
 			if n == 1 {
 				noun = "memory"
 			}
-			fmt.Printf("%d %s %s\n", n, noun, dimDuration(time.Since(start)))
+			line := fmt.Sprintf("%d %s", n, noun)
+			if d := dimDuration(time.Since(start)); d != "" {
+				line += " " + dim(d)
+			}
+			fmt.Println(line)
 			if n > 0 {
 				sessions += leadingInt(p.summary)
 			}
 		}
 		if sessions > 0 {
-			fmt.Printf("  ✓ imported %s\n", fmtCount(sessions, "past session"))
+			fmt.Printf("  %s imported %s\n", markOK(), fmtCount(sessions, "past session"))
 		}
 	}
 	for _, p := range manual {
-		fmt.Printf("  · also found %s (%s): %s\n", p.label, p.summary, p.hint)
+		fmt.Printf("  %s also found %s (%s): %s\n", markNote(), p.label, p.summary, cyan(p.hint))
 	}
 	return sessions
 }
@@ -286,43 +287,43 @@ func installProvider(explicit string) bool {
 	if explicit != "" && explicit != "auto" {
 		if explicit != "mock" {
 			if err := writeProviderEnv(explicit); err != nil {
-				fmt.Printf("  ✗ could not save provider: %v\n", err)
+				fmt.Printf("  %s could not save provider: %v\n", markFail(), err)
 				return false
 			}
 		}
 		_ = os.Setenv("SHMEM_QA_PROVIDER", explicit)
-		fmt.Printf("  ✓ answers via %s\n", explicit)
+		fmt.Printf("  %s answers via %s\n", markOK(), explicit)
 		return true
 	}
 
 	if p := os.Getenv("SHMEM_QA_PROVIDER"); p != "" {
-		fmt.Printf("  ✓ answers via %s (already configured)\n", qasetup.Label(p))
+		fmt.Printf("  %s answers via %s (already configured)\n", markOK(), qasetup.Label(p))
 		return true
 	}
 
 	choice := qasetup.Detect()
 	if choice.Provider == "" {
-		fmt.Println("  ! no LLM found for answering questions")
+		fmt.Printf("  %s no LLM found for answering questions\n", markWarn())
 		for _, ln := range strings.Split(llm.NoQAProviderHelp(tildePath(envFile)), "\n") {
 			if ln == "" {
 				fmt.Println()
 				continue
 			}
-			fmt.Println("    " + ln)
+			fmt.Println(dim("    " + ln))
 		}
 		return false
 	}
 	if err := qasetup.Save(choice); err != nil {
-		fmt.Printf("  ✗ could not save provider: %v\n", err)
+		fmt.Printf("  %s could not save provider: %v\n", markFail(), err)
 		return false
 	}
-	fmt.Printf("  ✓ answers via %s\n", choice.Via)
+	fmt.Printf("  %s answers via %s\n", markOK(), choice.Via)
 	if llm.IsAgentCLIProvider(choice.Provider) {
 		label := llm.AgentCLILabel(choice.Provider)
-		fmt.Printf("    No API key found, so shmem asks %s headlessly. Each\n", label)
-		fmt.Printf("    answer uses your %s plan and takes a few seconds. For\n", label)
-		fmt.Printf("    faster answers, add an API key to %s and run\n", tildePath(envFile))
-		fmt.Println("    shmem install --provider anthropic (or openai, gemini).")
+		fmt.Println(dim(fmt.Sprintf("    No API key found, so shmem asks %s headlessly. Each answer", label)))
+		fmt.Println(dim(fmt.Sprintf("    uses your %s plan and takes a few seconds. For faster", label)))
+		fmt.Println(dim(fmt.Sprintf("    answers, add an API key to %s and run", tildePath(envFile))))
+		fmt.Printf("    %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini)."))
 	}
 	return true
 }

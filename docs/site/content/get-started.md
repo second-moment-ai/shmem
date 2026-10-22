@@ -15,29 +15,24 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 It detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed), then runs `shmem install`, which sets everything up without asking any questions:
 
 ```
-Welcome to shmem, long-term memory for you
-and your agents.
+Welcome to shmem, long-term memory for you and your agents.
 
   ✓ memory created at ~/.shmem
-  ✓ Claude Code detected: capture hooks and a short recall note
-  ✓ Codex detected: capture hooks and a short recall note
-    (new agent sessions capture automatically)
+  ✓ Claude Code found: installed capture hooks and a recall note in CLAUDE.md
+  ✓ Codex found: installed capture hooks and a recall note in AGENTS.md
+    From now on, their sessions are saved to memory automatically.
   · importing past sessions
       Claude Code sessions (214) … 5210 memories (4s)
       Codex CLI rollouts (12) … 380 memories
   ✓ imported 226 past sessions
   ✓ answers via Anthropic (ANTHROPIC_API_KEY)
 
-Setup is done. Everything is local; there is
-no account. From here:
+Setup is done. Everything is on this machine; there is no account.
 
   shmem ask "what was I working on last week?"
       it already remembers your imported sessions
-
   shmem login
-      when you want this memory on your other
-      machines, or shared with teammates.
-      Memories stay local until then
+      to use this memory on your other machines or share it with teammates
 ```
 
 What `shmem install` does, in order:
