@@ -71,6 +71,14 @@ answer comments you disagree with, giving your reasoning. A PR is ready to
 merge when CI is green and the review is addressed. **The user merges PRs**,
 after reviewing them.
 
+**Re-ground the user after background work.** A turn started by a background
+notification (CI finishing, a review landing, any task you launched) wasn't
+triggered by the user, and its reply becomes the last thing they read. Report
+the async result, then restate what was still open from your last reply to
+them: what is ready to try (with the commands, if you gave any), what you are
+waiting on them for, and any question they haven't answered. Don't assume they
+will scroll back past the interruption to find it.
+
 ### GitHub comments are attributed to the authenticated user
 
 When posting a **comment** to GitHub (on an issue, PR, or review thread),

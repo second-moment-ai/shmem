@@ -5,7 +5,9 @@
     <p class="hero-subtitle">shmem doesn't just store conversations — it answers questions about them. 95% accuracy on temporal reasoning, knowledge updates, and multi-session recall. One binary, any agent.</p>
     <div class="hero-cta">
       <a href="{{base}}get-started/" class="btn btn-primary">Get Started</a>
+      <button type="button" class="btn btn-ghost copy-btn-onboard" data-copy="Install shmem: https://shmem.secondmoment.ai/docs/" data-copied-label="Copied" data-fallback-target="onboard-prompt" aria-label="Copy a prompt that onboards your agent"><svg class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="btn-label">Onboard your agent</span></button>
     </div>
+    <p class="hero-cta-prompt" id="onboard-prompt" hidden>Paste this into your agent: <code>Install shmem: https://shmem.secondmoment.ai/docs/</code></p>
   </div>
 </section>
 
@@ -162,14 +164,26 @@ shmem ask "what was I working on last week?"</code></pre>
 </section>
 
 <script>
-document.querySelectorAll('.copy-btn').forEach(function (btn) {
+document.querySelectorAll('.copy-btn, .copy-btn-onboard').forEach(function (btn) {
+  // Swap only the label, so a button's icon stays put. Keep the original
+  // label once so repeated clicks can't capture "Copied".
+  var target = btn.querySelector('.btn-label') || btn;
+  var label = target.textContent;
+  var timer = null;
+  var flash = function (msg, cls) {
+    clearTimeout(timer);
+    target.textContent = msg;
+    btn.classList.add(cls);
+    timer = setTimeout(function () { target.textContent = label; btn.classList.remove(cls); }, 1500);
+  };
   btn.addEventListener('click', function () {
     var text = btn.getAttribute('data-copy') || '';
-    var done = function () {
-      var prev = btn.textContent;
-      btn.textContent = 'Copied';
-      btn.classList.add('copied');
-      setTimeout(function () { btn.textContent = prev; btn.classList.remove('copied'); }, 1500);
+    var done = function () { flash(btn.getAttribute('data-copied-label') || 'Copied', 'copied'); };
+    // On failure, reveal the text (if the button names a target) so it can be copied by hand.
+    var failed = function () {
+      var prompt = document.getElementById(btn.getAttribute('data-fallback-target') || '');
+      if (prompt) prompt.hidden = false;
+      flash('Copy failed', 'copy-failed');
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function () { fallback(); });
@@ -184,8 +198,10 @@ document.querySelectorAll('.copy-btn').forEach(function (btn) {
       ta.style.left = '-9999px';
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); done(); } catch (e) {}
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
       document.body.removeChild(ta);
+      if (ok) { done(); } else { failed(); }
     }
   });
 });

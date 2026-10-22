@@ -1,0 +1,437 @@
+package staging
+
+import (
+	"database/sql"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+const twoShareRules = `rules:
+  - title: team
+    criteria: work on the storage layer
+    mode: share
+    target: team-notes
+  - title: bugs
+    criteria: storage-layer misbehavior someone complained about
+    mode: share
+    target: bug-reports
+`
+
+// spaceMembers counts how many of ids are members of project space.
+func spaceMembers(t *testing.T, dbPath, space string, ids []types.FactID) int {
+	t.Helper()
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	fs, _ := memDB.Store.AllByProject(space)
+	n := 0
+	for _, f := range fs {
+		for _, id := range ids {
+			if f.ID == id {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// wantBothTargets asserts that both targets received exactly the facts
+// at the given indices.
+func wantBothTargets(t *testing.T, dbPath string, ids []types.FactID, team, bugs []int) {
+	t.Helper()
+	pick := func(idx []int) []types.FactID {
+		var out []types.FactID
+		for _, i := range idx {
+			out = append(out, ids[i])
+		}
+		return out
+	}
+	if got := spaceMembers(t, dbPath, "team-notes", ids); got != len(team) || spaceMembers(t, dbPath, "team-notes", pick(team)) != len(team) {
+		t.Errorf("team-notes holds %d of the facts, want exactly %v", got, team)
+	}
+	if got := spaceMembers(t, dbPath, "bug-reports", ids); got != len(bugs) || spaceMembers(t, dbPath, "bug-reports", pick(bugs)) != len(bugs) {
+		t.Errorf("bug-reports holds %d of the facts, want exactly %v", got, bugs)
+	}
+}
+
+func autoSharedTargets(res ScanResult) map[string]int {
+	targets := map[string]int{}
+	for _, a := range res.AutoShared {
+		targets[a.Target]++
+	}
+	return targets
+}
+
+// One moment cited under two share rules aimed at different targets is
+// shared to both.
+func TestScanTwoShareRulesSameSpan(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false},
+	 {"title": "B", "summary": "s", "rule": "bugs", "fact_indices": [0, 1], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := autoSharedTargets(res); got["team-notes"] != 1 || got["bug-reports"] != 1 || len(res.Updated) != 0 {
+		t.Fatalf("want one auto-share per target and no merge: %+v", res)
+	}
+	wantBothTargets(t, dbPath, ids, []int{0, 1}, []int{0, 1})
+}
+
+// Overlapping spans under two targets: each target gets its own span,
+// and the first auto-shared item is never widened.
+func TestScanTwoShareRulesOverlappingSpan(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false},
+	 {"title": "B", "summary": "s", "rule": "bugs", "fact_indices": [1, 2], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := autoSharedTargets(res); got["team-notes"] != 1 || got["bug-reports"] != 1 || len(res.Updated) != 0 {
+		t.Fatalf("want one auto-share per target and no merge: %+v", res)
+	}
+	wantBothTargets(t, dbPath, ids, []int{0, 1}, []int{1, 2})
+	ib, _ := Open(root)
+	items, _ := ib.List(StatusAutoShared)
+	ib.Close()
+	for _, it := range items {
+		if len(it.SourceIDs) != 2 {
+			t.Errorf("auto-shared item %s (%s) widened to %d facts", it.ID, it.Target, len(it.SourceIDs))
+		}
+	}
+}
+
+// A later scan nominating an already-shared span under a rule aimed at
+// another target still shares it there.
+func TestScanTwoShareRulesSecondScan(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	l1 := scanLLM{nomination: `[{"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false}]`}
+	if _, err := Scan(root, dbPath, l1, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l2 := scanLLM{nomination: `[{"title": "B", "summary": "s", "rule": "bugs", "fact_indices": [0, 1], "distill": false}]`}
+	res, err := Scan(root, dbPath, l2, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := autoSharedTargets(res); got["bug-reports"] != 1 || len(got) != 1 {
+		t.Fatalf("second scan must share to bug-reports: %+v", res)
+	}
+	wantBothTargets(t, dbPath, ids, []int{0, 1}, []int{0, 1})
+
+	// A third scan re-citing the span under the first rule is a
+	// duplicate for that target.
+	res, err = Scan(root, dbPath, l1, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Empty() {
+		t.Fatalf("re-citing a span already shared to its target must be a no-op: %+v", res)
+	}
+}
+
+// Distilled nominations distill per target and share to both.
+func TestScanTwoShareRulesSameSpanDistilled(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": true},
+	 {"title": "B", "summary": "s", "rule": "bugs", "fact_indices": [0, 1], "distill": true}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := autoSharedTargets(res); got["team-notes"] != 1 || got["bug-reports"] != 1 {
+		t.Fatalf("want one distilled auto-share per target: %+v", res)
+	}
+	if res.AutoShared[0].FactIDs[0] == res.AutoShared[1].FactIDs[0] {
+		t.Errorf("each target must get its own distillation, both got %s", res.AutoShared[0].FactIDs[0])
+	}
+}
+
+// Two share rules aimed at the SAME target still share a moment once.
+func TestScanTwoShareRulesSameTargetSharesOnce(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, strings.ReplaceAll(twoShareRules, "bug-reports", "team-notes"))
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false},
+	 {"title": "B", "summary": "s", "rule": "bugs", "fact_indices": [0, 1], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 1 || len(res.Nominations) != 0 || len(res.Blocked) != 0 {
+		t.Fatalf("want exactly one share: %+v", res)
+	}
+	if got := spaceMembers(t, dbPath, "team-notes", ids); got != 2 {
+		t.Errorf("team-notes holds %d facts, want 2", got)
+	}
+}
+
+// A single rule behaves as before: overlapping nominations merge into
+// one staged item, and re-scans produce no duplicates.
+func TestScanSingleRuleNoDuplicates(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: team\n    criteria: work on the storage layer\n    target: team-notes\n")
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false},
+	 {"title": "A2", "summary": "s", "rule": "team", "fact_indices": [1, 2], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || len(res.Updated) != 1 || res.Updated[0].Facts != 3 {
+		t.Fatalf("overlapping nominations under one rule must merge: %+v", res)
+	}
+	res, err = Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 0 {
+		t.Fatalf("re-scan must not duplicate: %+v", res)
+	}
+	ib, _ := Open(root)
+	all, _ := ib.List("")
+	ib.Close()
+	if len(all) != 1 || len(all[0].SourceIDs) != 3 || all[0].Target != "team-notes" {
+		t.Fatalf("want one staged item over all three facts: %+v", all)
+	}
+
+	// The same holds for a share rule: a re-scan shares nothing new.
+	root, dbPath = scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: team\n    criteria: work on the storage layer\n    mode: share\n    target: team-notes\n")
+	one := scanLLM{nomination: `[{"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false}]`}
+	for i := 0; i < 2; i++ {
+		res, err = Scan(root, dbPath, one, time.Now().Add(-2*time.Hour), "", "dan", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := 1 - i; len(res.AutoShared) != want || len(res.Nominations) != 0 || len(res.Blocked) != 0 {
+			t.Fatalf("scan %d: want %d auto-share(s): %+v", i+1, want, res)
+		}
+	}
+}
+
+// Overlapping spans under one share rule: the second shares only the
+// facts the first didn't, instead of being blocked by the overlap.
+func TestScanSameTargetOverlapSharesDelta(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: team\n    criteria: work on the storage layer\n    mode: share\n    target: team-notes\n")
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false},
+	 {"title": "A2", "summary": "s", "rule": "team", "fact_indices": [1, 2], "distill": false}]`}
+	for i := 0; i < 2; i++ {
+		res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := 2 * (1 - i); len(res.AutoShared) != want || len(res.Blocked) != 0 || len(res.Nominations) != 0 {
+			t.Fatalf("scan %d: want %d auto-shares and nothing blocked: %+v", i+1, want, res)
+		}
+	}
+	if got := spaceMembers(t, dbPath, "team-notes", ids); got != 3 {
+		t.Errorf("team-notes holds %d of the facts, want all 3", got)
+	}
+	ib, _ := Open(root)
+	items, _ := ib.List(StatusAutoShared)
+	ib.Close()
+	spans := map[int]int{}
+	for _, it := range items {
+		spans[len(it.SourceIDs)]++
+	}
+	if len(items) != 2 || spans[2] != 1 || spans[1] != 1 {
+		t.Fatalf("want a 2-fact share and a 1-fact delta share: %+v", items)
+	}
+}
+
+// The evaluator sees each rule's target and each coverage entry's
+// target, so "already captured" can be judged per target.
+func TestEvaluatePromptLabelsTargets(t *testing.T) {
+	var prompt string
+	l := promptLLM{out: "[]", prompt: &prompt}
+	cfg := RulesConfig{Rules: []Rule{
+		{Title: "bugs", Criteria: "storage misbehavior", Target: "bug-reports"},
+		{Title: "team", Criteria: "storage work", Mode: ModeShare}, // shares to the default target
+		{Title: "ideas", Criteria: "loose ideas"},                  // draft, unaimed
+	}}
+	pending := []Item{{Title: "Pending moment", Target: "team-notes"}}
+	if _, err := Evaluate(l, testFacts(1), cfg.aimedRulesFor(""), nil, coverageTitles(pending, nil)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"- bugs: storage misbehavior (target: bug-reports)",
+		"- team: storage work (target: team-memories)",
+		"- ideas: loose ideas\n",
+		"- Pending moment (nominated for team-notes)",
+		"one nomination per such target",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+}
+
+type promptLLM struct {
+	scriptedLLM
+	out    string
+	prompt *string
+}
+
+func (p promptLLM) Generate(prompt string) (string, error) {
+	*p.prompt = prompt
+	return p.out, nil
+}
+
+// A v1 store (span-only unique index) migrates to per-target span
+// uniqueness, keeping its rows.
+func TestStagingMigratesSpanIndexPerTarget(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.Add(Item{Title: "old", SourceIDs: []string{"f1", "f2"}, Target: "team-notes"}); !ok || err != nil {
+		t.Fatalf("seed add: %v %v", ok, err)
+	}
+	d.Close()
+
+	// Rewind to the v1 shape.
+	conn, err := sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DROP INDEX idx_items_span_target`,
+		`CREATE UNIQUE INDEX idx_items_span ON items(span_hash)`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := conn.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn.Close()
+
+	d, err = Open(root)
+	if err != nil {
+		t.Fatalf("migrating open: %v", err)
+	}
+	defer d.Close()
+	if all, _ := d.List(""); len(all) != 1 {
+		t.Fatalf("migration lost rows: %+v", all)
+	}
+	if ok, err := d.Add(Item{Title: "other target", SourceIDs: []string{"f2", "f1"}, Target: "bug-reports"}); !ok || err != nil {
+		t.Errorf("same span, other target must be accepted: %v %v", ok, err)
+	}
+	if ok, err := d.Add(Item{Title: "dup", SourceIDs: []string{"f1", "f2"}, Target: "team-notes"}); ok || err != nil {
+		t.Errorf("same span, same target must be refused as a duplicate: %v %v", ok, err)
+	}
+}
+
+// Sharing a span member to one target resolves only that target's
+// nomination; the other target's stays staged.
+func TestResolveNominationByFactIsPerTarget(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"team-notes", "bug-reports"} {
+		if ok, err := ib.Add(Item{Title: target, SourceIDs: []string{"f1", "f2"}, Target: target}); !ok || err != nil {
+			t.Fatalf("add %s: %v %v", target, ok, err)
+		}
+	}
+	ib.Close()
+
+	ResolveNomination(root, "f1", "bug-reports")
+
+	ib, _ = Open(root)
+	defer ib.Close()
+	all, _ := ib.List("")
+	for _, it := range all {
+		want := StatusStaged
+		if it.Target == "bug-reports" {
+			want = StatusShared
+		}
+		if it.Status != want {
+			t.Errorf("%s nomination is %s, want %s", it.Target, it.Status, want)
+		}
+	}
+}
+
+// A span already shared as an unaimed nomination is not re-nominated
+// for a target, even when the ledger can't tie the share to its facts
+// (a hand-edited share ships a fact with no provenance).
+func TestScanSkipsSpanSettledUnaimed(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	ib, _ := Open(root)
+	it := Item{ID: NewID(), Title: "earlier", SourceIDs: []string{string(ids[0]), string(ids[1])}}
+	ib.Add(it)
+	ib.SetStatus(it.ID, StatusShared, "")
+	ib.Close()
+
+	l := scanLLM{nomination: `[{"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Empty() {
+		t.Fatalf("a settled span must not be re-shared: %+v", res)
+	}
+}
+
+// An aimed nomination overlapping an unaimed staged one merges into it,
+// as before, rather than staging the facts twice.
+func TestScanAimedMergesIntoUnaimed(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: team\n    criteria: work on the storage layer\n    target: team-notes\n")
+	l := scanLLM{nomination: `[
+	 {"title": "A", "summary": "s", "rule": "default", "fact_indices": [0, 1], "distill": false},
+	 {"title": "B", "summary": "s", "rule": "team", "fact_indices": [1, 2], "distill": false}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || len(res.Updated) != 1 || res.Updated[0].Facts != 3 {
+		t.Fatalf("want one nomination grown to three facts: %+v", res)
+	}
+}
+
+// Control: the publisher itself allows the same facts in two targets.
+func TestPublisherSharesSameFactsToTwoTargets(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 2)
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan", ActorAgent: "test"}
+	s := []string{string(ids[0]), string(ids[1])}
+	if _, err := pub.Share(s, "team-notes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pub.Share(s, "bug-reports"); err != nil {
+		t.Fatal(err)
+	}
+	wantBothTargets(t, dbPath, ids, []int{0, 1}, []int{0, 1})
+}

@@ -82,7 +82,11 @@ func Path(root string) string { return filepath.Join(root, "staging.db") }
 // once a store is stamped vN, no shmem older than vN opens it. Stamped
 // from the first release (mirroring the fact store and the shares ledger)
 // so the gate exists before the first non-additive migration needs it.
-const CurrentSchemaVersion = 1
+//
+// v2: span uniqueness is per target — the same span may be staged once
+// per target (see idx_items_span_target). An older binary's DDL would
+// recreate the span-only unique index, which fails on such a store.
+const CurrentSchemaVersion = 2
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {
@@ -118,6 +122,16 @@ func Open(root string) (*DB, error) {
 		return nil, fmt.Errorf("init staging schema: %w", err)
 	}
 
+	// v2: drop the span-only unique index the schema above replaced with
+	// a (span, target) one. Existing rows are unique on span alone, so
+	// they are already unique per target; no row changes.
+	if onDisk < 2 {
+		if _, err := d.Exec(`DROP INDEX IF EXISTS idx_items_span`); err != nil {
+			d.Close()
+			return nil, fmt.Errorf("migrate staging span index: %w", err)
+		}
+	}
+
 	// Stamp only when it changed: PRAGMA user_version = N is a real write
 	// (it bumps data_version), so a store already at the current version
 	// is left untouched. A fresh store reads 0 and gets stamped here.
@@ -142,13 +156,13 @@ CREATE TABLE IF NOT EXISTS items (
 	rule       TEXT NOT NULL DEFAULT '',
 	project    TEXT NOT NULL DEFAULT '',
 	source_ids TEXT NOT NULL DEFAULT '', -- JSON array
-	span_hash  TEXT NOT NULL,            -- dedup: hash of the sorted source set
+	span_hash  TEXT NOT NULL,            -- dedup (with target): hash of the sorted source set
 	status     TEXT NOT NULL DEFAULT 'staged',
 	memory_id  TEXT NOT NULL DEFAULT '', -- the distilled fact id ("" = span nomination)
 	note       TEXT NOT NULL DEFAULT '',
 	target     TEXT NOT NULL DEFAULT ''  -- pre-aimed target project from the matched rule
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span ON items(span_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
 `
 
@@ -183,7 +197,7 @@ func spanHash(sourceIDs []string) string {
 }
 
 // Add inserts a recommendation. Returns (false, nil) when an item with
-// the same fact span already exists (idempotent refresh).
+// the same fact span and target already exists (idempotent refresh).
 func (d *DB) Add(it Item) (bool, error) {
 	if it.ID == "" {
 		it.ID = NewID()
