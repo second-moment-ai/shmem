@@ -1842,6 +1842,17 @@ func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *a
 	return v, accounts, nil
 }
 
+// pingLatest is the release lookup /v1/ping answers with, or nil when
+// the operator has turned version checks off (SHMEM_NO_UPDATE_CHECK, or
+// telemetry off). A server told not to phone home must not fetch from
+// GitHub on behalf of an anonymous request either.
+func pingLatest() ping.Latest {
+	if !update.Allowed() {
+		return nil
+	}
+	return update.FetchLatestVersion
+}
+
 // withAuthRoutes wraps h in a mux that also serves the unauthenticated
 // endpoints, GET /health for external monitors and POST /v1/ping for
 // opted-in clients reporting usage, and the auth endpoints in routes
@@ -1865,7 +1876,7 @@ func withAuthRoutes(h http.Handler, version string, routes map[string]http.Handl
 		}
 		json.NewEncoder(w).Encode(health)
 	})
-	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(update.FetchLatestVersion))
+	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(pingLatest()))
 	for pattern, rh := range routes {
 		mux.Handle(pattern, rh)
 	}

@@ -62,3 +62,17 @@ func TestUpdateNotice(t *testing.T) {
 		}
 	})
 }
+
+func TestPingLatestHonorsUpdateCheckOptOut(t *testing.T) {
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
+	if pingLatest() != nil {
+		t.Error("pingLatest() is set with SHMEM_NO_UPDATE_CHECK=1; /v1/ping would still fetch from GitHub")
+	}
+}
+
+func TestPingLatestHonorsTelemetryOff(t *testing.T) {
+	t.Setenv("SHMEM_TELEMETRY", "off")
+	if pingLatest() != nil {
+		t.Error("pingLatest() is set with SHMEM_TELEMETRY=off; /v1/ping would still fetch from GitHub")
+	}
+}
