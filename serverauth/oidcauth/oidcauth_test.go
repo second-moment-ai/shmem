@@ -225,6 +225,13 @@ func TestConfigFromEnv(t *testing.T) {
 	if !ok || cfg.Issuer != "https://issuer.example.com" || cfg.Resource != "https://m.example.com/mcp" {
 		t.Errorf("ConfigFromEnv = %+v, %v", cfg, ok)
 	}
+	if cfg.AllowedDomains != nil {
+		t.Errorf("AllowedDomains = %q with SHMEM_OAUTH_ALLOWED_DOMAINS unset, want nil", cfg.AllowedDomains)
+	}
+	t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", "example.com, corp.example.org")
+	if cfg, _ := ConfigFromEnv(); len(cfg.AllowedDomains) != 2 {
+		t.Errorf("AllowedDomains = %q, want two domains", cfg.AllowedDomains)
+	}
 }
 
 func TestPublicMCPURL(t *testing.T) {
@@ -301,5 +308,68 @@ func TestVerify_EmailVerifiedRequired(t *testing.T) {
 	}))
 	if err != nil || id.User != "acct:y@example.com" {
 		t.Errorf("userinfo confirming the token's email: id %+v, err %v", id, err)
+	}
+}
+
+func TestVerify_AllowedDomains(t *testing.T) {
+	idp := oidctest.New(t)
+	idp.SetUserinfo(map[string]any{"sub": "user_ui", "email": "dana@Other.example", "email_verified": true})
+	accts := &fakeAccounts{}
+	v, err := New(context.Background(), Config{
+		Issuer:         idp.URL,
+		Resource:       testAud,
+		AllowedDomains: []string{"example.com", "corp.example.org"},
+	}, accts)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for email, want := range map[string]bool{
+		"alice@example.com":         true,
+		"bob@EXAMPLE.com":           true,
+		"carol@corp.example.org":    true,
+		"mallory@other.example":     false,
+		"eve@sub.example.com":       false, // exact domain only
+		"trent@example.com.evil.io": false,
+	} {
+		_, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
+			"sub": "u", "aud": testAud, "email": email, "email_verified": true,
+		}))
+		if want && err != nil {
+			t.Errorf("%s: Verify: %v, want accepted", email, err)
+		}
+		if !want && !errors.Is(err, serverauth.ErrInvalidToken) {
+			t.Errorf("%s: err = %v, want ErrInvalidToken", email, err)
+		}
+	}
+
+	// The email can come from userinfo; the domain is checked there too.
+	if _, err := v.Verify(context.Background(), idp.Token(t, map[string]any{"sub": "user_ui", "aud": testAud})); !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("userinfo email outside the allowed domains: err = %v, want ErrInvalidToken", err)
+	}
+	for _, seen := range accts.seen {
+		if !strings.HasSuffix(strings.ToLower(seen), "@example.com") && !strings.HasSuffix(seen, "@corp.example.org") {
+			t.Errorf("disallowed email reached Accounts: %s", seen)
+		}
+	}
+}
+
+func TestNew_RejectsMalformedAllowedDomains(t *testing.T) {
+	idp := oidctest.New(t)
+	for _, d := range []string{"alice@example.com", "https://example.com", "localhost", "Example.com"} {
+		if _, err := New(context.Background(), Config{Issuer: idp.URL, Resource: testAud, AllowedDomains: []string{d}}, &fakeAccounts{}); err == nil {
+			t.Errorf("AllowedDomains %q: New succeeded, want error", d)
+		}
+	}
+}
+
+func TestParseDomains(t *testing.T) {
+	got := ParseDomains(" Example.com, @corp.example.org  other.example,,")
+	want := []string{"example.com", "corp.example.org", "other.example"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("ParseDomains = %q, want %q", got, want)
+	}
+	if ParseDomains("") != nil {
+		t.Error("ParseDomains(\"\") is non-nil, which would restrict sign-in to no domain")
 	}
 }

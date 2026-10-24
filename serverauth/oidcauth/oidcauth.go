@@ -14,7 +14,8 @@
 //
 // The email comes from the token's email claim when present, else
 // from the issuer's userinfo endpoint (cached briefly). An email the
-// provider marks unverified is refused.
+// provider marks unverified is refused, as is one outside
+// AllowedDomains when that is set.
 package oidcauth
 
 import (
@@ -25,9 +26,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -51,6 +54,12 @@ type Config struct {
 	// Provider adapts sign-in to the identity provider's quirks. Nil
 	// means Standard.
 	Provider Provider
+	// AllowedDomains, when non-empty, limits sign-in to verified emails
+	// at these domains (SHMEM_OAUTH_ALLOWED_DOMAINS), lowercase. An
+	// issuer can vouch for people this server isn't meant for: one that
+	// serves several organizations, or one with open sign-up. Only an
+	// exact domain matches; list subdomains separately.
+	AllowedDomains []string
 }
 
 func (c Config) provider() Provider {
@@ -66,7 +75,21 @@ func (c Config) provider() Provider {
 func ConfigFromEnv() (cfg Config, ok bool) {
 	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
 	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
+	cfg.AllowedDomains = ParseDomains(os.Getenv("SHMEM_OAUTH_ALLOWED_DOMAINS"))
 	return cfg, cfg.Issuer != ""
+}
+
+// ParseDomains splits a comma- or space-separated domain list, as in
+// SHMEM_OAUTH_ALLOWED_DOMAINS, into lowercase domains. A leading "@"
+// is dropped, so "@example.com" and "example.com" mean the same.
+func ParseDomains(s string) []string {
+	var out []string
+	for _, d := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if d = strings.ToLower(strings.TrimPrefix(d, "@")); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // PublicMCPURL turns SHMEM_SERVER_DOMAIN into the server's MCP URL:
@@ -96,6 +119,11 @@ func (c Config) validate() error {
 	}
 	if _, err := metadataURL(c.Resource); err != nil {
 		return err
+	}
+	for _, d := range c.AllowedDomains {
+		if d != strings.ToLower(d) || strings.ContainsAny(d, "@/: ") || !strings.Contains(d, ".") {
+			return fmt.Errorf("oidc: SHMEM_OAUTH_ALLOWED_DOMAINS: %q is not a lowercase domain like example.com", d)
+		}
 	}
 	return nil
 }
@@ -161,6 +189,10 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 	email, err := v.email(ctx, tok, token)
 	if err != nil {
 		return serverauth.Identity{}, err
+	}
+	if !v.domainAllowed(email) {
+		_, domain, _ := strings.Cut(email, "@")
+		return serverauth.Identity{}, fmt.Errorf("%w: sub %s: email domain %s is not allowed on this server", serverauth.ErrInvalidToken, tok.Subject, domain)
 	}
 	id, err := v.accounts.Resolve(ctx, email)
 	if err != nil {
@@ -230,6 +262,16 @@ func (v *Verifier) audienceOK(aud []string) bool {
 		}
 	}
 	return false
+}
+
+// domainAllowed reports whether a verified email may sign in here: any
+// may when AllowedDomains is empty.
+func (v *Verifier) domainAllowed(email string) bool {
+	if len(v.cfg.AllowedDomains) == 0 {
+		return true
+	}
+	_, domain, _ := strings.Cut(email, "@")
+	return slices.Contains(v.cfg.AllowedDomains, strings.ToLower(domain))
 }
 
 // emailClaims are the claims read from either the access token or the

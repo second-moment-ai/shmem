@@ -261,6 +261,7 @@ API keys go in `~/.shmem/.env` (loaded by both `shmem` and `shmem-mcp` on startu
 | `SHMEM_CALLER_AGENT` | Caller identity: agent (e.g., "claude-code"). Stamped on facts. Set per tool (an MCP `env` block, a hook's `--caller-agent`), not in `~/.shmem/.env`, where the old `claude-code` default is ignored. Unset, the CLI uses the agent running it (Claude Code, Codex) or `cli`, and `shmem-mcp` uses the client's handshake name. | detected |
 | `SHMEM_OAUTH_ISSUER` | Per-user OIDC login on HTTP transports (`serverauth/oidcauth`); accounts provisioned on first login into `<root>/auth.db` | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host; MCP is at `https://<host>/mcp`, which OIDC tokens must be issued for. Required with an issuer | — |
+| `SHMEM_OAUTH_ALLOWED_DOMAINS` | Comma-separated email domains allowed to sign in over OIDC (exact match). Unset → any verified email the issuer vouches for | — |
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports; use `<root>/keys.json`. Unauthenticated if no auth is configured | — |
 
 **Author stamp vs. account identity.** `SHMEM_CALLER_USER` is the *author
