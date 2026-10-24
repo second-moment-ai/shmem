@@ -75,7 +75,15 @@ func (c Config) provider() Provider {
 func ConfigFromEnv() (cfg Config, ok bool) {
 	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
 	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
-	cfg.AllowedDomains = ParseDomains(os.Getenv("SHMEM_OAUTH_ALLOWED_DOMAINS"))
+	if raw, set := os.LookupEnv("SHMEM_OAUTH_ALLOWED_DOMAINS"); set {
+		cfg.AllowedDomains = ParseDomains(raw)
+		if cfg.AllowedDomains == nil {
+			// Set but naming no domain (an empty template variable, a
+			// stray ","). Dropping it would lift the limit the operator
+			// asked for, so keep the raw value for validate to refuse.
+			cfg.AllowedDomains = []string{strings.TrimSpace(raw)}
+		}
+	}
 	return cfg, cfg.Issuer != ""
 }
 
@@ -121,11 +129,26 @@ func (c Config) validate() error {
 		return err
 	}
 	for _, d := range c.AllowedDomains {
-		if d != strings.ToLower(d) || strings.ContainsAny(d, "@/: ") || !strings.Contains(d, ".") {
-			return fmt.Errorf("oidc: SHMEM_OAUTH_ALLOWED_DOMAINS: %q is not a lowercase domain like example.com", d)
+		if !isDomain(d) {
+			return fmt.Errorf("oidc: SHMEM_OAUTH_ALLOWED_DOMAINS: %q is not a lowercase domain like example.com (no wildcards)", d)
 		}
 	}
 	return nil
+}
+
+// isDomain reports whether d is a lowercase hostname with at least two
+// labels, each non-empty and made of a-z, 0-9 and "-".
+func isDomain(d string) bool {
+	labels := strings.Split(d, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || strings.Trim(l, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // Accounts maps a verified email to a shmem identity, provisioning an

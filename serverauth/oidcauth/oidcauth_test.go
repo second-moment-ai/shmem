@@ -232,6 +232,15 @@ func TestConfigFromEnv(t *testing.T) {
 	if cfg, _ := ConfigFromEnv(); len(cfg.AllowedDomains) != 2 {
 		t.Errorf("AllowedDomains = %q, want two domains", cfg.AllowedDomains)
 	}
+	// Set but naming no domain must not lift the limit: validation
+	// refuses it rather than letting every email in.
+	for _, raw := range []string{"", " ", ",", "@"} {
+		t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", raw)
+		cfg, _ := ConfigFromEnv()
+		if err := cfg.validate(); err == nil {
+			t.Errorf("SHMEM_OAUTH_ALLOWED_DOMAINS=%q validated; want an error, not an unrestricted server", raw)
+		}
+	}
 }
 
 func TestPublicMCPURL(t *testing.T) {
@@ -356,7 +365,7 @@ func TestVerify_AllowedDomains(t *testing.T) {
 
 func TestNew_RejectsMalformedAllowedDomains(t *testing.T) {
 	idp := oidctest.New(t)
-	for _, d := range []string{"alice@example.com", "https://example.com", "localhost", "Example.com"} {
+	for _, d := range []string{"alice@example.com", "https://example.com", "localhost", "Example.com", "*.example.com", ".example.com", "example..com", "example.com.", ""} {
 		if _, err := New(context.Background(), Config{Issuer: idp.URL, Resource: testAud, AllowedDomains: []string{d}}, &fakeAccounts{}); err == nil {
 			t.Errorf("AllowedDomains %q: New succeeded, want error", d)
 		}
