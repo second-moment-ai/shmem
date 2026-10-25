@@ -232,6 +232,14 @@ func TestConfigFromEnv(t *testing.T) {
 	if cfg, _ := ConfigFromEnv(); len(cfg.AllowedDomains) != 2 {
 		t.Errorf("AllowedDomains = %q, want two domains", cfg.AllowedDomains)
 	}
+	t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", " * ")
+	if cfg, _ := ConfigFromEnv(); cfg.AllowedDomains != nil || cfg.validate() != nil {
+		t.Errorf("SHMEM_OAUTH_ALLOWED_DOMAINS=* gave %q, %v; want any domain", cfg.AllowedDomains, cfg.validate())
+	}
+	t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", "*, example.com")
+	if cfg, _ := ConfigFromEnv(); cfg.validate() == nil {
+		t.Error("SHMEM_OAUTH_ALLOWED_DOMAINS=\"*, example.com\" validated; * only means any on its own")
+	}
 	// Set but naming no domain must not lift the limit: validation
 	// refuses it rather than letting every email in.
 	for _, raw := range []string{"", " ", ",", "@"} {

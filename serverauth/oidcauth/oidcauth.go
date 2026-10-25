@@ -75,7 +75,7 @@ func (c Config) provider() Provider {
 func ConfigFromEnv() (cfg Config, ok bool) {
 	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
 	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
-	if raw, set := os.LookupEnv("SHMEM_OAUTH_ALLOWED_DOMAINS"); set {
+	if raw, set := os.LookupEnv("SHMEM_OAUTH_ALLOWED_DOMAINS"); set && strings.TrimSpace(raw) != AnyDomain {
 		cfg.AllowedDomains = ParseDomains(raw)
 		if cfg.AllowedDomains == nil {
 			// Set but naming no domain (an empty template variable, a
@@ -86,6 +86,11 @@ func ConfigFromEnv() (cfg Config, ok bool) {
 	}
 	return cfg, cfg.Issuer != ""
 }
+
+// AnyDomain, as the whole of SHMEM_OAUTH_ALLOWED_DOMAINS, allows every
+// verified email: the same as leaving it unset, but said on purpose, for
+// builds that require the variable to be set.
+const AnyDomain = "*"
 
 // ParseDomains splits a comma- or space-separated domain list, as in
 // SHMEM_OAUTH_ALLOWED_DOMAINS, into lowercase domains. A leading "@"
