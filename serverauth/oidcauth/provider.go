@@ -31,6 +31,16 @@ type Provider interface {
 	EndSession(ctx context.Context, c Claims) error
 }
 
+// TokenChecker is an optional Provider method set. A Provider that
+// implements it is asked about every token that passes the standard
+// checks, before the caller's account is resolved, and refuses one by
+// returning an error: a token for an organization this server doesn't
+// serve, say, or one whose holder has since lost access. Logout doesn't
+// consult it, so a refused token can still end its session.
+type TokenChecker interface {
+	CheckToken(c Claims) error
+}
+
 // ErrNotSupported is EndSession's answer when the identity provider
 // can't end a session on the server's request.
 var ErrNotSupported = errors.New("not supported by this identity provider")
@@ -41,6 +51,7 @@ type Claims struct {
 	Audience  []string
 	ClientID  string // client_id: the client the token was issued to
 	SessionID string // sid: the provider's sign-in session
+	OrgID     string // org_id: the organization signed in to, where the provider has them
 }
 
 // Standard is the Provider for an identity provider that follows the

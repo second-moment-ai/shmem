@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -131,3 +132,66 @@ func TestClientMetadataDocument(t *testing.T) {
 		t.Errorf("client metadata = %+v", doc)
 	}
 }
+
+// orgOnly is a Provider that serves one organization, refusing tokens
+// for any other or for none.
+type orgOnly struct {
+	Standard
+	org string
+}
+
+func (o orgOnly) CheckToken(c Claims) error {
+	if c.OrgID != o.org {
+		return fmt.Errorf("organization %q is not %q", c.OrgID, o.org)
+	}
+	return nil
+}
+
+func TestProvider_CheckToken(t *testing.T) {
+	idp := oidctest.New(t)
+	accts := &fakeAccounts{}
+	v, err := New(context.Background(), Config{Issuer: idp.URL, Resource: testAud, Provider: orgOnly{org: "org_a"}}, accts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := func(claims map[string]any) string {
+		base := map[string]any{"sub": "u", "aud": testAud, "email": "x@example.com", "email_verified": true}
+		for k, val := range claims {
+			base[k] = val
+		}
+		return idp.Token(t, base)
+	}
+	if _, err := v.Verify(context.Background(), tok(map[string]any{"org_id": "org_a"})); err != nil {
+		t.Errorf("token for the served organization: %v", err)
+	}
+	for name, claims := range map[string]map[string]any{
+		"other organization": {"org_id": "org_b"},
+		"no organization":    {},
+	} {
+		if _, err := v.Verify(context.Background(), tok(claims)); !errors.Is(err, serverauth.ErrInvalidToken) {
+			t.Errorf("%s: err = %v, want ErrInvalidToken", name, err)
+		}
+	}
+	if len(accts.seen) != 1 {
+		t.Errorf("Accounts saw %v; refused tokens must not reach it", accts.seen)
+	}
+
+	// Logout ignores the check: a refused token can still end its session.
+	q := &orgQuirky{quirky: &quirky{}, org: "org_a"}
+	lv := newWithProvider(t, idp, q)
+	req := httptest.NewRequest(http.MethodPost, LogoutPath, nil)
+	req.Header.Set("Authorization", "Bearer "+tok(map[string]any{"org_id": "org_b", "sid": "session-2"}))
+	rec := httptest.NewRecorder()
+	lv.LogoutHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || len(q.ended) != 1 {
+		t.Errorf("logout with a refused token: %d, ended %v; want 204 and the session ended", rec.Code, q.ended)
+	}
+}
+
+// orgQuirky is quirky, serving one organization.
+type orgQuirky struct {
+	*quirky
+	org string
+}
+
+func (o *orgQuirky) CheckToken(c Claims) error { return orgOnly{org: o.org}.CheckToken(c) }
