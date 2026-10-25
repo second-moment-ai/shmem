@@ -273,12 +273,16 @@ func claimsOf(tok *oidc.IDToken) (Claims, error) {
 	var extra struct {
 		ClientID  string `json:"client_id"`
 		SessionID string `json:"sid"`
-		OrgID     string `json:"org_id"`
+		// Raw, so an issuer whose org_id isn't a string fails no token:
+		// only a Provider that reads OrgID can care what it holds.
+		OrgID json.RawMessage `json:"org_id"`
 	}
 	if err := tok.Claims(&extra); err != nil {
 		return Claims{}, err
 	}
-	return Claims{Subject: tok.Subject, Audience: tok.Audience, ClientID: extra.ClientID, SessionID: extra.SessionID, OrgID: extra.OrgID}, nil
+	var org string
+	_ = json.Unmarshal(extra.OrgID, &org)
+	return Claims{Subject: tok.Subject, Audience: tok.Audience, ClientID: extra.ClientID, SessionID: extra.SessionID, OrgID: org}, nil
 }
 
 // bearer returns the request's bearer token.

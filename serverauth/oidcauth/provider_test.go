@@ -176,6 +176,15 @@ func TestProvider_CheckToken(t *testing.T) {
 		t.Errorf("Accounts saw %v; refused tokens must not reach it", accts.seen)
 	}
 
+	// An org_id that isn't a string reads as none; it doesn't break the
+	// token for providers that never look at it.
+	if _, err := newWithProvider(t, idp, nil).Verify(context.Background(), tok(map[string]any{"org_id": 42})); err != nil {
+		t.Errorf("non-string org_id with the standard provider: %v", err)
+	}
+	if _, err := v.Verify(context.Background(), tok(map[string]any{"org_id": map[string]any{"id": "org_a"}})); !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("non-string org_id with an organization required: err = %v, want ErrInvalidToken", err)
+	}
+
 	// Logout ignores the check: a refused token can still end its session.
 	q := &orgQuirky{quirky: &quirky{}, org: "org_a"}
 	lv := newWithProvider(t, idp, q)
