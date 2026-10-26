@@ -1,0 +1,48 @@
+# Codex project config: the MCP server and sandbox that .mcp.json and
+# .claude/settings.json give Claude Code. Codex loads it only for a trusted
+# checkout (docs/agents.md). scripts/check-harness-config.py fails CI when the
+# two drift apart.
+
+# The guide is AGENTS.md alone; the default 32 KiB budget silently truncates.
+project_doc_max_bytes = 65536
+
+default_permissions = "shmem-repo"
+
+[features]
+network_proxy = true
+
+[mcp_servers.shmem]
+command = "shmem-mcp"
+
+[mcp_servers.shmem.env]
+SHMEM_PROJECT = "shmem"
+SHMEM_CALLER_AGENT = "codex-cli"
+SHMEM_QA_PROVIDER = "anthropic"
+SHMEM_QA_MODEL = "claude-haiku-4-5-20251001"
+
+[permissions.shmem-repo]
+extends = ":workspace"
+
+[permissions.shmem-repo.filesystem]
+"~/Library/Caches/go-build" = "write"
+"~/.cache/go-build" = "write"
+"~/go/pkg/mod" = "write"
+"~/repos/shmem-worktrees" = "write"
+"~/.shmem" = "write"
+
+[permissions.shmem-repo.network]
+enabled = true
+allow_local_binding = true
+
+[permissions.shmem-repo.network.domains]
+"github.com" = "allow"
+"*.github.com" = "allow"
+"*.githubusercontent.com" = "allow"
+"shmem.secondmoment.ai" = "allow"
+"api.anthropic.com" = "allow"
+"api.openai.com" = "allow"
+"generativelanguage.googleapis.com" = "allow"
+"openrouter.ai" = "allow"
+"proxy.golang.org" = "allow"
+"sum.golang.org" = "allow"
+"*.amazonaws.com" = "allow"

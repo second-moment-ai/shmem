@@ -129,6 +129,9 @@ jobs:
             echo "Skill found: ${dir}SKILL.md"
           done
 
+      - name: Agent harness configs agree
+        run: python3 scripts/check-harness-config.py
+
   public-snapshot:
     # Only meaningful in the service repo, which still CONTAINS the closed
     # set. In the public repo that set is already absent, so every exclude

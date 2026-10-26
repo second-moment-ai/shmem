@@ -49,6 +49,34 @@ reporting.
   membership and per-project permissions.
 - **Error messages may contain prompt or fact text.** Errors go to stderr, not
   to end users in normal operation.
+- **Telemetry reports are forgeable.** Anyone can POST a plausible heartbeat to
+  `/v1/ping`, so the numbers downstream are only as trustworthy as any
+  unauthenticated submission. The alternative is a credential, and a credential
+  shipped to anonymous clients is not one.
 
-A fuller list of what is mitigated and what is accepted lives in
-[CLAUDE.md](CLAUDE.md) under "Security".
+## Mitigations
+
+- **Concurrent writes.** `AddMemory` holds an exclusive `flock` on
+  `<db_path>/.lock` around the load-insert-save cycle, so concurrent HTTP
+  requests can't lose writes. SQLite handles its own concurrency in WAL mode;
+  the lock covers the non-atomic page-file writes.
+- **File permissions.** Data files are written `0600` and directories `0700`.
+- **Path traversal.** Node IDs are validated before page files are written
+  (`/`, `\`, and `..` are rejected).
+- **Size limits.** Ollama responses are capped at 50MB, and `AddMemory`
+  rejects facts over 1MB.
+- **TOCTOU in project creation.** Projects are created with an atomic
+  `os.Mkdir`, not `Stat` then `MkdirAll`.
+- **Symlink following.** `DeleteProject` uses `os.Lstat` and refuses to delete
+  a symlinked project.
+- **Auth on HTTP transports.** Bearer tokens from `keys.json` (or the
+  deprecated `SHMEM_API_KEY`) are compared in constant time; OIDC access tokens
+  are checked for signature, issuer, audience, expiry, and a verified email.
+  Configured auth that fails to load refuses every request rather than running
+  open.
+- **Unauthenticated `POST /v1/ping`.** The telemetry collector is served
+  without auth, because the machines reporting to it are anonymous by design.
+  Bodies are capped at 64KiB, non-`POST` and non-JSON requests are rejected,
+  and outbound forwarding is bounded by a semaphore, so inbound volume can't
+  become unbounded outbound connections. Forwarding is off unless both
+  `SHMEM_TELEMETRY_FORWARD_URL` and `SHMEM_TELEMETRY_FORWARD_KEY` are set.

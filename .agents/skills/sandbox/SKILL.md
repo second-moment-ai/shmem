@@ -8,9 +8,10 @@ description: Set up a self-contained shmem sandbox for testing the current branc
 Creates a self-contained sandbox directory holding everything needed to test
 the current branch: an isolated data root (`.shmem/`), the branch binaries
 (`bin/`, symlinked to the repo's build output), a virtualenv-style `env.sh`,
-and Claude Code wiring (`.mcp.json` + `.claude/settings.json`). Multiple
-sandboxes coexist — one per branch/worktree — and the installed release, plus
-the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
+and wiring for Claude Code (`.mcp.json` + `.claude/settings.json`) and Codex
+(a `codex` wrapper in `env.sh`). Multiple sandboxes coexist — one per
+branch/worktree — and the installed release, plus the agent hooks that call
+it from anywhere else, keep using `~/.shmem`.
 
 ## Steps
 
@@ -23,9 +24,9 @@ the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
 2. **Ask about seeding.** Do not seed facts by default. Before running the
    script, ask the user whether they want real-looking facts in the sandbox:
    - **No seed** (default) — empty sandbox.
-   - **Import Claude Code history** (`--seed claude-code`, optionally
-     `--since YYYY-MM-DD`) — realistic facts with real timestamps and
-     sources; best for a controlled, smaller dataset.
+   - **Import agent history** (`--seed claude-code` or `--seed codex-cli`,
+     optionally `--since YYYY-MM-DD`) — realistic facts with real timestamps
+     and sources; best for a controlled, smaller dataset.
    - **Snapshot production DB** (`--seed snapshot`) — a consistent
      `VACUUM INTO` copy of `~/.shmem/db/facts/shmem.db` plus
      `projects.json`; best for reproducing behavior seen on real data.
@@ -35,8 +36,9 @@ the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
    `--copy-env` (copies `~/.shmem/.env` API keys); otherwise the sandbox
    defaults to ollama.
 
-3. **Confirm how much to sandbox for Claude sessions** (`--hooks`), unless
-   the user already said:
+3. **Confirm how much to sandbox for Claude Code sessions** (`--hooks`),
+   unless the user already said. Codex sessions always get `full`: Codex has
+   no per-directory session env, so its hooks follow the activated shell.
    - `full` (default) — sessions launched in the sandbox dir are completely
      sandboxed: MCP tools and auto-save hooks all read/write the sandbox DB,
      and the hooks run the **branch** `shmem` binary (via a PATH prepend in
@@ -50,7 +52,7 @@ the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
 4. **Run the script** from the repo:
 
    ```bash
-   .claude/skills/sandbox/setup-sandbox.sh [--seed none|claude-code|snapshot] \
+   .agents/skills/sandbox/setup-sandbox.sh [--seed none|claude-code|codex-cli|snapshot] \
        [--since YYYY-MM-DD] [--copy-env] [--hooks full|data|none] [--wipe] [DIR]
    ```
 
@@ -60,12 +62,12 @@ the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
    user explicitly wants a fresh start.
 
 5. **Report back** with one simple flow: open a new shell, `cd DIR`,
-   `source env.sh` — then run shmem commands or `claude` from there;
-   everything in that directory is sandboxed. Close the shell (or
-   `shmem_deactivate`) when done. Mention that the first Claude session asks
-   to approve the project's `shmem-dev` MCP server. (Technically an
-   activated shell sandboxes `shmem` anywhere and Claude only needs the cwd,
-   but present the single stay-in-the-directory flow — it's simpler.)
+   `source env.sh` — then run shmem commands, `claude`, or `codex` from
+   there; everything in that directory is sandboxed. Close the shell (or
+   `shmem_deactivate`) when done. Mention that the first Claude Code session
+   asks to approve the project's `shmem-dev` MCP server. (Technically an
+   activated shell sandboxes `shmem` anywhere and the agents only need the
+   cwd, but present the single stay-in-the-directory flow — it's simpler.)
 
 ## Sandbox layout and how isolation works
 
@@ -73,9 +75,10 @@ the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
 <DIR>/                        # default ~/.shmem-sandboxes/<branch>
   .shmem/                     # isolated data root — SHMEM_ROOT for everything below
   bin -> <repo>/bin           # branch binaries; `make build` in the repo refreshes them
-  env.sh                      # source = activate this shell; shmem_deactivate = restore
-  .mcp.json                   # shmem-dev MCP server: DIR/bin/shmem-mcp with SHMEM_ROOT
-  .claude/settings.json       # session env: SHMEM_ROOT (data/full) + PATH prepend (full)
+  env.sh                      # source = activate this shell; shmem_deactivate = restore;
+                              #   also wraps `codex` to add the shmem-dev MCP server
+  .mcp.json                   # Claude Code: shmem-dev MCP server (DIR/bin/shmem-mcp, SHMEM_ROOT)
+  .claude/settings.json       # Claude Code session env: SHMEM_ROOT (data/full) + PATH prepend (full)
 ```
 
 - `SHMEM_ROOT` scopes the facts DB, projects, `.env`, ignore rules, groups,
@@ -85,8 +88,13 @@ the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
   additionally makes them resolve to the branch binary. Settings env values
   are literal (no `$PATH` expansion), so the script bakes in the generating
   shell's PATH — regenerate if that PATH goes stale.
-- `.mcp.json` sets `SHMEM_CALLER_AGENT=claude-code-sandbox` (never
-  `SHMEM_CALLER_USER`, which belongs in `~/.shmem/.env`).
+- The MCP server is labeled `SHMEM_CALLER_AGENT=claude-code-sandbox` or
+  `codex-cli-sandbox` (never `SHMEM_CALLER_USER`, which belongs in
+  `~/.shmem/.env`).
+- Codex reads no per-directory config without a trusted project, so `env.sh`
+  defines a `codex` shell function that passes the MCP server with `-c`
+  overrides; `shmem_deactivate` removes it. Codex hooks inherit the shell's
+  `SHMEM_ROOT` and PATH prepend.
 - Generated files are owned by the script; existing differing copies are
   backed up as `.bak` on regeneration.
 
@@ -99,11 +107,10 @@ the Claude Code hooks that call it from anywhere else, keep using `~/.shmem`.
 - After code changes, `make build` in the sandbox's source checkout is
   enough — `bin/` is a symlink and hooks/CLI exec a fresh process per
   invocation, so they pick up the new build instantly. Only the long-running
-  MCP server keeps the old code in memory: reconnect via `/mcp` (or restart
-  the session) to pick up server-side changes.
+  MCP server keeps the old code in memory: restart the agent session (or,
+  in Claude Code, reconnect via `/mcp`) to pick up server-side changes.
 - Never run `shmem init` inside a sandbox directory: the sandbox relies on
-  the user-level hooks, and adding project-level ones would stack on them
-  and save every message twice.
+  the user-level hooks, and project-level ones would only stack on them.
 - With `--hooks none`, auto-save hooks keep writing to production `~/.shmem`
   — only explicit `SHMEM_ROOT=...` invocations, `env.sh`-activated shells,
   and the sandbox MCP server touch the sandbox.
