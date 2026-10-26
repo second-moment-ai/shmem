@@ -111,10 +111,17 @@ kubectl -n shmem rollout restart statefulset/shmem
 (If you set `auth.keys` instead, `helm upgrade` rolls the pod for you — the
 chart checksums the rendered Secret into a pod annotation.)
 
-The chart refuses to render if neither `auth.existingSecret` nor
-`auth.keys` is set. An HTTP transport with no `keys.json` and no OIDC issuer
-accepts every request unauthenticated, which is not a default worth
+The chart refuses to render if no authentication is configured at all —
+neither a keys Secret nor `env.SHMEM_OAUTH_ISSUER`. An HTTP transport with
+neither accepts every request unauthenticated, which is not a default worth
 offering.
+
+It likewise refuses to render if you set `env.SHMEM_ROOT` or `env.HOME`.
+Those would be emitted after the chart's own values and Kubernetes keeps the
+last duplicate, which would move the server root away from the volume where
+`keys.json` is mounted — leaving a server that starts cleanly and
+authenticates nobody. Use `persistence.mountPath` to relocate the data root;
+it moves the volume and the keys file together.
 
 ### Using your identity provider instead
 
@@ -128,9 +135,18 @@ env:
 ```
 
 and users run `shmem login` instead of pasting a token. `keys.json` is then
-only needed for service accounts. This is usually the better fit where SSO
-is already mandatory; it is configured entirely through environment
-variables, so the chart needs no special support for it.
+only needed for service accounts, and the chart installs without one — the
+authentication guard accepts either. This is usually the better fit where
+SSO is already mandatory.
+
+Migrating existing `keys.json` accounts to sign-in identities uses
+`shmem-mcp accounts bind`, which has to run inside the pod. That subcommand
+refuses to run unless the process uid owns the server root, and `fsGroup`
+leaves the volume root owned by uid 0 on most CSI drivers — so it fails
+unless you also set `initChown.enabled=true`, which chowns the volume once
+at startup. It is off by default because it adds an init container with a
+shell, which the main image deliberately does not have. The server itself
+does not need it.
 
 ## Install
 

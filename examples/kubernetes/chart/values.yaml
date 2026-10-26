@@ -38,6 +38,11 @@ persistence:
   # pod restarts. Useful only for a throwaway smoke test.
   enabled: true
   size: 20Gi
+  # Where the volume is mounted, which is also the server root: keys.json,
+  # groups.json, auth.db and the per-user data roots all live here. Change
+  # this rather than setting env.SHMEM_ROOT, so the volume and the keys file
+  # move together (the chart refuses to render if you set env.SHMEM_ROOT).
+  mountPath: /data
   # Leave empty to use the cluster default StorageClass.
   #
   # Use block storage (EBS, PD, Ceph RBD, vSphere). Do NOT use an NFS- or
@@ -52,7 +57,23 @@ persistence:
   # Keep the PVC if the release is uninstalled.
   retain: true
 
+# Chown the data volume to the container's uid at startup.
+#
+# fsGroup makes the volume group-writable but leaves its root owned by uid 0
+# on most CSI drivers. The server runs fine that way; `shmem-mcp accounts`
+# does not, because it refuses to run unless the process uid owns the server
+# root. Enable this if you need that subcommand in the pod — the OIDC
+# migration path (`accounts bind`) does. Off by default: it pulls in a second
+# image that has a shell, which the main image deliberately does not.
+initChown:
+  enabled: false
+  image: busybox:1.37
+
 auth:
+  # Static bearer tokens. Optional when env.SHMEM_OAUTH_ISSUER is set — with
+  # OIDC configured, keys.json is only needed for service accounts, and the
+  # chart will render without it.
+  #
   # Name of an existing Secret with a `keys.json` key, mapping bearer tokens
   # to identities. This is the recommended path — see README.md for the file
   # format.
@@ -75,7 +96,9 @@ auth:
   keys: {}
 
 # Non-secret configuration, passed straight through as environment variables.
-# SHMEM_ROOT and HOME are set by the chart and ignored here.
+#
+# SHMEM_ROOT and HOME are set by the chart from persistence.mountPath, and
+# setting either here is a render-time error rather than a silent override.
 #
 # To use your identity provider instead of handing out static tokens, set
 # SHMEM_OAUTH_ISSUER to your OIDC issuer and SHMEM_SERVER_DOMAIN to the public

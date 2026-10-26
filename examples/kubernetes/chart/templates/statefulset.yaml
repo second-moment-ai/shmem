@@ -25,6 +25,7 @@ object is deleted or the pod is force-deleted. That is the at-most-one
 guarantee working as intended, not a stuck deployment. Force-deleting the
 pod while the old node might still be running it defeats the guarantee.
 */}}
+{{- include "shmem.validate" . -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -88,6 +89,32 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if .Values.initChown.enabled }}
+      {{/*
+      fsGroup makes the volume group-writable but leaves its root owned by
+      uid 0 on most CSI drivers, and `shmem-mcp accounts` refuses to run
+      unless the process uid owns the server root. The server itself is
+      fine either way; this is only needed to run that subcommand in the
+      pod, which the OIDC migration path uses. Off by default because it
+      pulls in a second image with a shell.
+      */}}
+      initContainers:
+        - name: chown-data
+          image: {{ .Values.initChown.image }}
+          command: ["sh", "-c", "chown {{ .Values.podSecurityContext.runAsUser }}:{{ .Values.podSecurityContext.runAsGroup }} {{ include "shmem.dataRoot" . }}"]
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+          volumeMounts:
+            - name: data
+              mountPath: {{ include "shmem.dataRoot" . }}
+      {{- end }}
       containers:
         - name: shmem-mcp
           image: {{ include "shmem.image" . }}
@@ -118,9 +145,9 @@ spec:
             SHMEM_KEYS_FILE was removed, and setting it is a startup error.
             */}}
             - name: SHMEM_ROOT
-              value: /data
+              value: {{ include "shmem.dataRoot" . | quote }}
             - name: HOME
-              value: /data
+              value: {{ include "shmem.dataRoot" . | quote }}
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}
@@ -159,7 +186,8 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - name: data
-              mountPath: /data
+              mountPath: {{ include "shmem.dataRoot" . }}
+            {{- if include "shmem.keysConfigured" . }}
             {{/*
             keys.json has to land inside the server root, which is the
             persistent volume — so this is a file mounted on top of a
@@ -169,17 +197,20 @@ spec:
             the README.
             */}}
             - name: keys
-              mountPath: /data/keys.json
+              mountPath: {{ printf "%s/keys.json" (include "shmem.dataRoot" .) }}
               subPath: keys.json
               readOnly: true
+            {{- end }}
             {{/* readOnlyRootFilesystem is on, so /tmp has to come from somewhere. */}}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if include "shmem.keysConfigured" . }}
         - name: keys
           secret:
             secretName: {{ include "shmem.keysSecretName" . }}
             defaultMode: 0400
+        {{- end }}
         - name: tmp
           emptyDir: {}
         {{- if not .Values.persistence.enabled }}
@@ -191,10 +222,18 @@ spec:
     whenDeleted: {{ if .Values.persistence.retain }}Retain{{ else }}Delete{{ end }}
     whenScaled: Retain
   volumeClaimTemplates:
+    {{- /*
+    Selector labels only, deliberately. volumeClaimTemplates is immutable on
+    an existing StatefulSet, and the full label set carries
+    app.kubernetes.io/version and helm.sh/chart — so including it would make
+    every image-tag or chart-version bump a rejected update ("updates to
+    statefulset spec for fields other than ..."), which is exactly the
+    documented upgrade path.
+    */}}
     - metadata:
         name: data
         labels:
-          {{- include "shmem.labels" . | nindent 10 }}
+          {{- include "shmem.selectorLabels" . | nindent 10 }}
       spec:
         accessModes:
           - {{ .Values.persistence.accessMode }}
