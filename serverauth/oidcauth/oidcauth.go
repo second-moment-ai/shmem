@@ -214,6 +214,15 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 	if err != nil {
 		return serverauth.Identity{}, err
 	}
+	if tc, ok := v.cfg.provider().(TokenChecker); ok {
+		c, err := claimsOf(tok)
+		if err != nil {
+			return serverauth.Identity{}, fmt.Errorf("%w: claims: %v", serverauth.ErrInvalidToken, err)
+		}
+		if err := tc.CheckToken(c); err != nil {
+			return serverauth.Identity{}, fmt.Errorf("%w: sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
+		}
+	}
 	email, err := v.email(ctx, tok, token)
 	if err != nil {
 		return serverauth.Identity{}, err
@@ -264,11 +273,16 @@ func claimsOf(tok *oidc.IDToken) (Claims, error) {
 	var extra struct {
 		ClientID  string `json:"client_id"`
 		SessionID string `json:"sid"`
+		// Raw, so an issuer whose org_id isn't a string fails no token:
+		// only a Provider that reads OrgID can care what it holds.
+		OrgID json.RawMessage `json:"org_id"`
 	}
 	if err := tok.Claims(&extra); err != nil {
 		return Claims{}, err
 	}
-	return Claims{Subject: tok.Subject, Audience: tok.Audience, ClientID: extra.ClientID, SessionID: extra.SessionID}, nil
+	var org string
+	_ = json.Unmarshal(extra.OrgID, &org)
+	return Claims{Subject: tok.Subject, Audience: tok.Audience, ClientID: extra.ClientID, SessionID: extra.SessionID, OrgID: org}, nil
 }
 
 // bearer returns the request's bearer token.
