@@ -93,8 +93,11 @@ it from anywhere else, keep using `~/.shmem`.
   `~/.shmem/.env`).
 - Codex reads no per-directory config without a trusted project, so `env.sh`
   defines a `codex` shell function that passes the MCP server with `-c`
-  overrides; `shmem_deactivate` removes it. Codex hooks inherit the shell's
-  `SHMEM_ROOT` and PATH prepend.
+  overrides; `shmem_deactivate` removes it. It also switches off any shmem
+  MCP servers in your user-level Codex config (found when the script runs),
+  which would otherwise read production `~/.shmem`; re-run the script after
+  adding one. A `codex` alias hides the function, and `env.sh` warns about
+  it. Codex hooks inherit the shell's `SHMEM_ROOT` and PATH prepend.
 - Generated files are owned by the script; existing differing copies are
   backed up as `.bak` on regeneration.
 

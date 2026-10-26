@@ -13,6 +13,15 @@ network_proxy = true
 
 [mcp_servers.shmem]
 command = "shmem-mcp"
+# Codex starts MCP servers with a minimal environment (PATH, HOME, ...), where
+# Claude Code passes its whole one; forward what shmem-mcp reads from it.
+env_vars = [
+  "SHMEM_ROOT",
+  "ANTHROPIC_API_KEY", "SHMEM_ANTHROPIC_KEY",
+  "OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY",
+  "GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY",
+  "OPENROUTER_API_KEY", "SHMEM_OPENROUTER_API_KEY",
+]
 
 [mcp_servers.shmem.env]
 SHMEM_PROJECT = "shmem"

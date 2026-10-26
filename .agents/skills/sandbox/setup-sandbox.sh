@@ -165,6 +165,36 @@ write_scaffold() { # $1=path $2=content
   printf '%s' "$2" > "$1"
 }
 
+# Codex wiring for env.sh, built here rather than in its heredoc so the
+# quoting stays plain. Codex has no per-directory session env, so the sandbox
+# MCP server goes on its command line. Codex passes MCP servers only a minimal
+# environment, so the provider keys are forwarded by name, and any user-level
+# shmem servers are switched off: they would read production ~/.shmem. Hooks
+# inherit SHMEM_ROOT and PATH from the activated shell.
+codex_shmem_servers() { # user-level Codex MCP servers that are shmem's
+  local cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  [[ -f "$cfg" ]] || return 0
+  awk '/^\[/ { name = "" }
+       /^\[mcp_servers\.[A-Za-z0-9_-]+(\.env)?\]/ { name = $0; sub(/^\[mcp_servers\./, "", name); sub(/[].].*/, "", name) }
+       name != "" && /shmem-mcp|shmem\.secondmoment\.ai/ { print name; name = "" }' "$cfg" | sort -u
+}
+codex_wrapper() {
+  local args=(
+    "mcp_servers.shmem-dev.command=\"$DIR/bin/shmem-mcp\""
+    "mcp_servers.shmem-dev.env.SHMEM_ROOT=\"$ROOT\""
+    "mcp_servers.shmem-dev.env.SHMEM_CALLER_AGENT=\"codex-cli-sandbox\""
+    'mcp_servers.shmem-dev.env_vars=["ANTHROPIC_API_KEY","SHMEM_ANTHROPIC_KEY","OPENAI_API_KEY","SHMEM_OPENAI_API_KEY","GEMINI_API_KEY","SHMEM_GEMINI_API_KEY","OPENROUTER_API_KEY","SHMEM_OPENROUTER_API_KEY"]'
+  )
+  local name a
+  for name in $(codex_shmem_servers); do args+=("mcp_servers.$name.enabled=false"); done
+  printf '  # Codex: the sandbox MCP server, with your shmem servers switched off.\n'
+  printf '  alias codex >/dev/null 2>&1 && echo "warning: your codex alias hides the sandbox wrapper; run: unalias codex" >&2\n'
+  printf '  function codex {\n    command codex'
+  for a in "${args[@]}"; do printf ' \\\n      -c %q' "$a"; done
+  printf ' \\\n      "$@"\n  }'
+}
+CODEX_WRAPPER="$(codex_wrapper)"
+
 # Virtualenv-style activation: `source $DIR/env.sh` makes plain `shmem` run
 # the branch binary against the sandbox in this shell; `shmem_deactivate`
 # restores the previous environment. (Named to avoid clobbering an active
@@ -182,15 +212,7 @@ else
   export PATH="$DIR/bin:\$PATH"
   SHMEM_SANDBOX_ACTIVE=1
   PS1="($LABEL) \${PS1-}"
-  # Codex has no per-directory session env, so add the sandbox MCP server on
-  # its command line instead. Its hooks inherit SHMEM_ROOT and PATH from here.
-  codex() {
-    command codex \\
-      -c "mcp_servers.shmem-dev.command=\\"$DIR/bin/shmem-mcp\\"" \\
-      -c "mcp_servers.shmem-dev.env.SHMEM_ROOT=\\"$ROOT\\"" \\
-      -c "mcp_servers.shmem-dev.env.SHMEM_CALLER_AGENT=\\"codex-cli-sandbox\\"" \\
-      "\$@"
-  }
+$CODEX_WRAPPER
   shmem_deactivate() {
     PATH="\$_SHMEM_OLD_PATH"
     if [ "\$_SHMEM_OLD_ROOT" = "__unset__" ]; then
