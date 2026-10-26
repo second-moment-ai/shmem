@@ -1,0 +1,145 @@
+# Values for the shmem team memory server.
+#
+# There is deliberately no `replicaCount`. See the StatefulSet template.
+
+image:
+  # REQUIRED. No public image is published — build one from the Dockerfile
+  # beside this chart and push it to a registry your cluster can pull from.
+  repository: ""
+  # Defaults to .Chart.AppVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # The host clients point at. Agents reach the server over HTTPS, so this
+  # should terminate TLS — `shmem remote add` will not send a bearer token
+  # over plaintext http:// to a non-loopback host.
+  host: shmem.internal.example.com
+  path: /
+  pathType: Prefix
+  tls:
+    enabled: true
+    secretName: shmem-tls
+
+persistence:
+  # Disabling this gives an emptyDir, which loses the entire corpus when the
+  # pod restarts. Useful only for a throwaway smoke test.
+  enabled: true
+  size: 20Gi
+  # Leave empty to use the cluster default StorageClass.
+  #
+  # Use block storage (EBS, PD, Ceph RBD, vSphere). Do NOT use an NFS- or
+  # SMB-backed class: shmem serializes writers with an flock() on the data
+  # directory, and flock semantics over network filesystems are advisory at
+  # best and silently broken at worst. SQLite's own documentation says the
+  # same. The failure mode is corruption, not an error.
+  storageClassName: ""
+  # ReadWriteOnce is correct and intentional. A ReadWriteMany volume would
+  # let a second writer attach, which the storage layer cannot survive.
+  accessMode: ReadWriteOnce
+  # Keep the PVC if the release is uninstalled.
+  retain: true
+
+auth:
+  # Name of an existing Secret with a `keys.json` key, mapping bearer tokens
+  # to identities. This is the recommended path — see README.md for the file
+  # format.
+  #
+  # Rotating a token in that Secret requires a pod restart
+  # (`kubectl rollout restart statefulset/<name>`). keys.json must sit inside
+  # the server root, which is the data volume, so the chart mounts it with
+  # subPath — and the kubelet never refreshes a subPath mount.
+  existingSecret: ""
+
+  # Development-only alternative: render keys.json from this map. Tokens end
+  # up in your values file and in `helm get values` output in cleartext. Use
+  # existingSecret for anything real.
+  #
+  # keys:
+  #   "generate-a-long-random-token":
+  #     user: alice@example.com
+  #     agent: claude-code
+  #     root: /data/users/alice
+  keys: {}
+
+# Non-secret configuration, passed straight through as environment variables.
+# SHMEM_ROOT and HOME are set by the chart and ignored here.
+#
+# To use your identity provider instead of handing out static tokens, set
+# SHMEM_OAUTH_ISSUER to your OIDC issuer and SHMEM_SERVER_DOMAIN to the public
+# host. Users then sign in rather than pasting a token, and keys.json is only
+# needed for service accounts. See README.md.
+env:
+  SHMEM_QA_PROVIDER: anthropic
+  SHMEM_QA_MODEL: claude-sonnet-5-5
+  # SHMEM_OAUTH_ISSUER: https://idp.example.com
+  # SHMEM_SERVER_DOMAIN: shmem.internal.example.com
+
+# Secrets to pull in as environment variables — provider API keys belong
+# here, not in `env`. Each entry is the name of a Secret whose keys become
+# environment variable names (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...).
+envFromSecrets: []
+#  - shmem-provider-keys
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    # No CPU limit by default: throttling a single-process server mid-write
+    # buys nothing. Set one if your cluster requires it.
+    memory: 2Gi
+
+# The startup probe is what accommodates a slow first load on a large corpus;
+# liveness stays tight so a wedged process is actually restarted.
+probes:
+  startup:
+    periodSeconds: 5
+    failureThreshold: 60
+  readiness:
+    periodSeconds: 10
+    failureThreshold: 3
+  liveness:
+    periodSeconds: 20
+    failureThreshold: 3
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+# Applied to the pod. The container runs as 65532 with a read-only root
+# filesystem; fsGroup is what makes the mounted volume writable by it.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
