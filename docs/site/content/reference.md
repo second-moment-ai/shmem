@@ -1086,6 +1086,8 @@ The check is also suppressed when:
 - the binary is a development build (`shmem --version` shows `dev`)
 - the command is `init`, `install`, `hook`, `docs`, `version`, `help`, or `upgrade`
 
+The same switches apply to `shmem-mcp` running over HTTP: its `/v1/ping` endpoint answers heartbeats with the latest release, which it looks up on the GitHub Releases API at most once an hour. With `SHMEM_NO_UPDATE_CHECK` set or telemetry off, the server makes no such lookup and answers without a version.
+
 When stderr is a terminal, a behind binary gets the full notice. When it is a pipe — which is every agent-mediated invocation — a single compact line is printed instead, at most once per 24 hours, so an agent driving shmem learns an upgrade exists without scripts drowning in repeats.
 
 State (last-check timestamp + cached latest version) lives at `~/.shmem/.update-check.json` and may be deleted safely at any time. When you upgrade, the next invocation refreshes the cache automatically.
