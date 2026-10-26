@@ -1803,7 +1803,11 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 			for _, p := range ov.MetadataPaths() {
 				routes["GET "+p] = ov.MetadataHandler()
 			}
-			log.Printf("OIDC auth enabled: issuer=%s resource=%s", cfg.Issuer, cfg.Resource)
+			domains := "any"
+			if len(cfg.AllowedDomains) > 0 {
+				domains = strings.Join(cfg.AllowedDomains, ",")
+			}
+			log.Printf("OIDC auth enabled: issuer=%s resource=%s email domains=%s", cfg.Issuer, cfg.Resource, domains)
 		}
 	}
 
