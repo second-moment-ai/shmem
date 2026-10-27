@@ -37,13 +37,14 @@ Returns timestamped facts ranked by relevance.
 
 When you run query from inside a project directory (one with a
 .shmem/project marker in the cwd walkup), results default to that
-project's facts. If the project has zero matches, query auto-broadens
+project's facts plus the facts in shared spaces you've joined. If that
+has zero matches, query auto-broadens
 to all projects and notes that on stderr.
 
 Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --project NAME    only facts tagged with this project
-  --here            scope to the cwd-walked project (same as the auto-
-                    default; explicit means "no auto-broaden if empty")
+  --here            scope to the cwd-walked project alone: no shared
+                    spaces, and no auto-broaden if empty
   --global          opt out of the auto-default; search every project
                     (also enabled by SHMEM_DEFAULT_PROJECT=ALL)
   --mine            only facts the calling user authored
@@ -53,7 +54,8 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
 Other filters:
   --since/--before  time bounds (RFC3339 or relative: 1h, 7d, 2w)
   --source          filter by origin (user, llm, tool)
-  --ids             output bare fact IDs for piping to shmem delete`,
+  --ids             output bare fact IDs for piping to shmem delete (the
+                    implicit scope then leaves out shared spaces)`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")
@@ -64,6 +66,11 @@ Other filters:
 				Mine:    mine,
 				Shared:  sharedOnly,
 				Private: privateOnly,
+				// --ids feeds `shmem delete --stdin`, which retracts a
+				// fact from every space the caller can write. Keep that
+				// stream to the project's own facts so a purge never
+				// reaches teammates' replicas unasked.
+				NoSpaces: ids,
 			}
 			if err := scope.validate(); err != nil {
 				return err
@@ -285,7 +292,7 @@ Other filters:
 	cmd.Flags().BoolVar(&ids, "ids", false, "Output only fact IDs (for piping to shmem delete)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output facts as NDJSON including metadata/provenance (one object per line)")
 	cmd.Flags().StringVarP(&project, "project", "p", "", "Restrict to this project tag")
-	cmd.Flags().BoolVar(&here, "here", false, "Restrict to the cwd-walked project (explicit; disables auto-broaden)")
+	cmd.Flags().BoolVar(&here, "here", false, "Restrict to the cwd-walked project alone (no shared spaces; disables auto-broaden)")
 	cmd.Flags().BoolVar(&global, "global", false, "Search every project (opt out of the auto-default current-project scope)")
 	cmd.Flags().BoolVar(&mine, "mine", false, "Restrict to facts the calling user authored (uses SHMEM_CALLER_USER)")
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")

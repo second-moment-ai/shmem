@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -381,5 +382,51 @@ func TestGetCallerIdentityEmpty(t *testing.T) {
 	}
 	if identity.Agent != "" {
 		t.Errorf("agent = %q, want empty", identity.Agent)
+	}
+}
+
+// recall_memory's implicit project scope includes the shared spaces the
+// store mirrors: a replica holds only the space's "owner/name"
+// membership, so filtering on the project alone hides it (shmem#75).
+// An explicit project stays exact.
+func TestRecallMemoryAutoScopeIncludesJoinedSpaces(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")
+	l := newTestLLM()
+
+	memDB, path, err := cachedDB(l, RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(content, project string) types.Fact {
+		f := types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceUser,
+			Timestamp: time.Now(), Project: project}
+		if err := memDB.Store.Add(f); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	add("zebra migration plan, local", "myapp")
+	add("zebra migration plan, other project", "otherapp")
+	replica := add("zebra migration plan, from alice", "")
+	if _, err := memDB.Store.AddMembership(replica.ID, "alice@example.com/team-notes", "alice@example.com", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	markCacheDirty(path)
+
+	got, err := RecallMemory(l, RequestScope{}, "zebra migration plan", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "local") || !strings.Contains(got, "from alice") || strings.Contains(got, "other project") {
+		t.Errorf("auto scope should return the project's fact and the space's, not other projects':\n%s", got)
+	}
+
+	got, err = RecallMemory(l, RequestScope{Project: "myapp"}, "zebra migration plan", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "from alice") {
+		t.Errorf("an explicit project should not pull in shared spaces:\n%s", got)
 	}
 }

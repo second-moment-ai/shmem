@@ -6,7 +6,7 @@ All facts live in a single unified database at `~/.shmem/db/facts/shmem.db` rega
 
 This is a change from earlier shmem versions, where each project was its own SQLite database directory. The unified model means:
 
-- Queries from inside a project directory scope to that project automatically and auto-broaden to all projects only if the project has no matches — locality without thinking. Pass `--global` (or set `SHMEM_DEFAULT_SCOPE=global`) to opt out.
+- Queries from inside a project directory scope to that project automatically, plus the shared spaces you've joined, and auto-broaden to all projects only if that finds no matches — locality without thinking. Pass `--global` (or set `SHMEM_DEFAULT_SCOPE=global`) to opt out.
 - Cross-project work — a question that started in one repo and continued in another — works without any extra effort once the auto-broaden fires (or always, with `--global`).
 - Single-player and multiplayer share the same data model
 - Backups, exports, and disaster recovery operate on one file
@@ -44,7 +44,7 @@ For *reads*, the default is "no scope" — every project's facts are searched to
 
 | Flag | Effect |
 |---|---|
-| `--here` | Walk up from cwd for a `.shmem/project` marker; scope to that tag. |
+| `--here` | Walk up from cwd for a `.shmem/project` marker; scope to that tag alone, without the shared spaces the implicit scope adds. |
 | `--project NAME` | Restrict to a specific tag. |
 | `--projects a,b,c` | Multiple tags. |
 | `--mine` | Only facts you (`SHMEM_CALLER_USER`) authored. |
