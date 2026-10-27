@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -273,8 +274,35 @@ func TestOpenAILLM_EmptyContentAtLengthLimitErrors(t *testing.T) {
 
 	o, _ := NewOpenAILLM("reasoner", srv.URL, "sk-test", 100)
 	_, err := o.Generate("q")
-	if err == nil || !strings.Contains(err.Error(), "output budget") {
-		t.Fatalf("want an output-budget error, got %v", err)
+	if !errors.Is(err, ErrOutputBudgetExhausted) {
+		t.Fatalf("want ErrOutputBudgetExhausted, got %v", err)
+	}
+}
+
+// Reasoning inline in content, cut off at the budget before </think>, is
+// no answer either: it gets the same larger-budget retry.
+func TestOpenAILLM_UnclosedThinkAtLengthLimitRetries(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"<think>Let me consider each option"},"finish_reason":"length"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"<think>done</think>the answer"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	o, _ := NewOpenAILLM("reasoner", srv.URL, "sk-test", 100)
+	got, err := o.Generate("q")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, "consider each option") || !strings.Contains(got, "the answer") {
+		t.Errorf("got %q, want the retry's answer without the cut-off reasoning", got)
+	}
+	if calls != 2 {
+		t.Errorf("calls = %d, want 2", calls)
 	}
 }
 
