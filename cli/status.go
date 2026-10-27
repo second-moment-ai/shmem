@@ -395,7 +395,7 @@ func embedStatusLine() string {
 	case model == "":
 		return "off (opt-in — set SHMEM_EMBED_MODEL to enable the dense-vector index)"
 	case !llm.EmbedProviderSupported(provider):
-		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=ollama or openai", provider)
+		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai", provider)
 	default:
 		return fmt.Sprintf("on (%s/%s)", provider, model)
 	}

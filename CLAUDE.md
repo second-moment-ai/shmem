@@ -236,7 +236,7 @@ API keys go in `~/.shmem/.env` (loaded by both `shmem` and `shmem-mcp` on startu
 | `SHMEM_LLM_PROVIDER` | Routing provider (for large trees) | `ollama` |
 | `SHMEM_LLM_MODEL` | Model name for routing | `qwen2.5:1.5b` (ollama) / `claude-haiku-4-5-20251001` (anthropic) / `gpt-5.6-luna` (openai) |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
-| `SHMEM_EMBED_PROVIDER` | Provider for the opt-in embedding index: `ollama` or `openai`. Needed when the QA/LLM provider has no embeddings API (e.g. `anthropic`). | falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
+| `SHMEM_EMBED_PROVIDER` | Provider for the opt-in embedding index: `potion` (in-process, no key; recommended with `SHMEM_EMBED_MODEL=potion-retrieval-32M`), `ollama`, or `openai`. With the index on, recall fuses by rank (RRF) by default. Needed when the QA/LLM provider has no embeddings API (e.g. `anthropic`). | falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
 | `ANTHROPIC_API_KEY` | Anthropic API key (in `~/.shmem/.env`) | — |
 | `SHMEM_ANTHROPIC_KEY` | Alternative Anthropic key (avoids env var collisions) | — |
 | `SHMEM_AWS_REGION` | AWS region for the `bedrock` provider (falls back to the AWS chain: `AWS_REGION` / profile) | — |

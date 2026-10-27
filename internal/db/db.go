@@ -35,7 +35,7 @@ type MemoryConfig struct {
 
 	// Query settings
 	DefaultMaxFacts  int    `json:"default_max_facts"`
-	ScoreCombination string `json:"score_combination"` // "max", "sum", "weighted", "rrf"
+	ScoreCombination string `json:"score_combination"` // "", "sum", "weighted", "rrf" ("max" is read as "")
 
 	// Weights for weighted combination. SemanticWeight applies to the dense
 	// embedding index. Under "rrf" these weight each index's rank
@@ -51,6 +51,28 @@ type MemoryConfig struct {
 	// facto default in search engines. Only read when ScoreCombination is
 	// "rrf"; 0 means use the default.
 	RRFK int `json:"rrf_k"`
+}
+
+// scoreCombination resolves the fusion mode for one recall. An explicit
+// non-max setting wins. Otherwise ("" or the legacy "max") it is "rrf" when
+// the embedding index contributed a ranking and "max" when it did not.
+//
+// Both halves are measured (benchmarks/results/rrf_arms, LongMemEval session
+// recall_all@5, n=150). With an embedder, max fusion threw the embedder away:
+// OpenAI under max scored 83.3% against 90.0% under rrf, barely above
+// keyword-only max at 81.3%, because BM25 and cosine scores are not on one
+// scale and the larger one wins. Without one, rrf over keyword and temporal
+// scored 79.3%, below max. So the switch keys on whether this query actually
+// got embedding results, not on whether an embedder is configured: an
+// embedder that fails to load degrades to the keyword baseline, not below it.
+func scoreCombination(configured string, haveEmbedding bool) string {
+	if configured != "" && configured != "max" {
+		return configured
+	}
+	if haveEmbedding {
+		return "rrf"
+	}
+	return "max"
 }
 
 // defaultRRFK is the damping constant from Cormack et al., "Reciprocal Rank
@@ -117,7 +139,7 @@ func DefaultMemoryConfig() MemoryConfig {
 		EnableTemporalIndex: true,
 		FullScanThreshold:   10000,
 		DefaultMaxFacts:     50,
-		ScoreCombination:    "max",
+		ScoreCombination:    "", // automatic: see scoreCombination
 		KeywordWeight:       0.4,
 		TemporalWeight:      0.2,
 		SemanticWeight:      0.4,
@@ -629,7 +651,8 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// indexes that returned it, so an index cannot win by having a larger
 	// numeric range than its peers, and facts several indexes agree on rise
 	// above facts any one index loves.
-	if db.config.ScoreCombination == "rrf" {
+	combination := scoreCombination(db.config.ScoreCombination, len(indexRankings["embedding"]) > 0)
+	if combination == "rrf" {
 		rrfK := db.config.RRFK
 		if rrfK <= 0 {
 			rrfK = defaultRRFK
@@ -643,7 +666,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	} else {
 		for indexName, results := range indexContributions {
 			for factID, score := range results {
-				switch db.config.ScoreCombination {
+				switch combination {
 				case "max":
 					if existing, ok := allResults[factID]; !ok || score > existing {
 						allResults[factID] = score
@@ -669,7 +692,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// grows; a fixed 0.001 would outrank genuine matches in a large store.
 	if fullScan && !fallbackScored && db.keywordIndex != nil {
 		floor := floorScore
-		if db.config.ScoreCombination == "rrf" {
+		if combination == "rrf" {
 			rrfK := db.config.RRFK
 			if rrfK <= 0 {
 				rrfK = defaultRRFK
@@ -929,7 +952,10 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 				if v, ok := cfg["default_max_facts"].(float64); ok {
 					config.DefaultMaxFacts = int(v)
 				}
-				if v, ok := cfg["score_combination"].(string); ok {
+				// "max" was the default and Save wrote it into every
+				// db.json, so a stored "max" is indistinguishable from
+				// "never chosen". Read it as automatic.
+				if v, ok := cfg["score_combination"].(string); ok && v != "max" {
 					config.ScoreCombination = v
 				}
 			}
