@@ -474,13 +474,17 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
 	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	var spaces map[types.FactID]bool
+	if autoScoped {
+		spaces = joinedSpaceMembers(memDB.Store)
+	}
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return in
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project {
+			if project != "" && f.Project != project && !spaces[f.ID] {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -1194,12 +1198,16 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// nothing). Project filter precedence and auto-broaden semantics
 	// mirror RecallMemory and the CLI's `shmem ask`.
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	var spaces map[types.FactID]bool
+	if autoScoped {
+		spaces = joinedSpaceMembers(memDB.Store)
+	}
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project {
+			if project != "" && f.Project != project && !spaces[f.ID] {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
@@ -1279,6 +1287,23 @@ func resolveEffectiveProject(explicit string) (project string, autoScoped bool) 
 		return v, true
 	}
 	return "", false
+}
+
+// joinedSpaceMembers returns the facts in the shared spaces this store
+// mirrors. The auto-default project scope includes them: replicas carry
+// only the space's "owner/name" membership, so a project filter alone
+// would hide a teammate's shared facts. Mirrors cli/scoping.go's
+// LoadSets. nil when there are none or the lookup fails.
+func joinedSpaceMembers(st *store.FactStore) map[types.FactID]bool {
+	spaces, err := st.ForeignSpaces()
+	if err != nil || len(spaces) == 0 {
+		return nil
+	}
+	set, err := st.FactIDsInProjects(spaces)
+	if err != nil {
+		return nil
+	}
+	return set
 }
 
 // temporalIndexStatus renders the temporal index size, distinguishing the

@@ -3,9 +3,11 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -258,6 +260,80 @@ func TestScopingFlags_DefaultProject(t *testing.T) {
 			t.Error("autoScoped should be false with SHMEM_DEFAULT_SCOPE=global")
 		}
 	})
+}
+
+// A replica pulled from a shared space holds only the space's
+// "owner/name" membership. The implicit cwd scope must still see it, or
+// a teammate's shared facts never reach an answer asked from the project
+// dir (shmem#75). Explicit scopes stay exact.
+func TestScopingFlags_DefaultProjectIncludesJoinedSpaces(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(root, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	local := mkScopingFact("local", "myapp", "evan@host")
+	other := mkScopingFact("other project", "otherapp", "evan@host")
+	replica := mkScopingFact("from alice", "", "alice@example.com")
+	for _, f := range []types.Fact{local, other, replica} {
+		if err := st.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.AddMembership(replica.ID, "alice@example.com/team-notes", "alice@example.com", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	facts := []types.Fact{local, other, replica}
+
+	contents := func(fs []types.Fact) []string {
+		var out []string
+		for _, f := range fs {
+			out = append(out, f.Content)
+		}
+		return out
+	}
+	cases := []struct {
+		name  string
+		scope scopingFlags
+		want  []string
+	}{
+		{"auto-default adds joined spaces", scopingFlags{}, []string{"local", "from alice"}},
+		{"--here stays exact", scopingFlags{Here: true}, []string{"local"}},
+		{"--project stays exact", scopingFlags{Project: "myapp"}, []string{"local"}},
+		{"--project names the space", scopingFlags{Project: "alice@example.com/team-notes"}, []string{"from alice"}},
+		{"--global sees everything", scopingFlags{Global: true}, []string{"local", "other project", "from alice"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.scope
+			s.LoadSets(st)
+			got := contents(s.apply(facts))
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	s := scopingFlags{}
+	s.LoadSets(st)
+	if got := strings.Join(s.activeFilters(), ","); got != "project=myapp,space=alice@example.com/team-notes" {
+		t.Errorf("activeFilters = %q", got)
+	}
 }
 
 func TestScopingFlags_DefaultProject_NoMarker(t *testing.T) {
