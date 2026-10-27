@@ -483,6 +483,19 @@ func (s *FactStore) LoadVectors(model string) (map[types.FactID][]float32, error
 	return out, rows.Err()
 }
 
+// CountVectors returns how many facts have a persisted vector for the given
+// model.
+func (s *FactStore) CountVectors(model string) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM embeddings WHERE model = ?`, model).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count vectors: %w", err)
+	}
+	return n, nil
+}
+
 // SaveVectors upserts vectors for the given model in one transaction.
 func (s *FactStore) SaveVectors(model string, vecs map[types.FactID][]float32) error {
 	if len(vecs) == 0 {
