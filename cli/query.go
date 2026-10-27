@@ -54,7 +54,8 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
 Other filters:
   --since/--before  time bounds (RFC3339 or relative: 1h, 7d, 2w)
   --source          filter by origin (user, llm, tool)
-  --ids             output bare fact IDs for piping to shmem delete`,
+  --ids             output bare fact IDs for piping to shmem delete (the
+                    implicit scope then leaves out shared spaces)`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")
@@ -65,6 +66,11 @@ Other filters:
 				Mine:    mine,
 				Shared:  sharedOnly,
 				Private: privateOnly,
+				// --ids feeds `shmem delete --stdin`, which retracts a
+				// fact from every space the caller can write. Keep that
+				// stream to the project's own facts so a purge never
+				// reaches teammates' replicas unasked.
+				NoSpaces: ids,
 			}
 			if err := scope.validate(); err != nil {
 				return err

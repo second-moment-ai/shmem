@@ -314,6 +314,7 @@ func TestScopingFlags_DefaultProjectIncludesJoinedSpaces(t *testing.T) {
 	}{
 		{"auto-default adds joined spaces", scopingFlags{}, []string{"local", "from alice"}},
 		{"--here stays exact", scopingFlags{Here: true}, []string{"local"}},
+		{"query --ids stays exact", scopingFlags{NoSpaces: true}, []string{"local"}},
 		{"--project stays exact", scopingFlags{Project: "myapp"}, []string{"local"}},
 		{"--project names the space", scopingFlags{Project: "alice@example.com/team-notes"}, []string{"from alice"}},
 		{"--global sees everything", scopingFlags{Global: true}, []string{"local", "other project", "from alice"}},

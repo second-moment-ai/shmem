@@ -22,6 +22,7 @@ type scopingFlags struct {
 	Mine       bool   // --mine  (only facts the calling user authored)
 	Shared     bool   // --shared
 	Private    bool   // --private
+	NoSpaces   bool   // keep the auto-default to the project alone (query --ids)
 	CallerUser string // resolved at use time from SHMEM_CALLER_USER
 	// Account is the cached account identity (sync state; "" when
 	// unknown). owner_user is stamped from it at write time once known,
@@ -59,7 +60,7 @@ func (s *scopingFlags) LoadSets(st *store.FactStore) {
 	// shared facts never answer a question asked from the project dir.
 	// Joining a space is the opt-in; an explicit --project/--here stays
 	// exact.
-	if s.autoScoped() {
+	if s.autoScoped() && !s.NoSpaces {
 		if spaces, err := st.ForeignSpaces(); err == nil && len(spaces) > 0 {
 			if set, err := st.FactIDsInProjects(spaces); err == nil {
 				s.spaces, s.spaceSet = spaces, set
