@@ -10,9 +10,9 @@
 #     .shmem/                 isolated data root (SHMEM_ROOT)
 #     bin -> <repo>/bin       branch binaries (tracks `make build` in the repo)
 #     env.sh                  `source <DIR>/env.sh` activates the sandbox in
-#                             this shell; `shmem_deactivate` restores it. It
-#                             also wraps `codex` to add the shmem-dev MCP server.
+#                             this shell; `shmem_deactivate` restores it
 #     .mcp.json               Claude Code: shmem-dev MCP server against the sandbox
+#     .codex/config.toml      Codex: the same server, and your shmem servers off
 #     .claude/settings.json   Claude Code: sandboxes the auto-save hooks (per --hooks)
 #
 # Agent sessions launched from an activated shell inside <DIR> are sandboxed
@@ -165,36 +165,6 @@ write_scaffold() { # $1=path $2=content
   printf '%s' "$2" > "$1"
 }
 
-# Codex wiring for env.sh, built here rather than in its heredoc so the
-# quoting stays plain. Codex has no per-directory session env, so the sandbox
-# MCP server goes on its command line. Codex passes MCP servers only a minimal
-# environment, so the provider keys are forwarded by name, and any user-level
-# shmem servers are switched off: they would read production ~/.shmem. Hooks
-# inherit SHMEM_ROOT and PATH from the activated shell.
-codex_shmem_servers() { # user-level Codex MCP servers that are shmem's
-  local cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
-  [[ -f "$cfg" ]] || return 0
-  awk '/^\[/ { name = "" }
-       /^\[mcp_servers\.[A-Za-z0-9_-]+(\.env)?\]/ { name = $0; sub(/^\[mcp_servers\./, "", name); sub(/[].].*/, "", name) }
-       name != "" && /shmem-mcp|shmem\.secondmoment\.ai/ { print name; name = "" }' "$cfg" | sort -u
-}
-codex_wrapper() {
-  local args=(
-    "mcp_servers.shmem-dev.command=\"$DIR/bin/shmem-mcp\""
-    "mcp_servers.shmem-dev.env.SHMEM_ROOT=\"$ROOT\""
-    "mcp_servers.shmem-dev.env.SHMEM_CALLER_AGENT=\"codex-cli-sandbox\""
-    'mcp_servers.shmem-dev.env_vars=["ANTHROPIC_API_KEY","SHMEM_ANTHROPIC_KEY","OPENAI_API_KEY","SHMEM_OPENAI_API_KEY","GEMINI_API_KEY","SHMEM_GEMINI_API_KEY","OPENROUTER_API_KEY","SHMEM_OPENROUTER_API_KEY"]'
-  )
-  local name a
-  for name in $(codex_shmem_servers); do args+=("mcp_servers.$name.enabled=false"); done
-  printf '  # Codex: the sandbox MCP server, with your shmem servers switched off.\n'
-  printf '  alias codex >/dev/null 2>&1 && echo "warning: your codex alias hides the sandbox wrapper; run: unalias codex" >&2\n'
-  printf '  function codex {\n    command codex'
-  for a in "${args[@]}"; do printf ' \\\n      -c %q' "$a"; done
-  printf ' \\\n      "$@"\n  }'
-}
-CODEX_WRAPPER="$(codex_wrapper)"
-
 # Virtualenv-style activation: `source $DIR/env.sh` makes plain `shmem` run
 # the branch binary against the sandbox in this shell; `shmem_deactivate`
 # restores the previous environment. (Named to avoid clobbering an active
@@ -212,7 +182,11 @@ else
   export PATH="$DIR/bin:\$PATH"
   SHMEM_SANDBOX_ACTIVE=1
   PS1="($LABEL) \${PS1-}"
-$CODEX_WRAPPER
+  # Codex reads the sandbox's MCP server from .codex/config.toml once this
+  # directory is trusted; say so if it isn't, or if another shmem server leaks in.
+  if command -v codex >/dev/null 2>&1; then
+    python3 "$DIR/.codex/codex-sandbox.py" check "$DIR" || true
+  fi
   shmem_deactivate() {
     PATH="\$_SHMEM_OLD_PATH"
     if [ "\$_SHMEM_OLD_ROOT" = "__unset__" ]; then
@@ -222,7 +196,7 @@ $CODEX_WRAPPER
     fi
     PS1="\$_SHMEM_OLD_PS1"
     unset _SHMEM_OLD_PATH _SHMEM_OLD_ROOT _SHMEM_OLD_PS1 SHMEM_SANDBOX_ACTIVE
-    unset -f shmem_deactivate codex
+    unset -f shmem_deactivate
   }
 fi
 EOF
@@ -276,6 +250,22 @@ EOF
     ;;
 esac
 
+echo "==> Scaffolding Codex wiring"
+# Codex has no per-directory session env; its hooks inherit SHMEM_ROOT and PATH
+# from the activated shell. The MCP server comes from project config, which
+# also switches off the user-level shmem servers (they read ~/.shmem).
+mkdir -p "$DIR/.codex"
+cp "$(dirname "$0")/codex-sandbox.py" "$DIR/.codex/codex-sandbox.py"
+write_scaffold "$DIR/.codex/config.toml" "$(python3 "$DIR/.codex/codex-sandbox.py" config "$DIR" "$ROOT")"
+CODEX_TRUST_NOTE=""
+if command -v codex >/dev/null 2>&1 && ! python3 "$DIR/.codex/codex-sandbox.py" check "$DIR" 2>/dev/null; then
+  CODEX_TRUST_NOTE="
+For Codex: trust this directory once, in ~/.codex/config.toml:
+  [projects.\"$(cd "$DIR" && pwd -P)\"]
+  trust_level = \"trusted\"
+"
+fi
+
 echo "==> Smoke test"
 SHMEM_ROOT="$ROOT" "$DIR/bin/shmem" admin status
 
@@ -298,6 +288,7 @@ case "$HOOKS" in
 esac
 
 cat <<EOF
+$CODEX_TRUST_NOTE
 When done, close the shell (or run shmem_deactivate).
 
 bin/ tracks $REPO — rebuild with 'make build' there; no re-setup needed.

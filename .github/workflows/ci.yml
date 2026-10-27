@@ -132,6 +132,9 @@ jobs:
       - name: Agent harness configs agree
         run: python3 scripts/check-harness-config.py
 
+      - name: Sandbox skill's Codex wiring self-test
+        run: python3 .agents/skills/sandbox/codex-sandbox.py --self-test
+
   public-snapshot:
     # Only meaningful in the service repo, which still CONTAINS the closed
     # set. In the public repo that set is already absent, so every exclude

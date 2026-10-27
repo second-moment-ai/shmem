@@ -60,6 +60,19 @@ def main():
             sandbox.get("filesystem", {}).get("allowWrite", []),
             [p for p, v in profile.get("filesystem", {}).items() if v == "write" and not p.startswith(":")],
         )
+        # Lists can agree while enforcement is off; check the switches too.
+        if codex.get("features", {}).get("network_proxy") is not True:
+            errors.append("Codex network allowlist is not enforced: set features.network_proxy = true")
+        if network.get("enabled") is not True:
+            errors.append(f"Codex profile {profile_name}: network.enabled must be true")
+        git = profile.get("filesystem", {}).get(":workspace_roots", {})
+        if git.get(".git") == "write":
+            for protected in (".git/config", ".git/hooks"):
+                if git.get(protected) != "read":
+                    errors.append(
+                        f"Codex profile {profile_name}: {protected} must stay read-only when .git is "
+                        "writable; either could make git run code outside the sandbox"
+                    )
         same(
             "extra workspace directories",
             claude.get("permissions", {}).get("additionalDirectories", []),
