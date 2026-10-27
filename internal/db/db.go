@@ -651,7 +651,11 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// indexes that returned it, so an index cannot win by having a larger
 	// numeric range than its peers, and facts several indexes agree on rise
 	// above facts any one index loves.
-	combination := scoreCombination(db.config.ScoreCombination, len(indexRankings["embedding"]) > 0)
+	//
+	// Without a keyword index the fallback above has already seeded raw
+	// 0..1 scores, and rank terms (at most ~1/61) added on top would leave
+	// the embedding ranking nearly inert, so that path stays on max.
+	combination := scoreCombination(db.config.ScoreCombination, len(indexRankings["embedding"]) > 0 && !fallbackScored)
 	if combination == "rrf" {
 		rrfK := db.config.RRFK
 		if rrfK <= 0 {
@@ -758,11 +762,14 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			anchors = append(anchors, r.factID)
 		}
 		if len(anchors) > 0 {
-			expandedIDs := make(map[types.FactID]bool)
-			for _, anchorID := range anchors {
+			// Each neighbour remembers the best anchor that pulled it in.
+			expandedIDs := make(map[types.FactID]float64)
+			for i, anchorID := range anchors {
 				contextIDs := db.temporalIndex.GetContext(anchorID, 5)
 				for _, cid := range contextIDs {
-					expandedIDs[cid] = true
+					if rankedList[i].score > expandedIDs[cid] {
+						expandedIDs[cid] = rankedList[i].score
+					}
 				}
 			}
 
@@ -771,11 +778,19 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			for _, r := range rankedList {
 				originalScores[r.factID] = r.score
 			}
-			for fid := range expandedIDs {
+			for fid, anchorScore := range expandedIDs {
 				if _, exists := originalScores[fid]; !exists {
 					fact, err := db.Store.Get(fid)
 					if err == nil && fact != nil {
-						originalScores[fid] = llm.ScoreRelevanceSimple(query, fact.Content)
+						relevance := llm.ScoreRelevanceSimple(query, fact.Content)
+						if combination == "rrf" {
+							// Fused scores top out near 1/61, so a raw 0..1
+							// relevance would put loosely related neighbours
+							// above every real hit. Keep them on the fused
+							// scale: below their anchor, ordered by relevance.
+							relevance = anchorScore * 0.99 * (0.5 + 0.5*relevance)
+						}
+						originalScores[fid] = relevance
 					}
 				}
 			}
