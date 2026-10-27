@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -191,13 +192,48 @@ func TestEmbedStatusLine(t *testing.T) {
 			t.Setenv("SHMEM_EMBED_PROVIDER", tc.embedProv)
 			t.Setenv("SHMEM_QA_PROVIDER", tc.qaProv)
 			t.Setenv("SHMEM_LLM_PROVIDER", "")
-			// Embedders are cached per provider+model for the process, so
-			// each case uses its own model name and server.
-			t.Setenv("SHMEM_OLLAMA_URL", fakeOllama(t, tc.ollamaFails))
+			// Embedders are cached per provider+model for the life of the
+			// process, and an Ollama embedder keeps the URL it was built
+			// with. Suffixing the model with this run's server keeps a
+			// repeat run (-count=2) from reusing an embedder bound to a
+			// server that has since closed.
+			url := fakeOllama(t, tc.ollamaFails)
+			model, want := tc.model, tc.want
+			if tc.embedProv == "ollama" {
+				model += "@" + url
+				want = strings.Replace(want, tc.model, model, 1)
+			}
+			t.Setenv("SHMEM_EMBED_MODEL", model)
+			t.Setenv("SHMEM_OLLAMA_URL", url)
 			got := embedStatusLine(fakeVectors(tc.vectors), tc.facts, tc.probe)
-			if !strings.HasPrefix(got, tc.want) {
-				t.Errorf("embedStatusLine() = %q, want prefix %q", got, tc.want)
+			if !strings.HasPrefix(got, want) {
+				t.Errorf("embedStatusLine() = %q, want prefix %q", got, want)
 			}
 		})
+	}
+}
+
+// stallEmbedder never answers until released.
+type stallEmbedder struct{ release chan struct{} }
+
+func (stallEmbedder) ModelID() string { return "test:stall" }
+
+func (s stallEmbedder) Embed([]string) ([][]float32, error) {
+	<-s.release
+	return nil, nil
+}
+
+// A stalled provider must not hang status, and no answer is "unverified",
+// never "broken".
+func TestProbeEmbedderTimesOut(t *testing.T) {
+	e := stallEmbedder{release: make(chan struct{})}
+	defer close(e.release)
+	start := time.Now()
+	probed, err := probeEmbedder(e, 50*time.Millisecond)
+	if probed || err != nil {
+		t.Fatalf("probeEmbedder = (%v, %v), want (false, nil)", probed, err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("probe took %s, want it bounded by the timeout", elapsed)
 	}
 }

@@ -425,10 +425,43 @@ func embedStatusLine(vs vectorCounter, factCount int, probe bool) string {
 	if !probe {
 		return fmt.Sprintf("on (%s) — %s; embedder not checked (--no-probe)", label, coverage)
 	}
-	if _, err := e.Embed([]string{"shmem status probe"}); err != nil {
+	probed, err := probeEmbedder(e, modelProbeTimeout)
+	switch {
+	case !probed:
+		// No answer is not a failure: a slow link or potion's first download
+		// can outlast the probe. Like modelHealth, unverified must never
+		// render as broken.
+		return fmt.Sprintf("on (%s) — %s; embedder not verified (no answer within %s%s)", label, coverage, modelProbeTimeout, embedSlowHint(provider))
+	case err != nil:
 		return fmt.Sprintf("broken (%s) — %v; recall is keyword-only%s", label, err, embedFailureHint(provider))
 	}
 	return fmt.Sprintf("on (%s) — %s", label, coverage)
+}
+
+// probeEmbedder embeds one string, giving up after timeout so a stalled
+// provider cannot hang status. probed is false on timeout. The abandoned call
+// finishes or dies with the process; potion writes its model by temp file and
+// rename, so an interrupted download leaves no corrupt cache behind.
+func probeEmbedder(e llm.Embedder, timeout time.Duration) (probed bool, err error) {
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Embed([]string{"shmem status probe"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return true, err
+	case <-time.After(timeout):
+		return false, nil
+	}
+}
+
+// embedSlowHint explains the likeliest cause of a probe timeout.
+func embedSlowHint(provider string) string {
+	if strings.EqualFold(provider, "potion") {
+		return "; potion's first use downloads ~125 MB, and a recall will retry it"
+	}
+	return ""
 }
 
 // embedFailureHint says where a failing embedder most likely went wrong.
