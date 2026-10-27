@@ -67,10 +67,11 @@ Time-sorted index for recency queries and context expansion.
 
 **Off by default.** A fresh install runs keyword + temporal retrieval only — that's the intended zero-config setup (no embedding service, no per-fact embedding cost), not a broken one. This index is an optional extra.
 
-When enabled, it's a dense-vector similarity index that bridges the vocabulary gap keyword search can't — matching facts by meaning even when they share no words with the query. Backed by a pluggable embedder (local Ollama or a hosted API), enabled by setting `SHMEM_EMBED_MODEL`. If your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …), also set `SHMEM_EMBED_PROVIDER=ollama` or `openai` to route the embedder elsewhere; `shmem admin status` reports the index's state on its `Embeds:` line.
+When enabled, it's a dense-vector similarity index that bridges the vocabulary gap keyword search can't — matching facts by meaning even when they share no words with the query. Backed by a pluggable embedder (in-process POTION, local Ollama, or a hosted API), enabled by setting `SHMEM_EMBED_MODEL`. If your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …), also set `SHMEM_EMBED_PROVIDER` to route the embedder elsewhere. The recommended setup is `SHMEM_EMBED_PROVIDER=potion` with `SHMEM_EMBED_MODEL=potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~123 MB resident) are downloaded from Hugging Face on first use and cached under the user cache directory (override with `GO_POTION_HOME`). `shmem admin status` reports the index's state on its `Embeds:` line.
 
 - Facts are embedded once; vectors are persisted in SQLite and only new facts are embedded on later runs (no re-embedding the whole corpus)
 - Queries are ranked by cosine similarity against the stored vectors
+- Its ranking is fused with the keyword index's by rank (reciprocal rank fusion), since BM25 and cosine scores aren't on one scale
 
 **Full-scan mode**: Below 10K facts, shmem scores all facts directly rather than using the capped index lookup. This is faster and more accurate for small datasets.
 

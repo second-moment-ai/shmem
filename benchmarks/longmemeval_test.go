@@ -104,8 +104,9 @@ func parseLMEDate(dateStr string) time.Time {
 func benchMemoryConfig() db.MemoryConfig {
 	config := db.DefaultMemoryConfig()
 	config.FullScanThreshold = 10000
-	// SHMEM_BENCH_FUSION selects the score-combination mode: "max" (the
-	// current default) or "rrf".
+	// SHMEM_BENCH_FUSION selects the score-combination mode. Unset is the
+	// default: rrf when the embedding index returns results, max otherwise.
+	// "max" is no longer selectable here: it means the same as unset.
 	if mode := os.Getenv("SHMEM_BENCH_FUSION"); mode != "" {
 		config.ScoreCombination = mode
 	}

@@ -80,7 +80,7 @@ func TestEmbedProviderFromEnvFallbackChain(t *testing.T) {
 
 func TestEmbedProviderSupported(t *testing.T) {
 	for provider, want := range map[string]bool{
-		"ollama": true, "openai": true, "OpenAI": true,
+		"potion": true, "ollama": true, "openai": true, "OpenAI": true,
 		"anthropic": false, "bedrock": false, "gemini": false, "openrouter": false, "": false,
 	} {
 		if got := EmbedProviderSupported(provider); got != want {
