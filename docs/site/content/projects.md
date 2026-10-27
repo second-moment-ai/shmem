@@ -46,7 +46,6 @@ For *reads*, the default is "no scope" — every project's facts are searched to
 |---|---|
 | `--here` | Walk up from cwd for a `.shmem/project` marker; scope to that tag alone, without the shared spaces the implicit scope adds. |
 | `--project NAME` | Restrict to a specific tag. |
-| `--projects a,b,c` | Multiple tags. |
 | `--mine` | Only facts you (`SHMEM_CALLER_USER`) authored. |
 | `--shared` / `--private` | Restrict to one scope. |
 
