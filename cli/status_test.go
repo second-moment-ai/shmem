@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -120,10 +123,32 @@ func TestCheckMCPClaudeJSON(t *testing.T) {
 	}
 }
 
+// fakeVectors stands in for the fact store's vector count.
+type fakeVectors int
+
+func (f fakeVectors) CountVectors(string) (int, error) { return int(f), nil }
+
+// fakeOllama serves /api/embed, failing with 500 when fail is set.
+func fakeOllama(t *testing.T, fail bool) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			http.Error(w, "model not found", http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte(`{"embeddings":[[0.1,0.2]]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
 func TestEmbedStatusLine(t *testing.T) {
 	cases := []struct {
 		name                     string
 		model, embedProv, qaProv string
+		ollamaFails              bool
+		vectors, facts           int
+		probe                    bool
 		want                     string
 	}{
 		{
@@ -131,14 +156,34 @@ func TestEmbedStatusLine(t *testing.T) {
 			want: "off (opt-in — set SHMEM_EMBED_MODEL to enable the dense-vector index)",
 		},
 		{
-			name:  "on with supported provider",
-			model: "nomic-embed-text", embedProv: "ollama", qaProv: "anthropic",
-			want: "on (ollama/nomic-embed-text)",
-		},
-		{
 			name:  "unreachable on anthropic without override",
 			model: "nomic-embed-text", qaProv: "anthropic",
 			want: `unavailable — provider "anthropic" has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai`,
+		},
+		{
+			name:  "working embedder reports coverage",
+			model: "status-ok", embedProv: "ollama", vectors: 40, facts: 50, probe: true,
+			want: "on (ollama/status-ok) — 40/50 facts embedded",
+		},
+		{
+			name:  "nothing embedded yet",
+			model: "status-cold", embedProv: "ollama", vectors: 0, facts: 50, probe: true,
+			want: "on (ollama/status-cold) — 0/50 facts embedded, builds on first recall",
+		},
+		{
+			name:  "failing embedder is broken, not on",
+			model: "status-fail", embedProv: "ollama", ollamaFails: true, facts: 50, probe: true,
+			want: "broken (ollama/status-fail) — ",
+		},
+		{
+			name:  "no-probe does not claim the embedder works",
+			model: "status-noprobe", embedProv: "ollama", ollamaFails: true, vectors: 3, facts: 5,
+			want: "on (ollama/status-noprobe) — 3/5 facts embedded; embedder not checked (--no-probe)",
+		},
+		{
+			name:  "embedder that cannot be created",
+			model: "no-such-potion-model", embedProv: "potion", probe: true,
+			want: "broken (potion/no-such-potion-model) — embedder could not be created; recall is keyword-only",
 		},
 	}
 	for _, tc := range cases {
@@ -147,9 +192,48 @@ func TestEmbedStatusLine(t *testing.T) {
 			t.Setenv("SHMEM_EMBED_PROVIDER", tc.embedProv)
 			t.Setenv("SHMEM_QA_PROVIDER", tc.qaProv)
 			t.Setenv("SHMEM_LLM_PROVIDER", "")
-			if got := embedStatusLine(); got != tc.want {
-				t.Errorf("embedStatusLine() = %q, want %q", got, tc.want)
+			// Embedders are cached per provider+model for the life of the
+			// process, and an Ollama embedder keeps the URL it was built
+			// with. Suffixing the model with this run's server keeps a
+			// repeat run (-count=2) from reusing an embedder bound to a
+			// server that has since closed.
+			url := fakeOllama(t, tc.ollamaFails)
+			model, want := tc.model, tc.want
+			if tc.embedProv == "ollama" {
+				model += "@" + url
+				want = strings.Replace(want, tc.model, model, 1)
+			}
+			t.Setenv("SHMEM_EMBED_MODEL", model)
+			t.Setenv("SHMEM_OLLAMA_URL", url)
+			got := embedStatusLine(fakeVectors(tc.vectors), tc.facts, tc.probe)
+			if !strings.HasPrefix(got, want) {
+				t.Errorf("embedStatusLine() = %q, want prefix %q", got, want)
 			}
 		})
+	}
+}
+
+// stallEmbedder never answers until released.
+type stallEmbedder struct{ release chan struct{} }
+
+func (stallEmbedder) ModelID() string { return "test:stall" }
+
+func (s stallEmbedder) Embed([]string) ([][]float32, error) {
+	<-s.release
+	return nil, nil
+}
+
+// A stalled provider must not hang status, and no answer is "unverified",
+// never "broken".
+func TestProbeEmbedderTimesOut(t *testing.T) {
+	e := stallEmbedder{release: make(chan struct{})}
+	defer close(e.release)
+	start := time.Now()
+	probed, err := probeEmbedder(e, 50*time.Millisecond)
+	if probed || err != nil {
+		t.Fatalf("probeEmbedder = (%v, %v), want (false, nil)", probed, err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("probe took %s, want it bounded by the timeout", elapsed)
 	}
 }
