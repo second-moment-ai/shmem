@@ -39,6 +39,14 @@ extends = ":workspace"
 "~/repos/shmem-worktrees" = "write"
 "~/.shmem" = "write"
 
+# Codex write-protects .git inside workspace roots; reopen it so commits work
+# sandboxed, as they do in Claude Code. config and hooks stay read-only: either
+# could make git run code outside the sandbox later.
+[permissions.shmem-repo.filesystem.":workspace_roots"]
+".git" = "write"
+".git/config" = "read"
+".git/hooks" = "read"
+
 [permissions.shmem-repo.network]
 enabled = true
 allow_local_binding = true

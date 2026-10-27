@@ -106,9 +106,11 @@ With a custom `GOCACHE` or `GOMODCACHE`, or worktrees somewhere other than
 
 - Personal additions go in a profile of your own in `~/.codex/config.toml`,
   or in extra entries under `[permissions.shmem-repo]` there.
-- Codex write-protects `.git` inside its sandbox, and a profile can't grant
-  it. Every git command that writes the repository (`commit`, `fetch`,
-  `worktree add`, …) asks for approval. Approving a command prefix for the
-  session cuts the prompts down.
+- Codex write-protects `.git` inside its sandbox. The profile reopens it
+  (`filesystem.":workspace_roots"`), so commits, fetches and
+  `git worktree add --no-track` run sandboxed, but keeps `.git/config` and
+  `.git/hooks` read-only, since either could make git run code outside the
+  sandbox later. As in Claude Code, that's why worktrees need `--no-track`,
+  and why `git branch -D` warns that it can't update the config.
 - Codex rules match whole arguments, so there is no equivalent of Claude
   Code's `open https://*` exclusion. `open` asks for approval.
