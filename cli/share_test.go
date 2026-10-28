@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 )
 
 func TestResolveTargetsValidatesExplicitTo(t *testing.T) {
@@ -91,15 +93,15 @@ func TestShareUpdatesReachTheNextPrompt(t *testing.T) {
 		}
 		return `{"applied":true}`, nil
 	}
-	in := loadShareInbox()
-	in.Fetched = in.Fetched.Add(-2 * updatesEvery)
-	saveShareInbox(in)
+	in := shareclient.LoadInbox()
+	in.Fetched = in.Fetched.Add(-2 * shareclient.UpdatesEvery)
+	shareclient.SaveInbox(in)
 	if err := fetchShareUpdates(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	in = loadShareInbox()
-	in.Fetched = in.Fetched.Add(-2 * updatesEvery)
-	saveShareInbox(in)
+	in = shareclient.LoadInbox()
+	in.Fetched = in.Fetched.Add(-2 * shareclient.UpdatesEvery)
+	shareclient.SaveInbox(in)
 	if err := fetchShareUpdates(context.Background()); err != nil {
 		t.Fatal(err)
 	}

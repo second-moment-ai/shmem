@@ -56,6 +56,13 @@ func TestLocalSharingToolsRelayToTheRemote(t *testing.T) {
 	t.Cleanup(func() { forwardRemote = orig })
 	cs := localSession(t)
 
+	// Only the STDIO server relays: a caller with no identity on an
+	// unauthenticated HTTP server is not the user whose credential it is.
+	if out, isErr := localCall(t, cs, "share_status", nil); !isErr || !strings.Contains(out, "sharing needs a shmem server") {
+		t.Fatalf("share_status without local sync = %q; want no relay", out)
+	}
+	defer EnableLocalSync()()
+
 	if out, isErr := localCall(t, cs, "share_status", nil); !isErr || !strings.Contains(out, "set_sharing") {
 		t.Fatalf("share_status before opting in = %q; want the account's opt-in error from the server", out)
 	}

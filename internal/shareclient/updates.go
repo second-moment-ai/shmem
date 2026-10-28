@@ -1,0 +1,155 @@
+package shareclient
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/projects"
+)
+
+// The server sweeps the account after its writes arrive, so what a sweep
+// nominates or auto-shares reaches the agent from here: a fetch moves the
+// server's share_updates into a local inbox, and the local surfaces (the
+// UserPromptSubmit hook, a local shmem-mcp's tool results) deliver the
+// inbox. Fetches are rate-limited, and skipped for an account whose
+// sharing was last seen off.
+
+const (
+	// UpdatesEvery bounds the fetches: the server sweeps at most about
+	// once a minute.
+	UpdatesEvery = time.Minute
+	// sharingRecheck is how often an account whose sharing was off is
+	// asked again, in case it was turned on from another client.
+	sharingRecheck = 24 * time.Hour
+)
+
+// Inbox is the local inbox of updates not yet delivered.
+type Inbox struct {
+	Fetched    time.Time `json:"fetched"`
+	AutoShared []Update  `json:"auto_shared,omitempty"`
+	Drafts     []Update  `json:"nominations,omitempty"`
+}
+
+// Empty reports whether the inbox holds nothing to deliver.
+func (in Inbox) Empty() bool { return len(in.AutoShared) == 0 && len(in.Drafts) == 0 }
+
+// Update is one item of share_updates' response.
+type Update struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Target    string `json:"target,omitempty"`
+	Facts     int    `json:"facts"`
+	Distilled bool   `json:"distilled,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
+func inboxPath() string { return filepath.Join(projects.GetShmemRoot(), "share-inbox.json") }
+
+// LoadInbox reads the inbox.
+func LoadInbox() Inbox {
+	var in Inbox
+	if data, err := os.ReadFile(inboxPath()); err == nil {
+		_ = json.Unmarshal(data, &in)
+	}
+	return in
+}
+
+// SaveInbox writes the inbox.
+func SaveInbox(in Inbox) {
+	data, _ := json.Marshal(in)
+	_ = os.WriteFile(inboxPath(), data, 0600)
+}
+
+// TakeInbox empties the inbox, returning what it held.
+func TakeInbox() Inbox {
+	in := LoadInbox()
+	if in.Empty() {
+		return in
+	}
+	SaveInbox(Inbox{Fetched: in.Fetched})
+	return in
+}
+
+// FetchDue reports whether a fetch would run now.
+func FetchDue() bool {
+	r, ok := Remote()
+	if !ok {
+		return false
+	}
+	if c, seen := loadAccount()[r.URL]; seen && !c.Enabled && time.Since(c.Checked) < sharingRecheck {
+		return false
+	}
+	return time.Since(LoadInbox().Fetched) >= UpdatesEvery
+}
+
+// CallFunc calls a sharing tool, as Call does.
+type CallFunc func(ctx context.Context, tool string, args map[string]any, dst any) (string, error)
+
+// FetchUpdates moves the server's new share updates into the inbox, when
+// a fetch is due (see FetchDue), through call.
+func FetchUpdates(ctx context.Context, call CallFunc) error {
+	if !FetchDue() {
+		return nil
+	}
+	in := LoadInbox()
+	in.Fetched = time.Now().UTC()
+	SaveInbox(in)
+
+	out, err := call(ctx, "share_updates", nil, nil)
+	if err != nil {
+		if msg := err.Error(); strings.Contains(msg, "sharing is off for your account") ||
+			strings.Contains(msg, "sharing is not enabled on this server") {
+			SetCachedSharing(false)
+			return nil
+		}
+		return err
+	}
+	SetCachedSharing(true)
+	var got struct {
+		AutoShared []Update `json:"auto_shared"`
+		Drafts     []Update `json:"nominations"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		return fmt.Errorf("unrecognized share_updates response: %w", err)
+	}
+	in = LoadInbox()
+	in.AutoShared = append(in.AutoShared, got.AutoShared...)
+	in.Drafts = append(in.Drafts, got.Drafts...)
+	SaveInbox(in)
+	return nil
+}
+
+// accountState is the account's sharing setting as last seen, per
+// remote URL, so the local surfaces don't ask a server where it's off.
+type accountState struct {
+	Enabled bool      `json:"enabled"`
+	Checked time.Time `json:"checked"`
+}
+
+func accountPath() string { return filepath.Join(projects.GetShmemRoot(), "share-account.json") }
+
+func loadAccount() map[string]accountState {
+	st := map[string]accountState{}
+	if data, err := os.ReadFile(accountPath()); err == nil {
+		_ = json.Unmarshal(data, &st)
+	}
+	return st
+}
+
+// SetCachedSharing records the account's sharing setting on the default
+// remote, as just set or seen.
+func SetCachedSharing(enabled bool) {
+	r, ok := Remote()
+	if !ok {
+		return
+	}
+	st := loadAccount()
+	st[r.URL] = accountState{Enabled: enabled, Checked: time.Now().UTC()}
+	data, _ := json.Marshal(st)
+	_ = os.WriteFile(accountPath(), data, 0600)
+}

@@ -6,7 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"time"
+
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 )
 
 // Hook glue for the scan pipeline. The share scan runs on the server,
@@ -30,8 +31,7 @@ func maybeSpawnScan(string) {
 	if os.Getenv("SHMEM_SCAN") == "off" || !hostedEnabled() {
 		return
 	}
-	in := loadShareInbox()
-	if time.Since(in.Fetched) < updatesEvery {
+	if !shareclient.FetchDue() {
 		return
 	}
 	exe, err := os.Executable()
@@ -76,8 +76,8 @@ func scanDelta() string {
 	if os.Getenv("SHMEM_SCAN") == "off" || !hostedEnabled() {
 		return ""
 	}
-	delta := takeShareInbox()
-	if len(delta.AutoShared) == 0 && len(delta.Drafts) == 0 {
+	delta := shareclient.TakeInbox()
+	if delta.Empty() {
 		return ""
 	}
 

@@ -132,6 +132,14 @@ func (f *shareFlags) resolveTargets(ctx context.Context) ([]string, error) {
 // is the user's revision: it ships as one new fact, minted by the first
 // share, and the later targets get that fact.
 func shareTo(ctx context.Context, ids []string, nomID string, targets []string, edited string) error {
+	if nomID != "" && len(targets) > 1 && edited == "" {
+		// The first share resolves the nomination; the rest get its facts.
+		v, err := shareShow(ctx, nomID)
+		if err != nil {
+			return err
+		}
+		ids = v.FactIDs
+	}
 	for _, target := range targets {
 		args := map[string]any{}
 		if nomID != "" {
@@ -157,8 +165,9 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 		printShareResult(res)
 		if edited != "" && len(res.FactIDs) > 0 {
 			// The revision exists now: share that fact to the rest.
-			ids, nomID, edited = res.FactIDs, "", ""
+			ids, edited = res.FactIDs, ""
 		}
+		nomID = ""
 	}
 	return nil
 }
@@ -206,7 +215,12 @@ func showBody(ctx context.Context, ids []string, nomID string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return v.body(), nil
+		// The facts' own bodies, not the preview's per-fact headers.
+		var parts []string
+		for _, f := range v.Facts {
+			parts = append(parts, strings.TrimSpace(f.Content))
+		}
+		return strings.Join(parts, "\n\n---\n\n"), nil
 	}
 	var parts []string
 	for _, id := range ids {

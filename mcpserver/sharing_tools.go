@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -116,10 +117,10 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "distill_facts",
-			Description: "Distill the user's recent captured facts into ONE new local fact (outcome, decisions with rationale, dead-ends) carrying the window as provenance. " +
+			Description: "Distill the user's recent captured facts into ONE new private fact (outcome, decisions with rationale, dead-ends) carrying the window as provenance. " +
 				"Use when this session reached a meaningful outcome the user's team would benefit from. " +
-				"Always safe: nothing is shared — the distilled fact stays on this machine until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
-				"Args:\n    about: topic to focus the distillation on (optional)\n    since: time window, relative like '2h' or '1d' (default 4h)\n    project: only facts from this project (default: current)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
+				"Always safe: nothing is shared — the distilled fact stays private until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
+				"Args:\n    about: topic to focus the distillation on (optional)\n    since: time window, relative like '2h' or '1d' (default 4h)\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			About   string `json:"about,omitempty"`
@@ -246,10 +247,12 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 					return nil, nil, err
 				}
 				// An edited span ships as one new fact, the span its
-				// provenance.
+				// provenance; an edited distillation keeps its own.
 				var meta map[string]string
 				if len(ids) > 1 {
 					meta = map[string]string{"distilled_from": strings.Join(ids, ",")}
+				} else if df := facts[0].Metadata["distilled_from"]; df != "" {
+					meta = map[string]string{"distilled_from": df}
 				}
 				newID, err := p.MintFact(input.EditedContent, facts[0].Project, meta)
 				if err != nil {
@@ -440,6 +443,16 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 					out["dropped"] = p.Dropped // fact ids a drop rule would block from shipping
 				}
 				body = nominationBody(p.Facts)
+				// The facts one by one, for a client building its own
+				// edit buffer, and every id sharing it would place.
+				var ids []string
+				var facts []map[string]string
+				for _, f := range p.Facts {
+					ids = append(ids, string(f.ID))
+					facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content})
+				}
+				out["fact_ids"] = append(ids, p.Dropped...)
+				out["facts"] = facts
 			} else {
 				v, err := ws.Pub.VisibilityOf(input.FactID)
 				if err != nil {
@@ -542,6 +555,36 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	)
 }
 
+// relayedNotice delivers, to a local agent with no hooks to deliver them,
+// what the server's sweeps produced: fetched into the local inbox at most
+// once a minute (see shareclient.FetchUpdates), on reads only.
+func relayedNotice() string {
+	if !localSyncEnabled.Load() {
+		return ""
+	}
+	if shareclient.FetchDue() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = shareclient.FetchUpdates(ctx, shareclient.Call)
+		cancel()
+	}
+	in := shareclient.TakeInbox()
+	if in.Empty() {
+		return ""
+	}
+	toItems := func(us []shareclient.Update) []staging.Item {
+		var out []staging.Item
+		for _, u := range us {
+			it := staging.Item{ID: u.ID, Title: u.Title, Target: u.Target, Note: u.Note, SourceIDs: make([]string, u.Facts)}
+			if u.Distilled {
+				it.DistilledID = u.ID
+			}
+			out = append(out, it)
+		}
+		return out
+	}
+	return "\n\n" + shareUpdatesNotice(staging.Delta{AutoShared: toItems(in.AutoShared), Drafts: toItems(in.Drafts)})
+}
+
 // DistillResult is distill_facts' structured result.
 type DistillResult struct {
 	FactID  string `json:"fact_id"`
@@ -575,8 +618,14 @@ type UnshareResult struct {
 // the hot read path never pays sql.Open + schema-migration cost for a
 // root with no nominations.
 func draftNotice(scope RequestScope, deliver bool) string {
-	if scope.User == "" || staging.SharingDisabled() {
-		return "" // a local caller's workspace is on its remote
+	if scope.User == "" {
+		if deliver {
+			return relayedNotice()
+		}
+		return ""
+	}
+	if staging.SharingDisabled() {
+		return ""
 	}
 	root := accountRoot(scope)
 	if root == "" || !staging.AccountSharingEnabled(root) {

@@ -11,6 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
@@ -25,7 +27,29 @@ import (
 // shareTool calls a sharing tool on the default remote, decoding its
 // structured result into dst when given, and returns its text. A
 // variable so tests can answer for the server.
-var shareTool = shareclient.Call
+var shareTool = func(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
+	switch tool {
+	case "share_facts", "distill_facts", "scan_shares":
+		// The facts must be on the server first: push writes still
+		// queued here (an offline capture, a failed push).
+		flushQueuedWrites(ctx)
+	}
+	return shareclient.Call(ctx, tool, args, dst)
+}
+
+// flushQueuedWrites pushes the pending queue to the default remote,
+// best-effort.
+func flushQueuedWrites(ctx context.Context) {
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		return
+	}
+	defer memDB.Close()
+	if s, closer := openHostedSync(memDB); s != nil {
+		defer closer()
+		_, _ = s.FlushPending(ctx)
+	}
+}
 
 // shareCallTool is shareTool for text-only results.
 func shareCallTool(ctx context.Context, tool string, args map[string]any) (string, error) {
@@ -122,9 +146,14 @@ type showView struct {
 	Distilled   bool                `json:"distilled"`
 	SourceCount int                 `json:"source_count"`
 	Dropped     []string            `json:"dropped"`
-	Content     string              `json:"content"`
-	HasMore     bool                `json:"has_more"`
-	NextOffset  int                 `json:"next_offset"`
+	FactIDs     []string            `json:"fact_ids"` // a nomination's facts
+	Facts       []struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	} `json:"facts"`
+	Content    string `json:"content"`
+	HasMore    bool   `json:"has_more"`
+	NextOffset int    `json:"next_offset"`
 }
 
 func (v showView) body() string { return v.Content }
@@ -180,7 +209,7 @@ already shared is retracted.`,
 			if err != nil {
 				return shareErr(err)
 			}
-			setCachedSharing(enable)
+			shareclient.SetCachedSharing(enable)
 			if enable {
 				fmt.Println("Sharing is on for your account. The server scans your facts against your share rules")
 				fmt.Println("(shmem share rules) with its LLM provider and nominates what may be worth sharing;")
@@ -195,135 +224,18 @@ already shared is retracted.`,
 
 // --- Updates from the server's sweeps, for the hooks ---
 
-// The server sweeps the account after its writes arrive, so what a
-// sweep nominates or auto-shares reaches the agent through the hooks:
-// the Stop hook starts a detached fetch of the server's share_updates
-// into a local inbox, and the UserPromptSubmit hook delivers the inbox
-// with the user's next message (scanDelta). The prompt path itself
-// never waits on the network.
-
-const (
-	// updatesEvery bounds the fetches: the server sweeps at most about
-	// once a minute.
-	updatesEvery = time.Minute
-	// sharingRecheck is how often an account whose sharing was off is
-	// asked again, in case it was turned on from another client.
-	sharingRecheck = 24 * time.Hour
-)
-
-// shareInbox is the local inbox of updates not yet delivered.
-type shareInbox struct {
-	Fetched    time.Time     `json:"fetched"`
-	AutoShared []shareUpdate `json:"auto_shared,omitempty"`
-	Drafts     []shareUpdate `json:"nominations,omitempty"`
-}
-
-// shareUpdate is one item of share_updates' response.
-type shareUpdate struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Target    string `json:"target,omitempty"`
-	Facts     int    `json:"facts"`
-	Distilled bool   `json:"distilled,omitempty"`
-	Note      string `json:"note,omitempty"`
-}
-
-func shareInboxPath() string { return projects.GetShmemRoot() + "/share-inbox.json" }
-
-func loadShareInbox() shareInbox {
-	var in shareInbox
-	if data, err := os.ReadFile(shareInboxPath()); err == nil {
-		_ = json.Unmarshal(data, &in)
-	}
-	return in
-}
-
-func saveShareInbox(in shareInbox) {
-	data, _ := json.Marshal(in)
-	_ = os.WriteFile(shareInboxPath(), data, 0600)
-}
-
-// cachedSharing is the account's sharing setting as last seen, per
-// remote, so the hooks don't ask a server where it's off.
-type cachedSharing struct {
-	Enabled bool      `json:"enabled"`
-	Checked time.Time `json:"checked"`
-}
-
-func setCachedSharing(enabled bool) {
-	store, err := remotes.Load()
-	if err != nil {
-		return
-	}
-	r, ok := store.DefaultRemote()
-	if !ok {
-		return
-	}
-	st := loadShareMoveState()
-	if st.Sharing == nil {
-		st.Sharing = map[string]cachedSharing{}
-	}
-	st.Sharing[r.URL] = cachedSharing{Enabled: enabled, Checked: time.Now().UTC()}
-	_ = saveShareMoveState(st)
-}
-
-// fetchShareUpdates moves the server's new share updates into the local
-// inbox: at most once per updatesEvery, and for an account whose sharing
-// was off, once per sharingRecheck.
+// fetchShareUpdates moves this machine's sharing setup to the server if
+// it hasn't yet, then the server's new share updates into the local
+// inbox (see shareclient.FetchUpdates), which the UserPromptSubmit hook
+// delivers.
 func fetchShareUpdates(ctx context.Context) error {
-	store, err := remotes.Load()
-	if err != nil {
-		return err
-	}
-	r, ok := store.DefaultRemote()
-	if !ok {
+	if !shareclient.FetchDue() {
 		return nil
 	}
-	st := loadShareMoveState()
-	if c, seen := st.Sharing[r.URL]; seen && !c.Enabled && time.Since(c.Checked) < sharingRecheck {
-		return nil
-	}
-	in := loadShareInbox()
-	if time.Since(in.Fetched) < updatesEvery {
-		return nil
-	}
-	in.Fetched = time.Now().UTC()
-	saveShareInbox(in)
-
-	if err := moveShareWorkspace(ctx, os.Stderr); err != nil && !errNoServerSharing(err) {
+	if err := moveShareWorkspace(ctx, os.Stderr); err != nil && !serverKeepsNoRules(err) {
 		return err
 	}
-	var got struct {
-		AutoShared []shareUpdate `json:"auto_shared"`
-		Drafts     []shareUpdate `json:"nominations"`
-	}
-	out, err := shareCallTool(ctx, "share_updates", nil)
-	if err != nil {
-		if errNoServerSharing(err) || strings.Contains(err.Error(), "sharing is off for your account") {
-			setCachedSharing(false)
-			return nil
-		}
-		return err
-	}
-	setCachedSharing(true)
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		return fmt.Errorf("unrecognized share_updates response: %w", err)
-	}
-	in = loadShareInbox()
-	in.AutoShared = append(in.AutoShared, got.AutoShared...)
-	in.Drafts = append(in.Drafts, got.Drafts...)
-	saveShareInbox(in)
-	return nil
-}
-
-// takeShareInbox empties the local inbox, returning what it held.
-func takeShareInbox() shareInbox {
-	in := loadShareInbox()
-	if len(in.AutoShared) == 0 && len(in.Drafts) == 0 {
-		return in
-	}
-	saveShareInbox(shareInbox{Fetched: in.Fetched})
-	return in
+	return shareclient.FetchUpdates(ctx, shareTool)
 }
 
 // newShareFetchUpdatesCmd is the hidden command the Stop hook runs

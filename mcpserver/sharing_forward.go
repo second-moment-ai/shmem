@@ -7,8 +7,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
-	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/sync"
 )
@@ -37,13 +38,7 @@ func addSharingTool[In any](server *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFo
 
 // forwardRemote is the remote a local caller's sharing calls go to;
 // swapped in tests.
-var forwardRemote = func() (remotes.Remote, bool) {
-	store, err := remotes.Load()
-	if err != nil {
-		return remotes.Remote{}, false
-	}
-	return store.DefaultRemote()
-}
+var forwardRemote = shareclient.Remote
 
 // forwardSharing relays a local caller's sharing call to the remote with
 // the caller's arguments, after pushing writes still queued here (a fact
@@ -53,6 +48,12 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	if scopeFromRequest(request).User != "" {
 		return nil, false, nil
 	}
+	// Only the STDIO server's own user is relayed with the user's stored
+	// credential. A caller with no identity on an HTTP server (one run
+	// without auth) is not that user.
+	if !localSyncEnabled.Load() {
+		return nil, true, staging.ErrNoServer
+	}
 	r, ok := forwardRemote()
 	if !ok {
 		return nil, true, staging.ErrNoServer
@@ -61,9 +62,18 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	defer cancel()
 	withLocalSync(func(s *sync.SyncedMemoryDB) { _, _ = s.FlushPending(ctx) })
 
-	var args any
+	args := map[string]any{}
 	if request.Params != nil && len(request.Params.Arguments) > 0 {
-		args = json.RawMessage(request.Params.Arguments)
+		if err := json.Unmarshal(request.Params.Arguments, &args); err != nil {
+			return nil, true, err
+		}
+	}
+	if request.Params.Name == "distill_facts" && args["project"] == nil {
+		// The server has no current directory: distill this one's
+		// project, as a local distillation did.
+		if cur := projects.GetCurrentProject(); cur != "default" {
+			args["project"] = cur
+		}
 	}
 	conn, err := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer(), ClientName: callerFromRequest(request).Agent})
 	if err != nil {
@@ -71,5 +81,9 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	}
 	defer conn.Close()
 	res, err := conn.CallToolResult(ctx, request.Params.Name, args)
+	if err == nil && !res.IsError && request.Params.Name == "set_sharing" {
+		enabled, _ := args["enabled"].(bool)
+		shareclient.SetCachedSharing(enabled) // the hooks fetch updates from now on
+	}
 	return res, true, err
 }

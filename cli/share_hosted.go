@@ -173,8 +173,6 @@ type shareMoveState struct {
 	// RetryAfter holds off a move that failed, per remote URL, so a
 	// server that can't take it isn't asked on every command.
 	RetryAfter map[string]time.Time `json:"retry_after,omitempty"`
-	// Sharing caches the account's sharing setting per server.
-	Sharing map[string]cachedSharing `json:"sharing,omitempty"`
 }
 
 // moveRetry is how long a failed move waits before the next attempt.
