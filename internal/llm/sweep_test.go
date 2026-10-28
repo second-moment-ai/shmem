@@ -32,3 +32,18 @@ func TestSweepModelInheritsQA(t *testing.T) {
 		t.Errorf("sweep provider = %q from %s", p, from)
 	}
 }
+
+func TestSweepModelMatchesAnAutoDetectedQAProvider(t *testing.T) {
+	for _, k := range append(append([]string{}, SweepProviderChain...), SweepModelChain...) {
+		t.Setenv(k, "")
+	}
+	for _, k := range []string{"OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY", "GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY", "OPENROUTER_API_KEY", "SHMEM_OPENROUTER_API_KEY", "SHMEM_ANTHROPIC_KEY"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "test")
+	t.Setenv("SHMEM_QA_MODEL", "claude-sonnet-4-6")
+	t.Setenv("SHMEM_SWEEP_PROVIDER", "anthropic")
+	if m, _ := SweepModel(); m != "claude-sonnet-4-6" {
+		t.Errorf("sweep model = %q; the auto-detected QA provider matches, so the QA model applies", m)
+	}
+}

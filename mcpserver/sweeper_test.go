@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -109,5 +110,52 @@ func TestShareUpdatesAreDeliveredOnce(t *testing.T) {
 	second := draftNotice(alice.Scope, true)
 	if strings.Contains(second, "NOMINATIONS") || !strings.Contains(second, "1 share nomination pending") {
 		t.Fatalf("second notice = %q; want only the pending count", second)
+	}
+}
+
+func TestSweeperRetriesAFailedSweepLater(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	t.Setenv("SHMEM_SCAN_MIN_FACTS", "1")
+	var scans atomic.Int32
+	s := testSweeper(&scans)
+	s.scan = func(sharingWorkspace, llm.LLM) (staging.ScanResult, error) {
+		scans.Add(1)
+		return staging.ScanResult{}, errors.New("provider down")
+	}
+	addTestFact(t, alice.Scope, "alice one", "alice")
+	s.markDirty(alice.Scope)
+	s.tick(time.Now())
+	s.wg.Wait()
+	if !staging.LastEval(alice.Root()).IsZero() {
+		t.Fatal("a failed sweep must leave the scan state alone")
+	}
+	s.tick(time.Now())
+	s.wg.Wait()
+	if scans.Load() != 1 {
+		t.Fatalf("scans = %d; want no retry before the backoff", scans.Load())
+	}
+	s.tick(time.Now().Add(sweepRetry + time.Minute))
+	s.wg.Wait()
+	if scans.Load() != 2 {
+		t.Fatalf("scans = %d; want a retry after the backoff", scans.Load())
+	}
+}
+
+func TestSweeperKeepsAccountsWaitingOutTheCooldown(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	var scans atomic.Int32
+	s := testSweeper(&scans)
+	addTestFact(t, alice.Scope, "alice one", "alice")
+	if err := staging.SetLastEval(alice.Root(), time.Now()); err != nil { // just scanned
+		t.Fatal(err)
+	}
+	s.markDirty(alice.Scope)
+	s.tick(time.Now().Add(sweepBackstop))
+	s.wg.Wait()
+	s.mu.Lock()
+	_, still := s.accounts[alice.Root()]
+	s.mu.Unlock()
+	if scans.Load() != 0 || !still {
+		t.Fatalf("scans %d, still dirty %v; want the account kept until the cooldown ends", scans.Load(), still)
 	}
 }

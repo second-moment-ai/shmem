@@ -240,7 +240,8 @@ func SweepModel() (model, from string) {
 		return v, "SHMEM_SWEEP_MODEL"
 	}
 	if sp := os.Getenv("SHMEM_SWEEP_PROVIDER"); sp != "" {
-		if qp, _ := FirstEnv(QAProviderChain...); !strings.EqualFold(sp, qp) {
+		qp, _ := FirstEnv(QAProviderChain...)
+		if resolved, _ := resolveProvider(qp); !strings.EqualFold(sp, resolved) {
 			return "", "SHMEM_SWEEP_MODEL"
 		}
 	}

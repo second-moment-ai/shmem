@@ -25,6 +25,7 @@ import (
 const (
 	sweepTick     = time.Minute
 	sweepBackstop = time.Hour
+	sweepRetry    = 15 * time.Minute // after a failed sweep
 )
 
 // sweepAccount is one account waiting for a sweep.
@@ -33,6 +34,7 @@ type sweepAccount struct {
 	since   time.Time // first write not yet swept
 	last    time.Time // latest write
 	running bool
+	retryAt time.Time // after a failed sweep, not before this
 }
 
 type sweeper struct {
@@ -114,10 +116,11 @@ func (s *sweeper) tick(now time.Time) {
 		a           *sweepAccount
 		since, last time.Time
 	}
+
 	s.mu.Lock()
 	var due []candidate
 	for root, a := range s.accounts {
-		if a.running {
+		if a.running || now.Before(a.retryAt) {
 			continue
 		}
 		if sweepsOff() || !staging.AccountSharingEnabled(root) {
@@ -136,9 +139,10 @@ func (s *sweeper) tick(now time.Time) {
 			continue
 		}
 		if !staging.ScanDue(ws.Root(), ws.DBPath(), ws.Pub.ActorUser, flush) {
-			if flush {
-				// Waited the backstop and still nothing to scan: the
-				// writes were nothing the scan reads (replicas, events).
+			if flush && !staging.InCooldown(ws.Root()) {
+				// Waited the backstop, out of the cooldown, and still
+				// nothing to scan: the writes were nothing the scan reads
+				// (replicas, events).
 				s.forget(a, c.last)
 			}
 			continue
@@ -171,10 +175,12 @@ func (s *sweeper) sweep(a *sweepAccount, ws sharingWorkspace, started time.Time)
 	}()
 	res, err := s.scan(ws, s.newLLM())
 	if err != nil {
-		// Retry after the cooldown, not every tick: a failing provider
-		// would otherwise be called once a minute. The arrival cursor
-		// stays put, so nothing is skipped.
-		staging.SetLastEval(ws.Root(), time.Now())
+		// Retry later, not every tick: a failing provider would
+		// otherwise be called once a minute. The scan state is left as
+		// it was, so nothing is skipped.
+		s.mu.Lock()
+		a.retryAt = time.Now().Add(sweepRetry)
+		s.mu.Unlock()
 		log.Printf("shmem: share sweep for %s: %v", a.scope.User, err)
 		return
 	}

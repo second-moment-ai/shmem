@@ -80,6 +80,19 @@ func SetAccountSharing(root string, enabled bool) error {
 	return os.Rename(tmp, accountSharingPath(root))
 }
 
+// InCooldown reports whether the last scan of the workspace at root is
+// more recent than the cooldown (SHMEM_SCAN_COOLDOWN, default 30m).
+func InCooldown(root string) bool {
+	cooldown := scanDefaultCooldown
+	if v := os.Getenv("SHMEM_SCAN_COOLDOWN"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			cooldown = d
+		}
+	}
+	last := LastEval(root)
+	return !last.IsZero() && time.Since(last) < cooldown
+}
+
 // Ambient scan tunables.
 const (
 	scanDefaultMinFacts = 15
@@ -108,14 +121,7 @@ func ShouldScan(root, dbPath, selfUser string) bool {
 // capture-plane facts. flush waives the minimum, for a window that has
 // waited long enough: any new fact makes it due.
 func ScanDue(root, dbPath, selfUser string, flush bool) bool {
-	last := LastEval(root)
-	cooldown := scanDefaultCooldown
-	if v := os.Getenv("SHMEM_SCAN_COOLDOWN"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			cooldown = d
-		}
-	}
-	if !last.IsZero() && time.Since(last) < cooldown {
+	if InCooldown(root) {
 		return false
 	}
 

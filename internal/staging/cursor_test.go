@@ -87,3 +87,27 @@ func TestScanDueFlushWaivesTheMinimum(t *testing.T) {
 		t.Error("nothing new after the cursor moved past it")
 	}
 }
+
+// A fact that takes the rowid of a deleted newest row is still read.
+func TestScanWindowSurvivesRowidReuse(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	l := scanLLM{nomination: `[]`}
+	insertAt(t, dbPath, "kept", time.Now())
+	newest := insertAt(t, dbPath, "deleted later", time.Now())
+	if res, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test"); err != nil || res.Evaluated != 2 {
+		t.Fatalf("first scan: %d, %v", res.Evaluated, err)
+	}
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memDB.Delete(newest)
+	memDB.Save()
+	memDB.Close()
+	time.Sleep(1100 * time.Millisecond) // created_at has whole seconds
+	insertAt(t, dbPath, "reuses the rowid", time.Now())
+	if res, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test"); err != nil || res.Evaluated != 1 {
+		t.Fatalf("second scan: evaluated %d, %v; want the fact on the reused rowid", res.Evaluated, err)
+	}
+}

@@ -72,7 +72,7 @@ func gatherWindow(root, dbPath string, limit int, project, selfUser string) (fac
 	now := time.Now()
 	floor := now.Add(-24 * time.Hour)
 	switch {
-	case !st.LastEval.IsZero() && st.Seq == 0:
+	case !st.LastEval.IsZero() && !st.ByArrival:
 		// A state from before the arrival cursor: resume by fact time,
 		// as that state was written, then record the cursor.
 		floor = st.LastEval
@@ -84,11 +84,18 @@ func gatherWindow(root, dbPath string, limit int, project, selfUser string) (fac
 		return nil, st, err
 	}
 	defer memDB.Close()
-	raw, seq, err := memDB.Store.FactsReceivedAfter(st.Seq, floor, limit, project)
+	// Rows received since the last scan are read too: a fact can take a
+	// rowid at or below the cursor when the store's newest row was
+	// deleted first, and the scan's dedup absorbs a re-read.
+	var receivedSince time.Time
+	if st.ByArrival {
+		receivedSince = st.LastEval
+	}
+	raw, seq, err := memDB.Store.FactsReceivedAfter(st.Seq, receivedSince, floor, limit, project)
 	if err != nil {
 		return nil, st, err
 	}
-	return ownActivity(raw, selfUser), refreshState{LastEval: now, Seq: seq}, nil
+	return ownActivity(raw, selfUser), refreshState{LastEval: now, Seq: seq, ByArrival: true}, nil
 }
 
 // --- Agent delivery cursor ---
@@ -169,7 +176,7 @@ func DeltaSince(root string, t time.Time) (Delta, error) {
 // skipArrived records a scan that evaluated nothing: the cursor moves
 // past every fact that has arrived.
 func skipArrived(root, dbPath string) {
-	st := refreshState{LastEval: time.Now()}
+	st := refreshState{LastEval: time.Now(), ByArrival: true}
 	if memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil); err == nil {
 		st.Seq, _ = memDB.Store.LastReceived()
 		memDB.Close()

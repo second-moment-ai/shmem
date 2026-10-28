@@ -366,9 +366,11 @@ func (d *DB) StagedCount() (int, error) {
 type refreshState struct {
 	LastEval time.Time `json:"last_eval"`
 	// Seq is the arrival cursor: facts the store received up to this
-	// point in its insertion order have been evaluated. 0 = not yet
-	// recorded (a state file from before the cursor existed).
+	// point in its insertion order have been evaluated.
 	Seq int64 `json:"seq,omitempty"`
+	// ByArrival marks a state the arrival cursor wrote; without it, a
+	// LastEval is a fact-time cursor from before the arrival cursor.
+	ByArrival bool `json:"by_arrival,omitempty"`
 }
 
 func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
