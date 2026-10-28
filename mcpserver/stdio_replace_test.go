@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -222,4 +223,91 @@ func TestMaybeReplaceRefusesBinaryWithoutHandoff(t *testing.T) {
 	if _, ok := r.exe.replaced(); ok {
 		t.Fatal("a broken replacement is still offered")
 	}
+}
+
+// currentExe is a watch on an executable that hasn't been replaced.
+func currentExe(t *testing.T) *exeWatch {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "shmem-mcp")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &exeWatch{path: path, start: start}
+}
+
+// captureExec records the exec maybeReplace attempts. maybeReplace never
+// returns after a successful exec, so the stub ends its goroutine instead.
+func captureExec(t *testing.T) (run func(r *replacer), execed func() (string, bool)) {
+	t.Helper()
+	var path string
+	var called bool
+	prev := execSelfFunc
+	execSelfFunc = func(p string, _ []string, env []string) error {
+		path, called = p, true
+		for _, kv := range env {
+			if strings.HasPrefix(kv, replaceStateEnv+"=") {
+				os.Remove(strings.TrimPrefix(kv, replaceStateEnv+"="))
+			}
+		}
+		runtime.Goexit()
+		return nil
+	}
+	t.Cleanup(func() { execSelfFunc = prev })
+	run = func(r *replacer) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.maybeReplace([]byte("{}\n"))
+		}()
+		<-done
+	}
+	return run, func() (string, bool) { return path, called }
+}
+
+func TestMaybeReplaceRestartsWhenSettingsChange(t *testing.T) {
+	if !canExecSelf {
+		t.Skip("no self-replacement on this platform")
+	}
+	run, execed := captureExec(t)
+	session := newStdioSession()
+	exe := currentExe(t)
+	changed := []string{}
+	r := &replacer{exe: exe, session: session, writer: &observingWriter{w: io.Discard, session: session},
+		settingsChanged: func() []string { return changed }}
+
+	run(r)
+	if _, called := execed(); called {
+		t.Fatal("restarted with nothing changed")
+	}
+
+	changed = []string{"/home/user/.shmem/.env"}
+	session.observeIncoming([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`))
+	run(r)
+	if _, called := execed(); called {
+		t.Fatal("restarted while a request was in flight")
+	}
+
+	session.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	run(r)
+	path, called := execed()
+	if !called || path != exe.path {
+		t.Fatalf("exec = %q, %v; want a restart of %q", path, called, exe.path)
+	}
+}
+
+func TestMaybeReplaceSkipsSettingsRestartWhenBinaryIsGone(t *testing.T) {
+	if !canExecSelf {
+		t.Skip("no self-replacement on this platform")
+	}
+	stubExec(t)
+	session := newStdioSession()
+	exe := currentExe(t)
+	os.Remove(exe.path)
+	r := &replacer{exe: exe, session: session, writer: &observingWriter{w: io.Discard, session: session},
+		settingsChanged: func() []string { return []string{"/home/user/.shmem/telemetry"} }}
+	r.maybeReplace([]byte("{}\n")) // stubExec fails the test if this execs
 }

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/config"
 )
 
 // Self-replacement. `shmem upgrade` installs a new shmem-mcp by renaming
@@ -28,6 +30,11 @@ import (
 // its pid and its stdin/stdout pipes, and the new server resumes the MCP
 // session from state handed over in a temp file, starting with the
 // message that triggered the swap, so the agent never sees a disconnect.
+//
+// The same swap, to the same binary, picks up settings this process read
+// once and cached, when their files change (~/.shmem/.env, the telemetry
+// setting; see config.RecordRead). The new process starts from startEnv
+// and reads them afresh, so no cache needs its own invalidation.
 
 const (
 	// replaceStateEnv names the handoff file a replacement server resumes from.
@@ -92,17 +99,18 @@ func RunSTDIO(ctx context.Context, server *mcp.Server, opts StdioOptions) error 
 	if canExecSelf {
 		if watch := newExeWatch(); watch != nil {
 			reader.replace = (&replacer{
-				exe:           watch,
-				session:       session,
-				reader:        reader,
-				writer:        writer,
-				beforeReplace: opts.BeforeReplace,
+				exe:             watch,
+				session:         session,
+				reader:          reader,
+				writer:          writer,
+				beforeReplace:   opts.BeforeReplace,
+				settingsChanged: config.ChangedReads,
 			}).maybeReplace
 		}
 	}
 
 	if resumed {
-		log.Printf("Resumed the client's session after a binary replacement")
+		log.Printf("Resumed the client's session after restarting in place")
 		if len(session.state.Initialized) > 0 {
 			// The client listed tools from the old binary; this one may
 			// differ. Sent before Connect, so it precedes every response.
@@ -383,6 +391,15 @@ func newExeWatch() *exeWatch {
 	return &exeWatch{path: path, start: info}
 }
 
+// moved reports whether the executable's path no longer holds the file the
+// server started as: removed, or replaced by a binary that failed the
+// handoff check. Restarting for a settings change would then run something
+// else, or nothing.
+func (w *exeWatch) moved() bool {
+	now, err := os.Stat(w.path)
+	return err != nil || !os.SameFile(w.start, now)
+}
+
 // replaced returns the file now at the executable's path if it is a
 // different file from the one the server started as.
 func (w *exeWatch) replaced() (os.FileInfo, bool) {
@@ -402,23 +419,38 @@ type replacer struct {
 	reader        *replacingReader
 	writer        *observingWriter
 	beforeReplace func()
-	deferred      bool // logged that the swap waits for a quiet moment
+	// settingsChanged lists the once-read settings files that have
+	// changed since this process read them (config.ChangedReads).
+	settingsChanged func() []string
+	deferred        bool // logged that the swap waits for a quiet moment
+	stuck           bool // a settings swap failed; don't retry it
 }
 
-// maybeReplace execs the new binary if one is installed, handing it the
-// session and pending input. It returns only if no swap happened.
+// maybeReplace execs the binary at the executable's path when it has been
+// replaced or a once-read settings file has changed, handing the new
+// process the session and pending input. It returns only if no swap
+// happened.
 func (r *replacer) maybeReplace(pending []byte) {
-	info, ok := r.exe.replaced()
-	if !ok {
-		return
-	}
-	if r.exe.checked == nil || !os.SameFile(r.exe.checked, info) {
-		if err := checkReplacement(r.exe.path); err != nil {
-			log.Printf("%s was replaced, but the new binary can't take over this session (%v); staying on this one", r.exe.path, err)
-			r.exe.broken = info
+	var why string
+	info, upgraded := r.exe.replaced()
+	if upgraded {
+		if r.exe.checked == nil || !os.SameFile(r.exe.checked, info) {
+			if err := checkReplacement(r.exe.path); err != nil {
+				log.Printf("%s was replaced, but the new binary can't take over this session (%v); staying on this one", r.exe.path, err)
+				r.exe.broken = info
+				return
+			}
+			r.exe.checked = info
+		}
+		why = r.exe.path + " was replaced"
+	} else if r.settingsChanged != nil && !r.stuck && !r.exe.moved() {
+		changed := r.settingsChanged()
+		if len(changed) == 0 {
 			return
 		}
-		r.exe.checked = info
+		why = strings.Join(changed, ", ") + " changed"
+	} else {
+		return
 	}
 	// Never wait here: this goroutine is the only stdin reader, and
 	// blocking it would hold up every message, cancellations included.
@@ -426,7 +458,7 @@ func (r *replacer) maybeReplace(pending []byte) {
 	// messages and the swap is retried at the next one.
 	if !r.session.idle() || backgroundBusy() {
 		if !r.deferred {
-			log.Printf("%s was replaced; will switch once running work finishes", r.exe.path)
+			log.Printf("%s; will restart once running work finishes", why)
 			r.deferred = true
 		}
 		return
@@ -435,8 +467,12 @@ func (r *replacer) maybeReplace(pending []byte) {
 	state.Pending = pending
 	handoff, err := writeReplaceState(state)
 	if err != nil {
-		log.Printf("%s was replaced, but the handoff failed (%v); staying on this one", r.exe.path, err)
-		r.exe.broken = info
+		log.Printf("%s, but the handoff failed (%v); staying on this process", why, err)
+		if upgraded {
+			r.exe.broken = info
+		} else {
+			r.stuck = true
+		}
 		return
 	}
 
@@ -444,12 +480,12 @@ func (r *replacer) maybeReplace(pending []byte) {
 	if r.beforeReplace != nil {
 		r.beforeReplace()
 	}
-	log.Printf("%s was replaced; switching to the new binary", r.exe.path)
+	log.Printf("%s; restarting in place", why)
 	env := append(withoutEnv(startEnv, replaceStateEnv), replaceStateEnv+"="+handoff)
 	err = execSelfFunc(r.exe.path, os.Args, env)
 	// Background work has stopped, so this server can't carry on.
 	os.Remove(handoff)
-	log.Fatalf("switching to the new binary: %v; restart this agent's shmem connection", err)
+	log.Fatalf("restarting in place: %v; restart this agent's shmem connection", err)
 }
 
 // checkReplacement confirms the binary at path can resume a handed-over
