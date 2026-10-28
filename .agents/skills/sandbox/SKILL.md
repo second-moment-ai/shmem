@@ -112,9 +112,11 @@ it from anywhere else, keep using `~/.shmem`.
   hosted mode against a disposable server.
 - After code changes, `make build` in the sandbox's source checkout is
   enough — `bin/` is a symlink and hooks/CLI exec a fresh process per
-  invocation, so they pick up the new build instantly. Only the long-running
-  MCP server keeps the old code in memory: restart the agent session (or,
-  in Claude Code, reconnect via `/mcp`) to pick up server-side changes.
+  invocation, so they pick up the new build instantly. The long-running MCP
+  server restarts itself in place at its next call when its binary is
+  rebuilt or the sandbox's `.shmem/.env` changes. Only a change to the MCP
+  server's registration (`.mcp.json`, `.codex/config.toml`) needs the agent
+  session restarted (in Claude Code, `/mcp` reconnects).
 - Never run `shmem init` inside a sandbox directory: the sandbox relies on
   the user-level hooks, and project-level ones would only stack on them.
 - With `--hooks none`, auto-save hooks keep writing to production `~/.shmem`

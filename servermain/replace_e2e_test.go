@@ -25,48 +25,8 @@ func TestStdioServerReplacesItself(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds shmem-mcp")
 	}
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "shmem-mcp")
-	build := exec.Command("go", "build", "-o", bin, "github.com/second-moment-ai/shmem/cmd/shmem-mcp")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-
 	home := t.TempDir()
-	cmd := exec.Command(bin)
-	cmd.Env = append(os.Environ(),
-		"HOME="+home,
-		"SHMEM_ROOT="+filepath.Join(home, ".shmem"),
-		"SHMEM_QA_PROVIDER=mock",
-		"SHMEM_LLM_PROVIDER=mock",
-	)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr syncBuffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		done := make(chan struct{})
-		go func() { cmd.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			cmd.Process.Kill()
-		}
-	})
-	c := &rpcClient{t: t, in: stdin, out: bufio.NewReader(stdout)}
-
-	c.call(1, "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}`)
-	c.notify("notifications/initialized", `{}`)
+	bin, cmd, c, stderr := startServer(t, home)
 	before := c.call(2, "tools/list", `{}`)
 
 	// Replace the binary as shmem upgrade does: write alongside, rename over.
@@ -92,7 +52,7 @@ func TestStdioServerReplacesItself(t *testing.T) {
 	c.call(4, "tools/call", `{"name":"get_stats","arguments":{}}`)
 
 	log := stderr.String()
-	for _, want := range []string{"switching to the new binary", "Resumed the client's session"} {
+	for _, want := range []string{"was replaced; restarting in place", "Resumed the client's session"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, log)
 		}
@@ -118,6 +78,106 @@ func TestStdioServerReplacesItself(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("the original process is gone: %v", err)
 	}
+}
+
+// TestStdioServerRestartsForSettings changes ~/.shmem/.env under a running
+// shmem-mcp and checks that the next request sees the new setting, served
+// by the same process with the session intact.
+func TestStdioServerRestartsForSettings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds shmem-mcp")
+	}
+	home := t.TempDir()
+	envFile := filepath.Join(home, ".shmem", ".env")
+	if err := os.MkdirAll(filepath.Dir(envFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envFile, []byte("SHMEM_DEFAULT_PROJECT=alpha\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, cmd, c, stderr := startServer(t, home)
+	project := func(id int) string {
+		var r struct {
+			Content []struct{ Text string } `json:"content"`
+		}
+		json.Unmarshal(c.call(id, "tools/call", `{"name":"current_project","arguments":{}}`), &r)
+		if len(r.Content) == 0 {
+			t.Fatal("current_project returned no content")
+		}
+		return r.Content[0].Text
+	}
+
+	if got := project(2); !strings.Contains(got, "alpha") {
+		t.Fatalf("before the change: %q, want project alpha", got)
+	}
+	if err := os.WriteFile(envFile, []byte("SHMEM_DEFAULT_PROJECT=bravo-2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := project(3); !strings.Contains(got, "bravo-2") {
+		t.Fatalf("after the change: %q, want project bravo-2", got)
+	}
+	if log := stderr.String(); !strings.Contains(log, ".env changed; restarting in place") {
+		t.Errorf("stderr lacks the restart:\n%s", log)
+	}
+	project(4) // nothing changed since: no further restart
+	if log := stderr.String(); strings.Count(log, "Starting shmem MCP server") != 2 {
+		t.Errorf("want exactly one restart:\n%s", log)
+	}
+	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("the original process is gone: %v", err)
+	}
+}
+
+// startServer builds shmem-mcp, starts it over stdio with home as its home
+// and data root, and completes the MCP handshake (request id 1).
+func startServer(t *testing.T, home string) (string, *exec.Cmd, *rpcClient, *syncBuffer) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "shmem-mcp")
+	build := exec.Command("go", "build", "-o", bin, "github.com/second-moment-ai/shmem/cmd/shmem-mcp")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin)
+	cmd.Dir = home // outside the repo, whose .shmem/project would pick the project
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "SHMEM_") {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = append(env,
+		"HOME="+home,
+		"SHMEM_ROOT="+filepath.Join(home, ".shmem"),
+		"SHMEM_QA_PROVIDER=mock",
+		"SHMEM_LLM_PROVIDER=mock",
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := &syncBuffer{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stdin.Close()
+		done := make(chan struct{})
+		go func() { cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			cmd.Process.Kill()
+		}
+	})
+	c := &rpcClient{t: t, in: stdin, out: bufio.NewReader(stdout)}
+	c.call(1, "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}`)
+	c.notify("notifications/initialized", `{}`)
+	return bin, cmd, c, stderr
 }
 
 type rpcClient struct {
