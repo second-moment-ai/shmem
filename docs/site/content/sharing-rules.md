@@ -7,6 +7,24 @@ automatically. This page is the complete specification of
 to set up or modify a user's rules correctly; the system overview lives
 at [sharing](../sharing/).
 
+## Where the rules live
+
+With no remote, the rules are `~/.shmem/share-rules.yml` on your machine.
+With a remote, they live on the server, in your account, which is where
+they run: `shmem share rules` shows them and `shmem share rules --edit`
+edits them, and an agent reads and changes them with the
+`get_share_rules` and `set_share_rules` tools. Both refuse a write based
+on rules that changed in the meantime, so two edits can't clobber each
+other. The local file is kept as a copy of the server's.
+
+The first sharing command after you add a remote moves this machine's
+rules to the server, if you changed them from the starter rules and the
+server's are still the starter rules, along with the nominations you
+discarded, so what you turned down stays turned down. If you have your
+own rules on both, the server's apply: the command says so and keeps
+this machine's version in `share-rules.yml.local`. Pending nominations
+don't move; the server makes its own.
+
 ## How the scan works
 
 `shmem share scan` (run by hooks after sessions, by agents via

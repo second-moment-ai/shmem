@@ -352,12 +352,30 @@ strict omissions; a manual single-fact share bypasses them (a
 deliberate act) — deterministic .shmemignore filters still apply,
 fail-closed, at the boundary.
 
+With a remote configured, the rules live on the server, which runs
+them; this command shows and edits that copy.
+
 Sharing is off by default: set SHMEM_SHARING=on (in ~/.shmem/.env or
 your shell) to enable it. Once on, the nomination scan runs after
 working sessions and only proposes — nothing shares without an
 explicit act or a share-mode rule. SHMEM_SCAN=off silences just the
 ambient scan while leaving the explicit verbs working.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if hostedEnabled() {
+				if edit {
+					return editRemoteShareRules(cmd.Context())
+				}
+				doc, err := remoteShareRules(cmd.Context())
+				if err != nil {
+					return err
+				}
+				mirrorRules(doc.Content)
+				fmt.Printf("# share rules on the server (edit: shmem share rules --edit)\n\n%s", doc.Content)
+				if cfg, err := staging.ParseRules([]byte(doc.Content)); err == nil {
+					warnUnknownRuleTargets(cfg)
+				}
+				return nil
+			}
 			root := projects.GetShmemRoot()
 			if err := staging.EnsureRulesFile(root); err != nil {
 				return err
