@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -263,7 +264,10 @@ func mapQuestionType(lmeType string) qa.QuestionType {
 // permanent — re-running the model never revisits it.
 //
 // A failed call must therefore never reach the results file. Callers drop it
-// and let resume retry the question on the next run.
+// and let resume retry the question on the next run. The exception is a model
+// that used its whole output budget without answering: that is the model's
+// answer, not an outage, so it is scored as an empty answer. Dropping it
+// would shrink the denominator and raise the model's accuracy.
 func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 	lmeType string, questionDate string) (string, float64, error) {
 
@@ -286,6 +290,9 @@ func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 	rawResponse, err := qaLLM.Generate(prompt)
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
 
+	if errors.Is(err, llm.ErrOutputBudgetExhausted) {
+		return "", latencyMs, nil
+	}
 	if err != nil {
 		return "", latencyMs, fmt.Errorf("QA call: %w", err)
 	}

@@ -3,6 +3,7 @@ package llm
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -159,8 +160,25 @@ type openaiResponse struct {
 	} `json:"error,omitempty"`
 }
 
+// reasoningRetryTokens is the output budget for the one retry made when a
+// model returns no answer because it hit MaxTokens: reasoning models (GLM,
+// DeepSeek-R1) can spend a 2048-token budget entirely on thinking. Only that
+// retry uses it, so models whose output limit is below it are unaffected
+// unless they fail that way.
+const reasoningRetryTokens = 16384
+
+// ErrOutputBudgetExhausted is returned when a model used its whole output
+// budget, including the larger retry, without producing an answer. It is a
+// model outcome, not an infrastructure failure: callers that score answers
+// should score it as an empty answer rather than drop the question.
+var ErrOutputBudgetExhausted = errors.New("output budget exhausted without an answer")
+
 // call makes a single request to the OpenAI-compatible API with retry logic.
 func (o *OpenAILLM) call(prompt string, jsonMode bool) (string, error) {
+	return o.callBudget(prompt, jsonMode, o.MaxTokens)
+}
+
+func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (string, error) {
 	url := o.BaseURL + "/chat/completions"
 
 	req := openaiRequest{
@@ -172,12 +190,12 @@ func (o *OpenAILLM) call(prompt string, jsonMode bool) (string, error) {
 		ExtraFields: o.ExtraBody,
 	}
 	if usesCompletionTokensField(o.Model) {
-		req.MaxCompletionTokens = o.MaxTokens
+		req.MaxCompletionTokens = maxTokens
 		// Reasoning models reject `temperature` too — only the default
 		// (1.0) is allowed. Drop the field so the server uses its default.
 		req.Temperature = 0
 	} else {
-		req.MaxTokens = o.MaxTokens
+		req.MaxTokens = maxTokens
 	}
 	if jsonMode {
 		req.ResponseFormat = &openaiRespFmt{Type: "json_object"}
@@ -258,9 +276,33 @@ func (o *OpenAILLM) call(prompt string, jsonMode bool) (string, error) {
 
 		text := strings.TrimSpace(result.Choices[0].Message.Content)
 
-		// Strip thinking/reasoning blocks (DeepSeek-R1, GPT-OSS, etc.)
+		var finish struct {
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		_ = json.Unmarshal(respBody, &finish)
+		atLimit := len(finish.Choices) > 0 && finish.Choices[0].FinishReason == "length"
+
+		// Strip thinking/reasoning blocks (DeepSeek-R1, GPT-OSS, etc.). A
+		// block cut off at the budget before its </think> is all reasoning
+		// and no answer.
 		if idx := strings.Index(text, "</think>"); idx >= 0 {
 			text = strings.TrimSpace(text[idx+len("</think>"):])
+		} else if atLimit && strings.HasPrefix(text, "<think>") {
+			text = ""
+		}
+
+		// A reasoning model can spend the whole output budget thinking and
+		// return no answer. Retry once with a larger budget; if that is not
+		// enough either, say so rather than pass "" on as an answer, which
+		// reads as "memory has nothing".
+		if text == "" && atLimit {
+			if maxTokens < reasoningRetryTokens {
+				return o.callBudget(prompt, jsonMode, reasoningRetryTokens)
+			}
+			return "", fmt.Errorf("%s model %s used its whole %d-token output budget (a reasoning model can spend it all on reasoning): %w",
+				o.identity().provider, o.Model, maxTokens, ErrOutputBudgetExhausted)
 		}
 
 		return text, nil
