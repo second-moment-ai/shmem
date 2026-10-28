@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
 func writeUpdateState(t *testing.T, latest string) {
@@ -72,6 +74,13 @@ func TestPingLatestHonorsUpdateCheckOptOut(t *testing.T) {
 
 func TestPingLatestHonorsTelemetryOff(t *testing.T) {
 	t.Setenv("SHMEM_TELEMETRY", "off")
+	// telemetry caches the resolved setting for the life of the process,
+	// and any earlier test that reaches telemetry (a recall fires the
+	// first-read activation) has already latched it with the variable
+	// unset. Drop the cache so this read sees "off", and again afterwards
+	// so "off" doesn't leak into later tests.
+	telemetry.Invalidate()
+	t.Cleanup(telemetry.Invalidate)
 	if pingLatest() != nil {
 		t.Error("pingLatest() is set with SHMEM_TELEMETRY=off; /v1/ping would still fetch from GitHub")
 	}
