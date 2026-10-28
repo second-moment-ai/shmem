@@ -10,6 +10,9 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
 // runCLI runs `shmem <args>` in a child process (the test binary, via
@@ -74,7 +77,7 @@ func TestPushPull_RemoteRefusesToken(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 			}
-			for _, want := range []string{url, "401 Unauthorized", "signed out", "`shmem login`"} {
+			for _, want := range []string{url, "401 Unauthorized", "no longer valid", "`shmem login`"} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("stderr missing %q:\n%s", want, stderr)
 				}
@@ -117,5 +120,40 @@ func TestWrite_RemoteRefusesToken_Warns(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "queued locally") || !strings.Contains(stderr, "`shmem login`") {
 		t.Errorf("add should warn that the remote refused the token:\n%s", stderr)
+	}
+}
+
+// A signed-in remote whose session has ended never sends a request, so
+// no 401 comes back; it is still a refusal, not an offline remote.
+func TestPushPull_SessionEnded(t *testing.T) {
+	_, url := stubPullServer(t, nil, 10, 10) // would accept any token
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	if err := remotes.Put(remotes.Remote{
+		Name:  "origin",
+		URL:   url,
+		Token: "expired-access-token",
+		Session: &remotes.Session{
+			TokenURL: url + "/token",
+			ClientID: "client",
+			Expiry:   time.Now().Add(-time.Hour), // RefreshToken empty: signed out
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedLocal(t, 1).Close()
+
+	for _, args := range [][]string{{"pull"}, {"push"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			stdout, stderr, code := runCLI(t, args...)
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+			if want := "signed out of " + url + ": run `shmem login`"; !strings.Contains(stderr, want) {
+				t.Errorf("stderr missing %q:\n%s", want, stderr)
+			}
+			if strings.Contains(stdout, "cursor already current") || strings.Contains(stdout, "Pushed:") {
+				t.Errorf("stdout reports success despite the ended session:\n%s", stdout)
+			}
+		})
 	}
 }

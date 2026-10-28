@@ -152,6 +152,24 @@ func TestNew_RejectsBadToken(t *testing.T) {
 	}
 }
 
+// A bearer that fails (a signed-in session that has ended) comes back
+// with its own error intact, so callers can match remotes.ErrSignedOut.
+func TestNew_BearerErrorIsWrapped(t *testing.T) {
+	ts, _ := stubServer(t, "sk-correct")
+	sentinel := errors.New("session ended")
+
+	_, err := New(context.Background(), Config{
+		URL:    ts.URL,
+		Bearer: func(context.Context) (string, error) { return "", sentinel },
+	})
+	if !errors.Is(err, sentinel) {
+		t.Errorf("connect error should wrap the bearer's error, got: %v", err)
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		t.Errorf("no request was sent, so this is not a 401: %v", err)
+	}
+}
+
 // A connect that fails for any other reason is not a credential refusal:
 // callers treat it as the remote being unreachable.
 func TestNew_ServerErrorIsNotUnauthorized(t *testing.T) {

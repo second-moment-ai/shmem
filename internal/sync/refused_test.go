@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
 // offlineOrchestrator wires a SyncedMemoryDB whose remote could not be
@@ -56,6 +57,19 @@ func TestRefusedRemote_PullAndPushReportIt(t *testing.T) {
 	}
 	if _, err := s.FlushPending(context.Background()); !errors.Is(err, remotedb.ErrUnauthorized) {
 		t.Errorf("FlushPending = %v, want ErrUnauthorized", err)
+	}
+}
+
+// A signed-in session that has ended is a refusal too: no token can be
+// sent until the next login.
+func TestSignedOutRemote_PullAndPushReportIt(t *testing.T) {
+	s := offlineOrchestrator(t, fmt.Errorf("remotedb: connect: %w", &remotes.SignedOutError{URL: "https://remote.example.com/mcp"}))
+
+	if err := s.PullThenRead(context.Background()); !errors.Is(err, remotes.ErrSignedOut) {
+		t.Errorf("PullThenRead = %v, want ErrSignedOut", err)
+	}
+	if _, err := s.FlushPending(context.Background()); !errors.Is(err, remotes.ErrSignedOut) {
+		t.Errorf("FlushPending = %v, want ErrSignedOut", err)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -38,8 +39,8 @@ type SyncedMemoryDB struct {
 	state  *State
 
 	// refused is set when Remote is nil because the remote refused
-	// this client's credentials (remotedb.ErrUnauthorized), as opposed
-	// to being unreachable. Pulls and pushes report it instead of
+	// this client's credentials or its sign-in has ended (IsRefusal),
+	// as opposed to being unreachable. Pulls and pushes report it instead of
 	// treating the remote as offline.
 	refused error
 
@@ -79,7 +80,7 @@ type Config struct {
 	Account string
 
 	// DialErr is the error from dialing Remote when that failed. Only
-	// a credential refusal (remotedb.ErrUnauthorized) changes behavior:
+	// a credential refusal (IsRefusal) changes behavior:
 	// pulls and pushes return it rather than skipping as if offline.
 	DialErr error
 }
@@ -105,7 +106,7 @@ func New(cfg Config) (*SyncedMemoryDB, error) {
 		pullT = 2 * time.Second
 	}
 	var refused error
-	if cfg.Remote == nil && errors.Is(cfg.DialErr, remotedb.ErrUnauthorized) {
+	if cfg.Remote == nil && IsRefusal(cfg.DialErr) {
 		refused = cfg.DialErr
 	}
 	return &SyncedMemoryDB{
@@ -121,9 +122,18 @@ func New(cfg Config) (*SyncedMemoryDB, error) {
 }
 
 // Refused returns the remote's refusal of this client's credentials
-// (wrapping remotedb.ErrUnauthorized), or nil when the remote accepted
-// them or was never reached.
+// (see IsRefusal), or nil when the remote accepted them or was never
+// reached.
 func (s *SyncedMemoryDB) Refused() error { return s.refused }
+
+// IsRefusal reports whether err means the remote will not accept this
+// machine until it signs in again: the server answered 401
+// (remotedb.ErrUnauthorized), or the signed-in session has ended so no
+// token could be sent (remotes.ErrSignedOut). Unlike a network failure,
+// waiting does not fix it.
+func IsRefusal(err error) bool {
+	return errors.Is(err, remotedb.ErrUnauthorized) || errors.Is(err, remotes.ErrSignedOut)
+}
 
 // Account returns the cached account identity ("" if never learned).
 func (s *SyncedMemoryDB) Account() string { return s.account }
@@ -283,7 +293,7 @@ func (s *SyncedMemoryDB) pushAfterWrite() {
 	if s.remote == nil {
 		if s.refused != nil {
 			warn.Warnf("sync",
-				"the remote refused this machine's credentials, so writes are queued locally and not syncing — run `shmem login` to sign in again")
+				"the remote is not accepting this machine's credentials, so writes are queued locally and not syncing — run `shmem login` to sign in again")
 		}
 		return
 	}

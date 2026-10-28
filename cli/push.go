@@ -162,7 +162,7 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 	}
 
 	res, err := synced.FlushPending(ctx, opts...)
-	if errors.Is(err, remotedb.ErrUnauthorized) {
+	if sync.IsRefusal(err) {
 		return remoteRefusedError(remoteName, err)
 	}
 	if res.Busy {
@@ -320,7 +320,7 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 			for j := 0; j < i; j++ {
 				_ = rs[j].Close()
 			}
-			if errors.Is(cerr, remotedb.ErrUnauthorized) {
+			if sync.IsRefusal(cerr) {
 				return remoteRefusedError(remoteName, cerr)
 			}
 			return fmt.Errorf("connect to remote (worker %d): %w", i, cerr)

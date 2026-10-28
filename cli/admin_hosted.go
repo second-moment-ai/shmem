@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // `shmem admin queue` — inspection + manual operation on the
@@ -107,7 +106,7 @@ func runAdminQueue(flush, clear, tailLog bool) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		res, err := synced.FlushPending(ctx)
-		if errors.Is(err, remotedb.ErrUnauthorized) {
+		if sync.IsRefusal(err) {
 			return remoteRefusedError("", err)
 		}
 		if res.Dropped > 0 {

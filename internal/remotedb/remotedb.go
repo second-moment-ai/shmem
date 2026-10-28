@@ -42,9 +42,9 @@ type Config struct {
 }
 
 // ErrUnauthorized marks a failure the remote answered with 401
-// Unauthorized: it refused the credentials this client sent, so the
-// machine is signed out until it logs in again. Callers test for it
-// with errors.Is to tell a refused token from a network failure.
+// Unauthorized: it refused the credentials this client sent, or could
+// not verify them. Callers test for it with errors.Is to tell a refused
+// token from a network failure.
 var ErrUnauthorized = errors.New("server refused this client's credentials (401 Unauthorized)")
 
 // RemoteMemoryDB owns one MCP session against a remote shmem-mcp.

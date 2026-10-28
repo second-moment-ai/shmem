@@ -194,19 +194,22 @@ func pullIfHosted(local *db.MemoryDB) {
 
 	err := s.PullBeforeRead(sync.ReadPullBudget)
 	switch {
-	case errors.Is(err, remotedb.ErrUnauthorized):
+	case sync.IsRefusal(err):
 		warn.Warnf("sync", "%v (answering from local data)", remoteRefusedError("", err))
 	case err != nil && globalFlags.Verbose:
 		fmt.Fprintf(os.Stderr, "warning: sync pull failed (continuing with local data): %v\n", err)
 	}
 }
 
-// remoteRefusedError turns a credential refusal from the remote
-// (remotedb.ErrUnauthorized) into the message push and pull report:
-// which server refused, what that means, and how to sign back in.
-// Any other error is returned unchanged.
+// remoteRefusedError turns a credential refusal (sync.IsRefusal) into
+// the message push and pull report: which server, what happened, and
+// how to sign back in. Any other error is returned unchanged.
 func remoteRefusedError(remoteName string, err error) error {
-	if !errors.Is(err, remotedb.ErrUnauthorized) {
+	var signedOut *remotes.SignedOutError
+	switch {
+	case errors.As(err, &signedOut):
+		return signedOut
+	case !errors.Is(err, remotedb.ErrUnauthorized):
 		return err
 	}
 	where := "the remote"
@@ -215,7 +218,7 @@ func remoteRefusedError(remoteName string, err error) error {
 			where = r.URL
 		}
 	}
-	return fmt.Errorf("%s: %w — this machine is signed out or its token is no longer valid; run `shmem login` to sign in again",
+	return fmt.Errorf("%s: %w — the token is no longer valid, or the server could not verify it; run `shmem login` to sign in again",
 		where, remotedb.ErrUnauthorized)
 }
 

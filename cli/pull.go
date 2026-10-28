@@ -157,7 +157,7 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 			fmt.Printf("Partial pull before error: %d facts across %d pages, %d deduped.\n",
 				totalImported, pages, totalDeduped)
 		}
-		if errors.Is(err, remotedb.ErrUnauthorized) {
+		if sync.IsRefusal(err) {
 			return remoteRefusedError(remoteName, err)
 		}
 		return fmt.Errorf("pull: %w", err)
@@ -292,7 +292,7 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	conn, cerr := remotedb.New(connCtx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 	connCancel()
 	if cerr != nil {
-		if errors.Is(cerr, remotedb.ErrUnauthorized) {
+		if sync.IsRefusal(cerr) {
 			return remoteRefusedError(remoteName, cerr)
 		}
 		return fmt.Errorf("connect to remote: %w", cerr)
