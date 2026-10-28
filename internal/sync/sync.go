@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,6 +36,12 @@ type SyncedMemoryDB struct {
 	remote *remotedb.RemoteMemoryDB
 	queue  *pending.Queue
 	state  *State
+
+	// refused is set when Remote is nil because the remote refused
+	// this client's credentials (remotedb.ErrUnauthorized), as opposed
+	// to being unreachable. Pulls and pushes report it instead of
+	// treating the remote as offline.
+	refused error
 
 	// account is the cached account identity for this remote (from a
 	// previous whoami/push/pull; "" when never learned). Used to stamp
@@ -70,6 +77,11 @@ type Config struct {
 	// State.Account. Optional — empty preserves the store's
 	// writer-is-owner fallback.
 	Account string
+
+	// DialErr is the error from dialing Remote when that failed. Only
+	// a credential refusal (remotedb.ErrUnauthorized) changes behavior:
+	// pulls and pushes return it rather than skipping as if offline.
+	DialErr error
 }
 
 // New constructs a SyncedMemoryDB. Caller retains ownership of the
@@ -92,7 +104,12 @@ func New(cfg Config) (*SyncedMemoryDB, error) {
 	if pullT == 0 {
 		pullT = 2 * time.Second
 	}
+	var refused error
+	if cfg.Remote == nil && errors.Is(cfg.DialErr, remotedb.ErrUnauthorized) {
+		refused = cfg.DialErr
+	}
 	return &SyncedMemoryDB{
+		refused:     refused,
 		local:       cfg.Local,
 		remote:      cfg.Remote,
 		queue:       cfg.Queue,
@@ -102,6 +119,11 @@ func New(cfg Config) (*SyncedMemoryDB, error) {
 		pullTimeout: pullT,
 	}, nil
 }
+
+// Refused returns the remote's refusal of this client's credentials
+// (wrapping remotedb.ErrUnauthorized), or nil when the remote accepted
+// them or was never reached.
+func (s *SyncedMemoryDB) Refused() error { return s.refused }
 
 // Account returns the cached account identity ("" if never learned).
 func (s *SyncedMemoryDB) Account() string { return s.account }
@@ -259,6 +281,10 @@ func (s *SyncedMemoryDB) enqueue(fact types.Fact) {
 // writes for the next invocation.
 func (s *SyncedMemoryDB) pushAfterWrite() {
 	if s.remote == nil {
+		if s.refused != nil {
+			warn.Warnf("sync",
+				"the remote refused this machine's credentials, so writes are queued locally and not syncing — run `shmem login` to sign in again")
+		}
 		return
 	}
 	pushCtx, cancel := context.WithTimeout(context.Background(), s.pushTimeout)
@@ -313,7 +339,9 @@ type PullOptions struct {
 // and updates the sync state. Callers invoke this before every read
 // (with a tight ctx, e.g. 10s) and also via `shmem pull` (with a
 // long ctx, e.g. 10min). Non-fatal on network failure — the read
-// proceeds against local state. No-op when Remote is nil.
+// proceeds against local state. No-op when Remote is nil because it
+// was unreachable; when the remote refused the credentials, returns
+// that refusal (see Refused).
 //
 // Pages through hasMore until either:
 //   - the server reports no more pages,
@@ -330,6 +358,9 @@ type PullOptions struct {
 // manually advanced ~/.shmem/.sync/state.json.
 func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) error {
 	if s.remote == nil {
+		if s.refused != nil {
+			return fmt.Errorf("sync: pull: %w", s.refused)
+		}
 		return nil
 	}
 	var opt PullOptions
@@ -585,7 +616,9 @@ func (s *SyncedMemoryDB) DeleteMany(ids []types.FactID) ([]types.FactID, error) 
 // ignore the result.
 //
 // No-op when Remote is nil (offline-at-startup); next online
-// invocation drains the accumulated queue.
+// invocation drains the accumulated queue. A remote that refused the
+// credentials returns that refusal instead (see Refused); the queue
+// keeps every write for after the next login.
 //
 // Optional pending.DrainOptions (e.g. OnProgress callback) pass
 // through to the underlying queue.Drain — useful for CLI front-ends
@@ -593,6 +626,9 @@ func (s *SyncedMemoryDB) DeleteMany(ids []types.FactID) ([]types.FactID, error) 
 // orchestrator.
 func (s *SyncedMemoryDB) FlushPending(ctx context.Context, opts ...pending.DrainOptions) (pending.DrainResult, error) {
 	if s.remote == nil {
+		if s.refused != nil {
+			return pending.DrainResult{}, fmt.Errorf("sync: push: %w", s.refused)
+		}
 		return pending.DrainResult{}, nil
 	}
 	var opt pending.DrainOptions

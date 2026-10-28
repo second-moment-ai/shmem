@@ -2,6 +2,7 @@ package remotedb
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -145,6 +146,26 @@ func TestNew_RejectsBadToken(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error from bad bearer token")
+	}
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("a 401 at connect must be classified as ErrUnauthorized, got: %v", err)
+	}
+}
+
+// A connect that fails for any other reason is not a credential refusal:
+// callers treat it as the remote being unreachable.
+func TestNew_ServerErrorIsNotUnauthorized(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+
+	_, err := New(context.Background(), Config{URL: ts.URL, Token: "sk-any"})
+	if err == nil {
+		t.Fatal("expected error from a 500")
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		t.Errorf("a 500 must not read as a credential refusal: %v", err)
 	}
 }
 
