@@ -44,10 +44,11 @@ it from anywhere else, keep using `~/.shmem`.
      and the hooks run the **branch** `shmem` binary (via a PATH prepend in
      the session env), so branch hook code is exercised too.
    - `data` — hooks write to the sandbox DB but run the installed release
-     binary (tests branch server/CLI code against sandbox data, with
-     release-stable capture).
+     binary (tests branch MCP server code against sandbox data, with
+     release-stable capture). The session's own `shmem` commands run the
+     release too; use `$DIR/bin/shmem` to exercise the branch CLI.
    - `none` — only MCP tools touch the sandbox; hooks keep recording to
-     production `~/.shmem` as usual, and so do `shmem` commands the agent
+     production (`~/.shmem`, or your exported `SHMEM_ROOT`) as usual, and so do `shmem` commands the agent
      runs in that session.
 
 4. **Run the script** from the repo:

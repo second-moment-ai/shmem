@@ -223,13 +223,26 @@ EOF
 # SHMEM_ROOT and its PATH with bin/ first, so every level sets both: a
 # settings env value overrides the inherited one, and a level that left one
 # out would quietly behave like full. Settings env values are literal (no
-# $PATH expansion), so bake in the caller's PATH, minus this sandbox's bin/
-# in case the script runs from an activated shell.
-BASE_PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$DIR/bin" | paste -sd: -)"
+# $PATH expansion), so bake in the caller's PATH, minus every sandbox's bin/:
+# the script may run from a shell activated for this sandbox or another.
+# A sandbox is a directory whose env.sh sets SHMEM_ROOT.
+is_sandbox_dir() { grep -qs 'SHMEM_ROOT' "$1/env.sh"; }
+BASE_PATH=""
+IFS=: read -ra _path_dirs <<<"$PATH"
+for _d in "${_path_dirs[@]}"; do
+  [[ -z "$_d" || "$_d" == "$DIR/bin" ]] && continue
+  is_sandbox_dir "$(dirname "$_d")" && continue
+  BASE_PATH="${BASE_PATH:+$BASE_PATH:}$_d"
+done
+# none keeps the caller's own production root when they export one.
+NONE_ROOT="$PROD"
+if [[ -n "${SHMEM_ROOT:-}" && "$SHMEM_ROOT" != "$ROOT" ]] && ! is_sandbox_dir "$(dirname "$SHMEM_ROOT")"; then
+  NONE_ROOT="$SHMEM_ROOT"
+fi
 case "$HOOKS" in
   full) HOOKS_ROOT="$ROOT" HOOKS_PATH="$DIR/bin:$BASE_PATH" ;; # sandbox data, branch binary
   data) HOOKS_ROOT="$ROOT" HOOKS_PATH="$BASE_PATH" ;;          # sandbox data, installed release
-  none) HOOKS_ROOT="$PROD" HOOKS_PATH="$BASE_PATH" ;;          # production, installed release
+  none) HOOKS_ROOT="$NONE_ROOT" HOOKS_PATH="$BASE_PATH" ;;     # production, installed release
 esac
 write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
 {
@@ -240,7 +253,7 @@ write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
 }
 EOF
 )"
-[[ "$HOOKS" == none ]] && echo "note: --hooks none — Claude Code's auto-save hooks in $DIR keep writing to production ~/.shmem"
+[[ "$HOOKS" == none ]] && echo "note: --hooks none — Claude Code's auto-save hooks in $DIR keep writing to production ($NONE_ROOT)"
 
 echo "==> Scaffolding Codex wiring"
 # Codex has no per-directory session env; its hooks inherit SHMEM_ROOT and PATH
@@ -275,8 +288,8 @@ Codex sessions (MCP tools + auto-save hooks) run branch code on the sandbox, and
 EOF
 case "$HOOKS" in
   full) echo "Claude sessions (MCP tools + auto-save hooks) run branch code on the sandbox too." ;;
-  data) echo "Claude sessions save to the sandbox (hooks use the installed release binary)." ;;
-  none) echo "Claude MCP tools use the sandbox (auto-save hooks still write to production)." ;;
+  data) echo "Claude sessions save to the sandbox, with the installed release: hooks and the session's own shmem commands (run $DIR/bin/shmem for the branch CLI)." ;;
+  none) echo "Claude MCP tools use the sandbox; auto-save hooks and the session's own shmem commands use production." ;;
 esac
 
 cat <<EOF
