@@ -192,7 +192,12 @@ func shmemRootDir() string {
 // backward compatibility but is deprecated; new callers should resolve
 // the project tag at write time and pass it to LoadForProjectTag.
 func LoadForProjectTag(tag string) (*Matcher, error) {
-	root := shmemRootDir()
+	return LoadForProjectTagIn(shmemRootDir(), tag)
+}
+
+// LoadForProjectTagIn is LoadForProjectTag for the shmem root at root,
+// for a process serving more than one root (the server: one per account).
+func LoadForProjectTagIn(root, tag string) (*Matcher, error) {
 
 	var perTagRules []Rule
 	if tag != "" && root != "" {

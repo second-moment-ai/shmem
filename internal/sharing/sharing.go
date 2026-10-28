@@ -45,6 +45,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,6 +74,32 @@ type Publisher struct {
 	DBPath     string // unified DB path
 	ActorUser  string
 	ActorAgent string
+	// Host is set when the Publisher runs inside the server, on an
+	// account's root; see Host. Nil on clients.
+	Host Host
+	// Account is the canonical account identity stamped as the owner of
+	// facts the flow writes. Empty means the account cached by sync.
+	Account string
+}
+
+// Host is the server a Publisher runs inside. A client Publisher has
+// none: it writes its own store and reaches the server over the default
+// remote. A server-side Publisher works on one account's root, which IS
+// the server copy, so it has no remote: every write goes through its
+// Host, under the server's write lock and permission checks.
+type Host interface {
+	// InsertFact writes a new fact into the account's root.
+	InsertFact(f types.Fact) error
+	// AddMembership places a fact in a project: one of the account's own
+	// by bare name, or another account's by owner/name, checked against
+	// the account's write grant. fact carries the bytes when the target
+	// root may not hold them.
+	AddMembership(factID types.FactID, project string, fact *types.Fact) error
+	// RemoveMembership takes a fact out of a project, named as above.
+	RemoveMembership(factID types.FactID, project string) error
+	// SharedProjects lists the owner/name projects the account can
+	// reach; ok=false when that can't be determined.
+	SharedProjects() (refs []string, ok bool)
 }
 
 // NewPublisher builds a Publisher from the ambient environment. The actor
@@ -172,12 +199,16 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 		}
 		// Mirror the placement locally under the full ref so scoping
 		// and `share show` see it immediately (the sweep would add it
-		// on the next pull anyway; AddMembership is idempotent).
-		p.withLocalDB(func(memDB *db.MemoryDB) {
-			for _, id := range ids {
-				_, _ = memDB.Store.AddMembership(types.FactID(id), target, p.ActorUser, time.Time{})
-			}
-		})
+		// on the next pull anyway; AddMembership is idempotent). The
+		// server keeps no such mirror: an account's root holds only its
+		// own projects' memberships.
+		if p.Host == nil {
+			p.withLocalDB(func(memDB *db.MemoryDB) {
+				for _, id := range ids {
+					_, _ = memDB.Store.AddMembership(types.FactID(id), target, p.ActorUser, time.Time{})
+				}
+			})
+		}
 	} else {
 		if err := p.ensureOwnProject(projectName); err != nil {
 			return Result{}, err
@@ -254,6 +285,9 @@ func (p Publisher) Unshare(factIDs []string, target string) (Result, error) {
 			return Result{}, fmt.Errorf("unshare from %s: %w", target, err)
 		}
 		p.withLocalDB(func(memDB *db.MemoryDB) {
+			if p.Host != nil {
+				return // no local mirror on the server; see Share
+			}
 			for _, id := range factIDs {
 				if ok, _ := memDB.Store.RemoveMembership(types.FactID(id), target); ok {
 					_, _ = memDB.Store.DeleteIfOrphanReplica(types.FactID(id))
@@ -353,12 +387,33 @@ func (p Publisher) isSharedSpace(name string) bool {
 	if _, _, isForeign := permissions.ParseProjectRef(name); isForeign {
 		return true
 	}
-	projectPath, err := projects.GetProjectPath(name)
+	projectPath, err := p.projectPath(name)
 	if err != nil {
 		return false
 	}
 	pp, err := permissions.LoadProjectPermissions(projectPath)
 	return err == nil && pp != nil && len(pp.Grants) > 0
+}
+
+// projectPath is an own project's config directory under the
+// Publisher's root (which holds its grants and share filters).
+func (p Publisher) projectPath(name string) (string, error) {
+	if p.Root == "" {
+		return projects.GetProjectPath(name)
+	}
+	if err := projects.ValidateProjectName(name); err != nil {
+		return "", err
+	}
+	return filepath.Join(p.Root, "projects", name), nil
+}
+
+// remote is the default remote a client Publisher mirrors to and reaches
+// other accounts through. A server-side Publisher has none.
+func (p Publisher) remote() (remotes.Remote, bool) {
+	if p.Host != nil {
+		return remotes.Remote{}, false
+	}
+	return defaultRemote()
 }
 
 // remainingGrantedSpaces lists the audience-bearing spaces the facts
@@ -443,9 +498,18 @@ func isAlreadyGone(err error) bool {
 // configured. The mirror is loud — in hosted mode a share without the
 // server is a share without its audience.
 func (p Publisher) shareOwn(projectName string, ids []string, eventFact types.Fact) error {
+	if p.Host != nil {
+		for _, id := range ids {
+			if err := p.Host.AddMembership(types.FactID(id), projectName, nil); err != nil {
+				return err
+			}
+		}
+		ev := p.stampEventOwner(eventFact)
+		return p.Host.AddMembership(ev.ID, projectName, &ev)
+	}
 	// Server first when hosted: it holds the write lock that arbitrates
 	// your own machines racing each other.
-	if r, ok := defaultRemote(); ok {
+	if r, ok := p.remote(); ok {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -500,7 +564,16 @@ func (p Publisher) shareOwn(projectName string, ids []string, eventFact types.Fa
 // unshareOwn applies an unshare to an own target, mirroring to the
 // hosted root first when configured (same loud contract as shareOwn).
 func (p Publisher) unshareOwn(projectName string, ids []string, eventFact types.Fact) error {
-	if r, ok := defaultRemote(); ok {
+	if p.Host != nil {
+		for _, id := range ids {
+			if err := p.Host.RemoveMembership(types.FactID(id), projectName); err != nil {
+				return err
+			}
+		}
+		ev := p.stampEventOwner(eventFact)
+		return p.Host.AddMembership(ev.ID, projectName, &ev)
+	}
+	if r, ok := p.remote(); ok {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -550,6 +623,17 @@ func (p Publisher) unshareOwn(projectName string, ids []string, eventFact types.
 // a loud immediate failure, never a silent later delivery. The server
 // enforces the write grant and arbitrates conflicts under its lock.
 func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact types.Fact) error {
+	if p.Host != nil {
+		for i := range outgoing {
+			f := outgoing[i]
+			f.Metadata = wireMetadata(f.Metadata)
+			if err := p.Host.AddMembership(f.ID, target, &f); err != nil && !isAlreadyShared(err) {
+				return err
+			}
+		}
+		ev := eventFact
+		return p.Host.AddMembership(ev.ID, target, &ev)
+	}
 	r, ok := defaultRemote()
 	if !ok {
 		return fmt.Errorf("target %q lives in another user's root, which needs a configured remote (shmem remote add)", target)
@@ -633,6 +717,15 @@ func wireMetadata(meta map[string]string) map[string]string {
 // the unshare event (the tombstone) there. Same loud-failure contract
 // as shareRemote.
 func (p Publisher) unshareRemote(target string, ids []string, eventFact types.Fact) error {
+	if p.Host != nil {
+		for _, id := range ids {
+			if err := p.Host.RemoveMembership(types.FactID(id), target); err != nil && !isAlreadyGone(err) {
+				return err
+			}
+		}
+		ev := eventFact
+		return p.Host.AddMembership(ev.ID, target, &ev)
+	}
 	r, ok := defaultRemote()
 	if !ok {
 		return fmt.Errorf("target %q lives in another user's root, which needs a configured remote", target)
@@ -666,7 +759,7 @@ func (p Publisher) unshareRemote(target string, ids []string, eventFact types.Fa
 // picture.
 func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []types.Fact, dropped []string, err error) {
 	_, projectName, _ := permissions.ParseProjectRef(target)
-	matcher, err := ignore.LoadForProjectTag(projectName)
+	matcher, err := p.shareFilters(projectName)
 	if err != nil {
 		return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
 	}
@@ -689,7 +782,7 @@ func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []typ
 // does a failure to LOAD the rules: unreadable filters must never mean
 // unfiltered sharing.
 func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) ([]string, error) {
-	matcher, err := ignore.LoadForProjectTag(projectName)
+	matcher, err := p.shareFilters(projectName)
 	if err != nil {
 		return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
 	}
@@ -702,6 +795,15 @@ func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) (
 		out[i] = filtered
 	}
 	return out, nil
+}
+
+// shareFilters loads the .shmemignore rules for facts shared into an
+// own project of the Publisher's root.
+func (p Publisher) shareFilters(projectName string) (*ignore.Matcher, error) {
+	if p.Root == "" {
+		return ignore.LoadForProjectTag(projectName)
+	}
+	return ignore.LoadForProjectTagIn(p.Root, projectName)
 }
 
 // mintFiltered mints a NEW private fact for every source whose content
@@ -826,6 +928,9 @@ func EventFact(event, actor string, factIDs []string) types.Fact {
 // account never learned) keeps that fallback.
 func (p Publisher) stampEventOwner(f types.Fact) types.Fact {
 	if f.OwnerUser == "" {
+		f.OwnerUser = p.Account
+	}
+	if f.OwnerUser == "" {
 		f.OwnerUser = sync.CachedAccount("")
 	}
 	return f
@@ -842,6 +947,7 @@ func (p Publisher) MintFact(content, project string, metadata map[string]string)
 		Source:     types.SourceLLM,
 		Timestamp:  time.Now(),
 		CallerUser: p.ActorUser,
+		OwnerUser:  p.Account,
 		Project:    project,
 		Metadata:   metadata,
 	}
@@ -943,6 +1049,9 @@ func (p Publisher) withLocalDB(fn func(*db.MemoryDB)) {
 // default remote is configured (so the mint reaches the user's own
 // server root), else plain local insert.
 func (p Publisher) insertLocal(f types.Fact) error {
+	if p.Host != nil {
+		return p.Host.InsertFact(f)
+	}
 	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		return err
@@ -965,6 +1074,13 @@ func (p Publisher) insertLocal(f types.Fact) error {
 // for the permission check). It never grants access: who can read the
 // project is a separate, deliberate act (`shmem project share`).
 func (p Publisher) ensureOwnProject(name string) error {
+	if p.Host != nil {
+		path, err := p.projectPath(name)
+		if err != nil {
+			return fmt.Errorf("create project %q: %w", name, err)
+		}
+		return os.MkdirAll(path, 0700)
+	}
 	if _, err := projects.CreateProject(name, "Shared space"); err != nil &&
 		!strings.Contains(err.Error(), "already exists") {
 		return fmt.Errorf("create project %q: %w", name, err)
@@ -992,12 +1108,12 @@ func (p Publisher) grantWarningFor(projectName string) string {
 	// sync), so check it first — no wire call, and no coupling to the
 	// remote project_info tool's display text across a version-skewed
 	// client/server pair.
-	if projectPath, err := projects.GetProjectPath(projectName); err == nil {
+	if projectPath, err := p.projectPath(projectName); err == nil {
 		if pp, err := permissions.LoadProjectPermissions(projectPath); err == nil && pp != nil && len(pp.Grants) > 0 {
 			return ""
 		}
 	}
-	if r, ok := defaultRemote(); ok {
+	if r, ok := p.remote(); ok {
 		// The mirror can be missing (grant made from another machine):
 		// fall back to asking the server, staying quiet when the answer
 		// is unparseable rather than nagging wrongly.
@@ -1182,7 +1298,7 @@ func (p Publisher) VisibilityOf(factID string) (Visibility, error) {
 	}
 	for _, m := range memberships {
 		v.Placements = append(v.Placements, Placement{
-			Project: m.Project, Audience: AudienceOf(m.Project), Actor: m.Actor, TS: m.TS,
+			Project: m.Project, Audience: p.AudienceOf(m.Project), Actor: m.Actor, TS: m.TS,
 		})
 	}
 	return v, nil
@@ -1192,10 +1308,16 @@ func (p Publisher) VisibilityOf(factID string) (Visibility, error) {
 // "owner/group (perms)" entries. A foreign ref returns nil: the owner's
 // grants live on their root, not here.
 func AudienceOf(project string) []string {
+	return NewPublisher().AudienceOf(project)
+}
+
+// AudienceOf is the package-level AudienceOf for a project of the
+// Publisher's root.
+func (p Publisher) AudienceOf(project string) []string {
 	if _, _, isForeign := permissions.ParseProjectRef(project); isForeign {
 		return nil
 	}
-	projectPath, err := projects.GetProjectPath(project)
+	projectPath, err := p.projectPath(project)
 	if err != nil {
 		return nil
 	}

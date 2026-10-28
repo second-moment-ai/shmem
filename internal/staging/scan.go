@@ -85,6 +85,13 @@ func (r ScanResult) Empty() bool {
 // Scan runs one pass. since zero = since the last scan (or 24h on
 // first run).
 func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, actorAgent string) (ScanResult, error) {
+	return ScanWith(sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}, l, since, project)
+}
+
+// ScanWith is Scan for the workspace pub names: its root, store and
+// actor, and, on the server, the Host its auto-shares go through.
+func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string) (ScanResult, error) {
+	root, dbPath, actorUser := pub.Root, pub.DBPath, pub.ActorUser
 	var res ScanResult
 	if SharingDisabled() {
 		return res, ErrSharingDisabled
@@ -117,10 +124,12 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 		SetLastEval(root, time.Now())
 		return res, nil
 	}
-	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}
 	// Lazy: the remote's shared-project listing is fetched only if some
 	// nomination actually aims at a foreign target, once per scan.
 	resolver := newTargetResolver()
+	if pub.Host != nil {
+		resolver = pub.TargetResolver()
+	}
 
 	if since.IsZero() {
 		since = LastEval(root)
