@@ -13,7 +13,7 @@
 #                             this shell; `shmem_deactivate` restores it
 #     .mcp.json               Claude Code: shmem-dev MCP server against the sandbox
 #     .codex/config.toml      Codex: the same server, and your shmem servers off
-#     .claude/settings.json   Claude Code: sandboxes the auto-save hooks (per --hooks)
+#     .claude/settings.json   Claude Code: SHMEM_ROOT and PATH for the session (per --hooks)
 #
 # Agent sessions launched from an activated shell inside <DIR> are sandboxed
 # end to end; the CLI is sandboxed wherever env.sh is sourced. Sessions and
@@ -219,36 +219,28 @@ write_scaffold "$DIR/.mcp.json" "$(cat <<EOF
 EOF
 )"
 
+# Claude Code sessions launched from an activated shell inherit its
+# SHMEM_ROOT and its PATH with bin/ first, so every level sets both: a
+# settings env value overrides the inherited one, and a level that left one
+# out would quietly behave like full. Settings env values are literal (no
+# $PATH expansion), so bake in the caller's PATH, minus this sandbox's bin/
+# in case the script runs from an activated shell.
+BASE_PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$DIR/bin" | paste -sd: -)"
 case "$HOOKS" in
-  full)
-    # The user-level hooks invoke bare `shmem`; prepending the sandbox's bin/
-    # to the session PATH makes them run the branch binary. Settings env
-    # values are literal (no $PATH expansion), so bake in the caller's PATH.
-    write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
-{
-  "env": {
-    "SHMEM_ROOT": "$ROOT",
-    "PATH": "$DIR/bin:$PATH"
-  }
-}
-EOF
-)"
-    ;;
-  data)
-    write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
-{
-  "env": {
-    "SHMEM_ROOT": "$ROOT"
-  }
-}
-EOF
-)"
-    ;;
-  none)
-    rm -f "$DIR/.claude/settings.json"
-    echo "note: --hooks none — auto-save hooks in $DIR keep writing to production ~/.shmem"
-    ;;
+  full) HOOKS_ROOT="$ROOT" HOOKS_PATH="$DIR/bin:$BASE_PATH" ;; # sandbox data, branch binary
+  data) HOOKS_ROOT="$ROOT" HOOKS_PATH="$BASE_PATH" ;;          # sandbox data, installed release
+  none) HOOKS_ROOT="$PROD" HOOKS_PATH="$BASE_PATH" ;;          # production, installed release
 esac
+write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
+{
+  "env": {
+    "SHMEM_ROOT": "$HOOKS_ROOT",
+    "PATH": "$HOOKS_PATH"
+  }
+}
+EOF
+)"
+[[ "$HOOKS" == none ]] && echo "note: --hooks none — Claude Code's auto-save hooks in $DIR keep writing to production ~/.shmem"
 
 echo "==> Scaffolding Codex wiring"
 # Codex has no per-directory session env; its hooks inherit SHMEM_ROOT and PATH
