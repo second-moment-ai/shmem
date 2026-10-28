@@ -89,6 +89,16 @@ func TestAccountSharingOverHTTP(t *testing.T) {
 		t.Fatalf("share_status spaces = %+v; want team with one share", status.Spaces)
 	}
 
+	// Bob, with read access only, can't share into alice's space; with a
+	// write grant he can, and can retract it again.
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "rw"})
+	call(t, bob, "set_sharing", map[string]any{"enabled": true})
+	bobFact := factIDIn(t, call(t, bob, "add_memory", map[string]any{"content": "bob's note on the deploy"}))
+	call(t, bob, "share_facts", map[string]any{"fact_ids": []string{bobFact}, "to": "alice/team"})
+	if out := call(t, bob, "unshare_facts", map[string]any{"fact_id": bobFact}); !strings.Contains(out, "Unshared 1 fact") {
+		t.Fatalf("bob's unshare of his fact in alice/team = %q", out)
+	}
+
 	out = call(t, alice, "unshare_facts", map[string]any{"fact_id": id})
 	if !strings.Contains(out, "Unshared 1 fact") {
 		t.Fatalf("unshare_facts = %q", out)

@@ -150,12 +150,48 @@ func TestAccountSharesIntoCoWritableSpace(t *testing.T) {
 	if inProject(t, bob, id, "alice/team") {
 		t.Error("the server keeps no foreign-ref mirror in bob's root")
 	}
+	// Bob still finds where he placed it, from his ledger, confirmed
+	// against alice's root: unshare_facts and share_show need it.
+	ms, err := bob.Pub.SharesOf(string(id))
+	if err != nil || len(ms) != 1 || ms[0].Project != "alice/team" {
+		t.Fatalf("bob's placements = %+v, %v; want alice/team", ms, err)
+	}
 
 	if _, err := bob.Pub.Unshare([]string{string(id)}, "alice/team"); err != nil {
 		t.Fatalf("unshare: %v", err)
 	}
 	if got, _ := openRoot(t, alice).Store.Get(id); got != nil {
 		t.Error("the replica should leave alice's root with its last membership")
+	}
+	if ms, _ := bob.Pub.SharesOf(string(id)); len(ms) != 0 {
+		t.Errorf("after the unshare bob's placements = %+v; want none", ms)
+	}
+}
+
+func TestOptOutHoldsWhileTheServerIsOff(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	t.Setenv("SHMEM_SHARING", "")
+	if err := setSharing(alice.Scope, false); err != nil {
+		t.Fatalf("opting out with the server off: %v", err)
+	}
+	if staging.AccountSharingEnabled(alice.Root()) {
+		t.Fatal("the opt-out should be recorded")
+	}
+	if err := setSharing(alice.Scope, true); !errors.Is(err, errServerSharingOff) {
+		t.Fatalf("opting in with the server off: err = %v", err)
+	}
+}
+
+func TestAccountWithoutARootUsesTheServers(t *testing.T) {
+	sharingAccounts(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	if err := setSharing(RequestScope{User: "solo"}, true); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspaceForScope(RequestScope{User: "solo"}, "")
+	if err != nil || ws.Root() != root {
+		t.Fatalf("workspace = %q, %v; want the server root %q", ws.Root(), err, root)
 	}
 }
 

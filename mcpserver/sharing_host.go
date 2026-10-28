@@ -67,10 +67,30 @@ func workspaceForScope(scope RequestScope, agent string) (sharingWorkspace, erro
 	if staging.SharingDisabled() {
 		return sharingWorkspace{}, errServerSharingOff
 	}
-	if !staging.AccountSharingEnabled(scope.Root) {
+	if !staging.AccountSharingEnabled(rootOf(scope)) {
 		return sharingWorkspace{}, staging.ErrAccountSharingOff
 	}
 	return accountWorkspace(scope, agent)
+}
+
+// setSharing records an account's sharing setting. Turning sharing off
+// is always recorded: an opt-out must hold even while the operator has
+// sharing off, or it would lapse when they turn it back on.
+func setSharing(scope RequestScope, enabled bool) error {
+	if enabled && staging.SharingDisabled() {
+		return errServerSharingOff
+	}
+	return staging.SetAccountSharing(rootOf(scope), enabled)
+}
+
+// rootOf is the data root of an account's own (unresolved) scope. A
+// caller with no root of its own (a keys.json entry without one, or the
+// single SHMEM_API_KEY account) uses the server's, as its facts do.
+func rootOf(scope RequestScope) string {
+	if scope.Root == "" {
+		return projects.GetShmemRoot()
+	}
+	return scope.Root
 }
 
 // accountWorkspace is an account's sharing workspace on this server,
@@ -82,7 +102,7 @@ func accountWorkspace(scope RequestScope, agent string) (sharingWorkspace, error
 		return sharingWorkspace{}, err
 	}
 	return sharingWorkspace{Scope: scope, Pub: sharing.Publisher{
-		Root:       scope.Root,
+		Root:       rootOf(scope),
 		DBPath:     dbPath,
 		ActorUser:  scope.User,
 		ActorAgent: agent,
@@ -96,7 +116,7 @@ func accountWorkspace(scope RequestScope, agent string) (sharingWorkspace, error
 // owner's.
 func accountRoot(scope RequestScope) string {
 	if !scope.CrossUser {
-		return scope.Root
+		return rootOf(scope)
 	}
 	if reg := userRegistry.Load(); reg != nil {
 		return reg.LookupRoot(scope.User)
@@ -187,6 +207,28 @@ func (h serverHost) payload(f types.Fact, crossUser bool) *MembershipFactPayload
 		p.Metadata = meta
 	}
 	return p
+}
+
+func (h serverHost) HasMembership(factID types.FactID, project string) (bool, error) {
+	scope := h.scope
+	scope.Project = project
+	if err := checkPermission(&scope, permissions.PermRead); err != nil {
+		return false, err
+	}
+	memDB, _, err := cachedDB(llm.NewMockLLM(), scope)
+	if err != nil {
+		return false, err
+	}
+	ms, err := memDB.Store.MembershipsOf(factID)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range ms {
+		if m.Project == scope.Project {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (h serverHost) SharedProjects() ([]string, bool) {

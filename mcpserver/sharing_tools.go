@@ -63,10 +63,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				return text("Sharing is " + state + " on this machine; it follows SHMEM_SHARING in ~/.shmem/.env (on to enable). This tool sets it for an account on a shmem server.")
 			}
-			if staging.SharingDisabled() {
-				return nil, nil, errServerSharingOff
-			}
-			if err := staging.SetAccountSharing(scope.Root, input.Enabled); err != nil {
+			if err := setSharing(scope, input.Enabled); err != nil {
 				return nil, nil, err
 			}
 			if !input.Enabled {

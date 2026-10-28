@@ -100,6 +100,11 @@ type Host interface {
 	// SharedProjects lists the owner/name projects the account can
 	// reach; ok=false when that can't be determined.
 	SharedProjects() (refs []string, ok bool)
+	// HasMembership reports whether a fact is in another account's
+	// project (owner/name) the account can read. The account's root
+	// keeps no copy of those memberships, so this is how the server
+	// finds where the account placed its facts in other spaces.
+	HasMembership(factID types.FactID, project string) (bool, error)
 }
 
 // NewPublisher builds a Publisher from the ambient environment. The actor
@@ -377,7 +382,44 @@ func (p Publisher) sharesOfAll(factIDs []string) (map[string][]store.Membership,
 			}
 		}
 	})
+	if oerr == nil && p.Host != nil {
+		oerr = p.foreignPlacements(factIDs, out)
+	}
 	return out, oerr
+}
+
+// foreignPlacements adds, on the server, the account's placements of
+// facts in other accounts' projects: the ledger's standing shares into
+// owner/name targets, each confirmed against the owner's root.
+func (p Publisher) foreignPlacements(factIDs []string, out map[string][]store.Membership) error {
+	want := make(map[string]bool, len(factIDs))
+	for _, id := range factIDs {
+		want[id] = true
+	}
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return err
+	}
+	active, err := ledger.ActiveShares()
+	ledger.Close()
+	if err != nil {
+		return err
+	}
+	for _, e := range active {
+		if e.Unit != shares.UnitFact || !want[e.Selector] {
+			continue
+		}
+		if _, _, foreign := permissions.ParseProjectRef(e.Target); !foreign {
+			continue
+		}
+		if ok, err := p.Host.HasMembership(types.FactID(e.Selector), e.Target); err != nil || !ok {
+			continue // retracted since, or the grant is gone
+		}
+		out[e.Selector] = append(out[e.Selector], store.Membership{
+			FactID: types.FactID(e.Selector), Project: e.Target, Actor: e.ActorUser, TS: e.Timestamp,
+		})
+	}
+	return nil
 }
 
 // isSharedSpace reports whether a project name is an audience-bearing
