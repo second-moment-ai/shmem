@@ -362,19 +362,13 @@ explicit act or a share-mode rule. SHMEM_SCAN=off silences just the
 ambient scan while leaving the explicit verbs working.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hostedEnabled() {
-				if edit {
-					return editRemoteShareRules(cmd.Context())
-				}
-				doc, err := remoteShareRules(cmd.Context())
-				if err != nil {
+				err := showOrEditRemoteRules(cmd.Context(), edit)
+				if !serverKeepsNoRules(err) {
 					return err
 				}
-				mirrorRules(doc.Content)
-				fmt.Printf("# share rules on the server (edit: shmem share rules --edit)\n\n%s", doc.Content)
-				if cfg, err := staging.ParseRules([]byte(doc.Content)); err == nil {
-					warnUnknownRuleTargets(cfg)
-				}
-				return nil
+				// The server can't hold the rules (sharing off there, or
+				// a release without the rules tools): this machine's file
+				// is still the one that applies.
 			}
 			root := projects.GetShmemRoot()
 			if err := staging.EnsureRulesFile(root); err != nil {

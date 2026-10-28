@@ -128,6 +128,13 @@ func ImportDiscards(root string, items []Item) (int, error) {
 		if err != nil {
 			return n, err
 		}
+		if !added {
+			// The same span is already here for this target, perhaps
+			// staged by a scan here: the user's no still applies.
+			if added, err = ib.discardSpan(it.SourceIDs, it.Target); err != nil {
+				return n, err
+			}
+		}
 		if added {
 			n++
 		}

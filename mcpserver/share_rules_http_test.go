@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
@@ -58,10 +59,21 @@ func TestShareRulesOverHTTP(t *testing.T) {
 
 	// Discards moved from another machine suppress the same span here.
 	items := []staging.Item{{Title: "turned down", Rule: "decisions", SourceIDs: []string{"a", "b"}}}
-	if out := call(t, alice, "import_share_discards", map[string]any{"items": items}); !strings.Contains(out, "Imported 1 of 1") {
+	standing := []shares.Entry{{ID: "e1", Action: shares.ActionPublish, Unit: shares.UnitFact,
+		Selector: "c", Target: "team", SourceIDs: []string{"c", "d"}}}
+	args := map[string]any{"discards": items, "shares": standing}
+	if out := call(t, alice, "import_share_history", args); !strings.Contains(out, "Imported 1 of 1 discarded nominations and 1 of 1 standing shares") {
 		t.Fatalf("import = %q", out)
 	}
-	if out := call(t, alice, "import_share_discards", map[string]any{"items": items}); !strings.Contains(out, "Imported 0 of 1") {
+	if out := call(t, alice, "import_share_history", args); !strings.Contains(out, "Imported 0 of 1 discarded nominations and 0 of 1") {
 		t.Fatalf("re-import = %q; want idempotent", out)
+	}
+	ledger, err := shares.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	if active, _ := ledger.ActiveShares(); len(active) != 1 || len(active[0].SourceIDs) != 2 {
+		t.Fatalf("alice's ledger = %+v; want the imported span", active)
 	}
 }

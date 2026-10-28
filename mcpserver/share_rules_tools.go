@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
@@ -103,27 +105,60 @@ func registerShareRulesTools(server *mcp.Server) {
 		},
 	)
 
-	// import_share_discards
+	// import_share_history
 	mcp.AddTool(server,
 		&mcp.Tool{
-			Name:        "import_share_discards",
+			Name:        "import_share_history",
 			Annotations: annAdditive,
-			Description: "Internal sharing endpoint: records nominations the user discarded in another workspace, so the same facts are never nominated again. Used by shmem clients moving their sharing workspace to the server; agents should use discard_nomination instead.",
+			Description: "Internal sharing endpoint: records sharing history from another workspace of the user's — nominations they discarded (never nominated again) and their standing shares (so spans still retract whole). Used by shmem clients moving their sharing workspace to the server; agents should use discard_nomination instead.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Items []staging.Item `json:"items" jsonschema:"Discarded nominations: title, rule, project, target, source_ids"`
+			Discards []staging.Item `json:"discards,omitempty" jsonschema:"Discarded nominations: title, rule, project, target, source_ids"`
+			Shares   []shares.Entry `json:"shares,omitempty" jsonschema:"Standing share (publish) entries from the user's ledger"`
 		}) (*mcp.CallToolResult, any, error) {
 			ws, err := rulesWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
-			n, err := staging.ImportDiscards(ws.Root(), input.Items)
+			nd, err := staging.ImportDiscards(ws.Root(), input.Discards)
+			if err != nil {
+				return nil, nil, err
+			}
+			ns, err := importShares(ws.Root(), input.Shares)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
-				Text: fmt.Sprintf("Imported %d of %d discarded nominations.", n, len(input.Items)),
+				Text: fmt.Sprintf("Imported %d of %d discarded nominations and %d of %d standing shares.", nd, len(input.Discards), ns, len(input.Shares)),
 			}}}, nil, nil
 		},
 	)
+}
+
+// importShares appends another workspace's standing share entries to the
+// ledger under root, under their own ids, skipping any it already holds
+// and anything but a fact's publish.
+func importShares(root string, entries []shares.Entry) (int, error) {
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	ledger, err := shares.Open(root)
+	if err != nil {
+		return 0, err
+	}
+	defer ledger.Close()
+	n := 0
+	for _, e := range entries {
+		if e.Action != shares.ActionPublish || e.Unit != shares.UnitFact || e.Target == "" || e.ID == "" {
+			continue
+		}
+		if _, err := ledger.Append(e); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint") {
+				continue // already imported
+			}
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }

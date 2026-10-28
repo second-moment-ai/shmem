@@ -340,6 +340,18 @@ func (d *DB) SetStatus(id, status, distilledID string) error {
 	return nil
 }
 
+// discardSpan marks the staged item for a span and target discarded,
+// reporting whether there was one.
+func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
+	res, err := d.db.Exec(`UPDATE items SET status = ?, modified = ? WHERE span_hash = ? AND target = ? AND status = ?`,
+		StatusDiscarded, nowStamp(), spanHash(sourceIDs), target, StatusStaged)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // StagedCount is a cheap badge count for surfaces (dashboard, nudges).
 func (d *DB) StagedCount() (int, error) {
 	var n int

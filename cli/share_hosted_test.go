@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
@@ -17,11 +20,16 @@ import (
 type fakeShareServer struct {
 	rules    string
 	discards []staging.Item
+	shares   []shares.Entry
+	off      bool // the server answers that sharing is off
 	calls    []string
 }
 
 func (f *fakeShareServer) call(_ context.Context, tool string, args map[string]any) (string, error) {
 	f.calls = append(f.calls, tool)
+	if f.off {
+		return "", errors.New("remotedb: " + tool + " returned error: sharing is not enabled on this server")
+	}
 	switch tool {
 	case "get_share_rules":
 		doc := staging.RulesDoc{Content: f.rules}
@@ -37,8 +45,9 @@ func (f *fakeShareServer) call(_ context.Context, tool string, args map[string]a
 		}
 		f.rules = args["content"].(string)
 		return `{"applied":true,"version":"v"}`, nil
-	case "import_share_discards":
-		f.discards = append(f.discards, args["items"].([]staging.Item)...)
+	case "import_share_history":
+		f.discards = append(f.discards, args["discards"].([]staging.Item)...)
+		f.shares = append(f.shares, args["shares"].([]shares.Entry)...)
 		return "ok", nil
 	}
 	return "", nil
@@ -76,6 +85,10 @@ func TestMoveShareWorkspaceUploadsRulesAndDiscards(t *testing.T) {
 	ib.Add(staging.Item{Title: "no thanks", SourceIDs: []string{"f1"}, Status: staging.StatusDiscarded})
 	ib.Add(staging.Item{Title: "pending", SourceIDs: []string{"f2"}})
 	ib.Close()
+	if _, err := shares.AppendUnder(root, shares.Entry{Action: shares.ActionPublish, Unit: shares.UnitFact,
+		Selector: "f3", Target: "team", SourceIDs: []string{"f3", "f4"}}); err != nil {
+		t.Fatal(err)
+	}
 
 	var out bytes.Buffer
 	if err := moveShareWorkspace(context.Background(), &out); err != nil {
@@ -86,6 +99,9 @@ func TestMoveShareWorkspaceUploadsRulesAndDiscards(t *testing.T) {
 	}
 	if len(fake.discards) != 1 || fake.discards[0].Title != "no thanks" {
 		t.Errorf("moved discards = %+v; want only the discarded one", fake.discards)
+	}
+	if len(fake.shares) != 1 || fake.shares[0].Selector != "f3" || len(fake.shares[0].SourceIDs) != 2 {
+		t.Errorf("moved shares = %+v; want the standing span share", fake.shares)
 	}
 	if !strings.Contains(out.String(), "moved your share rules") {
 		t.Errorf("notice = %q", out.String())
@@ -140,7 +156,17 @@ func TestMoveShareWorkspaceRetriesAfterFailure(t *testing.T) {
 	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err == nil {
 		t.Fatal("want the failure reported")
 	}
+	// Not asked again right away...
 	shareCallTool = fake.call
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil || len(fake.calls) != 0 {
+		t.Fatalf("retry before the backoff: err %v, calls %v", err, fake.calls)
+	}
+	// ...but after it.
+	st := loadShareMoveState()
+	for url := range st.RetryAfter {
+		st.RetryAfter[url] = time.Now().Add(-time.Minute)
+	}
+	saveShareMoveState(st)
 	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
@@ -160,5 +186,23 @@ func TestMoveShareWorkspaceReplacesStarterRules(t *testing.T) {
 	}
 	if fake.rules != localRules {
 		t.Errorf("server rules = %q; the starter rules should give way to the user's", fake.rules)
+	}
+}
+
+func TestRulesStayLocalUntilTheMove(t *testing.T) {
+	fake := &fakeShareServer{off: true}
+	root := hostedRoot(t, fake)
+	if _, err := staging.WriteRules(root, localRules, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The server keeps no rules: the move fails quietly and the local
+	// file, still the user's, is never overwritten.
+	ensureShareWorkspaceMoved(context.Background())
+	mirrorRules(staging.DefaultRulesTemplate)
+	if got, _ := staging.ReadRules(root); got.Content != localRules {
+		t.Fatalf("local rules = %q; want them kept until the move", got.Content)
+	}
+	if err := showOrEditRemoteRules(context.Background(), false); !serverKeepsNoRules(err) {
+		t.Fatalf("rules on a server with sharing off: err = %v; want the local fallback", err)
 	}
 }

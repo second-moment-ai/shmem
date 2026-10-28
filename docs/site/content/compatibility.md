@@ -37,7 +37,7 @@ This covers two things:
   `shmem unshare` verbs, the sharing tools (`share_facts`, `unshare_facts`,
   `share_status`, `share_log`, `share_show`, `scan_shares`,
   `discard_nomination`, `distill_facts`, `set_sharing`, `get_share_rules`,
-  `set_share_rules`, and the internal `import_share_discards`), the ambient
+  `set_share_rules`, and the internal `import_share_history`), the ambient
   scan, and the sharing views in the dashboard.
 - **The membership tools** — `add_membership`, `remove_membership`,
   `list_memberships_since`, and `get_facts`. These are part of the same model
