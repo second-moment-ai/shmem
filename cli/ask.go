@@ -302,6 +302,17 @@ func getQALLM(fallback llm.LLM) llm.LLM {
 	return l
 }
 
+// getSweepLLM returns the LLM share scans and distillation run on
+// (SHMEM_SWEEP_*, inheriting the QA model), or fallback.
+func getSweepLLM(fallback llm.LLM) llm.LLM {
+	l, err := llm.NewSweepLLMFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: sweep LLM unavailable (%v), using routing LLM\n", err)
+		return fallback
+	}
+	return l
+}
+
 // buildAskPipeline constructs the QA pipeline for `shmem ask`.
 //
 // Factored out so the wiring stays testable without a full cobra

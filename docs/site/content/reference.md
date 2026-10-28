@@ -812,6 +812,7 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `project_info` | Show fact count and sharing info for one of your projects |
 | `get_share_rules` | Read your share rules as text, with a version for editing |
 | `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
+| `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
 | `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `share_status`, `scan_shares` and the rest) work on your account's sharing workspace on the server |
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.
@@ -994,6 +995,8 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_LLM_MODEL` | Routing model | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
 | `SHMEM_QA_PROVIDER` | Provider for `ask_memory` synthesis. If unset, falls back to `SHMEM_LLM_PROVIDER`, then auto-detects from available API keys (anthropic > openai > gemini > openrouter), then `ollama`. `shmem init` writes this on first run so the resolved value is visible at the `.env` layer rather than only at runtime. | auto-detect |
 | `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`, or the `eu.`/`apac.` prefix in those partitions) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 4.5 profile for your region. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
+| `SHMEM_SWEEP_PROVIDER` | Provider for share scans and distillation (the share-rules evaluation behind nominations, and on a server the sweeps it runs for every account with sharing on). If unset, the QA provider. | QA provider |
+| `SHMEM_SWEEP_MODEL` | Model for share scans and distillation, e.g. a cheaper model for a server's sweeps. If unset, the QA model; when `SHMEM_SWEEP_PROVIDER` names a different provider than QA, that provider's default instead. | QA model |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
 | `SHMEM_AWS_REGION` | AWS region for the `bedrock` provider. Falls back to the AWS chain (`AWS_REGION` / profile region) if unset. | — |
 | `SHMEM_AWS_AUTH_REFRESH` | Command run once before each Bedrock client build to refresh AWS credentials (e.g. an `aws sso login` wrapper). Runs per invocation — keep it fast and non-interactive. | — |

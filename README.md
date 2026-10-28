@@ -28,7 +28,7 @@ page is the source, not this README.
 
 - **LLM-native**: Uses LLM calls for semantic operations (summarization, QA). No vector database or embedding service required — default retrieval is keyword (FTS5/BM25) + temporal recency. A dense-embedding index exists as an optional extra, off by default.
 - **Single binary**: Go, zero runtime dependencies, cross-platform.
-- **CLI-first, MCP-capable**: `shmem ask` and `shmem query` are first-class for clients with shell access (Claude Code, Gemini CLI). An MCP server with 40 tools covers clients without shell access (Claude Desktop, Cursor) and remote/hosted deployments.
+- **CLI-first, MCP-capable**: `shmem ask` and `shmem query` are first-class for clients with shell access (Claude Code, Gemini CLI). An MCP server with 41 tools covers clients without shell access (Claude Desktop, Cursor) and remote/hosted deployments.
 - **Fast**: SQLite-backed storage. Sub-millisecond recall on 6K facts. Batch insert 1K facts in 17ms.
 - **Scalable**: Direct scoring below 10K facts for optimal accuracy; capped index-based retrieval above that.
 
@@ -104,7 +104,7 @@ See [docs/site/content/reference.md](docs/site/content/reference.md) for the ful
 
 ## MCP server
 
-For clients without shell access (Claude Desktop, Cursor) or for remote/team deployments, `shmem-mcp` exposes 40 tools over stdio or HTTP. The core set:
+For clients without shell access (Claude Desktop, Cursor) or for remote/team deployments, `shmem-mcp` exposes 41 tools over stdio or HTTP. The core set:
 
 | Tool | Description |
 |------|-------------|

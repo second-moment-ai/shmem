@@ -232,7 +232,7 @@ func newShareScanCmd() *cobra.Command {
 				}
 				sinceT = t
 			}
-			res, err := staging.Scan(root, projects.GetActiveDBPath(), getQALLM(getLLM()),
+			res, err := staging.Scan(root, projects.GetActiveDBPath(), getSweepLLM(getLLM()),
 				sinceT, project, getCallerUser(), caller.Agent())
 			if err != nil {
 				if quiet {

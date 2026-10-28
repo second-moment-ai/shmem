@@ -221,6 +221,51 @@ func NewQALLMFromEnv() (LLM, error) {
 	})
 }
 
+// The sweep role is share scans and distillation: the share-rules
+// evaluation behind nominations, run after sessions and, on a server,
+// for every account that has turned sharing on. It inherits the QA
+// provider and model; SHMEM_SWEEP_PROVIDER / SHMEM_SWEEP_MODEL set it
+// apart, e.g. a cheaper model for a server's sweeps.
+var (
+	SweepProviderChain = append([]string{"SHMEM_SWEEP_PROVIDER"}, QAProviderChain...)
+	SweepModelChain    = append([]string{"SHMEM_SWEEP_MODEL"}, QAModelChain...)
+)
+
+// SweepModel resolves the sweep model and the variable it came from.
+// A SHMEM_SWEEP_PROVIDER other than the QA provider does not inherit the
+// QA model, which names a model of another provider: without
+// SHMEM_SWEEP_MODEL it gets that provider's default, and model is "".
+func SweepModel() (model, from string) {
+	if v := os.Getenv("SHMEM_SWEEP_MODEL"); v != "" {
+		return v, "SHMEM_SWEEP_MODEL"
+	}
+	if sp := os.Getenv("SHMEM_SWEEP_PROVIDER"); sp != "" {
+		if qp, _ := FirstEnv(QAProviderChain...); !strings.EqualFold(sp, qp) {
+			return "", "SHMEM_SWEEP_MODEL"
+		}
+	}
+	return FirstEnv(QAModelChain...)
+}
+
+// NewSweepLLMFromEnv creates the sweep LLM: SHMEM_SWEEP_PROVIDER /
+// SHMEM_SWEEP_MODEL, else the QA provider and model.
+func NewSweepLLMFromEnv() (LLM, error) {
+	provider, providerVar := FirstEnv(SweepProviderChain...)
+	if provider == "" {
+		_, providerVar = FirstEnv(QAProviderChain...) // inherited: point at the QA setting
+	}
+	resolved, source := resolveProvider(provider)
+	announceProvider("sweep", providerVar, resolved, source)
+	model, _ := SweepModel()
+	return NewLLM(ProviderConfig{
+		Provider:  resolved,
+		Model:     model,
+		BaseURL:   llmBaseURL(),
+		MaxTokens: DefaultQAMaxTokens,
+		Role:      RoleQA,
+	})
+}
+
 // providerSource describes how a provider value was resolved. The string is
 // part of warning messages — keep them user-readable.
 type providerSource string
