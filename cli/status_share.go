@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,8 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/second-moment-ai/shmem/internal/caller"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -27,23 +26,28 @@ import (
 // then the nominations awaiting review. Nothing is generated here;
 // `shmem share scan` (or the session-end hook) creates nominations, and
 // the history itself is `shmem share log`.
-func renderShareStatus(asJSON bool) error {
-	sum, err := sharestatus.Load()
+func renderShareStatus(ctx context.Context, asJSON bool) error {
+	out, err := shareCallTool(ctx, "share_status", nil)
 	if err != nil {
-		return err
+		return shareErr(err)
 	}
 	if asJSON {
-		return json.NewEncoder(os.Stdout).Encode(sum)
+		fmt.Println(out)
+		return nil
 	}
-	// A nomination keeps the target aimed at scan time, so a rule fix
-	// does not heal it — an unknown aim is marked here, before a share
-	// is attempted. Checked only when a foreign target is actually
-	// pending (zero network calls otherwise).
-	resolver := sharing.NewTargetResolver()
-	unknown := func(target string) bool {
-		return resolver.Check(target).Status == sharing.TargetUnknown
+	var view struct {
+		sharestatus.Summary
+		// A nomination keeps the target aimed at scan time, so a rule
+		// fix does not heal it; the server names the unknown aims.
+		TargetWarnings []string `json:"target_warnings"`
 	}
-	printShareStatus(os.Stdout, sum, time.Now(), unknown)
+	if err := json.Unmarshal([]byte(out), &view); err != nil {
+		return fmt.Errorf("unrecognized share_status response: %w", err)
+	}
+	printShareStatus(os.Stdout, view.Summary, time.Now(), nil)
+	for _, w := range view.TargetWarnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
 	return nil
 }
 
@@ -204,7 +208,7 @@ func newShareStatusCmd() *cobra.Command {
 		Use:   "status",
 		Short: "Who you share with, the rules aimed at each space, and nominations awaiting review (same as bare 'shmem share')",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return renderShareStatus(asJSON)
+			return renderShareStatus(cmd.Context(), asJSON)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
@@ -212,44 +216,36 @@ func newShareStatusCmd() *cobra.Command {
 }
 
 // newShareScanCmd implements `shmem share scan` — the one nomination
-// verb: evaluate new facts against the rules (respecting never-rules)
-// and nominate spans or distilled facts (share-mode rules share
-// immediately, loudly).
+// verb: the server evaluates your new facts against your rules
+// (respecting never-rules) and nominates spans or distilled facts
+// (share-mode rules share immediately, loudly). The server also runs it
+// on its own after your writes arrive.
 func newShareScanCmd() *cobra.Command {
-	var since string
-	var project string
 	var quiet bool
 	cmd := &cobra.Command{
 		Use:   "scan",
-		Short: "Evaluate new facts against your share rules, nominating (or auto-sharing)",
+		Short: "Evaluate new facts against your share rules now, nominating (or auto-sharing)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root := projects.GetShmemRoot()
-			var sinceT time.Time
-			if since != "" {
-				t, err := parseTimeArg(since)
-				if err != nil {
-					return fmt.Errorf("invalid --since: %w", err)
-				}
-				sinceT = t
-			}
-			res, err := staging.Scan(root, projects.GetActiveDBPath(), getScanLLM(getLLM()),
-				sinceT, project, getCallerUser(), caller.Agent())
+			out, err := shareCallTool(cmd.Context(), "scan_shares", nil)
 			if err != nil {
 				if quiet {
-					return nil // hook-spawned: never noisy, never fatal
+					return nil
 				}
-				return err
+				return shareErr(err)
 			}
 			if quiet {
+				return nil
+			}
+			var res staging.ScanResult
+			if json.Unmarshal([]byte(out), &res) != nil {
+				fmt.Println(out) // the server's own word: a scan already running, or too soon
 				return nil
 			}
 			printScanResult(res)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&since, "since", "", "Evaluate facts after this time (default: since last scan, or 24h)")
-	cmd.Flags().StringVar(&project, "project", "", "Only facts from this project")
-	cmd.Flags().BoolVar(&quiet, "quiet", false, "No output (hook mode)")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "No output")
 	return cmd
 }
 
@@ -301,9 +297,8 @@ func newShareDiscardCmd() *cobra.Command {
 		Short: "Drop a nomination (recorded privately; never re-nominated)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := staging.Discard(projects.GetShmemRoot(), args[0],
-				getCallerUser(), caller.Agent()); err != nil {
-				return err
+			if _, err := shareCallTool(cmd.Context(), "discard_nomination", map[string]any{"nomination_id": args[0]}); err != nil {
+				return shareErr(err)
 			}
 			fmt.Printf("Discarded %s\n", args[0])
 			return nil
@@ -317,7 +312,8 @@ func newShareRulesCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rules",
 		Short: "Show (or --edit) your share rules (share-rules.yml)",
-		Long: `Shows the share-rules file (or opens it with --edit). The full spec:
+		Long: `Shows your share rules (or opens them with --edit). They live on your
+shmem server, which runs them. The full spec:
 
   settings:
     status-window: 7d              # the window status counts recent shares in
@@ -352,51 +348,11 @@ strict omissions; a manual single-fact share bypasses them (a
 deliberate act) — deterministic .shmemignore filters still apply,
 fail-closed, at the boundary.
 
-With a remote configured, the rules live on the server, which runs
-them; this command shows and edits that copy.
-
-Sharing is off by default: set SHMEM_SHARING=on (in ~/.shmem/.env or
-your shell) to enable it. Once on, the nomination scan runs after
-working sessions and only proposes — nothing shares without an
-explicit act or a share-mode rule. SHMEM_SCAN=off silences just the
-ambient scan while leaving the explicit verbs working.`,
+Sharing is off until you turn it on for your account: shmem share
+enable. Once on, the server scans your facts after you work and only
+proposes — nothing shares without an explicit act or a share-mode rule.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if hostedEnabled() {
-				err := showOrEditRemoteRules(cmd.Context(), edit)
-				if !serverKeepsNoRules(err) {
-					return err
-				}
-				// The server can't hold the rules (sharing off there, or
-				// a release without the rules tools): this machine's file
-				// is still the one that applies.
-			}
-			root := projects.GetShmemRoot()
-			if err := staging.EnsureRulesFile(root); err != nil {
-				return err
-			}
-			if edit {
-				if err := openInEditor(staging.RulesPath(root)); err != nil {
-					return err
-				}
-				// Rule-write time is the earliest a bad edit is knowable:
-				// a parse error fails loudly, an unknown target warns —
-				// not at share time, when the user is committed.
-				cfg, err := staging.LoadRulesConfig(root)
-				if err != nil {
-					return err
-				}
-				warnUnknownRuleTargets(cfg)
-				return nil
-			}
-			data, err := os.ReadFile(staging.RulesPath(root))
-			if err != nil {
-				return err
-			}
-			fmt.Printf("# %s\n\n%s", staging.RulesPath(root), string(data))
-			if cfg, err := staging.LoadRulesConfig(root); err == nil {
-				warnUnknownRuleTargets(cfg)
-			}
-			return nil
+			return shareErr(showOrEditRemoteRules(cmd.Context(), edit))
 		},
 	}
 	cmd.Flags().BoolVar(&edit, "edit", false, "Open the rules file in your editor")
@@ -408,8 +364,8 @@ ambient scan while leaving the explicit verbs working.`,
 // remote doesn't know — each is a rule whose nominations would be dead
 // on arrival. Unverifiable (no remote, unreachable) stays silent: the
 // server is the authority, and a network blip must not cry wolf.
-func warnUnknownRuleTargets(cfg staging.RulesConfig) {
-	resolver := sharing.NewTargetResolver()
+func warnUnknownRuleTargets(ctx context.Context, cfg staging.RulesConfig) {
+	resolver := sharing.NewTargetResolverFunc(func() ([]string, bool) { return reachableRefs(ctx) })
 	seen := map[string]bool{}
 	for _, rt := range cfg.Targets() {
 		key := rt.Where + "\x00" + rt.Target
@@ -437,30 +393,48 @@ func newShareLogCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "log",
-		Short: "History of shared facts (everything you can see; --all adds private judgments)",
+		Short: "History of shared facts (your spaces; --all adds private judgments)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var sinceT time.Time
 			if since != "" {
-				t, err := parseTimeArg(since)
-				if err != nil {
+				if _, err := parseTimeArg(since); err != nil {
 					return fmt.Errorf("invalid --since: %w", err)
 				}
-				sinceT = t
 			}
-			return renderShareLog(project, sinceT, all, asJSON)
+			return renderShareLog(cmd.Context(), project, since, all, asJSON)
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Only events from this shared project")
 	cmd.Flags().StringVar(&since, "since", "", "Only events after this time (relative like 7d, 48h, 2w, or a date)")
-	cmd.Flags().BoolVar(&all, "all", false, "Include private judgments (discards) that never leave this machine")
+	cmd.Flags().BoolVar(&all, "all", false, "Include private judgments (discards), which no one else sees")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return cmd
 }
 
-func renderShareLog(project string, since time.Time, all, asJSON bool) error {
-	rows, err := sharing.NewPublisher().ShareLog(project, since, all)
+func renderShareLog(ctx context.Context, project, sinceArg string, all, asJSON bool) error {
+	args := map[string]any{}
+	if project != "" {
+		args["project"] = project
+	}
+	if sinceArg != "" {
+		args["since"] = sinceArg
+	}
+	if all {
+		args["include_private"] = true
+	}
+	out, err := shareCallTool(ctx, "share_log", args)
 	if err != nil {
-		return err
+		return shareErr(err)
+	}
+	var got struct {
+		Log []sharing.LogEntry `json:"log"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		return fmt.Errorf("unrecognized share_log response: %w", err)
+	}
+	rows := got.Log
+	var since time.Time
+	if sinceArg != "" {
+		since, _ = parseTimeArg(sinceArg)
 	}
 
 	if asJSON {

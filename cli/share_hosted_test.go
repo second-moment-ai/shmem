@@ -25,6 +25,10 @@ type fakeShareServer struct {
 	calls    []string
 }
 
+func (f *fakeShareServer) tool(ctx context.Context, tool string, args map[string]any, _ any) (string, error) {
+	return f.call(ctx, tool, args)
+}
+
 func (f *fakeShareServer) call(_ context.Context, tool string, args map[string]any) (string, error) {
 	f.calls = append(f.calls, tool)
 	if f.off {
@@ -64,9 +68,9 @@ func hostedRoot(t *testing.T, fake *fakeShareServer) string {
 	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	orig := shareCallTool
-	shareCallTool = fake.call
-	t.Cleanup(func() { shareCallTool = orig })
+	orig := shareTool
+	shareTool = fake.tool
+	t.Cleanup(func() { shareTool = orig })
 	return root
 }
 
@@ -150,14 +154,14 @@ func TestMoveShareWorkspaceRetriesAfterFailure(t *testing.T) {
 	if _, err := staging.WriteRules(root, localRules, ""); err != nil {
 		t.Fatal(err)
 	}
-	shareCallTool = func(context.Context, string, map[string]any) (string, error) {
+	shareTool = func(context.Context, string, map[string]any, any) (string, error) {
 		return "", os.ErrDeadlineExceeded
 	}
 	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err == nil {
 		t.Fatal("want the failure reported")
 	}
 	// Not asked again right away...
-	shareCallTool = fake.call
+	shareTool = fake.tool
 	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil || len(fake.calls) != 0 {
 		t.Fatalf("retry before the backoff: err %v, calls %v", err, fake.calls)
 	}

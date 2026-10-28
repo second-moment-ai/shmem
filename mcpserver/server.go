@@ -1120,14 +1120,6 @@ func callerFromRequest(request *mcp.CallToolRequest) types.CallerIdentity {
 	return id
 }
 
-// publisherFor is sharing.NewPublisher with the requesting client as the
-// actor agent, so share, unshare and retract events say which client acted.
-func publisherFor(request *mcp.CallToolRequest) sharing.Publisher {
-	p := sharing.NewPublisher()
-	p.ActorAgent = callerFromRequest(request).Agent
-	return p
-}
-
 // clientName is the name the MCP client reported for itself: from the
 // initialize handshake, or from the request's _meta when the client speaks
 // the stateless protocol and sends no handshake. "" when neither has one.

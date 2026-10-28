@@ -1,54 +1,109 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
-
-	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
 func TestResolveTargetsValidatesExplicitTo(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("SHMEM_ROOT", root)
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	ctx := context.Background()
+	shareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		if tool == "project_info" && args["name"] == "real-space" {
+			return "Project: real-space", nil
+		}
+		return "", errors.New(`remotedb: project_info returned error: project "x" not found`)
+	}
 
-	// No --to: the default target needs no validation (auto-created on
-	// first share).
+	// No --to: the server picks the pre-aimed or default target.
 	f := &shareFlags{}
-	targets, err := f.resolveTargets("")
-	if err != nil || len(targets) != 1 {
+	targets, err := f.resolveTargets(ctx)
+	if err != nil || len(targets) != 1 || targets[0] != "" {
 		t.Fatalf("default target: %v %v", targets, err)
 	}
 
 	// An explicit --to naming a missing project is more likely a typo
 	// than an intent to create.
 	f = &shareFlags{to: []string{"team-memoriez"}}
-	if _, err := f.resolveTargets(""); err == nil || !strings.Contains(err.Error(), "--create") {
+	if _, err := f.resolveTargets(ctx); err == nil || !strings.Contains(err.Error(), "--create") {
 		t.Fatalf("missing explicit target should error with the --create hint, got %v", err)
 	}
 
 	// --create overrides; an existing project passes.
 	f = &shareFlags{to: []string{"team-memoriez"}, create: true}
-	if _, err := f.resolveTargets(""); err != nil {
+	if _, err := f.resolveTargets(ctx); err != nil {
 		t.Fatalf("--create should bypass validation: %v", err)
 	}
-	if _, err := projects.CreateProject("real-space", ""); err != nil {
-		t.Fatal(err)
-	}
 	f = &shareFlags{to: []string{"real-space"}}
-	if _, err := f.resolveTargets(""); err != nil {
+	if _, err := f.resolveTargets(ctx); err != nil {
 		t.Fatalf("existing target should pass: %v", err)
 	}
 
-	// Foreign refs are validated server-side, not here.
+	// Foreign refs are checked by the server against the grant.
 	f = &shareFlags{to: []string{"alice/her-space"}}
-	if _, err := f.resolveTargets(""); err != nil {
-		t.Fatalf("foreign refs skip local validation: %v", err)
+	if _, err := f.resolveTargets(ctx); err != nil {
+		t.Fatalf("foreign refs skip the check: %v", err)
+	}
+}
+
+func TestShareVerbsNeedAServer(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir()) // no remotes.json
+	for _, args := range [][]string{{"share"}, {"share", "scan"}, {"share", "rules"}, {"unshare", "abc"}} {
+		cmd := NewRootCmd("test")
+		cmd.SetArgs(args)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "sharing needs a shmem server") {
+			t.Errorf("%v with no remote: err = %v, want the needs-a-server error", args, err)
+		}
+	}
+}
+
+func TestShareUpdatesReachTheNextPrompt(t *testing.T) {
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
+		if tool == "share_updates" {
+			return `{"auto_shared":[{"id":"n-1","title":"release notes","target":"team","facts":2}],"nominations":[{"id":"n-2","title":"a gotcha","facts":3}]}`, nil
+		}
+		return `{"applied":true}`, nil
+	}
+	if err := fetchShareUpdates(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := scanDelta()
+	if !strings.Contains(got, "AUTO-SHARED") || !strings.Contains(got, `"release notes" (n-1)`) ||
+		!strings.Contains(got, `"a gotcha" (n-2, span of 3 fact(s))`) {
+		t.Fatalf("delta = %q", got)
+	}
+	if again := scanDelta(); again != "" {
+		t.Errorf("second delivery = %q; each update is delivered once", again)
 	}
 
-	// A nomination's pre-aimed target wins over the default.
-	f = &shareFlags{}
-	targets, err = f.resolveTargets("perf-notes")
-	if err != nil || len(targets) != 1 || targets[0] != "perf-notes" {
-		t.Fatalf("pre-aimed target: %v %v", targets, err)
+	// An account with sharing off isn't asked again for a day.
+	calls := 0
+	shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
+		if tool == "share_updates" {
+			calls++
+			return "", errors.New("remotedb: share_updates returned error: sharing is off for your account on this server")
+		}
+		return `{"applied":true}`, nil
+	}
+	in := loadShareInbox()
+	in.Fetched = in.Fetched.Add(-2 * updatesEvery)
+	saveShareInbox(in)
+	if err := fetchShareUpdates(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	in = loadShareInbox()
+	in.Fetched = in.Fetched.Add(-2 * updatesEvery)
+	saveShareInbox(in)
+	if err := fetchShareUpdates(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Errorf("share_updates called %d times; want once while sharing is off", calls)
 	}
 }

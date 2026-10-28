@@ -23,10 +23,6 @@ import (
 // one engine serves every client the account uses. The CLI reads and
 // edits it through the server's sharing tools.
 
-// shareCallTool calls a sharing tool on the default remote. A variable
-// so tests can answer for the server.
-var shareCallTool = callRemoteTool
-
 // remoteShareRules fetches the account's share rules from the server.
 func remoteShareRules(ctx context.Context) (staging.RulesDoc, error) {
 	var doc staging.RulesDoc
@@ -76,7 +72,7 @@ func showOrEditRemoteRules(ctx context.Context, edit bool) error {
 	mirrorRules(doc.Content)
 	fmt.Printf("# share rules on the server (edit: shmem share rules --edit)\n\n%s", doc.Content)
 	if cfg, err := staging.ParseRules([]byte(doc.Content)); err == nil {
-		warnUnknownRuleTargets(cfg)
+		warnUnknownRuleTargets(ctx, cfg)
 	}
 	return nil
 }
@@ -177,6 +173,8 @@ type shareMoveState struct {
 	// RetryAfter holds off a move that failed, per remote URL, so a
 	// server that can't take it isn't asked on every command.
 	RetryAfter map[string]time.Time `json:"retry_after,omitempty"`
+	// Sharing caches the account's sharing setting per server.
+	Sharing map[string]cachedSharing `json:"sharing,omitempty"`
 }
 
 // moveRetry is how long a failed move waits before the next attempt.

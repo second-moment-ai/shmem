@@ -2,23 +2,21 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/second-moment-ai/shmem/internal/caller"
-	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/sharing"
-	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
 // newShareCmd implements `shmem share` — the one gate through which
-// anything becomes visible beyond this machine. The shared unit is the
+// anything becomes visible to anyone else. The shared unit is the
 // fact, and a share moves a MEMBERSHIP: the fact joins the target
 // project (same id everywhere, no copies). Bare `shmem share` is a pure
 // read (status). Every action is recorded in the append-only ledger.
@@ -27,9 +25,11 @@ func newShareCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "share [<fact-id>...]",
 		Short: "Share facts to a target project (bare: status; --since/--about distills first)",
-		Long: `Shares facts into a target project. Nothing leaves this machine except
-through this command (or a rule you explicitly set to share mode); every
-action lands in the append-only ledger.
+		Long: `Shares facts into a target project. Sharing runs on your shmem server, in
+your account, so it needs one (shmem login), and is off until you turn it
+on (shmem share enable). Nothing is shared except through this command,
+an agent's share tool, or a rule you explicitly set to share mode; every
+action lands in your private ledger.
 
 A share moves a membership: the fact joins the target project under its
 one global id — no copies, no forks. Unsharing removes the membership
@@ -50,7 +50,8 @@ Examples:
   shmem share --since 2h --draft             # distill but don't share yet
   shmem share <fact-id> --edit               # revise in $EDITOR; the revision ships
   shmem share --amend <fact-id>              # retract-and-replace: unshare, edit, re-share
-  shmem share show <fact-id>                 # where is this fact visible right now?`,
+  shmem share show <fact-id>                 # where is this fact visible right now?
+  shmem share enable                         # turn sharing on for your account`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Identity pre-flight on the write paths only, and before
@@ -69,25 +70,17 @@ Examples:
 				if len(args) > 0 {
 					return fmt.Errorf("--amend takes the fact to amend as its value, not positional args")
 				}
-				return runShareAmend(f)
+				return runShareAmend(cmd.Context(), f)
 			case len(args) > 0:
-				return runShareSpan(args, f)
+				return runShareSpan(cmd.Context(), args, f)
 			case f.since != "" || f.about != "":
-				return runShareDistill(f)
+				return runShareDistill(cmd.Context(), f)
 			default:
-				return renderShareStatus(false)
+				return renderShareStatus(cmd.Context(), false)
 			}
 		},
 	}
-	cmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		if staging.SharingDisabled() {
-			return staging.ErrSharingDisabled
-		}
-		if hostedEnabled() {
-			ensureShareWorkspaceMoved(cmd.Context())
-		}
-		return nil
-	}
+	cmd.PersistentPreRunE = requireShareServer
 	cmd.Flags().StringArrayVar(&f.to, "to", nil, "Target project (bare name = yours, owner/name = a co-writable space); repeatable")
 	cmd.Flags().BoolVar(&f.create, "create", false, "Create an explicit --to project that doesn't exist yet")
 	cmd.Flags().StringVar(&f.since, "since", "", "Distill facts after this time (RFC3339 or relative: 2h, 1d) into one fact")
@@ -95,96 +88,102 @@ Examples:
 	cmd.Flags().BoolVar(&f.edit, "edit", false, "Open in $EDITOR first; the edited revision is what ships")
 	cmd.Flags().BoolVar(&f.draft, "draft", false, "Mint the distilled fact but don't share it")
 	cmd.Flags().StringVar(&f.amend, "amend", "", "Retract-and-replace an already-shared fact (opens $EDITOR)")
-	cmd.Flags().IntVar(&f.maxFacts, "max-facts", 400, "Maximum facts to gather with --since/--about")
 	cmd.AddCommand(newShareProjectCmd(), newShareStatusCmd(), newShareScanCmd(),
-		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareShowCmd())
+		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareShowCmd(),
+		newShareEnableCmd(true), newShareEnableCmd(false), newShareFetchUpdatesCmd())
 	return cmd
 }
 
 type shareFlags struct {
-	to       []string
-	create   bool
-	since    string
-	about    string
-	edit     bool
-	draft    bool
-	amend    string
-	maxFacts int
+	to     []string
+	create bool
+	since  string
+	about  string
+	edit   bool
+	draft  bool
+	amend  string
 }
 
-// resolveTargets returns the share targets and validates explicit --to
-// names: a deliberate aim at a project that doesn't exist is more
-// likely a typo than an intent to create — --create says otherwise.
-// The default target (no --to) auto-creates, as does a nomination's
-// pre-aimed target.
-func (f *shareFlags) resolveTargets(preAimed string) ([]string, error) {
+// resolveTargets returns the targets to share to: the --to targets, or
+// "" for the server to pick (a nomination's pre-aimed target, else the
+// default target). An explicit bare --to must already exist: a
+// deliberate aim at a project that doesn't is more likely a typo than an
+// intent to create — --create says otherwise. The server creates the
+// default and pre-aimed targets on first use.
+func (f *shareFlags) resolveTargets(ctx context.Context) ([]string, error) {
 	if len(f.to) == 0 {
-		if preAimed != "" {
-			return []string{preAimed}, nil
-		}
-		return []string{defaultShareTarget()}, nil
+		return []string{""}, nil
 	}
 	for _, t := range f.to {
-		if _, _, isForeign := permissions.ParseProjectRef(t); isForeign {
-			continue // foreign refs are validated server-side
+		if _, _, isForeign := permissions.ParseProjectRef(t); isForeign || f.create {
+			continue // foreign refs are checked by the server against your grant
 		}
-		if f.create {
-			continue
-		}
-		path, err := projects.GetProjectPath(t)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return nil, fmt.Errorf("project %q does not exist — create it first (shmem admin project create %s) or pass --create", t, t)
+		if _, err := shareTool(ctx, "project_info", map[string]any{"name": t}, nil); err != nil {
+			if strings.Contains(err.Error(), "not found") {
+				return nil, fmt.Errorf("project %q does not exist — create it first (shmem admin project create %s) or pass --create", t, t)
+			}
+			return nil, shareErr(err)
 		}
 	}
 	return f.to, nil
 }
 
-func defaultShareTarget() string {
-	if cfg, err := staging.LoadRulesConfig(projects.GetShmemRoot()); err == nil {
-		return cfg.DefaultTarget()
+// shareTo shares ids (or a nomination) to each target. edited, when set,
+// is the user's revision: it ships as one new fact, minted by the first
+// share, and the later targets get that fact.
+func shareTo(ctx context.Context, ids []string, nomID string, targets []string, edited string) error {
+	for _, target := range targets {
+		args := map[string]any{}
+		if nomID != "" {
+			args["nomination_id"] = nomID
+		} else {
+			args["fact_ids"] = ids
+		}
+		if target != "" {
+			args["to"] = target
+		}
+		if edited != "" {
+			args["edited_content"] = edited
+		}
+		var res shareResult
+		if _, err := shareTool(ctx, "share_facts", args, &res); err != nil {
+			if nomID != "" && target == "" {
+				// The aim was copied from a rule at scan time; fixing the
+				// rule does not retarget a staged nomination.
+				return fmt.Errorf("%w\n  a nomination keeps the target its rule aimed it at — fix the rule (shmem share rules --edit), then re-aim: shmem share %s --to <target>", shareErr(err), nomID)
+			}
+			return shareErr(err)
+		}
+		printShareResult(res)
+		if edited != "" && len(res.FactIDs) > 0 {
+			// The revision exists now: share that fact to the rest.
+			ids, nomID, edited = res.FactIDs, "", ""
+		}
 	}
-	return sharing.DefaultSpace
+	return nil
 }
 
 // runShareSpan shares existing facts as-is — or, with --edit, distills
 // them by hand: the span opens as one buffer and the saved content
-// ships as a single new fact carrying the span as provenance.
-func runShareSpan(ids []string, f *shareFlags) error {
-	p := sharing.NewPublisher()
-
-	// A single n- id names a nomination: it resolves to its span (or
-	// its distilled fact) and may carry a pre-aimed target.
+// ships as a single new fact carrying the span as provenance. A single
+// n- id names a nomination.
+func runShareSpan(ctx context.Context, ids []string, f *shareFlags) error {
 	nomID := ""
-	preAimed := ""
 	if len(ids) == 1 && strings.HasPrefix(ids[0], "n-") {
 		nomID = ids[0]
-		resolved, target, err := staging.ResolveNominationID(p.Root, nomID)
+	}
+	targets, err := f.resolveTargets(ctx)
+	if err != nil {
+		return err
+	}
+	edited := ""
+	if f.edit {
+		body, err := showBody(ctx, ids, nomID)
 		if err != nil {
 			return err
 		}
-		ids, preAimed = resolved, target
-	}
-	targets, err := f.resolveTargets(preAimed)
-	if err != nil {
-		return err
-	}
-
-	facts, err := p.LoadFacts(ids)
-	if err != nil {
-		return err
-	}
-
-	shareIDs := ids
-	if f.edit {
-		var parts []string
-		for _, fact := range facts {
-			parts = append(parts, strings.TrimSpace(fact.Content))
-		}
-		trailer := []string{fmt.Sprintf("Sharing %d fact(s) → %s", len(ids), strings.Join(targets, ", "))}
-		edited, aborted, err := editFactContent(strings.Join(parts, "\n\n---\n\n"), trailer)
+		trailer := []string{fmt.Sprintf("Sharing → %s", targetsLabel(targets))}
+		text, aborted, err := editFactContent(body, trailer)
 		if err != nil {
 			return err
 		}
@@ -192,54 +191,49 @@ func runShareSpan(ids []string, f *shareFlags) error {
 			fmt.Println("Aborted (empty buffer). Nothing shared.")
 			return nil
 		}
-		if len(ids) != 1 || edited != strings.TrimSpace(facts[0].Content) {
-			// The edit minted new content: a new fact ships (for a
-			// span, with the span as provenance). Unchanged single
-			// facts share as-is.
-			meta := map[string]string{}
-			if len(ids) > 1 {
-				meta["distilled_from"] = strings.Join(ids, ",")
-			}
-			newID, err := p.MintFact(edited, facts[0].Project, meta)
-			if err != nil {
-				return err
-			}
-			shareIDs = []string{string(newID)}
+		if text != strings.TrimSpace(body) || len(ids) > 1 || nomID != "" {
+			edited = text
 		}
 	}
-
-	for _, target := range targets {
-		res, err := p.Share(shareIDs, target)
-		if err != nil {
-			if nomID != "" && target == preAimed {
-				// The aim was copied from a rule at scan time; fixing the
-				// rule does not retarget a staged nomination.
-				return fmt.Errorf("%w\n  the target was pre-aimed by a rule at scan time — fix the rule (shmem share rules --edit), then re-aim: shmem share %s --to <target>", err, nomID)
-			}
-			return err
-		}
-		printShareResult(res)
-	}
-	if nomID != "" {
-		staging.ResolveNomination(p.Root, nomID)
-	} else {
-		// Resolve by the ORIGINAL nominated ids, not shareIDs: an --edit
-		// that changed content mints a fresh fact whose id matches no
-		// pending nomination (ResolveNomination keys on nomination id,
-		// distilled id, or source-id membership), so the nomination that
-		// covered the original fact would linger forever. The original ids
-		// are what a pending nomination's span holds.
-		for _, id := range ids {
-			staging.ResolveNomination(p.Root, id, targets...)
-		}
-	}
-	return nil
+	return shareTo(ctx, ids, nomID, targets, edited)
 }
 
-// runShareDistill gathers a window of facts, distills them into ONE new
+// showBody fetches what the user would be editing: a nomination's
+// content, or the facts' bodies joined.
+func showBody(ctx context.Context, ids []string, nomID string) (string, error) {
+	if nomID != "" {
+		v, err := shareShow(ctx, nomID)
+		if err != nil {
+			return "", err
+		}
+		return v.body(), nil
+	}
+	var parts []string
+	for _, id := range ids {
+		v, err := shareShow(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, strings.TrimSpace(v.body()))
+	}
+	return strings.Join(parts, "\n\n---\n\n"), nil
+}
+
+func targetsLabel(targets []string) string {
+	var out []string
+	for _, t := range targets {
+		if t == "" {
+			t = "the default target"
+		}
+		out = append(out, t)
+	}
+	return strings.Join(out, ", ")
+}
+
+// runShareDistill distills a window of facts on the server into ONE new
 // fact (with the window as provenance), and shares it — the squash
 // commit. --draft stops after minting; --edit reviews before sharing.
-func runShareDistill(f *shareFlags) error {
+func runShareDistill(ctx context.Context, f *shareFlags) error {
 	since := f.since
 	if since == "" {
 		since = "4h"
@@ -248,122 +242,87 @@ func runShareDistill(f *shareFlags) error {
 	if err != nil {
 		return fmt.Errorf("invalid --since: %w", err)
 	}
-	targets, err := f.resolveTargets("")
+	targets, err := f.resolveTargets(ctx)
 	if err != nil {
 		return err
 	}
-	project := projects.GetCurrentProject()
-	if project == "default" {
-		project = ""
+	args := map[string]any{"since": fmt.Sprintf("%ds", int(time.Since(sinceT).Seconds())+1)}
+	if f.about != "" {
+		args["about"] = f.about
 	}
-	facts, err := gatherFactsSince(sinceT, f.maxFacts, project)
-	if err != nil {
-		return err
+	if project := projects.GetCurrentProject(); project != "default" {
+		args["project"] = project
 	}
-	if len(facts) == 0 {
+	if len(targets) == 1 && targets[0] != "" {
+		args["to"] = targets[0] // its never rules shape the distillation
+	}
+	fmt.Fprintln(os.Stderr, "Distilling…")
+	var d distillResult
+	if _, err := shareTool(ctx, "distill_facts", args, &d); err != nil {
+		return shareErr(err)
+	}
+	if d.FactID == "" {
 		return fmt.Errorf("no facts found since %s — widen --since", since)
 	}
-	fmt.Fprintf(os.Stderr, "Distilling %d facts…\n", len(facts))
-
-	// The never-criteria protecting EVERY named target ride into the
-	// distillation as strict omissions — one distilled fact reaches
-	// them all, so it must satisfy the strictest destination.
-	var omissions []string
-	if cfg, cerr := staging.LoadRulesConfig(projects.GetShmemRoot()); cerr == nil {
-		seen := map[string]bool{}
-		for _, t := range targets {
-			for _, r := range cfg.NeverFor(t) {
-				if !seen[r.Criteria] {
-					seen[r.Criteria] = true
-					omissions = append(omissions, r.Criteria)
-				}
-			}
-		}
+	if f.draft {
+		fmt.Printf("Distilled %d facts into %s (private to you — nothing shared).\n", d.Sources, d.FactID)
+		fmt.Printf("  share with: shmem share %s\n", d.FactID)
+		return nil
 	}
-	title, body, err := distill.Distill(getScanLLM(getLLM()), facts, f.about, omissions)
-	if err != nil {
-		return err
-	}
-	content := "# " + title + "\n\n" + body
-
-	var srcIDs []string
-	for _, fact := range facts {
-		srcIDs = append(srcIDs, string(fact.ID))
-	}
-
+	edited := ""
 	if f.edit {
 		trailer := []string{
-			fmt.Sprintf("Distilled from %d facts (provenance stays on your machine)", len(srcIDs)),
-			"Target(s): " + strings.Join(targets, ", "),
+			fmt.Sprintf("Distilled from %d facts (provenance stays private)", d.Sources),
+			"Target(s): " + targetsLabel(targets),
 		}
-		edited, aborted, err := editFactContent(content, trailer)
+		text, aborted, err := editFactContent(d.Content, trailer)
 		if err != nil {
 			return err
 		}
 		if aborted {
-			fmt.Println("Aborted (empty buffer). Nothing minted, nothing shared.")
+			fmt.Printf("Aborted (empty buffer). Nothing shared; the distilled fact %s stays private.\n", d.FactID)
 			return nil
 		}
-		content = edited
+		if text != strings.TrimSpace(d.Content) {
+			edited = text
+		}
 	}
-
-	p := sharing.NewPublisher()
-	newID, err := p.MintFact(content, project, map[string]string{
-		"distilled_from": strings.Join(srcIDs, ","),
-	})
-	if err != nil {
+	if err := shareTo(ctx, []string{d.FactID}, "", targets, edited); err != nil {
 		return err
 	}
-
-	if f.draft {
-		fmt.Printf("Distilled %d facts into %s (a local fact — nothing shared).\n", len(srcIDs), newID)
-		fmt.Printf("  share with: shmem share %s\n", newID)
-		return nil
-	}
-	for _, target := range targets {
-		res, err := p.Share([]string{string(newID)}, target)
-		if err != nil {
-			return err
-		}
-		printShareResult(res)
+	if edited != "" {
+		// The revision shipped; the unedited draft has no further use.
+		_, _ = shareTool(ctx, "delete_memory", map[string]any{"fact_ids": []string{d.FactID}}, nil)
 	}
 	return nil
 }
 
 // runShareAmend is retract-and-replace: unshare the fact from every
-// space it's currently in, open $EDITOR on its content, mint the saved
-// revision as a new fact, and share that to the same spaces. Append-
-// only throughout — the original stays in your store, the audience sees
-// an unshare followed by a share. With a write grant this also revises
-// ANOTHER author's fact (the replica is already in your store).
-func runShareAmend(f *shareFlags) error {
-	p := sharing.NewPublisher()
-
-	memberships, err := p.SharesOf(f.amend)
-	if err != nil {
-		return err
-	}
-	if len(memberships) == 0 {
-		return fmt.Errorf("%s is not currently shared anywhere — use 'shmem share %s --edit' to revise-and-share a private fact", f.amend, f.amend)
-	}
+// space it's currently in, open $EDITOR on its content, and share the
+// saved revision (a new fact) to the same spaces. Append-only
+// throughout — the original stays in your store, the audience sees an
+// unshare followed by a share. With a write grant this also revises
+// ANOTHER author's fact.
+func runShareAmend(ctx context.Context, f *shareFlags) error {
 	if len(f.to) > 0 {
 		return fmt.Errorf("--to cannot be combined with --amend: the revision replaces the fact in every space it's in (unshare and share again to change spaces)")
 	}
-	var targetList []string
-	for _, m := range memberships {
-		targetList = append(targetList, m.Project)
-	}
-
-	facts, err := p.LoadFacts([]string{f.amend})
+	v, err := shareShow(ctx, f.amend)
 	if err != nil {
 		return err
 	}
-
+	if len(v.Placements) == 0 {
+		return fmt.Errorf("%s is not currently shared anywhere — use 'shmem share %s --edit' to revise-and-share a private fact", f.amend, f.amend)
+	}
+	var targets []string
+	for _, pl := range v.Placements {
+		targets = append(targets, pl.Project)
+	}
 	trailer := []string{
 		fmt.Sprintf("Amending %s — retracts the original and shares the saved revision", f.amend),
-		"Space(s): " + strings.Join(targetList, ", "),
+		"Space(s): " + strings.Join(targets, ", "),
 	}
-	edited, aborted, err := editFactContent(facts[0].Content, trailer)
+	edited, aborted, err := editFactContent(v.body(), trailer)
 	if err != nil {
 		return err
 	}
@@ -371,33 +330,38 @@ func runShareAmend(f *shareFlags) error {
 		fmt.Println("Aborted (empty buffer). Nothing retracted, nothing shared.")
 		return nil
 	}
-
-	// Mint the revision FIRST, then retract-and-replace one space at a
-	// time, continuing past per-space failures — aborting midway would
-	// leave later spaces retracted with no replacement (or worse,
-	// discard the edit entirely).
-	newID, err := p.MintFact(edited, facts[0].Project, nil)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Amending %s → %s (retract-and-replace in %s)\n",
-		f.amend, newID, strings.Join(targetList, ", "))
+	fmt.Printf("Amending %s (retract-and-replace in %s)\n", f.amend, strings.Join(targets, ", "))
+	// Retract-and-replace one space at a time, continuing past failures:
+	// aborting midway would leave later spaces retracted with no
+	// replacement.
+	ids, revision := []string{f.amend}, edited
 	var failures []string
-	for _, target := range targetList {
-		if _, err := p.Unshare([]string{f.amend}, target); err != nil {
-			failures = append(failures, fmt.Sprintf("%s: retract failed: %v", target, err))
+	for _, target := range targets {
+		if _, err := shareTool(ctx, "unshare_facts", map[string]any{"fact_id": f.amend, "from": target, "only_this": true}, nil); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: retract failed: %v", target, shareErr(err)))
 			continue
 		}
-		res, err := p.Share([]string{string(newID)}, target)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: RETRACTED but re-share failed: %v — finish with: shmem share %s --to %s", target, err, newID, target))
+		args := map[string]any{"fact_ids": ids, "to": target}
+		if revision != "" {
+			args["edited_content"] = revision
+		}
+		var res shareResult
+		if _, err := shareTool(ctx, "share_facts", args, &res); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: RETRACTED but re-share failed: %v", target, shareErr(err)))
 			continue
 		}
 		printShareResult(res)
+		if revision != "" && len(res.FactIDs) > 0 {
+			ids, revision = res.FactIDs, ""
+		}
 	}
 	if len(failures) > 0 {
-		return fmt.Errorf("amend incomplete in %d of %d space(s):\n  %s",
-			len(failures), len(targetList), strings.Join(failures, "\n  "))
+		hint := ""
+		if revision == "" {
+			hint = fmt.Sprintf("\n  finish with: shmem share %s --to <space>", ids[0])
+		}
+		return fmt.Errorf("amend incomplete in %d of %d space(s):\n  %s%s",
+			len(failures), len(targets), strings.Join(failures, "\n  "), hint)
 	}
 	return nil
 }
@@ -415,20 +379,14 @@ func newShareShowCmd() *cobra.Command {
 		Short: "Inspect a fact or nomination: where it's visible (or staged), plus its full content",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id := args[0]
+			v, err := shareShow(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
 			var out strings.Builder
-			if strings.HasPrefix(id, "n-") {
-				p, err := staging.PreviewNomination(projects.GetShmemRoot(), projects.GetActiveDBPath(),
-					id, os.Getenv("SHMEM_CALLER_USER"), caller.Agent())
-				if err != nil {
-					return err
-				}
-				renderNominationPreview(&out, p)
+			if v.Kind == "nomination" {
+				renderNominationPreview(&out, v)
 			} else {
-				v, err := sharing.NewPublisher().VisibilityOf(id)
-				if err != nil {
-					return err
-				}
 				renderFactVisibility(&out, v)
 			}
 			pageOrPrint(out.String(), noPager)
@@ -443,8 +401,8 @@ const showRule = "────────────────────�
 
 // renderFactVisibility renders a fact: where it's visible (with the
 // retract action in the header, before the content), then the body.
-func renderFactVisibility(b *strings.Builder, v sharing.Visibility) {
-	fmt.Fprintf(b, "%q (%s)\n", v.Snippet, v.FactID)
+func renderFactVisibility(b *strings.Builder, v showView) {
+	fmt.Fprintf(b, "%q (%s)\n", v.Snippet, v.ID)
 	if len(v.Placements) == 0 {
 		b.WriteString("  private — no audience-bearing space holds it.\n")
 	} else {
@@ -456,7 +414,7 @@ func renderFactVisibility(b *strings.Builder, v sharing.Visibility) {
 			fmt.Fprintf(b, "  in %s%s — shared %s by %s\n", pl.Project, audience,
 				pl.TS.Local().Format("2006-01-02 15:04"), pl.Actor)
 		}
-		b.WriteString("  retract: shmem unshare " + v.FactID + "\n")
+		b.WriteString("  retract: shmem unshare " + v.ID + "\n")
 	}
 	b.WriteString("\n" + showRule + "\n")
 	writeBody(b, v.Content)
@@ -465,40 +423,33 @@ func renderFactVisibility(b *strings.Builder, v sharing.Visibility) {
 // renderNominationPreview renders a staged nomination: its metadata and
 // next steps in the header, then the exact content sharing it would ship
 // (the distilled fact, or every fact in the verbatim span).
-func renderNominationPreview(b *strings.Builder, p staging.Preview) {
-	kind := fmt.Sprintf("span of %d fact(s)", p.SourceCount)
-	if p.Distilled {
+func renderNominationPreview(b *strings.Builder, v showView) {
+	kind := fmt.Sprintf("span of %d fact(s)", v.SourceCount)
+	if v.Distilled {
 		kind = "distilled fact"
 	}
-	target := p.Target
+	target := v.Target
 	if target == "" {
 		target = "(default target at share time)"
 	}
 	disposition := "staged — not shared yet"
-	if p.Status != "" && p.Status != staging.StatusStaged {
-		disposition = "no longer staged (" + p.Status + ")"
+	if !v.Staged {
+		disposition = "no longer staged (" + v.Status + ")"
 	}
-	fmt.Fprintf(b, "%q (%s)\n", p.Title, p.ID)
-	fmt.Fprintf(b, "  %s · %s · rule: %s → %s\n", disposition, kind, p.Rule, target)
-	if p.Status == "" || p.Status == staging.StatusStaged {
-		fmt.Fprintf(b, "  share: shmem share %s   ·   discard: shmem share discard %s\n", p.ID, p.ID)
+	fmt.Fprintf(b, "%q (%s)\n", v.Title, v.ID)
+	fmt.Fprintf(b, "  %s · %s · rule: %s → %s\n", disposition, kind, v.Rule, target)
+	if v.Staged {
+		fmt.Fprintf(b, "  share: shmem share %s   ·   discard: shmem share discard %s\n", v.ID, v.ID)
 	}
-	if len(p.Dropped) > 0 {
-		fmt.Fprintf(b, "  ⚠ %d fact(s) blocked by a drop rule for %s — not shown, would not ship\n", len(p.Dropped), target)
+	if len(v.Dropped) > 0 {
+		fmt.Fprintf(b, "  ⚠ %d fact(s) blocked by a drop rule for %s — not shown, would not ship\n", len(v.Dropped), target)
 	}
 	b.WriteString("\n" + showRule + "\n")
-	if len(p.Facts) == 0 {
+	if v.Content == "" {
 		b.WriteString("(nothing would ship — every fact is blocked by a drop rule)\n")
+		return
 	}
-	for i, f := range p.Facts {
-		if len(p.Facts) > 1 {
-			fmt.Fprintf(b, "── fact %d/%d (%s) ──\n", i+1, len(p.Facts), f.ID)
-		}
-		writeBody(b, f.Content)
-		if len(p.Facts) > 1 && i < len(p.Facts)-1 {
-			b.WriteString("\n")
-		}
-	}
+	writeBody(b, v.Content)
 }
 
 func writeBody(b *strings.Builder, content string) {
@@ -508,9 +459,11 @@ func writeBody(b *strings.Builder, content string) {
 	}
 }
 
-func printShareResult(res sharing.Result) {
+func printShareResult(res shareResult) {
 	fmt.Printf("Shared %d fact(s) → %s\n", len(res.FactIDs), res.Target)
-	fmt.Printf("  %q (%s)\n", res.Snippet, res.FactIDs[0])
+	if len(res.FactIDs) > 0 {
+		fmt.Printf("  %q (%s)\n", res.Snippet, res.FactIDs[0])
+	}
 	for _, note := range res.RedactionNotes {
 		fmt.Printf("  note: %s\n", note)
 	}
@@ -529,8 +482,7 @@ func newShareProjectCmd() *cobra.Command {
 		Long: `Grants a group access to the project: they can read every fact in it,
 and every FUTURE fact captured into it is visible as it lands — the
 grant IS the standing share. This is the tight-trust "shared notebook"
-mode. The grant is recorded in the ledger; revoke with
-'shmem unshare project <name>'.`,
+mode. Revoke with 'shmem unshare project <name>'.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if with == "" {
@@ -541,17 +493,6 @@ mode. The grant is recorded in the ledger; revoke with
 				return err
 			}
 			audience := sharing.NormalizeGroup(with)
-			if _, err := shares.AppendUnder(projects.GetShmemRoot(), shares.Entry{
-				ActorUser:  getCallerUser(),
-				ActorAgent: caller.Agent(),
-				Action:     shares.ActionProjectShare,
-				Unit:       shares.UnitProject,
-				Selector:   project,
-				Target:     audience,
-				Note:       "project grant, permission " + perm,
-			}); err != nil {
-				return err
-			}
 			fmt.Printf("Project grant: %q shared with %s (%s)\n", project, audience, perm)
 			fmt.Println("  every capture into this project is visible to the group as it lands.")
 			fmt.Printf("  revoke: shmem unshare project %s\n", project)
@@ -583,64 +524,50 @@ access to a space you can retract ANOTHER author's fact; the act is
 stamped with your identity in the space log.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p := sharing.NewPublisher()
+			ctx := cmd.Context()
 			factID := args[0]
-
-			memberships, err := p.SharesOf(factID)
+			v, err := shareShow(ctx, factID)
 			if err != nil {
 				return err
 			}
-			if len(memberships) == 0 {
+			if len(v.Placements) == 0 {
 				return fmt.Errorf("%s is not currently shared anywhere", factID)
 			}
 
 			var targets []string
 			switch {
 			case everywhere:
-				for _, m := range memberships {
-					targets = append(targets, m.Project)
+				for _, pl := range v.Placements {
+					targets = append(targets, pl.Project)
 				}
 			case from != "":
 				found := false
-				for _, m := range memberships {
-					if m.Project == from {
-						found = true
-						break
-					}
+				for _, pl := range v.Placements {
+					found = found || pl.Project == from
 				}
 				if !found {
 					return fmt.Errorf("%s is not in %s", factID, from)
 				}
 				targets = []string{from}
-			case len(memberships) == 1:
-				targets = []string{memberships[0].Project}
+			case len(v.Placements) == 1:
+				targets = []string{v.Placements[0].Project}
 			default:
 				var spaces []string
-				for _, m := range memberships {
-					spaces = append(spaces, m.Project)
+				for _, pl := range v.Placements {
+					spaces = append(spaces, pl.Project)
 				}
 				return fmt.Errorf("%s is in %d spaces (%s) — pick one with --from, or --everywhere",
-					factID, len(memberships), strings.Join(spaces, ", "))
-			}
-
-			snippet := ""
-			if facts, ferr := p.LoadFacts([]string{factID}); ferr == nil {
-				snippet = sharing.Snippet(facts[0])
+					factID, len(spaces), strings.Join(spaces, ", "))
 			}
 
 			confirm := bufio.NewReader(os.Stdin)
 			for _, target := range targets {
-				// A span member retracts the whole span unless --only:
-				// half a story is worse than none.
-				ids := []string{factID}
-				if !only {
-					ids = p.SpanOf(factID, target)
-				}
-
 				if !yes {
-					what := fmt.Sprintf("%q (%s)", snippet, factID)
-					if len(ids) > 1 {
-						what = fmt.Sprintf("%q and its span (%d facts)", snippet, len(ids))
+					// A span member retracts the whole span unless --only:
+					// half a story is worse than none.
+					what := fmt.Sprintf("%q (%s)", v.Snippet, factID)
+					if !only {
+						what += " and the span it was shared with"
 					}
 					fmt.Printf("Unshare %s from %s? [y/N] ", what, target)
 					line, _ := confirm.ReadString('\n')
@@ -651,12 +578,13 @@ stamped with your identity in the space log.`,
 						return nil
 					}
 				}
-
-				res, err := p.Unshare(ids, target)
-				if err != nil {
-					return err
+				var res unshareResult
+				if _, err := shareTool(ctx, "unshare_facts", map[string]any{
+					"fact_id": factID, "from": target, "only_this": only,
+				}, &res); err != nil {
+					return shareErr(err)
 				}
-				fmt.Printf("Unshared %d fact(s) from %s\n", len(res.FactIDs), res.Target)
+				fmt.Printf("Unshared %d fact(s) from %s\n", res.Unshared, target)
 				if len(res.RemainsIn) > 0 {
 					fmt.Printf("  note: still visible in %s — unshare there too, or use --everywhere\n",
 						strings.Join(res.RemainsIn, ", "))
@@ -667,12 +595,7 @@ stamped with your identity in the space log.`,
 			return nil
 		},
 	}
-	cmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		if staging.SharingDisabled() {
-			return staging.ErrSharingDisabled
-		}
-		return nil
-	}
+	cmd.PersistentPreRunE = requireShareServer
 	cmd.Flags().StringVar(&from, "from", "", "Space to unshare from (default when the fact is in exactly one)")
 	cmd.Flags().BoolVar(&only, "only", false, "Retract only this fact, not the span it was shared with")
 	cmd.Flags().BoolVar(&everywhere, "everywhere", false, "Retract from every space the fact is in")
@@ -689,30 +612,7 @@ func newUnshareProjectCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			project := args[0]
-			root := projects.GetShmemRoot()
-
-			ledger, err := shares.Open(root)
-			if err != nil {
-				return err
-			}
-			rules, _ := ledger.List(shares.Filter{Selector: project, Action: shares.ActionProjectShare, Limit: 1})
-			ledger.Close()
-			audience := ""
-			if len(rules) > 0 {
-				audience = rules[0].Target
-			}
-
 			if err := unshareProjectEverywhere(cmd, project, group); err != nil {
-				return err
-			}
-			if _, err := shares.AppendUnder(root, shares.Entry{
-				ActorUser:  getCallerUser(),
-				ActorAgent: caller.Agent(),
-				Action:     shares.ActionProjectUnshare,
-				Unit:       shares.UnitProject,
-				Selector:   project,
-				Target:     audience,
-			}); err != nil {
 				return err
 			}
 			fmt.Printf("Revoked the grant on project %q — captures into it are private again\n", project)
@@ -725,48 +625,26 @@ func newUnshareProjectCmd() *cobra.Command {
 
 // --- shared helpers ---
 
-// shareProjectEverywhere mirrors the existing dual-route share used by
-// `shmem project share`, so the grant and the ledger agree.
+// shareProjectEverywhere grants the group access on the server, keeping
+// the local grant copy that `shmem project` displays.
 func shareProjectEverywhere(cmd *cobra.Command, project, group, perm string) error {
-	if hostedEnabled() {
-		_, err := callRemoteTool(cmd.Context(), "share_project", map[string]any{
-			"project": project, "group": group, "permission": perm,
-		})
-		if err == nil {
-			mirrorGrantLocally(project, group, perm)
-		}
-		return err
+	_, err := callRemoteTool(cmd.Context(), "share_project", map[string]any{
+		"project": project, "group": group, "permission": perm,
+	})
+	if err == nil {
+		mirrorGrantLocally(project, group, perm)
 	}
-	user := getCallerUser()
-	if user == "" {
-		return fmt.Errorf("SHMEM_CALLER_USER must be set to share")
-	}
-	projectPath, err := projects.GetProjectPath(project)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(projectPath); os.IsNotExist(err) {
-		return fmt.Errorf("project '%s' not found", project)
-	}
-	return permissions.ShareProject(getShmemRoot(), projectPath, user, user, group, perm)
+	return err
 }
 
 func unshareProjectEverywhere(cmd *cobra.Command, project, group string) error {
-	if hostedEnabled() {
-		args := map[string]any{"project": project}
-		if group != "" {
-			args["group"] = group
-		}
-		_, err := callRemoteTool(cmd.Context(), "unshare_project", args)
-		if err == nil {
-			removeGrantMirror(project, group)
-		}
-		return err
+	args := map[string]any{"project": project}
+	if group != "" {
+		args["group"] = group
 	}
-	user := getCallerUser()
-	projectPath, err := projects.GetProjectPath(project)
-	if err != nil {
-		return err
+	_, err := callRemoteTool(cmd.Context(), "unshare_project", args)
+	if err == nil {
+		removeGrantMirror(project, group)
 	}
-	return permissions.UnshareProject(projectPath, user, user, group)
+	return err
 }

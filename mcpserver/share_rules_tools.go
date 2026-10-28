@@ -28,7 +28,7 @@ func rulesWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error) {
 	scope := scopeFromRequest(request)
 	agent := callerFromRequest(request).Agent
 	if scope.User == "" {
-		return workspaceForScope(scope, agent)
+		return sharingWorkspace{}, staging.ErrNoServer
 	}
 	if staging.SharingDisabled() {
 		return sharingWorkspace{}, errServerSharingOff
@@ -43,7 +43,7 @@ func registerShareRulesTools(server *mcp.Server) {
 	}
 
 	// get_share_rules
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "get_share_rules",
 			Annotations: annReadOnly,
@@ -65,7 +65,7 @@ func registerShareRulesTools(server *mcp.Server) {
 	)
 
 	// set_share_rules
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name: "set_share_rules",
 			Description: "Replace the user's share rules (share-rules.yml) with new text. Only call this when the user asked to change their rules, and show them the change. " +
@@ -109,7 +109,7 @@ func registerShareRulesTools(server *mcp.Server) {
 	)
 
 	// import_share_history
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "import_share_history",
 			Annotations: annAdditive,

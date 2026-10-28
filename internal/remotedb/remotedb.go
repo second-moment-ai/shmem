@@ -32,6 +32,10 @@ type Config struct {
 
 	HTTPClient    *http.Client // override; nil → default with 30s timeout
 	ClientVersion string       // reported in initialize handshake
+	// ClientName is the client name reported in the handshake, which a
+	// server labels the caller's writes with when its token names no
+	// agent. Default "shmem-remotedb"; a relay passes on its caller's.
+	ClientName string
 
 	// AuthorStamp is this machine's local author identity
 	// (SHMEM_CALLER_USER). It is the ONLY value a push will canonicalize
@@ -103,8 +107,12 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 		DisableStandaloneSSE: true,
 	}
 
+	name := cfg.ClientName
+	if name == "" {
+		name = "shmem-remotedb"
+	}
 	client := mcp.NewClient(&mcp.Implementation{
-		Name:    "shmem-remotedb",
+		Name:    name,
 		Version: version,
 	}, nil)
 

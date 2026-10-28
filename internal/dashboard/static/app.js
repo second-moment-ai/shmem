@@ -962,7 +962,7 @@
       </div>
       <div class="section">
         <h2>Private audit log</h2>
-        <p class="muted">Append-only ledger of every sharing action, including judgments that never leave this machine.</p>
+        <p class="muted">Every sharing action, including your private judgments (discards), which no one else sees.</p>
         <div id="shares-log"></div>
       </div>`;
 
@@ -1011,7 +1011,7 @@
 
   function renderStagingItems(container, items) {
     if (!items.length) {
-      container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (<code>shmem share scan</code> evaluates new facts; hooks run it after sessions.)</p>';
+      container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
       return;
     }
     container.innerHTML = items.map(it => `

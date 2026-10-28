@@ -15,10 +15,8 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
-	"github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // Summary is the whole status view.
@@ -97,19 +95,9 @@ type Input struct {
 	LastScan time.Time
 }
 
-// Load gathers the Input from the local store and computes the summary.
-// The only network use is the roster: members of the groups granted
-// access to each space.
-func Load() (Summary, error) {
-	you := youSpellings()
-	roster := NewRoster(projects.GetShmemRoot(), you)
-	defer roster.Close()
-	return LoadFor(sharing.NewPublisher(), you, roster)
-}
-
-// LoadFor is Load for the workspace pub names, with you as the current
-// user's spellings and roster answering who reads each space. The server
-// calls it on an account's root with its own roster.
+// LoadFor gathers the Input from the workspace pub names and computes the
+// summary, with you as the current user's spellings and roster answering
+// who reads each space.
 func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error) {
 	root := pub.Root
 	if err := staging.EnsureRulesFile(root); err != nil {
@@ -131,18 +119,6 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 		Config: cfg, Pending: pending, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
 		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root),
 	}), nil
-}
-
-// youSpellings is the author stamp and the cached account — the same
-// pair QA treats as the asker.
-func youSpellings() []string {
-	var out []string
-	for _, s := range []string{os.Getenv("SHMEM_CALLER_USER"), sync.CachedAccount("")} {
-		if s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // grantedProjects lists own projects carrying at least one group grant,

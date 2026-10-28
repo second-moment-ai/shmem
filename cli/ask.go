@@ -327,17 +327,6 @@ func noteLocalQA(w io.Writer, now time.Time) {
 	}
 }
 
-// getScanLLM returns the LLM share scans and distillation run on
-// (SHMEM_SCAN_*, inheriting the QA model), or fallback.
-func getScanLLM(fallback llm.LLM) llm.LLM {
-	l, err := llm.NewScanLLMFromEnv()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: sweep LLM unavailable (%v), using routing LLM\n", err)
-		return fallback
-	}
-	return l
-}
-
 // buildAskPipeline constructs the QA pipeline for `shmem ask`.
 //
 // Factored out so the wiring stays testable without a full cobra
