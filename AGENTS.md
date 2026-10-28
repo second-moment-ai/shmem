@@ -1,16 +1,252 @@
 # AGENTS.md
 
-This repo's canonical agent guide is [CLAUDE.md](CLAUDE.md). It's named after
-Claude Code's convention but the content is agent-neutral and applies equally
-to Codex CLI, Gemini CLI, and Cowork sessions working on the shmem codebase
-itself.
+Guidance for coding agents working in **shmem**, whatever the harness.
+`CLAUDE.md` is a symlink to this file, and `.claude/skills` to
+`.agents/skills`, so every agent reads the same instructions and skills.
+[docs/agents.md](docs/agents.md) covers per-harness setup and sandboxes.
 
-OpenAI Codex looks for `AGENTS.md` at the project root and walks up from
-there; this file exists so Codex sessions on the shmem repo find the
-canonical guidance without duplicating it. When updating contributor or
-workflow rules, edit `CLAUDE.md`.
+## What this repo is
 
-(For end users: a fresh `shmem init --for codex-cli` in *your own* project
-writes a separate `./AGENTS.md` with shmem-usage memory rules. That's a
-different file with a different purpose — your project's read-loop primer,
-not this repo's contributor guide.)
+This repo is shmem itself: the CLI, the MCP server, storage, retrieval, QA,
+sharing, sync, and the local dashboard. It is the Go module
+`github.com/second-moment-ai/shmem`, and it is where releases are cut.
+GOVERNANCE.md says what is and isn't here.
+
+`.shmem/project` is checked in, so shmem tags memories captured while working
+in this repo as project `shmem`.
+
+### History before 2026-09-28
+
+This repo starts at a clean initial commit on 2026-09-28. Earlier history,
+issues, and PRs live in the private predecessor repo,
+`second-moment-ai/shmem-service`, which carries numbering up past #557. So a
+bare `#NNN` in older notes or memory, or any number above this repo's current
+max, is probably that repo's. Resolve low numbers explicitly with
+`gh pr view <n> --repo second-moment-ai/<repo>` rather than guessing, and
+write the repo name in anything durable. See "Public repo hygiene" below for
+when referencing it is appropriate.
+
+## Project Overview
+
+shmem is an external memory system for LLMs with multi-index retrieval. Single-binary Go distribution. The goal is to provide portable, human-readable long-term memory that works across different LLM providers.
+
+### Core Concepts
+
+- **Fact**: Raw data (user input or LLM response) with source, timestamp, and metadata. Facts are immutable - insert or delete only.
+- **FactStore**: Append-only SQLite-backed storage for facts (WAL mode, pure Go driver).
+- **MemoryDB**: Multi-index database coordinating FactStore and multiple indexes for intelligent retrieval.
+- **KeywordIndex**: Keyword retrieval over a persisted SQLite FTS5 index (BM25 ranking, porter stemming), maintained at write time by triggers — no rebuild-from-scan on load.
+- **TemporalIndex**: Time-sorted index for recency queries and context expansion (grep -C style).
+- **EmbeddingIndex** *(opt-in)*: Dense-vector similarity via a pluggable embedder (`SHMEM_EMBED_MODEL`). Vectors are persisted in SQLite and embedded incrementally (no re-embed on reload). Off by default.
+- **QAPipeline**: Grounded QA over MemoryDB — classifies questions, retrieves facts, formats context, generates answers via LLM.
+
+## Development Workflow
+
+The maintainer workflow — branches, PRs, CI, review, PR descriptions — is in
+[CONTRIBUTING.md](CONTRIBUTING.md); GOVERNANCE.md covers how the project takes
+outside contributions. Changes land on a branch and through a pull request,
+never directly on `main`. What follows is specific to agent sessions.
+
+### Worktrees
+
+Do all work in a worktree under `~/repos/shmem-worktrees`, one per branch,
+never in the main checkout. Parallel sessions each get their own:
+
+```bash
+git fetch origin
+git worktree add --no-track ~/repos/shmem-worktrees/<branch> -b <branch> origin/main
+```
+
+Local `main` may be stale, so always branch from freshly fetched `origin/main`.
+`--no-track` keeps git from writing upstream tracking into `.git/config`,
+which sandboxes protect; pushes name the URL explicitly instead (below).
+
+### After pushing a PR
+
+Tell the user the PR is up (with the link) right away, then follow CI in the
+background rather than blocking the turn: `gh pr checks <n> --watch`. The
+user shouldn't have to wait on CI to hear about the PR.
+
+The automated Claude review (`claude[bot]`) runs as a CI check and posts
+**once per PR**; later pushes are not re-reviewed. When CI completes, read the
+review and its inline comments once
+(`gh api repos/second-moment-ai/shmem/pulls/<n>/reviews` and
+`.../pulls/<n>/comments`) and respond: fix legitimate findings and push, and
+answer comments you disagree with, giving your reasoning. A PR is ready to
+merge when CI is green and the review is addressed. **The user merges PRs**,
+after reviewing them.
+
+**Re-ground the user after background work.** A turn started by a background
+notification (CI finishing, a review landing, any task you launched) wasn't
+triggered by the user, and its reply becomes the last thing they read. Report
+the async result, then restate what was still open from your last reply to
+them: what is ready to try (with the commands, if you gave any), what you are
+waiting on them for, and any question they haven't answered. Don't assume they
+will scroll back past the interruption to find it.
+
+### Attribution
+
+GitHub shows a **comment** (on an issue, PR, or review thread) as coming from
+the authenticated user, so start every comment you post with an italic note
+naming the agent that wrote it, e.g.:
+
+> *Comment authored by Claude Code.*
+
+Issue and PR **bodies** are exempt; they carry the agent's attribution line
+at the end. Commits you write end with a `Co-Authored-By:` trailer naming the
+agent and model.
+
+### Public repo hygiene
+
+Everything in this repo is public: code, comments, commit messages, PR and
+issue text, review replies. Before writing any of it:
+
+- **No private context.** No chat or Slack links, internal documents, customer
+  or beta-user names, or details of non-GitHub infrastructure (cloud accounts,
+  hosts, deploy mechanics, internal dashboards). The hosted endpoint
+  `shmem.secondmoment.ai` is a public product URL and is fine.
+- **No personal details or private memory.** Never put personal information
+  (names beyond GitHub handles, emails, machine or user names, home-directory
+  paths, account or fact IDs) or anything recalled from shmem memory that
+  wasn't already public into PR descriptions, commit titles and messages, code
+  comments, or test fixtures. Memory is private to its owner; restate what a
+  change needs in your own words, and leave out who said what, when, and
+  where. Fixtures use invented data (`alice@example.com`, `/home/user`), never
+  real facts or identities copied from a store.
+- **Agent session links are fine** in PR descriptions.
+- **The private predecessor repo** (`second-moment-ai/shmem-service`) may be
+  referenced only for cutover history: pre-split issues and PRs a change
+  finishes or corrects. No other reference should be needed. If a change seems
+  to need one, stop and raise it, because the line between public and private
+  may be in the wrong place.
+
+### Sandboxed sessions
+
+The checked-in harness configs sandbox shell commands, with one network
+allowlist and one set of writable paths across harnesses: GitHub, the Go
+module proxy, `shmem.secondmoment.ai`, the built-in QA/LLM providers, the Go
+caches, `~/.shmem`, and `~/repos/shmem-worktrees`. Builds, tests, `gh`, and
+shmem itself work sandboxed. The traps that cost the most time:
+
+- **Push over HTTPS, not SSH**; sandbox proxies can't tunnel SSH:
+  `git -c credential.helper= -c credential.helper='!gh auth git-credential' push https://github.com/second-moment-ai/shmem.git <branch>`.
+  The empty `credential.helper=` keeps a stale keychain token from winning;
+  the `failed to store` message it prints is harmless.
+- **Force-pushing a branch pushed only by URL** needs an explicit lease:
+  `git fetch <url> <branch>`, then
+  `git push --force-with-lease=refs/heads/<branch>:$(git rev-parse FETCH_HEAD) <url> <branch>`.
+- **`gh run view --log-failed`** caches under `~/.cache/gh`; prefix it with
+  `XDG_CACHE_HOME="$TMPDIR"`.
+- **`go install`** writes to `~/go/bin`, which isn't writable; set
+  `GOBIN="$TMPDIR"`.
+
+What needs the sandbox off, and each harness's specifics, are in
+[docs/agents.md](docs/agents.md#sandboxes).
+
+## Build & Test
+
+```bash
+make build             # Generate docs + build bin/shmem and bin/shmem-mcp
+make test              # Run all tests
+make fmt               # gofmt the tree — run before every commit; CI gates on it
+make vet               # go vet (CI runs this too)
+make install           # Generate docs + install to $GOPATH/bin
+go mod tidy            # Clean up dependencies
+go test -bench=. -benchmem ./internal/store/ ./benchmarks/  # Run benchmarks
+```
+
+CI rejects unformatted Go code (`gofmt -l`) and vet failures. Editors with
+gopls format on save; edits made without one (scripts, agents) must run
+`make fmt` before committing.
+
+## Architecture
+
+```
+cmd/
+  shmem/main.go          # CLI binary
+  shmem-mcp/main.go      # MCP server binary (calls servermain.Main)
+cli/                     # CLI subcommands (init, add, ask, query, delete, hook, docs at top level; status, project, group, build, migrate under admin)
+mcpserver/server.go      # MCP tool functions (36 tools, testable without MCP)
+servermain/              # The shmem-mcp program as a package, for builds that wrap it
+serverauth/              # HTTP auth: Verifier/Directory interfaces; keysfile/ (keys.json), oidcauth/ (OIDC tokens), accountdb/ (auth.db)
+internal/
+  types/                 # Fact, Source, CallerIdentity
+  store/                 # SQLite-backed FactStore + FTS5 keyword index + embedding vectors (WAL mode, pure Go)
+  index/                 # TemporalIndex, EmbeddingIndex
+  db/                    # MemoryDB: multi-index coordinator (FTS5-backed keyword)
+  llm/                   # LLM interface + providers: Ollama, Anthropic, OpenAI, Gemini, OpenRouter, Mock
+  qa/                    # QA pipeline: classify, format, prompt, extract
+  config/                # Env file loading (~/.shmem/.env)
+  ignore/                # .shmemignore pattern filtering (redact, substitute, drop)
+  projects/              # Project management (~/.shmem/projects/)
+  permissions/           # Group management, project sharing, access control
+  tokens/                # Token estimation and budget packing
+benchmarks/              # Go benchmark tests + comparison scripts
+docs/site/content/       # The published docs, also embedded in the binary (`shmem docs`)
+```
+
+## Key Design Decisions
+
+- **SQLite for facts** via `modernc.org/sqlite` (pure Go, no CGO)
+- **Keyword index persisted in SQLite (FTS5)**, maintained at write time; the temporal index is in-memory and built lazily on first recall; the opt-in embedding index persists vectors in SQLite
+- **Disk is ground truth**: MCP server reloads from disk on every operation
+- **Full-scan for small datasets**: Below 10K facts, direct scoring achieves optimal accuracy
+- **SHMEM_QA_PROVIDER**: Separate LLM provider for QA synthesis vs routing
+- **Author stamp ≠ account identity**: `caller_user` (from `SHMEM_CALLER_USER`) is a device-qualified author stamp; `owner_user` and every authorization check use the account identity from the bearer token. Never reconcile the two by parsing (an account id can itself be an email).
+
+## Where the details live
+
+The published docs are the reference; read them rather than guessing:
+
+- **Configuration** — every environment variable (LLM providers, keys,
+  caller identity, auth), MCP client setup, server transports, and the
+  author-stamp/account-identity rules: [reference.md](docs/site/content/reference.md).
+  Sharing settings: [sharing.md](docs/site/content/sharing.md).
+- **Internals and performance**: [how-it-works.md](docs/site/content/how-it-works.md).
+- **Threat model** — what's mitigated and which risks are accepted:
+  [SECURITY.md](SECURITY.md). Check it before changing auth,
+  file handling, or anything that reaches the network.
+
+## Releases
+
+**Releases are cut by tagging this repo.** An annotated `vX.Y.Z` tag on `main`
+runs `release.yml`, which re-runs CI on the tagged commit and then publishes
+the binaries, the Homebrew tap, the npm package, and the docs bundle. Only
+maintainers cut releases, and not without being asked to.
+
+**Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
+manual run fights it over the release page and the tap formula. `make snapshot`
+builds locally without publishing anything.
+
+## Memory (shmem)
+<!-- shmem-memory-snippet: v2-cli -->
+
+This project uses shmem for cross-session memory. Hooks save the conversation
+automatically — never call `shmem add` unless the user explicitly says "remember this".
+
+### Reading from memory — default-on, not opt-in
+
+**At session start**, before responding to the user's first message, run:
+```bash
+shmem ask "What was the last thing we worked on in this directory?"
+```
+
+Do this every session. The cost of a miss (silently generating an answer that
+contradicts memory) is much worse than the cost of a redundant query.
+
+**Trigger phrases.** If the user's message contains any of these, your first
+action must be `shmem ask` *before* generating a response:
+- "where were we", "pick up", "last time", "we discussed", "remember when",
+  "per your earlier comment", "as we said"
+- A name (person, project, decision, file) you don't have in conversation context
+- Historical-state questions ("have we shipped X", "status of Y", "did we decide Z")
+- Architectural / design decisions where prior context would matter
+
+**Default to asking when unsure.** The signal to reach for memory is "this
+prompt references something not in my visible context," not "the user used a
+magic word." If you can't fully ground the answer from what you can see, ask.
+
+```bash
+shmem ask "<the question>"        # synthesized answer (preferred for most reads)
+shmem query "<keywords>"          # raw timestamped facts; useful with --since 1h, --source user
+```

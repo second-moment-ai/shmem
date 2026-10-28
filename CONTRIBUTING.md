@@ -5,9 +5,9 @@ right now; [GOVERNANCE.md](GOVERNANCE.md) explains why and what's most useful
 in an issue.
 
 This file describes how the maintainers work, published so you can see how a
-change gets from idea to release. Most changes are written with coding agents
-(Claude Code in particular); [CLAUDE.md](CLAUDE.md) holds the agent-specific
-guidance and applies to humans just as well.
+change gets from idea to release. Most changes are written with coding agents;
+[AGENTS.md](AGENTS.md) holds the agent guidance (`CLAUDE.md` is a symlink to
+it) and applies to humans just as well.
 
 ## Branches and pull requests
 
@@ -46,9 +46,9 @@ configuration. All must pass before merge.
 An automated Claude review (`claude[bot]`) also runs as a check and posts
 **once per PR**; later pushes aren't re-reviewed. Its findings get a response
 before merge: fix what's right and push, and reply with reasoning to anything
-you disagree with. Comments an agent posts on someone's behalf start with
-*Comment authored by Claude Code.*, since GitHub attributes them to the
-authenticated user.
+you disagree with. Comments an agent posts on someone's behalf start with an
+italic note naming the agent (*Comment authored by Claude Code.*), since
+GitHub attributes them to the authenticated user.
 
 ## Commits and PR descriptions
 
@@ -65,7 +65,7 @@ produced it. Write:
    what was intended.
 
 No headers, no restating the diff line by line, and no narrating approaches
-tried and abandoned; the same goes for code comments. Links to the Claude Code
+tried and abandoned; the same goes for code comments. Links to the agent
 session that produced a change are welcome.
 
 ## Everything here is public
@@ -75,7 +75,7 @@ replies are all public. They carry no private context: no chat links,
 internal documents, customer names, or details of non-GitHub infrastructure.
 They also carry no personal details and nothing from anyone's shmem memory;
 fixtures use invented data. See "Public repo hygiene" in
-[CLAUDE.md](CLAUDE.md) for the specifics.
+[AGENTS.md](AGENTS.md) for the specifics.
 
 ## Releases
 
