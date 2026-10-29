@@ -792,6 +792,10 @@ func (s *FactStore) InWindow(ids []types.FactID, w TimeWindow) (map[types.FactID
 
 // CountTimes returns how many facts have a timestamp row.
 func (s *FactStore) CountTimes() (int, error) {
+	if s.noFactTimes {
+		all, err := s.legacyTimes()
+		return len(all), err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var n int
