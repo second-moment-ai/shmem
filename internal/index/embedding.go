@@ -1,6 +1,8 @@
 package index
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"sync"
@@ -12,6 +14,10 @@ import (
 )
 
 const embedBatchSize = 100
+
+// dimensionProbe is the text embedded once per build to learn the
+// embedder's vector size.
+const dimensionProbe = "dimension probe"
 
 // vecChunk is how many vectors one chunk of EmbeddingIndex.vecs holds.
 const vecChunk = 4096
@@ -105,11 +111,20 @@ func NewPersistentEmbeddingIndex(e llm.Embedder, vs VectorStore) *EmbeddingIndex
 	}
 }
 
-// SetBuildLock names a lock file the build holds while it embeds missing
+// SetBuildLock names the lock file the build holds while it embeds missing
 // facts, so concurrent processes opening the same store don't each embed
 // the same backlog: the first embeds and saves, the rest wait and find
-// nothing left to do.
-func (e *EmbeddingIndex) SetBuildLock(path string) { e.lockPath = path }
+// nothing left to do. The model id is folded into the name, so builds for
+// different models don't wait on each other.
+func (e *EmbeddingIndex) SetBuildLock(path string) {
+	if path != "" {
+		sum := sha256.Sum256([]byte(e.model))
+		path += "-" + hex.EncodeToString(sum[:6])
+	}
+	e.mu.Lock()
+	e.lockPath = path
+	e.mu.Unlock()
+}
 
 // IsBuilt reports whether the index has been hydrated from a fact source.
 func (e *EmbeddingIndex) IsBuilt() bool { return e.built.Load() }
@@ -134,19 +149,51 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 			e.Rebuild(facts)
 			return
 		}
-		if err := e.embedMissing(); err != nil {
+		unsaved, err := e.embedMissing()
+		if err != nil {
 			warn.Warnf("embedding", "embedding new facts failed, indexing what is stored: %v", err)
 		}
+		// The embedder decides the dimension, not the first stored row: a
+		// model id that once stored vectors of another length would
+		// otherwise fix the index at a size no query matches.
+		dim := 0
+		if probe, perr := e.embedder.Embed([]string{dimensionProbe}); perr == nil && len(probe) == 1 {
+			dim = len(probe[0])
+		}
 		n, _ := e.vstore.CountVectors(e.model)
+		var wrongSize []types.FactID
 		e.mu.Lock()
 		e.reset()
-		e.expect = n
-		err := e.vstore.ForEachVector(e.model, func(rid int64, id types.FactID, vec []float32) {
-			e.appendLocked(id, rid, vec)
+		e.dim, e.expect = dim, n
+		err = e.vstore.ForEachVector(e.model, func(rid int64, id types.FactID, vec []float32) {
+			if !e.appendLocked(id, rid, vec) {
+				wrongSize = append(wrongSize, id)
+			}
 		})
 		e.mu.Unlock()
 		if err != nil {
 			warn.Warnf("embedding", "load persisted vectors failed: %v", err)
+		}
+		// Stored vectors of the wrong size are re-embedded as if missing.
+		if len(wrongSize) > 0 {
+			if facts, gerr := e.vstore.GetMany(wrongSize); gerr == nil {
+				fresh := e.embedFacts(facts)
+				if serr := e.vstore.SaveVectors(e.model, fresh); serr != nil {
+					warn.Warnf("embedding", "persist re-embedded vectors failed (in-memory only this run): %v", serr)
+				}
+				for id, v := range fresh {
+					unsaved[id] = v
+				}
+			}
+		}
+		// Vectors the store couldn't take (read-only, or a failed save) are
+		// kept in memory for this process.
+		for id, v := range unsaved {
+			if rid, ok, rerr := e.vstore.RowID(id); rerr == nil && ok {
+				e.mu.Lock()
+				e.appendLocked(id, rid, v)
+				e.mu.Unlock()
+			}
 		}
 		e.built.Store(true)
 	})
@@ -155,30 +202,50 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 
 // embedMissing embeds and saves every fact that has no vector for this
 // model, a batch at a time, so an interrupted build keeps what it finished.
-func (e *EmbeddingIndex) embedMissing() error {
-	if e.lockPath != "" {
-		release, err := lockBuild(e.lockPath)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
+// It returns the vectors it embedded but could not save (a read-only store,
+// or a failed write), for the caller to keep in memory.
+func (e *EmbeddingIndex) embedMissing() (map[types.FactID][]float32, error) {
+	unsaved := map[types.FactID][]float32{}
 	missing, err := e.vstore.MissingVectorIDs(e.model)
-	if err != nil {
-		return err
+	if err != nil || len(missing) == 0 {
+		return unsaved, err
 	}
-	for i := 0; i < len(missing); i += embedBatchSize {
-		facts, err := e.vstore.GetMany(missing[i:min(i+embedBatchSize, len(missing))])
-		if err != nil {
-			return err
-		}
-		if fresh := e.embedFacts(facts); len(fresh) > 0 {
-			if err := e.vstore.SaveVectors(e.model, fresh); err != nil {
-				return err
+	e.mu.RLock()
+	lockPath := e.lockPath
+	e.mu.RUnlock()
+	if lockPath != "" {
+		// Lock only when there is work, then look again: whoever held the
+		// lock may have embedded it. A lock that can't be taken (say, a
+		// read-only store directory) just means no coordination.
+		if release, lerr := lockBuild(lockPath); lerr == nil {
+			defer release()
+			if missing, err = e.vstore.MissingVectorIDs(e.model); err != nil {
+				return unsaved, err
 			}
 		}
 	}
-	return nil
+	saveFailed := false
+	for i := 0; i < len(missing); i += embedBatchSize {
+		facts, err := e.vstore.GetMany(missing[i:min(i+embedBatchSize, len(missing))])
+		if err != nil {
+			return unsaved, err
+		}
+		fresh := e.embedFacts(facts)
+		if len(fresh) == 0 {
+			continue
+		}
+		if !saveFailed {
+			if err := e.vstore.SaveVectors(e.model, fresh); err == nil {
+				continue
+			}
+			saveFailed = true
+			warn.Warnf("embedding", "persist new vectors failed (in-memory only this run): %v", err)
+		}
+		for id, v := range fresh {
+			unsaved[id] = v
+		}
+	}
+	return unsaved, nil
 }
 
 // reset empties the index. Caller holds e.mu.
@@ -187,11 +254,12 @@ func (e *EmbeddingIndex) reset() {
 	e.pos = make(map[types.FactID]int)
 }
 
-// appendLocked adds or replaces one vector. Caller holds e.mu. A vector whose
-// length differs from the index's is dropped: one model, one dimension.
-func (e *EmbeddingIndex) appendLocked(id types.FactID, rid int64, vec []float32) {
+// appendLocked adds or replaces one vector, reporting whether it did. Caller
+// holds e.mu. A vector whose length differs from the index's is refused:
+// one model, one dimension.
+func (e *EmbeddingIndex) appendLocked(id types.FactID, rid int64, vec []float32) bool {
 	if len(vec) == 0 {
-		return
+		return false
 	}
 	if e.dim == 0 {
 		e.dim = len(vec)
@@ -202,7 +270,7 @@ func (e *EmbeddingIndex) appendLocked(id types.FactID, rid int64, vec []float32)
 		}
 	}
 	if len(vec) != e.dim {
-		return
+		return false
 	}
 	var norm float32
 	for _, x := range vec {
@@ -211,7 +279,7 @@ func (e *EmbeddingIndex) appendLocked(id types.FactID, rid int64, vec []float32)
 	if i, ok := e.pos[id]; ok {
 		copy(e.row(i), vec)
 		e.rids[i], e.norms[i] = rid, norm
-		return
+		return true
 	}
 	e.pos[id] = len(e.ids)
 	e.ids = append(e.ids, id)
@@ -222,6 +290,7 @@ func (e *EmbeddingIndex) appendLocked(id types.FactID, rid int64, vec []float32)
 	last := len(e.vecs) - 1
 	e.vecs[last] = append(e.vecs[last], vec...)
 	e.norms = append(e.norms, norm)
+	return true
 }
 
 // row returns vector i. Caller holds e.mu.

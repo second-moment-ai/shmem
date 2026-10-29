@@ -36,7 +36,9 @@ func (c *countingEmbedder) Embed(texts []string) ([][]float32, error) {
 			vec[int(ch)%8]++
 		}
 		out[i] = vec
-		c.embedded++
+		if t != dimensionProbe {
+			c.embedded++
+		}
 	}
 	return out, nil
 }
@@ -292,4 +294,55 @@ func (l *lockedVectorStore) ForEachVector(m string, fn func(int64, types.FactID,
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.fakeVectorStore.ForEachVector(m, fn)
+}
+
+// saveFailingStore refuses every write, as a read-only store does.
+type saveFailingStore struct{ *fakeVectorStore }
+
+func (saveFailingStore) SaveVectors(string, map[types.FactID][]float32) error {
+	return fmt.Errorf("attempt to write a readonly database")
+}
+
+// Vectors the store can't take are kept in memory for the process, so the
+// facts still reach embedding recall.
+func TestEmbeddingIndex_UnsavedVectorsStayInMemory(t *testing.T) {
+	facts := []types.Fact{makeEmbFact("a", "one"), makeEmbFact("b", "two")}
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, saveFailingStore{newFakeVectorStore(facts...)})
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.Len() != 2 {
+		t.Fatalf("index holds %d vectors after failed saves, want 2", e.Len())
+	}
+}
+
+// A stored vector of another length is re-embedded, not left to fix the
+// index at a size the embedder's queries don't have.
+func TestEmbeddingIndex_WrongSizeStoredVectorIsReembedded(t *testing.T) {
+	facts := []types.Fact{makeEmbFact("a", "one"), makeEmbFact("b", "two")}
+	vs := newFakeVectorStore(facts...)
+	_ = vs.SaveVectors("counting", map[types.FactID][]float32{"a": {1, 2, 3}}) // embedder makes 8
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.Len() != 2 || e.dim != 8 {
+		t.Fatalf("index holds %d vectors of dim %d, want 2 of dim 8", e.Len(), e.dim)
+	}
+	if got := len(vs.data["counting"]["a"]); got != 8 {
+		t.Errorf("stored vector for a has length %d after rebuild, want 8", got)
+	}
+	if res := e.Query("one", 5); len(res) == 0 {
+		t.Error("query returned nothing")
+	}
+}
+
+func TestEmbeddingIndex_BuildLockIsPerModel(t *testing.T) {
+	a := NewPersistentEmbeddingIndex(&countingEmbedder{model: "m1"}, newFakeVectorStore())
+	b := NewPersistentEmbeddingIndex(&countingEmbedder{model: "m2"}, newFakeVectorStore())
+	a.SetBuildLock("/tmp/x/embed.lock")
+	b.SetBuildLock("/tmp/x/embed.lock")
+	if a.lockPath == b.lockPath {
+		t.Fatalf("two models share build lock %s", a.lockPath)
+	}
 }
