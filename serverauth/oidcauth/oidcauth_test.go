@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/second-moment-ai/shmem/serverauth"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
 )
@@ -214,8 +213,9 @@ func TestVerify_UserinfoUnreachableIsUnavailable(t *testing.T) {
 	v := newVerifier(t, idp, &fakeAccounts{})
 	tok := idp.Token(t, map[string]any{"sub": "u", "aud": testAud})
 	via := func(rt roundTripFunc) context.Context {
-		// go-oidc's UserInfo takes its HTTP client from the context.
-		return oidc.ClientContext(context.Background(), &http.Client{Transport: rt})
+		v.userinfo = userinfoClient(rt)
+		v.emails = newEmailCache(emailCacheTTL)
+		return context.Background()
 	}
 
 	_, err := v.Verify(via(func(*http.Request) (*http.Response, error) {
@@ -229,6 +229,14 @@ func TestVerify_UserinfoUnreachableIsUnavailable(t *testing.T) {
 	}), tok)
 	if !errors.Is(err, serverauth.ErrInvalidToken) {
 		t.Errorf("userinfo answering 401: err = %v, want ErrInvalidToken", err)
+	}
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		_, err = v.Verify(via(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: http.NoBody, Request: r}, nil
+		}), tok)
+		if !errors.Is(err, serverauth.ErrUnavailable) || errors.Is(err, serverauth.ErrInvalidToken) {
+			t.Errorf("userinfo answering %d: err = %v, want ErrUnavailable", code, err)
+		}
 	}
 }
 

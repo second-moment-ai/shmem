@@ -132,7 +132,7 @@ func RequireBearerToken(v Verifier, opts *auth.RequireBearerTokenOptions) func(h
 			if f := strings.Fields(r.Header.Get("Authorization")); len(f) == 2 && strings.EqualFold(f[0], "bearer") {
 				info, err := verify(r.Context(), f[1], r)
 				if err != nil && !errors.Is(err, ErrInvalidToken) {
-					w.Header().Set("Retry-After", "30")
+					w.Header().Set("Retry-After", retryAfter)
 					http.Error(w, ErrUnavailable.Error(), http.StatusServiceUnavailable)
 					return
 				}
@@ -173,3 +173,6 @@ func StaticKey(key string, id Identity) Verifier {
 		return id, nil
 	})
 }
+
+// retryAfter is the Retry-After, in seconds, sent with a 503.
+const retryAfter = "30"

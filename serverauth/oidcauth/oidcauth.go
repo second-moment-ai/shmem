@@ -168,6 +168,7 @@ type Verifier struct {
 	cfg      Config
 	provider *oidc.Provider
 	verifier *oidc.IDTokenVerifier
+	userinfo *http.Client
 	accounts Accounts
 	emails   *emailCache
 }
@@ -186,10 +187,9 @@ func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) 
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	// go-oidc takes its HTTP client from the context, and the provider
-	// keeps that client for JWKS and userinfo calls; it ignores the
-	// context's cancellation after discovery, so the timeout below
-	// bounds discovery alone.
+	// go-oidc takes its HTTP client from the context. The provider keeps
+	// this one for JWKS fetches; userinfo takes its client from each
+	// call's context, so email passes v.userinfo there.
 	ctx = oidc.ClientContext(ctx, &http.Client{Timeout: httpTimeout})
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
 	defer cancel()
@@ -203,9 +203,29 @@ func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) 
 		// go-oidc's audience check is framed as a client ID; the value
 		// here is the resource URL, so the check is done in Verify.
 		verifier: provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
+		userinfo: userinfoClient(http.DefaultTransport),
 		accounts: accounts,
 		emails:   newEmailCache(emailCacheTTL),
 	}, nil
+}
+
+// userinfoClient returns the client for userinfo calls. A 5xx or 429
+// answer is the issuer failing, not a judgment of the token, so it
+// becomes a transport error; http.Client reports those, and timeouts, as
+// *url.Error, which email treats as the issuer being unavailable.
+func userinfoClient(base http.RoundTripper) *http.Client {
+	return &http.Client{Timeout: httpTimeout, Transport: failOnServerError{base}}
+}
+
+type failOnServerError struct{ base http.RoundTripper }
+
+func (t failOnServerError) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err == nil && (resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests) {
+		resp.Body.Close()
+		return nil, fmt.Errorf("issuer answered %s", resp.Status)
+	}
+	return resp, err
 }
 
 // Verify implements serverauth.Verifier.
@@ -400,10 +420,10 @@ func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (st
 	if email := v.emails.get(tok.Subject); email != "" {
 		return email, nil
 	}
-	ui, err := v.provider.UserInfo(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: raw, TokenType: "Bearer"}))
+	ui, err := v.provider.UserInfo(oidc.ClientContext(ctx, v.userinfo), oauth2.StaticTokenSource(&oauth2.Token{AccessToken: raw, TokenType: "Bearer"}))
 	if errors.As(err, new(*url.Error)) {
-		// The issuer couldn't be reached. go-oidc returns the HTTP
-		// client's error as is; any answer it got is a refusal below.
+		// The issuer couldn't be reached, timed out or failed (see
+		// userinfoClient); any other answer is a refusal below.
 		return "", fmt.Errorf("%w: userinfo for sub %s: %w", serverauth.ErrUnavailable, tok.Subject, err)
 	} else if err != nil {
 		return "", fmt.Errorf("%w: userinfo for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)

@@ -26,6 +26,10 @@ func Chain(vs ...Verifier) Verifier {
 		for _, v := range vs {
 			id, err := v.Verify(ctx, token)
 			if err == nil {
+				if failure != nil {
+					// Answered 200, so this is the only trace of it.
+					log.Printf("auth: verifier error: %v", failure)
+				}
 				return id, nil
 			}
 			if !errors.Is(err, ErrInvalidToken) {
