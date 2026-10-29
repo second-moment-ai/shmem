@@ -190,14 +190,53 @@ func TestVerify_RejectsUnverifiedUserinfoEmail(t *testing.T) {
 	}
 }
 
-func TestVerify_AccountsFailureIsNotInvalidToken(t *testing.T) {
+func TestVerify_AccountsFailureIsUnavailable(t *testing.T) {
 	idp := oidctest.New(t)
 	v := newVerifier(t, idp, &fakeAccounts{err: errors.New("disk full")})
 	_, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
 		"sub": "u", "aud": testAud, "email": "x@example.com",
 	}))
-	if err == nil || errors.Is(err, serverauth.ErrInvalidToken) {
-		t.Errorf("err = %v; want a non-ErrInvalidToken error, so the operator sees an outage, not a bad token", err)
+	if !errors.Is(err, serverauth.ErrUnavailable) || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("err = %v; want ErrUnavailable carrying the cause, so the client isn't told to sign in again", err)
+	}
+}
+
+// roundTripFunc stands in for the network on the way to userinfo.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Userinfo that can't be reached leaves the token unverified; userinfo
+// that answers, with anything, has judged it.
+func TestVerify_UserinfoUnreachableIsUnavailable(t *testing.T) {
+	idp := oidctest.New(t)
+	v := newVerifier(t, idp, &fakeAccounts{})
+	tok := idp.Token(t, map[string]any{"sub": "u", "aud": testAud})
+	via := func(rt roundTripFunc) context.Context {
+		v.userinfo = userinfoClient(rt)
+		v.emails = newEmailCache(emailCacheTTL)
+		return context.Background()
+	}
+
+	_, err := v.Verify(via(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("connection refused")
+	}), tok)
+	if !errors.Is(err, serverauth.ErrUnavailable) || errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("userinfo unreachable: err = %v, want ErrUnavailable", err)
+	}
+	_, err = v.Verify(via(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: http.NoBody, Request: r}, nil
+	}), tok)
+	if !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("userinfo answering 401: err = %v, want ErrInvalidToken", err)
+	}
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		_, err = v.Verify(via(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: http.NoBody, Request: r}, nil
+		}), tok)
+		if !errors.Is(err, serverauth.ErrUnavailable) || errors.Is(err, serverauth.ErrInvalidToken) {
+			t.Errorf("userinfo answering %d: err = %v, want ErrUnavailable", code, err)
+		}
 	}
 }
 
