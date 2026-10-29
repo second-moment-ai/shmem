@@ -44,10 +44,12 @@ it from anywhere else, keep using `~/.shmem`.
      and the hooks run the **branch** `shmem` binary (via a PATH prepend in
      the session env), so branch hook code is exercised too.
    - `data` — hooks write to the sandbox DB but run the installed release
-     binary (tests branch server/CLI code against sandbox data, with
-     release-stable capture).
+     binary (tests branch MCP server code against sandbox data, with
+     release-stable capture). The session's own `shmem` commands run the
+     release too; use `$DIR/bin/shmem` to exercise the branch CLI.
    - `none` — only MCP tools touch the sandbox; hooks keep recording to
-     production `~/.shmem` as usual.
+     production (`~/.shmem`, or your exported `SHMEM_ROOT`) as usual, and so do `shmem` commands the agent
+     runs in that session.
 
 4. **Run the script** from the repo:
 
@@ -79,16 +81,19 @@ it from anywhere else, keep using `~/.shmem`.
   env.sh                      # source = activate this shell; shmem_deactivate = restore
   .mcp.json                   # Claude Code: shmem-dev MCP server (DIR/bin/shmem-mcp, SHMEM_ROOT)
   .codex/config.toml          # Codex: shmem-dev MCP server, your shmem servers off (needs trust)
-  .claude/settings.json       # Claude Code session env: SHMEM_ROOT (data/full) + PATH prepend (full)
+  .claude/settings.json       # Claude Code session env: SHMEM_ROOT and PATH, per --hooks
 ```
 
 - `SHMEM_ROOT` scopes the facts DB, projects, `.env`, ignore rules, groups,
   and remotes — the whole data plane.
 - The user-level hooks invoke bare `shmem` and honor `SHMEM_ROOT`, so the
   session env alone redirects their data; the PATH prepend (`--hooks full`)
-  additionally makes them resolve to the branch binary. Settings env values
-  are literal (no `$PATH` expansion), so the script bakes in the generating
-  shell's PATH — regenerate if that PATH goes stale.
+  additionally makes them resolve to the branch binary. Every level sets
+  both variables: a session launched from the activated shell inherits its
+  sandbox `SHMEM_ROOT` and PATH, and only a settings value overrides that.
+  Settings env values are literal (no `$PATH` expansion), so the script
+  bakes in the generating shell's PATH, minus the sandbox's `bin/` —
+  regenerate if that PATH goes stale.
 - The MCP server is labeled `SHMEM_CALLER_AGENT=claude-code-sandbox` or
   `codex-cli-sandbox` (never `SHMEM_CALLER_USER`, which belongs in
   `~/.shmem/.env`).
@@ -119,6 +124,7 @@ it from anywhere else, keep using `~/.shmem`.
   session restarted (in Claude Code, `/mcp` reconnects).
 - Never run `shmem init` inside a sandbox directory: the sandbox relies on
   the user-level hooks, and project-level ones would only stack on them.
-- With `--hooks none`, auto-save hooks keep writing to production `~/.shmem`
-  — only explicit `SHMEM_ROOT=...` invocations, `env.sh`-activated shells,
-  and the sandbox MCP server touch the sandbox.
+- With `--hooks none`, a Claude Code session in the sandbox dir uses
+  production `~/.shmem` for its hooks and its own `shmem` commands; only the
+  sandbox MCP server, `env.sh`-activated shells outside that session, and
+  explicit `SHMEM_ROOT=...` invocations touch the sandbox.
