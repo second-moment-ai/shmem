@@ -501,6 +501,17 @@ type RecallOptions struct {
 // buried below keyword-dense noise still enter the set to be promoted.
 const defaultDownweightPool = 400
 
+// windowCandidatePool is how many in-window candidates each index contributes
+// to a time-filtered recall, when the caller's limit asks for fewer. Rank
+// fusion rewards facts that rank moderately in several indexes, and a 20-deep
+// list cuts those off: on LongMemEval's _s haystacks loaded into one ~200k-fact
+// store, asking each question within a week of its gold sessions, the top 10
+// held a gold session for 69.8% of questions with 20 per index, 72.2% with
+// 200 and 72.6% with 1000 (72.4% before windows were applied in the indexes,
+// when each index returned up to 1000 or every match). In-window candidates
+// are cheap, so this takes the deep end.
+const windowCandidatePool = 1000
+
 // Recall queries all indexes and merges results.
 func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...RecallOptions) (types.RecallResult, error) {
 	// Hydrate the keyword/temporal indexes from SQLite on first use. Done
@@ -566,6 +577,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// store so the ranking covers everything; above the threshold each index
 	// contributes a bounded candidate pool.
 	perIndexLimit := indexLimit
+	if !window.IsZero() && perIndexLimit < windowCandidatePool {
+		perIndexLimit = windowCandidatePool
+	}
 	if fullScan {
 		perIndexLimit = storeLen
 	}
