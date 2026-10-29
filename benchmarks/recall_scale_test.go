@@ -26,6 +26,8 @@
 package benchmarks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -165,6 +167,11 @@ type recallScaleMetric struct {
 	Unit   string   `json:"unit"`
 	Detail any      `json:"detail,omitempty"`
 	IDs    []string `json:"ids,omitempty"`
+	// Content holds a short hash of each returned fact's content. Compare
+	// rankings across builds with these, not ids: the seeded store repeats
+	// LongMemEval messages, and facts with identical content tie, so which
+	// copy comes back can vary between runs of the same build.
+	Content []string `json:"content,omitempty"`
 }
 
 func peakRSSMB() float64 {
@@ -230,7 +237,7 @@ func TestRecallScaleMeasure(t *testing.T) {
 	}
 	for _, mode := range modes {
 		var lat, alloc []float64
-		var ids [][]string
+		var ids, hashes [][]string
 		for _, q := range queries {
 			runtime.GC()
 			var m0, m1 runtime.MemStats
@@ -243,16 +250,19 @@ func TestRecallScaleMeasure(t *testing.T) {
 				t.Fatal(err)
 			}
 			alloc = append(alloc, float64(m1.TotalAlloc-m0.TotalAlloc)/(1<<20))
-			var got []string
+			var got, sums []string
 			for _, f := range res.Facts {
 				got = append(got, string(f.ID))
+				h := sha256.Sum256([]byte(f.Content))
+				sums = append(sums, hex.EncodeToString(h[:6]))
 			}
 			ids = append(ids, got)
+			hashes = append(hashes, sums)
 		}
 		emit(recallScaleMetric{N: n, Metric: mode.name + "_p50", Value: median(lat), Unit: "ms",
 			Detail: map[string]float64{"max_ms": maxOf(lat), "alloc_mb_p50": median(alloc)}})
 		for i, got := range ids {
-			emit(recallScaleMetric{N: n, Metric: mode.name + "_ids", Value: float64(i), Unit: "query", IDs: got})
+			emit(recallScaleMetric{N: n, Metric: mode.name + "_ids", Value: float64(i), Unit: "query", IDs: got, Content: hashes[i]})
 		}
 	}
 
