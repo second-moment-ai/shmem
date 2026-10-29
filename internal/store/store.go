@@ -532,6 +532,52 @@ func (w TimeWindow) msBounds() (lo, hi int64) {
 	return lo, hi
 }
 
+// RowIDsInWindow returns the rowids of facts whose timestamp falls in w, at
+// millisecond resolution (see msBounds). It reads only fact_times's ts_ms
+// index.
+func (s *FactStore) RowIDsInWindow(w TimeWindow) ([]int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.noFactTimes {
+		// Legacy read-only store: read (timestamp, rowid) from
+		// idx_facts_timestamp and filter in Go.
+		rows, err := s.db.Query(`SELECT rowid, timestamp FROM facts`)
+		if err != nil {
+			return nil, fmt.Errorf("rowids in window: %w", err)
+		}
+		defer rows.Close()
+		var rids []int64
+		for rows.Next() {
+			var rid int64
+			var ts string
+			if err := rows.Scan(&rid, &ts); err != nil {
+				return nil, fmt.Errorf("rowids in window scan: %w", err)
+			}
+			if t, err := parseTimestamp(ts); err == nil && w.Contains(t) {
+				rids = append(rids, rid)
+			}
+		}
+		return rids, rows.Err()
+	}
+
+	lo, hi := w.msBounds()
+	rows, err := s.db.Query(`SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?`, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("rowids in window: %w", err)
+	}
+	defer rows.Close()
+	var rids []int64
+	for rows.Next() {
+		var rid int64
+		if err := rows.Scan(&rid); err != nil {
+			return nil, fmt.Errorf("rowids in window scan: %w", err)
+		}
+		rids = append(rids, rid)
+	}
+	return rids, rows.Err()
+}
+
 // IDsInWindow returns the ids of facts whose timestamp falls in w, at
 // millisecond resolution (see msBounds).
 func (s *FactStore) IDsInWindow(w TimeWindow) ([]types.FactID, error) {
@@ -639,6 +685,84 @@ func (s *FactStore) LoadVectors(model string) (map[types.FactID][]float32, error
 		out[types.FactID(id)] = blobToFloat32s(blob)
 	}
 	return out, rows.Err()
+}
+
+// ForEachVector calls fn with every stored vector for model, along with its
+// fact's rowid. Rowids come from the facts primary-key index, so this reads
+// no fact content. vec is reused between calls: fn must copy what it keeps.
+func (s *FactStore) ForEachVector(model string, fn func(rowid int64, id types.FactID, vec []float32)) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`
+		SELECT f.rowid, e.fact_id, e.vec
+		FROM embeddings e JOIN facts f ON f.id = e.fact_id
+		WHERE e.model = ?`, model)
+	if err != nil {
+		return fmt.Errorf("load vectors: %w", err)
+	}
+	defer rows.Close()
+	// One decode buffer for every row, read straight from the driver's
+	// bytes: loading a store's vectors otherwise allocates each twice.
+	var buf []float32
+	for rows.Next() {
+		var rid int64
+		var id string
+		var blob sql.RawBytes
+		if err := rows.Scan(&rid, &id, &blob); err != nil {
+			return fmt.Errorf("load vectors scan: %w", err)
+		}
+		n := len(blob) / 4
+		if cap(buf) < n {
+			buf = make([]float32, n)
+		}
+		buf = buf[:n]
+		for i := range buf {
+			buf[i] = math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
+		}
+		fn(rid, types.FactID(id), buf)
+	}
+	return rows.Err()
+}
+
+// MissingVectorIDs returns the ids of facts with no stored vector for model.
+// It reads only the facts and embeddings primary-key indexes.
+func (s *FactStore) MissingVectorIDs(model string) ([]types.FactID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`
+		SELECT f.id FROM facts f
+		WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.fact_id = f.id AND e.model = ?)`, model)
+	if err != nil {
+		return nil, fmt.Errorf("missing vectors: %w", err)
+	}
+	defer rows.Close()
+	var ids []types.FactID
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("missing vectors scan: %w", err)
+		}
+		ids = append(ids, types.FactID(id))
+	}
+	return ids, rows.Err()
+}
+
+// RowID returns a fact's rowid, and whether the fact exists.
+func (s *FactStore) RowID(id types.FactID) (int64, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var rid int64
+	err := s.db.QueryRow(`SELECT rowid FROM facts WHERE id = ?`, string(id)).Scan(&rid)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("rowid: %w", err)
+	}
+	return rid, true, nil
 }
 
 // CountVectors returns how many facts have a persisted vector for the given

@@ -244,4 +244,8 @@ func TestFactTimes_ReadOnlyLegacyStore(t *testing.T) {
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("IDsInWindow on a legacy read-only store = %v, %v; want [a]", ids, err)
 	}
+	rids, err := st.RowIDsInWindow(w)
+	if err != nil || len(rids) != 1 {
+		t.Fatalf("RowIDsInWindow on a legacy read-only store = %v, %v; want a's rowid", rids, err)
+	}
 }

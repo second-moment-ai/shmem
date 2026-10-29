@@ -2,6 +2,7 @@ package index
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -41,18 +42,35 @@ func (c *countingEmbedder) Embed(texts []string) ([][]float32, error) {
 }
 
 // fakeVectorStore is an in-memory VectorStore for testing the persistence
-// contract without a real SQLite store.
+// contract without a real SQLite store. facts plays the facts table: a
+// fact's rowid is its position in it, plus one.
 type fakeVectorStore struct {
-	data map[string]map[types.FactID][]float32 // model -> id -> vec
+	facts []types.Fact
+	data  map[string]map[types.FactID][]float32 // model -> id -> vec
+	gets  int                                   // facts read through GetMany
 }
 
-func newFakeVectorStore() *fakeVectorStore {
-	return &fakeVectorStore{data: map[string]map[types.FactID][]float32{}}
+func newFakeVectorStore(facts ...types.Fact) *fakeVectorStore {
+	return &fakeVectorStore{facts: facts, data: map[string]map[types.FactID][]float32{}}
 }
-func (f *fakeVectorStore) LoadVectors(model string) (map[types.FactID][]float32, error) {
-	out := map[types.FactID][]float32{}
-	for id, v := range f.data[model] {
-		out[id] = v
+func (f *fakeVectorStore) MissingVectorIDs(model string) ([]types.FactID, error) {
+	var out []types.FactID
+	for _, fact := range f.facts {
+		if _, ok := f.data[model][fact.ID]; !ok {
+			out = append(out, fact.ID)
+		}
+	}
+	return out, nil
+}
+func (f *fakeVectorStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
+	var out []types.Fact
+	for _, id := range ids {
+		for _, fact := range f.facts {
+			if fact.ID == id {
+				out = append(out, fact)
+				f.gets++
+			}
+		}
 	}
 	return out, nil
 }
@@ -65,18 +83,35 @@ func (f *fakeVectorStore) SaveVectors(model string, vecs map[types.FactID][]floa
 	}
 	return nil
 }
+func (f *fakeVectorStore) ForEachVector(model string, fn func(int64, types.FactID, []float32)) error {
+	for id, v := range f.data[model] {
+		if rid, ok, _ := f.RowID(id); ok {
+			fn(rid, id, v)
+		}
+	}
+	return nil
+}
+func (f *fakeVectorStore) CountVectors(model string) (int, error) { return len(f.data[model]), nil }
+func (f *fakeVectorStore) RowID(id types.FactID) (int64, bool, error) {
+	for i, fact := range f.facts {
+		if fact.ID == id {
+			return int64(i + 1), true, nil
+		}
+	}
+	return 0, false, nil
+}
 func (f *fakeVectorStore) DeleteVector(model string, id types.FactID) error {
 	delete(f.data[model], id)
 	return nil
 }
 
 func TestEmbeddingIndex_PersistAcrossReload(t *testing.T) {
-	vs := newFakeVectorStore()
 	facts := []types.Fact{
 		makeEmbFact("a", "gardening tips for spring"),
 		makeEmbFact("b", "quantum physics lecture"),
 		makeEmbFact("c", "cooking pasta recipe"),
 	}
+	vs := newFakeVectorStore(facts...)
 	src := &staticFactSource{facts: facts}
 
 	emb1 := &countingEmbedder{}
@@ -97,14 +132,17 @@ func TestEmbeddingIndex_PersistAcrossReload(t *testing.T) {
 	if emb2.embedded != 0 {
 		t.Errorf("reload should re-embed 0 facts (persisted), embedded %d", emb2.embedded)
 	}
+	if vs.gets != 3 {
+		t.Errorf("reload read %d facts' content, want only the 3 the first build embedded", vs.gets)
+	}
 	if e2.Len() != 3 {
 		t.Errorf("reloaded index should have 3 vectors, got %d", e2.Len())
 	}
 }
 
 func TestEmbeddingIndex_IncrementalDelta(t *testing.T) {
-	vs := newFakeVectorStore()
 	base := []types.Fact{makeEmbFact("a", "one"), makeEmbFact("b", "two")}
+	vs := newFakeVectorStore(base...)
 
 	emb1 := &countingEmbedder{}
 	e1 := NewPersistentEmbeddingIndex(emb1, vs)
@@ -117,6 +155,7 @@ func TestEmbeddingIndex_IncrementalDelta(t *testing.T) {
 
 	// New index over base + 1 new fact: embeds ONLY the new one.
 	grown := append(append([]types.Fact{}, base...), makeEmbFact("c", "three"))
+	vs.facts = grown
 	emb2 := &countingEmbedder{}
 	e2 := NewPersistentEmbeddingIndex(emb2, vs)
 	if err := e2.BuildFrom(&staticFactSource{facts: grown}); err != nil {
@@ -131,7 +170,6 @@ func TestEmbeddingIndex_IncrementalDelta(t *testing.T) {
 }
 
 func TestEmbeddingIndex_OversizedFactSkippedNotCrash(t *testing.T) {
-	vs := newFakeVectorStore()
 	// maxLen below MaxEmbedContentBytes so even the truncated giant still
 	// exceeds the "context window" and must be skipped, not crash the build.
 	emb := &countingEmbedder{maxLen: 100}
@@ -141,6 +179,7 @@ func TestEmbeddingIndex_OversizedFactSkippedNotCrash(t *testing.T) {
 		huge,
 		makeEmbFact("b", "also short"),
 	}
+	vs := newFakeVectorStore(facts...)
 	e := NewPersistentEmbeddingIndex(emb, vs)
 	if err := e.BuildFrom(&staticFactSource{facts: facts}); err != nil {
 		t.Fatalf("build must not error on oversized fact: %v", err)
@@ -149,7 +188,108 @@ func TestEmbeddingIndex_OversizedFactSkippedNotCrash(t *testing.T) {
 	if e.Len() != 2 {
 		t.Errorf("expected 2 vectors (oversized skipped), got %d", e.Len())
 	}
-	if _, ok := e.vectors["big"]; ok {
+	if _, ok := e.pos["big"]; ok {
 		t.Error("oversized fact should have been skipped, but was indexed")
 	}
+}
+
+// failAfterEmbedder embeds normally for its first ok calls, then fails every
+// call, as an embedder that dies mid-build would.
+type failAfterEmbedder struct {
+	countingEmbedder
+	ok, calls int
+}
+
+func (f *failAfterEmbedder) Embed(texts []string) ([][]float32, error) {
+	f.calls++
+	if f.calls > f.ok {
+		return nil, fmt.Errorf("embedder gone")
+	}
+	return f.countingEmbedder.Embed(texts)
+}
+
+// A build that dies partway keeps every batch it finished, so the next one
+// embeds only the rest instead of starting over.
+func TestEmbeddingIndex_InterruptedBuildKeepsFinishedBatches(t *testing.T) {
+	var facts []types.Fact
+	for i := range 250 {
+		facts = append(facts, makeEmbFact(fmt.Sprintf("f%03d", i), fmt.Sprintf("note %d", i)))
+	}
+	vs := newFakeVectorStore(facts...)
+
+	dying := &failAfterEmbedder{ok: 2}
+	if err := NewPersistentEmbeddingIndex(dying, vs).BuildFrom(nil); err != nil {
+		t.Fatalf("build 1: %v", err)
+	}
+	if got := len(vs.data["counting"]); got != 2*embedBatchSize {
+		t.Fatalf("after dying on batch 3, store holds %d vectors, want %d", got, 2*embedBatchSize)
+	}
+
+	emb := &countingEmbedder{}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatalf("build 2: %v", err)
+	}
+	if emb.embedded != 250-2*embedBatchSize {
+		t.Errorf("second build embedded %d, want only the %d left", emb.embedded, 250-2*embedBatchSize)
+	}
+	if e.Len() != 250 {
+		t.Errorf("index has %d vectors, want 250", e.Len())
+	}
+}
+
+// Two indexes building over one store at once embed each fact once: the
+// build lock makes the second wait and find nothing missing.
+func TestEmbeddingIndex_ConcurrentBuildsEmbedOnce(t *testing.T) {
+	var facts []types.Fact
+	for i := range 300 {
+		facts = append(facts, makeEmbFact(fmt.Sprintf("f%03d", i), fmt.Sprintf("note %d", i)))
+	}
+	vs := &lockedVectorStore{fakeVectorStore: newFakeVectorStore(facts...)}
+	lock := t.TempDir() + "/embed.lock"
+
+	embs := []*countingEmbedder{{}, {}}
+	var wg sync.WaitGroup
+	for _, emb := range embs {
+		e := NewPersistentEmbeddingIndex(emb, vs)
+		e.SetBuildLock(lock)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := e.BuildFrom(nil); err != nil {
+				t.Errorf("build: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if total := embs[0].embedded + embs[1].embedded; total != 300 {
+		t.Errorf("two concurrent builds embedded %d facts in total, want 300", total)
+	}
+}
+
+// lockedVectorStore serializes the fake's map access, as SQLite would.
+type lockedVectorStore struct {
+	mu sync.Mutex
+	*fakeVectorStore
+}
+
+func (l *lockedVectorStore) MissingVectorIDs(m string) ([]types.FactID, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fakeVectorStore.MissingVectorIDs(m)
+}
+func (l *lockedVectorStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fakeVectorStore.GetMany(ids)
+}
+func (l *lockedVectorStore) SaveVectors(m string, v map[types.FactID][]float32) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fakeVectorStore.SaveVectors(m, v)
+}
+func (l *lockedVectorStore) ForEachVector(m string, fn func(int64, types.FactID, []float32)) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fakeVectorStore.ForEachVector(m, fn)
 }
