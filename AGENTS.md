@@ -72,9 +72,16 @@ The automated Claude review (`claude[bot]`) runs as a CI check and posts
 review and its inline comments once
 (`gh api repos/second-moment-ai/shmem/pulls/<n>/reviews` and
 `.../pulls/<n>/comments`) and respond: fix legitimate findings and push, and
-answer comments you disagree with, giving your reasoning. A PR is ready to
-merge when CI is green and the review is addressed. **The user merges PRs**,
-after reviewing them.
+answer comments you disagree with, giving your reasoning.
+
+Also read the PR's CodeQL alerts:
+`gh api "repos/second-moment-ai/shmem/code-scanning/alerts?ref=refs/pull/<n>/head&state=open"`.
+The CodeQL check passes with medium-severity alerts open, so a green check
+doesn't mean there are none. Fix real ones; for a false positive, say why in
+a PR comment so the user can dismiss it.
+
+A PR is ready to merge when CI is green, the review is addressed and no new
+CodeQL alert is unexplained. **The user merges PRs**, after reviewing them.
 
 **Re-ground the user after background work.** A turn started by a background
 notification (CI finishing, a review landing, any task you launched) wasn't
