@@ -77,14 +77,15 @@ func openHosted(local *db.MemoryDB, remoteName string, dial bool) (*SyncedMemory
 	}
 
 	var remote *remotedb.RemoteMemoryDB
+	var dialErr error
 	if dial {
 		// Tight connect budget — hooks run synchronously.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		remote, _ = remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
+		remote, dialErr = remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
 	}
 
-	synced, err := New(Config{Local: local, Remote: remote, Queue: queue, State: state, Account: state.Account})
+	synced, err := New(Config{Local: local, Remote: remote, Queue: queue, State: state, Account: state.Account, DialErr: dialErr})
 	if err != nil {
 		if remote != nil {
 			remote.Close()
