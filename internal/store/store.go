@@ -61,6 +61,12 @@ type FactStore struct {
 	// database could not be written. Reads work normally; writes will fail
 	// at the point they are attempted, with SQLite's own error.
 	readOnly bool
+
+	// noFactTimes records that fact_times is missing, which happens only on
+	// a store too old to have it that was opened read-only, so its
+	// migration never ran. Windowed reads then fall back to scanning
+	// timestamps in Go.
+	noFactTimes bool
 }
 
 // ReadOnly reports whether this store was opened against a database the
@@ -337,7 +343,9 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		return &FactStore{db: ro, path: dir, readOnly: true}, nil
+		var hasTimes int
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -432,8 +440,17 @@ func createTables(db *sql.DB) error {
 // every format parseTimestamp accepts. Idempotent; the backfill runs only
 // when the table is first created.
 func migrateFactTimes(db *sql.DB) error {
+	// One transaction, so the table never commits without its backfill: the
+	// backfill runs only when the table is new, and a table left empty by an
+	// interrupted first open would never be filled.
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("migrate fact_times: begin: %w", err)
+	}
+	defer tx.Rollback()
+
 	var existed int
-	if err := db.QueryRow(
+	if err := tx.QueryRow(
 		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
 	).Scan(&existed); err != nil {
 		return fmt.Errorf("migrate fact_times: probe: %w", err)
@@ -460,14 +477,20 @@ func migrateFactTimes(db *sql.DB) error {
 		END`,
 	}
 	if existed == 0 {
+		// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
+		// timestamp sits after content in each row, so a table scan would
+		// read every fact's content to reach it.
 		stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
 			SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
 			WHERE unixepoch(timestamp) IS NOT NULL`)
 	}
 	for _, stmt := range stmts {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate fact_times: %w", err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("migrate fact_times: commit: %w", err)
 	}
 	return nil
 }
@@ -493,17 +516,18 @@ func (w TimeWindow) Contains(ts time.Time) bool {
 	return true
 }
 
-// msBounds returns the window as inclusive fact_times.ts_ms bounds. They are
-// a superset at millisecond resolution: fact_times truncates to the
-// millisecond, so a fact a few nanoseconds outside the window can pass. Callers
-// that need the exact window recheck with Contains.
+// msBounds returns the window as inclusive fact_times.ts_ms bounds, widened
+// by a millisecond each way so they are a superset of it: SQLite rounds a
+// timestamp to the nearest millisecond while UnixMilli truncates, so the two
+// can disagree by one. Facts just outside the window can pass; callers that
+// need the exact window recheck with Contains.
 func (w TimeWindow) msBounds() (lo, hi int64) {
 	lo, hi = math.MinInt64, math.MaxInt64
 	if !w.Since.IsZero() {
-		lo = w.Since.UnixMilli()
+		lo = w.Since.UnixMilli() - 1
 	}
 	if !w.Before.IsZero() {
-		hi = w.Before.UnixMilli()
+		hi = w.Before.UnixMilli() + 1
 	}
 	return lo, hi
 }
@@ -511,6 +535,19 @@ func (w TimeWindow) msBounds() (lo, hi int64) {
 // IDsInWindow returns the ids of facts whose timestamp falls in w, at
 // millisecond resolution (see msBounds).
 func (s *FactStore) IDsInWindow(w TimeWindow) ([]types.FactID, error) {
+	if s.noFactTimes {
+		ids, stamps, err := s.AllTimestamps()
+		if err != nil {
+			return nil, err
+		}
+		var out []types.FactID
+		for i, ts := range stamps {
+			if w.Contains(ts) {
+				out = append(out, ids[i])
+			}
+		}
+		return out, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -746,6 +783,11 @@ func (s *FactStore) KeywordSearch(match string, limit int) ([]KeywordHit, error)
 func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]KeywordHit, error) {
 	if match == "" {
 		return nil, nil
+	}
+	if !w.IsZero() && s.noFactTimes {
+		// No fact_times to filter by: search unwindowed and as wide as the
+		// default allows, and let the caller's exact filter apply the window.
+		w, limit = TimeWindow{}, 0
 	}
 	if limit <= 0 {
 		limit = 1000

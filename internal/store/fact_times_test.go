@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -25,8 +26,9 @@ func factTimeMs(t *testing.T, s *FactStore, id string) (int64, bool) {
 	return ms, true
 }
 
-// fact_times must hold exactly what Go's UnixMilli gives for every timestamp
-// shape parseTimestamp accepts, whatever the offset or precision.
+// fact_times must agree with Go's UnixMilli to within the one millisecond
+// SQLite's rounding allows (it rounds to the nearest millisecond, UnixMilli
+// truncates), for every timestamp shape parseTimestamp accepts.
 func TestFactTimes_MatchesGoMilliseconds(t *testing.T) {
 	s, err := Open(tempDir(t))
 	if err != nil {
@@ -39,6 +41,7 @@ func TestFactTimes_MatchesGoMilliseconds(t *testing.T) {
 		"utc-whole":   time.Date(2026, 3, 1, 12, 0, 5, 0, time.UTC),
 		"east-offset": time.Date(2026, 3, 1, 21, 0, 5, 500000000, time.FixedZone("east", 9*3600)),
 		"west-nines":  time.Date(2026, 3, 1, 7, 0, 5, 999999999, time.FixedZone("west", -5*3600)),
+		"rounds-up":   time.Date(2026, 3, 1, 12, 0, 5, 500600000, time.UTC),
 	}
 	for id, ts := range stamps {
 		addFactAt(t, s, id, "note", ts)
@@ -57,8 +60,8 @@ func TestFactTimes_MatchesGoMilliseconds(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: no fact_times row", id)
 		}
-		if got != ts.UnixMilli() {
-			t.Errorf("%s: ts_ms = %d, want %d", id, got, ts.UnixMilli())
+		if d := got - ts.UnixMilli(); d < 0 || d > 1 {
+			t.Errorf("%s: ts_ms = %d, want %d or one more", id, got, ts.UnixMilli())
 		}
 	}
 }
@@ -181,5 +184,64 @@ func TestKeywordSearchIn_WindowIsNotARowidConstraint(t *testing.T) {
 		if strings.Contains(detail, "facts_fts") && strings.Contains(detail, ":=") {
 			t.Fatalf("FTS5 scan takes a rowid constraint: %q", detail)
 		}
+	}
+}
+
+// A fact in the window's last millisecond is found even when SQLite rounds
+// its timestamp up past the bound's truncated millisecond.
+func TestKeywordSearchIn_WindowEdgeMillisecond(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ts := time.Date(2026, 3, 1, 12, 0, 5, 500600000, time.UTC) // ts_ms rounds to ...501
+	addFactAt(t, s, "edge", "parquet", ts)
+	w := TimeWindow{Before: ts.Add(300 * time.Microsecond)} // UnixMilli ...500
+	hits, err := s.KeywordSearchIn(`"parquet"`, 10, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("windowed search missed the in-window fact at the edge: %+v", hits)
+	}
+}
+
+// A store too old to have fact_times, opened read-only, never runs the
+// migration. Windowed reads must still find its facts.
+func TestFactTimes_ReadOnlyLegacyStore(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	ts := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	dir := makeReadOnlyStore(t, func(st *FactStore) {
+		addFactAt(t, st, "a", "parquet rollout", ts)
+		for _, stmt := range []string{
+			`DROP TRIGGER fact_times_ai`, `DROP TRIGGER fact_times_ad`,
+			`DROP TRIGGER fact_times_au`, `DROP TABLE fact_times`,
+		} {
+			if _, err := st.db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if !st.ReadOnly() {
+		t.Fatal("store should be read-only")
+	}
+
+	w := TimeWindow{Since: ts.Add(-time.Hour)}
+	hits, err := st.KeywordSearchIn(`"parquet"`, 10, w)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("windowed keyword search on a legacy read-only store = %+v, %v; want the fact", hits, err)
+	}
+	ids, err := st.IDsInWindow(w)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("IDsInWindow on a legacy read-only store = %v, %v; want [a]", ids, err)
 	}
 }
