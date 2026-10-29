@@ -37,6 +37,11 @@ type Provider interface {
 // returning an error: a token for an organization this server doesn't
 // serve, say, or one whose holder has since lost access. Logout doesn't
 // consult it, so a refused token can still end its session.
+//
+// An error is a refusal, answered 401, unless it wraps
+// serverauth.ErrUnavailable: a check that could not complete (a lookup
+// at the identity provider failed, say) must wrap it, so the request
+// is answered 503 and the client is not told to sign in again.
 type TokenChecker interface {
 	CheckToken(c Claims) error
 }

@@ -219,7 +219,9 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 		if err != nil {
 			return serverauth.Identity{}, fmt.Errorf("%w: claims: %v", serverauth.ErrInvalidToken, err)
 		}
-		if err := tc.CheckToken(c); err != nil {
+		if err := tc.CheckToken(c); errors.Is(err, serverauth.ErrUnavailable) {
+			return serverauth.Identity{}, fmt.Errorf("oidc: check token for sub %s: %w", tok.Subject, err)
+		} else if err != nil {
 			return serverauth.Identity{}, fmt.Errorf("%w: sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 		}
 	}
@@ -233,6 +235,10 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 	}
 	id, err := v.accounts.Resolve(ctx, email)
 	if err != nil {
+		// The token is good; the server failed to map it to an account.
+		if !errors.Is(err, serverauth.ErrInvalidToken) && !errors.Is(err, serverauth.ErrUnavailable) {
+			err = fmt.Errorf("%w: %w", serverauth.ErrUnavailable, err)
+		}
 		return serverauth.Identity{}, fmt.Errorf("oidc: resolve account for sub %s: %w", tok.Subject, err)
 	}
 	return id, nil
@@ -395,12 +401,16 @@ func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (st
 		return email, nil
 	}
 	ui, err := v.provider.UserInfo(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: raw, TokenType: "Bearer"}))
-	if err != nil {
-		return "", fmt.Errorf("oidc: userinfo for sub %s: %w", tok.Subject, err)
+	if errors.As(err, new(*url.Error)) {
+		// The issuer couldn't be reached. go-oidc returns the HTTP
+		// client's error as is; any answer it got is a refusal below.
+		return "", fmt.Errorf("%w: userinfo for sub %s: %w", serverauth.ErrUnavailable, tok.Subject, err)
+	} else if err != nil {
+		return "", fmt.Errorf("%w: userinfo for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 	}
 	var uiClaims emailClaims
 	if err := ui.Claims(&uiClaims); err != nil {
-		return "", fmt.Errorf("oidc: userinfo claims for sub %s: %w", tok.Subject, err)
+		return "", fmt.Errorf("%w: userinfo claims for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 	}
 	email, err := uiClaims.check()
 	if err != nil {
