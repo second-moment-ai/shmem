@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -27,13 +28,27 @@ func newInsightCache() *insightCache {
 	return &insightCache{root: root}
 }
 
-func (c *insightCache) path(project, section string, days int) string {
-	return filepath.Join(c.root, project, fmt.Sprintf("%s-%d.json", section, days))
+// path returns where an insight is cached, or false when project isn't a
+// valid project name. project comes from the request body, so it must
+// not be able to name a file outside the cache.
+func (c *insightCache) path(project, section string, days int) (string, bool) {
+	if project != "" && projects.ValidateProjectName(project) != nil {
+		return "", false
+	}
+	p := filepath.Join(c.root, project, fmt.Sprintf("%s-%d.json", section, days))
+	if !strings.HasPrefix(p, c.root+string(filepath.Separator)) {
+		return "", false
+	}
+	return p, true
 }
 
 // Get returns a cached insight if it exists and is within the TTL.
 func (c *insightCache) Get(project, section string, days int, ttl time.Duration) (*cachedInsight, bool) {
-	data, err := os.ReadFile(c.path(project, section, days))
+	p, ok := c.path(project, section, days)
+	if !ok {
+		return nil, false
+	}
+	data, err := os.ReadFile(p)
 	if err != nil {
 		return nil, false
 	}
@@ -53,7 +68,10 @@ func (c *insightCache) Get(project, section string, days int, ttl time.Duration)
 
 // Set writes a cached insight to disk.
 func (c *insightCache) Set(project, section string, days int, ci cachedInsight) error {
-	p := c.path(project, section, days)
+	p, ok := c.path(project, section, days)
+	if !ok {
+		return fmt.Errorf("insight cache: invalid project name %q", project)
+	}
 	os.MkdirAll(filepath.Dir(p), 0700)
 	data, err := json.Marshal(ci)
 	if err != nil {
