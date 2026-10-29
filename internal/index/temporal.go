@@ -21,6 +21,7 @@ type TemporalIndex struct {
 	facts     []timedFact          // sorted by timestamp (when clean)
 	positions map[types.FactID]int // fact_id -> position in sorted slice
 	dirty     bool                 // whether facts need re-sorting
+	sortMu    sync.Mutex           // serializes the lazy re-sort between concurrent readers
 
 	built     atomic.Bool // true once BuildFrom (or Rebuild) has populated state
 	buildOnce sync.Once   // ensures BuildFrom runs exactly once per index instance
@@ -99,7 +100,14 @@ func (t *TemporalIndex) Remove(factID types.FactID) {
 }
 
 // ensureSorted sorts the facts and rebuilds the position index if dirty.
+//
+// Readers run concurrently (the db package holds only its read lock), and
+// any of them may be the one to find the index dirty after a write, so the
+// sort itself is serialized. Add and Remove run under the db write lock,
+// never alongside a reader.
 func (t *TemporalIndex) ensureSorted() {
+	t.sortMu.Lock()
+	defer t.sortMu.Unlock()
 	if !t.dirty {
 		return
 	}
@@ -168,6 +176,17 @@ func (t *TemporalIndex) GetContext(anchorID types.FactID, window int) []types.Fa
 		result = append(result, tf.FactID)
 	}
 	return result
+}
+
+// Timestamp returns the indexed timestamp of a fact, and whether the fact is
+// in the index.
+func (t *TemporalIndex) Timestamp(factID types.FactID) (time.Time, bool) {
+	t.ensureSorted()
+	pos, ok := t.positions[factID]
+	if !ok {
+		return time.Time{}, false
+	}
+	return t.facts[pos].Timestamp, true
 }
 
 // Rebuild rebuilds the index from scratch with the given facts. Marks the

@@ -810,16 +810,28 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		timeOpts = opts[0]
 	}
 	if !timeOpts.Since.IsZero() || !timeOpts.Before.IsZero() {
+		// The filter only needs timestamps. A time filter lifts the per-index
+		// candidate limit, so rankedList can hold most of the store; loading
+		// each candidate's full fact to read its timestamp cost one SQLite
+		// read and one content allocation per candidate.
+		ids := make([]types.FactID, len(rankedList))
+		for i, r := range rankedList {
+			ids[i] = r.factID
+		}
+		stamps, err := db.timestampsOf(ids)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
 		filtered := rankedList[:0]
 		for _, r := range rankedList {
-			f, err := db.Store.Get(r.factID)
-			if err != nil || f == nil {
+			ts, ok := stamps[r.factID]
+			if !ok {
 				continue
 			}
-			if !timeOpts.Since.IsZero() && f.Timestamp.Before(timeOpts.Since) {
+			if !timeOpts.Since.IsZero() && ts.Before(timeOpts.Since) {
 				continue
 			}
-			if !timeOpts.Before.IsZero() && f.Timestamp.After(timeOpts.Before) {
+			if !timeOpts.Before.IsZero() && ts.After(timeOpts.Before) {
 				continue
 			}
 			filtered = append(filtered, r)
@@ -1004,6 +1016,35 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	// a later build sees every fact written between Open and the first read.
 
 	return db, nil
+}
+
+// timestampsOf returns the timestamp of each id that exists. The temporal
+// index already holds every fact's timestamp in memory once built; ids it
+// does not know (or every id, when it is disabled) are read from SQLite
+// without their content. Deleted facts are absent from the result.
+func (db *MemoryDB) timestampsOf(ids []types.FactID) (map[types.FactID]time.Time, error) {
+	out := make(map[types.FactID]time.Time, len(ids))
+	missing := ids
+	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
+		missing = nil
+		for _, id := range ids {
+			if ts, ok := db.temporalIndex.Timestamp(id); ok {
+				out[id] = ts
+			} else {
+				missing = append(missing, id)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		stored, err := db.Store.Timestamps(missing)
+		if err != nil {
+			return nil, err
+		}
+		for id, ts := range stored {
+			out[id] = ts
+		}
+	}
+	return out, nil
 }
 
 // ensureIndexesBuilt hydrates the keyword and temporal indexes from SQLite if
