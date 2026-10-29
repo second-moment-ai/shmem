@@ -292,3 +292,27 @@ func TestTemporalIndex_BuildFromRunsOnce(t *testing.T) {
 		t.Errorf("expected BuildFrom to run only once (Len=1), got Len=%d", idx.Len())
 	}
 }
+
+func TestTemporalIndex_QueryWindowAndTimestamp(t *testing.T) {
+	idx := NewTemporalIndex()
+	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"f1", "f2", "f3", "f4", "f5"} {
+		idx.Add(makeFact(id, base.Add(time.Duration(i)*time.Hour)))
+	}
+
+	// Inclusive at both ends; most recent first; limit applies in-window.
+	got := idx.QueryWindow(2, base.Add(1*time.Hour), base.Add(3*time.Hour))
+	if len(got) != 2 || got[0].FactID != "f4" || got[1].FactID != "f3" {
+		t.Fatalf("QueryWindow(2, f2..f4) = %+v, want [f4 f3]", got)
+	}
+	if got := idx.QueryWindow(0, base.Add(10*time.Hour), time.Time{}); got != nil {
+		t.Fatalf("window past every fact = %+v, want nil", got)
+	}
+
+	if ts, ok := idx.Timestamp("f3"); !ok || !ts.Equal(base.Add(2*time.Hour)) {
+		t.Fatalf("Timestamp(f3) = %v, %v", ts, ok)
+	}
+	if _, ok := idx.Timestamp("nope"); ok {
+		t.Fatal("Timestamp of an unknown fact reported ok")
+	}
+}

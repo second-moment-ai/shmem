@@ -121,3 +121,28 @@ func TestCosine32(t *testing.T) {
 		t.Error("nil vectors should return 0")
 	}
 }
+
+func TestEmbeddingIndex_QueryWhereRestrictsBeforeLimit(t *testing.T) {
+	e := NewEmbeddingIndex(&llm.MockEmbedder{})
+	if err := e.BuildFrom(&staticFactSource{facts: []types.Fact{
+		makeEmbFact("a", "golang channels"),
+		makeEmbFact("b", "golang goroutines channels"),
+		makeEmbFact("c", "python machine learning"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	all := e.Query("golang channels", 0)
+	got := e.QueryWhere("golang channels", 1, func(id types.FactID) bool { return id == "c" })
+	if len(got) > 1 || (len(got) == 1 && got[0].FactID != "c") {
+		t.Fatalf("QueryWhere(keep c) = %+v, want only c", got)
+	}
+	inAll := false
+	for _, r := range all {
+		if r.FactID == "c" {
+			inAll = true
+		}
+	}
+	if inAll && len(got) != 1 {
+		t.Fatalf("c scores in the unrestricted query but QueryWhere dropped it: %+v", got)
+	}
+}

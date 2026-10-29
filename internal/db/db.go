@@ -535,16 +535,16 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// head dominate whatever the other indexes think.
 	indexRankings := make(map[string][]types.FactID)
 
-	// When a time filter is active we must not let the per-index top-N
-	// truncate before the filter runs — otherwise low-IDF queries (terms
-	// present in nearly all facts) get tie-broken by fact ID and the
-	// resulting candidate set has no meaningful overlap with the time
-	// window. Pass an unlimited index lookup in that case; the time filter
-	// and final maxFacts truncation below clamp the result.
 	var recallOpts RecallOptions
 	if len(opts) > 0 {
 		recallOpts = opts[0]
 	}
+	// A time window is applied inside each index, before its top-N cut, so
+	// every index contributes its best in-window candidates. Cutting first
+	// and filtering after would leave low-IDF queries (terms in nearly
+	// every fact, tie-broken by fact ID) with no in-window candidates at
+	// all. The exact filter further down still runs as the final word.
+	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before}
 
 	indexLimit := maxFacts * 2
 	// A read-time down-weighter needs a wider candidate pool than the final
@@ -557,12 +557,6 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 		if pool > indexLimit {
 			indexLimit = pool
-		}
-	}
-	for _, o := range opts {
-		if !o.Since.IsZero() || !o.Before.IsZero() {
-			indexLimit = 0
-			break
 		}
 	}
 
@@ -582,7 +576,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// almost every real store, and for every question in the benchmark.
 	var fallbackScored bool
 	if db.keywordIndex != nil {
-		kwResults := db.keywordIndex.Query(query, perIndexLimit)
+		kwResults := db.keywordIndex.Query(query, perIndexLimit, window)
 		if len(kwResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(kwResults))
 			order := make([]types.FactID, 0, len(kwResults))
@@ -617,7 +611,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// Below the threshold it still does its real job further down — temporal
 	// EXPANSION around the top anchors — which is a different mechanism.
 	if !fullScan && db.temporalIndex != nil && classifyTemporalRegex(query) != "" {
-		tempResults := db.temporalIndex.Query(query, perIndexLimit)
+		tempResults := db.temporalIndex.QueryWindow(perIndexLimit, window.Since, window.Before)
 		if len(tempResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(tempResults))
 			order := make([]types.FactID, 0, len(tempResults))
@@ -631,7 +625,14 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	if db.embeddingIndex != nil {
-		embResults := db.embeddingIndex.Query(query, perIndexLimit)
+		var keep func(types.FactID) bool
+		if !window.IsZero() {
+			keep, err = db.inWindow(window)
+			if err != nil {
+				return types.RecallResult{Query: query}, err
+			}
+		}
+		embResults := db.embeddingIndex.QueryWhere(query, perIndexLimit, keep)
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
 			order := make([]types.FactID, 0, len(embResults))
@@ -804,16 +805,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 	}
 
-	// Apply time filters (since/before)
-	var timeOpts RecallOptions
-	if len(opts) > 0 {
-		timeOpts = opts[0]
-	}
-	if !timeOpts.Since.IsZero() || !timeOpts.Before.IsZero() {
-		// The filter only needs timestamps. A time filter lifts the per-index
-		// candidate limit, so rankedList can hold most of the store; loading
-		// each candidate's full fact to read its timestamp cost one SQLite
-		// read and one content allocation per candidate.
+	// Exact time filter. The indexes already applied the window, but at
+	// millisecond resolution, and temporal expansion and the full-scan floor
+	// add facts from outside it.
+	if !window.IsZero() {
 		ids := make([]types.FactID, len(rankedList))
 		for i, r := range rankedList {
 			ids[i] = r.factID
@@ -824,17 +819,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 		filtered := rankedList[:0]
 		for _, r := range rankedList {
-			ts, ok := stamps[r.factID]
-			if !ok {
-				continue
+			if ts, ok := stamps[r.factID]; ok && window.Contains(ts) {
+				filtered = append(filtered, r)
 			}
-			if !timeOpts.Since.IsZero() && ts.Before(timeOpts.Since) {
-				continue
-			}
-			if !timeOpts.Before.IsZero() && ts.After(timeOpts.Before) {
-				continue
-			}
-			filtered = append(filtered, r)
 		}
 		rankedList = filtered
 	}
@@ -1016,6 +1003,31 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	// a later build sees every fact written between Open and the first read.
 
 	return db, nil
+}
+
+// inWindow returns a predicate for facts timestamped within w, for an index
+// that can't apply the window itself. It reads the temporal index when
+// built; otherwise it loads the window's ids from SQLite, which is exact
+// only to the millisecond, so callers still apply the exact filter.
+func (db *MemoryDB) inWindow(w store.TimeWindow) (func(types.FactID) bool, error) {
+	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
+		return func(id types.FactID) bool {
+			ts, ok := db.temporalIndex.Timestamp(id)
+			return ok && w.Contains(ts)
+		}, nil
+	}
+	ids, err := db.Store.IDsInWindow(w)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[types.FactID]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return func(id types.FactID) bool {
+		_, ok := set[id]
+		return ok
+	}, nil
 }
 
 // timestampsOf returns the timestamp of each id that exists. The temporal
