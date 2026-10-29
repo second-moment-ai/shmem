@@ -267,7 +267,13 @@ func TestRecallScaleMeasure(t *testing.T) {
 	}
 
 	// Another process writes; the cached handle notices on its next Get and
-	// the next recall pays whatever a reload costs.
+	// the next recall pays whatever a reload costs. The same query is timed
+	// warm first, so the reload's own cost is the difference.
+	start = time.Now()
+	if _, err := mdb.Recall(queries[1], 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	warm := time.Since(start)
 	other, err := store.Open(dir + "/facts")
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +290,9 @@ func TestRecallScaleMeasure(t *testing.T) {
 	if _, err := mdb.Recall(queries[1], 10, 0); err != nil {
 		t.Fatal(err)
 	}
-	emit(recallScaleMetric{N: n, Metric: "recall_after_external_write", Value: ms(time.Since(start)), Unit: "ms"})
+	after := time.Since(start)
+	emit(recallScaleMetric{N: n, Metric: "recall_after_external_write", Value: ms(after), Unit: "ms"})
+	emit(recallScaleMetric{N: n, Metric: "reload_overhead", Value: ms(after - warm), Unit: "ms"})
 	emit(recallScaleMetric{N: n, Metric: "rss_peak", Value: peakRSSMB(), Unit: "MB"})
 }
 
