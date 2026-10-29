@@ -885,7 +885,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		tokensUsed = used
 	} else {
 		// Traditional max_facts selection
-		topIDs := make([]types.FactID, 0, min(maxFacts, len(rankedList)))
+		var topIDs []types.FactID
 		for i, r := range rankedList {
 			if i >= maxFacts {
 				break

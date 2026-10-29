@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,14 +30,17 @@ func newInsightCache() *insightCache {
 	return &insightCache{root: root}
 }
 
-// path returns where an insight is cached, or false when project isn't a
-// valid project name. project comes from the request body, so it must
-// not be able to name a file outside the cache.
+// path returns where an insight is cached. project comes from the request
+// body and can be any stored tag, so a tag that isn't a valid project name
+// gets a hashed directory instead ("_" can't start a valid name, so the two
+// never collide); "" and valid names keep their plain directories.
 func (c *insightCache) path(project, section string, days int) (string, bool) {
+	dir := project
 	if project != "" && projects.ValidateProjectName(project) != nil {
-		return "", false
+		sum := sha256.Sum256([]byte(project))
+		dir = "_" + hex.EncodeToString(sum[:])
 	}
-	p := filepath.Join(c.root, project, fmt.Sprintf("%s-%d.json", section, days))
+	p := filepath.Join(c.root, dir, fmt.Sprintf("%s-%d.json", section, days))
 	if !strings.HasPrefix(p, c.root+string(filepath.Separator)) {
 		return "", false
 	}
