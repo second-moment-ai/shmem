@@ -1,10 +1,13 @@
 package dashboard
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -27,13 +30,30 @@ func newInsightCache() *insightCache {
 	return &insightCache{root: root}
 }
 
-func (c *insightCache) path(project, section string, days int) string {
-	return filepath.Join(c.root, project, fmt.Sprintf("%s-%d.json", section, days))
+// path returns where an insight is cached. project comes from the request
+// body and can be any stored tag, so a tag that isn't a valid project name
+// gets a hashed directory instead ("_" can't start a valid name, so the two
+// never collide); "" and valid names keep their plain directories.
+func (c *insightCache) path(project, section string, days int) (string, bool) {
+	dir := project
+	if project != "" && projects.ValidateProjectName(project) != nil {
+		sum := sha256.Sum256([]byte(project))
+		dir = "_" + hex.EncodeToString(sum[:])
+	}
+	p := filepath.Join(c.root, dir, fmt.Sprintf("%s-%d.json", section, days))
+	if !strings.HasPrefix(p, c.root+string(filepath.Separator)) {
+		return "", false
+	}
+	return p, true
 }
 
 // Get returns a cached insight if it exists and is within the TTL.
 func (c *insightCache) Get(project, section string, days int, ttl time.Duration) (*cachedInsight, bool) {
-	data, err := os.ReadFile(c.path(project, section, days))
+	p, ok := c.path(project, section, days)
+	if !ok {
+		return nil, false
+	}
+	data, err := os.ReadFile(p)
 	if err != nil {
 		return nil, false
 	}
@@ -53,7 +73,10 @@ func (c *insightCache) Get(project, section string, days int, ttl time.Duration)
 
 // Set writes a cached insight to disk.
 func (c *insightCache) Set(project, section string, days int, ci cachedInsight) error {
-	p := c.path(project, section, days)
+	p, ok := c.path(project, section, days)
+	if !ok {
+		return fmt.Errorf("insight cache: invalid project name %q", project)
+	}
 	os.MkdirAll(filepath.Dir(p), 0700)
 	data, err := json.Marshal(ci)
 	if err != nil {
