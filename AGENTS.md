@@ -74,11 +74,10 @@ review and its inline comments once
 `.../pulls/<n>/comments`) and respond: fix legitimate findings and push, and
 answer comments you disagree with, giving your reasoning.
 
-Also read the PR's CodeQL alerts:
-`gh api "repos/second-moment-ai/shmem/code-scanning/alerts?ref=refs/pull/<n>/head&state=open"`.
-The CodeQL check passes with medium-severity alerts open, so a green check
-doesn't mean there are none. Fix real ones; for a false positive, say why in
-a PR comment so the user can dismiss it.
+The same comments list holds CodeQL's: each alert the PR introduces is an
+inline comment from `github-advanced-security[bot]`. Read those too, since
+the CodeQL check passes with medium-severity alerts open. Fix real ones; for
+a false positive, reply saying why so the user can dismiss it.
 
 A PR is ready to merge when CI is green, the review is addressed and no new
 CodeQL alert is unexplained. **The user merges PRs**, after reviewing them.
