@@ -157,11 +157,11 @@ type MemoryStats struct {
 	TemporalIndexSize  int                  `json:"temporal_index_size"`
 	EmbeddingIndexSize int                  `json:"embedding_index_size"`
 
-	// A size of 0 is ambiguous on its own: the temporal index is built
-	// lazily on first recall, so a fresh process reports 0 for an index
-	// that is merely unbuilt, and both indexes report 0 when disabled.
-	// Beta users read that as data loss. These let callers render the
-	// difference. Deliberately not serialized — the JSON shape of this
+	// A size of 0 is ambiguous on its own: an index reports 0 when it is
+	// disabled as well as when it is empty. Beta users read that as data
+	// loss. These let callers render the difference. (The temporal index
+	// now lives in SQLite and is always built; TemporalIndexBuilt stays for
+	// callers that check it.) Deliberately not serialized — the JSON shape of this
 	// struct is a stable surface and this is a presentation concern.
 	TemporalIndexEnabled  bool `json:"-"`
 	TemporalIndexBuilt    bool `json:"-"`
@@ -176,7 +176,6 @@ type MemoryDB struct {
 
 	Store          *store.FactStore
 	keywordIndex   keywordIndexer
-	temporalIndex  *index.TemporalIndex
 	embeddingIndex *index.EmbeddingIndex
 
 	mu    sync.RWMutex
@@ -211,12 +210,8 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		// index it replaces.
 		db.keywordIndex = newFTSKeywordIndex(factStore, 2.0)
 	}
-	if config.EnableTemporalIndex {
-		db.temporalIndex = index.NewTemporalIndex()
-	}
 
-	// Embedding index is opt-in via SHMEM_EMBED_MODEL. Lazy-built like the
-	// keyword/temporal indexes — no cost for write-only processes (hooks):
+	// Embedding index is opt-in via SHMEM_EMBED_MODEL. Lazy-built — no cost for write-only processes (hooks):
 	// Insert only embeds once the index is built, and building happens on
 	// first recall, so `shmem add` never loads a model. Measured at 200
 	// inserts: 28.1ms with embedding off, 25.3ms with it on.
@@ -289,16 +284,13 @@ func (db *MemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
 		return "", fmt.Errorf("store add: %w", err)
 	}
 
-	// Lazy indexes: only forward to the keyword/temporal indexes if they've
+	// Lazy indexes: only forward to the in-process indexes if they've
 	// already been built in this process. If they haven't, SQLite remains the
 	// source of truth — the next ensureIndexesBuilt() will pick up this fact
 	// from the store. This is what makes db.Open() O(1) for write-only
 	// processes (CLI hooks).
 	if db.keywordIndex != nil && db.keywordIndex.IsBuilt() {
 		db.keywordIndex.Add(fact)
-	}
-	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
-		db.temporalIndex.Add(fact)
 	}
 	if db.embeddingIndex != nil && db.embeddingIndex.IsBuilt() {
 		db.embeddingIndex.Add(fact)
@@ -349,7 +341,6 @@ func (db *MemoryDB) InsertBatch(items []types.Fact) ([]types.FactID, error) {
 	// Hoist IsBuilt() checks out of the per-fact loop — the build state
 	// can't change while we hold db.mu.
 	kwBuilt := db.keywordIndex != nil && db.keywordIndex.IsBuilt()
-	tmpBuilt := db.temporalIndex != nil && db.temporalIndex.IsBuilt()
 	embBuilt := db.embeddingIndex != nil && db.embeddingIndex.IsBuilt()
 
 	ids := make([]types.FactID, len(items))
@@ -357,9 +348,6 @@ func (db *MemoryDB) InsertBatch(items []types.Fact) ([]types.FactID, error) {
 		ids[i] = fact.ID
 		if kwBuilt {
 			db.keywordIndex.Add(fact)
-		}
-		if tmpBuilt {
-			db.temporalIndex.Add(fact)
 		}
 		if embBuilt {
 			db.embeddingIndex.Add(fact)
@@ -460,9 +448,6 @@ func (db *MemoryDB) Delete(factID types.FactID) (bool, error) {
 	if db.keywordIndex != nil && db.keywordIndex.IsBuilt() {
 		db.keywordIndex.Remove(factID)
 	}
-	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
-		db.temporalIndex.Remove(factID)
-	}
 	if db.embeddingIndex != nil && db.embeddingIndex.IsBuilt() {
 		db.embeddingIndex.Remove(factID)
 	}
@@ -515,7 +500,7 @@ const windowCandidatePool = 1000
 
 // Recall queries all indexes and merges results.
 func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...RecallOptions) (types.RecallResult, error) {
-	// Hydrate the keyword/temporal indexes from SQLite on first use. Done
+	// Hydrate the in-process indexes from SQLite on first use. Done
 	// outside the main RLock because the build mutates index maps; the
 	// sync.Once inside each index makes concurrent first-callers serialize on
 	// the build (not on db.mu) and provides happens-before for subsequent
@@ -619,23 +604,25 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		fallbackScored = true
 	}
 
-	// The temporal index contributes candidates only above the full-scan
-	// threshold, as it always has. Adding it to the full-scan path was tried
+	// Recency contributes candidates only above the full-scan threshold, as
+	// it always has. Adding it to the full-scan path was tried
 	// and measured: it ranks by recency, which is close to orthogonal to
 	// relevance here, and cost ~2 points of session recall@5 on LongMemEval.
 	// Below the threshold it still does its real job further down — temporal
 	// EXPANSION around the top anchors — which is a different mechanism.
-	if !fullScan && db.temporalIndex != nil && classifyTemporalRegex(query) != "" {
-		tempResults := db.temporalIndex.QueryWindow(perIndexLimit, window.Since, window.Before)
-		if len(tempResults) > 0 {
-			contrib := make(map[types.FactID]float64, len(tempResults))
-			order := make([]types.FactID, 0, len(tempResults))
-			for _, sf := range tempResults {
-				contrib[sf.FactID] = sf.Score
-				order = append(order, sf.FactID)
+	if !fullScan && db.config.EnableTemporalIndex && classifyTemporalRegex(query) != "" {
+		recent, err := db.Store.RecentIDs(window, perIndexLimit)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+		if len(recent) > 0 {
+			// Newest scores 1, falling linearly with position.
+			contrib := make(map[types.FactID]float64, len(recent))
+			for i, id := range recent {
+				contrib[id] = 1.0 - float64(i)/float64(len(recent))
 			}
 			indexContributions["temporal"] = contrib
-			indexRankings["temporal"] = order
+			indexRankings["temporal"] = recent
 		}
 	}
 
@@ -768,7 +755,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 
 	// Temporal expansion
 	temporalHint := classifyTemporalRegex(query)
-	if temporalHint != "" && db.temporalIndex != nil && len(rankedList) > 0 {
+	if temporalHint != "" && db.config.EnableTemporalIndex && len(rankedList) > 0 {
 		// Get top 5 anchors with positive scores
 		var anchors []types.FactID
 		for i, r := range rankedList {
@@ -781,7 +768,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			// Each neighbour remembers the best anchor that pulled it in.
 			expandedIDs := make(map[types.FactID]float64)
 			for i, anchorID := range anchors {
-				contextIDs := db.temporalIndex.GetContext(anchorID, 5)
+				contextIDs, err := db.Store.Neighbors(anchorID, 5)
+				if err != nil {
+					return types.RecallResult{Query: query}, err
+				}
 				for _, cid := range contextIDs {
 					if rankedList[i].score > expandedIDs[cid] {
 						expandedIDs[cid] = rankedList[i].score
@@ -828,13 +818,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		for i, r := range rankedList {
 			ids[i] = r.factID
 		}
-		stamps, err := db.timestampsOf(ids)
+		in, err := db.Store.InWindow(ids, window)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
 		filtered := rankedList[:0]
 		for _, r := range rankedList {
-			if ts, ok := stamps[r.factID]; ok && window.Contains(ts) {
+			if in[r.factID] {
 				filtered = append(filtered, r)
 			}
 		}
@@ -1059,42 +1049,13 @@ func (db *MemoryDB) embeddingWindow(w store.TimeWindow) (func(types.FactID, int6
 	}, nil
 }
 
-// timestampsOf returns the timestamp of each id that exists. The temporal
-// index already holds every fact's timestamp in memory once built; ids it
-// does not know (or every id, when it is disabled) are read from SQLite
-// without their content. Deleted facts are absent from the result.
-func (db *MemoryDB) timestampsOf(ids []types.FactID) (map[types.FactID]time.Time, error) {
-	out := make(map[types.FactID]time.Time, len(ids))
-	missing := ids
-	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
-		missing = nil
-		for _, id := range ids {
-			if ts, ok := db.temporalIndex.Timestamp(id); ok {
-				out[id] = ts
-			} else {
-				missing = append(missing, id)
-			}
-		}
-	}
-	if len(missing) > 0 {
-		stored, err := db.Store.Timestamps(missing)
-		if err != nil {
-			return nil, err
-		}
-		for id, ts := range stored {
-			out[id] = ts
-		}
-	}
-	return out, nil
-}
-
-// ensureIndexesBuilt hydrates the keyword and temporal indexes from SQLite if
-// they have not yet been built in this process. Cheap (atomic check + already-
+// ensureIndexesBuilt hydrates the in-process indexes (today, the embedding
+// index) from SQLite if they have not yet been built in this process. Cheap (atomic check + already-
 // run sync.Once) on the hot path; the first call pays the historical rebuild
 // cost.
 //
 // Concurrency: the build runs under db.mu.Lock so no concurrent Insert can
-// commit a write to SQLite between the index's Store.All() snapshot and the
+// commit a write to SQLite between the index's snapshot of the store and the
 // `built = true` flip. Without that exclusion, a fact written during the
 // build window would be in SQLite but missing from the index until process
 // restart. The per-index sync.Once still serializes simultaneous first-
@@ -1102,9 +1063,6 @@ func (db *MemoryDB) timestampsOf(ids []types.FactID) (map[types.FactID]time.Time
 func (db *MemoryDB) ensureIndexesBuilt() error {
 	needsBuild := false
 	if db.keywordIndex != nil && !db.keywordIndex.IsBuilt() {
-		needsBuild = true
-	}
-	if db.temporalIndex != nil && !db.temporalIndex.IsBuilt() {
 		needsBuild = true
 	}
 	if db.embeddingIndex != nil && !db.embeddingIndex.IsBuilt() {
@@ -1120,11 +1078,6 @@ func (db *MemoryDB) ensureIndexesBuilt() error {
 	if db.keywordIndex != nil && !db.keywordIndex.IsBuilt() {
 		if err := db.keywordIndex.BuildFrom(db.Store); err != nil {
 			return fmt.Errorf("build keyword index: %w", err)
-		}
-	}
-	if db.temporalIndex != nil && !db.temporalIndex.IsBuilt() {
-		if err := db.temporalIndex.BuildFrom(db.Store); err != nil {
-			return fmt.Errorf("build temporal index: %w", err)
 		}
 	}
 	if db.embeddingIndex != nil && !db.embeddingIndex.IsBuilt() {
@@ -1176,10 +1129,16 @@ func (db *MemoryDB) Stats() (MemoryStats, error) {
 	if db.keywordIndex != nil {
 		ms.KeywordIndexSize = db.keywordIndex.Len()
 	}
-	if db.temporalIndex != nil {
+	if db.config.EnableTemporalIndex {
+		// Timestamps live in SQLite (fact_times), so there is nothing to
+		// build: the index is always current.
+		n, err := db.Store.CountTimes()
+		if err != nil {
+			return MemoryStats{}, err
+		}
 		ms.TemporalIndexEnabled = true
-		ms.TemporalIndexBuilt = db.temporalIndex.IsBuilt()
-		ms.TemporalIndexSize = db.temporalIndex.Len()
+		ms.TemporalIndexBuilt = true
+		ms.TemporalIndexSize = n
 	}
 	if db.embeddingIndex != nil {
 		ms.EmbeddingIndexEnabled = true

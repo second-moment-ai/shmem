@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +68,56 @@ type FactStore struct {
 	// migration never ran. Windowed reads then fall back to scanning
 	// timestamps in Go.
 	noFactTimes bool
+	legacyOnce  sync.Once
+	legacy      []legacyTime
+	legacyErr   error
+}
+
+// legacyTime is one fact's timestamp, for stores without fact_times.
+type legacyTime struct {
+	rid int64
+	id  types.FactID
+	ts  time.Time
+}
+
+// legacyTimes returns every fact's timestamp in time order, for a store
+// without fact_times (see noFactTimes). It is read once, from the covering
+// idx_facts_created_ts, and kept: such a store is read-only.
+func (s *FactStore) legacyTimes() ([]legacyTime, error) {
+	s.legacyOnce.Do(func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		rows, err := s.db.Query(`SELECT rowid, id, timestamp FROM facts`)
+		if err != nil {
+			s.legacyErr = fmt.Errorf("legacy times: %w", err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var lt legacyTime
+			var id, ts string
+			if err := rows.Scan(&lt.rid, &id, &ts); err != nil {
+				s.legacyErr = fmt.Errorf("legacy times scan: %w", err)
+				return
+			}
+			t, err := parseTimestamp(ts)
+			if err != nil {
+				continue
+			}
+			lt.id, lt.ts = types.FactID(id), t
+			s.legacy = append(s.legacy, lt)
+		}
+		if s.legacyErr = rows.Err(); s.legacyErr != nil {
+			return
+		}
+		sort.Slice(s.legacy, func(i, j int) bool {
+			if !s.legacy[i].ts.Equal(s.legacy[j].ts) {
+				return s.legacy[i].ts.Before(s.legacy[j].ts)
+			}
+			return s.legacy[i].rid < s.legacy[j].rid
+		})
+	})
+	return s.legacy, s.legacyErr
 }
 
 // ReadOnly reports whether this store was opened against a database the
@@ -361,8 +412,8 @@ func createTables(db *sql.DB) error {
 			created_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);
 		CREATE INDEX IF NOT EXISTS idx_facts_timestamp ON facts(timestamp);
-		-- Covering index for AllTimestamps(), which the temporal index builds
-		-- from: SELECT id, timestamp FROM facts ORDER BY created_at, timestamp.
+		-- Covering index for AllTimestamps() and legacyTimes(), which read
+		-- every fact's (id, timestamp) on stores without fact_times.
 		-- Without created_at indexed, that is a full table scan whose cost
 		-- scales with total CONTENT bytes rather than row count — SQLite has to
 		-- read every page to pull two small columns, then sort. Measured at
@@ -576,6 +627,191 @@ func (s *FactStore) RowIDsInWindow(w TimeWindow) ([]int64, error) {
 		rids = append(rids, rid)
 	}
 	return rids, rows.Err()
+}
+
+// RecentIDs returns up to limit facts in w, newest first (all of them when
+// limit <= 0). Facts in the same millisecond come newest-inserted first.
+func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
+	if s.noFactTimes {
+		all, err := s.legacyTimes()
+		if err != nil {
+			return nil, err
+		}
+		var out []types.FactID
+		for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
+			if w.Contains(all[i].ts) {
+				out = append(out, all[i].id)
+			}
+		}
+		return out, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if limit <= 0 {
+		limit = -1
+	}
+	lo, hi := w.msBounds()
+	rows, err := s.db.Query(`
+		SELECT f.id FROM (
+			SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?
+			ORDER BY ts_ms DESC, rid DESC LIMIT ?
+		) t JOIN facts f ON f.rowid = t.rid`, lo, hi, limit)
+	if err != nil {
+		return nil, fmt.Errorf("recent ids: %w", err)
+	}
+	return scanIDs(rows)
+}
+
+// Neighbors returns the facts around id in time order: up to window before
+// it, the fact itself, and up to window after, oldest first. Nil when id has
+// no timestamp row.
+func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, error) {
+	if s.noFactTimes {
+		all, err := s.legacyTimes()
+		if err != nil {
+			return nil, err
+		}
+		for i, lt := range all {
+			if lt.id == id {
+				var out []types.FactID
+				for _, n := range all[max(0, i-window):min(len(all), i+window+1)] {
+					out = append(out, n.id)
+				}
+				return out, nil
+			}
+		}
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var rid, ts int64
+	err := s.db.QueryRow(`
+		SELECT t.rid, t.ts_ms FROM facts f JOIN fact_times t ON t.rid = f.rowid
+		WHERE f.id = ?`, string(id)).Scan(&rid, &ts)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("neighbors: %w", err)
+	}
+	rows, err := s.db.Query(`
+		SELECT f.id FROM (
+			SELECT * FROM (
+				SELECT rid, ts_ms FROM fact_times WHERE (ts_ms, rid) < (?, ?)
+				ORDER BY ts_ms DESC, rid DESC LIMIT ?)
+			UNION ALL SELECT ?, ?
+			UNION ALL SELECT * FROM (
+				SELECT rid, ts_ms FROM fact_times WHERE (ts_ms, rid) > (?, ?)
+				ORDER BY ts_ms, rid LIMIT ?)
+		) t JOIN facts f ON f.rowid = t.rid
+		ORDER BY t.ts_ms, t.rid`, ts, rid, window, rid, ts, ts, rid, window)
+	if err != nil {
+		return nil, fmt.Errorf("neighbors: %w", err)
+	}
+	return scanIDs(rows)
+}
+
+// InWindow returns which of ids are facts timestamped within w, exactly.
+// fact_times decides every fact outside the window's boundary milliseconds;
+// only those sharing a boundary millisecond have their timestamp text read.
+func (s *FactStore) InWindow(ids []types.FactID, w TimeWindow) (map[types.FactID]bool, error) {
+	out := make(map[types.FactID]bool, len(ids))
+	if s.noFactTimes {
+		stamps, err := s.Timestamps(ids)
+		if err != nil {
+			return nil, err
+		}
+		for id, ts := range stamps {
+			out[id] = w.Contains(ts)
+		}
+		return out, nil
+	}
+	// msBounds is widened a millisecond each way; the edge zone is every
+	// millisecond within one of a bound, where rounding can put a fact on
+	// either side.
+	lo, hi := w.msBounds()
+	var edge []types.FactID
+	err := func() error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		for i := 0; i < len(ids); i += 500 {
+			batch := ids[i:min(i+500, len(ids))]
+			placeholders := make([]string, len(batch))
+			args := make([]any, len(batch))
+			for j, id := range batch {
+				placeholders[j] = "?"
+				args[j] = string(id)
+			}
+			rows, err := s.db.Query(fmt.Sprintf(`
+				SELECT f.id, t.ts_ms FROM facts f JOIN fact_times t ON t.rid = f.rowid
+				WHERE f.id IN (%s)`, joinStrings(placeholders, ",")), args...)
+			if err != nil {
+				return fmt.Errorf("in window: %w", err)
+			}
+			for rows.Next() {
+				var id string
+				var ms int64
+				if err := rows.Scan(&id, &ms); err != nil {
+					rows.Close()
+					return fmt.Errorf("in window scan: %w", err)
+				}
+				switch {
+				case ms < lo || ms > hi:
+				case (lo != math.MinInt64 && ms <= lo+2) || (hi != math.MaxInt64 && ms >= hi-2):
+					edge = append(edge, types.FactID(id))
+				default:
+					out[types.FactID(id)] = true
+				}
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return fmt.Errorf("in window: %w", err)
+			}
+		}
+		return nil
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if len(edge) > 0 {
+		stamps, err := s.Timestamps(edge)
+		if err != nil {
+			return nil, err
+		}
+		for id, ts := range stamps {
+			if w.Contains(ts) {
+				out[id] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// CountTimes returns how many facts have a timestamp row.
+func (s *FactStore) CountTimes() (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM fact_times`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count times: %w", err)
+	}
+	return n, nil
+}
+
+func scanIDs(rows *sql.Rows) ([]types.FactID, error) {
+	defer rows.Close()
+	var ids []types.FactID
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, types.FactID(id))
+	}
+	return ids, rows.Err()
 }
 
 // IDsInWindow returns the ids of facts whose timestamp falls in w, at
@@ -1658,9 +1894,8 @@ func (s *FactStore) AllIDs() ([]types.FactID, error) {
 }
 
 // AllTimestamps returns every fact's ID and timestamp without loading fact
-// content. Used to hydrate the temporal index, which only needs (id,
-// timestamp) pairs — going through All() there would materialize the whole
-// corpus's content in memory just to discard it immediately.
+// content — going through All() would materialize the whole corpus's
+// content in memory just to discard it.
 func (s *FactStore) AllTimestamps() ([]types.FactID, []time.Time, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

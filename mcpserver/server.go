@@ -1307,10 +1307,9 @@ func joinedSpaceMembers(st *store.FactStore) map[types.FactID]bool {
 }
 
 // temporalIndexStatus renders the temporal index size, distinguishing the
-// three states a bare "0" collapses together. The index is built in memory
-// on first recall, so a process that has only ever served get_stats reports
-// an unbuilt index — which reads as data loss to anyone who doesn't know the
-// build is lazy.
+// states a bare "0" collapses together. The index lives in SQLite and is
+// always built today; the unbuilt state stays for stats from older builds,
+// where it was built in memory on first recall.
 func temporalIndexStatus(stats db.MemoryStats) string {
 	switch {
 	case !stats.TemporalIndexEnabled:
