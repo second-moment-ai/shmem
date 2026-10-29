@@ -61,6 +61,12 @@ type FactStore struct {
 	// database could not be written. Reads work normally; writes will fail
 	// at the point they are attempted, with SQLite's own error.
 	readOnly bool
+
+	// noFactTimes records that fact_times is missing, which happens only on
+	// a store too old to have it that was opened read-only, so its
+	// migration never ran. Windowed reads then fall back to scanning
+	// timestamps in Go.
+	noFactTimes bool
 }
 
 // ReadOnly reports whether this store was opened against a database the
@@ -337,7 +343,9 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		return &FactStore{db: ro, path: dir, readOnly: true}, nil
+		var hasTimes int
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -409,7 +417,157 @@ func createTables(db *sql.DB) error {
 	if err := migrateFTS5(db); err != nil {
 		return err
 	}
+	if err := migrateFactTimes(db); err != nil {
+		return err
+	}
 	return migrateEmbeddings(db)
+}
+
+// migrateFactTimes creates fact_times, each fact's timestamp as UTC
+// milliseconds keyed by the fact's rowid, so time windows can be applied
+// inside SQL. The timestamp column itself can't be range-compared: it is
+// RFC3339 text with mixed offsets and fractional precision, so its string
+// order is not time order.
+//
+// It is a side table, not a column on facts, because facts_fts_au
+// re-indexes a fact's content on any UPDATE of facts, and a backfill would
+// rewrite the whole full-text index. Triggers keep it in step with writes,
+// including writes from older binaries that don't know it exists, so it
+// needs no schema-version bump. A timestamp SQLite can't parse gets no row,
+// matching the Go side, which can't load such a fact either.
+//
+// SQLite computes milliseconds the way Go's UnixMilli does (truncating), for
+// every format parseTimestamp accepts. Idempotent; the backfill runs only
+// when the table is first created.
+func migrateFactTimes(db *sql.DB) error {
+	// One transaction, so the table never commits without its backfill: the
+	// backfill runs only when the table is new, and a table left empty by an
+	// interrupted first open would never be filled.
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("migrate fact_times: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	var existed int
+	if err := tx.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
+	).Scan(&existed); err != nil {
+		return fmt.Errorf("migrate fact_times: probe: %w", err)
+	}
+	const tsMs = `CAST(round(unixepoch(%s, 'subsec') * 1000) AS INTEGER)`
+	newTs := fmt.Sprintf(tsMs, "new.timestamp")
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS fact_times (
+			rid   INTEGER PRIMARY KEY,
+			ts_ms INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_fact_times_ts ON fact_times(ts_ms)`,
+		`CREATE TRIGGER IF NOT EXISTS fact_times_ai AFTER INSERT ON facts
+			WHEN unixepoch(new.timestamp) IS NOT NULL BEGIN
+			INSERT OR REPLACE INTO fact_times(rid, ts_ms) VALUES (new.rowid, ` + newTs + `);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS fact_times_ad AFTER DELETE ON facts BEGIN
+			DELETE FROM fact_times WHERE rid = old.rowid;
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS fact_times_au AFTER UPDATE OF timestamp ON facts BEGIN
+			DELETE FROM fact_times WHERE rid = old.rowid;
+			INSERT INTO fact_times(rid, ts_ms) SELECT new.rowid, ` + newTs + `
+				WHERE unixepoch(new.timestamp) IS NOT NULL;
+		END`,
+	}
+	if existed == 0 {
+		// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
+		// timestamp sits after content in each row, so a table scan would
+		// read every fact's content to reach it.
+		stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
+			SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
+			WHERE unixepoch(timestamp) IS NOT NULL`)
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate fact_times: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("migrate fact_times: commit: %w", err)
+	}
+	return nil
+}
+
+// TimeWindow bounds facts by timestamp, inclusive at both ends. A zero
+// bound is open.
+type TimeWindow struct {
+	Since  time.Time
+	Before time.Time
+}
+
+// IsZero reports whether the window has no bounds.
+func (w TimeWindow) IsZero() bool { return w.Since.IsZero() && w.Before.IsZero() }
+
+// Contains reports whether ts falls inside the window.
+func (w TimeWindow) Contains(ts time.Time) bool {
+	if !w.Since.IsZero() && ts.Before(w.Since) {
+		return false
+	}
+	if !w.Before.IsZero() && ts.After(w.Before) {
+		return false
+	}
+	return true
+}
+
+// msBounds returns the window as inclusive fact_times.ts_ms bounds, widened
+// by a millisecond each way so they are a superset of it: SQLite rounds a
+// timestamp to the nearest millisecond while UnixMilli truncates, so the two
+// can disagree by one. Facts just outside the window can pass; callers that
+// need the exact window recheck with Contains.
+func (w TimeWindow) msBounds() (lo, hi int64) {
+	lo, hi = math.MinInt64, math.MaxInt64
+	if !w.Since.IsZero() {
+		lo = w.Since.UnixMilli() - 1
+	}
+	if !w.Before.IsZero() {
+		hi = w.Before.UnixMilli() + 1
+	}
+	return lo, hi
+}
+
+// IDsInWindow returns the ids of facts whose timestamp falls in w, at
+// millisecond resolution (see msBounds).
+func (s *FactStore) IDsInWindow(w TimeWindow) ([]types.FactID, error) {
+	if s.noFactTimes {
+		ids, stamps, err := s.AllTimestamps()
+		if err != nil {
+			return nil, err
+		}
+		var out []types.FactID
+		for i, ts := range stamps {
+			if w.Contains(ts) {
+				out = append(out, ids[i])
+			}
+		}
+		return out, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	lo, hi := w.msBounds()
+	rows, err := s.db.Query(`
+		SELECT f.id FROM fact_times t JOIN facts f ON f.rowid = t.rid
+		WHERE t.ts_ms BETWEEN ? AND ?`, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("ids in window: %w", err)
+	}
+	defer rows.Close()
+	var ids []types.FactID
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("ids in window scan: %w", err)
+		}
+		ids = append(ids, types.FactID(id))
+	}
+	return ids, rows.Err()
 }
 
 // migrateEmbeddings creates the persisted vector store for the embedding
@@ -616,8 +774,20 @@ type KeywordHit struct {
 // returns hits ordered best-first. The caller owns MATCH-string construction
 // (tokenization, stopwords, quoting) so this stays a thin store primitive.
 func (s *FactStore) KeywordSearch(match string, limit int) ([]KeywordHit, error) {
+	return s.KeywordSearchIn(match, limit, TimeWindow{})
+}
+
+// KeywordSearchIn is KeywordSearch restricted to facts in w, so the limit
+// applies to in-window matches rather than cutting before a filter. The
+// window is checked at millisecond resolution (see msBounds).
+func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]KeywordHit, error) {
 	if match == "" {
 		return nil, nil
+	}
+	if !w.IsZero() && s.noFactTimes {
+		// No fact_times to filter by: search unwindowed and as wide as the
+		// default allows, and let the caller's exact filter apply the window.
+		w, limit = TimeWindow{}, 0
 	}
 	if limit <= 0 {
 		limit = 1000
@@ -642,17 +812,14 @@ func (s *FactStore) KeywordSearch(match string, limit int) ([]KeywordHit, error)
 	// order: a pure optimization with no effect on what is retrieved.
 	//
 	//   old: 1.842s warm   new: 0.245s warm   (7.5x)
-	rows, err := s.db.Query(`
-		SELECT f.id, f.content, f.source, ranked.score
-		FROM (
-			SELECT rowid AS rid, bm25(facts_fts) AS score
-			FROM facts_fts
-			WHERE facts_fts MATCH ?
-			ORDER BY score
-			LIMIT ?
-		) AS ranked
-		JOIN facts f ON f.rowid = ranked.rid
-		ORDER BY ranked.score`, match, limit)
+	//
+	args := []any{match}
+	if !w.IsZero() {
+		lo, hi := w.msBounds()
+		args = append(args, lo, hi)
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero()), args...)
 	if err != nil {
 		return nil, fmt.Errorf("keyword search: %w", err)
 	}
@@ -668,6 +835,31 @@ func (s *FactStore) KeywordSearch(match string, limit int) ([]KeywordHit, error)
 		hits = append(hits, h)
 	}
 	return hits, rows.Err()
+}
+
+// keywordSearchSQL is KeywordSearchIn's query; windowed adds the time window.
+//
+// The window filters on fact_times, whose ts_ms index covers its rowid, so
+// it reads no facts pages either. The unary plus on `+rowid` matters: without
+// it SQLite hands the IN list to FTS5 as a rowid constraint, and FTS5 runs the
+// whole MATCH once per in-window rowid. Measured at 600k facts with a 7-day
+// window (~10k rowids): over 120s, against 0.2s with the plus.
+func keywordSearchSQL(windowed bool) string {
+	window := ""
+	if windowed {
+		window = `AND +rowid IN (SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?)`
+	}
+	return `
+		SELECT f.id, f.content, f.source, ranked.score
+		FROM (
+			SELECT rowid AS rid, bm25(facts_fts) AS score
+			FROM facts_fts
+			WHERE facts_fts MATCH ? ` + window + `
+			ORDER BY score
+			LIMIT ?
+		) AS ranked
+		JOIN facts f ON f.rowid = ranked.rid
+		ORDER BY ranked.score`
 }
 
 // migrateRetrievals creates the per-fact retrievals telemetry table.

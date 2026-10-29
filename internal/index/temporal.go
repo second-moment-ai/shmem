@@ -125,19 +125,33 @@ func (t *TemporalIndex) ensureSorted() {
 // The query string is not used for filtering -- this index returns
 // recent facts regardless of content. Newer facts score higher.
 func (t *TemporalIndex) Query(query string, limit int) []types.ScoredFact {
+	return t.QueryWindow(limit, time.Time{}, time.Time{})
+}
+
+// QueryWindow is Query over only the facts timestamped within [since,
+// before]; a zero bound is open. Recency scores are relative to the window.
+func (t *TemporalIndex) QueryWindow(limit int, since, before time.Time) []types.ScoredFact {
 	t.ensureSorted()
-	if len(t.facts) == 0 {
+	lo, hi := 0, len(t.facts)
+	if !since.IsZero() {
+		lo = sort.Search(len(t.facts), func(i int) bool { return !t.facts[i].Timestamp.Before(since) })
+	}
+	if !before.IsZero() {
+		hi = sort.Search(len(t.facts), func(i int) bool { return t.facts[i].Timestamp.After(before) })
+	}
+	if lo >= hi {
 		return nil
 	}
+	inWindow := t.facts[lo:hi]
 
-	n := len(t.facts)
+	n := len(inWindow)
 	if limit <= 0 || limit > n {
 		limit = n
 	}
 
 	// Take the most recent `limit` facts
 	start := n - limit
-	recent := t.facts[start:]
+	recent := inWindow[start:]
 
 	results := make([]types.ScoredFact, len(recent))
 	for i := range recent {

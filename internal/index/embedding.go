@@ -205,6 +205,12 @@ func (e *EmbeddingIndex) Remove(factID types.FactID) {
 // Query embeds the query and returns facts ranked by cosine similarity.
 // Returns nil if the index hasn't been built or the embed call fails.
 func (e *EmbeddingIndex) Query(query string, limit int) []types.ScoredFact {
+	return e.QueryWhere(query, limit, nil)
+}
+
+// QueryWhere is Query over only the facts keep accepts (all of them when keep
+// is nil), so limit applies after the restriction rather than before it.
+func (e *EmbeddingIndex) QueryWhere(query string, limit int, keep func(types.FactID) bool) []types.ScoredFact {
 	if !e.built.Load() {
 		return nil
 	}
@@ -217,6 +223,9 @@ func (e *EmbeddingIndex) Query(query string, limit int) []types.ScoredFact {
 	e.mu.RLock()
 	results := make([]types.ScoredFact, 0, len(e.vectors))
 	for fid, vec := range e.vectors {
+		if keep != nil && !keep(fid) {
+			continue
+		}
 		sim := cosine32(queryVec, vec)
 		if sim > 0 {
 			results = append(results, types.ScoredFact{FactID: fid, Score: float64(sim)})
