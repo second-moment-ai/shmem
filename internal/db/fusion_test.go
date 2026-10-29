@@ -197,3 +197,54 @@ func TestEmbeddingWindowFiltersByRowID(t *testing.T) {
 		}
 	}
 }
+
+// A reloaded handle takes over the previous handle's built embedding index
+// instead of building a new one, and still finds a fact another process
+// wrote in between.
+func TestAdoptIndexesCarriesEmbeddingIndexAcrossReload(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultMemoryConfig()
+	cfg.FullScanThreshold = 1
+	emb := topicEmbedder{[]string{"parquet", "columnar"}}
+	open := func() *MemoryDB {
+		d, err := NewMemoryDB(dir, llm.NewMockLLM(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.embeddingIndex = index.NewPersistentEmbeddingIndex(emb, d.Store)
+		return d
+	}
+
+	first := open()
+	insertAt(t, first, "parquet notes", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if _, err := first.Recall("parquet", 5, 0); err != nil {
+		t.Fatal(err)
+	}
+	built := first.embeddingIndex
+
+	other := open() // another process: writes without building an index
+	want := insertAt(t, other, "columnar storage rollout", time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
+	other.Close()
+
+	second := open()
+	second.adoptIndexes(first)
+	first.Close()
+	t.Cleanup(func() { second.Close() })
+	if second.embeddingIndex != built {
+		t.Fatal("reloaded handle built a new embedding index instead of adopting the old one")
+	}
+	res, err := second.Recall("parquet", 5, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range res.Facts {
+		found = found || f.ID == want
+	}
+	if !found {
+		t.Fatalf("adopted index missed the fact written in between: %v", res.Facts)
+	}
+	if built.Len() != 2 {
+		t.Fatalf("adopted index holds %d vectors after refresh, want 2", built.Len())
+	}
+}

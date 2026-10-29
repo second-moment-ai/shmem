@@ -45,19 +45,46 @@ func (c *countingEmbedder) Embed(texts []string) ([][]float32, error) {
 
 // fakeVectorStore is an in-memory VectorStore for testing the persistence
 // contract without a real SQLite store. facts plays the facts table: a
-// fact's rowid is its position in it, plus one.
+// fact's rowid is its position in it, plus one, and a deleted fact leaves a
+// nil hole, so rowids stay put as they do in SQLite.
 type fakeVectorStore struct {
-	facts []types.Fact
+	facts []*types.Fact
 	data  map[string]map[types.FactID][]float32 // model -> id -> vec
 	gets  int                                   // facts read through GetMany
 }
 
 func newFakeVectorStore(facts ...types.Fact) *fakeVectorStore {
-	return &fakeVectorStore{facts: facts, data: map[string]map[types.FactID][]float32{}}
+	f := &fakeVectorStore{data: map[string]map[types.FactID][]float32{}}
+	f.add(facts...)
+	return f
 }
-func (f *fakeVectorStore) MissingVectorIDs(model string) ([]types.FactID, error) {
+func (f *fakeVectorStore) add(facts ...types.Fact) {
+	for i := range facts {
+		f.facts = append(f.facts, &facts[i])
+	}
+}
+
+// deleteFact removes a fact and its vectors, as the facts delete trigger does.
+// Deleting the newest fact frees its rowid for the next add, as SQLite does.
+func (f *fakeVectorStore) deleteFact(id types.FactID) {
+	for i, fact := range f.facts {
+		if fact != nil && fact.ID == id {
+			f.facts[i] = nil
+		}
+	}
+	for len(f.facts) > 0 && f.facts[len(f.facts)-1] == nil {
+		f.facts = f.facts[:len(f.facts)-1]
+	}
+	for _, m := range f.data {
+		delete(m, id)
+	}
+}
+func (f *fakeVectorStore) MissingVectorIDs(model string, after int64) ([]types.FactID, error) {
 	var out []types.FactID
-	for _, fact := range f.facts {
+	for i, fact := range f.facts {
+		if fact == nil || int64(i+1) <= after {
+			continue
+		}
 		if _, ok := f.data[model][fact.ID]; !ok {
 			out = append(out, fact.ID)
 		}
@@ -68,8 +95,8 @@ func (f *fakeVectorStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 	var out []types.Fact
 	for _, id := range ids {
 		for _, fact := range f.facts {
-			if fact.ID == id {
-				out = append(out, fact)
+			if fact != nil && fact.ID == id {
+				out = append(out, *fact)
 				f.gets++
 			}
 		}
@@ -85,18 +112,34 @@ func (f *fakeVectorStore) SaveVectors(model string, vecs map[types.FactID][]floa
 	}
 	return nil
 }
-func (f *fakeVectorStore) ForEachVector(model string, fn func(int64, types.FactID, []float32)) error {
+func (f *fakeVectorStore) ForEachVector(model string, after int64, fn func(int64, types.FactID, []float32)) error {
 	for id, v := range f.data[model] {
-		if rid, ok, _ := f.RowID(id); ok {
+		if rid, ok, _ := f.RowID(id); ok && rid > after {
 			fn(rid, id, v)
 		}
 	}
 	return nil
 }
 func (f *fakeVectorStore) CountVectors(model string) (int, error) { return len(f.data[model]), nil }
+func (f *fakeVectorStore) CountVisibleVectors(model string) (int, error) {
+	n := 0
+	for id := range f.data[model] {
+		if _, ok, _ := f.RowID(id); ok {
+			n++
+		}
+	}
+	return n, nil
+}
+func (f *fakeVectorStore) MaxRowID() (int64, error) { return int64(len(f.facts)), nil }
+func (f *fakeVectorStore) FactIDAt(rid int64) (types.FactID, bool, error) {
+	if rid < 1 || rid > int64(len(f.facts)) || f.facts[rid-1] == nil {
+		return "", false, nil
+	}
+	return f.facts[rid-1].ID, true, nil
+}
 func (f *fakeVectorStore) RowID(id types.FactID) (int64, bool, error) {
 	for i, fact := range f.facts {
-		if fact.ID == id {
+		if fact != nil && fact.ID == id {
 			return int64(i + 1), true, nil
 		}
 	}
@@ -157,7 +200,7 @@ func TestEmbeddingIndex_IncrementalDelta(t *testing.T) {
 
 	// New index over base + 1 new fact: embeds ONLY the new one.
 	grown := append(append([]types.Fact{}, base...), makeEmbFact("c", "three"))
-	vs.facts = grown
+	vs.add(makeEmbFact("c", "three"))
 	emb2 := &countingEmbedder{}
 	e2 := NewPersistentEmbeddingIndex(emb2, vs)
 	if err := e2.BuildFrom(&staticFactSource{facts: grown}); err != nil {
@@ -275,10 +318,10 @@ type lockedVectorStore struct {
 	*fakeVectorStore
 }
 
-func (l *lockedVectorStore) MissingVectorIDs(m string) ([]types.FactID, error) {
+func (l *lockedVectorStore) MissingVectorIDs(m string, after int64) ([]types.FactID, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.fakeVectorStore.MissingVectorIDs(m)
+	return l.fakeVectorStore.MissingVectorIDs(m, after)
 }
 func (l *lockedVectorStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 	l.mu.Lock()
@@ -290,10 +333,135 @@ func (l *lockedVectorStore) SaveVectors(m string, v map[types.FactID][]float32) 
 	defer l.mu.Unlock()
 	return l.fakeVectorStore.SaveVectors(m, v)
 }
-func (l *lockedVectorStore) ForEachVector(m string, fn func(int64, types.FactID, []float32)) error {
+func (l *lockedVectorStore) ForEachVector(m string, after int64, fn func(int64, types.FactID, []float32)) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.fakeVectorStore.ForEachVector(m, fn)
+	return l.fakeVectorStore.ForEachVector(m, after, fn)
+}
+
+// A rebound index catches up with what changed since its last load: new
+// facts are embedded, vectors another process saved are picked up, and the
+// vectors it already holds are not read again.
+func TestEmbeddingIndex_RefreshReadsOnlyNewRows(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"))
+	emb := &countingEmbedder{}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another process adds a fact (no vector) and embeds one of its own.
+	vs.add(makeEmbFact("c", "three"), makeEmbFact("d", "four"))
+	_ = vs.SaveVectors("counting", map[types.FactID][]float32{"d": {1, 2, 3, 4, 5, 6, 7, 8}})
+	vs.gets, emb.embedded = 0, 0
+
+	e.Rebind(vs)
+	if !e.NeedsRefresh() {
+		t.Fatal("rebound index should need a refresh")
+	}
+	e.Refresh()
+	if e.NeedsRefresh() {
+		t.Fatal("refreshed index still needs a refresh")
+	}
+	if emb.embedded != 1 || vs.gets != 1 {
+		t.Errorf("refresh embedded %d and read %d facts, want only c", emb.embedded, vs.gets)
+	}
+	if e.Len() != 4 || e.fullLoads != 1 {
+		t.Errorf("after refresh: %d vectors, %d full loads; want 4 and still 1", e.Len(), e.fullLoads)
+	}
+}
+
+// A refresh during an embedder outage loads the newer vectors other
+// processes saved but can't embed what has none. The facts it couldn't
+// embed must be retried by the next refresh, not passed by a watermark that
+// the loaded vectors (or this process's own Add) moved beyond them.
+func TestEmbeddingIndex_RefreshRetriesFactsItCouldNotEmbed(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"))
+	emb := &outageEmbedder{}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	vs.add(makeEmbFact("hook", "captured by another process"), makeEmbFact("other", "embedded elsewhere"))
+	_ = vs.SaveVectors("counting", map[types.FactID][]float32{"other": {1, 2, 3, 4, 5, 6, 7, 8}})
+	vs.add(makeEmbFact("mine", "added here"))
+	emb.down = true
+	e.Add(*vs.facts[3])
+	e.Rebind(vs)
+	e.Refresh()
+	if _, ok := e.pos["hook"]; ok {
+		t.Fatal("hook was embedded while the embedder was down")
+	}
+
+	emb.down = false
+	e.Rebind(vs)
+	e.Refresh()
+	if _, ok := e.pos["hook"]; !ok {
+		t.Fatal("the refresh after the outage did not retry the fact it couldn't embed")
+	}
+}
+
+// outageEmbedder is countingEmbedder that fails every call while down.
+type outageEmbedder struct {
+	countingEmbedder
+	down bool
+}
+
+func (o *outageEmbedder) Embed(texts []string) ([][]float32, error) {
+	if o.down {
+		return nil, fmt.Errorf("embedder unreachable")
+	}
+	return o.countingEmbedder.Embed(texts)
+}
+
+// SQLite reuses the top rowid after the newest fact is deleted. The index
+// must notice instead of keeping the deleted fact and missing the new one.
+func TestEmbeddingIndex_RefreshNoticesReusedRowID(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"))
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	vs.deleteFact("b")
+	vs.add(makeEmbFact("c", "three")) // takes b's rowid
+	_ = vs.SaveVectors("counting", map[types.FactID][]float32{"c": {1, 2, 3, 4, 5, 6, 7, 8}})
+
+	e.Rebind(vs)
+	e.Refresh()
+	if _, ok := e.pos["b"]; ok {
+		t.Error("index still serves the deleted fact")
+	}
+	if _, ok := e.pos["c"]; !ok {
+		t.Error("index missed the fact that reused the rowid")
+	}
+}
+
+// A delete below the top is caught by the count check; an orphaned vector
+// row (its fact gone, the row left behind) must not force a full reload on
+// every refresh.
+func TestEmbeddingIndex_RefreshCountCheck(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"), makeEmbFact("c", "three"))
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	vs.deleteFact("a")
+	e.Rebind(vs)
+	e.Refresh()
+	if _, ok := e.pos["a"]; ok || e.fullLoads != 2 {
+		t.Fatalf("after deleting a: indexed=%v, full loads %d; want a gone after one reload", ok, e.fullLoads)
+	}
+
+	vs.data["counting"]["ghost"] = []float32{1, 2, 3, 4, 5, 6, 7, 8} // orphan
+	for range 3 {
+		e.Rebind(vs)
+		e.Refresh()
+	}
+	if e.fullLoads != 2 {
+		t.Errorf("an orphaned vector row caused %d more full reloads", e.fullLoads-2)
+	}
 }
 
 // saveFailingStore refuses every write, as a read-only store does.

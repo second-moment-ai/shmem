@@ -92,7 +92,7 @@ func TestVectors_MissingForEachAndRowIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	missing, err := s.MissingVectorIDs("m")
+	missing, err := s.MissingVectorIDs("m", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestVectors_MissingForEachAndRowIDs(t *testing.T) {
 	}
 
 	got := map[types.FactID]int64{}
-	if err := s.ForEachVector("m", func(rid int64, id types.FactID, vec []float32) {
+	if err := s.ForEachVector("m", 0, func(rid int64, id types.FactID, vec []float32) {
 		got[id] = rid
 		if len(vec) != 2 {
 			t.Errorf("%s: vector length %d", id, len(vec))

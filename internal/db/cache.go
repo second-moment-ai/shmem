@@ -107,20 +107,30 @@ func NewCacheFromDB(d *MemoryDB) (*Cache, error) {
 // load opens the DB and snapshots the data_version. Callers must hold
 // the write lock (or have exclusive access during construction).
 func (c *Cache) load() error {
-	// Drop the old DB if we're reloading. Best-effort — a Close error
-	// shouldn't block the new load.
-	if c.db != nil {
-		_ = c.db.Close()
-		c.db = nil
-	}
 	d, err := Open(c.path, c.llm, nil)
 	if err != nil {
+		if c.db != nil {
+			_ = c.db.Close()
+			c.db = nil
+		}
 		return fmt.Errorf("cache load %s: %w", c.path, err)
 	}
 	dv, err := d.Store.DataVersion()
 	if err != nil {
 		_ = d.Close()
+		if c.db != nil {
+			_ = c.db.Close()
+			c.db = nil
+		}
 		return fmt.Errorf("cache load %s: read data_version: %w", c.path, err)
+	}
+	// Carry the built in-process indexes over rather than rebuilding them:
+	// a reload follows every write, ours or another process's, and on a
+	// large store a rebuild costs seconds. They catch up on first use.
+	if c.db != nil {
+		d.adoptIndexes(c.db)
+		// Best-effort — a Close error shouldn't block the new load.
+		_ = c.db.Close()
 	}
 	c.db = d
 	c.dataVersion = dv

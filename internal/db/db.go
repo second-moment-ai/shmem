@@ -1049,6 +1049,21 @@ func (db *MemoryDB) embeddingWindow(w store.TimeWindow) (func(types.FactID, int6
 	}, nil
 }
 
+// adoptIndexes takes over prev's built embedding index when both handles
+// use the same embedder, pointing it at this handle's store. Its next use
+// refreshes it with whatever changed since (see EmbeddingIndex.Refresh).
+func (db *MemoryDB) adoptIndexes(prev *MemoryDB) {
+	if prev == nil || db.embeddingIndex == nil || prev.embeddingIndex == nil {
+		return
+	}
+	if !prev.embeddingIndex.IsBuilt() || prev.embeddingIndex.ModelID() != db.embeddingIndex.ModelID() {
+		return
+	}
+	prev.embeddingIndex.Rebind(db.Store)
+	prev.embeddingIndex.SetBuildLock(filepath.Join(db.path, "facts", "embed-build.lock"))
+	db.embeddingIndex = prev.embeddingIndex
+}
+
 // ensureIndexesBuilt hydrates the in-process indexes (today, the embedding
 // index) from SQLite if they have not yet been built in this process. Cheap (atomic check + already-
 // run sync.Once) on the hot path; the first call pays the historical rebuild
@@ -1061,6 +1076,11 @@ func (db *MemoryDB) embeddingWindow(w store.TimeWindow) (func(types.FactID, int6
 // restart. The per-index sync.Once still serializes simultaneous first-
 // callers; this method only needs to do real work once per process.
 func (db *MemoryDB) ensureIndexesBuilt() error {
+	if db.embeddingIndex != nil && db.embeddingIndex.NeedsRefresh() {
+		db.mu.Lock()
+		db.embeddingIndex.Refresh()
+		db.mu.Unlock()
+	}
 	needsBuild := false
 	if db.keywordIndex != nil && !db.keywordIndex.IsBuilt() {
 		needsBuild = true

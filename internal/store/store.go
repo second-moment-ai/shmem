@@ -927,17 +927,26 @@ func (s *FactStore) LoadVectors(model string) (map[types.FactID][]float32, error
 	return out, rows.Err()
 }
 
-// ForEachVector calls fn with every stored vector for model, along with its
-// fact's rowid. Rowids come from the facts primary-key index, so this reads
-// no fact content. vec is reused between calls: fn must copy what it keeps.
-func (s *FactStore) ForEachVector(model string, fn func(rowid int64, id types.FactID, vec []float32)) error {
+// ForEachVector calls fn with every stored vector for model whose fact's
+// rowid is above afterRowID (every vector when afterRowID is 0), along with
+// that rowid. The full scan takes rowids from the facts primary-key index,
+// so it reads no fact content; a partial one reads only the newer rows. vec
+// is reused between calls: fn must copy what it keeps.
+func (s *FactStore) ForEachVector(model string, afterRowID int64, fn func(rowid int64, id types.FactID, vec []float32)) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`
+	query, args := `
 		SELECT f.rowid, e.fact_id, e.vec
 		FROM embeddings e JOIN facts f ON f.id = e.fact_id
-		WHERE e.model = ?`, model)
+		WHERE e.model = ?`, []any{model}
+	if afterRowID > 0 {
+		query, args = `
+		SELECT f.rowid, e.fact_id, e.vec
+		FROM facts f JOIN embeddings e ON e.fact_id = f.id AND e.model = ?
+		WHERE f.rowid > ?`, []any{model, afterRowID}
+	}
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return fmt.Errorf("load vectors: %w", err)
 	}
@@ -965,15 +974,25 @@ func (s *FactStore) ForEachVector(model string, fn func(rowid int64, id types.Fa
 	return rows.Err()
 }
 
-// MissingVectorIDs returns the ids of facts with no stored vector for model.
-// It reads only the facts and embeddings primary-key indexes.
-func (s *FactStore) MissingVectorIDs(model string) ([]types.FactID, error) {
+// MissingVectorIDs returns the ids of facts with rowid above afterRowID
+// (every fact when afterRowID is 0) that have no stored vector for model.
+// The full scan reads only the facts and embeddings primary-key indexes; a
+// partial one reads only the newer rows. They are separate queries because a
+// rowid bound would turn the full scan into a read of the whole facts table.
+func (s *FactStore) MissingVectorIDs(model string, afterRowID int64) ([]types.FactID, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`
+	query, args := `
 		SELECT f.id FROM facts f
-		WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.fact_id = f.id AND e.model = ?)`, model)
+		WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.fact_id = f.id AND e.model = ?)`, []any{model}
+	if afterRowID > 0 {
+		query, args = `
+		SELECT f.id FROM facts f
+		WHERE f.rowid > ?
+		AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.fact_id = f.id AND e.model = ?)`, []any{afterRowID, model}
+	}
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("missing vectors: %w", err)
 	}
@@ -1003,6 +1022,46 @@ func (s *FactStore) RowID(id types.FactID) (int64, bool, error) {
 		return 0, false, fmt.Errorf("rowid: %w", err)
 	}
 	return rid, true, nil
+}
+
+// MaxRowID returns the highest fact rowid, 0 for an empty store.
+func (s *FactStore) MaxRowID() (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var rid sql.NullInt64
+	if err := s.db.QueryRow(`SELECT max(rowid) FROM facts`).Scan(&rid); err != nil {
+		return 0, fmt.Errorf("max rowid: %w", err)
+	}
+	return rid.Int64, nil
+}
+
+// FactIDAt returns the id of the fact at rowid, and whether there is one.
+func (s *FactStore) FactIDAt(rowid int64) (types.FactID, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM facts WHERE rowid = ?`, rowid).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("fact at rowid: %w", err)
+	}
+	return types.FactID(id), true, nil
+}
+
+// CountVisibleVectors is CountVectors restricted to vectors whose fact still
+// exists, the ones ForEachVector yields. Slower: it joins facts.
+func (s *FactStore) CountVisibleVectors(model string) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	if err := s.db.QueryRow(`
+		SELECT count(*) FROM embeddings e JOIN facts f ON f.id = e.fact_id
+		WHERE e.model = ?`, model).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count visible vectors: %w", err)
+	}
+	return n, nil
 }
 
 // CountVectors returns how many facts have a persisted vector for the given
