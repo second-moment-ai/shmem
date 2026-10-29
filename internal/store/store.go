@@ -1154,6 +1154,63 @@ func (s *FactStore) AllBefore(before time.Time, project string) ([]types.Fact, e
 	return scanFacts(rows)
 }
 
+// Timestamps returns the timestamp of each id that exists, without loading
+// fact content. Unknown ids are absent from the result.
+func (s *FactStore) Timestamps(ids []types.FactID) (map[types.FactID]time.Time, error) {
+	out := make(map[types.FactID]time.Time, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	// Batched to stay under SQLite's variable limit, as in GetMany.
+	batchSize := 500
+	for i := 0; i < len(ids); i += batchSize {
+		end := i + batchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[i:end]
+
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for j, id := range batch {
+			placeholders[j] = "?"
+			args[j] = string(id)
+		}
+
+		rows, err := s.db.Query(
+			fmt.Sprintf(`SELECT id, timestamp FROM facts WHERE id IN (%s)`, joinStrings(placeholders, ",")),
+			args...,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("timestamps: %w", err)
+		}
+		for rows.Next() {
+			var id, ts string
+			if err := rows.Scan(&id, &ts); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("timestamps scan: %w", err)
+			}
+			// A row Get could not load is absent, not an error, so callers
+			// that used to skip unloadable facts still skip them.
+			parsed, err := parseTimestamp(ts)
+			if err != nil {
+				continue
+			}
+			out[types.FactID(id)] = parsed
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("timestamps: %w", err)
+		}
+	}
+	return out, nil
+}
+
 // Get retrieves a fact by ID. Returns nil if not found.
 func (s *FactStore) Get(id types.FactID) (*types.Fact, error) {
 	s.mu.RLock()
