@@ -322,6 +322,15 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 // from a complete listing as access revoked and drop their copies. A
 // user with no projects dir yet just has nothing to share.
 func sharedProjectLines(reg *permissions.UserRegistry, self string, groups []string) (lines []string, unreadable int) {
+	grants, unreadable := sharedProjectGrants(reg, self, groups)
+	for _, g := range grants {
+		lines = append(lines, fmt.Sprintf("  %s (group=%s, perms=%s)", g.Ref, g.Group, g.Perms))
+	}
+	return lines, unreadable
+}
+
+// sharedProjectGrants is sharedProjectLines' scan, one entry per grant.
+func sharedProjectGrants(reg *permissions.UserRegistry, self string, groups []string) (grants []sharedGrant, unreadable int) {
 	for _, user := range reg.AllUsers() {
 		if user == self {
 			continue // skip own projects
@@ -352,11 +361,11 @@ func sharedProjectLines(reg *permissions.UserRegistry, self string, groups []str
 			for _, grant := range pp.Grants {
 				for _, g := range groups {
 					if grant.Group == g {
-						lines = append(lines, fmt.Sprintf("  %s/%s (group=%s, perms=%s)", user, entry.Name(), grant.Group, grant.Perms))
+						grants = append(grants, sharedGrant{Ref: user + "/" + entry.Name(), Group: grant.Group, Perms: grant.Perms})
 					}
 				}
 			}
 		}
 	}
-	return lines, unreadable
+	return grants, unreadable
 }

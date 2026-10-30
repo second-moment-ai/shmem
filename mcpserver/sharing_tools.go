@@ -14,7 +14,6 @@ import (
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -27,10 +26,10 @@ import (
 // conversation or a share-mode rule) — enforcement is advisory in the
 // prototype, server-side later.
 //
-// The tools operate on the agent's LOCAL shmem root (stdio transport,
-// same data plane as the CLI). On an authenticated multi-tenant server
-// they are refused: shares happen from the author's machine, not from
-// the hosted store.
+// The tools operate on the caller's sharing workspace: the local shmem
+// root for a local agent (stdio transport, same data plane as the CLI),
+// the account's root for an authenticated caller on a server (see
+// sharingWorkspaceFor).
 
 func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	genLLM := func() llm.LLM {
@@ -40,19 +39,39 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 		return routingLLM
 	}
 
-	localOnly := func(request *mcp.CallToolRequest) error {
-		if staging.SharingDisabled() {
-			return staging.ErrSharingDisabled
-		}
-		if scope := scopeFromRequest(request); scope.User != "" {
-			return fmt.Errorf("sharing tools are local-agent tools; they are not available on an authenticated multi-tenant server")
-		}
-		return nil
-	}
-
 	text := func(s string) (*mcp.CallToolResult, any, error) {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}, nil, nil
 	}
+
+	// set_sharing
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "set_sharing",
+			Description: "Turn sharing on or off for the user's account on this server. Sharing is off until the user turns it on. " +
+				"With it on, the sharing tools work for them here, and the server runs their share rules over the facts they store: that sends those facts to the server's LLM provider, which nominates what may be worth sharing (nominations share nothing; only the user's own share-mode rules share without asking). " +
+				"Only call this when the user asks to turn sharing on or off, and tell them about the LLM provider before turning it on. Turning it off stops the scans and the tools; nothing already shared is retracted.\n\n" +
+				"Args:\n    enabled: true to turn sharing on, false to turn it off",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			Enabled bool `json:"enabled"`
+		}) (*mcp.CallToolResult, any, error) {
+			scope := scopeFromRequest(request)
+			if scope.User == "" {
+				state := "on"
+				if staging.SharingDisabled() {
+					state = "off"
+				}
+				return text("Sharing is " + state + " on this machine; it follows SHMEM_SHARING in ~/.shmem/.env (on to enable). This tool sets it for an account on a shmem server.")
+			}
+			if err := setSharing(scope, input.Enabled); err != nil {
+				return nil, nil, err
+			}
+			if !input.Enabled {
+				return text("Sharing is off for your account. Nothing already shared was retracted; unshare_facts still works after you turn it back on.")
+			}
+			return text("Sharing is on for your account. Share rules run on this server; see share_status for your rules and nominations.")
+		},
+	)
 
 	// scan_shares
 	mcp.AddTool(server,
@@ -64,11 +83,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
 				return nil, nil, err
 			}
-			res, err := staging.Scan(projects.GetShmemRoot(), projects.GetActiveDBPath(), genLLM(),
-				time.Time{}, "", os.Getenv("SHMEM_CALLER_USER"), callerFromRequest(request).Agent)
+			res, err := staging.ScanWith(ws.Pub, genLLM(), time.Time{}, "")
 			if err != nil {
 				return nil, nil, err
 			}
@@ -101,7 +120,8 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Project string `json:"project,omitempty"`
 			To      string `json:"to,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
 				return nil, nil, err
 			}
 			sinceDur := 4 * time.Hour
@@ -113,12 +133,13 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 			}
 			project := input.Project
-			if project == "" {
+			if project == "" && !ws.Hosted() {
+				// A server has no current directory to take a project from.
 				if cur := projects.GetCurrentProject(); cur != "default" {
 					project = cur
 				}
 			}
-			facts, err := staging.GatherFacts(projects.GetActiveDBPath(), time.Now().Add(-sinceDur), 400, project, os.Getenv("SHMEM_CALLER_USER"))
+			facts, err := staging.GatherFacts(ws.DBPath(), time.Now().Add(-sinceDur), 400, project, ws.Pub.ActorUser)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -133,7 +154,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// target-scoped never-rule must not be bypassed just because
 			// the target wasn't known at distill time.
 			var omissions []string
-			if cfg, cerr := staging.LoadRulesConfig(projects.GetShmemRoot()); cerr == nil {
+			if cfg, cerr := staging.LoadRulesConfig(ws.Root()); cerr == nil {
 				var targets []string
 				if input.To != "" {
 					targets = []string{input.To}
@@ -165,12 +186,15 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			for _, f := range facts {
 				srcIDs = append(srcIDs, string(f.ID))
 			}
-			p := publisherFor(request)
-			id, err := p.MintFact(content, project, map[string]string{"distilled_from": strings.Join(srcIDs, ",")})
+			id, err := ws.Pub.MintFact(content, project, map[string]string{"distilled_from": strings.Join(srcIDs, ",")})
 			if err != nil {
 				return nil, nil, err
 			}
-			return text(fmt.Sprintf("Distilled %d facts into %s (local only — nothing shared).\n\n%s", len(srcIDs), id, content))
+			where := "local only"
+			if ws.Hosted() {
+				where = "private to you"
+			}
+			return text(fmt.Sprintf("Distilled %d facts into %s (%s — nothing shared).\n\n%s", len(srcIDs), id, where, content))
 		},
 	)
 
@@ -189,10 +213,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			To            string   `json:"to,omitempty"`
 			EditedContent string   `json:"edited_content,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
 				return nil, nil, err
 			}
-			p := publisherFor(request)
+			p := ws.Pub
 
 			ids := input.FactIDs
 			preAimed := ""
@@ -252,7 +277,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				// The mint went through the sync layer, so the delete does
 				// too: in hosted mode it reaches the server copy.
 				if minted != "" {
-					_, _ = deleteLocal(scopeFromRequest(request), []string{minted}, callerFromRequest(request).Agent)
+					if ws.Hosted() {
+						_, _ = DeleteMemory(llm.NewMockLLM(), ws.Scope, []string{minted})
+					} else {
+						_, _ = deleteLocal(ws.Scope, []string{minted}, p.ActorAgent)
+					}
 				}
 				return nil, nil, err
 			}
@@ -286,14 +315,15 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"target_warnings lists share targets the remote doesn't know (a staged nomination's aim, or a configured rule target) — sharing at those will fail; surface them to the user with the suggested spelling.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
-				return nil, nil, err
-			}
-			sum, err := sharestatus.Load()
+			ws, err := sharingWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
-			cfg, _ := staging.LoadRulesConfig(projects.GetShmemRoot())
+			sum, err := shareStatusFor(ws)
+			if err != nil {
+				return nil, nil, err
+			}
+			cfg, _ := staging.LoadRulesConfig(ws.Root())
 			status := map[string]any{
 				"spaces":         sum.Spaces,
 				"nominations":    sum.Nominations,
@@ -303,7 +333,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"projects":       cfg.Projects,
 				"default_target": cfg.DefaultTarget(),
 			}
-			if w := targetWarnings(sum.Nominations, cfg); len(w) > 0 {
+			if w := targetWarnings(ws.Pub, sum.Nominations, cfg); len(w) > 0 {
 				status["target_warnings"] = w
 			}
 			out, _ := json.MarshalIndent(status, "", "  ")
@@ -321,11 +351,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			NominationID string `json:"nomination_id"`
 		}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
 				return nil, nil, err
 			}
-			if err := staging.Discard(projects.GetShmemRoot(), input.NominationID,
-				os.Getenv("SHMEM_CALLER_USER"), callerFromRequest(request).Agent); err != nil {
+			if err := staging.Discard(ws.Root(), input.NominationID, ws.Pub.ActorUser, ws.Pub.ActorAgent); err != nil {
 				return nil, nil, err
 			}
 			return text("Discarded " + input.NominationID)
@@ -346,7 +376,8 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Since          string `json:"since,omitempty"`
 			IncludePrivate bool   `json:"include_private,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
 				return nil, nil, err
 			}
 			var since time.Time
@@ -357,7 +388,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				since = t
 			}
-			rows, err := publisherFor(request).ShareLog(input.Project, since, input.IncludePrivate)
+			rows, err := ws.Pub.ShareLog(input.Project, since, input.IncludePrivate)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -382,14 +413,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Offset int    `json:"offset,omitempty"`
 			Limit  int    `json:"limit,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
 				return nil, nil, err
 			}
 			out := map[string]any{}
 			var body string
 			if strings.HasPrefix(input.FactID, "n-") {
-				p, err := staging.PreviewNomination(projects.GetShmemRoot(), projects.GetActiveDBPath(),
-					input.FactID, os.Getenv("SHMEM_CALLER_USER"), callerFromRequest(request).Agent)
+				p, err := staging.PreviewNominationWith(ws.Pub, input.FactID)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -407,7 +438,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				body = nominationBody(p.Facts)
 			} else {
-				v, err := publisherFor(request).VisibilityOf(input.FactID)
+				v, err := ws.Pub.VisibilityOf(input.FactID)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -445,10 +476,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			From     string `json:"from,omitempty"`
 			OnlyThis bool   `json:"only_this,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			if err := localOnly(request); err != nil {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
 				return nil, nil, err
 			}
-			p := publisherFor(request)
+			p := ws.Pub
 			memberships, err := p.SharesOf(input.FactID)
 			if err != nil {
 				return nil, nil, err
@@ -512,12 +544,15 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 // the hot read path never pays sql.Open + schema-migration cost for a
 // root with no nominations.
 func draftNotice(scope RequestScope) string {
-	if scope.User != "" {
-		return "" // multi-tenant server: sharing tools are local-only
-	}
-	root := projects.GetShmemRoot()
 	if staging.SharingDisabled() {
 		return ""
+	}
+	root := projects.GetShmemRoot()
+	if scope.User != "" {
+		root = accountRoot(scope)
+		if root == "" || !staging.AccountSharingEnabled(root) {
+			return ""
+		}
 	}
 	if _, err := os.Stat(staging.Path(root)); err != nil {
 		return "" // no staging store yet: nothing pending by definition
@@ -548,8 +583,11 @@ var newTargetResolver = sharing.NewTargetResolver
 // when everything resolves — and when the listing is unavailable:
 // unverifiable stays silent, the server is the authority. The listing
 // is fetched at most once, and only when a foreign target is present.
-func targetWarnings(pending []staging.Item, cfg staging.RulesConfig) []string {
+func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.RulesConfig) []string {
 	resolver := newTargetResolver()
+	if pub.Host != nil {
+		resolver = pub.TargetResolver()
+	}
 	var out []string
 	seen := map[string]bool{}
 	add := func(msg string) {

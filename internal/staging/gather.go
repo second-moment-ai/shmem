@@ -14,7 +14,10 @@ import (
 // GatherFacts pulls facts for evaluation and distillation windows,
 // excluding derived kinds (share-events, distillation outputs) and
 // foreign-authored replicas — the window is about selfUser's own
-// session activity, never a teammate's shares.
+// session activity, never a teammate's shares. selfUser may be the
+// author stamp or the account: on the server it is the account, and a
+// fact pushed from one of the account's devices carries a
+// device-qualified stamp with the account as its owner.
 func GatherFacts(dbPath string, since time.Time, limit int, project, selfUser string) ([]types.Fact, error) {
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
@@ -40,7 +43,7 @@ func GatherFacts(dbPath string, since time.Time, limit int, project, selfUser st
 			// content into the nomination window.
 			continue
 		}
-		if selfUser != "" && f.CallerUser != "" && f.CallerUser != selfUser {
+		if selfUser != "" && f.CallerUser != "" && f.CallerUser != selfUser && f.OwnerUser != selfUser {
 			continue // a teammate's replica, not this user's work
 		}
 		out = append(out, f)

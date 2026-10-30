@@ -30,8 +30,8 @@ type ServerRoster struct {
 	you   []string
 	ctx   context.Context
 	stop  context.CancelFunc
-	conn  rosterConn
-	dial  func(context.Context) (rosterConn, error)
+	conn  RosterConn
+	dial  func(context.Context) (RosterConn, error)
 	local bool // no remote configured: groups are local
 	dead  bool // the server could not be reached; stop trying
 
@@ -40,8 +40,8 @@ type ServerRoster struct {
 	foreignComplete bool
 }
 
-// rosterConn is the slice of the server session the roster uses.
-type rosterConn interface {
+// RosterConn is the slice of the server session the roster uses.
+type RosterConn interface {
 	ProjectGroups(ctx context.Context, project string) ([]string, error)
 	SharedProjectGroups(ctx context.Context) (map[string][]string, bool, error)
 	GroupMembers(ctx context.Context, group string) ([]string, error)
@@ -63,6 +63,13 @@ func NewRoster(root string, you []string) *ServerRoster {
 	return r
 }
 
+// NewRosterConn builds a roster answered by conn: the server's own,
+// in-process, for an account on it.
+func NewRosterConn(you []string, conn RosterConn) *ServerRoster {
+	return &ServerRoster{you: you, members: map[string][]string{},
+		dial: func(context.Context) (RosterConn, error) { return conn, nil }}
+}
+
 // Close ends the server session, if one was opened.
 func (r *ServerRoster) Close() {
 	if r.conn != nil {
@@ -74,7 +81,7 @@ func (r *ServerRoster) Close() {
 }
 
 // session opens the server session on first use.
-func (r *ServerRoster) session() (rosterConn, bool) {
+func (r *ServerRoster) session() (RosterConn, bool) {
 	if r.local || r.dead {
 		return nil, false
 	}
@@ -91,7 +98,7 @@ func (r *ServerRoster) session() (rosterConn, bool) {
 	return conn, true
 }
 
-func dialDefault(ctx context.Context) (rosterConn, error) {
+func dialDefault(ctx context.Context) (RosterConn, error) {
 	store, err := remotes.Load()
 	if err != nil {
 		return nil, err
