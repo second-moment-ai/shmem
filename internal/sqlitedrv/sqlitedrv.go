@@ -7,6 +7,10 @@
 // every pooled connection. Other parameters (mode=ro, immutable=1, ...) pass
 // through to SQLite's URI handling.
 //
+// mattn sets `synchronous = NORMAL` on every connection unless told
+// otherwise; this driver tells it FULL, SQLite's own default, so a store
+// that wants NORMAL says so with a `_pragma` (which runs after it).
+//
 // Building it needs cgo and the sqlite_fts5 tag, which the Makefile and
 // release config set; a build without the tag fails at init rather than on
 // the first keyword query.
@@ -39,7 +43,7 @@ func (d *pragmaDriver) Open(dsn string) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, err := d.inner.Open(base)
+	conn, err := d.inner.Open(withSync(base))
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +55,21 @@ func (d *pragmaDriver) Open(dsn string) (driver.Conn, error) {
 		}
 	}
 	return c, nil
+}
+
+// withSync adds `_sync=FULL` to dsn unless it already sets mattn's
+// synchronous parameter.
+func withSync(dsn string) string {
+	sep := "?"
+	if i := strings.IndexByte(dsn, '?'); i >= 0 {
+		for _, kv := range strings.Split(dsn[i+1:], "&") {
+			if k, _, _ := strings.Cut(kv, "="); k == "_sync" || k == "_synchronous" {
+				return dsn
+			}
+		}
+		sep = "&"
+	}
+	return dsn + sep + "_sync=FULL"
 }
 
 // splitPragmas removes the `_pragma=` parameters from dsn and returns them

@@ -230,7 +230,7 @@ maintainers cut releases, and not without being asked to.
 
 **Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
 manual run fights it over the release page and the tap formula. `make snapshot`
-builds locally without publishing anything.
+builds locally without publishing anything; it needs a Mac, like the release.
 
 ## Memory (shmem)
 <!-- shmem-memory-snippet: v2-cli -->

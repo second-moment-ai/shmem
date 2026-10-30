@@ -78,3 +78,31 @@ func TestBadPragmaFailsOpen(t *testing.T) {
 		t.Fatal("a malformed pragma opened without error")
 	}
 }
+
+// mattn would set synchronous=NORMAL; stores that don't ask for it keep
+// SQLite's FULL, and a store that asks for NORMAL gets it.
+func TestSynchronousDefaultsToFull(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"", 2},
+		{"?_pragma=journal_mode(WAL)", 2},
+		{"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)", 1},
+		{"?_sync=OFF", 0},
+	} {
+		db, err := sql.Open(DriverName, filepath.Join(dir, "x.db")+tc.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := db.QueryRow("PRAGMA synchronous").Scan(&got); err != nil {
+			t.Fatalf("%q: %v", tc.query, err)
+		}
+		db.Close()
+		if got != tc.want {
+			t.Errorf("%q: synchronous = %d, want %d", tc.query, got, tc.want)
+		}
+	}
+}

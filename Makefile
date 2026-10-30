@@ -37,9 +37,11 @@ install: docs
 	go install -tags $(TAGS) ./cmd/shmem
 	go install -tags $(TAGS) ./cmd/shmem-mcp
 
-# GoReleaser snapshot (local build, no publish)
+# GoReleaser snapshot (local build, no publish). Run it on a Mac: the darwin
+# targets need Apple's SDK, and zig (installed into .zig) cross-compiles the
+# Linux and Windows ones.
 snapshot: docs
-	goreleaser build --snapshot --clean
+	ZIG="$$(bash scripts/install-zig.sh .zig)/zig" goreleaser build --snapshot --clean
 
 # Format all Go code (CI gates on gofmt — run before committing)
 fmt:
