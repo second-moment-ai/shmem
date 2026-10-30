@@ -42,7 +42,9 @@ type VectorStore interface {
 	ResetVectors(model string) error
 	NearestVectors(model string, q []float32, k int, since, before time.Time) ([]types.ScoredFact, error)
 	CountVectors(model string) (int, error)
-	DeleteVector(model string, id types.FactID) error
+	// ReadOnly reports a store this process can't write. Vectors embedded
+	// for it are kept in memory, where they outlive the store handle.
+	ReadOnly() bool
 }
 
 // EmbeddingIndex ranks facts by the cosine similarity of their embedding to
@@ -53,7 +55,8 @@ type VectorStore interface {
 // vector yet (a batch at a time, saving each), and later calls embed only
 // facts added since. Without one (tests, throwaway stores) vectors are kept
 // in memory and searched by brute force. Vectors a store refuses to save
-// (a failed write) are kept in memory too, and searched alongside it.
+// (a failed write, or a read-only store) are kept in memory too, and
+// searched alongside it.
 type EmbeddingIndex struct {
 	embedder llm.Embedder
 	model    string
@@ -65,6 +68,10 @@ type EmbeddingIndex struct {
 	// vector; it moves only past a pass that embedded everything it found.
 	scanRid int64
 	mem     memVectors
+	// prepared is the store handle prepare last readied; dim is the
+	// embedder's vector size, learned once.
+	prepared VectorStore
+	dim      int
 
 	// stale marks a built index whose store was reopened (see Rebind).
 	stale     atomic.Bool
@@ -133,23 +140,6 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 			e.Rebuild(facts)
 			return
 		}
-		// The embedder decides the dimension. Vectors stored under this
-		// model id at another size can't be searched with its queries, so
-		// they are dropped and their facts embedded again. Preparing the
-		// table takes over vectors an older store kept elsewhere, before
-		// anything is judged missing.
-		if probe, err := e.embedder.Embed([]string{dimensionProbe}); err == nil && len(probe) == 1 {
-			dim := len(probe[0])
-			if have, derr := vs.VectorDim(e.model); derr == nil && have != 0 && have != dim {
-				warn.Warnf("embedding", "stored %s vectors have %d dimensions, the embedder makes %d: re-embedding", e.model, have, dim)
-				if rerr := vs.ResetVectors(e.model); rerr != nil {
-					warn.Warnf("embedding", "drop stale vectors failed: %v", rerr)
-				}
-			}
-			if perr := vs.PrepareVectors(e.model, dim); perr != nil {
-				warn.Warnf("embedding", "prepare vector table failed: %v", perr)
-			}
-		}
 		if err := e.embedMissing(vs); err != nil {
 			warn.Warnf("embedding", "embedding new facts failed, searching what is stored: %v", err)
 		}
@@ -158,10 +148,52 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 	return e.buildErr
 }
 
+// prepare readies vs's vector table for this model, once per store handle.
+// The embedder decides the dimension (one probe, the first time). Vectors
+// stored under this model id at another size can't be searched with its
+// queries, so they are dropped and their facts embedded again. Preparing
+// the table takes over vectors an older store kept elsewhere; nothing may
+// be judged missing before that finishes, or an upgraded store's vectors
+// would all be embedded again, so a failure here stops the pass.
+func (e *EmbeddingIndex) prepare(vs VectorStore) error {
+	e.mu.RLock()
+	done, dim := e.prepared == vs, e.dim
+	e.mu.RUnlock()
+	if done {
+		return nil
+	}
+	if dim == 0 {
+		probe, err := e.embedder.Embed([]string{dimensionProbe})
+		if err != nil {
+			return fmt.Errorf("probe embedder: %w", err)
+		}
+		if len(probe) != 1 || len(probe[0]) == 0 {
+			return fmt.Errorf("probe embedder: no vector")
+		}
+		dim = len(probe[0])
+	}
+	if have, err := vs.VectorDim(e.model); err == nil && have != 0 && have != dim {
+		warn.Warnf("embedding", "stored %s vectors have %d dimensions, the embedder makes %d: re-embedding", e.model, have, dim)
+		if err := vs.ResetVectors(e.model); err != nil {
+			return fmt.Errorf("drop stale vectors: %w", err)
+		}
+	}
+	if err := vs.PrepareVectors(e.model, dim); err != nil {
+		return fmt.Errorf("prepare vector table: %w", err)
+	}
+	e.mu.Lock()
+	e.prepared, e.dim = vs, dim
+	e.mu.Unlock()
+	return nil
+}
+
 // embedMissing embeds and saves every fact above scanRid that has no vector
 // for this model, a batch at a time, so an interrupted pass keeps what it
 // finished. Vectors the store won't take are kept in memory.
 func (e *EmbeddingIndex) embedMissing(vs VectorStore) (err error) {
+	if err := e.prepare(vs); err != nil {
+		return err
+	}
 	e.mu.RLock()
 	after, lockPath := e.scanRid, e.lockPath
 	e.mu.RUnlock()
@@ -197,7 +229,7 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore) (err error) {
 			}
 		}
 	}
-	saveFailed := false
+	saveFailed := vs.ReadOnly()
 	for i := 0; i < len(missing); i += embedBatchSize {
 		var facts []types.Fact
 		if facts, err = vs.GetMany(missing[i:min(i+embedBatchSize, len(missing))]); err != nil {
@@ -219,8 +251,10 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore) (err error) {
 			saveFailed = true
 		}
 		e.mu.Lock()
-		for id, v := range fresh {
-			e.mem.put(id, v)
+		for _, f := range facts {
+			if v, ok := fresh[f.ID]; ok {
+				e.mem.put(f.ID, v, f.Timestamp)
+			}
 		}
 		e.mu.Unlock()
 	}
@@ -228,7 +262,8 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore) (err error) {
 }
 
 // Rebind points a built index at a reopened handle on the same store and
-// marks it stale, so the next Refresh embeds what was added meanwhile.
+// marks it stale, so the next Refresh readies the handle and embeds what
+// was added meanwhile.
 // db.Cache reopens the store whenever a write lands, its own or another
 // process's.
 func (e *EmbeddingIndex) Rebind(vs VectorStore) {
@@ -317,7 +352,7 @@ func (e *EmbeddingIndex) Add(fact types.Fact) {
 	if err != nil || len(embs) == 0 {
 		return
 	}
-	if vs := e.store(); vs != nil {
+	if vs := e.store(); vs != nil && !vs.ReadOnly() {
 		serr := vs.SaveVectors(e.model, map[types.FactID][]float32{fact.ID: embs[0]})
 		if serr == nil {
 			return
@@ -325,19 +360,16 @@ func (e *EmbeddingIndex) Add(fact types.Fact) {
 		warn.Warnf("embedding", "persist vector for %s failed: %v", fact.ID, serr)
 	}
 	e.mu.Lock()
-	e.mem.put(fact.ID, embs[0])
+	e.mem.put(fact.ID, embs[0], fact.Timestamp)
 	e.mu.Unlock()
 }
 
-// Remove deletes a fact's vector.
+// Remove forgets a fact's vector held in memory. A stored vector needs
+// nothing: the store deletes it with the fact.
 func (e *EmbeddingIndex) Remove(factID types.FactID) {
 	e.mu.Lock()
 	e.mem.remove(factID)
-	vs := e.vstore
 	e.mu.Unlock()
-	if vs != nil {
-		_ = vs.DeleteVector(e.model, factID)
-	}
 }
 
 // Query embeds the query and returns facts ranked by cosine similarity.
@@ -350,7 +382,7 @@ func (e *EmbeddingIndex) Query(query string, limit int) []types.ScoredFact {
 // bound is open), so limit applies within the window rather than before it.
 // A limit <= 0 returns every match.
 // The store applies the bounds to the millisecond; callers needing the
-// exact window recheck. Vectors held in memory are not filtered by time.
+// exact window recheck.
 func (e *EmbeddingIndex) QueryWindow(query string, limit int, since, before time.Time) []types.ScoredFact {
 	if !e.built.Load() {
 		return nil
@@ -361,26 +393,29 @@ func (e *EmbeddingIndex) QueryWindow(query string, limit int, since, before time
 	}
 	q := embs[0]
 
-	e.mu.RLock()
-	vs := e.vstore
 	top := newTopK(limit)
-	e.mem.search(q, top)
-	e.mu.RUnlock()
-	if vs != nil {
+	// A fact can have a vector both in memory and in the store (say, saved
+	// by another process after this one's save failed); it counts once.
+	stored := map[types.FactID]bool{}
+	if vs := e.store(); vs != nil {
 		k := limit
 		if k <= 0 { // no limit: every stored vector
-			if k, err = vs.CountVectors(e.model); err != nil || k == 0 {
-				return top.sorted()
+			k, err = vs.CountVectors(e.model)
+		}
+		if err == nil && k > 0 {
+			hits, err := vs.NearestVectors(e.model, q, k, since, before)
+			if err != nil {
+				warn.Warnf("embedding", "vector search failed: %v", err)
+			}
+			for _, h := range hits {
+				stored[h.FactID] = true
+				top.offer(h)
 			}
 		}
-		hits, err := vs.NearestVectors(e.model, q, k, since, before)
-		if err != nil {
-			warn.Warnf("embedding", "vector search failed: %v", err)
-		}
-		for _, h := range hits {
-			top.offer(h)
-		}
 	}
+	e.mu.RLock()
+	e.mem.search(q, top, since, before, stored)
+	e.mu.RUnlock()
 	return top.sorted()
 }
 
@@ -390,13 +425,15 @@ func (e *EmbeddingIndex) QueryWindow(query string, limit int, since, before time
 func (e *EmbeddingIndex) Rebuild(facts []types.Fact) {
 	vectors := e.embedFacts(facts)
 	vs := e.store()
-	if vs != nil && vs.SaveVectors(e.model, vectors) == nil {
+	if vs != nil && !vs.ReadOnly() && vs.SaveVectors(e.model, vectors) == nil {
 		vectors = nil
 	}
 	e.mu.Lock()
 	e.mem = memVectors{}
-	for id, v := range vectors {
-		e.mem.put(id, v)
+	for _, f := range facts {
+		if v, ok := vectors[f.ID]; ok {
+			e.mem.put(f.ID, v, f.Timestamp)
+		}
 	}
 	e.mu.Unlock()
 	e.built.Store(true)
@@ -422,10 +459,11 @@ type memVectors struct {
 	ids   []types.FactID
 	vecs  [][]float32
 	norms []float32
+	times []time.Time
 	pos   map[types.FactID]int
 }
 
-func (m *memVectors) put(id types.FactID, v []float32) {
+func (m *memVectors) put(id types.FactID, v []float32, ts time.Time) {
 	if len(v) == 0 {
 		return
 	}
@@ -437,13 +475,14 @@ func (m *memVectors) put(id types.FactID, v []float32) {
 		norm += x * x
 	}
 	if i, ok := m.pos[id]; ok {
-		m.vecs[i], m.norms[i] = v, norm
+		m.vecs[i], m.norms[i], m.times[i] = v, norm, ts
 		return
 	}
 	m.pos[id] = len(m.ids)
 	m.ids = append(m.ids, id)
 	m.vecs = append(m.vecs, v)
 	m.norms = append(m.norms, norm)
+	m.times = append(m.times, ts)
 }
 
 func (m *memVectors) remove(id types.FactID) {
@@ -452,14 +491,16 @@ func (m *memVectors) remove(id types.FactID) {
 		return
 	}
 	last := len(m.ids) - 1
-	m.ids[i], m.vecs[i], m.norms[i] = m.ids[last], m.vecs[last], m.norms[last]
+	m.ids[i], m.vecs[i], m.norms[i], m.times[i] = m.ids[last], m.vecs[last], m.norms[last], m.times[last]
 	m.pos[m.ids[i]] = i
-	m.ids, m.vecs, m.norms = m.ids[:last], m.vecs[:last], m.norms[:last]
+	m.ids, m.vecs, m.norms, m.times = m.ids[:last], m.vecs[:last], m.norms[:last], m.times[:last]
 	delete(m.pos, id)
 }
 
-// search offers every vector's cosine similarity to q (if positive) to top.
-func (m *memVectors) search(q []float32, top *topK) {
+// search offers to top the cosine similarity to q (if positive) of every
+// vector timestamped from since to before (a zero bound is open), except
+// those in skip.
+func (m *memVectors) search(q []float32, top *topK, since, before time.Time, skip map[types.FactID]bool) {
 	var qnorm float32
 	for _, x := range q {
 		qnorm += x * x
@@ -468,7 +509,10 @@ func (m *memVectors) search(q []float32, top *topK) {
 		return
 	}
 	for i, v := range m.vecs {
-		if len(v) != len(q) || m.norms[i] == 0 {
+		if len(v) != len(q) || m.norms[i] == 0 || skip[m.ids[i]] {
+			continue
+		}
+		if ts := m.times[i]; (!since.IsZero() && ts.Before(since)) || (!before.IsZero() && ts.After(before)) {
 			continue
 		}
 		var dot float32

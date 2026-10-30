@@ -53,6 +53,12 @@ type fakeVectorStore struct {
 	data  map[string]map[types.FactID][]float32 // model -> id -> vec
 	gets  int                                   // facts read through GetMany
 
+	readOnly bool  // SaveVectors fails, as on a store this process can't write
+	prepares int   // PrepareVectors calls
+	prepErr  error // PrepareVectors fails with this
+	// legacy plays an older store's vectors, which PrepareVectors takes over.
+	legacy map[types.FactID][]float32
+
 	since, before time.Time // the window NearestVectors last saw
 }
 
@@ -107,6 +113,9 @@ func (f *fakeVectorStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 	return out, nil
 }
 func (f *fakeVectorStore) SaveVectors(model string, vecs map[types.FactID][]float32) error {
+	if f.readOnly {
+		return fmt.Errorf("attempt to write a readonly database")
+	}
 	if f.data[model] == nil {
 		f.data[model] = map[types.FactID][]float32{}
 	}
@@ -117,17 +126,24 @@ func (f *fakeVectorStore) SaveVectors(model string, vecs map[types.FactID][]floa
 }
 func (f *fakeVectorStore) CountVectors(model string) (int, error) { return len(f.data[model]), nil }
 func (f *fakeVectorStore) MaxRowID() (int64, error)               { return int64(len(f.facts)), nil }
-func (f *fakeVectorStore) DeleteVector(model string, id types.FactID) error {
-	delete(f.data[model], id)
-	return nil
-}
+func (f *fakeVectorStore) ReadOnly() bool                         { return f.readOnly }
 func (f *fakeVectorStore) VectorDim(model string) (int, error) {
 	for _, v := range f.data[model] {
 		return len(v), nil
 	}
 	return 0, nil
 }
-func (f *fakeVectorStore) PrepareVectors(model string, dim int) error { return nil }
+func (f *fakeVectorStore) PrepareVectors(model string, dim int) error {
+	f.prepares++
+	if f.prepErr != nil {
+		return f.prepErr
+	}
+	if len(f.legacy) > 0 {
+		_ = f.SaveVectors(model, f.legacy)
+		f.legacy = nil
+	}
+	return nil
+}
 func (f *fakeVectorStore) ResetVectors(model string) error {
 	delete(f.data, model)
 	return nil
@@ -329,6 +345,16 @@ func (l *lockedVectorStore) SaveVectors(m string, v map[types.FactID][]float32) 
 	defer l.mu.Unlock()
 	return l.fakeVectorStore.SaveVectors(m, v)
 }
+func (l *lockedVectorStore) PrepareVectors(m string, dim int) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fakeVectorStore.PrepareVectors(m, dim)
+}
+func (l *lockedVectorStore) VectorDim(m string) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fakeVectorStore.VectorDim(m)
+}
 
 // A rebound index catches up with what changed since its last pass: new
 // facts are embedded, and facts another process embedded are left alone.
@@ -469,5 +495,117 @@ func TestEmbeddingIndex_QueryWindowPassesBoundsToStore(t *testing.T) {
 	e.QueryWindow("one", 5, since, before)
 	if !vs.since.Equal(since) || !vs.before.Equal(before) {
 		t.Fatalf("store searched [%v, %v], want [%v, %v]", vs.since, vs.before, since, before)
+	}
+}
+
+// An upgraded store's vectors are taken over before anything is judged
+// missing, even when the first build couldn't reach the embedder to learn
+// its dimension: nothing is embedded again.
+func TestEmbeddingIndex_AdoptsBeforeListingMissing(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"))
+	vs.legacy = map[types.FactID][]float32{"a": {1, 0, 0, 0, 0, 0, 0, 0}, "b": {0, 1, 0, 0, 0, 0, 0, 0}}
+	emb := &outageEmbedder{down: true}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	emb.down = false
+	e.Rebind(vs)
+	e.Refresh()
+	if vs.prepares != 1 {
+		t.Errorf("PrepareVectors ran %d times, want 1", vs.prepares)
+	}
+	if emb.embedded != 0 {
+		t.Errorf("embedded %d facts whose vectors were waiting to be taken over", emb.embedded)
+	}
+}
+
+// If the store can't ready its table (say, another process holds the write
+// lock while taking over old vectors), nothing is embedded: those facts
+// would all look missing.
+func TestEmbeddingIndex_PrepareFailureEmbedsNothing(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"))
+	vs.prepErr = fmt.Errorf("database is locked")
+	emb := &countingEmbedder{}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	if emb.embedded != 0 || len(vs.data["counting"]) != 0 {
+		t.Fatalf("embedded %d facts with the table not ready", emb.embedded)
+	}
+	vs.prepErr = nil
+	e.Rebind(vs)
+	e.Refresh()
+	if emb.embedded != 2 {
+		t.Errorf("after the store recovered, embedded %d facts, want 2", emb.embedded)
+	}
+}
+
+// On a store this process can't write, what it embeds lives in memory, so
+// a reopened handle (db.Cache reloads on every write) keeps it.
+func TestEmbeddingIndex_ReadOnlyVectorsSurviveRebind(t *testing.T) {
+	facts := []types.Fact{makeEmbFact("a", "gardening"), makeEmbFact("b", "physics")}
+	vs := newFakeVectorStore(facts...)
+	vs.readOnly = true
+	emb := &countingEmbedder{}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newFakeVectorStore(facts...)
+	reopened.readOnly = true
+	e.Rebind(reopened)
+	e.Refresh()
+	if emb.embedded != 2 {
+		t.Errorf("embedded %d times, want 2 (no re-embedding after the reload)", emb.embedded)
+	}
+	if reopened.prepares != 1 {
+		t.Errorf("reopened handle prepared %d times, want 1", reopened.prepares)
+	}
+	if res := e.Query("gardening", 5); len(res) == 0 || res[0].FactID != "a" {
+		t.Fatalf("query after reload = %v, want a first", res)
+	}
+}
+
+// A fact whose vector is both in memory and in the store counts once.
+func TestEmbeddingIndex_VectorInMemoryAndStoreCountsOnce(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"))
+	vs.readOnly = true
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	vs.readOnly = false // another process saves the same vectors
+	q, _ := (&countingEmbedder{}).Embed([]string{"one", "two"})
+	_ = vs.SaveVectors("counting", map[types.FactID][]float32{"a": q[0], "b": q[1]})
+	res := e.Query("one", 5)
+	seen := map[types.FactID]int{}
+	for _, r := range res {
+		seen[r.FactID]++
+	}
+	if seen["a"] != 1 || seen["b"] != 1 {
+		t.Fatalf("results %v count a %d times, b %d times; want once each", res, seen["a"], seen["b"])
+	}
+}
+
+// Vectors held in memory obey a time window like stored ones.
+func TestEmbeddingIndex_MemoryVectorsObeyWindow(t *testing.T) {
+	old, recent := makeEmbFact("old", "note"), makeEmbFact("recent", "note")
+	old.Timestamp = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	recent.Timestamp = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	vs := newFakeVectorStore(old, recent)
+	vs.readOnly = true
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	res := e.QueryWindow("note", 5, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Time{})
+	if len(res) != 1 || res[0].FactID != "recent" {
+		t.Fatalf("since 2026 = %v, want [recent]", res)
+	}
+	res = e.QueryWindow("note", 5, time.Time{}, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if len(res) != 1 || res[0].FactID != "old" {
+		t.Fatalf("before 2026 = %v, want [old]", res)
 	}
 }

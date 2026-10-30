@@ -451,3 +451,137 @@ func TestVectors_AdoptedVectorsAreFoundByWindow(t *testing.T) {
 		t.Errorf("adopted vector not normalized: %+v", hits)
 	}
 }
+
+// An all-zero vector has no direction: stored at length 0 it would sit a
+// cosine of 0.5 from every query. It is never stored (its fact stays
+// missing), a legacy one is never adopted, and a zero query matches nothing.
+func TestVectors_ZeroVectorsAreNeverStoredOrMatched(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Now().UTC()
+	for _, id := range []string{"zero", "x", "legacy-zero", "legacy-y"} {
+		addFactAt(t, s, id, "note", now)
+	}
+	insertLegacyVector(t, s, "m", "legacy-zero", []float32{0, 0})
+	insertLegacyVector(t, s, "m", "legacy-y", []float32{0, 2})
+	if err := s.SaveVectors("m", map[types.FactID][]float32{"zero": {0, 0}, "x": {3, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	got := nearestIDs(t, s, "m", []float32{1, 1}, 10, time.Time{}, time.Time{})
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	if fmt.Sprint(got) != "[legacy-y x]" {
+		t.Errorf("search = %v, want [legacy-y x]", got)
+	}
+	if got := nearestIDs(t, s, "m", []float32{0, 0}, 10, time.Time{}, time.Time{}); len(got) != 0 {
+		t.Errorf("zero query matched %v", got)
+	}
+	missing, _ := s.MissingVectorIDs("m", 0)
+	sort.Slice(missing, func(i, j int) bool { return missing[i] < missing[j] })
+	if fmt.Sprint(missing) != "[legacy-zero zero]" {
+		t.Errorf("MissingVectorIDs = %v, want [legacy-zero zero]", missing)
+	}
+}
+
+// The takeover of legacy vectors commits a batch at a time, so other
+// writers never wait long. Interrupted, it leaves the table unready (not
+// searched, not counted) and the next use finishes it, each vector once.
+func TestVectors_AdoptionCommitsInBatchesAndResumes(t *testing.T) {
+	s := openTestStore(t)
+	defer func(n int) { vecAdoptBatch = n }(vecAdoptBatch)
+	vecAdoptBatch = 3
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	vecs := map[types.FactID][]float32{}
+	for i := range 20 {
+		id := fmt.Sprintf("f%02d", i)
+		// Two facts per instant, so batch edges fall between ties.
+		addFactAt(t, s, id, "note", base.Add(time.Duration(i/2)*36*time.Hour))
+		v := []float32{float32(i + 1), float32(20 - i), 1}
+		insertLegacyVector(t, s, "m", id, v)
+		vecs[types.FactID(id)] = v
+	}
+
+	batches := 0
+	defer func(h func() error) { vecAdoptHook = h }(vecAdoptHook)
+	vecAdoptHook = func() error {
+		if batches++; batches == 2 {
+			return fmt.Errorf("interrupted")
+		}
+		return nil
+	}
+	if err := s.PrepareVectors("m", 3); err == nil {
+		t.Fatal("interrupted takeover reported success")
+	}
+	var left int
+	s.db.QueryRow(`SELECT count(*) FROM embeddings WHERE model = 'm'`).Scan(&left)
+	if left != 14 {
+		t.Errorf("%d legacy rows left after two batches of 3, want 14 (each batch commits)", left)
+	}
+	if dim, _ := s.VectorDim("m"); dim != 0 {
+		t.Errorf("unready table visible: VectorDim = %d", dim)
+	}
+	if got := nearestIDs(t, s, "m", []float32{1, 1, 1}, 5, time.Time{}, time.Time{}); len(got) != 0 {
+		t.Errorf("unready table searched: %v", got)
+	}
+
+	// Another process saves a vector the takeover hasn't reached yet.
+	var tid int
+	if err := s.db.QueryRow(`SELECT id FROM vec_models WHERE model = 'm'`).Scan(&tid); err != nil {
+		t.Fatal(err)
+	}
+	last := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(9 * 36 * time.Hour).UnixMilli()
+	if _, err := s.db.Exec(vecInsertSQL(vecTable{name: fmt.Sprintf("main.vec_%d", tid)}), 20, vecWeek(last), float32sToBlob(unit(vecs["f19"])), last, "f19"); err != nil {
+		t.Fatal(err)
+	}
+
+	vecAdoptHook = func() error { return nil }
+	if err := s.PrepareVectors("m", 3); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.CountVectors("m"); n != 20 {
+		t.Fatalf("CountVectors = %d, want 20", n)
+	}
+	s.db.QueryRow(`SELECT count(*) FROM embeddings WHERE model = 'm'`).Scan(&left)
+	if left != 0 {
+		t.Errorf("%d legacy rows left", left)
+	}
+	if missing, _ := s.MissingVectorIDs("m", 0); len(missing) != 0 {
+		t.Errorf("missing after resume: %v", missing)
+	}
+	q := []float32{2, 1, 0}
+	ids := make([]types.FactID, 0, len(vecs))
+	for id := range vecs {
+		ids = append(ids, id)
+	}
+	cos := func(id types.FactID) float64 {
+		v := vecs[id]
+		return float64(q[0]*v[0]+q[1]*v[1]) / math.Sqrt(float64(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]))
+	}
+	sort.Slice(ids, func(i, j int) bool { return cos(ids[i]) > cos(ids[j]) })
+	if got := nearestIDs(t, s, "m", q, 20, time.Time{}, time.Time{}); !sameRanking(got, ids, vecs, q) {
+		t.Errorf("resumed table ranks %v", got)
+	}
+}
+
+// A takeover interrupted at one dimension and resumed at another starts the
+// table over.
+func TestVectors_UnreadyTableAtAnotherDimensionIsReplaced(t *testing.T) {
+	s := openTestStore(t)
+	addFactAt(t, s, "a", "note", time.Now().UTC())
+	insertLegacyVector(t, s, "m", "a", []float32{1, 2, 3})
+	defer func(h func() error) { vecAdoptHook = h }(vecAdoptHook)
+	vecAdoptHook = func() error { return fmt.Errorf("interrupted") }
+	if err := s.PrepareVectors("m", 2); err == nil {
+		t.Fatal("interrupted takeover reported success")
+	}
+	vecAdoptHook = func() error { return nil }
+	if err := s.PrepareVectors("m", 3); err != nil {
+		t.Fatal(err)
+	}
+	if dim, _ := s.VectorDim("m"); dim != 3 {
+		t.Errorf("VectorDim = %d, want 3", dim)
+	}
+	var tables int
+	s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name GLOB 'vec_[0-9]*' AND name NOT GLOB '*_*_*'`).Scan(&tables)
+	if tables != 1 {
+		t.Errorf("%d vec tables, want 1", tables)
+	}
+}
