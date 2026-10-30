@@ -36,10 +36,12 @@ import (
 //
 // A model's first use takes over its rows from the older `embeddings`
 // table, in batches that each commit, so other processes writing to the
-// store wait at most one batch. vec_models marks the table ready only once
+// store wait at most one batch. vec_models marks the table ready once
 // every batch is in; until then it is invisible to searches and to
 // MissingVectorIDs, and a process that finds it unready finishes the
-// takeover itself (which also resumes one that was interrupted).
+// takeover itself (which also resumes one that was interrupted). The old
+// rows are then deleted in the background (vec_models.legacy until done),
+// resumed by whichever process next opens the table.
 //
 // A store opened read-only that has no vec table for a model gets one in
 // the connection's temp schema instead, filled from the store's older
@@ -66,8 +68,9 @@ func vecWeek(ms int64) int64 {
 }
 
 type vecTable struct {
-	name string // schema-qualified, e.g. main.vec_1 or temp.vec_ro_1
-	dim  int
+	name   string // schema-qualified, e.g. main.vec_1 or temp.vec_ro_1
+	dim    int
+	legacy bool // the model's pre-vec0 rows may not all be deleted yet
 }
 
 func migrateVecModels(db *sql.DB) error {
@@ -75,7 +78,8 @@ func migrateVecModels(db *sql.DB) error {
 		id    INTEGER PRIMARY KEY,
 		model TEXT NOT NULL UNIQUE,
 		dim   INTEGER NOT NULL,
-		ready INTEGER NOT NULL DEFAULT 0
+		ready INTEGER NOT NULL DEFAULT 0,
+		legacy INTEGER NOT NULL DEFAULT 1
 	)`); err != nil {
 		return fmt.Errorf("migrate vec_models: %w", err)
 	}
@@ -92,9 +96,10 @@ func (s *FactStore) vecTableLocked(model string) (vecTable, bool, error) {
 		return t, true, nil
 	}
 	var id, dim int
-	err := s.db.QueryRow(`SELECT id, dim FROM vec_models WHERE model = ? AND ready`, model).Scan(&id, &dim)
+	var legacy bool
+	err := s.db.QueryRow(`SELECT id, dim, legacy FROM vec_models WHERE model = ? AND ready`, model).Scan(&id, &dim, &legacy)
 	if err == nil {
-		t := vecTable{name: fmt.Sprintf("main.vec_%d", id), dim: dim}
+		t := vecTable{name: fmt.Sprintf("main.vec_%d", id), dim: dim, legacy: legacy}
 		s.cacheVecTable(model, t)
 		return t, true, nil
 	}
@@ -120,19 +125,61 @@ func (s *FactStore) ensureVecTable(model string, dim int) (vecTable, error) {
 		}
 	}
 	s.mu.Unlock()
-	if err != nil || ok {
+	if err != nil {
 		return t, err
 	}
-	if err := s.adoptEmbeddings(t, model); err != nil {
-		return vecTable{}, err
+	if !ok {
+		if err := s.adoptEmbeddings(t, model); err != nil {
+			return vecTable{}, err
+		}
+		s.mu.Lock()
+		_, err := s.db.Exec(`UPDATE vec_models SET ready = 1 WHERE model = ?`, model)
+		s.mu.Unlock()
+		if err != nil {
+			return vecTable{}, fmt.Errorf("create vec table: %w", err)
+		}
+		t.legacy = true
+		s.cacheVecTable(model, t)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.db.Exec(`UPDATE vec_models SET ready = 1 WHERE model = ?`, model); err != nil {
-		return vecTable{}, fmt.Errorf("create vec table: %w", err)
+	if t.legacy && !s.readOnly {
+		s.clearLegacyAsync(model)
 	}
-	s.cacheVecTable(model, t)
 	return t, nil
+}
+
+// clearLegacyAsync deletes model's pre-vec0 rows in the background, unless
+// that is already under way. Close stops it after the current chunk; the
+// next process to open the table picks it up again.
+func (s *FactStore) clearLegacyAsync(model string) {
+	s.vecMu.Lock()
+	defer s.vecMu.Unlock()
+	if s.clearing[model] {
+		return
+	}
+	if s.closing == nil {
+		s.closing = make(chan struct{})
+	}
+	select {
+	case <-s.closing:
+		return
+	default:
+	}
+	if s.clearing == nil {
+		s.clearing = map[string]bool{}
+	}
+	s.clearing[model] = true
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		err := s.clearLegacy(model, s.closing)
+		s.vecMu.Lock()
+		delete(s.clearing, model)
+		if t, ok := s.vecTables[model]; ok && err == nil {
+			t.legacy = false
+			s.vecTables[model] = t
+		}
+		s.vecMu.Unlock()
+	}()
 }
 
 // claimVecTableLocked returns model's unready vec table for dim, creating
@@ -229,17 +276,24 @@ func vecTableDDL(name string, dim int) string {
 }
 
 // adoptEmbeddings copies model's vectors of the right size and nonzero
-// length from the pre-vec0 `embeddings` table into the main-schema table t,
-// deleting them there as it goes. Vectors it can't use are deleted too;
-// their facts read as missing and are embedded again.
+// length from the pre-vec0 `embeddings` table into the main-schema table t.
+// Vectors it can't use are left for clearLegacy with the rest; their facts
+// read as missing and are embedded again.
 //
 // It walks fact_times in timestamp order, vecAdoptBatch facts per
 // transaction, each an INSERT ... SELECT normalizing with sqlite-vec's
 // vec_normalize. Time order matters: it fills each partition's chunks in
 // turn, where fact-id order (effectively random weeks) took 223 s on a
-// 600k-vector store, against 64 s. Rows t already holds are skipped, so a
-// takeover two processes run at once, or one resumed after an
-// interruption, inserts each vector once.
+// 600k-vector store. Rows t already holds are skipped, so a takeover two
+// processes run at once, or one resumed after an interruption, inserts
+// each vector once.
+//
+// The write lock is held only to insert vectors already read, and the old
+// rows are deleted only once every batch is in (see clearLegacy). Measured on a 600k-vector
+// store on network storage, an INSERT ... SELECT held the lock through
+// seconds of cold random reads per batch, and deleting each batch's old
+// rows let the next batch reuse the scattered pages they freed (4.4 s a
+// batch, 9 minutes in all).
 func (s *FactStore) adoptEmbeddings(t vecTable, model string) error {
 	if ok, err := s.hasLegacyEmbeddings(); err != nil || !ok {
 		return err
@@ -247,19 +301,21 @@ func (s *FactStore) adoptEmbeddings(t vecTable, model string) error {
 	if s.noFactTimes {
 		return fmt.Errorf("adopt embeddings: store has no fact_times")
 	}
-	const batch = `(SELECT rid, ts_ms FROM fact_times
-		WHERE (ts_ms, rid) > (?, ?) AND (ts_ms, rid) <= (?, ?) ORDER BY ts_ms, rid)`
-	ins := fmt.Sprintf(`INSERT INTO %[1]s (rid, wk, embedding, ts_ms, fact_id)
-		SELECT f.rowid, %[2]s, vec_normalize(e.vec), b.ts_ms, f.id
-		FROM %[3]s b
+	sel := fmt.Sprintf(`SELECT b.rid, %[1]s, vec_normalize(e.vec), b.ts_ms, f.id
+		FROM (SELECT rid, ts_ms FROM fact_times
+			WHERE (ts_ms, rid) > (?, ?) AND (ts_ms, rid) <= (?, ?) ORDER BY ts_ms, rid) b
 		JOIN facts f ON f.rowid = b.rid
 		JOIN embeddings e ON e.fact_id = f.id AND e.model = ?
 		WHERE length(e.vec) = ? AND vec_distance_l2(e.vec, ?) > 0
-		AND NOT EXISTS (SELECT 1 FROM %[1]s_rowids r WHERE r.rowid = b.rid)`,
-		t.name, sqlVecWeek("b.ts_ms"), batch)
-	del := fmt.Sprintf(`DELETE FROM embeddings WHERE model = ? AND fact_id IN
-		(SELECT f.id FROM %s b JOIN facts f ON f.rowid = b.rid)`, batch)
+		AND NOT EXISTS (SELECT 1 FROM %[2]s_rowids r WHERE r.rowid = b.rid)`,
+		sqlVecWeek("b.ts_ms"), t.name)
 	zero := make([]byte, 4*t.dim)
+	type row struct {
+		rid, wk int64
+		vec     []byte
+		ms      int64
+		id      string
+	}
 	loTs, loRid := int64(math.MinInt64), int64(math.MinInt64)
 	for done := false; !done; {
 		hiTs, hiRid := int64(math.MaxInt64), int64(math.MaxInt64)
@@ -270,13 +326,41 @@ func (s *FactStore) adoptEmbeddings(t vecTable, model string) error {
 		} else if err != nil {
 			return fmt.Errorf("adopt embeddings: %w", err)
 		}
-		bounds := []any{loTs, loRid, hiTs, hiRid}
+		// Read the batch first, holding no lock: on a cold cache its rows
+		// are random reads, seconds of them. Only the inserts need the
+		// write lock.
+		rows, err := s.db.Query(sel, loTs, loRid, hiTs, hiRid, model, 4*t.dim, zero)
+		if err != nil {
+			return fmt.Errorf("adopt embeddings: %w", err)
+		}
+		var got []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.rid, &r.wk, &r.vec, &r.ms, &r.id); err != nil {
+				rows.Close()
+				return fmt.Errorf("adopt embeddings scan: %w", err)
+			}
+			got = append(got, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("adopt embeddings: %w", err)
+		}
 		if err := s.inTx(func(tx *sql.Tx) error {
-			if _, err := tx.Exec(ins, append(bounds, model, 4*t.dim, zero)...); err != nil {
+			// Recheck under the lock: another process may have saved one
+			// since the read.
+			ins, err := tx.Prepare(fmt.Sprintf(`INSERT INTO %[1]s (rid, wk, embedding, ts_ms, fact_id)
+				SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM %[1]s_rowids WHERE rowid = ?1)`, t.name))
+			if err != nil {
 				return err
 			}
-			_, err := tx.Exec(del, append([]any{model}, bounds...)...)
-			return err
+			defer ins.Close()
+			for _, r := range got {
+				if _, err := ins.Exec(r.rid, r.wk, r.vec, r.ms, r.id); err != nil {
+					return err
+				}
+			}
+			return nil
 		}); err != nil {
 			return fmt.Errorf("adopt embeddings: %w", err)
 		}
@@ -285,25 +369,49 @@ func (s *FactStore) adoptEmbeddings(t vecTable, model string) error {
 		}
 		loTs, loRid = hiTs, hiRid
 	}
-	// What's left belongs to facts with no fact_times row (a timestamp
-	// SQLite can't read), which can't be searched by time anyway.
-	for {
-		var n int64
-		if err := s.inTx(func(tx *sql.Tx) error {
-			res, err := tx.Exec(`DELETE FROM embeddings WHERE rowid IN
-				(SELECT rowid FROM embeddings WHERE model = ? LIMIT ?)`, model, vecAdoptBatch)
-			if err == nil {
-				n, err = res.RowsAffected()
+	return nil
+}
+
+// clearLegacy deletes model's rows from the pre-vec0 `embeddings` table,
+// in rowid order (the table's own order on disk), each range read before
+// the write lock is taken to delete it, then clears vec_models.legacy. It
+// returns errClosing early if stop closes. On a 600k-vector store it takes
+// about two minutes, which is why it runs after the table is ready.
+func (s *FactStore) clearLegacy(model string, stop <-chan struct{}) error {
+	if ok, err := s.hasLegacyEmbeddings(); err != nil {
+		return err
+	} else if ok {
+		after := int64(math.MinInt64)
+		for {
+			select {
+			case <-stop:
+				return errClosing
+			default:
 			}
-			return err
-		}); err != nil {
-			return fmt.Errorf("adopt embeddings: clear: %w", err)
-		}
-		if n == 0 {
-			return nil
+			var last sql.NullInt64
+			if err := s.db.QueryRow(`SELECT max(rowid) FROM (SELECT rowid FROM embeddings
+				WHERE rowid > ? ORDER BY rowid LIMIT ?)`, after, vecAdoptBatch).Scan(&last); err != nil {
+				return fmt.Errorf("clear old vectors: %w", err)
+			}
+			if !last.Valid {
+				break
+			}
+			if err := s.inTx(func(tx *sql.Tx) error {
+				_, err := tx.Exec(`DELETE FROM embeddings WHERE rowid > ? AND rowid <= ? AND model = ?`, after, last.Int64, model)
+				return err
+			}); err != nil {
+				return fmt.Errorf("clear old vectors: %w", err)
+			}
+			after = last.Int64
 		}
 	}
+	return s.inTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE vec_models SET legacy = 0 WHERE model = ?`, model)
+		return err
+	})
 }
+
+var errClosing = errors.New("store closing")
 
 // vecAdoptHook runs after each adoption batch commits; tests use it to
 // interrupt a takeover.

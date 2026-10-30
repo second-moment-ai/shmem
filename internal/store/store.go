@@ -75,6 +75,12 @@ type FactStore struct {
 	vecTables  map[string]vecTable
 	tempVecSeq int
 
+	// clearing marks models whose pre-vec0 rows a background goroutine
+	// (tracked by bg) is deleting; closing stops it. Guarded by vecMu.
+	clearing map[string]bool
+	bg       sync.WaitGroup
+	closing  chan struct{}
+
 	legacyOnce sync.Once
 	legacy     []legacyTime
 	legacyErr  error
@@ -2282,6 +2288,17 @@ func (s *FactStore) Close() error {
 	// Checkpoint WAL to ensure all writes are flushed to the main database
 	// before closing. Without this, short-lived processes (CLI commands)
 	// may lose writes that are still in the WAL.
+	s.vecMu.Lock()
+	if s.closing == nil {
+		s.closing = make(chan struct{})
+	}
+	select {
+	case <-s.closing:
+	default:
+		close(s.closing)
+	}
+	s.vecMu.Unlock()
+	s.bg.Wait()
 	s.db.Exec("PRAGMA wal_checkpoint(PASSIVE)")
 	return s.db.Close()
 }

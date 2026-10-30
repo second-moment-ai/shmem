@@ -329,6 +329,7 @@ func TestVectors_AdoptsLegacyEmbeddings(t *testing.T) {
 	if got, _ := s.MissingVectorIDs("m", 0); len(got) != 1 || got[0] != "b" {
 		t.Fatalf("MissingVectorIDs(m) = %v, want [b] (its old vector was the wrong size)", got)
 	}
+	s.bg.Wait() // old rows are deleted in the background
 	var left int
 	s.db.QueryRow(`SELECT count(*) FROM embeddings WHERE model = 'm'`).Scan(&left)
 	if left != 0 {
@@ -510,10 +511,13 @@ func TestVectors_AdoptionCommitsInBatchesAndResumes(t *testing.T) {
 	if err := s.PrepareVectors("m", 3); err == nil {
 		t.Fatal("interrupted takeover reported success")
 	}
-	var left int
-	s.db.QueryRow(`SELECT count(*) FROM embeddings WHERE model = 'm'`).Scan(&left)
-	if left != 14 {
-		t.Errorf("%d legacy rows left after two batches of 3, want 14 (each batch commits)", left)
+	var tid, copied int
+	if err := s.db.QueryRow(`SELECT id FROM vec_models WHERE model = 'm'`).Scan(&tid); err != nil {
+		t.Fatal(err)
+	}
+	s.db.QueryRow(fmt.Sprintf(`SELECT count(*) FROM vec_%d_rowids`, tid)).Scan(&copied)
+	if copied != 6 {
+		t.Errorf("%d vectors copied after two batches of 3, want 6 (each batch commits)", copied)
 	}
 	if dim, _ := s.VectorDim("m"); dim != 0 {
 		t.Errorf("unready table visible: VectorDim = %d", dim)
@@ -523,10 +527,6 @@ func TestVectors_AdoptionCommitsInBatchesAndResumes(t *testing.T) {
 	}
 
 	// Another process saves a vector the takeover hasn't reached yet.
-	var tid int
-	if err := s.db.QueryRow(`SELECT id FROM vec_models WHERE model = 'm'`).Scan(&tid); err != nil {
-		t.Fatal(err)
-	}
 	last := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(9 * 36 * time.Hour).UnixMilli()
 	if _, err := s.db.Exec(vecInsertSQL(vecTable{name: fmt.Sprintf("main.vec_%d", tid)}), 20, vecWeek(last), float32sToBlob(unit(vecs["f19"])), last, "f19"); err != nil {
 		t.Fatal(err)
@@ -539,6 +539,8 @@ func TestVectors_AdoptionCommitsInBatchesAndResumes(t *testing.T) {
 	if n, _ := s.CountVectors("m"); n != 20 {
 		t.Fatalf("CountVectors = %d, want 20", n)
 	}
+	s.bg.Wait()
+	var left int
 	s.db.QueryRow(`SELECT count(*) FROM embeddings WHERE model = 'm'`).Scan(&left)
 	if left != 0 {
 		t.Errorf("%d legacy rows left", left)
@@ -584,4 +586,58 @@ func TestVectors_UnreadyTableAtAnotherDimensionIsReplaced(t *testing.T) {
 	if tables != 1 {
 		t.Errorf("%d vec tables, want 1", tables)
 	}
+}
+
+// Deleting the old rows runs after the table is ready, in the background;
+// if a process exits first, the next one to open the table finishes it.
+func TestVectors_OldRowCleanupResumesInLaterProcess(t *testing.T) {
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		addFactAt(t, s, id, "note", time.Now().UTC())
+		insertLegacyVector(t, s, "m", id, []float32{1, 2})
+	}
+	// A process that stops before its cleanup runs at all.
+	close(s.closing0())
+	if err := s.PrepareVectors("m", 2); err != nil {
+		t.Fatal(err)
+	}
+	s.bg.Wait()
+	var left, legacy int
+	s.db.QueryRow(`SELECT count(*) FROM embeddings WHERE model = 'm'`).Scan(&left)
+	if left != 2 {
+		t.Fatalf("%d old rows left by a closing store, want 2", left)
+	}
+	if n, _ := s.CountVectors("m"); n != 2 {
+		t.Fatalf("table not ready before cleanup: %d vectors", n)
+	}
+	s.Close()
+
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if err := s2.PrepareVectors("m", 2); err != nil {
+		t.Fatal(err)
+	}
+	s2.bg.Wait()
+	s2.db.QueryRow(`SELECT count(*) FROM embeddings WHERE model = 'm'`).Scan(&left)
+	s2.db.QueryRow(`SELECT legacy FROM vec_models WHERE model = 'm'`).Scan(&legacy)
+	if left != 0 || legacy != 0 {
+		t.Errorf("after reopening: %d old rows left, legacy = %d; want 0, 0", left, legacy)
+	}
+}
+
+// closing0 returns the store's closing channel, creating it if needed.
+func (s *FactStore) closing0() chan struct{} {
+	s.vecMu.Lock()
+	defer s.vecMu.Unlock()
+	if s.closing == nil {
+		s.closing = make(chan struct{})
+	}
+	return s.closing
 }
