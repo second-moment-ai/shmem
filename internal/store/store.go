@@ -790,44 +790,6 @@ func scanIDs(rows *sql.Rows) ([]types.FactID, error) {
 	return ids, rows.Err()
 }
 
-// IDsInWindow returns the ids of facts whose timestamp falls in w, at
-// millisecond resolution (see msBounds).
-func (s *FactStore) IDsInWindow(w TimeWindow) ([]types.FactID, error) {
-	if s.noFactTimes {
-		ids, stamps, err := s.AllTimestamps()
-		if err != nil {
-			return nil, err
-		}
-		var out []types.FactID
-		for i, ts := range stamps {
-			if w.Contains(ts) {
-				out = append(out, ids[i])
-			}
-		}
-		return out, nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	lo, hi := w.msBounds()
-	rows, err := s.db.Query(`
-		SELECT f.id FROM fact_times t JOIN facts f ON f.rowid = t.rid
-		WHERE t.ts_ms BETWEEN ? AND ?`, lo, hi)
-	if err != nil {
-		return nil, fmt.Errorf("ids in window: %w", err)
-	}
-	defer rows.Close()
-	var ids []types.FactID
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("ids in window scan: %w", err)
-		}
-		ids = append(ids, types.FactID(id))
-	}
-	return ids, rows.Err()
-}
-
 // migrateEmbeddings creates the persisted vector store for the embedding
 // index and a trigger that drops a fact's vectors when the fact is deleted.
 //
@@ -877,22 +839,6 @@ func blobToFloat32s(b []byte) []float32 {
 		vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
 	}
 	return vec
-}
-
-// RowID returns a fact's rowid, and whether the fact exists.
-func (s *FactStore) RowID(id types.FactID) (int64, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var rid int64
-	err := s.db.QueryRow(`SELECT rowid FROM facts WHERE id = ?`, string(id)).Scan(&rid)
-	if err == sql.ErrNoRows {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("rowid: %w", err)
-	}
-	return rid, true, nil
 }
 
 // migrateFTS5 creates the external-content FTS5 index over facts.content

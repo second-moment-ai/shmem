@@ -481,20 +481,3 @@ func (m *memVectors) search(q []float32, top *topK) {
 		}
 	}
 }
-
-// cosine32 computes cosine similarity between two float32 vectors.
-func cosine32(a, b []float32) float32 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, normA, normB float32
-	for i := range a {
-		dot += a[i] * b[i]
-		normA += a[i] * a[i]
-		normB += b[i] * b[i]
-	}
-	if normA == 0 || normB == 0 {
-		return 0
-	}
-	return dot / float32(math.Sqrt(float64(normA))*math.Sqrt(float64(normB)))
-}
