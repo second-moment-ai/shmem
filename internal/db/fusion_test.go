@@ -1,6 +1,10 @@
 package db
 
 import (
+	"database/sql"
+	"encoding/binary"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,10 +164,10 @@ func TestLoadReadsLegacyMaxAsAutomatic(t *testing.T) {
 	}
 }
 
-// A time window reaches the persistent embedding index as a rowid filter:
-// the only in-window on-topic fact, a synonym keyword search can't see, is
-// found, and the many better-placed out-of-window matches are not returned.
-func TestEmbeddingWindowFiltersByRowID(t *testing.T) {
+// A time window reaches the store's vector search: the only in-window
+// on-topic fact, a synonym keyword search can't see, is found, and the many
+// better-placed out-of-window matches are not returned.
+func TestEmbeddingWindowSearchesInsideWindow(t *testing.T) {
 	cfg := DefaultMemoryConfig()
 	cfg.FullScanThreshold = 10 // index-backed path
 	memDB, err := NewMemoryDB(t.TempDir(), llm.NewMockLLM(), cfg)
@@ -181,9 +185,6 @@ func TestEmbeddingWindowFiltersByRowID(t *testing.T) {
 	want := insertAt(t, memDB, "columnar storage rollout", recent)
 	insertAt(t, memDB, "lunch plans", recent.Add(time.Minute))
 
-	if !memDB.embeddingIndex.HasRowIDs() {
-		t.Fatal("persistent embedding index should know rowids")
-	}
 	res, err := memDB.Recall("parquet", 5, 0, RecallOptions{Since: recent.Add(-time.Hour)})
 	if err != nil {
 		t.Fatal(err)
@@ -247,4 +248,62 @@ func TestAdoptIndexesCarriesEmbeddingIndexAcrossReload(t *testing.T) {
 	if built.Len() != 2 {
 		t.Fatalf("adopted index holds %d vectors after refresh, want 2", built.Len())
 	}
+}
+
+// A store from before vec tables keeps its vectors in `embeddings`. The
+// first build takes them over instead of re-embedding every fact.
+func TestEmbeddingBuildAdoptsLegacyVectors(t *testing.T) {
+	cfg := DefaultMemoryConfig()
+	cfg.FullScanThreshold = 1
+	dir := t.TempDir()
+	memDB, err := NewMemoryDB(dir, llm.NewMockLLM(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { memDB.Close() })
+	emb := &countingTopicEmbedder{topicEmbedder: topicEmbedder{[]string{"parquet", "columnar"}}}
+	var ids []types.FactID
+	for i := range 20 {
+		ids = append(ids, insertAt(t, memDB, fmt.Sprintf("parquet note %d", i), time.Date(2026, 1, 1, 0, i, 0, 0, time.UTC)))
+	}
+	// Write the vectors the way stores before vec tables did.
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		blob := make([]byte, 8)
+		binary.LittleEndian.PutUint32(blob, math.Float32bits(1)) // on topic: {1, 0}
+		if _, err := raw.Exec(`INSERT INTO embeddings (fact_id, model, vec) VALUES (?, ?, ?)`, string(id), emb.ModelID(), blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+
+	memDB.embeddingIndex = index.NewPersistentEmbeddingIndex(emb, memDB.Store)
+	if _, err := memDB.Recall("parquet", 5, 0); err != nil {
+		t.Fatal(err)
+	}
+	if emb.embedded != 0 {
+		t.Fatalf("build re-embedded %d facts that already had vectors", emb.embedded)
+	}
+	if n := memDB.embeddingIndex.Len(); n != 20 {
+		t.Fatalf("index holds %d vectors, want the 20 adopted", n)
+	}
+}
+
+// countingTopicEmbedder counts the texts it embeds, other than the build's
+// dimension probe and recall queries.
+type countingTopicEmbedder struct {
+	topicEmbedder
+	embedded int
+}
+
+func (c *countingTopicEmbedder) Embed(texts []string) ([][]float32, error) {
+	for _, t := range texts {
+		if t != "dimension probe" && t != "parquet" {
+			c.embedded++
+		}
+	}
+	return c.topicEmbedder.Embed(texts)
 }

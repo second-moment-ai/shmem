@@ -627,14 +627,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	if db.embeddingIndex != nil {
-		var keep func(types.FactID, int64) bool
-		if !window.IsZero() {
-			keep, err = db.embeddingWindow(window)
-			if err != nil {
-				return types.RecallResult{Query: query}, err
-			}
-		}
-		embResults := db.embeddingIndex.QueryWhere(query, perIndexLimit, keep)
+		embResults := db.embeddingIndex.QueryWindow(query, perIndexLimit, window.Since, window.Before)
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
 			order := make([]types.FactID, 0, len(embResults))
@@ -1010,48 +1003,11 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	return db, nil
 }
 
-// embeddingWindow returns the embedding index's filter for facts timestamped
-// within w. With rowids it is a bitmap read from fact_times's index, which
-// costs a bit per fact in the store and reads no fact pages; otherwise it
-// matches fact ids. Both are exact only to the millisecond, so callers still
-// apply the exact filter.
-func (db *MemoryDB) embeddingWindow(w store.TimeWindow) (func(types.FactID, int64) bool, error) {
-	if db.embeddingIndex.HasRowIDs() {
-		rids, err := db.Store.RowIDsInWindow(w)
-		if err != nil {
-			return nil, err
-		}
-		var bits []uint64
-		for _, r := range rids {
-			if r < 0 {
-				continue
-			}
-			for int(r>>6) >= len(bits) {
-				bits = append(bits, 0)
-			}
-			bits[r>>6] |= 1 << (r & 63)
-		}
-		return func(_ types.FactID, r int64) bool {
-			return r >= 0 && int(r>>6) < len(bits) && bits[r>>6]&(1<<(r&63)) != 0
-		}, nil
-	}
-	ids, err := db.Store.IDsInWindow(w)
-	if err != nil {
-		return nil, err
-	}
-	set := make(map[types.FactID]struct{}, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	return func(id types.FactID, _ int64) bool {
-		_, ok := set[id]
-		return ok
-	}, nil
-}
-
 // adoptIndexes takes over prev's built embedding index when both handles
-// use the same embedder, pointing it at this handle's store. Its next use
-// refreshes it with whatever changed since (see EmbeddingIndex.Refresh).
+// use the same embedder, pointing it at this handle's store, so a reload
+// doesn't probe the embedder or rescan for facts without vectors from the
+// start. Its next use embeds whatever was added since (see
+// EmbeddingIndex.Refresh).
 func (db *MemoryDB) adoptIndexes(prev *MemoryDB) {
 	if prev == nil || db.embeddingIndex == nil || prev.embeddingIndex == nil {
 		return

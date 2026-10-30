@@ -1,5 +1,6 @@
 // Package sqlitedrv registers the "sqlite" database/sql driver every shmem
-// store opens: the SQLite C library through mattn/go-sqlite3.
+// store opens: the SQLite C library through mattn/go-sqlite3, with
+// sqlite-vec compiled in (see internal/sqlitevec).
 //
 // It keeps the DSN dialect the stores already use: each
 // `_pragma=name(value)` parameter runs as `PRAGMA name(value)` on every new
@@ -25,6 +26,9 @@ import (
 	"strings"
 
 	sqlite3 "github.com/mattn/go-sqlite3"
+
+	// Registers sqlite-vec's vec0 with every connection.
+	_ "github.com/second-moment-ai/shmem/internal/sqlitevec"
 )
 
 // DriverName is the name stores pass to sql.Open.

@@ -149,14 +149,6 @@ func TestKeywordSearchIn_AppliesWindowBeforeLimit(t *testing.T) {
 	if len(hits) != 1 || hits[0].ID != "r" {
 		t.Fatalf("windowed search: got %+v, want [r]", hits)
 	}
-
-	ids, err := s.IDsInWindow(TimeWindow{Before: old.Add(time.Hour)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ids) != 3 {
-		t.Fatalf("IDsInWindow(before): got %v, want the three old facts", ids)
-	}
 }
 
 // The window must reach FTS5 as a filter on its output, not as a rowid
@@ -239,14 +231,6 @@ func TestFactTimes_ReadOnlyLegacyStore(t *testing.T) {
 	hits, err := st.KeywordSearchIn(`"parquet"`, 10, w)
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("windowed keyword search on a legacy read-only store = %+v, %v; want the fact", hits, err)
-	}
-	ids, err := st.IDsInWindow(w)
-	if err != nil || len(ids) != 1 {
-		t.Fatalf("IDsInWindow on a legacy read-only store = %v, %v; want [a]", ids, err)
-	}
-	rids, err := st.RowIDsInWindow(w)
-	if err != nil || len(rids) != 1 {
-		t.Fatalf("RowIDsInWindow on a legacy read-only store = %v, %v; want a's rowid", rids, err)
 	}
 	if n, err := st.CountTimes(); err != nil || n != 1 {
 		t.Fatalf("CountTimes on a legacy read-only store = %d, %v; want 1", n, err)
