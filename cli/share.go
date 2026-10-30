@@ -83,6 +83,9 @@ Examples:
 		if staging.SharingDisabled() {
 			return staging.ErrSharingDisabled
 		}
+		if hostedEnabled() {
+			ensureShareWorkspaceMoved(cmd.Context())
+		}
 		return nil
 	}
 	cmd.Flags().StringArrayVar(&f.to, "to", nil, "Target project (bare name = yours, owner/name = a co-writable space); repeatable")

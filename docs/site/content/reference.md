@@ -810,6 +810,8 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `delete_project` | Permanently delete every fact tagged with the project from your data (irreversible). A deleted fact that is also in another of your shared projects is retracted from it first |
 | `rename_project` | Rename a project tag — UPDATEs every matching fact in your data |
 | `project_info` | Show fact count and sharing info for one of your projects |
+| `get_share_rules` | Read your share rules as text, with a version for editing |
+| `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
 | `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `share_status`, `scan_shares` and the rest) work on your account's sharing workspace on the server |
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.

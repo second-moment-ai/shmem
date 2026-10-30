@@ -215,3 +215,22 @@ func TestTargetsEnumeratesEveryAim(t *testing.T) {
 		}
 	}
 }
+
+func TestImportDiscardsOverridesAStagedSpan(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{Title: "staged here", SourceIDs: []string{"a", "b"}})
+	ib.Close()
+	n, err := ImportDiscards(root, []Item{{Title: "turned down there", SourceIDs: []string{"b", "a"}}})
+	if err != nil || n != 1 {
+		t.Fatalf("import = %d, %v", n, err)
+	}
+	ib, _ = Open(root)
+	defer ib.Close()
+	if staged, _ := ib.List(StatusStaged); len(staged) != 0 {
+		t.Fatalf("still staged: %+v; the user's no should apply", staged)
+	}
+}

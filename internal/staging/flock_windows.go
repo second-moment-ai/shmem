@@ -15,3 +15,11 @@ func tryScanLock(root string) func() {
 	}
 	return scanMu.Unlock
 }
+
+var rulesMu sync.Mutex
+
+// lockRules serializes rules-file writes within the process.
+func lockRules(string) func() {
+	rulesMu.Lock()
+	return rulesMu.Unlock
+}
