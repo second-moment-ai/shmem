@@ -641,3 +641,64 @@ func (s *FactStore) closing0() chan struct{} {
 	}
 	return s.closing
 }
+
+// A fact deleted between a takeover batch's read and its insert gets no
+// vector: one inserted after the delete trigger ran would survive the
+// fact, and pass to the next fact that reuses its rowid.
+func TestVectors_FactDeletedDuringTakeoverLeavesNoVector(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Now().UTC()
+	for _, id := range []string{"a", "b"} {
+		addFactAt(t, s, id, "note", now)
+		insertLegacyVector(t, s, "m", id, []float32{1, 2})
+	}
+	defer func(h func()) { vecAdoptReadHook = h }(vecAdoptReadHook)
+	vecAdoptReadHook = func() {
+		vecAdoptReadHook = func() {}
+		if _, err := s.db.Exec(`DELETE FROM facts WHERE id = 'b'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PrepareVectors("m", 2); err != nil {
+		t.Fatal(err)
+	}
+	addFactAt(t, s, "c", "note", now) // reuses b's rowid
+	if missing, _ := s.MissingVectorIDs("m", 0); fmt.Sprint(missing) != "[c]" {
+		t.Errorf("MissingVectorIDs = %v, want [c]", missing)
+	}
+	if got := nearestIDs(t, s, "m", []float32{1, 2}, 5, time.Time{}, time.Time{}); fmt.Sprint(got) != "[a]" {
+		t.Errorf("search = %v, want [a]", got)
+	}
+}
+
+// A takeover whose table another process replaced meanwhile (a different
+// dimension) must not mark the replacement, still unfilled, ready.
+func TestVectors_ReplacedTableIsNotMarkedReady(t *testing.T) {
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	addFactAt(t, s, "a", "note", time.Now().UTC())
+	insertLegacyVector(t, s, "m", "a", []float32{1, 2})
+	other, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	defer func(h func() error) { vecAdoptHook = h }(vecAdoptHook)
+	vecAdoptHook = func() error {
+		vecAdoptHook = func() error { return nil }
+		other.mu.Lock()
+		defer other.mu.Unlock()
+		_, err := other.claimVecTableLocked("m", 3)
+		return err
+	}
+	if err := s.PrepareVectors("m", 2); err == nil {
+		t.Error("takeover of a replaced table reported success")
+	}
+	if dim, _ := other.VectorDim("m"); dim != 0 {
+		t.Errorf("the unfilled replacement was marked ready (dim %d)", dim)
+	}
+}
