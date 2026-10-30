@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -51,6 +52,8 @@ type fakeVectorStore struct {
 	facts []*types.Fact
 	data  map[string]map[types.FactID][]float32 // model -> id -> vec
 	gets  int                                   // facts read through GetMany
+
+	since, before time.Time // the window NearestVectors last saw
 }
 
 func newFakeVectorStore(facts ...types.Fact) *fakeVectorStore {
@@ -112,42 +115,35 @@ func (f *fakeVectorStore) SaveVectors(model string, vecs map[types.FactID][]floa
 	}
 	return nil
 }
-func (f *fakeVectorStore) ForEachVector(model string, after int64, fn func(int64, types.FactID, []float32)) error {
-	for id, v := range f.data[model] {
-		if rid, ok, _ := f.RowID(id); ok && rid > after {
-			fn(rid, id, v)
-		}
-	}
-	return nil
-}
 func (f *fakeVectorStore) CountVectors(model string) (int, error) { return len(f.data[model]), nil }
-func (f *fakeVectorStore) CountVisibleVectors(model string) (int, error) {
-	n := 0
-	for id := range f.data[model] {
-		if _, ok, _ := f.RowID(id); ok {
-			n++
-		}
-	}
-	return n, nil
-}
-func (f *fakeVectorStore) MaxRowID() (int64, error) { return int64(len(f.facts)), nil }
-func (f *fakeVectorStore) FactIDAt(rid int64) (types.FactID, bool, error) {
-	if rid < 1 || rid > int64(len(f.facts)) || f.facts[rid-1] == nil {
-		return "", false, nil
-	}
-	return f.facts[rid-1].ID, true, nil
-}
-func (f *fakeVectorStore) RowID(id types.FactID) (int64, bool, error) {
-	for i, fact := range f.facts {
-		if fact != nil && fact.ID == id {
-			return int64(i + 1), true, nil
-		}
-	}
-	return 0, false, nil
-}
+func (f *fakeVectorStore) MaxRowID() (int64, error)               { return int64(len(f.facts)), nil }
 func (f *fakeVectorStore) DeleteVector(model string, id types.FactID) error {
 	delete(f.data[model], id)
 	return nil
+}
+func (f *fakeVectorStore) VectorDim(model string) (int, error) {
+	for _, v := range f.data[model] {
+		return len(v), nil
+	}
+	return 0, nil
+}
+func (f *fakeVectorStore) PrepareVectors(model string, dim int) error { return nil }
+func (f *fakeVectorStore) ResetVectors(model string) error {
+	delete(f.data, model)
+	return nil
+}
+
+// NearestVectors ranks by cosine over every stored vector, recording the
+// window it was asked for.
+func (f *fakeVectorStore) NearestVectors(model string, q []float32, k int, since, before time.Time) ([]types.ScoredFact, error) {
+	f.since, f.before = since, before
+	top := newTopK(k)
+	for id, v := range f.data[model] {
+		if sim := cosine32(q, v); sim > 0 {
+			top.offer(types.ScoredFact{FactID: id, Score: float64(sim)})
+		}
+	}
+	return top.sorted(), nil
 }
 
 func TestEmbeddingIndex_PersistAcrossReload(t *testing.T) {
@@ -233,7 +229,7 @@ func TestEmbeddingIndex_OversizedFactSkippedNotCrash(t *testing.T) {
 	if e.Len() != 2 {
 		t.Errorf("expected 2 vectors (oversized skipped), got %d", e.Len())
 	}
-	if _, ok := e.pos["big"]; ok {
+	if _, ok := vs.data["counting"]["big"]; ok {
 		t.Error("oversized fact should have been skipped, but was indexed")
 	}
 }
@@ -262,7 +258,7 @@ func TestEmbeddingIndex_InterruptedBuildKeepsFinishedBatches(t *testing.T) {
 	}
 	vs := newFakeVectorStore(facts...)
 
-	dying := &failAfterEmbedder{ok: 2}
+	dying := &failAfterEmbedder{ok: 3} // the dimension probe, then two batches
 	if err := NewPersistentEmbeddingIndex(dying, vs).BuildFrom(nil); err != nil {
 		t.Fatalf("build 1: %v", err)
 	}
@@ -333,15 +329,9 @@ func (l *lockedVectorStore) SaveVectors(m string, v map[types.FactID][]float32) 
 	defer l.mu.Unlock()
 	return l.fakeVectorStore.SaveVectors(m, v)
 }
-func (l *lockedVectorStore) ForEachVector(m string, after int64, fn func(int64, types.FactID, []float32)) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.fakeVectorStore.ForEachVector(m, after, fn)
-}
 
-// A rebound index catches up with what changed since its last load: new
-// facts are embedded, vectors another process saved are picked up, and the
-// vectors it already holds are not read again.
+// A rebound index catches up with what changed since its last pass: new
+// facts are embedded, and facts another process embedded are left alone.
 func TestEmbeddingIndex_RefreshReadsOnlyNewRows(t *testing.T) {
 	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"))
 	emb := &countingEmbedder{}
@@ -366,15 +356,14 @@ func TestEmbeddingIndex_RefreshReadsOnlyNewRows(t *testing.T) {
 	if emb.embedded != 1 || vs.gets != 1 {
 		t.Errorf("refresh embedded %d and read %d facts, want only c", emb.embedded, vs.gets)
 	}
-	if e.Len() != 4 || e.fullLoads != 1 {
-		t.Errorf("after refresh: %d vectors, %d full loads; want 4 and still 1", e.Len(), e.fullLoads)
+	if e.Len() != 4 {
+		t.Errorf("after refresh: %d vectors, want 4", e.Len())
 	}
 }
 
-// A refresh during an embedder outage loads the newer vectors other
-// processes saved but can't embed what has none. The facts it couldn't
-// embed must be retried by the next refresh, not passed by a watermark that
-// the loaded vectors (or this process's own Add) moved beyond them.
+// A refresh during an embedder outage can't embed the facts that have no
+// vector. They must be retried by the next refresh, not passed by the scan
+// watermark.
 func TestEmbeddingIndex_RefreshRetriesFactsItCouldNotEmbed(t *testing.T) {
 	vs := newFakeVectorStore(makeEmbFact("a", "one"))
 	emb := &outageEmbedder{}
@@ -390,14 +379,14 @@ func TestEmbeddingIndex_RefreshRetriesFactsItCouldNotEmbed(t *testing.T) {
 	e.Add(*vs.facts[3])
 	e.Rebind(vs)
 	e.Refresh()
-	if _, ok := e.pos["hook"]; ok {
+	if _, ok := vs.data["counting"]["hook"]; ok {
 		t.Fatal("hook was embedded while the embedder was down")
 	}
 
 	emb.down = false
 	e.Rebind(vs)
 	e.Refresh()
-	if _, ok := e.pos["hook"]; !ok {
+	if _, ok := vs.data["counting"]["hook"]; !ok {
 		t.Fatal("the refresh after the outage did not retry the fact it couldn't embed")
 	}
 }
@@ -413,55 +402,6 @@ func (o *outageEmbedder) Embed(texts []string) ([][]float32, error) {
 		return nil, fmt.Errorf("embedder unreachable")
 	}
 	return o.countingEmbedder.Embed(texts)
-}
-
-// SQLite reuses the top rowid after the newest fact is deleted. The index
-// must notice instead of keeping the deleted fact and missing the new one.
-func TestEmbeddingIndex_RefreshNoticesReusedRowID(t *testing.T) {
-	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"))
-	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
-	if err := e.BuildFrom(nil); err != nil {
-		t.Fatal(err)
-	}
-	vs.deleteFact("b")
-	vs.add(makeEmbFact("c", "three")) // takes b's rowid
-	_ = vs.SaveVectors("counting", map[types.FactID][]float32{"c": {1, 2, 3, 4, 5, 6, 7, 8}})
-
-	e.Rebind(vs)
-	e.Refresh()
-	if _, ok := e.pos["b"]; ok {
-		t.Error("index still serves the deleted fact")
-	}
-	if _, ok := e.pos["c"]; !ok {
-		t.Error("index missed the fact that reused the rowid")
-	}
-}
-
-// A delete below the top is caught by the count check; an orphaned vector
-// row (its fact gone, the row left behind) must not force a full reload on
-// every refresh.
-func TestEmbeddingIndex_RefreshCountCheck(t *testing.T) {
-	vs := newFakeVectorStore(makeEmbFact("a", "one"), makeEmbFact("b", "two"), makeEmbFact("c", "three"))
-	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
-	if err := e.BuildFrom(nil); err != nil {
-		t.Fatal(err)
-	}
-
-	vs.deleteFact("a")
-	e.Rebind(vs)
-	e.Refresh()
-	if _, ok := e.pos["a"]; ok || e.fullLoads != 2 {
-		t.Fatalf("after deleting a: indexed=%v, full loads %d; want a gone after one reload", ok, e.fullLoads)
-	}
-
-	vs.data["counting"]["ghost"] = []float32{1, 2, 3, 4, 5, 6, 7, 8} // orphan
-	for range 3 {
-		e.Rebind(vs)
-		e.Refresh()
-	}
-	if e.fullLoads != 2 {
-		t.Errorf("an orphaned vector row caused %d more full reloads", e.fullLoads-2)
-	}
 }
 
 // saveFailingStore refuses every write, as a read-only store does.
@@ -482,10 +422,13 @@ func TestEmbeddingIndex_UnsavedVectorsStayInMemory(t *testing.T) {
 	if e.Len() != 2 {
 		t.Fatalf("index holds %d vectors after failed saves, want 2", e.Len())
 	}
+	if res := e.Query("one", 5); len(res) == 0 || res[0].FactID != "a" {
+		t.Fatalf("query over unsaved vectors = %v, want a first", res)
+	}
 }
 
-// A stored vector of another length is re-embedded, not left to fix the
-// index at a size the embedder's queries don't have.
+// Stored vectors of another length are dropped and their facts re-embedded:
+// the embedder's queries can't search them.
 func TestEmbeddingIndex_WrongSizeStoredVectorIsReembedded(t *testing.T) {
 	facts := []types.Fact{makeEmbFact("a", "one"), makeEmbFact("b", "two")}
 	vs := newFakeVectorStore(facts...)
@@ -494,8 +437,8 @@ func TestEmbeddingIndex_WrongSizeStoredVectorIsReembedded(t *testing.T) {
 	if err := e.BuildFrom(nil); err != nil {
 		t.Fatal(err)
 	}
-	if e.Len() != 2 || e.dim != 8 {
-		t.Fatalf("index holds %d vectors of dim %d, want 2 of dim 8", e.Len(), e.dim)
+	if e.Len() != 2 {
+		t.Fatalf("index holds %d vectors, want 2", e.Len())
 	}
 	if got := len(vs.data["counting"]["a"]); got != 8 {
 		t.Errorf("stored vector for a has length %d after rebuild, want 8", got)
@@ -512,5 +455,19 @@ func TestEmbeddingIndex_BuildLockIsPerModel(t *testing.T) {
 	b.SetBuildLock("/tmp/x/embed.lock")
 	if a.lockPath == b.lockPath {
 		t.Fatalf("two models share build lock %s", a.lockPath)
+	}
+}
+
+// A time window reaches the store's search, so the limit applies inside it.
+func TestEmbeddingIndex_QueryWindowPassesBoundsToStore(t *testing.T) {
+	vs := newFakeVectorStore(makeEmbFact("a", "one"))
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	since, before := time.Unix(1000, 0), time.Unix(2000, 0)
+	e.QueryWindow("one", 5, since, before)
+	if !vs.since.Equal(since) || !vs.before.Equal(before) {
+		t.Fatalf("store searched [%v, %v], want [%v, %v]", vs.since, vs.before, since, before)
 	}
 }

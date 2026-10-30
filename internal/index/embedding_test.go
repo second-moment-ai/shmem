@@ -1,7 +1,6 @@
 package index
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
@@ -120,62 +119,5 @@ func TestCosine32(t *testing.T) {
 	}
 	if sim := cosine32(nil, nil); sim != 0 {
 		t.Error("nil vectors should return 0")
-	}
-}
-
-func TestEmbeddingIndex_QueryWhereRestrictsBeforeLimit(t *testing.T) {
-	e := NewEmbeddingIndex(&llm.MockEmbedder{})
-	if err := e.BuildFrom(&staticFactSource{facts: []types.Fact{
-		makeEmbFact("a", "golang channels"),
-		makeEmbFact("b", "golang goroutines channels"),
-		makeEmbFact("c", "python machine learning"),
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	all := e.Query("golang channels", 0)
-	got := e.QueryWhere("golang channels", 1, func(id types.FactID, _ int64) bool { return id == "c" })
-	if len(got) > 1 || (len(got) == 1 && got[0].FactID != "c") {
-		t.Fatalf("QueryWhere(keep c) = %+v, want only c", got)
-	}
-	inAll := false
-	for _, r := range all {
-		if r.FactID == "c" {
-			inAll = true
-		}
-	}
-	if inAll && len(got) != 1 {
-		t.Fatalf("c scores in the unrestricted query but QueryWhere dropped it: %+v", got)
-	}
-}
-
-// Vectors are stored in chunks; adds and swap-removes across chunk
-// boundaries must keep every fact's vector at the row its position names.
-func TestEmbeddingIndex_ChunkedRowsStayConsistent(t *testing.T) {
-	e := NewEmbeddingIndex(&llm.MockEmbedder{})
-	want := map[types.FactID][]float32{}
-	e.mu.Lock()
-	for i := range 2*vecChunk + 7 {
-		id := types.FactID(fmt.Sprintf("f%05d", i))
-		v := []float32{float32(i), 1, float32(i % 7)}
-		want[id] = v
-		e.appendLocked(id, int64(i+1), v)
-	}
-	for _, i := range []int{0, 5, vecChunk - 1, vecChunk, 2 * vecChunk} {
-		id := types.FactID(fmt.Sprintf("f%05d", i))
-		e.removeLocked(id)
-		delete(want, id)
-	}
-	defer e.mu.Unlock()
-
-	if len(e.ids) != len(want) {
-		t.Fatalf("index holds %d vectors, want %d", len(e.ids), len(want))
-	}
-	for id, v := range want {
-		got := e.row(e.pos[id])
-		for j := range v {
-			if got[j] != v[j] {
-				t.Fatalf("%s: row holds %v, want %v", id, got, v)
-			}
-		}
 	}
 }

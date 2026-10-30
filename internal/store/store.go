@@ -68,9 +68,16 @@ type FactStore struct {
 	// migration never ran. Windowed reads then fall back to scanning
 	// timestamps in Go.
 	noFactTimes bool
-	legacyOnce  sync.Once
-	legacy      []legacyTime
-	legacyErr   error
+
+	// vecTables caches each model's vec table (see vectors.go); vecMu
+	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
+	vecMu      sync.Mutex
+	vecTables  map[string]vecTable
+	tempVecSeq int
+
+	legacyOnce sync.Once
+	legacy     []legacyTime
+	legacyErr  error
 }
 
 // legacyTime is one fact's timestamp, for stores without fact_times.
@@ -205,7 +212,12 @@ func isReadOnlyErr(err error) bool {
 // migrateRedundantBareMemberships); the bump keeps a v2 binary — whose
 // `pull --project OWNER/NAME` writes those bare rows — from reopening
 // the store and reintroducing them.
-const CurrentSchemaVersion = 3
+//
+// v4: embedding vectors move from the `embeddings` table into sqlite-vec
+// vec0 tables (see vectors.go), whose delete triggers need the vec0 module
+// that older binaries lack: a v3 binary would fail to delete a fact, and
+// would re-embed every fact it no longer finds a vector for.
+const CurrentSchemaVersion = 4
 
 // newerSchemaErr is the refusal returned when a database is stamped with
 // a schema version this binary does not understand.
@@ -396,6 +408,9 @@ func Open(dir string) (*FactStore, error) {
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
 		var hasTimes int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
+		// One connection: a model with no vec table gets one in the temp
+		// schema (see vectors.go), which only its own connection can see.
+		ro.SetMaxOpenConns(1)
 		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
@@ -471,7 +486,10 @@ func createTables(db *sql.DB) error {
 	if err := migrateFactTimes(db); err != nil {
 		return err
 	}
-	return migrateEmbeddings(db)
+	if err := migrateEmbeddings(db); err != nil {
+		return err
+	}
+	return migrateVecModels(db)
 }
 
 // migrateFactTimes creates fact_times, each fact's timestamp as UTC
@@ -581,52 +599,6 @@ func (w TimeWindow) msBounds() (lo, hi int64) {
 		hi = w.Before.UnixMilli() + 1
 	}
 	return lo, hi
-}
-
-// RowIDsInWindow returns the rowids of facts whose timestamp falls in w, at
-// millisecond resolution (see msBounds). It reads only fact_times's ts_ms
-// index.
-func (s *FactStore) RowIDsInWindow(w TimeWindow) ([]int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.noFactTimes {
-		// Legacy read-only store: read (timestamp, rowid) from
-		// idx_facts_timestamp and filter in Go.
-		rows, err := s.db.Query(`SELECT rowid, timestamp FROM facts`)
-		if err != nil {
-			return nil, fmt.Errorf("rowids in window: %w", err)
-		}
-		defer rows.Close()
-		var rids []int64
-		for rows.Next() {
-			var rid int64
-			var ts string
-			if err := rows.Scan(&rid, &ts); err != nil {
-				return nil, fmt.Errorf("rowids in window scan: %w", err)
-			}
-			if t, err := parseTimestamp(ts); err == nil && w.Contains(t) {
-				rids = append(rids, rid)
-			}
-		}
-		return rids, rows.Err()
-	}
-
-	lo, hi := w.msBounds()
-	rows, err := s.db.Query(`SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?`, lo, hi)
-	if err != nil {
-		return nil, fmt.Errorf("rowids in window: %w", err)
-	}
-	defer rows.Close()
-	var rids []int64
-	for rows.Next() {
-		var rid int64
-		if err := rows.Scan(&rid); err != nil {
-			return nil, fmt.Errorf("rowids in window scan: %w", err)
-		}
-		rids = append(rids, rid)
-	}
-	return rids, rows.Err()
 }
 
 // RecentIDs returns up to limit facts in w, newest first (all of them when
@@ -864,8 +836,11 @@ func (s *FactStore) IDsInWindow(w TimeWindow) ([]types.FactID, error) {
 // behavior re-ran the embedder over all facts on each BuildFrom — ruinous for
 // a hosted or long-lived process). Keyed by (fact_id, model) so switching
 // embedding models re-embeds into a fresh key space rather than mixing vector
-// spaces. vec is a little-endian float32 blob; brute-force cosine search stays
-// in-memory (fine at the fact counts users have — no ANN index needed yet).
+// spaces. vec is a little-endian float32 blob.
+//
+// Superseded by the vec0 tables in vectors.go: a model's rows move there the
+// first time this binary uses the model. The table stays for models not yet
+// moved, and for the vectors older binaries wrote.
 func migrateEmbeddings(db *sql.DB) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS embeddings (
@@ -904,110 +879,6 @@ func blobToFloat32s(b []byte) []float32 {
 	return vec
 }
 
-// LoadVectors returns all persisted vectors for the given model, keyed by
-// fact ID. Missing/empty is not an error (returns an empty map).
-func (s *FactStore) LoadVectors(model string) (map[types.FactID][]float32, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	rows, err := s.db.Query(`SELECT fact_id, vec FROM embeddings WHERE model = ?`, model)
-	if err != nil {
-		return nil, fmt.Errorf("load vectors: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[types.FactID][]float32)
-	for rows.Next() {
-		var id string
-		var blob []byte
-		if err := rows.Scan(&id, &blob); err != nil {
-			return nil, fmt.Errorf("load vectors scan: %w", err)
-		}
-		out[types.FactID(id)] = blobToFloat32s(blob)
-	}
-	return out, rows.Err()
-}
-
-// ForEachVector calls fn with every stored vector for model whose fact's
-// rowid is above afterRowID (every vector when afterRowID is 0), along with
-// that rowid. The full scan takes rowids from the facts primary-key index,
-// so it reads no fact content; a partial one reads only the newer rows. vec
-// is reused between calls: fn must copy what it keeps.
-func (s *FactStore) ForEachVector(model string, afterRowID int64, fn func(rowid int64, id types.FactID, vec []float32)) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	query, args := `
-		SELECT f.rowid, e.fact_id, e.vec
-		FROM embeddings e JOIN facts f ON f.id = e.fact_id
-		WHERE e.model = ?`, []any{model}
-	if afterRowID > 0 {
-		query, args = `
-		SELECT f.rowid, e.fact_id, e.vec
-		FROM facts f JOIN embeddings e ON e.fact_id = f.id AND e.model = ?
-		WHERE f.rowid > ?`, []any{model, afterRowID}
-	}
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return fmt.Errorf("load vectors: %w", err)
-	}
-	defer rows.Close()
-	// One decode buffer for every row, read straight from the driver's
-	// bytes: loading a store's vectors otherwise allocates each twice.
-	var buf []float32
-	for rows.Next() {
-		var rid int64
-		var id string
-		var blob sql.RawBytes
-		if err := rows.Scan(&rid, &id, &blob); err != nil {
-			return fmt.Errorf("load vectors scan: %w", err)
-		}
-		n := len(blob) / 4
-		if cap(buf) < n {
-			buf = make([]float32, n)
-		}
-		buf = buf[:n]
-		for i := range buf {
-			buf[i] = math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
-		}
-		fn(rid, types.FactID(id), buf)
-	}
-	return rows.Err()
-}
-
-// MissingVectorIDs returns the ids of facts with rowid above afterRowID
-// (every fact when afterRowID is 0) that have no stored vector for model.
-// The full scan reads only the facts and embeddings primary-key indexes; a
-// partial one reads only the newer rows. They are separate queries because a
-// rowid bound would turn the full scan into a read of the whole facts table.
-func (s *FactStore) MissingVectorIDs(model string, afterRowID int64) ([]types.FactID, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	query, args := `
-		SELECT f.id FROM facts f
-		WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.fact_id = f.id AND e.model = ?)`, []any{model}
-	if afterRowID > 0 {
-		query, args = `
-		SELECT f.id FROM facts f
-		WHERE f.rowid > ?
-		AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.fact_id = f.id AND e.model = ?)`, []any{afterRowID, model}
-	}
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("missing vectors: %w", err)
-	}
-	defer rows.Close()
-	var ids []types.FactID
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("missing vectors scan: %w", err)
-		}
-		ids = append(ids, types.FactID(id))
-	}
-	return ids, rows.Err()
-}
-
 // RowID returns a fact's rowid, and whether the fact exists.
 func (s *FactStore) RowID(id types.FactID) (int64, bool, error) {
 	s.mu.RLock()
@@ -1022,102 +893,6 @@ func (s *FactStore) RowID(id types.FactID) (int64, bool, error) {
 		return 0, false, fmt.Errorf("rowid: %w", err)
 	}
 	return rid, true, nil
-}
-
-// MaxRowID returns the highest fact rowid, 0 for an empty store.
-func (s *FactStore) MaxRowID() (int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var rid sql.NullInt64
-	if err := s.db.QueryRow(`SELECT max(rowid) FROM facts`).Scan(&rid); err != nil {
-		return 0, fmt.Errorf("max rowid: %w", err)
-	}
-	return rid.Int64, nil
-}
-
-// FactIDAt returns the id of the fact at rowid, and whether there is one.
-func (s *FactStore) FactIDAt(rowid int64) (types.FactID, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var id string
-	err := s.db.QueryRow(`SELECT id FROM facts WHERE rowid = ?`, rowid).Scan(&id)
-	if err == sql.ErrNoRows {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("fact at rowid: %w", err)
-	}
-	return types.FactID(id), true, nil
-}
-
-// CountVisibleVectors is CountVectors restricted to vectors whose fact still
-// exists, the ones ForEachVector yields. Slower: it joins facts.
-func (s *FactStore) CountVisibleVectors(model string) (int, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var n int
-	if err := s.db.QueryRow(`
-		SELECT count(*) FROM embeddings e JOIN facts f ON f.id = e.fact_id
-		WHERE e.model = ?`, model).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count visible vectors: %w", err)
-	}
-	return n, nil
-}
-
-// CountVectors returns how many facts have a persisted vector for the given
-// model.
-func (s *FactStore) CountVectors(model string) (int, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM embeddings WHERE model = ?`, model).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count vectors: %w", err)
-	}
-	return n, nil
-}
-
-// SaveVectors upserts vectors for the given model in one transaction.
-func (s *FactStore) SaveVectors(model string, vecs map[types.FactID][]float32) error {
-	if len(vecs) == 0 {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("save vectors: begin: %w", err)
-	}
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO embeddings (fact_id, model, vec) VALUES (?, ?, ?)`)
-	if err != nil {
-		tx.Rollback()
-		return fmt.Errorf("save vectors: prepare: %w", err)
-	}
-	defer stmt.Close()
-	for id, vec := range vecs {
-		if _, err := stmt.Exec(string(id), model, float32sToBlob(vec)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("save vectors: exec: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("save vectors: commit: %w", err)
-	}
-	return nil
-}
-
-// DeleteVector removes one fact's vector for the given model. (The facts
-// delete trigger also cleans up across all models; this is the in-process
-// path.)
-func (s *FactStore) DeleteVector(model string, id types.FactID) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.Exec(`DELETE FROM embeddings WHERE model = ? AND fact_id = ?`, model, string(id))
-	if err != nil {
-		return fmt.Errorf("delete vector: %w", err)
-	}
-	return nil
 }
 
 // migrateFTS5 creates the external-content FTS5 index over facts.content
