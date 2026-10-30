@@ -40,12 +40,15 @@ const MaxEmbedContentBytes = 6000
 // which facts lack a vector, the content of just those, and the stored
 // vectors with each fact's rowid (the key time windows are applied by).
 type VectorStore interface {
-	MissingVectorIDs(model string) ([]types.FactID, error)
+	MissingVectorIDs(model string, afterRowID int64) ([]types.FactID, error)
 	GetMany(ids []types.FactID) ([]types.Fact, error)
 	SaveVectors(model string, vecs map[types.FactID][]float32) error
 	// ForEachVector may reuse vec between calls; callers copy what they keep.
-	ForEachVector(model string, fn func(rowid int64, id types.FactID, vec []float32)) error
+	ForEachVector(model string, afterRowID int64, fn func(rowid int64, id types.FactID, vec []float32)) error
 	CountVectors(model string) (int, error)
+	CountVisibleVectors(model string) (int, error)
+	MaxRowID() (int64, error)
+	FactIDAt(rowid int64) (types.FactID, bool, error)
 	RowID(id types.FactID) (int64, bool, error)
 	DeleteVector(model string, id types.FactID) error
 }
@@ -69,6 +72,7 @@ type VectorStore interface {
 type EmbeddingIndex struct {
 	embedder llm.Embedder
 	model    string
+	// vstore and lockPath change on Rebind; read them under mu.
 	vstore   VectorStore // optional; nil = in-memory only (no persistence)
 	lockPath string      // cross-process lock held while embedding missing facts
 
@@ -85,6 +89,27 @@ type EmbeddingIndex struct {
 	// nextRid numbers facts for an index without a VectorStore, which has
 	// no rowids to offer.
 	nextRid int64
+
+	// Watermarks for Refresh. loadedRid is the highest rowid any load has
+	// read, and loadedID the fact it held, so a reused rowid shows. scanRid
+	// is how far the store has been searched for facts without a vector.
+	// They are separate because Add appends a vector out of order: letting
+	// it move either would skip whatever another process wrote below it.
+	loadedRid int64
+	loadedID  types.FactID
+	scanRid   int64
+	// memOnly holds vectors the store would not take, so a full reload can
+	// put them back.
+	memOnly map[types.FactID][]float32
+	// refused holds facts whose stored vector is the wrong size and has not
+	// been replaced, so the count check expects them in the store.
+	refused map[types.FactID]struct{}
+
+	// stale marks a built index whose store was reopened (see Rebind).
+	stale     atomic.Bool
+	refreshMu sync.Mutex
+	// fullLoads counts loads of every stored vector, for tests.
+	fullLoads int
 
 	built     atomic.Bool
 	buildOnce sync.Once
@@ -108,7 +133,19 @@ func NewPersistentEmbeddingIndex(e llm.Embedder, vs VectorStore) *EmbeddingIndex
 		model:    model,
 		vstore:   vs,
 		pos:      make(map[types.FactID]int),
+		memOnly:  make(map[types.FactID][]float32),
+		refused:  make(map[types.FactID]struct{}),
 	}
+}
+
+// ModelID is the embedder's model id, which keys its stored vectors.
+func (e *EmbeddingIndex) ModelID() string { return e.model }
+
+// store returns the vector store, read under the lock Rebind writes it with.
+func (e *EmbeddingIndex) store() VectorStore {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.vstore
 }
 
 // SetBuildLock names the lock file the build holds while it embeds missing
@@ -132,7 +169,7 @@ func (e *EmbeddingIndex) IsBuilt() bool { return e.built.Load() }
 // HasRowIDs reports whether the index knows each fact's store rowid, which
 // a VectorStore provides. Without one, QueryWhere's rowid argument is a
 // placeholder and callers must filter by fact id.
-func (e *EmbeddingIndex) HasRowIDs() bool { return e.vstore != nil }
+func (e *EmbeddingIndex) HasRowIDs() bool { return e.store() != nil }
 
 // BuildFrom hydrates the index. With a VectorStore it embeds only facts that
 // don't have a vector yet and loads the rest from the store, never reading
@@ -149,7 +186,8 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 			e.Rebuild(facts)
 			return
 		}
-		unsaved, err := e.embedMissing()
+		vs := e.store()
+		unsaved, err := e.embedMissing(vs)
 		if err != nil {
 			warn.Warnf("embedding", "embedding new facts failed, indexing what is stored: %v", err)
 		}
@@ -160,86 +198,83 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 		if probe, perr := e.embedder.Embed([]string{dimensionProbe}); perr == nil && len(probe) == 1 {
 			dim = len(probe[0])
 		}
-		n, _ := e.vstore.CountVectors(e.model)
-		var wrongSize []types.FactID
 		e.mu.Lock()
 		e.reset()
-		e.dim, e.expect = dim, n
-		err = e.vstore.ForEachVector(e.model, func(rid int64, id types.FactID, vec []float32) {
-			if !e.appendLocked(id, rid, vec) {
-				wrongSize = append(wrongSize, id)
-			}
-		})
+		e.dim = dim
+		wrongSize, err := e.loadLocked(vs, 0)
 		e.mu.Unlock()
 		if err != nil {
 			warn.Warnf("embedding", "load persisted vectors failed: %v", err)
 		}
-		// Stored vectors of the wrong size are re-embedded as if missing.
-		if len(wrongSize) > 0 {
-			if facts, gerr := e.vstore.GetMany(wrongSize); gerr == nil {
-				fresh := e.embedFacts(facts)
-				if serr := e.vstore.SaveVectors(e.model, fresh); serr != nil {
-					warn.Warnf("embedding", "persist re-embedded vectors failed (in-memory only this run): %v", serr)
-				}
-				for id, v := range fresh {
-					unsaved[id] = v
-				}
-			}
-		}
-		// Vectors the store couldn't take (read-only, or a failed save) are
-		// kept in memory for this process.
-		for id, v := range unsaved {
-			if rid, ok, rerr := e.vstore.RowID(id); rerr == nil && ok {
-				e.mu.Lock()
-				e.appendLocked(id, rid, v)
-				e.mu.Unlock()
-			}
-		}
+		e.keep(vs, e.reembed(vs, wrongSize))
+		e.keep(vs, unsaved)
 		e.built.Store(true)
 	})
 	return e.buildErr
 }
 
-// embedMissing embeds and saves every fact that has no vector for this
-// model, a batch at a time, so an interrupted build keeps what it finished.
-// It returns the vectors it embedded but could not save (a read-only store,
-// or a failed write), for the caller to keep in memory.
-func (e *EmbeddingIndex) embedMissing() (map[types.FactID][]float32, error) {
+// embedMissing embeds and saves every fact above scanRid that has no vector
+// for this model, a batch at a time, so an interrupted build keeps what it
+// finished. It returns the vectors it embedded but could not save (a
+// read-only store, or a failed write), for the caller to keep in memory.
+// scanRid advances only when the pass completes.
+func (e *EmbeddingIndex) embedMissing(vs VectorStore) (map[types.FactID][]float32, error) {
 	unsaved := map[types.FactID][]float32{}
-	missing, err := e.vstore.MissingVectorIDs(e.model)
-	if err != nil || len(missing) == 0 {
+	e.mu.RLock()
+	after, lockPath := e.scanRid, e.lockPath
+	e.mu.RUnlock()
+	top, err := vs.MaxRowID()
+	if err != nil {
 		return unsaved, err
 	}
-	e.mu.RLock()
-	lockPath := e.lockPath
-	e.mu.RUnlock()
+	missing, err := vs.MissingVectorIDs(e.model, after)
+	if err != nil {
+		return unsaved, err
+	}
+	// The watermark moves only past a pass that embedded every fact it
+	// found; an embedder outage leaves them to be found again.
+	incomplete := false
+	defer func() {
+		if err == nil && !incomplete {
+			e.mu.Lock()
+			e.scanRid = max(e.scanRid, top)
+			e.mu.Unlock()
+		}
+	}()
+	if len(missing) == 0 {
+		return unsaved, nil
+	}
 	if lockPath != "" {
 		// Lock only when there is work, then look again: whoever held the
 		// lock may have embedded it. A lock that can't be taken (say, a
 		// read-only store directory) just means no coordination.
 		if release, lerr := lockBuild(lockPath); lerr == nil {
 			defer release()
-			if missing, err = e.vstore.MissingVectorIDs(e.model); err != nil {
+			if missing, err = vs.MissingVectorIDs(e.model, after); err != nil {
 				return unsaved, err
 			}
 		}
 	}
 	saveFailed := false
 	for i := 0; i < len(missing); i += embedBatchSize {
-		facts, err := e.vstore.GetMany(missing[i:min(i+embedBatchSize, len(missing))])
-		if err != nil {
+		var facts []types.Fact
+		if facts, err = vs.GetMany(missing[i:min(i+embedBatchSize, len(missing))]); err != nil {
 			return unsaved, err
 		}
 		fresh := e.embedFacts(facts)
+		if len(fresh) < len(facts) {
+			incomplete = true
+		}
 		if len(fresh) == 0 {
 			continue
 		}
 		if !saveFailed {
-			if err := e.vstore.SaveVectors(e.model, fresh); err == nil {
+			if serr := vs.SaveVectors(e.model, fresh); serr == nil {
 				continue
+			} else {
+				warn.Warnf("embedding", "persist new vectors failed (in-memory only this run): %v", serr)
 			}
 			saveFailed = true
-			warn.Warnf("embedding", "persist new vectors failed (in-memory only this run): %v", err)
 		}
 		for id, v := range fresh {
 			unsaved[id] = v
@@ -248,9 +283,153 @@ func (e *EmbeddingIndex) embedMissing() (map[types.FactID][]float32, error) {
 	return unsaved, nil
 }
 
+// loadLocked appends every stored vector above afterRowID, advancing the
+// load watermark past each one it reads, kept or not, and returns the ids
+// whose stored vector is the wrong size. Caller holds e.mu.
+func (e *EmbeddingIndex) loadLocked(vs VectorStore, afterRowID int64) ([]types.FactID, error) {
+	if afterRowID == 0 {
+		e.fullLoads++
+		if n, err := vs.CountVectors(e.model); err == nil {
+			e.expect = n
+		}
+	}
+	var wrongSize []types.FactID
+	err := vs.ForEachVector(e.model, afterRowID, func(rid int64, id types.FactID, vec []float32) {
+		if rid >= e.loadedRid {
+			e.loadedRid, e.loadedID = rid, id
+		}
+		if !e.appendLocked(id, rid, vec) {
+			wrongSize = append(wrongSize, id)
+			e.refused[id] = struct{}{}
+		}
+	})
+	return wrongSize, err
+}
+
+// reembed embeds ids again (their stored vector is the wrong size) and saves
+// them, returning the vectors the store would not take.
+func (e *EmbeddingIndex) reembed(vs VectorStore, ids []types.FactID) map[types.FactID][]float32 {
+	unsaved := map[types.FactID][]float32{}
+	if len(ids) == 0 {
+		return unsaved
+	}
+	facts, err := vs.GetMany(ids)
+	if err != nil {
+		return unsaved
+	}
+	fresh := e.embedFacts(facts)
+	if err := vs.SaveVectors(e.model, fresh); err != nil {
+		warn.Warnf("embedding", "persist re-embedded vectors failed (in-memory only this run): %v", err)
+		return fresh
+	}
+	e.mu.Lock()
+	for _, f := range facts {
+		if v, ok := fresh[f.ID]; ok {
+			if rid, found, rerr := vs.RowID(f.ID); rerr == nil && found {
+				e.appendLocked(f.ID, rid, v)
+			}
+		}
+	}
+	e.mu.Unlock()
+	return unsaved
+}
+
+// keep adds vectors the store would not take, remembering them so a full
+// reload can restore them.
+func (e *EmbeddingIndex) keep(vs VectorStore, vecs map[types.FactID][]float32) {
+	for id, v := range vecs {
+		rid, ok, err := vs.RowID(id)
+		if err != nil || !ok {
+			continue
+		}
+		e.mu.Lock()
+		if e.appendLocked(id, rid, v) {
+			e.memOnly[id] = v
+		}
+		e.mu.Unlock()
+	}
+}
+
+// Rebind points a built index at a reopened handle on the same store and
+// marks it stale, so the index survives a reopen instead of being rebuilt:
+// the next Refresh reads only what changed. db.Cache reopens the store
+// whenever a write lands, its own or another process's.
+func (e *EmbeddingIndex) Rebind(vs VectorStore) {
+	e.mu.Lock()
+	e.vstore = vs
+	e.mu.Unlock()
+	e.stale.Store(true)
+}
+
+// NeedsRefresh reports whether Rebind left the index behind its store.
+func (e *EmbeddingIndex) NeedsRefresh() bool { return e.stale.Load() }
+
+// Refresh catches a rebound index up with its store. It embeds facts above
+// the scan watermark that have no vector, loads vectors above the load
+// watermark, and falls back to reloading every vector when the incremental
+// view can't be trusted: the fact at the load watermark changed (SQLite
+// reuses the top rowid after a delete), or the store holds a different
+// number of loadable vectors than the index does (some other delete).
+func (e *EmbeddingIndex) Refresh() {
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	if !e.stale.Load() {
+		return
+	}
+	vs := e.store()
+	unsaved, err := e.embedMissing(vs)
+	if err != nil {
+		warn.Warnf("embedding", "embedding new facts failed, indexing what is stored: %v", err)
+	}
+
+	e.mu.Lock()
+	full := false
+	if e.loadedRid > 0 {
+		id, ok, ferr := vs.FactIDAt(e.loadedRid)
+		full = ferr != nil || !ok || id != e.loadedID
+	}
+	var wrongSize []types.FactID
+	if !full {
+		wrongSize, err = e.loadLocked(vs, e.loadedRid)
+		full = err != nil || !e.countMatchesLocked(vs)
+	}
+	if full {
+		dim := e.dim
+		e.reset()
+		e.dim = dim
+		if wrongSize, err = e.loadLocked(vs, 0); err != nil {
+			warn.Warnf("embedding", "reload persisted vectors failed: %v", err)
+		}
+		for id, v := range e.memOnly {
+			if rid, ok, rerr := vs.RowID(id); rerr == nil && ok {
+				e.appendLocked(id, rid, v)
+			}
+		}
+	}
+	e.mu.Unlock()
+	e.keep(vs, e.reembed(vs, wrongSize))
+	e.keep(vs, unsaved)
+	e.stale.Store(false)
+}
+
+// countMatchesLocked reports whether the store holds as many loadable vectors
+// as the index got from it. The plain count is cheap; only when it disagrees
+// is the count redone over vectors whose fact still exists, so an orphaned
+// vector row doesn't force a full reload on every refresh. Caller holds e.mu.
+func (e *EmbeddingIndex) countMatchesLocked(vs VectorStore) bool {
+	want := len(e.ids) - len(e.memOnly) + len(e.refused)
+	if n, err := vs.CountVectors(e.model); err == nil && n == want {
+		return true
+	}
+	n, err := vs.CountVisibleVectors(e.model)
+	return err == nil && n == want
+}
+
 // reset empties the index. Caller holds e.mu.
 func (e *EmbeddingIndex) reset() {
 	e.dim, e.ids, e.rids, e.vecs, e.norms, e.expect = 0, nil, nil, nil, nil, 0
+	e.loadedRid, e.loadedID = 0, ""
+	e.refused = make(map[types.FactID]struct{})
 	e.pos = make(map[types.FactID]int)
 }
 
@@ -279,6 +458,7 @@ func (e *EmbeddingIndex) appendLocked(id types.FactID, rid int64, vec []float32)
 	if i, ok := e.pos[id]; ok {
 		copy(e.row(i), vec)
 		e.rids[i], e.norms[i] = rid, norm
+		delete(e.refused, id)
 		return true
 	}
 	e.pos[id] = len(e.ids)
@@ -290,6 +470,7 @@ func (e *EmbeddingIndex) appendLocked(id types.FactID, rid int64, vec []float32)
 	last := len(e.vecs) - 1
 	e.vecs[last] = append(e.vecs[last], vec...)
 	e.norms = append(e.norms, norm)
+	delete(e.refused, id)
 	return true
 }
 
@@ -382,18 +563,21 @@ func (e *EmbeddingIndex) Add(fact types.Fact) {
 		return
 	}
 	rid := int64(0)
-	if e.vstore != nil {
-		if serr := e.vstore.SaveVectors(e.model, map[types.FactID][]float32{fact.ID: embs[0]}); serr != nil {
+	vs := e.store()
+	if vs != nil {
+		if serr := vs.SaveVectors(e.model, map[types.FactID][]float32{fact.ID: embs[0]}); serr != nil {
 			warn.Warnf("embedding", "persist vector for %s failed: %v", fact.ID, serr)
+			e.keep(vs, map[types.FactID][]float32{fact.ID: embs[0]})
+			return
 		}
-		r, ok, rerr := e.vstore.RowID(fact.ID)
+		r, ok, rerr := vs.RowID(fact.ID)
 		if rerr != nil || !ok {
 			return
 		}
 		rid = r
 	}
 	e.mu.Lock()
-	if e.vstore == nil {
+	if vs == nil {
 		e.nextRid++
 		rid = e.nextRid
 	}
@@ -405,9 +589,11 @@ func (e *EmbeddingIndex) Add(fact types.Fact) {
 func (e *EmbeddingIndex) Remove(factID types.FactID) {
 	e.mu.Lock()
 	e.removeLocked(factID)
+	delete(e.memOnly, factID)
+	vs := e.vstore
 	e.mu.Unlock()
-	if e.vstore != nil {
-		_ = e.vstore.DeleteVector(e.model, factID)
+	if vs != nil {
+		_ = vs.DeleteVector(e.model, factID)
 	}
 }
 
