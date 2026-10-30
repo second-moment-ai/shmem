@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/mattn/go-isatty"
-	_ "modernc.org/sqlite"
+	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // importProbe is one source we can detect locally. Each probe returns

@@ -171,7 +171,7 @@ everyone else's facts. For HTTP transports (`--transport sse` or `--transport st
                     │
 ┌───────────────────▼────────────────────────────┐
 │             FactStore (SQLite)                 │
-│        (WAL mode, pure Go, no CGO)             │
+│      (WAL mode, SQLite C library via cgo)      │
 └────────────────────────────────────────────────┘
 ```
 
@@ -217,8 +217,11 @@ The MCP server supports three transports: `--transport stdio` (default), `--tran
 make build             # Build bin/shmem and bin/shmem-mcp
 make test              # Run all tests
 make install           # Install to $GOPATH/bin
-go test -bench=. -benchmem ./internal/store/ ./benchmarks/  # Benchmarks
+go test -tags sqlite_fts5 -bench=. -benchmem ./internal/store/ ./benchmarks/  # Benchmarks
 ```
+
+Building needs a C compiler (cgo): SQLite is the C library. The Makefile sets
+`-tags sqlite_fts5`, which the FTS5 keyword index needs.
 
 ## License
 

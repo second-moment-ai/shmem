@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite" // pure-Go driver, matches internal/store
+	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv" // pure-Go driver, matches internal/store
 
 	"github.com/second-moment-ai/shmem/serverauth"
 )

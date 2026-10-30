@@ -54,7 +54,11 @@ jobs:
       mode: prepublish
 
   release:
-    runs-on: ubuntu-latest
+    # macOS, because the release binaries link SQLite's C library: the
+    # darwin targets need Apple's SDK, which only a Mac has. zig
+    # cross-compiles the Linux and Windows targets from here (see
+    # .goreleaser.yaml), so one job still builds every artifact.
+    runs-on: macos-latest
     needs: [test, e2e]
     # contents: write is for the mirrored release on THIS repo (last step).
     # Scoped to this job rather than the workflow, since nothing else here
@@ -71,6 +75,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Install zig (C cross-compiler for the Linux and Windows targets)
+        run: echo "ZIG=$(bash scripts/install-zig.sh "$RUNNER_TEMP/zig")/zig" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v7
         with:
@@ -200,7 +207,8 @@ jobs:
           https://github.com/second-moment-ai/homebrew-tap/releases/tag/$VERSION
           NOTES
           # Strip the YAML block indentation the heredoc preserved.
-          sed -i 's/^          //' /tmp/mirror-notes.md
+          # (perl, not sed -i: BSD sed on the macOS runner takes -i differently.)
+          perl -i -pe 's/^          //' /tmp/mirror-notes.md
 
           gh release create "$VERSION" /tmp/mirror/* \
             --repo "$GITHUB_REPOSITORY" \
@@ -210,7 +218,7 @@ jobs:
           # Assert the mirror took. A publish step that silently does nothing
           # leaves the empty page this change exists to fill, and the next
           # person to notice would be another agent failing to install.
-          want=$(ls /tmp/mirror | wc -l)
+          want=$(ls /tmp/mirror | wc -l | tr -d ' ')
           got=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
                   --json assets --jq '.assets | length')
           echo "mirrored $got/$want assets"
