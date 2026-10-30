@@ -17,7 +17,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // factColumns is the canonical column list for fact reads/writes. Keep

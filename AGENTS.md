@@ -33,7 +33,7 @@ shmem is an external memory system for LLMs with multi-index retrieval. Single-b
 ### Core Concepts
 
 - **Fact**: Raw data (user input or LLM response) with source, timestamp, and metadata. Facts are immutable - insert or delete only.
-- **FactStore**: Append-only SQLite-backed storage for facts (WAL mode, pure Go driver).
+- **FactStore**: Append-only SQLite-backed storage for facts (WAL mode, SQLite C library via mattn/go-sqlite3).
 - **MemoryDB**: Multi-index database coordinating FactStore and multiple indexes for intelligent retrieval.
 - **KeywordIndex**: Keyword retrieval over a persisted SQLite FTS5 index (BM25 ranking, porter stemming), maintained at write time by triggers — no rebuild-from-scan on load.
 - **TemporalIndex**: Time-sorted index for recency queries and context expansion (grep -C style).
@@ -158,8 +158,16 @@ make fmt               # gofmt the tree — run before every commit; CI gates on
 make vet               # go vet (CI runs this too)
 make install           # Generate docs + install to $GOPATH/bin
 go mod tidy            # Clean up dependencies
-go test -bench=. -benchmem ./internal/store/ ./benchmarks/  # Run benchmarks
+go test -tags sqlite_fts5 -bench=. -benchmem ./internal/store/ ./benchmarks/  # Run benchmarks
 ```
+
+SQLite is the C library (`mattn/go-sqlite3`), so building needs cgo and a C
+compiler, and every `go build`/`go test` needs `-tags sqlite_fts5` for the
+FTS5 keyword index; the Makefile passes it, and a binary built without it
+refuses to start. Raw `go` commands outside `make` need the tag too, or set
+`GOFLAGS=-tags=sqlite_fts5`. Releases cross-compile the Linux and Windows
+targets with zig (`scripts/install-zig.sh`) and build macOS natively, which
+is why `release.yml` runs on a macOS runner.
 
 CI rejects unformatted Go code (`gofmt -l`) and vet failures. Editors with
 gopls format on save; edits made without one (scripts, agents) must run
@@ -177,7 +185,7 @@ servermain/              # The shmem-mcp program as a package, for builds that w
 serverauth/              # HTTP auth: Verifier/Directory interfaces; keysfile/ (keys.json), oidcauth/ (OIDC tokens), accountdb/ (auth.db)
 internal/
   types/                 # Fact, Source, CallerIdentity
-  store/                 # SQLite-backed FactStore + FTS5 keyword index + embedding vectors (WAL mode, pure Go)
+  store/                 # SQLite-backed FactStore + FTS5 keyword index + embedding vectors (WAL mode, SQLite C library)
   index/                 # TemporalIndex, EmbeddingIndex
   db/                    # MemoryDB: multi-index coordinator (FTS5-backed keyword)
   llm/                   # LLM interface + providers: Ollama, Anthropic, OpenAI, Gemini, OpenRouter, Mock
@@ -193,7 +201,7 @@ docs/site/content/       # The published docs, also embedded in the binary (`shm
 
 ## Key Design Decisions
 
-- **SQLite for facts** via `modernc.org/sqlite` (pure Go, no CGO)
+- **SQLite for facts** via `mattn/go-sqlite3` (the C library, cgo; built with `-tags sqlite_fts5`). Registered as the `sqlite` driver by `internal/sqlitedrv`, which also runs `_pragma=` DSN parameters on each connection
 - **Keyword index persisted in SQLite (FTS5)**, maintained at write time; the temporal index is in-memory and built lazily on first recall; the opt-in embedding index persists vectors in SQLite
 - **Disk is ground truth**: MCP server reloads from disk on every operation
 - **Full-scan for small datasets**: Below 10K facts, direct scoring achieves optimal accuracy
@@ -222,7 +230,7 @@ maintainers cut releases, and not without being asked to.
 
 **Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
 manual run fights it over the release page and the tap formula. `make snapshot`
-builds locally without publishing anything.
+builds locally without publishing anything; it needs a Mac, like the release.
 
 ## Memory (shmem)
 <!-- shmem-memory-snippet: v2-cli -->

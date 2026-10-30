@@ -65,6 +65,12 @@ on:
 permissions:
   contents: read
 
+# SQLite is the C library (mattn/go-sqlite3); keyword search needs FTS5,
+# which it compiles in only under this tag. Every go build/vet/test below
+# picks it up from here.
+env:
+  GOFLAGS: -tags=sqlite_fts5
+
 jobs:
   # ---------------------------------------------------------------- source
   # Always safe to run: no network install, no published artifact needed.

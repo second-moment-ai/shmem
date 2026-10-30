@@ -133,7 +133,7 @@ func TestStdioServerRestartsForSettings(t *testing.T) {
 func startServer(t *testing.T, home string) (string, *exec.Cmd, *rpcClient, *syncBuffer) {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "shmem-mcp")
-	build := exec.Command("go", "build", "-o", bin, "github.com/second-moment-ai/shmem/cmd/shmem-mcp")
+	build := exec.Command("go", "build", "-tags", "sqlite_fts5", "-o", bin, "github.com/second-moment-ai/shmem/cmd/shmem-mcp")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
