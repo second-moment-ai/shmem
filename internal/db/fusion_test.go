@@ -159,3 +159,41 @@ func TestLoadReadsLegacyMaxAsAutomatic(t *testing.T) {
 		memDB.Close()
 	}
 }
+
+// A time window reaches the persistent embedding index as a rowid filter:
+// the only in-window on-topic fact, a synonym keyword search can't see, is
+// found, and the many better-placed out-of-window matches are not returned.
+func TestEmbeddingWindowFiltersByRowID(t *testing.T) {
+	cfg := DefaultMemoryConfig()
+	cfg.FullScanThreshold = 10 // index-backed path
+	memDB, err := NewMemoryDB(t.TempDir(), llm.NewMockLLM(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { memDB.Close() })
+	memDB.embeddingIndex = index.NewPersistentEmbeddingIndex(topicEmbedder{[]string{"parquet", "columnar"}}, memDB.Store)
+
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 50 {
+		insertAt(t, memDB, "parquet note "+strings.Repeat("x ", i), old.Add(time.Duration(i)*time.Minute))
+	}
+	recent := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	want := insertAt(t, memDB, "columnar storage rollout", recent)
+	insertAt(t, memDB, "lunch plans", recent.Add(time.Minute))
+
+	if !memDB.embeddingIndex.HasRowIDs() {
+		t.Fatal("persistent embedding index should know rowids")
+	}
+	res, err := memDB.Recall("parquet", 5, 0, RecallOptions{Since: recent.Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) == 0 || res.Facts[0].ID != want {
+		t.Fatalf("windowed recall = %v, want the in-window synonym %s first", res.Facts, want)
+	}
+	for _, f := range res.Facts {
+		if f.Timestamp.Before(recent.Add(-time.Hour)) {
+			t.Fatalf("returned out-of-window fact %s at %s", f.ID, f.Timestamp)
+		}
+	}
+}

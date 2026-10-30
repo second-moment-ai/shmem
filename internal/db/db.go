@@ -230,6 +230,7 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		// disk and embeds only new facts, instead of re-embedding the whole
 		// corpus on every process start / cache reload.
 		db.embeddingIndex = index.NewPersistentEmbeddingIndex(embedder, factStore)
+		db.embeddingIndex.SetBuildLock(filepath.Join(path, "facts", "embed-build.lock"))
 	}
 
 	return db, nil
@@ -639,9 +640,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	if db.embeddingIndex != nil {
-		var keep func(types.FactID) bool
+		var keep func(types.FactID, int64) bool
 		if !window.IsZero() {
-			keep, err = db.inWindow(window)
+			keep, err = db.embeddingWindow(window)
 			if err != nil {
 				return types.RecallResult{Query: query}, err
 			}
@@ -1019,15 +1020,29 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	return db, nil
 }
 
-// inWindow returns a predicate for facts timestamped within w, for an index
-// that can't apply the window itself. It reads the temporal index when
-// built; otherwise it loads the window's ids from SQLite, which is exact
-// only to the millisecond, so callers still apply the exact filter.
-func (db *MemoryDB) inWindow(w store.TimeWindow) (func(types.FactID) bool, error) {
-	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
-		return func(id types.FactID) bool {
-			ts, ok := db.temporalIndex.Timestamp(id)
-			return ok && w.Contains(ts)
+// embeddingWindow returns the embedding index's filter for facts timestamped
+// within w. With rowids it is a bitmap read from fact_times's index, which
+// costs a bit per fact in the store and reads no fact pages; otherwise it
+// matches fact ids. Both are exact only to the millisecond, so callers still
+// apply the exact filter.
+func (db *MemoryDB) embeddingWindow(w store.TimeWindow) (func(types.FactID, int64) bool, error) {
+	if db.embeddingIndex.HasRowIDs() {
+		rids, err := db.Store.RowIDsInWindow(w)
+		if err != nil {
+			return nil, err
+		}
+		var bits []uint64
+		for _, r := range rids {
+			if r < 0 {
+				continue
+			}
+			for int(r>>6) >= len(bits) {
+				bits = append(bits, 0)
+			}
+			bits[r>>6] |= 1 << (r & 63)
+		}
+		return func(_ types.FactID, r int64) bool {
+			return r >= 0 && int(r>>6) < len(bits) && bits[r>>6]&(1<<(r&63)) != 0
 		}, nil
 	}
 	ids, err := db.Store.IDsInWindow(w)
@@ -1038,7 +1053,7 @@ func (db *MemoryDB) inWindow(w store.TimeWindow) (func(types.FactID) bool, error
 	for _, id := range ids {
 		set[id] = struct{}{}
 	}
-	return func(id types.FactID) bool {
+	return func(id types.FactID, _ int64) bool {
 		_, ok := set[id]
 		return ok
 	}, nil
