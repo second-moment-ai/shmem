@@ -125,6 +125,15 @@ func benchMemoryConfig() db.MemoryConfig {
 	return config
 }
 
+// scoreCombinationLabel renders a ScoreCombination for a log line, where ""
+// would read as unset rather than as the library default.
+func scoreCombinationLabel(mode string) string {
+	if mode == "" {
+		return `"" (default: rrf when the embedding index contributes, max otherwise)`
+	}
+	return mode
+}
+
 func buildDBForItem(t *testing.T, item longMemEvalItem, tmpDir string) (*db.MemoryDB, int, time.Duration) {
 	config := benchMemoryConfig()
 
@@ -673,6 +682,9 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 		t.Skip("LongMemEval dataset not found. Run scripts/fetch-datasets.sh, or set LONGMEMEVAL_PATH.")
 	}
 
+	// Timed from read through digest: this is paid once per test binary, so
+	// it is the floor under every smoke run and worth seeing when it moves.
+	loadStart := time.Now()
 	data, err := os.ReadFile(dataPath)
 	if err != nil {
 		t.Fatalf("Read dataset: %v", err)
@@ -684,13 +696,14 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	}
 
 	loadedCorpus = describeCorpus(dataPath, data, items)
+	loadTime := time.Since(loadStart)
 
 	typeCounts := make(map[string]int)
 	for _, item := range items {
 		typeCounts[item.QuestionType]++
 	}
 	// The resolved path is logged (logs are local) but never recorded.
-	t.Logf("Corpus: %s  [%s]", loadedCorpus.Name, dataPath)
+	t.Logf("Corpus: %s  [%s]  loaded in %s", loadedCorpus.Name, dataPath, loadTime.Round(time.Millisecond))
 	t.Logf("  sha256     %s", loadedCorpus.Digest)
 	switch {
 	case loadedCorpus.Upstream != "":

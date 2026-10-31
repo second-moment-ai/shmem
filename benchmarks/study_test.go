@@ -118,6 +118,12 @@ type StudyModelResult struct {
 	// checked out when it ran.
 	BudgetMode  string         `json:"budget_mode"`
 	BudgetTable map[string]int `json:"budget_table,omitempty"`
+	// ScoreCombination and TemporalIndex are the store config the arm ran
+	// with (SHMEM_BENCH_FUSION, SHMEM_BENCH_NO_TEMPORAL). ScoreCombination is
+	// recorded verbatim, so "" means the library default: rank fusion when the
+	// embedding index contributes, max otherwise.
+	ScoreCombination string `json:"score_combination"`
+	TemporalIndex    bool   `json:"temporal_index"`
 	// QuestionFilter is set when the run covered an explicit id list rather
 	// than the whole corpus. Absent means a full run; present means this
 	// accuracy describes a subset and must not be ranked against one that
@@ -370,10 +376,7 @@ func buildAllDBs(t *testing.T, items []longMemEvalItem) []prebuiltDB {
 	result := make([]prebuiltDB, len(items))
 	for i, item := range items {
 		tmpDir := t.TempDir()
-		config := db.DefaultMemoryConfig()
-		config.FullScanThreshold = 10000
-
-		memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), config)
+		memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), benchMemoryConfig())
 		if err != nil {
 			t.Fatalf("Create MemoryDB for q%d: %v", i, err)
 		}
@@ -478,7 +481,7 @@ func TestLongMemEvalStudy(t *testing.T) {
 	retrieves := !shmemOffMode() && !fullContextMode()
 	if retrieves {
 		requireWorkingEmbedder(t)
-		t.Logf("Score combination: %s", benchMemoryConfig().ScoreCombination)
+		t.Logf("Score combination: %s", scoreCombinationLabel(benchMemoryConfig().ScoreCombination))
 	} else {
 		t.Logf("Ablation arm does not retrieve; skipping embedder preflight")
 	}
@@ -750,9 +753,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			continue
 		}
 
-		dbConfig := db.DefaultMemoryConfig()
-		dbConfig.FullScanThreshold = 10000
-		memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+		memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), benchMemoryConfig())
 		if err != nil {
 			t.Logf("WARN: skip q%d (load failed: %v)", i, err)
 			continue
@@ -984,9 +985,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			recallResult = types.RecallResult{Facts: allFactsForItem(item)}
 		} else {
 			// Load prebuilt DB
-			dbConfig := db.DefaultMemoryConfig()
-			dbConfig.FullScanThreshold = 10000
-			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), benchMemoryConfig())
 			if err != nil {
 				t.Logf("WARN: skip q%d (load failed: %v)", i, err)
 				continue
@@ -1173,9 +1172,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			facts = allFactsForItem(item)
 			recallScore = 1
 		} else {
-			dbConfig := db.DefaultMemoryConfig()
-			dbConfig.FullScanThreshold = 10000
-			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), benchMemoryConfig())
 			if err != nil {
 				t.Logf("WARN: skip q%d (load failed: %v)", i, err)
 				continue
@@ -1522,19 +1519,21 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry, cfg StudyConf
 	}
 
 	output := StudyModelResult{
-		ModelName:       model.Name,
-		Provider:        model.Provider,
-		ModelID:         model.Model,
-		Corpus:          loadedCorpus,
-		OverallAccuracy: float64(qaCorrect) / float64(len(results)),
-		AvgQALatencyMs:  totalQALatency / float64(len(results)),
-		TotalTimeS:      totalTime.Seconds(),
-		ByType:          btMap,
-		Arm:             armMode(),
-		BudgetMode:      budgetMode(),
-		BudgetTable:     budgetTable(),
-		QuestionFilter:  cfg.filter.info(),
-		PerQuestion:     results,
+		ModelName:        model.Name,
+		Provider:         model.Provider,
+		ModelID:          model.Model,
+		Corpus:           loadedCorpus,
+		OverallAccuracy:  float64(qaCorrect) / float64(len(results)),
+		AvgQALatencyMs:   totalQALatency / float64(len(results)),
+		TotalTimeS:       totalTime.Seconds(),
+		ByType:           btMap,
+		Arm:              armMode(),
+		BudgetMode:       budgetMode(),
+		ScoreCombination: benchMemoryConfig().ScoreCombination,
+		TemporalIndex:    benchMemoryConfig().EnableTemporalIndex,
+		BudgetTable:      budgetTable(),
+		QuestionFilter:   cfg.filter.info(),
+		PerQuestion:      results,
 	}
 
 	data, _ := json.MarshalIndent(output, "", "  ")

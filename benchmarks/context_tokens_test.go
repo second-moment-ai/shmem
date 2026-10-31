@@ -57,7 +57,7 @@ func TestContextTokenRatio(t *testing.T) {
 		}
 		flatBudget = n
 	}
-	t.Logf("Score combination: %s", benchMemoryConfig().ScoreCombination)
+	t.Logf("Score combination: %s", scoreCombinationLabel(benchMemoryConfig().ScoreCombination))
 	t.Logf("Flat budget: %d | type budgets: SHMEM_BENCH_TYPE_BUDGETS=%q",
 		flatBudget, os.Getenv("SHMEM_BENCH_TYPE_BUDGETS"))
 
