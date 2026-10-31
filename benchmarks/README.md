@@ -150,6 +150,40 @@ can only ever appear next to a throwaway result file, never next to a paid
 
 `benchmarks/traces/` is gitignored.
 
+## Overriding the QA prompt
+
+`SHMEM_QA_PROMPT_FILE` points at a JSON file that replaces some or all of the
+QA prompt text, so a prompt variant can be measured without recompiling. It is
+a measurement seam in the same sense as `SHMEM_QA_MAX_FACTS`. The file names
+eleven components (the shared clauses, the date and knowledge-update lines, and
+one template per question shape); any it leaves out keep their compiled text.
+`shmem config prompts --defaults` prints all of them in the file format, which
+is the seed for a variant, and `shmem config prompts --check FILE` validates
+one and prints its digest:
+
+    shmem config prompts --defaults > variant.json
+    # edit variant.json
+    shmem config prompts --check variant.json
+    SHMEM_QA_PROMPT_FILE=variant.json LONGMEMEVAL_ID_FILE=ids.txt \
+    STUDY_OUTPUT_DIR=/tmp/scratch \
+      go test -run TestLongMemEvalStudy -v -timeout 0 ./benchmarks/
+
+Validation keeps a variant compatible with the answer extractor rather than
+judging its wording: unknown keys, a template without `{{question}}` or
+`{{context}}`, temporal and aggregative templates without the `Answer: `
+marker, a benchmark preference template without `The user would prefer`, and
+any placeholder left unresolved are all refused. The study loads the file in
+its preflight, before anything is spent, and a malformed file fails the run
+rather than falling back to the defaults. `go test` does not read
+`~/.shmem/.env`, so export the variable.
+
+Every result file, trace and `_run.json` records `prompt_set`: the file's base
+name, a digest of the prompt text (the compiled defaults have one too), and
+the keys that differ from the defaults. The digest identifies the text, not the
+file: reordering keys or renaming the set does not change it. Results under
+different digests are kept out of one leaderboard, and resume refuses a result
+file written under other prompts.
+
 ## Retrieval budgets
 
 `SHMEM_BENCH_TYPE_BUDGETS=1` selects the accuracy-calibrated per-type table and

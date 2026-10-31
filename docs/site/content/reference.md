@@ -92,6 +92,18 @@ shmem config show --json   # for monitoring / dashboards
 
 Every value line shows the source — `~/.shmem/.env`, `shell env`, `auto-detect from API key`, `default`, or `cwd .shmem/project walk-up`. Provenance is the load-bearing piece: knowing the QA provider is "anthropic" isn't enough — knowing it came from auto-detect vs explicit .env is what lets you reason about config drift between machines.
 
+The QA section includes `prompt_file`: the `SHMEM_QA_PROMPT_FILE` in effect, with its name, digest and overridden components, or `compiled defaults`.
+
+### `shmem config prompts`
+
+Prints the QA prompt text shmem will use, as JSON in the `SHMEM_QA_PROMPT_FILE` format with every component present, so the output is a complete starting point for an override file.
+
+```bash
+shmem config prompts                       # effective prompt set
+shmem config prompts --defaults            # compiled defaults, ignoring SHMEM_QA_PROMPT_FILE
+shmem config prompts --check variant.json  # validate; prints name, digest, overridden keys
+```
+
 ### `shmem ignore defaults | install`
 
 Inspect or regenerate the default `~/.shmem/.shmemignore`. `shmem init` writes one with credential-redaction rules on first run; these subcommands let you regenerate it or seed per-project ignores:
@@ -1001,6 +1013,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_VERTEX_LOCATION` | Vertex region, e.g. `us-central1` (Gemini) or `us-east5` (Claude); `global` is accepted for models that support it. Falls back to `GOOGLE_CLOUD_LOCATION`. | `us-central1` |
 | `SHMEM_OPENAI_BASE_URL` | Base URL for OpenAI-compatible APIs (Together AI, Groq, Fireworks) | `https://api.openai.com/v1` |
 | `SHMEM_QA_MAX_FACTS` | Positive integer override for the per-call retrieval cap inside `ask_memory`. Wins over class-aware routing and over the caller-supplied `--max-facts`. Invalid values are ignored (with a stderr warning) and the caller's value is used. | unset (use caller arg or routing verdict) |
+| `SHMEM_QA_PROMPT_FILE` | Path to a JSON file that replaces some or all of the QA prompt text, for measuring prompt variants without recompiling. `shmem config prompts` prints the format with every component; `--check FILE` validates one. A malformed file is an error for every command, never a silent fallback. | unset (compiled prompts) |
 | `SHMEM_NO_MODEL_PROBE` | Set to any non-empty value to disable the live model-list lookup. shmem otherwise asks the provider what it serves in order to name replacements when a configured model is dead, and to verify the model in `shmem admin status` / `shmem config show`. Set this in offline or egress-restricted environments. | unset (probing on) |
 | `SHMEM_VERBOSE` | Set to any non-empty value to surface the per-`ask_memory` routing decision (question type + chosen max_facts) on stderr. Useful for debugging "why didn't shmem cite anything for X?". | unset |
 | `SHMEM_QUIET` | Set to any non-empty value to silence **all** `shmem: warning [...]` diagnostics on stderr. These warnings are how shmem reports provider fallbacks, deprecated variables, and retrieval surprises — so quieting them trades noise for the chance of missing a real problem. Scripts parsing `--json` do not need it; warnings go to stderr, never stdout. | unset |
