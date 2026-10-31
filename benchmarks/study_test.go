@@ -367,63 +367,12 @@ func stratifiedSample(items []longMemEvalItem, n int) []longMemEvalItem {
 
 // --- Prebuilt DB cache ---
 
+// prebuiltDB is one question's store. buildOrOpenAllDBs, in
+// study_db_cache_test.go, fills these from temp dirs or from the
+// STUDY_DB_CACHE store cache.
 type prebuiltDB struct {
 	DBPath   string
 	NumFacts int
-}
-
-// buildAllDBs creates a MemoryDB for each question (model-independent, uses MockLLM).
-func buildAllDBs(t *testing.T, items []longMemEvalItem) []prebuiltDB {
-	t.Logf("Pre-building %d MemoryDBs...", len(items))
-	start := time.Now()
-
-	result := make([]prebuiltDB, len(items))
-	for i, item := range items {
-		tmpDir := t.TempDir()
-		memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), benchMemoryConfig())
-		if err != nil {
-			t.Fatalf("Create MemoryDB for q%d: %v", i, err)
-		}
-
-		factCount := 0
-		for si, sessionID := range item.HaystackSessionIDs {
-			if si >= len(item.HaystackSessions) || si >= len(item.HaystackDates) {
-				break
-			}
-			session := item.HaystackSessions[si]
-			timestamp := parseLMEDate(item.HaystackDates[si])
-
-			for turnIdx, turn := range session {
-				content := fmt.Sprintf("[%s] %s", turn.Role, turn.Content)
-				source := types.SourceUser
-				if turn.Role == "assistant" {
-					source = types.SourceLLM
-				}
-				metadata := map[string]string{
-					"session_id": sessionID,
-					"turn_idx":   fmt.Sprintf("%d", turnIdx),
-				}
-				if _, err := memDB.Insert(content, source, timestamp, metadata); err != nil {
-					t.Fatalf("Insert q%d: %v", i, err)
-				}
-				factCount++
-			}
-		}
-
-		if err := memDB.Save(); err != nil {
-			t.Fatalf("Save q%d: %v", i, err)
-		}
-		memDB.Close()
-
-		result[i] = prebuiltDB{DBPath: tmpDir, NumFacts: factCount}
-
-		if (i+1)%100 == 0 {
-			t.Logf("  built %d/%d DBs (%.1fs)", i+1, len(items), time.Since(start).Seconds())
-		}
-	}
-
-	t.Logf("  built %d DBs in %.1fs", len(items), time.Since(start).Seconds())
-	return result
 }
 
 // --- Resume support ---
@@ -600,7 +549,7 @@ func TestLongMemEvalStudy(t *testing.T) {
 		t.Logf("SHMEM_TEST_STUDY_FULL_CONTEXT=1: skipping DB prebuild (whole transcript goes to the model)")
 		dbs = make([]prebuiltDB, len(items))
 	default:
-		dbs = buildAllDBs(t, items)
+		dbs = buildOrOpenAllDBs(t, items)
 	}
 
 	// Create judge LLM — see the judgeModel constant doc for why.

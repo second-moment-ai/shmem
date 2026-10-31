@@ -116,6 +116,33 @@ parallel `go test` processes and writes to `results/study_2026_09_refresh/`.
 The published page is regenerated from that output with
 `gen_benchmarks_tables.py` and `assemble_benchmarks_page.py`.
 
+### Reusing the study's stores
+
+Every study run builds one store per question before it asks anything. Set
+`STUDY_DB_CACHE=<dir>` to keep those stores between runs instead of building
+them into temp dirs that vanish with the test:
+
+    <dir>/<corpus sha256, first 12 hex>/<embedder>/<question_id>/
+
+`<embedder>` is `none` for keyword-only, else `<provider>-<model>` from
+`SHMEM_EMBED_PROVIDER` and `SHMEM_EMBED_MODEL`. A question whose store exists
+is opened; one that does not is built and left in place. The key is the
+corpus and the embedder only, because nothing else changes what is on disk:
+fusion mode, the temporal toggle and the retrieval budgets are applied when a
+store is opened or queried, so every arm of an ablation shares one set of
+stores. The cache changes no result: a run reads the same facts either way, so
+result files do not record it. The preflight prints
+`Store cache: <dir> (<n> opened, <m> built, <seconds>)`, or
+`Store cache: off (temp dirs)`.
+
+A cached store whose fact count does not match its question's turns stops the
+run and names the directory to delete. Otherwise delete the cache only to
+reclaim space; a different corpus or embedder gets its own subtree. A killed
+run can leave `<question_id>.partial-*` directories, which are never read. A
+cache inside `benchmarks/results/` is refused, since that tree is committed and
+a store holds its haystack verbatim. Keyword-only stores are about 1.2 MB each,
+so all 500 questions take about 600 MB.
+
 ## Inspecting one question
 
 A result file records the verdict, not the evidence: eight fields per question,
