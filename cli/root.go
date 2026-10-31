@@ -10,6 +10,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
@@ -37,6 +38,16 @@ func NewRootCmd(version string) *cobra.Command {
 	root.PersistentFlags().StringVar(&globalFlags.Model, "model", "", "LLM model name (default: provider-specific)")
 	root.PersistentFlags().StringVar(&globalFlags.OllamaURL, "ollama-url", "", "Ollama server URL (default: http://localhost:11434 or SHMEM_OLLAMA_URL)")
 	root.PersistentFlags().BoolVarP(&globalFlags.Verbose, "verbose", "v", false, "Enable verbose output")
+
+	// SHMEM_QA_PROMPT_FILE replaces the QA prompt text. Loaded here, after
+	// main has read ~/.shmem/.env, so the file can set it; and as an error,
+	// so a malformed file stops every command rather than letting `shmem
+	// ask` quietly answer with the compiled defaults. A subcommand with its
+	// own PersistentPreRunE replaces this one (cobra runs only the nearest).
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		_, err := qa.LoadPromptOverridesFromEnv()
+		return err
+	}
 
 	// Polite once-per-day version-check nag. Honors SHMEM_TELEMETRY=off
 	// as the master kill switch, plus SHMEM_NO_UPDATE_CHECK=1 as the

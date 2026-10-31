@@ -40,7 +40,7 @@ func newConfigCmd() *cobra.Command {
 		Use:   "config",
 		Short: "Inspect shmem configuration",
 	}
-	cmd.AddCommand(newConfigShowCmd())
+	cmd.AddCommand(newConfigShowCmd(), newConfigPromptsCmd())
 	return cmd
 }
 
@@ -139,6 +139,7 @@ func captureConfig() configSnapshot {
 	snap.QA = append(snap.QA, configValue{
 		Key: "model_check", Value: qaHealth.Summary, Source: "live provider model list",
 	})
+	snap.QA = append(snap.QA, promptFileRow())
 
 	// --- Routing provider/model. Mirrors the runtime's resolveProvider
 	// chain (explicit → API-key auto-detect → ollama) so the display
