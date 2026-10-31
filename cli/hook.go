@@ -261,7 +261,13 @@ func formatToolUseFact(p hookToolUseInput) string {
 		summary = "[" + p.ToolName + "]"
 		if len(inputMap) > 0 {
 			inputJSON, _ := json.Marshal(inputMap)
-			summary += " " + string(inputJSON)
+			if strings.HasPrefix(p.ToolName, "mcp__") {
+				// Same reason as formatMCPToolResponse: keep multi-line
+				// arguments as real lines so each line's first word indexes.
+				summary += " " + unescapeJSONWhitespace(string(inputJSON))
+			} else {
+				summary += " " + string(inputJSON)
+			}
 		}
 	}
 
@@ -294,7 +300,8 @@ func formatToolUseFact(p hookToolUseInput) string {
 // newlines as \n escapes, and the keyword tokenizer then fuses the "n" onto
 // the first word of every following line, so that word stops matching.
 // Text blocks are joined with real newlines; other blocks become a short
-// placeholder. Anything else is kept as compact JSON with newline and tab
+// placeholder. Anything that is not exactly content blocks or a
+// CallToolResult is kept as compact JSON with newline and tab
 // escapes turned back into the real characters.
 func formatMCPToolResponse(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
@@ -316,23 +323,10 @@ func formatMCPToolResponse(raw json.RawMessage) string {
 
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err == nil {
-		if content, ok := obj["content"].([]any); ok {
-			blocks := make([]map[string]any, 0, len(content))
-			for _, c := range content {
-				if b, ok := c.(map[string]any); ok {
-					blocks = append(blocks, b)
-				}
-			}
-			if len(blocks) == len(content) {
-				if text, ok := formatContentBlocks(blocks); ok {
-					if isErr, _ := obj["isError"].(bool); isErr {
-						return strings.TrimSpace("[error] " + text)
-					}
-					return text
-				}
-			}
+		if text, ok := formatCallToolResult(raw, obj); ok {
+			return text
 		}
-		if _, ok := obj["type"].(string); ok {
+		if onlyKeys(obj, "type", "text", "annotations", "_meta") && obj["type"] == "text" {
 			if text, ok := formatContentBlocks([]map[string]any{obj}); ok {
 				return text
 			}
@@ -345,6 +339,63 @@ func formatMCPToolResponse(raw json.RawMessage) string {
 		return trimmed
 	}
 	return unescapeJSONWhitespace(buf.String())
+}
+
+// formatCallToolResult renders an object shaped like an MCP CallToolResult:
+// a content block array plus, optionally, isError, structuredContent and
+// _meta. structuredContent is appended as JSON after the text. An object
+// with any other field is not a CallToolResult, and reports false so the
+// caller keeps it whole.
+func formatCallToolResult(raw json.RawMessage, obj map[string]any) (string, bool) {
+	if !onlyKeys(obj, "content", "isError", "structuredContent", "_meta") {
+		return "", false
+	}
+	content, ok := obj["content"].([]any)
+	if !ok {
+		return "", false
+	}
+	blocks := make([]map[string]any, 0, len(content))
+	for _, c := range content {
+		b, ok := c.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		blocks = append(blocks, b)
+	}
+	text, ok := formatContentBlocks(blocks)
+	if !ok {
+		return "", false
+	}
+	if sc, ok := obj["structuredContent"]; ok && sc != nil {
+		var fields struct {
+			StructuredContent json.RawMessage `json:"structuredContent"`
+		}
+		var buf bytes.Buffer
+		if json.Unmarshal(raw, &fields) == nil && json.Compact(&buf, fields.StructuredContent) == nil {
+			text = strings.TrimSpace(text + "\n" + unescapeJSONWhitespace(buf.String()))
+		}
+	}
+	if isErr, _ := obj["isError"].(bool); isErr {
+		text = strings.TrimSpace("[error] " + text)
+	}
+	return text, true
+}
+
+// onlyKeys reports whether every key of obj is one of allowed.
+func onlyKeys(obj map[string]any, allowed ...string) bool {
+	for k := range obj {
+		found := false
+		for _, a := range allowed {
+			if k == a {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // formatContentBlocks renders MCP content blocks as text. It reports false
@@ -382,8 +433,12 @@ func formatContentBlocks(blocks []map[string]any) (string, bool) {
 			} else {
 				parts = append(parts, "[resource_link]")
 			}
-		default:
+		case "image", "audio":
 			parts = append(parts, "["+typ+"]")
+		default:
+			// Not an MCP content block type: likely a domain record
+			// with its own "type" field, which must be kept whole.
+			return "", false
 		}
 	}
 	return strings.TrimSpace(strings.Join(parts, "\n")), true

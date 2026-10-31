@@ -49,6 +49,31 @@ func TestFormatToolUseFact_MCPToolResponse(t *testing.T) {
 			want:     `{"pages":3,"note":"First page done.` + "\n" + `Cursor saved.","path":"C:\\new"}`,
 		},
 		{
+			name:     "call tool result with structuredContent",
+			response: `{"content":[{"type":"text","text":"3 pages"}],"structuredContent":{"pages":3,"next":"Cursor abc\nexpires soon"}}`,
+			want:     "3 pages\n" + `{"pages":3,"next":"Cursor abc` + "\n" + `expires soon"}`,
+		},
+		{
+			name:     "object with content and other fields",
+			response: `{"id":"PAGE-7","title":"Retry policy","content":[{"type":"text","text":"Back off.\nCursor resumes."}]}`,
+			want:     `{"id":"PAGE-7","title":"Retry policy","content":[{"type":"text","text":"Back off.` + "\n" + `Cursor resumes."}]}`,
+		},
+		{
+			name:     "domain record with a type field",
+			response: `{"type":"issue","title":"Pagination breaks","body":"Page two is empty.\nCursor is lost."}`,
+			want:     `{"type":"issue","title":"Pagination breaks","body":"Page two is empty.` + "\n" + `Cursor is lost."}`,
+		},
+		{
+			name:     "array of domain records with type fields",
+			response: `[{"type":"user","login":"alice"},{"type":"user","login":"bob"}]`,
+			want:     `[{"type":"user","login":"alice"},{"type":"user","login":"bob"}]`,
+		},
+		{
+			name:     "content array of non-MCP blocks",
+			response: `{"content":[{"type":"paragraph","children":["Cursor pagination"]}]}`,
+			want:     `{"content":[{"type":"paragraph","children":["Cursor pagination"]}]}`,
+		},
+		{
 			name:     "array that is not content blocks",
 			response: `["first line\nCursor line", 2]`,
 			want:     "[\"first line\nCursor line\",2]",
@@ -89,6 +114,18 @@ func TestFormatToolUseFact_BuiltinObjectResponseUnchanged(t *testing.T) {
 		ToolResponse: json.RawMessage(raw),
 	})
 	want := "[Read] /src/main.go\n" + raw
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestFormatToolUseFact_MCPMultilineInput(t *testing.T) {
+	got := formatToolUseFact(hookToolUseInput{
+		ToolName:     "mcp__demo__ask_user",
+		ToolInput:    json.RawMessage(`{"question":"Paginate?\nCursor or offset?"}`),
+		ToolResponse: json.RawMessage(`"Cursor."`),
+	})
+	want := "[mcp__demo__ask_user] {\"question\":\"Paginate?\nCursor or offset?\"}\nCursor."
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
