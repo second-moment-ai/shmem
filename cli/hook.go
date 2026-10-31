@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,16 +270,148 @@ func formatToolUseFact(p hookToolUseInput) string {
 	// downstream code could recover what was dropped. Storage is cheap and
 	// the keyword index handles long content.
 	var response string
-	json.Unmarshal(p.ToolResponse, &response)
-	if response == "" {
-		// tool_response might be a raw string, not JSON-quoted
-		response = strings.TrimSpace(string(p.ToolResponse))
+	if strings.HasPrefix(p.ToolName, "mcp__") {
+		response = formatMCPToolResponse(p.ToolResponse)
+	} else {
+		json.Unmarshal(p.ToolResponse, &response)
+		if response == "" {
+			// tool_response might be a raw string, not JSON-quoted
+			response = strings.TrimSpace(string(p.ToolResponse))
+		}
 	}
 
 	if response != "" {
 		return summary + "\n" + response
 	}
 	return summary
+}
+
+// formatMCPToolResponse renders an MCP tool's tool_response as plain text.
+//
+// MCP tools return content blocks rather than a string: either the bare
+// array ([{"type":"text","text":"..."}]) or a CallToolResult object
+// ({"content":[...],"isError":true}). Storing that JSON verbatim keeps
+// newlines as \n escapes, and the keyword tokenizer then fuses the "n" onto
+// the first word of every following line, so that word stops matching.
+// Text blocks are joined with real newlines; other blocks become a short
+// placeholder. Anything else is kept as compact JSON with newline and tab
+// escapes turned back into the real characters.
+func formatMCPToolResponse(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+
+	var blocks []map[string]any
+	if err := json.Unmarshal(raw, &blocks); err == nil {
+		if text, ok := formatContentBlocks(blocks); ok {
+			return text
+		}
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		if content, ok := obj["content"].([]any); ok {
+			blocks := make([]map[string]any, 0, len(content))
+			for _, c := range content {
+				if b, ok := c.(map[string]any); ok {
+					blocks = append(blocks, b)
+				}
+			}
+			if len(blocks) == len(content) {
+				if text, ok := formatContentBlocks(blocks); ok {
+					if isErr, _ := obj["isError"].(bool); isErr {
+						return strings.TrimSpace("[error] " + text)
+					}
+					return text
+				}
+			}
+		}
+		if _, ok := obj["type"].(string); ok {
+			if text, ok := formatContentBlocks([]map[string]any{obj}); ok {
+				return text
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		// Not JSON at all: keep the raw text.
+		return trimmed
+	}
+	return unescapeJSONWhitespace(buf.String())
+}
+
+// formatContentBlocks renders MCP content blocks as text. It reports false
+// when any element does not look like a content block, so callers can fall
+// back to the raw JSON instead of silently dropping data.
+func formatContentBlocks(blocks []map[string]any) (string, bool) {
+	if len(blocks) == 0 {
+		return "", false
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, b := range blocks {
+		typ, ok := b["type"].(string)
+		if !ok || typ == "" {
+			return "", false
+		}
+		switch typ {
+		case "text":
+			text, ok := b["text"].(string)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, text)
+		case "resource":
+			res, _ := b["resource"].(map[string]any)
+			if text, ok := res["text"].(string); ok {
+				parts = append(parts, text)
+			} else if uri, ok := res["uri"].(string); ok {
+				parts = append(parts, "[resource "+uri+"]")
+			} else {
+				parts = append(parts, "[resource]")
+			}
+		case "resource_link":
+			if uri, ok := b["uri"].(string); ok {
+				parts = append(parts, "[resource_link "+uri+"]")
+			} else {
+				parts = append(parts, "[resource_link]")
+			}
+		default:
+			parts = append(parts, "["+typ+"]")
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n")), true
+}
+
+// unescapeJSONWhitespace turns \n and \t escapes in encoded JSON back into
+// real newlines and tabs, leaving an escaped backslash (\\) intact so a
+// literal backslash followed by "n" is not misread as a newline.
+func unescapeJSONWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		switch s[i+1] {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		default:
+			b.WriteByte(s[i])
+			b.WriteByte(s[i+1])
+		}
+		i++
+	}
+	return b.String()
 }
 
 // hookGeminiResponseInput is the JSON payload from Gemini CLI's AfterAgent hook.
