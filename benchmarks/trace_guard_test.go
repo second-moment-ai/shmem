@@ -22,6 +22,9 @@ var fieldsAllowedEmpty = map[string]string{
 	// Upstream and Superseded are mutually exclusive by construction:
 	// Superseded is set only when Upstream is empty.
 	"Corpus.Superseded": "mutually exclusive with Corpus.Upstream; empty for a current corpus",
+	// The compiled defaults have no file and override nothing.
+	"PromptSet.Source":     "the prompt file's base name; empty under the compiled defaults",
+	"PromptSet.Overridden": "keys differing from the compiled defaults; empty under the defaults",
 }
 
 // TestQuestionTraceIsFullyPopulated is the anti-drift device.
@@ -65,6 +68,7 @@ func TestQuestionTraceIsFullyPopulated(t *testing.T) {
 		ScoreCombination: "rrf",
 		FilterDigest:     "abc123def456",
 		StartedAt:        time.Now().Format(time.RFC3339),
+		PromptSet:        activePromptInfo(),
 	}
 
 	tr := newQuestionTrace(run, item, 55)

@@ -1044,6 +1044,7 @@ func saveQAResults(t *testing.T, path, qaModel string, resultsByType map[string]
 	output := map[string]interface{}{
 		"benchmark":    "LongMemEval",
 		"corpus":       loadedCorpus,
+		"prompt_set":   activePromptInfo(),
 		"qa_model":     qaModel,
 		"max_facts":    50,
 		"total_facts":  totalFacts,

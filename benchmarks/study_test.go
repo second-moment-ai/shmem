@@ -128,8 +128,12 @@ type StudyModelResult struct {
 	// than the whole corpus. Absent means a full run; present means this
 	// accuracy describes a subset and must not be ranked against one that
 	// does not carry the same digest.
-	QuestionFilter *filterInfo           `json:"question_filter,omitempty"`
-	PerQuestion    []StudyQuestionResult `json:"per_question"`
+	QuestionFilter *filterInfo `json:"question_filter,omitempty"`
+	// PromptSet is the QA prompt text the run used (SHMEM_QA_PROMPT_FILE, or
+	// the compiled defaults). Two runs that differ only here measured
+	// different prompts, and must not be ranked or resumed as one.
+	PromptSet   promptInfo            `json:"prompt_set"`
+	PerQuestion []StudyQuestionResult `json:"per_question"`
 }
 
 type StudyTypeResult struct {
@@ -459,6 +463,26 @@ func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResu
 			path, len(existing.PerQuestion), was, loadedCorpus.Digest, loadedCorpus.Name)
 	}
 
+	// Same rule for the prompt text: resumed answers were produced by the
+	// prompt on disk, so resuming under another one publishes a blend. A file
+	// from before results carried a prompt set can only have used compiled
+	// defaults, so it resumes under the defaults and nothing else.
+	now := activePromptInfo()
+	was := existing.PromptSet.Digest
+	if was == "" && len(now.Overridden) == 0 {
+		was = now.Digest
+	}
+	if was != now.Digest {
+		if was == "" {
+			was = "unrecorded (written before results carried a prompt set)"
+		}
+		t.Fatalf("refusing to resume %s: it holds %d answers produced by different QA prompts\n"+
+			"  on disk: %s\n"+
+			"  now:     %s\n"+
+			"Delete the file to start this arm over, or set SHMEM_QA_PROMPT_FILE to the original prompts.",
+			path, len(existing.PerQuestion), was, now.Digest)
+	}
+
 	results := make(map[string]StudyQuestionResult, len(existing.PerQuestion))
 	for _, q := range existing.PerQuestion {
 		results[q.QuestionID] = q
@@ -469,6 +493,11 @@ func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResu
 // --- Main study test ---
 
 func TestLongMemEvalStudy(t *testing.T) {
+	// First, before any API call: a malformed SHMEM_QA_PROMPT_FILE must stop
+	// the run, not let it measure the compiled defaults under the variant's
+	// name.
+	requirePromptOverrides(t)
+
 	// A study arm costs real money, so prove the retrieval configuration is
 	// the one being claimed BEFORE spending it. A missing API key makes the
 	// embedder nil and shmem falls back to keyword-only, which would quietly
@@ -1638,6 +1667,7 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry, cfg StudyConf
 		TemporalIndex:    benchMemoryConfig().EnableTemporalIndex,
 		BudgetTable:      budgetTable(),
 		QuestionFilter:   cfg.filter.info(),
+		PromptSet:        activePromptInfo(),
 		PerQuestion:      results,
 	}
 
@@ -1681,6 +1711,7 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 		ByType          map[string]StudyTypeResult `json:"by_type"`
 		QuestionFilter  *filterInfo                `json:"question_filter,omitempty"`
 		Arm             string                     `json:"arm,omitempty"`
+		PromptSet       promptInfo                 `json:"prompt_set"`
 	}
 
 	var comparison []ComparisonEntry
@@ -1711,6 +1742,7 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			ByType:          result.ByType,
 			QuestionFilter:  result.QuestionFilter,
 			Arm:             result.Arm,
+			PromptSet:       result.PromptSet,
 		})
 	}
 
@@ -1722,22 +1754,18 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 	// are not comparable, and the table sorts by accuracy without saying so.
 	corpora := make(map[string][]string)
 	for _, c := range comparison {
-		key := c.Corpus.Digest
-		if c.QuestionFilter != nil {
-			key += " +filter:" + c.QuestionFilter.Digest
-		}
-		if c.Arm != "" && c.Arm != "retrieval" {
-			key += " +arm:" + c.Arm
-		}
+		key := comparabilityKey(c.Corpus, c.QuestionFilter, c.Arm, c.PromptSet)
 		corpora[key] = append(corpora[key], c.ModelName)
 	}
 	if len(corpora) > 1 {
-		t.Errorf("%s mixes %d corpus/filter groups — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
+		t.Errorf("%s mixes %d corpus/filter/arm/prompt groups — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
 		for digest, models := range corpora {
 			label := digest
-			// Arm is appended last, so strip it first; otherwise a run with an
-			// arm but no filter leaves "+arm:..." glued to the corpus digest.
-			rest, armPart, hasArm := strings.Cut(digest, " +arm:")
+			// Parts are appended corpus, filter, arm, prompts, so strip them in
+			// reverse; otherwise a run with an arm but no filter leaves
+			// "+arm:..." glued to the corpus digest.
+			rest, promptPart, hasPrompts := strings.Cut(digest, " +prompts:")
+			rest, armPart, hasArm := strings.Cut(rest, " +arm:")
 			corpusDigest, filterPart, hasFilter := strings.Cut(rest, " +filter:")
 			switch {
 			case corpusDigest == "":
@@ -1754,6 +1782,9 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			}
 			if hasFilter {
 				label += " restricted to id list " + filterPart
+			}
+			if hasPrompts {
+				label += " under prompt set " + promptPart
 			}
 			t.Errorf("  %s: %s", label, strings.Join(models, ", "))
 		}
@@ -1780,6 +1811,26 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			c.ModelName, c.Provider, c.OverallAccuracy*100, c.AvgQALatencyMs, c.TotalTimeS)
 	}
 	t.Logf("\nComparison saved to %s", compPath)
+}
+
+// comparabilityKey groups results that may share a leaderboard: same corpus,
+// same id list, same arm, same prompt text.
+func comparabilityKey(corpus corpusInfo, filter *filterInfo, arm string, prompts promptInfo) string {
+	key := corpus.Digest
+	if filter != nil {
+		key += " +filter:" + filter.Digest
+	}
+	if arm != "" && arm != "retrieval" {
+		key += " +arm:" + arm
+	}
+	// And the prompt text: same corpus, ids and arm under a different
+	// SHMEM_QA_PROMPT_FILE is a different experiment. Like the arm, the
+	// default is left out of the key, so a file written before results
+	// carried a prompt set groups with a run on the compiled defaults.
+	if d := prompts.Digest; d != "" && d != qa.DefaultPromptSet().Digest() {
+		key += " +prompts:" + d
+	}
+	return key
 }
 
 // anthropicTemperature returns a temperature param wrapper safe for the

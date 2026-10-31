@@ -58,6 +58,9 @@ type traceRun struct {
 	ScoreCombination string
 	FilterDigest     string
 	StartedAt        string
+	// PromptSet is tagged so _run.json carries it under the same key as the
+	// per-question traces and the result file.
+	PromptSet promptInfo `json:"prompt_set"`
 }
 
 // questionTrace is one question end to end. Run identity is duplicated into
@@ -79,6 +82,7 @@ type questionTrace struct {
 	Budget           int        `json:"budget"`
 	ScoreCombination string     `json:"score_combination"`
 	FilterDigest     string     `json:"filter_digest"`
+	PromptSet        promptInfo `json:"prompt_set"`
 	RunStartedAt     string     `json:"run_started_at"`
 
 	QuestionID       string   `json:"question_id"`
@@ -133,6 +137,7 @@ func newQuestionTrace(run traceRun, item longMemEvalItem, budget int) *questionT
 		Budget:           budget,
 		ScoreCombination: run.ScoreCombination,
 		FilterDigest:     run.FilterDigest,
+		PromptSet:        run.PromptSet,
 		RunStartedAt:     run.StartedAt,
 		QuestionID:       item.QuestionID,
 		QuestionType:     item.QuestionType,
@@ -435,6 +440,7 @@ func newTraceContext(t *testing.T, model ModelEntry, cfg StudyConfig, execPath s
 		BudgetMode:       budgetMode(),
 		ScoreCombination: benchMemoryConfig().ScoreCombination,
 		StartedAt:        time.Now().Format(time.RFC3339),
+		PromptSet:        activePromptInfo(),
 	}
 	if cfg.filter != nil {
 		run.FilterDigest = cfg.filter.Digest
