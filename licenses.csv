@@ -19,6 +19,7 @@ github.com/aws/aws-sdk-go-v2/service/ssooidc,https://github.com/aws/aws-sdk-go-v
 github.com/aws/aws-sdk-go-v2/service/sts,https://github.com/aws/aws-sdk-go-v2/blob/service/sts/v1.45.2/service/sts/LICENSE.txt,Apache-2.0
 github.com/aws/smithy-go,https://github.com/aws/smithy-go/blob/v1.27.5/LICENSE,Apache-2.0
 github.com/aws/smithy-go/internal/sync/singleflight,https://github.com/aws/smithy-go/blob/v1.27.5/internal/sync/singleflight/LICENSE,BSD-3-Clause
+github.com/aws/smithy-go/transport/http/protocol/internal/json/internal/stdlib,https://github.com/aws/smithy-go/blob/v1.28.7/transport/http/protocol/internal/json/internal/stdlib/LICENSE,BSD-3-Clause
 github.com/bahlo/generic-list-go,https://github.com/bahlo/generic-list-go/blob/v0.2.0/LICENSE,BSD-3-Clause
 github.com/buger/jsonparser,https://github.com/buger/jsonparser/blob/v1.1.2/LICENSE,MIT
 github.com/cespare/xxhash/v2,https://github.com/cespare/xxhash/blob/v2.3.0/LICENSE.txt,MIT
