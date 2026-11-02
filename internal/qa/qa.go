@@ -128,6 +128,13 @@ type Result struct {
 	FactIDs     []string
 	RetrievalMs float64
 	SynthesisMs float64
+	// MaxFacts is the retrieval budget Ask resolved (operator override,
+	// explicit caller value, or the per-type budget).
+	MaxFacts int
+	// Prompt is the exact prompt sent to the LLM; empty when Ask returned
+	// before synthesis. Exposed so benchmark traces can record what the
+	// production path actually sent.
+	Prompt string
 }
 
 // FactFilter is a function that returns true if a fact should be included.
@@ -355,7 +362,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight})
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
-			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
+			return Result{QuestionType: questionType, RetrievalMs: retrievalMs, MaxFacts: resolvedMaxFacts},
 				fmt.Errorf("recall: %w", err2)
 		}
 	}
@@ -400,6 +407,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			RawResponse:  "No relevant memories found.",
 			QuestionType: questionType,
 			RetrievalMs:  retrievalMs,
+			MaxFacts:     resolvedMaxFacts,
 		}, nil
 	}
 
@@ -483,6 +491,8 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			FactIDs:        factIDs,
 			RetrievalMs:    retrievalMs,
 			SynthesisMs:    synthesisMs,
+			MaxFacts:       resolvedMaxFacts,
+			Prompt:         prompt,
 		}, fmt.Errorf("synthesis: %w", err)
 	}
 
@@ -497,6 +507,8 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		FactIDs:        factIDs,
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
+		MaxFacts:       resolvedMaxFacts,
+		Prompt:         prompt,
 	}, nil
 }
 

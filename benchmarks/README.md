@@ -143,6 +143,58 @@ cache inside `benchmarks/results/` is refused, since that tree is committed and
 a store holds its haystack verbatim. Keyword-only stores are about 1.2 MB each,
 so all 500 questions take about 600 MB.
 
+## Study arms
+
+`TestLongMemEvalStudy` measures one arm per run, chosen by environment flag
+and recorded as `arm` in the result file and `arm_mode` in traces. The flags
+are mutually exclusive; setting two fails the preflight.
+
+| `arm` | Flag | What fills the context slot |
+| --- | --- | --- |
+| `retrieval` | (none) | `db.Recall` at a flat `max_facts`, formatted with `qa.FormatContext`, concise prompt, gold question type |
+| `no_context` | `SHMEM_TEST_STUDY_NO_CONTEXT=1` | nothing |
+| `full_context` | `SHMEM_TEST_STUDY_FULL_CONTEXT=1` | the whole haystack |
+| `ask` | `SHMEM_TEST_STUDY_ASK=1` | whatever `qa.Pipeline.Ask` chooses |
+
+### The ask arm
+
+The first three arms assemble the prompt by hand. That keeps `retrieval` a
+stable floor, but it means none of them measures what a user's question goes
+through. The ask arm answers each question with `qa.Pipeline.Ask` over the
+question's store, with the question date as `now` and no explicit
+`max_facts`, exactly as `shmem ask` would. Compared with `retrieval`, that
+adds:
+
+- the regex question classifier (`qa.ClassifyQuestion`) in place of the
+  dataset's gold type;
+- the per-type fact budget (synthesis, point and temporal budgets) in place
+  of the flat `max_facts`;
+- time-window filtering from phrases like "last week", with a fallback to
+  unfiltered recall;
+- read-time downweighting of low-signal facts, and the filter that drops a
+  fact equal to the question;
+- the 150k-token context budget, with oversized facts cut to their relevant
+  slice;
+- `FormatContextFor` and the chat prompt (`concise=false`).
+
+The chat wording asks for a readable answer, not a bare one, so answers carry
+preambles. That is the product behaviour being measured; the judge scores the
+extracted answer as on every arm. `SHMEM_QA_PROMPT_FILE` applies here too,
+since `Ask` builds its prompt through the active prompt set.
+
+Result rows carry `classified_type` (the classifier's verdict) beside
+`question_type` (the gold label), and traces carry `classified_type` and
+`gold_type` (the gold label mapped to a classifier type), so classifier
+accuracy can be read off a run. `budget` is the budget `Ask` resolved; trace
+facts are the ones it consulted, with `score_known: false` because `Ask`
+returns no scores. Per-question `recall` is the same session-set recall as
+the other arms.
+
+The ask arm runs on the sequential and parallel paths only. The Batch API
+path submits prebuilt prompts, which `Ask` cannot supply, so `"batch": true`
+with the ask arm fails the preflight; so does `SHMEM_TEST_STUDY_CHRONO`,
+which reorders hand-assembled facts.
+
 ## Inspecting one question
 
 A result file records the verdict, not the evidence: eight fields per question,

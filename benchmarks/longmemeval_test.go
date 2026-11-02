@@ -272,38 +272,18 @@ func describeBudget(maxFacts int) string {
 		budgetMode(), strings.Join(parts, ", "), maxFacts)
 }
 
-func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (lmeResult, types.RecallResult) {
-	// The budget decision lives here, not at the call sites. Every caller of
-	// this function IS "the benchmark's retrieval", so all of them must honour
-	// SHMEM_BENCH_TYPE_BUDGETS; routing it per-site is what let the study run
-	// flat while its result files were labelled per-type, and a fourth call
-	// site would have reintroduced that the moment one was added.
-	budget := budgetForItem(item, maxFacts)
+// sessionRecall is the fraction of the item's answer sessions that at least
+// one of facts came from. Every arm that retrieves reports it this way, so
+// per-question recall stays comparable across arms.
+func sessionRecall(item longMemEvalItem, facts []types.Fact) float64 {
+	r, _ := sessionRecallList(item, facts)
+	return r
+}
 
-	// For small haystacks, retrieve ALL facts (matching Python behavior)
-	storeLen, _ := memDB.Len()
-	effectiveMax := budget
-	if storeLen <= 200 && storeLen > effectiveMax {
-		effectiveMax = storeLen
-	}
-
-	start := time.Now()
-	recallResult, err := memDB.Recall(item.Question, effectiveMax, 0)
-	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
-
-	if err != nil {
-		return lmeResult{
-			QuestionID:       item.QuestionID,
-			QuestionType:     item.QuestionType,
-			AnswerSessionIDs: item.AnswerSessionIDs,
-			LatencyMs:        latencyMs,
-			Budget:           effectiveMax,
-		}, recallResult
-	}
-
+func sessionRecallList(item longMemEvalItem, facts []types.Fact) (float64, []string) {
 	// Collect unique session IDs from retrieved facts
 	retrievedSessions := make(map[string]bool)
-	for _, fact := range recallResult.Facts {
+	for _, fact := range facts {
 		if sid, ok := fact.Metadata["session_id"]; ok && sid != "" {
 			retrievedSessions[sid] = true
 		}
@@ -334,6 +314,40 @@ func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (
 			recall = 1.0
 		}
 	}
+
+	return recall, retrievedList
+}
+
+func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (lmeResult, types.RecallResult) {
+	// The budget decision lives here, not at the call sites. Every caller of
+	// this function IS "the benchmark's retrieval", so all of them must honour
+	// SHMEM_BENCH_TYPE_BUDGETS; routing it per-site is what let the study run
+	// flat while its result files were labelled per-type, and a fourth call
+	// site would have reintroduced that the moment one was added.
+	budget := budgetForItem(item, maxFacts)
+
+	// For small haystacks, retrieve ALL facts (matching Python behavior)
+	storeLen, _ := memDB.Len()
+	effectiveMax := budget
+	if storeLen <= 200 && storeLen > effectiveMax {
+		effectiveMax = storeLen
+	}
+
+	start := time.Now()
+	recallResult, err := memDB.Recall(item.Question, effectiveMax, 0)
+	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
+
+	if err != nil {
+		return lmeResult{
+			QuestionID:       item.QuestionID,
+			QuestionType:     item.QuestionType,
+			AnswerSessionIDs: item.AnswerSessionIDs,
+			LatencyMs:        latencyMs,
+			Budget:           effectiveMax,
+		}, recallResult
+	}
+
+	recall, retrievedList := sessionRecallList(item, recallResult.Facts)
 
 	return lmeResult{
 		QuestionID:          item.QuestionID,

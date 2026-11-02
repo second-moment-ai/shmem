@@ -475,3 +475,25 @@ func TestPipeline_EmptyPromptDoesNotFilterAll(t *testing.T) {
 	// the filter wasn't the cause.)
 	_ = res
 }
+
+// TestPipeline_ResultCarriesPrompt pins Result.Prompt to the exact prompt
+// sent to the LLM and Result.MaxFacts to the resolved per-type budget; the
+// benchmark harness's ask arm records both in its traces.
+func TestPipeline_ResultCarriesPrompt(t *testing.T) {
+	t.Setenv(envMaxFactsOverride, "")
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	facts := []types.Fact{
+		{ID: "1", Content: "shmem is an external memory system for LLMs.", Source: types.SourceLLM, Timestamp: ts, Metadata: map[string]string{}},
+	}
+	p, cap := newTestPipeline(t, facts, "A memory layer.")
+	res, err := p.Ask("what is shmem?", 0, nil, AskOptions{Now: ts})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if res.Prompt == "" || res.Prompt != cap.lastPrompt {
+		t.Errorf("Result.Prompt differs from the prompt sent:\nresult: %q\nsent:   %q", res.Prompt, cap.lastPrompt)
+	}
+	if want := budgetForQuestionType(res.QuestionType); res.MaxFacts != want {
+		t.Errorf("Result.MaxFacts = %d, want per-type budget %d", res.MaxFacts, want)
+	}
+}

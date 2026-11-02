@@ -52,7 +52,7 @@ type traceRun struct {
 	Provider         string
 	JudgeModel       string
 	ExecutionPath    string // "sequential" | "parallel" | "batch"
-	ArmMode          string // "retrieval" | "no_context" | "full_context"
+	ArmMode          string // "retrieval" | "no_context" | "full_context" | "ask"
 	Chronological    bool
 	BudgetMode       string
 	ScoreCombination string
@@ -85,8 +85,14 @@ type questionTrace struct {
 	PromptSet        promptInfo `json:"prompt_set"`
 	RunStartedAt     string     `json:"run_started_at"`
 
-	QuestionID       string   `json:"question_id"`
-	QuestionType     string   `json:"question_type"`
+	QuestionID   string `json:"question_id"`
+	QuestionType string `json:"question_type"`
+	// GoldType is the dataset's type mapped to the QuestionType the
+	// fixed-cap arms prompt with; ClassifiedType is what qa.ClassifyQuestion
+	// chose, set only on the ask arm. Together they read classifier accuracy
+	// off a directory of traces.
+	GoldType         string   `json:"gold_type"`
+	ClassifiedType   string   `json:"classified_type,omitempty"`
 	Question         string   `json:"question"`
 	QuestionDate     string   `json:"question_date"`
 	GroundTruth      string   `json:"ground_truth"`
@@ -141,6 +147,7 @@ func newQuestionTrace(run traceRun, item longMemEvalItem, budget int) *questionT
 		RunStartedAt:     run.StartedAt,
 		QuestionID:       item.QuestionID,
 		QuestionType:     item.QuestionType,
+		GoldType:         string(mapQuestionType(item.QuestionType)),
 		Question:         item.Question,
 		QuestionDate:     item.QuestionDate,
 		GroundTruth:      item.answerString(),
@@ -182,6 +189,17 @@ func (tr *questionTrace) recordRetrieval(item longMemEvalItem, facts []types.Fac
 		}
 		tr.Facts = append(tr.Facts, tf)
 	}
+}
+
+// recordAsk captures what qa.Pipeline.Ask consulted. Ask returns no scores,
+// so, as on the chrono and ablation arms, every score is unknown.
+func (tr *questionTrace) recordAsk(item longMemEvalItem, a askOutcome) {
+	if tr == nil {
+		return
+	}
+	tr.recordRetrieval(item, a.Facts, nil, a.Recall, a.RetrievalMs)
+	tr.Budget = a.Budget
+	tr.ClassifiedType = a.ClassifiedType
 }
 
 func (tr *questionTrace) recordQA(out qaOutcome, err error) {

@@ -15,6 +15,7 @@ package benchmarks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -106,7 +107,7 @@ type StudyModelResult struct {
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
 	ByType          map[string]StudyTypeResult `json:"by_type"`
-	// Arm is "retrieval", "no_context" or "full_context". Without it a
+	// Arm is "retrieval", "no_context", "full_context" or "ask". Without it a
 	// no-context floor and a retrieval arm are two files holding an accuracy
 	// and nothing that distinguishes them -- the arm lived only in whatever
 	// directory name the operator chose.
@@ -155,6 +156,10 @@ type StudyQuestionResult struct {
 	// because a per-type table gives different questions different budgets,
 	// so a single run-level number could not describe the run.
 	Budget int `json:"budget"`
+	// ClassifiedType is the QuestionType qa.ClassifyQuestion chose, recorded
+	// only on the ask arm (the other arms use the gold label, QuestionType,
+	// mapped). Comparing the two reads classifier accuracy off a result file.
+	ClassifiedType string `json:"classified_type,omitempty"`
 }
 
 // shmemOffMode reports whether the harness should bypass retrieval and pass
@@ -189,6 +194,21 @@ func fullContextMode() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
+// askMode reports whether each question should be answered through the
+// production path, qa.Pipeline.Ask, rather than the hand-assembled
+// Recall + FormatContext + BuildPrompt(concise) path the other arms share.
+//
+// Set SHMEM_TEST_STUDY_ASK=1 to enable. The fixed-cap arm is a stable floor:
+// it uses the dataset's gold question type and a flat budget, so it never
+// exercises the question classifier, the per-type budgets, time-window
+// filtering, read-time downweighting, the context budget, or the chat prompt.
+// This arm runs all of those, so the gap between the two is a measured number
+// rather than an assumption.
+func askMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_ASK")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 // armMode names the arm a run measured, so a no-context result cannot be
 // read as a retrieval one that happened to find nothing.
 func armMode() string {
@@ -197,8 +217,120 @@ func armMode() string {
 		return "no_context"
 	case fullContextMode():
 		return "full_context"
+	case askMode():
+		return "ask"
 	}
 	return "retrieval"
+}
+
+// checkArmFlags refuses arm combinations that cannot mean anything: the arm
+// switches select what fills the context slot, so two at once would have the
+// run silently pick one. It also refuses the ask arm on the batch path,
+// which submits prebuilt prompts to the Batch API and so cannot run Ask
+// (Ask builds its prompt and calls the model in one step).
+func checkArmFlags(models []ModelEntry) error {
+	var set []string
+	if shmemOffMode() {
+		set = append(set, "SHMEM_TEST_STUDY_NO_CONTEXT")
+	}
+	if fullContextMode() {
+		set = append(set, "SHMEM_TEST_STUDY_FULL_CONTEXT")
+	}
+	if askMode() {
+		set = append(set, "SHMEM_TEST_STUDY_ASK")
+	}
+	if len(set) > 1 {
+		return fmt.Errorf("arm flags are mutually exclusive, but %s are all set", strings.Join(set, ", "))
+	}
+	if askMode() && chronoMode() {
+		return fmt.Errorf("SHMEM_TEST_STUDY_CHRONO reorders the hand-assembled facts; the ask arm's ordering is Ask's own, so the two cannot combine")
+	}
+	if askMode() {
+		for _, m := range models {
+			if m.Batch && m.Provider == "anthropic" {
+				return fmt.Errorf("model %s has \"batch\": true, but the ask arm cannot run on the Batch API: "+
+					"qa.Pipeline.Ask builds the prompt and calls the model itself; use \"batch\": false", m.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// describeArm is the preflight's one-line statement of what the run measures.
+func describeArm() string {
+	switch armMode() {
+	case "no_context":
+		return "no_context (empty context slot)"
+	case "full_context":
+		return "full_context (whole haystack in the prompt)"
+	case "ask":
+		return "ask (qa.Pipeline.Ask: classifier, per-type budgets, time windows, chat prompt)"
+	}
+	return "retrieval (fixed-cap: Recall + FormatContext + concise prompt, gold question type)"
+}
+
+// askOutcome is one question answered through qa.Pipeline.Ask.
+type askOutcome struct {
+	QA     qaOutcome
+	Facts  []types.Fact // the facts Ask consulted, in prompt order
+	Recall float64
+	// Budget is the retrieval budget Ask resolved for the classified type.
+	Budget         int
+	ClassifiedType string
+	RetrievalMs    float64
+}
+
+// runAsk answers one question the way `shmem ask` does: a pipeline over the
+// question's prebuilt store, the question date as "now", and maxFacts left
+// unset so the per-type budget routes.
+func runAsk(dbPath string, item longMemEvalItem, qaLLM llm.LLM) (askOutcome, error) {
+	var out askOutcome
+	memDB, err := db.NewMemoryDB(dbPath, llm.NewMockLLM(), benchMemoryConfig())
+	if err != nil {
+		return out, fmt.Errorf("open store: %w", err)
+	}
+	defer memDB.Close()
+	return askWithDB(memDB, item, qaLLM)
+}
+
+func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutcome, error) {
+	var out askOutcome
+	pipeline, err := qa.NewPipeline(memDB, qaLLM)
+	if err != nil {
+		return out, fmt.Errorf("pipeline: %w", err)
+	}
+	// parseLMEDate already falls back to time.Now() on an empty or
+	// malformed date.
+	now := parseLMEDate(item.QuestionDate)
+
+	res, askErr := pipeline.Ask(item.Question, 0, nil, qa.AskOptions{Now: now})
+	out.ClassifiedType = string(res.QuestionType)
+	out.Budget = res.MaxFacts
+	out.RetrievalMs = res.RetrievalMs
+	out.QA = qaOutcome{Prompt: res.Prompt, Raw: res.RawResponse, Answer: res.Answer, LatencyMs: res.SynthesisMs}
+
+	// Ask returns ids only, so rebuild the facts from the store for the
+	// trace and the session-set recall. Content is the stored text; Ask may
+	// have sliced an oversized fact down for the prompt, which qa_prompt shows.
+	for _, id := range res.FactIDs {
+		f, err := memDB.Store.Get(types.FactID(id))
+		if err != nil || f == nil {
+			continue
+		}
+		out.Facts = append(out.Facts, *f)
+	}
+	out.Recall = sessionRecall(item, out.Facts)
+
+	if errors.Is(askErr, llm.ErrOutputBudgetExhausted) {
+		// Scored as an empty answer, not dropped: see runQA.
+		out.QA.Answer = ""
+		out.QA.Note = qaNoteBudgetExhausted
+		return out, nil
+	}
+	if askErr != nil {
+		return out, fmt.Errorf("ask: %w", askErr)
+	}
+	return out, nil
 }
 
 // chronoMode reports whether retrieved facts should be sorted by timestamp
@@ -447,6 +579,13 @@ func TestLongMemEvalStudy(t *testing.T) {
 	// name.
 	requirePromptOverrides(t)
 
+	// Arm flags next, also before any spend. The batch check needs the
+	// config and runs again once it is loaded.
+	if err := checkArmFlags(nil); err != nil {
+		t.Fatalf("%v", err)
+	}
+	t.Logf("Arm: %s", describeArm())
+
 	// A study arm costs real money, so prove the retrieval configuration is
 	// the one being claimed BEFORE spending it. A missing API key makes the
 	// embedder nil and shmem falls back to keyword-only, which would quietly
@@ -481,6 +620,10 @@ func TestLongMemEvalStudy(t *testing.T) {
 	var cfg StudyConfig
 	if err := json.Unmarshal(configData, &cfg); err != nil {
 		t.Fatalf("Parse study config: %v", err)
+	}
+
+	if err := checkArmFlags(cfg.Models); err != nil {
+		t.Fatalf("%v", err)
 	}
 
 	if cfg.MaxFacts <= 0 {
@@ -577,6 +720,10 @@ func TestLongMemEvalStudy(t *testing.T) {
 // it never wired qa.Pipeline.Classifier. Keeping the benchmark on the
 // fixed-cap path lets us regression-check production wiring against a
 // stable floor (May 2026 Sonnet 4.6 = 89.0%).
+//
+// The ask arm (SHMEM_TEST_STUDY_ASK=1, see askMode) is the complement: it
+// runs qa.Pipeline.Ask itself, so the gap between the floor and the
+// production path is measured rather than assumed.
 //
 // A consequence worth stating plainly, because it was easy to misread:
 // this harness never exercised the memory-relevance classifier, so no
@@ -695,6 +842,9 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		// trace is nil unless tracing is enabled; every method on it is a
 		// no-op on nil, so the paths below need no branches.
 		trace *questionTrace
+		// dbPath is set on the ask arm, whose retrieval happens inside Ask
+		// and so in phase 2 rather than here.
+		dbPath string
 	}
 
 	var work []workItem
@@ -712,10 +862,26 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	if chrono {
 		t.Logf("  SHMEM_TEST_STUDY_CHRONO=1: sorting retrieved facts oldest-first before the prompt")
 	}
+	ask := askMode()
+	if ask {
+		t.Logf("  SHMEM_TEST_STUDY_ASK=1: answering through qa.Pipeline.Ask")
+	}
 
 	for i, item := range items {
 		if existing, ok := existingResults[item.QuestionID]; ok {
 			skippedResults = append(skippedResults, existing)
+			continue
+		}
+
+		if ask {
+			// Budget unknown until Ask classifies; recordAsk fills it in.
+			work = append(work, workItem{
+				idx:         i,
+				item:        item,
+				groundTruth: item.answerString(),
+				trace:       startTrace(tracer, traceCtx, item, 0),
+				dbPath:      dbs[i].DBPath,
+			})
 			continue
 		}
 
@@ -825,10 +991,20 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			defer func() { <-sem }()
 
 			// QA
-			qaOut, qaErr := runQA(
-				w.item.Question, w.facts, qaLLM,
-				w.item.QuestionType, w.item.QuestionDate,
-			)
+			var qaOut qaOutcome
+			var qaErr error
+			var classified string
+			if w.dbPath != "" {
+				var a askOutcome
+				a, qaErr = runAsk(w.dbPath, w.item, qaLLM)
+				w.trace.recordAsk(w.item, a)
+				qaOut, w.recall, w.budget, classified = a.QA, a.Recall, a.Budget, a.ClassifiedType
+			} else {
+				qaOut, qaErr = runQA(
+					w.item.Question, w.facts, qaLLM,
+					w.item.QuestionType, w.item.QuestionDate,
+				)
+			}
 			generated, qaLatency := qaOut.Answer, qaOut.LatencyMs
 			w.trace.recordQA(qaOut, qaErr)
 
@@ -865,6 +1041,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				JudgeLatencyMs:  judgeLatency,
 				Recall:          w.recall,
 				Budget:          w.budget,
+				ClassifiedType:  classified,
 			}
 
 			done := atomic.AddInt64(&completed, 1)
@@ -986,7 +1163,9 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 		var result lmeResult
 		var recallResult types.RecallResult
-		if noCtx {
+		if askMode() {
+			// Retrieval happens inside Ask, below.
+		} else if noCtx {
 			// shmem-off baseline: no retrieval, no facts.
 			result = lmeResult{
 				QuestionID:       item.QuestionID,
@@ -1019,7 +1198,9 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		groundTruth := item.answerString()
 
 		tr := startTrace(tracer, traceCtx, item, result.Budget)
-		tr.recordRetrieval(item, recallResult.Facts, recallResult.Scores, result.Recall, result.LatencyMs)
+		if !askMode() {
+			tr.recordRetrieval(item, recallResult.Facts, recallResult.Scores, result.Recall, result.LatencyMs)
+		}
 
 		// Rate limit: wait if needed before QA call
 		if minInterval > 0 && !lastQACall.IsZero() {
@@ -1031,10 +1212,21 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 		// QA
 		lastQACall = time.Now()
-		qaOut, qaErr := runQA(
-			item.Question, recallResult.Facts, qaLLM,
-			item.QuestionType, item.QuestionDate,
-		)
+		var qaOut qaOutcome
+		var qaErr error
+		var classified string
+		if askMode() {
+			var a askOutcome
+			a, qaErr = runAsk(dbs[i].DBPath, item, qaLLM)
+			tr.recordAsk(item, a)
+			qaOut, classified = a.QA, a.ClassifiedType
+			result.Recall, result.Budget = a.Recall, a.Budget
+		} else {
+			qaOut, qaErr = runQA(
+				item.Question, recallResult.Facts, qaLLM,
+				item.QuestionType, item.QuestionDate,
+			)
+		}
 		generated, qaLatency := qaOut.Answer, qaOut.LatencyMs
 		tr.recordQA(qaOut, qaErr)
 
@@ -1072,6 +1264,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			JudgeLatencyMs:  judgeLatency,
 			Recall:          result.Recall,
 			Budget:          result.Budget,
+			ClassifiedType:  classified,
 		}
 		allResults = append(allResults, qr)
 
@@ -1158,6 +1351,11 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	outputPath string, existingResults map[string]StudyQuestionResult,
 	resumeCount int, modelStart time.Time, apiKey string) {
 
+	if askMode() {
+		// checkArmFlags refuses this before any spend; kept here so the path
+		// itself can never run the wrong arm under the ask label.
+		t.Fatalf("the ask arm cannot run on the Batch API (qa.Pipeline.Ask calls the model itself); set \"batch\": false")
+	}
 	t.Logf("Running %s in BATCH mode (Anthropic Batch API)", model.Name)
 
 	// Create Anthropic client
