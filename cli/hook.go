@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -325,6 +326,11 @@ func formatBuiltinToolResponse(toolName string, raw json.RawMessage) string {
 			text, ok = formatWriteResponse(obj)
 		}
 		if ok {
+			if strings.TrimSpace(text) == "" {
+				// The call still happened; an empty fact body would also
+				// leave short calls under the hook's minimum fact length.
+				return "[no output]"
+			}
 			return text
 		}
 	}
@@ -335,6 +341,15 @@ func formatBuiltinToolResponse(toolName string, raw json.RawMessage) string {
 		return trimmed
 	}
 	return unescapeJSONWhitespace(buf.String())
+}
+
+// numberField renders obj[key] when it is a JSON number.
+func numberField(obj map[string]any, key string) (string, bool) {
+	v, ok := obj[key].(float64)
+	if !ok {
+		return "", false
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64), true
 }
 
 // stringField returns obj[key] when it is a string. present reports whether
@@ -356,7 +371,9 @@ func joinNonEmpty(parts ...string) string {
 }
 
 // formatBashResponse renders {"stdout","stderr","interrupted","isImage",...}
-// as stdout, then stderr under a marker, then an interrupted marker.
+// as stdout, then stderr under a marker, then markers for the fields that
+// explain the result: the exit code's meaning (returnCodeInterpretation,
+// e.g. "No matches found"), a background task id, and an interruption.
 func formatBashResponse(obj map[string]any) (string, bool) {
 	stdout, hasOut := stringField(obj, "stdout")
 	stderr, hasErr := stringField(obj, "stderr")
@@ -370,11 +387,17 @@ func formatBashResponse(obj map[string]any) (string, bool) {
 	if strings.TrimSpace(stderr) != "" {
 		stderr = "[stderr] " + strings.TrimSpace(stderr)
 	}
-	var interrupted string
+	var meaning, background, interrupted string
+	if v, _ := stringField(obj, "returnCodeInterpretation"); strings.TrimSpace(v) != "" {
+		meaning = "[" + strings.TrimSpace(v) + "]"
+	}
+	if v, _ := stringField(obj, "backgroundTaskId"); v != "" {
+		background = "[background task " + v + "]"
+	}
 	if v, _ := obj["interrupted"].(bool); v {
 		interrupted = "[interrupted]"
 	}
-	return joinNonEmpty(stdout, stderr, interrupted), true
+	return joinNonEmpty(stdout, stderr, meaning, background, interrupted), true
 }
 
 // formatReadResponse renders {"type":"text","file":{"content":...}} as the
@@ -401,7 +424,8 @@ func formatReadResponse(obj map[string]any) (string, bool) {
 
 // formatSearchResponse renders Grep and Glob results. Grep's content and
 // count modes carry matching lines in "content"; its files_with_matches mode
-// and Glob carry paths in "filenames".
+// and Glob carry paths in "filenames". No results renders as a marker, and
+// so does a result cut short by Glob's truncation or Grep's limit and offset.
 func formatSearchResponse(obj map[string]any) (string, bool) {
 	content, hasContent := stringField(obj, "content")
 	rawNames, hasNames := obj["filenames"].([]any)
@@ -420,8 +444,17 @@ func formatSearchResponse(obj map[string]any) (string, bool) {
 	if strings.TrimSpace(text) == "" {
 		text = strings.Join(names, "\n")
 	}
+	if strings.TrimSpace(text) == "" {
+		text = "[no matches]"
+	}
 	if truncated, _ := obj["truncated"].(bool); truncated {
 		text = joinNonEmpty(text, "[truncated]")
+	}
+	if n, ok := numberField(obj, "appliedLimit"); ok {
+		text = joinNonEmpty(text, "[limited to "+n+"]")
+	}
+	if n, ok := numberField(obj, "appliedOffset"); ok {
+		text = joinNonEmpty(text, "[offset "+n+"]")
 	}
 	return text, true
 }

@@ -144,11 +144,27 @@ func TestFormatToolUseFact_BuiltinObjectResponse(t *testing.T) {
 			want:     "[Bash] cat chart.png\n[image]",
 		},
 		{
+			// Short enough that the summary alone is under the hook's
+			// 20-character minimum, so the marker is what keeps it stored.
 			name:     "bash empty output",
 			tool:     "Bash",
-			input:    `{"command":"mkdir -p build"}`,
-			response: `{"stdout":"","stderr":"","interrupted":false}`,
-			want:     "[Bash] mkdir -p build",
+			input:    `{"command":"git add ."}`,
+			response: `{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}`,
+			want:     "[Bash] git add .\n[no output]",
+		},
+		{
+			name:     "bash exit code meaning",
+			tool:     "Bash",
+			input:    `{"command":"grep TODO notes.txt"}`,
+			response: `{"stdout":"","stderr":"","interrupted":false,"isImage":false,"returnCodeInterpretation":"No matches found","noOutputExpected":false}`,
+			want:     "[Bash] grep TODO notes.txt\n[No matches found]",
+		},
+		{
+			name:     "bash background task",
+			tool:     "Bash",
+			input:    `{"command":"npm run dev"}`,
+			response: `{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"bash_1"}`,
+			want:     "[Bash] npm run dev\n[background task bash_1]",
 		},
 		{
 			name:     "read text file",
@@ -177,6 +193,27 @@ func TestFormatToolUseFact_BuiltinObjectResponse(t *testing.T) {
 			input:    `{"pattern":"TODO","path":"/src"}`,
 			response: `{"mode":"content","numFiles":0,"filenames":[],"content":"/src/a.go:3:// TODO retry\n/src/b.go:9:// TODO Cleanup","numLines":2}`,
 			want:     "[Grep] TODO in /src\n/src/a.go:3:// TODO retry\n/src/b.go:9:// TODO Cleanup",
+		},
+		{
+			name:     "grep content mode with a limit",
+			tool:     "Grep",
+			input:    `{"pattern":"func","path":"/src"}`,
+			response: `{"mode":"content","numFiles":0,"filenames":[],"content":"/src/a.go:3:func main() {}","numLines":1,"totalLines":9,"appliedLimit":1}`,
+			want:     "[Grep] func in /src\n/src/a.go:3:func main() {}\n[limited to 1]",
+		},
+		{
+			name:     "grep no matches",
+			tool:     "Grep",
+			input:    `{"pattern":"TODO"}`,
+			response: `{"mode":"files_with_matches","filenames":[],"numFiles":0,"totalFiles":0}`,
+			want:     "[Grep] TODO in .\n[no matches]",
+		},
+		{
+			name:     "read empty file",
+			tool:     "Read",
+			input:    `{"file_path":"/a"}`,
+			response: `{"type":"text","file":{"filePath":"/a","content":"","numLines":0,"startLine":1,"totalLines":0}}`,
+			want:     "[Read] /a\n[no output]",
 		},
 		{
 			name:     "grep files mode",
