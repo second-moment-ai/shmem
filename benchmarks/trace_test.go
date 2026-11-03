@@ -54,6 +54,7 @@ type traceRun struct {
 	ExecutionPath    string // "sequential" | "parallel" | "batch"
 	ArmMode          string // "retrieval" | "no_context" | "full_context" | "ask"
 	Chronological    bool
+	ChatPrompt       bool // hand-assembled arms built the chat prompt (concise=false)
 	BudgetMode       string
 	ScoreCombination string
 	FilterDigest     string
@@ -78,6 +79,7 @@ type questionTrace struct {
 	ExecutionPath    string     `json:"execution_path"`
 	ArmMode          string     `json:"arm_mode"`
 	Chronological    bool       `json:"chronological_facts"`
+	ChatPrompt       bool       `json:"chat_prompt"`
 	BudgetMode       string     `json:"budget_mode"`
 	Budget           int        `json:"budget"`
 	ScoreCombination string     `json:"score_combination"`
@@ -142,6 +144,7 @@ func newQuestionTrace(run traceRun, item longMemEvalItem, budget int) *questionT
 		ExecutionPath:    run.ExecutionPath,
 		ArmMode:          run.ArmMode,
 		Chronological:    run.Chronological,
+		ChatPrompt:       run.ChatPrompt,
 		BudgetMode:       run.BudgetMode,
 		Budget:           budget,
 		ScoreCombination: run.ScoreCombination,
@@ -459,6 +462,7 @@ func newTraceContext(t *testing.T, model ModelEntry, cfg StudyConfig, execPath s
 		ExecutionPath:    execPath,
 		ArmMode:          armMode(),
 		Chronological:    chronoMode(),
+		ChatPrompt:       chatPromptMode(),
 		BudgetMode:       budgetMode(),
 		ScoreCombination: benchMemoryConfig().ScoreCombination,
 		StartedAt:        time.Now().Format(time.RFC3339),

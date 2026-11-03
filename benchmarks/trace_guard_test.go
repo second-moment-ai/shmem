@@ -66,6 +66,7 @@ func TestQuestionTraceIsFullyPopulated(t *testing.T) {
 		ExecutionPath:    "sequential",
 		ArmMode:          "retrieval",
 		Chronological:    true,
+		ChatPrompt:       true,
 		BudgetMode:       "lean",
 		ScoreCombination: "rrf",
 		FilterDigest:     "abc123def456",

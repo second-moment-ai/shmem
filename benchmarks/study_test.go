@@ -247,6 +247,9 @@ func checkArmFlags(models []ModelEntry) error {
 	if askMode() && chronoMode() {
 		return fmt.Errorf("SHMEM_TEST_STUDY_CHRONO reorders the hand-assembled facts; the ask arm's ordering is Ask's own, so the two cannot combine")
 	}
+	if askMode() && chatPromptMode() {
+		return fmt.Errorf("SHMEM_TEST_STUDY_CHAT_PROMPT selects the chat prompt for the hand-assembled arms; the ask arm always uses it, so the switch means nothing there")
+	}
 	if askMode() {
 		for _, m := range models {
 			if m.Batch && m.Provider == "anthropic" {
@@ -352,6 +355,18 @@ func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutc
 // Set SHMEM_TEST_STUDY_CHRONO=1 to enable.
 func chronoMode() bool {
 	v := os.Getenv("SHMEM_TEST_STUDY_CHRONO")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// chatPromptMode reports whether the hand-assembled arms should build the
+// prompt the way the chat path does (BuildPrompt concise=false) instead of
+// the benchmark's concise=true. qa.Pipeline.Ask always uses the chat prompt,
+// so this switch isolates that one difference between the ask arm and the
+// fixed-cap arm while keeping the gold question type and the flat budget.
+//
+// Set SHMEM_TEST_STUDY_CHAT_PROMPT=1 to enable.
+func chatPromptMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_CHAT_PROMPT")
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
@@ -865,6 +880,9 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	chrono := chronoMode()
 	if chrono {
 		t.Logf("  SHMEM_TEST_STUDY_CHRONO=1: sorting retrieved facts oldest-first before the prompt")
+	}
+	if chatPromptMode() {
+		t.Logf("  SHMEM_TEST_STUDY_CHAT_PROMPT=1: building the chat prompt (concise=false) instead of the benchmark prompt")
 	}
 	ask := askMode()
 	if ask {

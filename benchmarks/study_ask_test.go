@@ -11,7 +11,7 @@ import (
 func clearArmFlags(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"SHMEM_TEST_STUDY_NO_CONTEXT", "SHMEM_TEST_STUDY_FULL_CONTEXT",
-		"SHMEM_TEST_STUDY_ASK", "SHMEM_TEST_STUDY_CHRONO"} {
+		"SHMEM_TEST_STUDY_ASK", "SHMEM_TEST_STUDY_CHRONO", "SHMEM_TEST_STUDY_CHAT_PROMPT"} {
 		t.Setenv(k, "")
 	}
 }
@@ -41,6 +41,7 @@ func TestArmFlagsRefuseCombinations(t *testing.T) {
 		{"ask+full_context", map[string]string{"SHMEM_TEST_STUDY_ASK": "1", "SHMEM_TEST_STUDY_FULL_CONTEXT": "1"}, nil, "mutually exclusive"},
 		{"no+full", map[string]string{"SHMEM_TEST_STUDY_NO_CONTEXT": "1", "SHMEM_TEST_STUDY_FULL_CONTEXT": "1"}, nil, "mutually exclusive"},
 		{"ask+chrono", map[string]string{"SHMEM_TEST_STUDY_ASK": "1", "SHMEM_TEST_STUDY_CHRONO": "1"}, nil, "CHRONO"},
+		{"ask+chat_prompt", map[string]string{"SHMEM_TEST_STUDY_ASK": "1", "SHMEM_TEST_STUDY_CHAT_PROMPT": "1"}, nil, "CHAT_PROMPT"},
 		{"ask+batch", map[string]string{"SHMEM_TEST_STUDY_ASK": "1"},
 			[]ModelEntry{{Name: "haiku", Provider: "anthropic", Batch: true}}, "Batch API"},
 	}

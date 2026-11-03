@@ -193,7 +193,14 @@ the other arms.
 The ask arm runs on the sequential and parallel paths only. The Batch API
 path submits prebuilt prompts, which `Ask` cannot supply, so `"batch": true`
 with the ask arm fails the preflight; so does `SHMEM_TEST_STUDY_CHRONO`,
-which reorders hand-assembled facts.
+which reorders hand-assembled facts, and `SHMEM_TEST_STUDY_CHAT_PROMPT`,
+which the ask arm already implies.
+
+`Ask` builds the chat prompt (`BuildPrompt` with `concise=false`) where the
+hand-assembled arms build the benchmark prompt (`concise=true`). To measure
+that one difference on its own, set `SHMEM_TEST_STUDY_CHAT_PROMPT=1` on the
+fixed-cap arm: it keeps the gold question type and the flat budget and only
+swaps the prompt. Traces record it as `chat_prompt`.
 
 ## Inspecting one question
 

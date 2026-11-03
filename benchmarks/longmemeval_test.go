@@ -441,7 +441,9 @@ func buildQAPrompt(question, lmeType, questionDate string, facts []types.Fact) (
 		dateForPrompt = time.Now().Format("2006/01/02")
 	}
 
-	return qa.BuildPrompt(question, context, questionType, dateForPrompt, true), questionType
+	// concise=true is the benchmark prompt; SHMEM_TEST_STUDY_CHAT_PROMPT=1
+	// asks for the chat path's prompt instead (see chatPromptMode).
+	return qa.BuildPrompt(question, context, questionType, dateForPrompt, !chatPromptMode()), questionType
 }
 
 // qaNoteBudgetExhausted marks an answer left empty because the model spent
