@@ -104,18 +104,145 @@ func TestFormatToolUseFact_MCPToolResponse(t *testing.T) {
 	}
 }
 
-// Built-in tools keep their existing rendering: object responses are stored
-// as the raw JSON they arrived as.
-func TestFormatToolUseFact_BuiltinObjectResponseUnchanged(t *testing.T) {
-	raw := `{"type":"text","file":{"filePath":"/src/main.go","content":"package main\n"}}`
-	got := formatToolUseFact(hookToolUseInput{
-		ToolName:     "Read",
-		ToolInput:    json.RawMessage(`{"file_path":"/src/main.go"}`),
-		ToolResponse: json.RawMessage(raw),
-	})
-	want := "[Read] /src/main.go\n" + raw
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+// Built-in tools answer with objects whose shape depends on the tool. Known
+// shapes are stored as the text they carry, with real newlines, so the first
+// word of every line is indexed under its own spelling.
+func TestFormatToolUseFact_BuiltinObjectResponse(t *testing.T) {
+	tests := []struct {
+		name     string
+		tool     string
+		input    string
+		response string
+		want     string // whole fact: summary line, then rendered response
+	}{
+		{
+			name:     "bash stdout",
+			tool:     "Bash",
+			input:    `{"command":"make check"}`,
+			response: `{"stdout":"go vet ./...\nLinting passed with no warnings\nCoverage: 81.4% of statements","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}`,
+			want:     "[Bash] make check\ngo vet ./...\nLinting passed with no warnings\nCoverage: 81.4% of statements",
+		},
+		{
+			name:     "bash stdout and stderr",
+			tool:     "Bash",
+			input:    `{"command":"go test ./..."}`,
+			response: `{"stdout":"ok  \tpkg/a\n","stderr":"warning: cache miss\nRetrying download\n","interrupted":false}`,
+			want:     "[Bash] go test ./...\nok  \tpkg/a\n[stderr] warning: cache miss\nRetrying download",
+		},
+		{
+			name:     "bash interrupted",
+			tool:     "Bash",
+			input:    `{"command":"sleep 600"}`,
+			response: `{"stdout":"","stderr":"","interrupted":true}`,
+			want:     "[Bash] sleep 600\n[interrupted]",
+		},
+		{
+			name:     "bash image output",
+			tool:     "Bash",
+			input:    `{"command":"cat chart.png"}`,
+			response: `{"stdout":"iVBORw0KGgo=","stderr":"","interrupted":false,"isImage":true}`,
+			want:     "[Bash] cat chart.png\n[image]",
+		},
+		{
+			name:     "bash empty output",
+			tool:     "Bash",
+			input:    `{"command":"mkdir -p build"}`,
+			response: `{"stdout":"","stderr":"","interrupted":false}`,
+			want:     "[Bash] mkdir -p build",
+		},
+		{
+			name:     "read text file",
+			tool:     "Read",
+			input:    `{"file_path":"/src/main.go"}`,
+			response: `{"type":"text","file":{"filePath":"/src/main.go","content":"package main\n\nfunc main() {}\n","numLines":4,"startLine":1,"totalLines":4}}`,
+			want:     "[Read] /src/main.go\npackage main\n\nfunc main() {}\n",
+		},
+		{
+			name:     "read image",
+			tool:     "Read",
+			input:    `{"file_path":"/src/logo.png"}`,
+			response: `{"type":"image","file":{"base64":"iVBORw0KGgo=","type":"image/png","originalSize":8}}`,
+			want:     "[Read] /src/logo.png\n[image]",
+		},
+		{
+			name:     "read notebook falls back to JSON",
+			tool:     "Read",
+			input:    `{"file_path":"/src/nb.ipynb"}`,
+			response: `{"type":"notebook","file":{"filePath":"/src/nb.ipynb","cells":[{"source":"import os\nCleanup()"}]}}`,
+			want:     "[Read] /src/nb.ipynb\n" + `{"type":"notebook","file":{"filePath":"/src/nb.ipynb","cells":[{"source":"import os` + "\n" + `Cleanup()"}]}}`,
+		},
+		{
+			name:     "grep content mode",
+			tool:     "Grep",
+			input:    `{"pattern":"TODO","path":"/src"}`,
+			response: `{"mode":"content","numFiles":0,"filenames":[],"content":"/src/a.go:3:// TODO retry\n/src/b.go:9:// TODO Cleanup","numLines":2}`,
+			want:     "[Grep] TODO in /src\n/src/a.go:3:// TODO retry\n/src/b.go:9:// TODO Cleanup",
+		},
+		{
+			name:     "grep files mode",
+			tool:     "Grep",
+			input:    `{"pattern":"TODO"}`,
+			response: `{"mode":"files_with_matches","filenames":["/src/a.go","/src/b.go"],"numFiles":2}`,
+			want:     "[Grep] TODO in .\n/src/a.go\n/src/b.go",
+		},
+		{
+			name:     "glob truncated",
+			tool:     "Glob",
+			input:    `{"pattern":"**/*.go"}`,
+			response: `{"filenames":["/src/a.go","/src/b.go"],"durationMs":12,"numFiles":2,"truncated":true}`,
+			want:     "[Glob] **/*.go\n/src/a.go\n/src/b.go\n[truncated]",
+		},
+		{
+			name:     "edit renders the patch, not the original file",
+			tool:     "Edit",
+			input:    `{"file_path":"/src/main.go"}`,
+			response: `{"filePath":"/src/main.go","oldString":"Coverage ok","newString":"Coverage good\nVetting ok","originalFile":"Unrelated preamble\nCoverage ok\n","structuredPatch":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":3,"lines":[" Unrelated preamble","-Coverage ok","+Coverage good","+Vetting ok"]}],"userModified":false,"replaceAll":false}`,
+			want:     "[Edit] /src/main.go\n Unrelated preamble\n-Coverage ok\n+Coverage good\n+Vetting ok",
+		},
+		{
+			name:     "edit without a patch",
+			tool:     "Edit",
+			input:    `{"file_path":"/src/main.go"}`,
+			response: `{"filePath":"/src/main.go","oldString":"Coverage ok","newString":"Coverage good","structuredPatch":[]}`,
+			want:     "[Edit] /src/main.go\nCoverage ok\nCoverage good",
+		},
+		{
+			name:     "write",
+			tool:     "Write",
+			input:    `{"file_path":"/src/notes.md"}`,
+			response: `{"type":"create","filePath":"/src/notes.md","content":"# Notes\nLinting is strict.\n","structuredPatch":[],"originalFile":null,"userModified":false}`,
+			want:     "[Write] /src/notes.md\n# Notes\nLinting is strict.\n",
+		},
+		{
+			name:     "unknown tool object falls back to unescaped JSON",
+			tool:     "WebFetch",
+			input:    `{"url":"https://example.com"}`,
+			response: `{"code":200,"result":"Title\nLinting guide","path":"C:\\new"}`,
+			want:     "[WebFetch] https://example.com\n" + `{"code":200,"result":"Title` + "\n" + `Linting guide","path":"C:\\new"}`,
+		},
+		{
+			name:     "known tool with an unexpected shape falls back to unescaped JSON",
+			tool:     "Bash",
+			input:    `{"command":"make"}`,
+			response: `{"output":"built\nLinting passed","exit_code":0}`,
+			want:     "[Bash] make\n" + `{"output":"built` + "\n" + `Linting passed","exit_code":0}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := formatToolUseFact(hookToolUseInput{
+				ToolName:     tt.tool,
+				ToolInput:    json.RawMessage(tt.input),
+				ToolResponse: json.RawMessage(tt.response),
+			})
+			if got != tt.want {
+				t.Errorf("fact:\n got: %q\nwant: %q", got, tt.want)
+			}
+			if strings.Contains(strings.ReplaceAll(got, `\\`, ""), `\n`) {
+				t.Errorf("fact still contains a \\n escape: %q", got)
+			}
+		})
 	}
 }
 
