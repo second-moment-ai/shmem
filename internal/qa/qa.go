@@ -138,6 +138,10 @@ type Result struct {
 	// before synthesis. Exposed so benchmark traces can record what the
 	// production path actually sent.
 	Prompt string
+	// TimeFiltered reports that the facts came from the time-filtered
+	// recall (the question carried a time phrase and the window was not
+	// empty) rather than the plain recall.
+	TimeFiltered bool
 }
 
 // FactFilter is a function that returns true if a fact should be included.
@@ -294,6 +298,13 @@ type AskOptions struct {
 	// wrong independent of what the better number would have been.
 	MaxFactsExplicit bool
 
+	// NoTimeFilter skips the time-filtered recall Ask otherwise tries
+	// first when the question carries a time phrase ("last week", "in
+	// May"), so recall is the plain keyword-ranked set for every question.
+	// A measurement seam for the benchmark's ask arm; the chat path never
+	// sets it.
+	NoTimeFilter bool
+
 	// Asker lists the identities that mean "the person asking": the author
 	// stamp and, once learned, the account. It lets the synthesis model
 	// tell the asker's memories from a teammate's — see FormatContextFor.
@@ -321,12 +332,14 @@ type AskOptions struct {
 func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ...AskOptions) (Result, error) {
 	now := time.Now()
 	explicitMaxFacts := false
+	noTimeFilter := false
 	var asker []string
 	if len(opts) > 0 {
 		if !opts[0].Now.IsZero() {
 			now = opts[0].Now
 		}
 		explicitMaxFacts = opts[0].MaxFactsExplicit
+		noTimeFilter = opts[0].NoTimeFilter
 		asker = opts[0].Asker
 	}
 
@@ -344,6 +357,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// If the time window returns no results, fall back to unfiltered recall
 	// (the time reference was likely narrative, not a wallclock filter).
 	timeFilter := extractTimeFilter(question, now)
+	if noTimeFilter {
+		timeFilter.Since, timeFilter.Before = time.Time{}, time.Time{}
+	}
 
 	// Read-time query-aware relevance: demote low-signal facts (captured tool
 	// outputs, past-answer echoes, harness boilerplate) for this question type
@@ -353,11 +369,13 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	t0 := time.Now()
 	var recallResult types.RecallResult
+	timeFiltered := false
 
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
 		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, timeFilter)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
+			timeFiltered = true
 		}
 	}
 
@@ -499,6 +517,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			SynthesisMs:    synthesisMs,
 			MaxFacts:       resolvedMaxFacts,
 			Prompt:         prompt,
+			TimeFiltered:   timeFiltered,
 		}, fmt.Errorf("synthesis: %w", err)
 	}
 
@@ -516,6 +535,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		SynthesisMs:    synthesisMs,
 		MaxFacts:       resolvedMaxFacts,
 		Prompt:         prompt,
+		TimeFiltered:   timeFiltered,
 	}, nil
 }
 

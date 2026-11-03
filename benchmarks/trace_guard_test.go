@@ -19,6 +19,7 @@ var fieldsAllowedEmpty = map[string]string{
 	"QANote":          "set only when an empty answer was scored, e.g. output budget exhausted",
 	"ClassifiedType":  "set only on the ask arm; the other arms prompt with the gold type",
 	"Classifier":      "set only on the ask arm, with ClassifiedType",
+	"TimeFiltered":    "set only on the ask arm, when Ask's time-filtered recall answered",
 	"Tokens.QAInput":  "billed counts exist only on the Anthropic batch path",
 	"Tokens.QAOutput": "billed counts exist only on the Anthropic batch path",
 	// Upstream and Superseded are mutually exclusive by construction:
@@ -67,6 +68,7 @@ func TestQuestionTraceIsFullyPopulated(t *testing.T) {
 		ArmMode:          "retrieval",
 		Chronological:    true,
 		ChatPrompt:       true,
+		NoTimeFilter:     true,
 		BudgetMode:       "lean",
 		ScoreCombination: "rrf",
 		FilterDigest:     "abc123def456",

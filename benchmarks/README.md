@@ -202,6 +202,14 @@ that one difference on its own, set `SHMEM_TEST_STUDY_CHAT_PROMPT=1` on the
 fixed-cap arm: it keeps the gold question type and the flat budget and only
 swaps the prompt. Traces record it as `chat_prompt`.
 
+`Ask` also tries a time-filtered recall first when the question carries a
+time phrase, and falls back to the plain recall only when the window is
+empty; the hand-assembled arms always use the plain recall. To measure that
+difference on its own, set `SHMEM_TEST_STUDY_NO_TIME_FILTER=1` on the ask
+arm (refused elsewhere): `Ask` keeps its classifier, budget, downweight and
+prompt and skips the window. Traces record the switch as `no_time_filter`
+and, per question, `time_filtered` when the windowed recall answered.
+
 ## Inspecting one question
 
 A result file records the verdict, not the evidence: eight fields per question,

@@ -55,6 +55,7 @@ type traceRun struct {
 	ArmMode          string // "retrieval" | "no_context" | "full_context" | "ask"
 	Chronological    bool
 	ChatPrompt       bool // hand-assembled arms built the chat prompt (concise=false)
+	NoTimeFilter     bool // ask arm skipped Ask's time-filtered recall
 	BudgetMode       string
 	ScoreCombination string
 	FilterDigest     string
@@ -80,6 +81,7 @@ type questionTrace struct {
 	ArmMode          string     `json:"arm_mode"`
 	Chronological    bool       `json:"chronological_facts"`
 	ChatPrompt       bool       `json:"chat_prompt"`
+	NoTimeFilter     bool       `json:"no_time_filter"`
 	BudgetMode       string     `json:"budget_mode"`
 	Budget           int        `json:"budget"`
 	ScoreCombination string     `json:"score_combination"`
@@ -95,6 +97,9 @@ type questionTrace struct {
 	// off a directory of traces.
 	GoldType       string `json:"gold_type"`
 	ClassifiedType string `json:"classified_type,omitempty"`
+	// TimeFiltered: the ask arm answered from Ask's time-filtered recall
+	// (the question carried a time phrase and the window was not empty).
+	TimeFiltered bool `json:"time_filtered,omitempty"`
 	// Classifier names what chose ClassifiedType: regex, llm, or
 	// llm-fallback-regex (SHMEM_QA_CLASSIFIER).
 	Classifier       string   `json:"classifier,omitempty"`
@@ -145,6 +150,7 @@ func newQuestionTrace(run traceRun, item longMemEvalItem, budget int) *questionT
 		ArmMode:          run.ArmMode,
 		Chronological:    run.Chronological,
 		ChatPrompt:       run.ChatPrompt,
+		NoTimeFilter:     run.NoTimeFilter,
 		BudgetMode:       run.BudgetMode,
 		Budget:           budget,
 		ScoreCombination: run.ScoreCombination,
@@ -207,6 +213,7 @@ func (tr *questionTrace) recordAsk(item longMemEvalItem, a askOutcome) {
 	tr.Budget = a.Budget
 	tr.ClassifiedType = a.ClassifiedType
 	tr.Classifier = a.Classifier
+	tr.TimeFiltered = a.TimeFiltered
 }
 
 func (tr *questionTrace) recordQA(out qaOutcome, err error) {
@@ -463,6 +470,7 @@ func newTraceContext(t *testing.T, model ModelEntry, cfg StudyConfig, execPath s
 		ArmMode:          armMode(),
 		Chronological:    chronoMode(),
 		ChatPrompt:       chatPromptMode(),
+		NoTimeFilter:     noTimeFilterMode(),
 		BudgetMode:       budgetMode(),
 		ScoreCombination: benchMemoryConfig().ScoreCombination,
 		StartedAt:        time.Now().Format(time.RFC3339),

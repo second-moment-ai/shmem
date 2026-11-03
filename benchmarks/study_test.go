@@ -250,6 +250,9 @@ func checkArmFlags(models []ModelEntry) error {
 	if askMode() && chatPromptMode() {
 		return fmt.Errorf("SHMEM_TEST_STUDY_CHAT_PROMPT selects the chat prompt for the hand-assembled arms; the ask arm always uses it, so the switch means nothing there")
 	}
+	if noTimeFilterMode() && !askMode() {
+		return fmt.Errorf("SHMEM_TEST_STUDY_NO_TIME_FILTER skips qa.Pipeline.Ask's time-filtered recall; only the ask arm calls Ask, so set SHMEM_TEST_STUDY_ASK=1 with it")
+	}
 	if askMode() {
 		for _, m := range models {
 			if m.Batch && m.Provider == "anthropic" {
@@ -284,6 +287,8 @@ type askOutcome struct {
 	ClassifiedType string
 	Classifier     string
 	RetrievalMs    float64
+	// TimeFiltered: Ask answered from its time-filtered recall.
+	TimeFiltered bool
 }
 
 // runAsk answers one question the way `shmem ask` does: a pipeline over the
@@ -309,8 +314,9 @@ func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutc
 	// malformed date.
 	now := parseLMEDate(item.QuestionDate)
 
-	res, askErr := pipeline.Ask(item.Question, 0, nil, qa.AskOptions{Now: now})
+	res, askErr := pipeline.Ask(item.Question, 0, nil, qa.AskOptions{Now: now, NoTimeFilter: noTimeFilterMode()})
 	out.ClassifiedType = string(res.QuestionType)
+	out.TimeFiltered = res.TimeFiltered
 	out.Classifier = res.Classifier
 	out.Budget = res.MaxFacts
 	out.RetrievalMs = res.RetrievalMs
@@ -367,6 +373,17 @@ func chronoMode() bool {
 // Set SHMEM_TEST_STUDY_CHAT_PROMPT=1 to enable.
 func chatPromptMode() bool {
 	v := os.Getenv("SHMEM_TEST_STUDY_CHAT_PROMPT")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// noTimeFilterMode reports whether the ask arm should skip the
+// time-filtered recall qa.Pipeline.Ask tries first when the question
+// carries a time phrase, so every question recalls the plain
+// keyword-ranked set the fixed-cap arm uses. Ask arm only.
+//
+// Set SHMEM_TEST_STUDY_NO_TIME_FILTER=1 to enable.
+func noTimeFilterMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_NO_TIME_FILTER")
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
@@ -887,6 +904,9 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	ask := askMode()
 	if ask {
 		t.Logf("  SHMEM_TEST_STUDY_ASK=1: answering through qa.Pipeline.Ask")
+	}
+	if noTimeFilterMode() {
+		t.Logf("  SHMEM_TEST_STUDY_NO_TIME_FILTER=1: Ask skips its time-filtered recall")
 	}
 
 	for i, item := range items {
