@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -279,17 +280,279 @@ func formatToolUseFact(p hookToolUseInput) string {
 	if strings.HasPrefix(p.ToolName, "mcp__") {
 		response = formatMCPToolResponse(p.ToolResponse)
 	} else {
-		json.Unmarshal(p.ToolResponse, &response)
-		if response == "" {
-			// tool_response might be a raw string, not JSON-quoted
-			response = strings.TrimSpace(string(p.ToolResponse))
-		}
+		response = formatBuiltinToolResponse(p.ToolName, p.ToolResponse)
 	}
 
 	if response != "" {
 		return summary + "\n" + response
 	}
 	return summary
+}
+
+// formatBuiltinToolResponse renders a built-in tool's tool_response as plain
+// text.
+//
+// Most built-in tools answer with an object, not a string: Bash returns
+// {"stdout":...,"stderr":...}, Read returns {"type":"text","file":{...}}.
+// Storing that JSON verbatim has the same flaw formatMCPToolResponse fixes:
+// newline escapes fuse onto the first word of each following line in the
+// keyword index. Known shapes are rendered as the text they carry; anything
+// else is kept as compact JSON with whitespace escapes unescaped.
+func formatBuiltinToolResponse(toolName string, raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		var text string
+		ok := false
+		switch toolName {
+		case "Bash":
+			text, ok = formatBashResponse(obj)
+		case "Read":
+			text, ok = formatReadResponse(obj)
+		case "Grep", "Glob":
+			text, ok = formatSearchResponse(obj)
+		case "Edit":
+			text, ok = formatEditResponse(obj)
+		case "Write":
+			text, ok = formatWriteResponse(obj)
+		}
+		if ok {
+			if strings.TrimSpace(text) == "" {
+				// The call still happened; an empty fact body would also
+				// leave short calls under the hook's minimum fact length.
+				return "[no output]"
+			}
+			return text
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		// Not JSON at all: keep the raw text.
+		return trimmed
+	}
+	return unescapeJSONWhitespace(buf.String())
+}
+
+// numberField renders obj[key] when it is a JSON number.
+func numberField(obj map[string]any, key string) (string, bool) {
+	v, ok := obj[key].(float64)
+	if !ok {
+		return "", false
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64), true
+}
+
+// stringField returns obj[key] when it is a string. present reports whether
+// the key exists with a string value, so callers can tell "" from missing.
+func stringField(obj map[string]any, key string) (value string, present bool) {
+	value, present = obj[key].(string)
+	return value, present
+}
+
+// joinNonEmpty joins the non-empty, trimmed parts with newlines.
+func joinNonEmpty(parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// formatBashResponse renders {"stdout","stderr","interrupted","isImage",...}
+// as stdout, then stderr under a marker, then markers for the fields that
+// explain the result: the exit code's meaning (returnCodeInterpretation,
+// e.g. "No matches found"), output cut short (persistedOutputPath, where
+// stdout is only a preview), a background task id, and an interruption.
+// Files the command changed (bashEditDiff) follow as their diff hunks.
+func formatBashResponse(obj map[string]any) (string, bool) {
+	stdout, hasOut := stringField(obj, "stdout")
+	stderr, hasErr := stringField(obj, "stderr")
+	if !hasOut && !hasErr {
+		return "", false
+	}
+	if isImage, _ := obj["isImage"].(bool); isImage && stdout != "" {
+		// stdout holds base64 image data, not text.
+		stdout = "[image]"
+	}
+	if strings.TrimSpace(stderr) != "" {
+		stderr = "[stderr] " + strings.TrimSpace(stderr)
+	}
+	var meaning, persisted, background, interrupted string
+	if v, _ := stringField(obj, "returnCodeInterpretation"); strings.TrimSpace(v) != "" {
+		meaning = "[" + strings.TrimSpace(v) + "]"
+	}
+	if v, _ := stringField(obj, "persistedOutputPath"); v != "" {
+		persisted = "[output truncated; full output in " + v + "]"
+	}
+	if v, _ := stringField(obj, "backgroundTaskId"); v != "" {
+		background = "[background task " + v + "]"
+	}
+	if v, _ := obj["interrupted"].(bool); v {
+		interrupted = "[interrupted]"
+	}
+	return joinNonEmpty(stdout, stderr, meaning, persisted, background, interrupted, formatBashEditDiff(obj["bashEditDiff"])), true
+}
+
+// formatBashEditDiff renders bashEditDiff, the files a command changed, as an
+// "[edited <path>]" marker per file followed by its hunks, in the same
+// structuredPatch shape Edit returns.
+func formatBashEditDiff(v any) string {
+	diff, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	files, _ := diff["files"].([]any)
+	var parts []string
+	for _, f := range files {
+		file, ok := f.(map[string]any)
+		if !ok {
+			continue
+		}
+		path, ok := stringField(file, "filePath")
+		if !ok {
+			continue
+		}
+		part := "[edited " + path + "]"
+		// Not joinNonEmpty: trimming would strip a leading context line's space.
+		if hunks, _ := formatStructuredPatch(file["hunks"]); hunks != "" {
+			part += "\n" + hunks
+		}
+		parts = append(parts, part)
+	}
+	if n, ok := diff["moreFiles"].(float64); ok && n > 0 {
+		parts = append(parts, "[and "+strconv.FormatFloat(n, 'f', -1, 64)+" more files edited]")
+	}
+	return joinNonEmpty(parts...)
+}
+
+// formatReadResponse renders {"type":"text","file":{"content":...}} as the
+// file content. Images become a placeholder; other types (notebooks, PDFs)
+// fall back to JSON.
+func formatReadResponse(obj map[string]any) (string, bool) {
+	typ, _ := stringField(obj, "type")
+	file, ok := obj["file"].(map[string]any)
+	if !ok {
+		return "", false
+	}
+	switch typ {
+	case "text":
+		content, ok := stringField(file, "content")
+		if !ok {
+			return "", false
+		}
+		return content, true
+	case "image":
+		return "[image]", true
+	}
+	return "", false
+}
+
+// formatSearchResponse renders Grep and Glob results. Grep's content and
+// count modes carry matching lines in "content"; its files_with_matches mode
+// and Glob carry paths in "filenames". No results renders as a marker, and
+// so does a result cut short by Glob's truncation or Grep's limit and offset.
+func formatSearchResponse(obj map[string]any) (string, bool) {
+	content, hasContent := stringField(obj, "content")
+	rawNames, hasNames := obj["filenames"].([]any)
+	if !hasContent && !hasNames {
+		return "", false
+	}
+	names := make([]string, 0, len(rawNames))
+	for _, n := range rawNames {
+		name, ok := n.(string)
+		if !ok {
+			return "", false
+		}
+		names = append(names, name)
+	}
+	text := content
+	if strings.TrimSpace(text) == "" {
+		text = strings.Join(names, "\n")
+	}
+	if strings.TrimSpace(text) == "" {
+		text = "[no matches]"
+	}
+	if truncated, _ := obj["truncated"].(bool); truncated {
+		text = joinNonEmpty(text, "[truncated]")
+	}
+	if n, ok := numberField(obj, "appliedLimit"); ok {
+		text = joinNonEmpty(text, "[limited to "+n+"]")
+	}
+	if n, ok := numberField(obj, "appliedOffset"); ok {
+		text = joinNonEmpty(text, "[offset "+n+"]")
+	}
+	return text, true
+}
+
+// formatEditResponse renders an Edit result as its diff hunks. The response
+// also carries the whole pre-edit file (originalFile), which is left out: it
+// is a copy of the file, not a record of the edit. Without a patch, the old
+// and new strings stand in for it.
+func formatEditResponse(obj map[string]any) (string, bool) {
+	if _, ok := stringField(obj, "filePath"); !ok {
+		return "", false
+	}
+	if text, ok := formatStructuredPatch(obj["structuredPatch"]); ok && text != "" {
+		return text, true
+	}
+	oldString, hasOld := stringField(obj, "oldString")
+	newString, hasNew := stringField(obj, "newString")
+	if !hasOld || !hasNew {
+		return "", false
+	}
+	return joinNonEmpty(oldString, newString), true
+}
+
+// formatWriteResponse renders a Write result as the content written.
+func formatWriteResponse(obj map[string]any) (string, bool) {
+	if _, ok := stringField(obj, "filePath"); !ok {
+		return "", false
+	}
+	content, ok := stringField(obj, "content")
+	if !ok {
+		return "", false
+	}
+	return content, true
+}
+
+// formatStructuredPatch renders a structuredPatch, a list of hunks whose
+// "lines" are diff lines (" ctx", "-old", "+new"), as one line per diff line.
+func formatStructuredPatch(v any) (string, bool) {
+	hunks, ok := v.([]any)
+	if !ok {
+		return "", false
+	}
+	var lines []string
+	for _, h := range hunks {
+		hunk, ok := h.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		hunkLines, ok := hunk["lines"].([]any)
+		if !ok {
+			return "", false
+		}
+		for _, l := range hunkLines {
+			line, ok := l.(string)
+			if !ok {
+				return "", false
+			}
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n"), true
 }
 
 // formatMCPToolResponse renders an MCP tool's tool_response as plain text.
