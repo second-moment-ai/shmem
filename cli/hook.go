@@ -373,7 +373,9 @@ func joinNonEmpty(parts ...string) string {
 // formatBashResponse renders {"stdout","stderr","interrupted","isImage",...}
 // as stdout, then stderr under a marker, then markers for the fields that
 // explain the result: the exit code's meaning (returnCodeInterpretation,
-// e.g. "No matches found"), a background task id, and an interruption.
+// e.g. "No matches found"), output cut short (persistedOutputPath, where
+// stdout is only a preview), a background task id, and an interruption.
+// Files the command changed (bashEditDiff) follow as their diff hunks.
 func formatBashResponse(obj map[string]any) (string, bool) {
 	stdout, hasOut := stringField(obj, "stdout")
 	stderr, hasErr := stringField(obj, "stderr")
@@ -387,9 +389,12 @@ func formatBashResponse(obj map[string]any) (string, bool) {
 	if strings.TrimSpace(stderr) != "" {
 		stderr = "[stderr] " + strings.TrimSpace(stderr)
 	}
-	var meaning, background, interrupted string
+	var meaning, persisted, background, interrupted string
 	if v, _ := stringField(obj, "returnCodeInterpretation"); strings.TrimSpace(v) != "" {
 		meaning = "[" + strings.TrimSpace(v) + "]"
+	}
+	if v, _ := stringField(obj, "persistedOutputPath"); v != "" {
+		persisted = "[output truncated; full output in " + v + "]"
 	}
 	if v, _ := stringField(obj, "backgroundTaskId"); v != "" {
 		background = "[background task " + v + "]"
@@ -397,7 +402,39 @@ func formatBashResponse(obj map[string]any) (string, bool) {
 	if v, _ := obj["interrupted"].(bool); v {
 		interrupted = "[interrupted]"
 	}
-	return joinNonEmpty(stdout, stderr, meaning, background, interrupted), true
+	return joinNonEmpty(stdout, stderr, meaning, persisted, background, interrupted, formatBashEditDiff(obj["bashEditDiff"])), true
+}
+
+// formatBashEditDiff renders bashEditDiff, the files a command changed, as an
+// "[edited <path>]" marker per file followed by its hunks, in the same
+// structuredPatch shape Edit returns.
+func formatBashEditDiff(v any) string {
+	diff, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	files, _ := diff["files"].([]any)
+	var parts []string
+	for _, f := range files {
+		file, ok := f.(map[string]any)
+		if !ok {
+			continue
+		}
+		path, ok := stringField(file, "filePath")
+		if !ok {
+			continue
+		}
+		part := "[edited " + path + "]"
+		// Not joinNonEmpty: trimming would strip a leading context line's space.
+		if hunks, _ := formatStructuredPatch(file["hunks"]); hunks != "" {
+			part += "\n" + hunks
+		}
+		parts = append(parts, part)
+	}
+	if n, ok := diff["moreFiles"].(float64); ok && n > 0 {
+		parts = append(parts, "[and "+strconv.FormatFloat(n, 'f', -1, 64)+" more files edited]")
+	}
+	return joinNonEmpty(parts...)
 }
 
 // formatReadResponse renders {"type":"text","file":{"content":...}} as the

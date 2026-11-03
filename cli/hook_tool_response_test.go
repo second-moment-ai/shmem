@@ -167,6 +167,27 @@ func TestFormatToolUseFact_BuiltinObjectResponse(t *testing.T) {
 			want:     "[Bash] npm run dev\n[background task bash_1]",
 		},
 		{
+			name:     "bash output saved to a file",
+			tool:     "Bash",
+			input:    `{"command":"make test"}`,
+			response: `{"stdout":"ok  \tpkg/a\nok  \tpkg/b","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"persistedOutputPath":"/home/user/.claude/tool-results/b1.txt","persistedOutputSize":62276}`,
+			want:     "[Bash] make test\nok  \tpkg/a\nok  \tpkg/b\n[output truncated; full output in /home/user/.claude/tool-results/b1.txt]",
+		},
+		{
+			name:     "bash edits files",
+			tool:     "Bash",
+			input:    `{"command":"sed -i '' s/ok/good/ notes.md"}`,
+			response: `{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"bashEditDiff":{"files":[{"filePath":"/src/notes.md","hunks":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":2,"lines":[" Unrelated preamble","-Coverage ok","+Coverage good"]}]}],"moreFiles":2,"shared":true}}`,
+			want:     "[Bash] sed -i '' s/ok/good/ notes.md\n[edited /src/notes.md]\n Unrelated preamble\n-Coverage ok\n+Coverage good\n[and 2 more files edited]",
+		},
+		{
+			name:     "bash edit diff unavailable",
+			tool:     "Bash",
+			input:    `{"command":"git status"}`,
+			response: `{"stdout":"On branch main","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"bashEditDiff":{"files":[],"moreFiles":0,"unavailable":true}}`,
+			want:     "[Bash] git status\nOn branch main",
+		},
+		{
 			name:     "read text file",
 			tool:     "Read",
 			input:    `{"file_path":"/src/main.go"}`,
