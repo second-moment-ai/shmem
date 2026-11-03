@@ -726,8 +726,42 @@ type State struct {
 	// started. Later than SharedReconciled means that pass failed, and
 	// the sweep waits a reconcile interval before trying again.
 	SharedReconcileTried map[string]time.Time `json:"shared_reconcile_tried,omitempty"`
+	// LostSpaces records the spaces a sweep dropped because they are no
+	// longer shared with this account, newest last. The sweep usually
+	// runs in the background, so this is how `shmem admin status` can
+	// explain a store that shrank.
+	LostSpaces []LostSpace `json:"lost_spaces,omitempty"`
 
 	path string // not serialized
+}
+
+// LostSpace is one space a sweep dropped after losing read access to it.
+type LostSpace struct {
+	Space   string    `json:"space"`
+	Removed int       `json:"removed"` // replicas deleted from the local store
+	At      time.Time `json:"at"`
+}
+
+// maxLostSpaces bounds State.LostSpaces; older entries are dropped first.
+const maxLostSpaces = 20
+
+// recordLostSpace appends a lost space, keeping the newest maxLostSpaces.
+func (s *State) recordLostSpace(ls LostSpace) {
+	s.LostSpaces = append(s.LostSpaces, ls)
+	if n := len(s.LostSpaces); n > maxLostSpaces {
+		s.LostSpaces = s.LostSpaces[n-maxLostSpaces:]
+	}
+}
+
+// LostSpacesSince returns the lost spaces recorded at or after t.
+func (s *State) LostSpacesSince(t time.Time) []LostSpace {
+	var out []LostSpace
+	for _, ls := range s.LostSpaces {
+		if !ls.At.Before(t) {
+			out = append(out, ls)
+		}
+	}
+	return out
 }
 
 // LoadState reads (or creates) state.json at dir. Mismatched
@@ -761,6 +795,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 	st.SharedCursors = on.SharedCursors
 	st.SharedReconciled = on.SharedReconciled
 	st.SharedReconcileTried = on.SharedReconcileTried
+	st.LostSpaces = on.LostSpaces
 	return st, nil
 }
 
@@ -774,6 +809,7 @@ type disk struct {
 	SharedCursors        map[string]time.Time `json:"shared_cursors,omitempty"`
 	SharedReconciled     map[string]time.Time `json:"shared_reconciled,omitempty"`
 	SharedReconcileTried map[string]time.Time `json:"shared_reconcile_tried,omitempty"`
+	LostSpaces           []LostSpace          `json:"lost_spaces,omitempty"`
 }
 
 // Save persists state to disk. Best-effort — hot path ignores errors.
@@ -790,6 +826,7 @@ func (s *State) Save() error {
 		SharedCursors:        s.SharedCursors,
 		SharedReconciled:     s.SharedReconciled,
 		SharedReconcileTried: s.SharedReconcileTried,
+		LostSpaces:           s.LostSpaces,
 	}, "", "  ")
 	if err != nil {
 		return err

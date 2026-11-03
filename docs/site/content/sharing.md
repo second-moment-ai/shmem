@@ -144,6 +144,14 @@ teammate's fact left with no membership is deleted. Your own facts
 leave the space but stay in your store. If access comes back, the
 space is pulled again from the start.
 
+Sync usually runs in the background, so shmem records each space it
+drops. For 30 days afterwards, `shmem admin status` and the `get_stats`
+tool name the space and how many facts left with it:
+
+```
+Notice: alice/notes is no longer shared with you; sync removed 20000 of its facts from this store on 2026-10-26.
+```
+
 The drop only happens on a complete answer from the server. If the
 server is unreachable, or could not read some projects while building
 the list, nothing is dropped that sync.

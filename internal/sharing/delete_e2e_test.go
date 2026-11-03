@@ -353,6 +353,39 @@ func TestDelete_WriterRetractsFromSpaceButNotOwnersRoot(t *testing.T) {
 	}
 }
 
+// countIn counts the facts bob's store holds in space.
+func (c e2eClient) countIn(t *testing.T, space string) int {
+	t.Helper()
+	c.use(t)
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	ids, err := memDB.Store.FactIDsInProjects([]string{space})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) == 0 {
+		t.Fatalf("setup: no facts in %s", space)
+	}
+	return len(ids)
+}
+
+// lostSpaces reads the lost spaces bob's sync state has recorded.
+func (c e2eClient) lostSpaces(t *testing.T) []sync.LostSpace {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(c.root, ".sync", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st sync.State
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.LostSpaces
+}
+
 // setGrant rewrites alice's server-side grant on "team" (nil revokes).
 func (w e2eWorld) setGrant(t *testing.T, grants []permissions.Grant) {
 	t.Helper()
@@ -367,11 +400,18 @@ func (w e2eWorld) setGrant(t *testing.T, grants []permissions.Grant) {
 // access re-pulls the space from the start.
 func TestSweep_RevokedAccessDropsLocalCopies(t *testing.T) {
 	w := newE2EWorld(t, permissions.PermRead)
+	held := w.bob.countIn(t, "alice/team")
 
 	w.setGrant(t, nil)
 	w.bob.sweep(t)
 	if w.bob.has(t, w.fact) {
 		t.Fatal("bob kept a copy from a space he can no longer read")
+	}
+	// The drop usually happens in a background sweep, so it is recorded
+	// for `shmem admin status` to explain.
+	lost := w.bob.lostSpaces(t)
+	if len(lost) != 1 || lost[0].Space != "alice/team" || lost[0].Removed != held {
+		t.Errorf("recorded lost spaces = %+v, want alice/team with %d facts removed", lost, held)
 	}
 
 	w.setGrant(t, []permissions.Grant{{Group: "alice/team", Perms: permissions.PermRead}})

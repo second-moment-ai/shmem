@@ -8,6 +8,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/warn"
 )
 
 // Shared-project auto-pull. Projects other users shared with you sync
@@ -175,15 +176,21 @@ func (s *SyncedMemoryDB) dropLostSpaces(listed []string) {
 		if err != nil {
 			continue
 		}
+		removed := 0
 		for id := range ids {
 			if ok, _ := s.local.Store.RemoveMembership(id, ref); ok {
-				_, _ = s.local.Store.DeleteIfOrphanReplica(id)
+				if gone, _ := s.local.Store.DeleteIfOrphanReplica(id); gone {
+					removed++
+				}
 			}
 		}
+		warn.Warnf("sync", "%s is no longer shared with you; removed %d of its %s from this store",
+			ref, removed, pluralFacts(removed))
 		s.mu.Lock()
 		delete(s.state.SharedCursors, ref)
 		delete(s.state.SharedReconciled, ref)
 		delete(s.state.SharedReconcileTried, ref)
+		s.state.recordLostSpace(LostSpace{Space: ref, Removed: removed, At: time.Now()})
 		s.mu.Unlock()
 		dropped = true
 	}
@@ -193,6 +200,13 @@ func (s *SyncedMemoryDB) dropLostSpaces(listed []string) {
 		_ = s.state.Save()
 		s.mu.Unlock()
 	}
+}
+
+func pluralFacts(n int) string {
+	if n == 1 {
+		return "fact"
+	}
+	return "facts"
 }
 
 // SharedPullStats summarizes one pass over a shared project's
