@@ -99,6 +99,11 @@ func (s *SyncedMemoryDB) sweepSharedProjects(ctx context.Context) {
 	if complete {
 		s.dropLostSpaces(projects)
 	}
+	s.mu.Lock()
+	for _, ref := range projects {
+		s.state.clearLostSpace(ref)
+	}
+	s.mu.Unlock()
 	for _, ref := range projects {
 		s.sweepSpace(ctx, ref)
 	}

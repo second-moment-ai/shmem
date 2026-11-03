@@ -61,3 +61,11 @@ func TestFormatLostSpaces_EmptyIsSilent(t *testing.T) {
 		t.Errorf("formatLostSpaces(nil) = %q, want empty", got)
 	}
 }
+
+func TestClearLostSpace_RemovesOnlyThatSpace(t *testing.T) {
+	st := State{LostSpaces: []LostSpace{{Space: "alice/notes"}, {Space: "carol/plans"}, {Space: "alice/notes"}}}
+	st.clearLostSpace("alice/notes")
+	if len(st.LostSpaces) != 1 || st.LostSpaces[0].Space != "carol/plans" {
+		t.Errorf("after clearing alice/notes: %+v", st.LostSpaces)
+	}
+}

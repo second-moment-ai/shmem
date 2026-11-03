@@ -753,6 +753,18 @@ func (s *State) recordLostSpace(ls LostSpace) {
 	}
 }
 
+// clearLostSpace forgets a space once it is readable again, so the
+// notice only names spaces that are still lost.
+func (s *State) clearLostSpace(ref string) {
+	kept := s.LostSpaces[:0]
+	for _, ls := range s.LostSpaces {
+		if ls.Space != ref {
+			kept = append(kept, ls)
+		}
+	}
+	s.LostSpaces = kept
+}
+
 // LostSpacesSince returns the lost spaces recorded at or after t.
 func (s *State) LostSpacesSince(t time.Time) []LostSpace {
 	var out []LostSpace

@@ -1386,8 +1386,12 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 	if hint := legacyMigrationNotice(stats.FactCount); hint != "" {
 		lines = append(lines, "", hint)
 	}
-	if n := sync.LostSpaceNotice(time.Now()); n != "" {
-		lines = append(lines, "", n)
+	// Lost spaces live in this machine's own sync state: only its own
+	// local request may see them, never a hosted or cross-user caller.
+	if localSyncScope(scope) {
+		if n := sync.LostSpaceNotice(time.Now()); n != "" {
+			lines = append(lines, "", n)
+		}
 	}
 	return strings.Join(lines, "\n"), nil
 }

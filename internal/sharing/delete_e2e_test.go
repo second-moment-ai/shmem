@@ -419,6 +419,9 @@ func TestSweep_RevokedAccessDropsLocalCopies(t *testing.T) {
 	if !w.bob.has(t, w.fact) {
 		t.Error("regaining access did not re-pull the space")
 	}
+	if lost := w.bob.lostSpaces(t); len(lost) != 0 {
+		t.Errorf("lost spaces after regaining access = %+v, want none", lost)
+	}
 }
 
 // A subscriber's OWN fact placed in a space they lose access to leaves
