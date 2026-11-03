@@ -91,8 +91,11 @@ type questionTrace struct {
 	// fixed-cap arms prompt with; ClassifiedType is what qa.ClassifyQuestion
 	// chose, set only on the ask arm. Together they read classifier accuracy
 	// off a directory of traces.
-	GoldType         string   `json:"gold_type"`
-	ClassifiedType   string   `json:"classified_type,omitempty"`
+	GoldType       string `json:"gold_type"`
+	ClassifiedType string `json:"classified_type,omitempty"`
+	// Classifier names what chose ClassifiedType: regex, llm, or
+	// llm-fallback-regex (SHMEM_QA_CLASSIFIER).
+	Classifier       string   `json:"classifier,omitempty"`
 	Question         string   `json:"question"`
 	QuestionDate     string   `json:"question_date"`
 	GroundTruth      string   `json:"ground_truth"`
@@ -200,6 +203,7 @@ func (tr *questionTrace) recordAsk(item longMemEvalItem, a askOutcome) {
 	tr.recordRetrieval(item, a.Facts, nil, a.Recall, a.RetrievalMs)
 	tr.Budget = a.Budget
 	tr.ClassifiedType = a.ClassifiedType
+	tr.Classifier = a.Classifier
 }
 
 func (tr *questionTrace) recordQA(out qaOutcome, err error) {

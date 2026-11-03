@@ -75,6 +75,7 @@ func (f *fixedReader) CanGenerate() bool                 { return true }
 func TestAskArmRecordsTypes(t *testing.T) {
 	clearArmFlags(t)
 	t.Setenv("SHMEM_QA_MAX_FACTS", "")
+	t.Setenv("SHMEM_QA_CLASSIFIER", "")
 	item := longMemEvalItem{
 		QuestionID:         "q-ask-1",
 		QuestionType:       "multi-session",
@@ -118,6 +119,9 @@ func TestAskArmRecordsTypes(t *testing.T) {
 	tr.recordQA(a.QA, nil)
 	if tr.ClassifiedType != a.ClassifiedType || tr.ClassifiedType == "" {
 		t.Errorf("trace classified_type = %q", tr.ClassifiedType)
+	}
+	if a.Classifier != qa.ClassifierRegex || tr.Classifier != a.Classifier {
+		t.Errorf("classifier = %q, trace %q, want regex", a.Classifier, tr.Classifier)
 	}
 	if tr.GoldType != string(mapQuestionType(item.QuestionType)) {
 		t.Errorf("trace gold_type = %q", tr.GoldType)

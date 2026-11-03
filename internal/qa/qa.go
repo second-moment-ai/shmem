@@ -116,9 +116,12 @@ func normalizeForPromptMatch(s string) string {
 
 // Result holds the output of a grounded QA query.
 type Result struct {
-	Answer         string
-	RawResponse    string // unprocessed LLM output (preserves formatting)
-	QuestionType   QuestionType
+	Answer       string
+	RawResponse  string // unprocessed LLM output (preserves formatting)
+	QuestionType QuestionType
+	// Classifier names what chose QuestionType: "regex" (the default),
+	// "llm" (SHMEM_QA_CLASSIFIER=llm), or "llm-fallback-regex".
+	Classifier     string
 	FactsConsulted int
 	// FactIDs lists the IDs of the facts that were actually fed to the
 	// LLM (post-filter, post-context-budget trim). Populated so callers
@@ -302,7 +305,8 @@ type AskOptions struct {
 // Ask answers a question grounded in memory.
 //
 // Pipeline:
-//  1. Classify question type (regex, no LLM)
+//  1. Classify question type (regex, no LLM; SHMEM_QA_CLASSIFIER=llm
+//     asks the LLM instead, for comparison)
 //  2. Class-aware retrieval routing — pick the fact-budget (8 for
 //     memory-needed / 50 for memory-helpful / skip for memory-irrelevant)
 //     or fall through to the caller arg. See routeMaxFacts.
@@ -326,7 +330,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		asker = opts[0].Asker
 	}
 
-	questionType := ClassifyQuestion(question)
+	questionType, classifier := p.classify(question)
 
 	// Retrieval budget: an operator override, an explicitly-supplied
 	// caller value, or the question's answer shape. Local and
@@ -362,7 +366,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight})
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
-			return Result{QuestionType: questionType, RetrievalMs: retrievalMs, MaxFacts: resolvedMaxFacts},
+			return Result{QuestionType: questionType, Classifier: classifier, RetrievalMs: retrievalMs, MaxFacts: resolvedMaxFacts},
 				fmt.Errorf("recall: %w", err2)
 		}
 	}
@@ -406,6 +410,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			Answer:       "No relevant memories found.",
 			RawResponse:  "No relevant memories found.",
 			QuestionType: questionType,
+			Classifier:   classifier,
 			RetrievalMs:  retrievalMs,
 			MaxFacts:     resolvedMaxFacts,
 		}, nil
@@ -487,6 +492,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if err != nil {
 		return Result{
 			QuestionType:   questionType,
+			Classifier:     classifier,
 			FactsConsulted: len(recallResult.Facts),
 			FactIDs:        factIDs,
 			RetrievalMs:    retrievalMs,
@@ -503,6 +509,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		Answer:         answer,
 		RawResponse:    rawResponse,
 		QuestionType:   questionType,
+		Classifier:     classifier,
 		FactsConsulted: len(recallResult.Facts),
 		FactIDs:        factIDs,
 		RetrievalMs:    retrievalMs,

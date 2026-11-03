@@ -160,6 +160,8 @@ type StudyQuestionResult struct {
 	// only on the ask arm (the other arms use the gold label, QuestionType,
 	// mapped). Comparing the two reads classifier accuracy off a result file.
 	ClassifiedType string `json:"classified_type,omitempty"`
+	// Classifier names what chose ClassifiedType (ask arm only).
+	Classifier string `json:"classifier,omitempty"`
 }
 
 // shmemOffMode reports whether the harness should bypass retrieval and pass
@@ -277,6 +279,7 @@ type askOutcome struct {
 	// Budget is the retrieval budget Ask resolved for the classified type.
 	Budget         int
 	ClassifiedType string
+	Classifier     string
 	RetrievalMs    float64
 }
 
@@ -305,6 +308,7 @@ func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutc
 
 	res, askErr := pipeline.Ask(item.Question, 0, nil, qa.AskOptions{Now: now})
 	out.ClassifiedType = string(res.QuestionType)
+	out.Classifier = res.Classifier
 	out.Budget = res.MaxFacts
 	out.RetrievalMs = res.RetrievalMs
 	out.QA = qaOutcome{Prompt: res.Prompt, Raw: res.RawResponse, Answer: res.Answer, LatencyMs: res.SynthesisMs}
@@ -993,12 +997,12 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			// QA
 			var qaOut qaOutcome
 			var qaErr error
-			var classified string
+			var classified, classifier string
 			if w.dbPath != "" {
 				var a askOutcome
 				a, qaErr = runAsk(w.dbPath, w.item, qaLLM)
 				w.trace.recordAsk(w.item, a)
-				qaOut, w.recall, w.budget, classified = a.QA, a.Recall, a.Budget, a.ClassifiedType
+				qaOut, w.recall, w.budget, classified, classifier = a.QA, a.Recall, a.Budget, a.ClassifiedType, a.Classifier
 			} else {
 				qaOut, qaErr = runQA(
 					w.item.Question, w.facts, qaLLM,
@@ -1042,6 +1046,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				Recall:          w.recall,
 				Budget:          w.budget,
 				ClassifiedType:  classified,
+				Classifier:      classifier,
 			}
 
 			done := atomic.AddInt64(&completed, 1)
@@ -1214,12 +1219,12 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		lastQACall = time.Now()
 		var qaOut qaOutcome
 		var qaErr error
-		var classified string
+		var classified, classifier string
 		if askMode() {
 			var a askOutcome
 			a, qaErr = runAsk(dbs[i].DBPath, item, qaLLM)
 			tr.recordAsk(item, a)
-			qaOut, classified = a.QA, a.ClassifiedType
+			qaOut, classified, classifier = a.QA, a.ClassifiedType, a.Classifier
 			result.Recall, result.Budget = a.Recall, a.Budget
 		} else {
 			qaOut, qaErr = runQA(
@@ -1265,6 +1270,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			Recall:          result.Recall,
 			Budget:          result.Budget,
 			ClassifiedType:  classified,
+			Classifier:      classifier,
 		}
 		allResults = append(allResults, qr)
 
