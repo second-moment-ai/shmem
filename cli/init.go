@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"regexp"
@@ -1247,6 +1249,23 @@ func readSecret(reader *bufio.Reader) string {
 	fd := int(os.Stdin.Fd())
 	if reader.Buffered() > 0 || !term.IsTerminal(fd) {
 		return readLine(reader)
+	}
+	// ReadPassword restores echo in a defer, which a default-handled
+	// Ctrl-C skips; restore it ourselves so the shell isn't left blind.
+	if state, err := term.GetState(fd); err == nil {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		done := make(chan struct{})
+		defer func() { signal.Stop(sig); close(done) }()
+		go func() {
+			select {
+			case <-sig:
+				_ = term.Restore(fd, state)
+				fmt.Println()
+				os.Exit(130)
+			case <-done:
+			}
+		}()
 	}
 	b, err := term.ReadPassword(fd)
 	fmt.Println() // the Enter that ended the input wasn't echoed either
