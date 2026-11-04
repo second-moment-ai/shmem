@@ -531,7 +531,7 @@ Hooks capture entire conversations, which may include API keys, passwords, or ot
 
 Credentials are the most important use, but not the only one — `.shmemignore` is also how you keep repetitive noise out of the store in the first place. See [capture hygiene](#capture-hygiene) below.
 
-**Default rules ship on first install.** `shmem init` writes a `~/.shmem/.shmemignore` with substitution patterns for the credential shapes we've actually seen leak: Anthropic, OpenAI (modern + classic), Google/Gemini, AWS access key IDs, GitHub tokens, and shmem bearer tokens. Edit the file freely — shmem won't overwrite your customizations on re-init.
+**Default rules ship on first install.** `shmem init` writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init.
 
 Regenerate or audit at any time:
 

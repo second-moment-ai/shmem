@@ -390,3 +390,72 @@ func TestDefaultGlobalRules_RedactsAnthropicKey(t *testing.T) {
 		t.Error("raw key body should not survive Apply")
 	}
 }
+
+// Each default rule redacts an invented token of its shape and leaves a
+// look-alike alone. Look-alikes are things that turn up in real captures:
+// prose, identifiers, and docs that name a key format without holding one.
+func TestDefaultGlobalRules_SecretShapes(t *testing.T) {
+	m, err := Parse(strings.Split(DefaultGlobalRules, "\n"))
+	if err != nil {
+		t.Fatalf("parse defaults: %v", err)
+	}
+	hex := func(n int) string { return strings.Repeat("0123456789abcdef", n/16+1)[:n] }
+	alnum := func(n int) string { return strings.Repeat("Ab3dEf7hIj", n/10+1)[:n] }
+	pemBody := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" + alnum(64)
+
+	redact := []struct {
+		name, in, marker, secret string
+	}{
+		{"openrouter", "OPENROUTER_API_KEY=sk-or-v1-" + hex(64) + " in .env", "[REDACTED-OPENROUTER]", hex(64)},
+		{"github fine-grained", "token github_pat_11ABCDEFG0" + alnum(72) + " expired", "[REDACTED-GITHUB]", alnum(72)},
+		{"aws temporary", "AWS_ACCESS_KEY_ID=ASIAQ3EXAMPLE7KEYID9 ok", "[REDACTED-AWS-KEY-ID]", "ASIAQ3EXAMPLE7KEYID9"},
+		{"aws long-term", "key AKIAIOSFODNN7EXAMPLE here", "[REDACTED-AWS-KEY-ID]", "AKIAIOSFODNN7EXAMPLE"},
+		{"slack bot", "SLACK_BOT_TOKEN=xoxb-1234567890-0987654321-" + alnum(24), "[REDACTED-SLACK]", alnum(24)},
+		{"slack user", "xoxp-1234567890-0987654321-1122334455-" + hex(32), "[REDACTED-SLACK]", hex(32)},
+		{"pem block", "cat id_rsa\n-----BEGIN RSA PRIVATE KEY-----\n" + pemBody + "\n" + pemBody + "\n-----END RSA PRIVATE KEY-----\nthen ssh", "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"openssh block", "-----BEGIN OPENSSH PRIVATE KEY-----\n" + pemBody + "\n-----END OPENSSH PRIVATE KEY-----", "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"pgp block", "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" + pemBody + "\n-----END PGP PRIVATE KEY BLOCK-----", "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"pem in escaped json", `{"output":"-----BEGIN PRIVATE KEY-----\n` + pemBody + `\n-----END PRIVATE KEY-----\n"}`, "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"pem cut off before END", "-----BEGIN PRIVATE KEY-----\n" + pemBody + "\n" + pemBody, "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"shmem bearer", "Authorization: Bearer sk-dan-" + hex(32), "[REDACTED-SHMEM-BEARER]", hex(32)},
+		{"unknown provider sk- key", "export FOO_KEY=sk-foo-" + alnum(48), "[REDACTED-API-KEY]", alnum(48)},
+	}
+	for _, tc := range redact {
+		t.Run("redacts "+tc.name, func(t *testing.T) {
+			out, err := m.Apply(tc.in)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if !strings.Contains(out, tc.marker) {
+				t.Errorf("want %s in %q", tc.marker, out)
+			}
+			if strings.Contains(out, tc.secret) {
+				t.Errorf("secret survived: %q", out)
+			}
+		})
+	}
+
+	keep := []struct{ name, in string }{
+		{"sk- identifier in prose", "the task-scheduler-worker restarts on sk-learn upgrades"},
+		{"short sk- label", "see sk-foo-bar for details"},
+		{"hyphenated slug after sk-", "sk-docs-how-to-configure-the-retrieval-pipeline-for-large-stores"},
+		{"word starting with ASIA", "ASIAPACIFICHEADQUARTERSREGION office"},
+		{"Asia in prose", "Asia region ASIA-PACIFIC deploy"},
+		{"github_pat_ named in docs", "fine-grained tokens start with github_pat_ followed by the token"},
+		{"slack prefix named in docs", "Slack bot tokens start with xoxb- and user tokens with xoxp-"},
+		{"private key rule in docs", "a drop rule like d/BEGIN.*PRIVATE KEY/ rejects the fact"},
+		{"public key block", "-----BEGIN PUBLIC KEY-----\n" + pemBody + "\n-----END PUBLIC KEY-----"},
+		{"openrouter prefix alone", "OpenRouter keys look like sk-or-v1-<64 hex>"},
+	}
+	for _, tc := range keep {
+		t.Run("keeps "+tc.name, func(t *testing.T) {
+			out, err := m.Apply(tc.in)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if out != tc.in {
+				t.Errorf("look-alike changed:\n in: %q\nout: %q", tc.in, out)
+			}
+		})
+	}
+}
