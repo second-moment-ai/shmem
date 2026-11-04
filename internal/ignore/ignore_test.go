@@ -1,6 +1,7 @@
 package ignore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -388,5 +389,124 @@ func TestDefaultGlobalRules_RedactsAnthropicKey(t *testing.T) {
 	}
 	if strings.Contains(out, strings.Repeat("a", 90)) {
 		t.Error("raw key body should not survive Apply")
+	}
+}
+
+// Each default rule redacts an invented token of its shape and leaves a
+// look-alike alone. Look-alikes are things that turn up in real captures:
+// prose, identifiers, and docs that name a key format without holding one.
+func TestDefaultGlobalRules_SecretShapes(t *testing.T) {
+	m, err := Parse(strings.Split(DefaultGlobalRules, "\n"))
+	if err != nil {
+		t.Fatalf("parse defaults: %v", err)
+	}
+	hex := func(n int) string { return strings.Repeat("0123456789abcdef", n/16+1)[:n] }
+	alnum := func(n int) string { return strings.Repeat("Ab3dEf7hIj", n/10+1)[:n] }
+	pemBody := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" + alnum(64)
+
+	redact := []struct {
+		name, in, marker, secret string
+	}{
+		{"openrouter", "OPENROUTER_API_KEY=sk-or-v1-" + hex(64) + " in .env", "[REDACTED-OPENROUTER]", hex(64)},
+		{"github fine-grained", "token github_pat_11ABCDEFG0" + alnum(72) + " expired", "[REDACTED-GITHUB]", alnum(72)},
+		{"aws temporary", "AWS_ACCESS_KEY_ID=ASIAQ3EXAMPLE7KEYID9 ok", "[REDACTED-AWS-KEY-ID]", "ASIAQ3EXAMPLE7KEYID9"},
+		{"aws long-term", "key AKIAIOSFODNN7EXAMPLE here", "[REDACTED-AWS-KEY-ID]", "AKIAIOSFODNN7EXAMPLE"},
+		{"slack bot", "SLACK_BOT_TOKEN=xoxb-1234567890-0987654321-" + alnum(24), "[REDACTED-SLACK]", alnum(24)},
+		{"slack user", "xoxp-1234567890-0987654321-1122334455-" + hex(32), "[REDACTED-SLACK]", hex(32)},
+		{"pem block", "cat id_rsa\n-----BEGIN RSA PRIVATE KEY-----\n" + pemBody + "\n" + pemBody + "\n-----END RSA PRIVATE KEY-----\nthen ssh", "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"openssh block", "-----BEGIN OPENSSH PRIVATE KEY-----\n" + pemBody + "\n-----END OPENSSH PRIVATE KEY-----", "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"pgp block", "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" + pemBody + "\n-----END PGP PRIVATE KEY BLOCK-----", "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"pem in escaped json", `{"output":"-----BEGIN PRIVATE KEY-----\n` + pemBody + `\n-----END PRIVATE KEY-----\n"}`, "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"pem cut off before END", "-----BEGIN PRIVATE KEY-----\n" + pemBody + "\n" + pemBody, "[REDACTED-PRIVATE-KEY]", pemBody},
+		{"shmem bearer", "Authorization: Bearer sk-dan-" + hex(32), "[REDACTED-SHMEM-BEARER]", hex(32)},
+		{"unknown provider sk- key", "export FOO_KEY=sk-foo-" + alnum(48), "[REDACTED-API-KEY]", alnum(48)},
+		{"sk- key with a long hex body", "key sk-xyz-" + hex(64) + " set", "[REDACTED-API-KEY]", hex(64)[32:]},
+		{"aws temporary after escaped newline", `{"out":"id\nASIAQ3EXAMPLE7KEYID9\n"}`, "[REDACTED-AWS-KEY-ID]", "ASIAQ3EXAMPLE7KEYID9"},
+		{"sk- key after escaped newline", `{"out":"env\nsk-foo-` + alnum(48) + `"}`, "[REDACTED-API-KEY]", alnum(48)},
+		{"slack app-level", "SLACK_APP_TOKEN=xapp-1-A0123456789-" + hex(40), "[REDACTED-SLACK]", hex(40)},
+		{"slack rotation refresh", "xoxe-1-" + alnum(40), "[REDACTED-SLACK]", alnum(40)},
+	}
+	for _, tc := range redact {
+		t.Run("redacts "+tc.name, func(t *testing.T) {
+			out, err := m.Apply(tc.in)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if !strings.Contains(out, tc.marker) {
+				t.Errorf("want %s in %q", tc.marker, out)
+			}
+			if strings.Contains(out, tc.secret) {
+				t.Errorf("secret survived: %q", out)
+			}
+		})
+	}
+
+	keep := []struct{ name, in string }{
+		{"sk- identifier in prose", "the task-scheduler-worker restarts on sk-learn upgrades"},
+		{"short sk- label", "see sk-foo-bar for details"},
+		{"hyphenated slug after sk-", "sk-docs-how-to-configure-the-retrieval-pipeline-for-large-stores"},
+		{"word starting with ASIA", "ASIAPACIFICHEADQUARTERSREGION office"},
+		{"Asia in prose", "Asia region ASIA-PACIFIC deploy"},
+		{"github_pat_ named in docs", "fine-grained tokens start with github_pat_ followed by the token"},
+		{"slack prefix named in docs", "Slack bot tokens start with xoxb- and user tokens with xoxp-"},
+		{"private key rule in docs", "a drop rule like d/BEGIN.*PRIVATE KEY/ rejects the fact"},
+		{"public key block", "-----BEGIN PUBLIC KEY-----\n" + pemBody + "\n-----END PUBLIC KEY-----"},
+		{"openrouter prefix alone", "OpenRouter keys look like sk-or-v1-<64 hex>"},
+	}
+	// Escaped newlines must keep their prefix when a key follows them.
+	if out, _ := m.Apply(`a\nASIAQ3EXAMPLE7KEYID9`); out != `a\n[REDACTED-AWS-KEY-ID]` {
+		t.Errorf("escaped newline prefix lost: %q", out)
+	}
+	for _, tc := range keep {
+		t.Run("keeps "+tc.name, func(t *testing.T) {
+			out, err := m.Apply(tc.in)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if out != tc.in {
+				t.Errorf("look-alike changed:\n in: %q\nout: %q", tc.in, out)
+			}
+		})
+	}
+}
+
+// A key cut off before its END line loses its base64 lines, not the
+// conversation after them.
+func TestDefaultGlobalRules_TruncatedPrivateKeyKeepsProse(t *testing.T) {
+	m, err := Parse(strings.Split(DefaultGlobalRules, "\n"))
+	if err != nil {
+		t.Fatalf("parse defaults: %v", err)
+	}
+	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", 2)
+	prose := "I see the key got cut off so I will regenerate it"
+	for _, nl := range []string{"\n", `\n`} {
+		in := "-----BEGIN PRIVATE KEY-----" + nl + body + nl + body + nl + nl + prose + ". Next"
+		out, _ := m.Apply(in)
+		if strings.Contains(out, body) || !strings.Contains(out, "[REDACTED-PRIVATE-KEY]") {
+			t.Errorf("key body survived: %q", out)
+		}
+		if !strings.Contains(out, prose+". Next") {
+			t.Errorf("prose after the key was removed: %q", out)
+		}
+	}
+}
+
+// A drop rule placed above the defaults still drops a fact holding a key;
+// below them, the substitution has already removed what it looks for.
+func TestDefaultGlobalRules_PrivateKeyDropRuleOrder(t *testing.T) {
+	key := "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END RSA PRIVATE KEY-----"
+	above, err := Parse(append([]string{"d/BEGIN.*PRIVATE KEY/"}, strings.Split(DefaultGlobalRules, "\n")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := above.Apply(key); !errors.Is(err, ErrFactDropped) {
+		t.Errorf("drop rule above the defaults should drop, got err=%v", err)
+	}
+	below, err := Parse(append(strings.Split(DefaultGlobalRules, "\n"), "d/BEGIN.*PRIVATE KEY/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := below.Apply(key); err != nil || out != "[REDACTED-PRIVATE-KEY]" {
+		t.Errorf("below the defaults the key is redacted, not dropped: out=%q err=%v", out, err)
 	}
 }

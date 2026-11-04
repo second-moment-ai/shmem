@@ -301,18 +301,39 @@ s/sk-ant-[a-z0-9]+-[A-Za-z0-9_-]{60,}/[REDACTED-ANTHROPIC]/g
 s/sk-(proj|svcacct|admin|None)-[A-Za-z0-9_-]{40,}/[REDACTED-OPENAI]/g
 s/sk-[A-Za-z0-9]{40,}/[REDACTED-OPENAI]/g
 
+# OpenRouter (sk-or-v1-<64 hex>; the hyphens slip past the OpenAI rules)
+s/sk-or-v1-[a-f0-9]{64}/[REDACTED-OPENROUTER]/g
+
 # Google / Gemini
 s/AIza[A-Za-z0-9_-]{35}/[REDACTED-GOOGLE]/g
 
-# AWS access key IDs (the matching secret is high-entropy; matching it
-# safely would catch too many false positives — left to per-project rules)
+# AWS access key IDs, long-term (AKIA) and temporary (ASIA). The matching
+# secret is high-entropy; matching it safely would catch too many false
+# positives — left to per-project rules
 s/AKIA[A-Z0-9]{16}/[REDACTED-AWS-KEY-ID]/g
+s/(^|[^A-Za-z0-9_]|\\[nrt])ASIA[A-Z0-9]{16}\b/${1}[REDACTED-AWS-KEY-ID]/g
 
-# GitHub tokens (personal, oauth, user-server, server, refresh)
+# GitHub tokens (personal, oauth, user-server, server, refresh) and
+# fine-grained personal access tokens
 s/gh[posur]_[A-Za-z0-9_]{36,}/[REDACTED-GITHUB]/g
+s/github_pat_[A-Za-z0-9_]{60,}/[REDACTED-GITHUB]/g
+
+# Slack tokens (bot, user, legacy app, refresh, rotation refresh, app-level)
+s/(xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}/[REDACTED-SLACK]/g
+
+# Private keys (PEM, OpenSSH, PGP). A complete block goes whole; a block
+# cut off before its END line loses the header and the base64 lines after
+# it. These remove the BEGIN line, so a d/…PRIVATE KEY/ drop rule must sit
+# above them to fire
+s/-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----/[REDACTED-PRIVATE-KEY]/g
+s/-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----((\s|\\[nr])*[A-Za-z0-9+\/=]{16,})*/[REDACTED-PRIVATE-KEY]/g
 
 # shmem bearer tokens — format sk-<user>-<32 hex>
-s/sk-[a-z][a-z0-9]+-[a-f0-9]{32}/[REDACTED-SHMEM-BEARER]/g
+s/sk-[a-z][a-z0-9]+-[a-f0-9]{32}\b/[REDACTED-SHMEM-BEARER]/g
+
+# Fallback for other providers' sk-<label>-<long token> keys. Runs last, so
+# the named shapes above keep their labels
+s/(^|[^A-Za-z0-9_]|\\[nrt])sk-[a-z0-9]+-[A-Za-z0-9_]{32,}/${1}[REDACTED-API-KEY]/g
 `
 
 // GlobalPath returns the canonical global .shmemignore location. Honors
