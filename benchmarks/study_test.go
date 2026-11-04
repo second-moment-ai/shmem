@@ -253,6 +253,9 @@ func checkArmFlags(models []ModelEntry) error {
 	if noTimeFilterMode() && !askMode() {
 		return fmt.Errorf("SHMEM_TEST_STUDY_NO_TIME_FILTER skips qa.Pipeline.Ask's time-filtered recall; only the ask arm calls Ask, so set SHMEM_TEST_STUDY_ASK=1 with it")
 	}
+	if concisePromptMode() && !askMode() {
+		return fmt.Errorf("SHMEM_TEST_STUDY_CONCISE_PROMPT has qa.Pipeline.Ask build the concise prompt; the hand-assembled arms already do, so set SHMEM_TEST_STUDY_ASK=1 with it")
+	}
 	if askMode() {
 		for _, m := range models {
 			if m.Batch && m.Provider == "anthropic" {
@@ -314,7 +317,7 @@ func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutc
 	// malformed date.
 	now := parseLMEDate(item.QuestionDate)
 
-	res, askErr := pipeline.Ask(item.Question, 0, nil, qa.AskOptions{Now: now, NoTimeFilter: noTimeFilterMode()})
+	res, askErr := pipeline.Ask(item.Question, 0, nil, qa.AskOptions{Now: now, NoTimeFilter: noTimeFilterMode(), ConcisePrompt: concisePromptMode()})
 	out.ClassifiedType = string(res.QuestionType)
 	out.TimeFiltered = res.TimeFiltered
 	out.Classifier = res.Classifier
@@ -384,6 +387,17 @@ func chatPromptMode() bool {
 // Set SHMEM_TEST_STUDY_NO_TIME_FILTER=1 to enable.
 func noTimeFilterMode() bool {
 	v := os.Getenv("SHMEM_TEST_STUDY_NO_TIME_FILTER")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// concisePromptMode reports whether the ask arm should have
+// qa.Pipeline.Ask build the prompt with concise=true, the form the
+// hand-assembled arms use, instead of the chat path's concise=false.
+// The mirror of chatPromptMode for the ask arm. Ask arm only.
+//
+// Set SHMEM_TEST_STUDY_CONCISE_PROMPT=1 to enable.
+func concisePromptMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_CONCISE_PROMPT")
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
@@ -907,6 +921,9 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	}
 	if noTimeFilterMode() {
 		t.Logf("  SHMEM_TEST_STUDY_NO_TIME_FILTER=1: Ask skips its time-filtered recall")
+	}
+	if concisePromptMode() {
+		t.Logf("  SHMEM_TEST_STUDY_CONCISE_PROMPT=1: Ask builds the concise (benchmark) prompt")
 	}
 
 	for i, item := range items {

@@ -210,6 +210,13 @@ arm (refused elsewhere): `Ask` keeps its classifier, budget, downweight and
 prompt and skips the window. Traces record the switch as `no_time_filter`
 and, per question, `time_filtered` when the windowed recall answered.
 
+`Ask` builds the chat prompt (`BuildPrompt` with `concise=false`); the
+hand-assembled arms build the benchmark's concise one. The mirror of
+`SHMEM_TEST_STUDY_CHAT_PROMPT` for the ask arm is
+`SHMEM_TEST_STUDY_CONCISE_PROMPT=1` (refused elsewhere): `Ask` keeps
+everything else and builds the concise prompt. Traces record it as
+`concise_prompt`.
+
 ## Inspecting one question
 
 A result file records the verdict, not the evidence: eight fields per question,

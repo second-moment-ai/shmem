@@ -69,6 +69,7 @@ func TestQuestionTraceIsFullyPopulated(t *testing.T) {
 		Chronological:    true,
 		ChatPrompt:       true,
 		NoTimeFilter:     true,
+		ConcisePrompt:    true,
 		BudgetMode:       "lean",
 		ScoreCombination: "rrf",
 		FilterDigest:     "abc123def456",

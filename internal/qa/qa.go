@@ -305,6 +305,12 @@ type AskOptions struct {
 	// sets it.
 	NoTimeFilter bool
 
+	// ConcisePrompt builds the prompt with concise=true, the form the
+	// benchmark's hand-assembled arms use, instead of the chat path's
+	// concise=false. A measurement seam for the benchmark's ask arm; the
+	// chat path never sets it.
+	ConcisePrompt bool
+
 	// Asker lists the identities that mean "the person asking": the author
 	// stamp and, once learned, the account. It lets the synthesis model
 	// tell the asker's memories from a teammate's — see FormatContextFor.
@@ -333,6 +339,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	now := time.Now()
 	explicitMaxFacts := false
 	noTimeFilter := false
+	concisePrompt := false
 	var asker []string
 	if len(opts) > 0 {
 		if !opts[0].Now.IsZero() {
@@ -340,6 +347,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 		explicitMaxFacts = opts[0].MaxFactsExplicit
 		noTimeFilter = opts[0].NoTimeFilter
+		concisePrompt = opts[0].ConcisePrompt
 		asker = opts[0].Asker
 	}
 
@@ -495,8 +503,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
-	// verbose, human-readable answers; benchmark callers pass concise=true.
-	prompt := BuildPrompt(question, context, questionType, today, false)
+	// verbose, human-readable answers; benchmark callers pass concise=true,
+	// and the benchmark's ask arm can ask for it through ConcisePrompt.
+	prompt := BuildPrompt(question, context, questionType, today, concisePrompt)
 
 	t1 := time.Now()
 	rawResponse, err := p.LLM.Generate(prompt)

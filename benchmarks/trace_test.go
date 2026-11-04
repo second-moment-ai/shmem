@@ -56,6 +56,7 @@ type traceRun struct {
 	Chronological    bool
 	ChatPrompt       bool // hand-assembled arms built the chat prompt (concise=false)
 	NoTimeFilter     bool // ask arm skipped Ask's time-filtered recall
+	ConcisePrompt    bool // ask arm had Ask build the concise (benchmark) prompt
 	BudgetMode       string
 	ScoreCombination string
 	FilterDigest     string
@@ -82,6 +83,7 @@ type questionTrace struct {
 	Chronological    bool       `json:"chronological_facts"`
 	ChatPrompt       bool       `json:"chat_prompt"`
 	NoTimeFilter     bool       `json:"no_time_filter"`
+	ConcisePrompt    bool       `json:"concise_prompt"`
 	BudgetMode       string     `json:"budget_mode"`
 	Budget           int        `json:"budget"`
 	ScoreCombination string     `json:"score_combination"`
@@ -151,6 +153,7 @@ func newQuestionTrace(run traceRun, item longMemEvalItem, budget int) *questionT
 		Chronological:    run.Chronological,
 		ChatPrompt:       run.ChatPrompt,
 		NoTimeFilter:     run.NoTimeFilter,
+		ConcisePrompt:    run.ConcisePrompt,
 		BudgetMode:       run.BudgetMode,
 		Budget:           budget,
 		ScoreCombination: run.ScoreCombination,
@@ -471,6 +474,7 @@ func newTraceContext(t *testing.T, model ModelEntry, cfg StudyConfig, execPath s
 		Chronological:    chronoMode(),
 		ChatPrompt:       chatPromptMode(),
 		NoTimeFilter:     noTimeFilterMode(),
+		ConcisePrompt:    concisePromptMode(),
 		BudgetMode:       budgetMode(),
 		ScoreCombination: benchMemoryConfig().ScoreCombination,
 		StartedAt:        time.Now().Format(time.RFC3339),

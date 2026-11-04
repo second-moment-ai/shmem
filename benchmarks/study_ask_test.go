@@ -12,7 +12,7 @@ func clearArmFlags(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"SHMEM_TEST_STUDY_NO_CONTEXT", "SHMEM_TEST_STUDY_FULL_CONTEXT",
 		"SHMEM_TEST_STUDY_ASK", "SHMEM_TEST_STUDY_CHRONO", "SHMEM_TEST_STUDY_CHAT_PROMPT",
-		"SHMEM_TEST_STUDY_NO_TIME_FILTER"} {
+		"SHMEM_TEST_STUDY_NO_TIME_FILTER", "SHMEM_TEST_STUDY_CONCISE_PROMPT"} {
 		t.Setenv(k, "")
 	}
 }
@@ -44,6 +44,7 @@ func TestArmFlagsRefuseCombinations(t *testing.T) {
 		{"ask+chrono", map[string]string{"SHMEM_TEST_STUDY_ASK": "1", "SHMEM_TEST_STUDY_CHRONO": "1"}, nil, "CHRONO"},
 		{"ask+chat_prompt", map[string]string{"SHMEM_TEST_STUDY_ASK": "1", "SHMEM_TEST_STUDY_CHAT_PROMPT": "1"}, nil, "CHAT_PROMPT"},
 		{"no_time_filter without ask", map[string]string{"SHMEM_TEST_STUDY_NO_TIME_FILTER": "1"}, nil, "NO_TIME_FILTER"},
+		{"concise_prompt without ask", map[string]string{"SHMEM_TEST_STUDY_CONCISE_PROMPT": "1"}, nil, "CONCISE_PROMPT"},
 		{"ask+batch", map[string]string{"SHMEM_TEST_STUDY_ASK": "1"},
 			[]ModelEntry{{Name: "haiku", Provider: "anthropic", Batch: true}}, "Batch API"},
 	}
@@ -134,6 +135,15 @@ func TestAskArmRecordsTypes(t *testing.T) {
 	}
 	if tr.QAPrompt != reader.prompt {
 		t.Errorf("trace qa_prompt is not the prompt Ask sent")
+	}
+}
+
+func TestArmFlagsAllowConcisePromptOnAsk(t *testing.T) {
+	clearArmFlags(t)
+	t.Setenv("SHMEM_TEST_STUDY_ASK", "1")
+	t.Setenv("SHMEM_TEST_STUDY_CONCISE_PROMPT", "1")
+	if err := checkArmFlags(nil); err != nil {
+		t.Fatalf("ask + concise_prompt refused: %v", err)
 	}
 }
 
