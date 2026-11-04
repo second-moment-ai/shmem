@@ -569,6 +569,7 @@ d/-----BEGIN CERTIFICATE/
 
 - Lines starting with `#` and blank lines are ignored
 - Rules are applied in order; drop rules short-circuit — if a drop matches, the fact is rejected immediately
+- A drop rule only sees what earlier rules left. The defaults replace private key blocks with `[REDACTED-PRIVATE-KEY]`, so to drop those facts instead, put `d/BEGIN.*PRIVATE KEY/` above the defaults in the global file, or in the per-project file, which runs first
 
 ### Capture hygiene
 

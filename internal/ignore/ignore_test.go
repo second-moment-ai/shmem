@@ -1,6 +1,7 @@
 package ignore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -419,6 +420,11 @@ func TestDefaultGlobalRules_SecretShapes(t *testing.T) {
 		{"pem cut off before END", "-----BEGIN PRIVATE KEY-----\n" + pemBody + "\n" + pemBody, "[REDACTED-PRIVATE-KEY]", pemBody},
 		{"shmem bearer", "Authorization: Bearer sk-dan-" + hex(32), "[REDACTED-SHMEM-BEARER]", hex(32)},
 		{"unknown provider sk- key", "export FOO_KEY=sk-foo-" + alnum(48), "[REDACTED-API-KEY]", alnum(48)},
+		{"sk- key with a long hex body", "key sk-xyz-" + hex(64) + " set", "[REDACTED-API-KEY]", hex(64)[32:]},
+		{"aws temporary after escaped newline", `{"out":"id\nASIAQ3EXAMPLE7KEYID9\n"}`, "[REDACTED-AWS-KEY-ID]", "ASIAQ3EXAMPLE7KEYID9"},
+		{"sk- key after escaped newline", `{"out":"env\nsk-foo-` + alnum(48) + `"}`, "[REDACTED-API-KEY]", alnum(48)},
+		{"slack app-level", "SLACK_APP_TOKEN=xapp-1-A0123456789-" + hex(40), "[REDACTED-SLACK]", hex(40)},
+		{"slack rotation refresh", "xoxe-1-" + alnum(40), "[REDACTED-SLACK]", alnum(40)},
 	}
 	for _, tc := range redact {
 		t.Run("redacts "+tc.name, func(t *testing.T) {
@@ -447,6 +453,10 @@ func TestDefaultGlobalRules_SecretShapes(t *testing.T) {
 		{"public key block", "-----BEGIN PUBLIC KEY-----\n" + pemBody + "\n-----END PUBLIC KEY-----"},
 		{"openrouter prefix alone", "OpenRouter keys look like sk-or-v1-<64 hex>"},
 	}
+	// Escaped newlines must keep their prefix when a key follows them.
+	if out, _ := m.Apply(`a\nASIAQ3EXAMPLE7KEYID9`); out != `a\n[REDACTED-AWS-KEY-ID]` {
+		t.Errorf("escaped newline prefix lost: %q", out)
+	}
 	for _, tc := range keep {
 		t.Run("keeps "+tc.name, func(t *testing.T) {
 			out, err := m.Apply(tc.in)
@@ -457,5 +467,46 @@ func TestDefaultGlobalRules_SecretShapes(t *testing.T) {
 				t.Errorf("look-alike changed:\n in: %q\nout: %q", tc.in, out)
 			}
 		})
+	}
+}
+
+// A key cut off before its END line loses its base64 lines, not the
+// conversation after them.
+func TestDefaultGlobalRules_TruncatedPrivateKeyKeepsProse(t *testing.T) {
+	m, err := Parse(strings.Split(DefaultGlobalRules, "\n"))
+	if err != nil {
+		t.Fatalf("parse defaults: %v", err)
+	}
+	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", 2)
+	prose := "I see the key got cut off so I will regenerate it"
+	for _, nl := range []string{"\n", `\n`} {
+		in := "-----BEGIN PRIVATE KEY-----" + nl + body + nl + body + nl + nl + prose + ". Next"
+		out, _ := m.Apply(in)
+		if strings.Contains(out, body) || !strings.Contains(out, "[REDACTED-PRIVATE-KEY]") {
+			t.Errorf("key body survived: %q", out)
+		}
+		if !strings.Contains(out, prose+". Next") {
+			t.Errorf("prose after the key was removed: %q", out)
+		}
+	}
+}
+
+// A drop rule placed above the defaults still drops a fact holding a key;
+// below them, the substitution has already removed what it looks for.
+func TestDefaultGlobalRules_PrivateKeyDropRuleOrder(t *testing.T) {
+	key := "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END RSA PRIVATE KEY-----"
+	above, err := Parse(append([]string{"d/BEGIN.*PRIVATE KEY/"}, strings.Split(DefaultGlobalRules, "\n")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := above.Apply(key); !errors.Is(err, ErrFactDropped) {
+		t.Errorf("drop rule above the defaults should drop, got err=%v", err)
+	}
+	below, err := Parse(append(strings.Split(DefaultGlobalRules, "\n"), "d/BEGIN.*PRIVATE KEY/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := below.Apply(key); err != nil || out != "[REDACTED-PRIVATE-KEY]" {
+		t.Errorf("below the defaults the key is redacted, not dropped: out=%q err=%v", out, err)
 	}
 }
