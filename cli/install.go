@@ -43,8 +43,10 @@ func newInstallCmd() *cobra.Command {
     SHMEM_QA_PROVIDER setting; an API key in the environment
     (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
     OPENROUTER_API_KEY); Claude Code's Bedrock or Vertex settings; a
-    local Ollama with a model pulled; a signed-in Claude Code or Codex
-    CLI, used headlessly (and said so)
+    signed-in Claude Code or Codex CLI, used headlessly (and said so);
+    and, only when none of those exists and this machine doesn't sync
+    with a server, a local Ollama with a model pulled (with a warning
+    that local answers are slower and weaker)
 
 It never prompts and is safe to re-run. Claude Code's config directory
 honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
