@@ -62,10 +62,10 @@ func TestShareRulesOverHTTP(t *testing.T) {
 	standing := []shares.Entry{{ID: "e1", Action: shares.ActionPublish, Unit: shares.UnitFact,
 		Selector: "c", Target: "team", SourceIDs: []string{"c", "d"}}}
 	args := map[string]any{"discards": items, "shares": standing}
-	if out := call(t, alice, "import_share_history", args); !strings.Contains(out, "Imported 1 of 1 discarded nominations and 1 of 1 standing shares") {
+	if out := call(t, alice, "import_share_history", args); !strings.Contains(out, "Imported 1 of 1 discarded nominations, 0 of 0 pending nominations and 1 of 1 standing shares") {
 		t.Fatalf("import = %q", out)
 	}
-	if out := call(t, alice, "import_share_history", args); !strings.Contains(out, "Imported 0 of 1 discarded nominations and 0 of 1") {
+	if out := call(t, alice, "import_share_history", args); !strings.Contains(out, "Imported 0 of 1 discarded nominations, 0 of 0 pending nominations and 0 of 1") {
 		t.Fatalf("re-import = %q; want idempotent", out)
 	}
 	ledger, err := shares.Open(aliceRoot)

@@ -321,3 +321,34 @@ func TestAccountShareStatusResolvesRosterInProcess(t *testing.T) {
 	}
 	t.Fatalf("no team space in %+v", sum.Spaces)
 }
+
+// Pending nominations moved from a machine keep their ids, share only
+// facts the account holds, and import once.
+func TestImportPendingNominations(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	held := string(addTestFact(t, alice.Scope, "a draft worth sharing", "alice"))
+	items := []staging.Item{
+		{ID: "n-0000000a", Title: "held", SourceIDs: []string{held, "not-here"}, DistilledID: "not-here-either", Target: "team"},
+		{ID: "n-0000000b", Title: "nothing held", SourceIDs: []string{"not-here"}},
+	}
+	got, err := heldHere(alice, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[0].SourceIDs) != 1 || got[0].SourceIDs[0] != held || got[0].DistilledID != "" {
+		t.Fatalf("heldHere = %+v; want the held fact's span, undistilled", got)
+	}
+	for want := 1; want >= 0; want-- {
+		if n, err := staging.ImportPending(alice.Root(), got); err != nil || n != want {
+			t.Fatalf("ImportPending = %d, %v; want %d", n, err, want)
+		}
+	}
+	ib, err := staging.Open(alice.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ib.Close()
+	if it, err := ib.Get("n-0000000a"); err != nil || it.Status != staging.StatusStaged {
+		t.Errorf("imported nomination = %+v, %v; want staged under its id", it, err)
+	}
+}
