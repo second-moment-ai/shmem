@@ -37,7 +37,7 @@ func EmbedProviderFromEnv() string {
 // implementation.
 func EmbedProviderSupported(provider string) bool {
 	switch strings.ToLower(provider) {
-	case "ollama", "openai":
+	case "potion", "ollama", "openai":
 		return true
 	}
 	return false
@@ -126,7 +126,7 @@ func newEmbedder(provider, model string) Embedder {
 		return e
 
 	default:
-		fmt.Fprintf(os.Stderr, "shmem: SHMEM_EMBED_MODEL set but provider %q does not support embeddings — set SHMEM_EMBED_PROVIDER=ollama or openai\n", provider)
+		fmt.Fprintf(os.Stderr, "shmem: SHMEM_EMBED_MODEL set but provider %q does not support embeddings — set SHMEM_EMBED_PROVIDER=potion, ollama or openai\n", provider)
 		return nil
 	}
 }

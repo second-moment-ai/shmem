@@ -4,23 +4,29 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 LDFLAGS  = -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
+# SQLite is the C library (mattn/go-sqlite3), so builds need cgo and a C
+# compiler, and the sqlite_fts5 tag compiles in the full-text search keyword
+# recall uses. internal/sqlitedrv refuses to start without it.
+export CGO_ENABLED = 1
+TAGS = sqlite_fts5
+
 # Generate docs site (required for go:embed in docs/embed.go)
 docs:
 	go run docs/generate.go
 
 # Build both binaries (generates docs first if dist/ missing)
 build: docs
-	go build -ldflags "$(LDFLAGS)" -o bin/shmem ./cmd/shmem
-	go build -ldflags "$(LDFLAGS)" -o bin/shmem-mcp ./cmd/shmem-mcp
+	go build -tags $(TAGS) -ldflags "$(LDFLAGS)" -o bin/shmem ./cmd/shmem
+	go build -tags $(TAGS) -ldflags "$(LDFLAGS)" -o bin/shmem-mcp ./cmd/shmem-mcp
 
 # Run all tests (docs first: cli, cmd/shmem and docs go:embed docs/dist,
 # which is generated and gitignored, so a fresh clone has nothing to embed)
 test: docs
-	go test ./...
+	go test -tags $(TAGS) ./...
 
 # Run tests with verbose output
 test-v: docs
-	go test -v ./...
+	go test -tags $(TAGS) -v ./...
 
 # Clean build artifacts
 clean:
@@ -28,12 +34,14 @@ clean:
 
 # Install binaries to $GOPATH/bin
 install: docs
-	go install ./cmd/shmem
-	go install ./cmd/shmem-mcp
+	go install -tags $(TAGS) ./cmd/shmem
+	go install -tags $(TAGS) ./cmd/shmem-mcp
 
-# GoReleaser snapshot (local build, no publish)
+# GoReleaser snapshot (local build, no publish). Run it on a Mac: the darwin
+# targets need Apple's SDK, and zig (installed into .zig) cross-compiles the
+# Linux and Windows ones.
 snapshot: docs
-	goreleaser build --snapshot --clean
+	ZIG="$$(bash scripts/install-zig.sh .zig)/zig" goreleaser build --snapshot --clean
 
 # Format all Go code (CI gates on gofmt — run before committing)
 fmt:
@@ -41,7 +49,7 @@ fmt:
 
 # Static checks CI runs (vet needs docs/dist for the go:embed packages)
 vet: docs
-	go vet ./...
+	go vet -tags $(TAGS) ./...
 
 # Tidy dependencies
 tidy:

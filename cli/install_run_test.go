@@ -139,9 +139,9 @@ func TestInstall_ForUnknownHost(t *testing.T) {
 	}
 }
 
-// fakeOllama serves an Ollama tag list with qwen2.5:1.5b pulled and
+// fakeOllamaTags serves an Ollama tag list with qwen2.5:1.5b pulled and
 // points SHMEM_OLLAMA_URL at it.
-func fakeOllama(t *testing.T) {
+func fakeOllamaTags(t *testing.T) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5:1.5b"}]}`))
@@ -152,7 +152,7 @@ func fakeOllama(t *testing.T) {
 
 func TestInstall_OllamaAsTheOnlyOptionWarns(t *testing.T) {
 	installSandbox(t)
-	fakeOllama(t)
+	fakeOllamaTags(t)
 
 	out := runInstallCaptured(t, installOpts{noImport: true})
 	for _, want := range []string{"answers via Ollama (qwen2.5:1.5b)", "Local models answer slowly"} {
@@ -164,7 +164,7 @@ func TestInstall_OllamaAsTheOnlyOptionWarns(t *testing.T) {
 
 func TestInstall_PrefersAgentSignInOverOllama(t *testing.T) {
 	_, _, binDir := installSandbox(t)
-	fakeOllama(t)
+	fakeOllamaTags(t)
 	claude := "#!/bin/sh\n[ \"$1\" = auth ] && echo '{\"loggedIn\":true}'\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(claude), 0o755); err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestInstall_PrefersAgentSignInOverOllama(t *testing.T) {
 
 func TestInstall_RemoteBeatsOllama(t *testing.T) {
 	installSandbox(t)
-	fakeOllama(t)
+	fakeOllamaTags(t)
 	if err := remotes.Add("origin", "https://127.0.0.1:1/mcp", "tok"); err != nil {
 		t.Fatal(err)
 	}

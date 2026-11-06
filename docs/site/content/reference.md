@@ -832,6 +832,10 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `delete_project` | Permanently delete every fact tagged with the project from your data (irreversible). A deleted fact that is also in another of your shared projects is retracted from it first |
 | `rename_project` | Rename a project tag — UPDATEs every matching fact in your data |
 | `project_info` | Show fact count and sharing info for one of your projects |
+| `get_share_rules` | Read your share rules as text, with a version for editing |
+| `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
+| `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
+| `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `share_status`, `scan_shares` and the rest) work on your account's sharing workspace on the server |
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.
 
@@ -955,11 +959,13 @@ shmem-mcp --transport streamable-http --port 8705
 
 - A caller's first login creates an account in `auth.db` under the server root: the account id is the email, and a new data root is made under `users/`. Roots never move and are never shared between accounts. If the email is already an account id in `keys.json`, the login is bound to that account and its root instead, so existing users keep their memory when they start signing in. A login that matches an account it can't adopt (ids differing only in case, or one already bound) is refused until the operator binds it. Only emails the provider marks verified (`email_verified`, in the token or from userinfo) are accepted. The binding is recorded in `auth.db`, so removing the key from `keys.json` afterwards doesn't end that person's sign-in access; offboard them at the provider.
 - `SHMEM_SERVER_DOMAIN` is the server's public host. MCP clients are given `https://<host>/mcp`, and a token is accepted only if it was issued for that URL (its `aud`), so tokens the same provider issues for other applications are refused.
+- `SHMEM_OAUTH_ALLOWED_DOMAINS` (e.g. `example.com,example.org`) limits sign-in to verified emails at those domains. Set it whenever the provider can vouch for people the server isn't meant for: one shared by several organizations, or one with open sign-up. Matching is exact, so list subdomains separately; wildcards aren't accepted, except `*` on its own, which allows any domain explicitly (the same as unset, for builds that require the variable). A value that names no domain stops the server at startup rather than lifting the limit, and the startup log shows the domains in force. It applies to OIDC sign-in only; `keys.json` accounts are unaffected.
 - `keys.json` keeps working alongside OIDC, and is tried first.
 - **Moving `keys.json` users to sign-in.** `shmem-mcp accounts` lists every account and how it will sign in. An account whose id is its owner's email is adopted at that person's first sign-in, keeping its root. Any other account needs binding first: `shmem-mcp accounts bind <email> <account>` makes the first sign-in with that email use the existing account and its memory, instead of creating a new, empty one. Run it as the server's user, with the same `SHMEM_ROOT`; it is safe while the server runs.
 - The CLI's OAuth client needs no registration: unless the server says otherwise, its client ID is the URL of a client metadata document this server publishes at `/oauth/shmem-cli.json`, which the provider fetches. `shmem login` signs in through the browser with a loopback redirect, and stays signed in by refreshing. `/auth/cli` tells the CLI which client ID to use and where to log out; `POST /auth/logout` asks the identity provider to end the caller's session, where it can.
 - Unauthenticated requests get a 401 whose `WWW-Authenticate` header points at the Protected Resource Metadata (RFC 9728), served without auth at `/.well-known/oauth-protected-resource` and its path-suffixed form (`.../oauth-protected-resource/mcp`). A reverse proxy in front of `shmem-mcp` must pass those, `/oauth/shmem-cli.json`, `/auth/cli` and `/auth/logout` through without adding auth of its own.
-- Identity providers that depart from these standards are adapted by an `oidcauth.Provider` (accepted tokens, the CLI's client ID, ending sessions), set by a build of `shmem-mcp` that wraps `servermain.Main`. The standard build follows the standards.
+- A request whose token the server can't verify, because its account database or the identity provider's userinfo endpoint is unreachable, times out, or answers 5xx or 429, gets a 503 with `Retry-After` and no `WWW-Authenticate` challenge, so clients don't send the user to sign in again. The cause is in the server log (`auth: could not verify a token: ...`), not the response. Signatures are checked against the provider's signing keys, which the server caches; a token signed with a key it can't fetch, or any OIDC token when the provider was unreachable at startup, is still answered 401.
+- Identity providers that depart from these standards are adapted by an `oidcauth.Provider` (accepted tokens, the CLI's client ID, ending sessions, and optionally refusing tokens by their claims, such as the organization signed in to), set by a build of `shmem-mcp` that wraps `servermain.Main`. The standard build follows the standards.
 
 Client side (`.mcp.json`):
 
@@ -994,8 +1000,8 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `GEMINI_CLI_HOME` | Parent of Gemini CLI's `.gemini` config directory (Gemini CLI's own variable). `shmem install` writes hooks to `$GEMINI_CLI_HOME/.gemini/settings.json`. | home directory |
 | `SHMEM_DB_PATH` | Explicit DB path (advanced, overrides project system) | — |
 | `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
-| `SHMEM_EMBED_MODEL` | Enable the opt-in dense-embedding index by naming an embedding model (e.g. `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. Off by default — keyword + temporal indexes are the zero-config default. | — |
-| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `ollama` or `openai`. Set this when your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …) — without it the embedder falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` and embeddings stay disabled on those providers. `shmem admin status` reports the embedding index state on its `Embeds:` line. | falls back to `SHMEM_QA_PROVIDER`, then `SHMEM_LLM_PROVIDER`, then `ollama` |
+| `SHMEM_EMBED_MODEL` | Enable the opt-in dense-embedding index by naming an embedding model (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. Off by default — keyword + temporal indexes are the zero-config default. | — |
+| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `potion` (in-process, no API key, model downloaded once on first use; recommended), `ollama`, or `openai`. Set this when your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …) — without it the embedder falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` and embeddings stay disabled on those providers. `shmem admin status` reports the embedding index state on its `Embeds:` line. | falls back to `SHMEM_QA_PROVIDER`, then `SHMEM_LLM_PROVIDER`, then `ollama` |
 
 **Project resolution order** (used by all CLI commands and hooks):
 
@@ -1014,6 +1020,8 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_LLM_MODEL` | Routing model | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
 | `SHMEM_QA_PROVIDER` | Provider for `ask_memory` synthesis. `claude-cli` / `codex-cli` answer through a signed-in Claude Code (`claude -p`, Haiku unless `SHMEM_QA_MODEL` says otherwise) or Codex (`codex exec`) — no API key, but each answer uses the agent plan. If unset, falls back to `SHMEM_LLM_PROVIDER`, then auto-detects from available API keys (anthropic > openai > gemini > openrouter). With none, `ask` adopts what `shmem install` would pick (an agent CLI sign-in, then a configured remote's QA, then a running Ollama) or fails with setup instructions. `shmem install` writes this so the resolved value is visible at the `.env` layer rather than only at runtime. | auto-detect |
 | `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`, or the `eu.`/`apac.` prefix in those partitions) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 4.5 profile for your region. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
+| `SHMEM_SCAN_PROVIDER` | Provider for share scans and distillation (the share-rules evaluation behind nominations, and on a server the background scans it runs for every account with sharing on). If unset, the QA provider. | QA provider |
+| `SHMEM_SCAN_MODEL` | Model for share scans and distillation, e.g. a cheaper model for a server's background scans. If unset, the QA model; when `SHMEM_SCAN_PROVIDER` names a different provider than QA, that provider's default instead. | QA model |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
 | `SHMEM_AWS_REGION` | AWS region for the `bedrock` provider. Falls back to the AWS chain (`AWS_REGION` / profile region) if unset. | — |
 | `SHMEM_AWS_AUTH_REFRESH` | Command run once before each Bedrock client build to refresh AWS credentials (e.g. an `aws sso login` wrapper). Runs per invocation — keep it fast and non-interactive. | — |
@@ -1045,6 +1053,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports, every caller getting `SHMEM_CALLER_USER`'s identity. Use a one-entry `keys.json` | — |
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
+| `SHMEM_OAUTH_ALLOWED_DOMAINS` | Comma-separated email domains allowed to sign in over OIDC; unset or `*` allows any verified email the issuer vouches for | — |
 
 ### Incognito mode
 
@@ -1110,6 +1119,8 @@ The check is also suppressed when:
 - running under CI
 - the binary is a development build (`shmem --version` shows `dev`)
 - the command is `init`, `install`, `hook`, `docs`, `version`, `help`, or `upgrade`
+
+The same switches apply to `shmem-mcp` running over HTTP: its `/v1/ping` endpoint answers heartbeats with the latest release, which it looks up on the GitHub Releases API at most once an hour. With `SHMEM_NO_UPDATE_CHECK` set or telemetry off, the server makes no such lookup and answers without a version.
 
 When stderr is a terminal, a behind binary gets the full notice. When it is a pipe — which is every agent-mediated invocation — a single compact line is printed instead, at most once per 24 hours, so an agent driving shmem learns an upgrade exists without scripts drowning in repeats.
 

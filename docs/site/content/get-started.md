@@ -77,6 +77,8 @@ shmem upgrade --version v0.2.13   # pin a specific version
 
 `shmem upgrade` fetches the latest release and replaces the running binaries in place. Works the same on every platform shmem supports. The once-per-day update-check nag points at this command directly.
 
+Agents already connected to shmem don't need a restart: on macOS and Linux, each running `shmem-mcp` switches to the new binary at its next request, keeping the agent's session.
+
 ### Migrating from Homebrew
 
 Homebrew support is deprecated. If you installed via `brew install second-moment-ai/tap/shmem`:
@@ -165,7 +167,7 @@ Short aliases (`claude`, `codex`, `gemini`) are accepted everywhere a host name 
 
 Restart Claude Code (or your MCP client) after `init` so it picks up the new config.
 
-**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically; if the project has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts). See [Projects](../projects/) for the full model.
+**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
 
 ### What `shmem init` does
 
@@ -573,7 +575,7 @@ Hooks capture entire conversations, which may include API keys, passwords, or ot
 
 Credentials are the most important use, but not the only one — `.shmemignore` is also how you keep repetitive noise out of the store in the first place. See [capture hygiene](#capture-hygiene) below.
 
-**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for the credential shapes we've actually seen leak: Anthropic, OpenAI (modern + classic), Google/Gemini, AWS access key IDs, GitHub tokens, and shmem bearer tokens. Edit the file freely — shmem won't overwrite your customizations on re-init.
+**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init.
 
 Regenerate or audit at any time:
 
@@ -611,6 +613,7 @@ d/-----BEGIN CERTIFICATE/
 
 - Lines starting with `#` and blank lines are ignored
 - Rules are applied in order; drop rules short-circuit — if a drop matches, the fact is rejected immediately
+- A drop rule only sees what earlier rules left. The defaults replace private key blocks with `[REDACTED-PRIVATE-KEY]`, so to drop those facts instead, put `d/BEGIN.*PRIVATE KEY/` above the defaults in the global file, or in the per-project file, which runs first
 
 ### Capture hygiene
 

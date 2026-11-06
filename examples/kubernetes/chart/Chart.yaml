@@ -1,0 +1,21 @@
+apiVersion: v2
+name: shmem
+description: |
+  Self-hosted shmem team memory server. Single-instance by design: the fact
+  store is SQLite on a single ReadWriteOnce volume with one writer.
+type: application
+
+# Chart version. This is a reference chart kept in the shmem repo as an
+# example; it is not published to a chart repository and carries no
+# compatibility guarantee across shmem releases.
+version: 0.1.0
+
+# Default shmem version deployed. Override with image.tag.
+appVersion: "0.3.18"
+
+keywords:
+  - shmem
+  - memory
+  - mcp
+
+home: https://shmem.secondmoment.ai/docs/

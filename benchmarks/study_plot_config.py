@@ -16,7 +16,7 @@ card on 2026-09-14; the open-weight models are quoted at OpenRouter's rate
 because this run served all of them through OpenRouter (see PROVIDER).
 """
 
-RESULTS_DIR = "results/study_2026_09_refresh"
+RESULTS_DIR = "results/study_2026_10_rejudge"
 
 # input $/M tokens, verified 2026-09-14
 PRICING = {
@@ -107,7 +107,9 @@ def get_color(model_name):
 def pareto_frontier(models, x_key, higher_is_better_y="accuracy"):
     """Models no other model beats on BOTH axes (lower x, higher y)."""
     out, best = [], -1
-    for m in sorted(models, key=lambda m: m[x_key]):
+    # Best-first within a tie on x, so a model is never on the frontier when
+    # another at the same price or latency beats it.
+    for m in sorted(models, key=lambda m: (m[x_key], -m[higher_is_better_y])):
         if m[higher_is_better_y] > best:
             out.append(m)
             best = m[higher_is_better_y]

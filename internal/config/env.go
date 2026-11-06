@@ -106,7 +106,9 @@ func LoadShmemEnv() {
 			fmt.Fprintf(os.Stderr, "shmem: warning: found %s — did you mean %s? The config file must be named .env (with a leading dot).\n",
 				filepath.Join(root, "env"), filepath.Join(root, ".env"))
 		}
-		if err := loadEnvFile(filepath.Join(root, ".env"), skipLegacyCallerAgent); err != nil {
+		path := filepath.Join(root, ".env")
+		RecordRead(path)
+		if err := loadEnvFile(path, skipLegacyCallerAgent); err != nil {
 			fmt.Fprintf(os.Stderr, "shmem: warning: %v\n", err)
 		}
 	})

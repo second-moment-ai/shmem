@@ -29,6 +29,12 @@ type Preview struct {
 // publish. It reuses the same resolution as sharing (distilled fact when
 // present, else the source span) so the preview is exactly what ships.
 func PreviewNomination(root, dbPath, nomID, actorUser, actorAgent string) (Preview, error) {
+	return PreviewNominationWith(sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}, nomID)
+}
+
+// PreviewNominationWith is PreviewNomination for the workspace pub names.
+func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error) {
+	root := pub.Root
 	ib, err := Open(root)
 	if err != nil {
 		return Preview{}, err
@@ -43,7 +49,6 @@ func PreviewNomination(root, dbPath, nomID, actorUser, actorAgent string) (Previ
 	if it.DistilledID != "" {
 		ids = []string{it.DistilledID}
 	}
-	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}
 	facts, err := pub.LoadFacts(ids)
 	if err != nil {
 		return Preview{}, fmt.Errorf("loading nomination content: %w", err)
