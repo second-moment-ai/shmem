@@ -69,7 +69,8 @@ type ollamaRequest struct {
 
 // ollamaResponse is the JSON response from /api/generate.
 type ollamaResponse struct {
-	Response string `json:"response"`
+	Response   string `json:"response"`
+	DoneReason string `json:"done_reason,omitempty"`
 }
 
 // checkHealth does a fast connectivity check on first use.
@@ -161,7 +162,14 @@ func (o *OllamaLLM) call(prompt string, jsonMode bool) (string, error) {
 			return "", fmt.Errorf("unmarshal ollama response: %w", err)
 		}
 
-		return strings.TrimSpace(result.Response), nil
+		text := strings.TrimSpace(result.Response)
+		// "length" means generation hit num_predict or the context limit
+		// before the model finished. shmem sends no num_predict, so the
+		// budget is the server's or the model's own.
+		if result.DoneReason == "length" {
+			return "", newTruncatedError(o.identity(), 0, result.DoneReason, text)
+		}
+		return text, nil
 	}
 	return "", fmt.Errorf("ollama API call failed after %d attempts: %w", o.MaxRetries, lastErr)
 }

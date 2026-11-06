@@ -147,6 +147,7 @@ type geminiResponse struct {
 				Text string `json:"text"`
 			} `json:"parts"`
 		} `json:"content"`
+		FinishReason string `json:"finishReason"`
 	} `json:"candidates"`
 	Error *struct {
 		Message string `json:"message"`
@@ -235,16 +236,25 @@ func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
 			return "", httpProviderError(g.identity(), resp.StatusCode, result.Error.Message, diagURL)
 		}
 
-		if len(result.Candidates) == 0 ||
-			len(result.Candidates[0].Content.Parts) == 0 {
+		if len(result.Candidates) == 0 {
 			return "", nil
 		}
 
-		text := strings.TrimSpace(result.Candidates[0].Content.Parts[0].Text)
+		text := ""
+		if parts := result.Candidates[0].Content.Parts; len(parts) > 0 {
+			text = strings.TrimSpace(parts[0].Text)
+		}
 
 		// Strip thinking blocks (some Gemini models use them)
 		if idx := strings.Index(text, "</think>"); idx >= 0 {
 			text = strings.TrimSpace(text[idx+len("</think>"):])
+		}
+
+		// Thinking counts against maxOutputTokens here too, so a cut-off
+		// answer (or none at all, when thinking used the whole budget) is
+		// an error rather than a complete-looking or empty one.
+		if fr := result.Candidates[0].FinishReason; fr == "MAX_TOKENS" {
+			return "", newTruncatedError(g.identity(), g.MaxTokens, fr, text)
 		}
 
 		return text, nil

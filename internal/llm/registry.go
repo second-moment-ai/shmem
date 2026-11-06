@@ -3,6 +3,7 @@ package llm
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -216,9 +217,26 @@ func NewQALLMFromEnv() (LLM, error) {
 		Provider:  resolved,
 		Model:     model,
 		BaseURL:   llmBaseURL(),
-		MaxTokens: DefaultQAMaxTokens,
+		MaxTokens: QAMaxTokens(),
 		Role:      RoleQA,
 	})
+}
+
+// QAMaxTokens returns the QA slot's output-token budget:
+// SHMEM_QA_MAX_TOKENS when it is a positive integer, else
+// DefaultQAMaxTokens. An invalid value warns and falls back rather than
+// failing every read over a typo.
+func QAMaxTokens() int {
+	v := strings.TrimSpace(os.Getenv(EnvQAMaxTokens))
+	if v == "" {
+		return DefaultQAMaxTokens
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		warn.Warnf("config", "%s=%q is not a positive integer; using the default %d", EnvQAMaxTokens, v, DefaultQAMaxTokens)
+		return DefaultQAMaxTokens
+	}
+	return n
 }
 
 // providerSource describes how a provider value was resolved. The string is

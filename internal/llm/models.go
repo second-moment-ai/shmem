@@ -94,9 +94,19 @@ const (
 
 // MaxTokens defaults for the two LLM roles. The routing LLM runs short
 // structured prompts (classify / extract / score) where 512 output
-// tokens is more than enough. The QA LLM runs synthesis prompts that
-// occasionally produce paragraph-length answers, so it gets headroom.
+// tokens is more than enough.
+//
+// The QA LLM runs synthesis and distillation prompts whose answers are a
+// few paragraphs at most, but on models that think before answering
+// (always, for the newest Claude models) the thinking draws on the same
+// budget. At 2048 those models regularly ran out mid-answer. 8192 leaves
+// room for both, and it is the largest value every Claude model accepts
+// on a non-streaming request: the Anthropic SDK refuses larger budgets
+// for the Opus 4 / 4.1 models without streaming, and for every model
+// above ~21K. Callers pay only for tokens actually generated, so a larger
+// ceiling costs nothing on answers that finish early. SHMEM_QA_MAX_TOKENS
+// overrides it.
 const (
 	DefaultRoutingMaxTokens = 512
-	DefaultQAMaxTokens      = 2048
+	DefaultQAMaxTokens      = 8192
 )

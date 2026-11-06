@@ -765,7 +765,8 @@ func TestLoCoMoBenchmark(t *testing.T) {
 			prompt := qa.BuildPrompt(w.query.Query, context, questionType, w.convToday, true)
 
 			qaStart := time.Now()
-			rawResponse, err := qaLLM.Generate(prompt)
+			// A cut-off answer is a model outcome: score what the model wrote.
+			rawResponse, err := llm.AcceptTruncated(qaLLM.Generate(prompt))
 			qaLatency := float64(time.Since(qaStart).Microseconds()) / 1000.0
 
 			var generated string

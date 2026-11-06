@@ -47,7 +47,8 @@ func (a *AnthropicLLM) identity() providerIdentity {
 }
 
 // NewAnthropicLLM creates a new AnthropicLLM client.
-// model defaults to "claude-haiku-4-5-20251001". maxTokens defaults to 512.
+// model defaults to "claude-haiku-4-5-20251001". maxTokens defaults to
+// DefaultRoutingMaxTokens.
 // Reads API key from SHMEM_ANTHROPIC_KEY first, then falls back to ANTHROPIC_API_KEY.
 func NewAnthropicLLM(model string, maxTokens int) (*AnthropicLLM, error) {
 	if model == "" {
@@ -125,7 +126,17 @@ func (a *AnthropicLLM) call(prompt string, _ bool) (string, error) {
 			return "", fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
 		}
 
-		return strings.TrimSpace(FirstTextBlock(msg.Content)), nil
+		text := strings.TrimSpace(FirstTextBlock(msg.Content))
+		// A response cut off at the output limit is the start of an answer,
+		// not an answer. Thinking counts against the same budget, so a
+		// model that always thinks can stop mid-sentence (or before any
+		// text) well under what the answer alone would need. Not retried:
+		// the same request hits the same limit.
+		switch msg.StopReason {
+		case anthropic.StopReasonMaxTokens, anthropic.StopReasonModelContextWindowExceeded:
+			return "", newTruncatedError(a.identity(), a.MaxTokens, string(msg.StopReason), text)
+		}
+		return text, nil
 	}
 	return "", fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
 }

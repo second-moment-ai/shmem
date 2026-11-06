@@ -167,10 +167,12 @@ type openaiResponse struct {
 // unless they fail that way.
 const reasoningRetryTokens = 16384
 
-// ErrOutputBudgetExhausted is returned when a model used its whole output
-// budget, including the larger retry, without producing an answer. It is a
-// model outcome, not an infrastructure failure: callers that score answers
-// should score it as an empty answer rather than drop the question.
+// ErrOutputBudgetExhausted is matched when a model used its whole output
+// budget (for OpenAI-compatible providers, including the larger retry)
+// without producing any answer text. The error returned is a
+// *TruncatedError with an empty Partial. It is a model outcome, not an
+// infrastructure failure: callers that score answers should score it as an
+// empty answer rather than drop the question.
 var ErrOutputBudgetExhausted = errors.New("output budget exhausted without an answer")
 
 // call makes a single request to the OpenAI-compatible API with retry logic.
@@ -296,13 +298,14 @@ func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (str
 		// A reasoning model can spend the whole output budget thinking and
 		// return no answer. Retry once with a larger budget; if that is not
 		// enough either, say so rather than pass "" on as an answer, which
-		// reads as "memory has nothing".
-		if text == "" && atLimit {
-			if maxTokens < reasoningRetryTokens {
+		// reads as "memory has nothing". A non-empty answer cut off at the
+		// limit is an error too: it is the start of an answer, not one.
+		// The error matches ErrOutputBudgetExhausted when it carries no text.
+		if atLimit {
+			if text == "" && maxTokens < reasoningRetryTokens {
 				return o.callBudget(prompt, jsonMode, reasoningRetryTokens)
 			}
-			return "", fmt.Errorf("%s model %s used its whole %d-token output budget (a reasoning model can spend it all on reasoning): %w",
-				o.identity().provider, o.Model, maxTokens, ErrOutputBudgetExhausted)
+			return "", newTruncatedError(o.identity(), maxTokens, "length", text)
 		}
 
 		return text, nil

@@ -69,7 +69,7 @@ Items:
 %s
 Theme:`, numbered.String())
 
-	result, err := b.Call(prompt, false)
+	result, err := b.callLenient(prompt, false)
 	if err != nil {
 		return "", err
 	}
@@ -105,7 +105,7 @@ Categories:
 %s
 Best match:`, q, numbered.String())
 
-	response, err := b.Call(prompt, false)
+	response, err := b.callLenient(prompt, false)
 	if err != nil {
 		return 0, err
 	}
@@ -135,7 +135,7 @@ Summaries:
 Which summary/summaries could help answer this query? Return ALL relevant indices.
 If unsure, return all indices. Return comma-separated numbers ONLY:`, query, numbered.String())
 
-	response, err := b.Call(prompt, false)
+	response, err := b.callLenient(prompt, false)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +188,17 @@ JSON:`, numGroups, numbered.String())
 	return data.Groups, nil
 }
 
-// Generate produces free-form text from a prompt.
+// callLenient is Call for the structured helpers above, whose output is a
+// short phrase or a list of indices that the caller parses and bounds-checks
+// anyway. A truncated response there is still usable (a clipped phrase, the
+// indices that did arrive), so the partial text is kept, as it always was.
+// Generate stays strict: its output is shown to people or stored.
+func (b *BaseLLM) callLenient(prompt string, jsonMode bool) (string, error) {
+	return AcceptTruncated(b.Call(prompt, jsonMode))
+}
+
+// Generate produces free-form text from a prompt. A response cut off at the
+// output limit returns a *TruncatedError (errors.Is(err, ErrTruncated)).
 func (b *BaseLLM) Generate(prompt string) (string, error) {
 	return b.Call(prompt, false)
 }

@@ -293,6 +293,8 @@ func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 	if errors.Is(err, llm.ErrOutputBudgetExhausted) {
 		return "", latencyMs, nil
 	}
+	// A cut-off answer is a model outcome too: score what the model wrote.
+	rawResponse, err = llm.AcceptTruncated(rawResponse, err)
 	if err != nil {
 		return "", latencyMs, fmt.Errorf("QA call: %w", err)
 	}
@@ -434,7 +436,7 @@ func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
 	prompt := buildJudgePrompt(question, generated, groundTruth, lmeType)
 
 	start := time.Now()
-	response, err := judgeLLM.Generate(prompt)
+	response, err := llm.AcceptTruncated(judgeLLM.Generate(prompt))
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
 
 	if err != nil {

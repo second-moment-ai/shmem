@@ -7,6 +7,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -1225,6 +1226,12 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	result, err := pipeline.Ask(question, 50, buildFilter(wantProject), askOpts...)
 	if err != nil {
 		status = "llm_unavailable"
+		if errors.Is(err, llm.ErrTruncated) {
+			// The LLM was reachable and answered; it ran out of output
+			// budget. The error carries its own remediation, and the
+			// "is it configured?" hint below would point the wrong way.
+			return "", fmt.Errorf("ask_memory failed: %w", err)
+		}
 		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
 	}
 
