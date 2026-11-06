@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -332,9 +334,31 @@ func getQALLM(fallback llm.LLM) llm.LLM {
 	l, err := llm.NewQALLMFromEnv()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: QA LLM unavailable (%v), using routing LLM\n", err)
-		return fallback
+		l = fallback
+	}
+	if llm.IsLocal(l) {
+		noteLocalQA(os.Stderr, time.Now())
 	}
 	return l
+}
+
+// localQANoteInterval is how often `shmem ask` repeats the local-model
+// note: often enough that someone getting poor answers connects them to
+// the model, rarely enough not to nag someone who chose it on purpose.
+const localQANoteInterval = 24 * time.Hour
+
+// noteLocalQA prints the local-model note unless it was shown in the
+// last localQANoteInterval. A marker file's mtime records the last
+// showing.
+func noteLocalQA(w io.Writer, now time.Time) {
+	marker := filepath.Join(filepath.Dir(config.EnvFilePath()), ".local-qa-noted")
+	if fi, err := os.Stat(marker); err == nil && now.Sub(fi.ModTime()) < localQANoteInterval {
+		return
+	}
+	fmt.Fprintf(w, "note: %s. %s\n\n", llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
+	if err := os.WriteFile(marker, nil, 0o600); err == nil {
+		_ = os.Chtimes(marker, now, now)
+	}
 }
 
 // getScanLLM returns the LLM share scans and distillation run on
