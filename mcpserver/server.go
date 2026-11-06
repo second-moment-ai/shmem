@@ -1671,6 +1671,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// root for an authenticated caller.
 	registerSharingTools(server, l)
 	registerShareRulesTools(server)
+	registerShareUpdatesTool(server)
 
 	// session_digest — remote-only capture tool. A local stdio server's
 	// session is captured by hooks; a remote MCP client has none, so it

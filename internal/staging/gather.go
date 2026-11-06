@@ -28,6 +28,11 @@ func GatherFacts(dbPath string, since time.Time, limit int, project, selfUser st
 	if err != nil {
 		return nil, err
 	}
+	return ownActivity(facts, selfUser), nil
+}
+
+// ownActivity keeps the facts that are selfUser's own session activity.
+func ownActivity(facts []types.Fact, selfUser string) []types.Fact {
 	out := facts[:0]
 	for _, f := range facts {
 		if f.Metadata["kind"] == "share-event" {
@@ -48,7 +53,49 @@ func GatherFacts(dbPath string, since time.Time, limit int, project, selfUser st
 		}
 		out = append(out, f)
 	}
-	return out, nil
+	return out
+}
+
+// lateGrace is how long before the last scan a fact may be stamped and
+// still be evaluated, when it arrives after that scan: facts captured
+// offline reach the store (a server, above all) when their client next
+// connects. Older arrivals, such as a history import or a new client's
+// first push of its backlog, are left out: they are not new work.
+const lateGrace = 7 * 24 * time.Hour
+
+// gatherWindow is the next scan's facts, by arrival: what the store
+// received since the last scan, stamped no earlier than the floor (24h
+// back on a first scan, lateGrace before the last scan after that).
+// next is the state to record once the window has been evaluated.
+func gatherWindow(root, dbPath string, limit int, project, selfUser string) (facts []types.Fact, next refreshState, err error) {
+	st := loadScanState(root)
+	now := time.Now()
+	floor := now.Add(-24 * time.Hour)
+	switch {
+	case !st.LastEval.IsZero() && !st.ByArrival:
+		// A state from before the arrival cursor: resume by fact time,
+		// as that state was written, then record the cursor.
+		floor = st.LastEval
+	case !st.LastEval.IsZero():
+		floor = st.LastEval.Add(-lateGrace)
+	}
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return nil, st, err
+	}
+	defer memDB.Close()
+	// Rows received since the last scan are read too: a fact can take a
+	// rowid at or below the cursor when the store's newest row was
+	// deleted first, and the scan's dedup absorbs a re-read.
+	var receivedSince time.Time
+	if st.ByArrival {
+		receivedSince = st.LastEval
+	}
+	raw, seq, err := memDB.Store.FactsReceivedAfter(st.Seq, receivedSince, floor, limit, project)
+	if err != nil {
+		return nil, st, err
+	}
+	return ownActivity(raw, selfUser), refreshState{LastEval: now, Seq: seq, ByArrival: true}, nil
 }
 
 // --- Agent delivery cursor ---
@@ -124,4 +171,15 @@ func DeltaSince(root string, t time.Time) (Delta, error) {
 		}
 	}
 	return d, nil
+}
+
+// skipArrived records a scan that evaluated nothing: the cursor moves
+// past every fact that has arrived.
+func skipArrived(root, dbPath string) {
+	st := refreshState{LastEval: time.Now(), ByArrival: true}
+	if memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil); err == nil {
+		st.Seq, _ = memDB.Store.LastReceived()
+		memDB.Close()
+	}
+	saveScanState(root, st)
 }

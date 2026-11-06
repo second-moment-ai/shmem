@@ -221,6 +221,52 @@ func NewQALLMFromEnv() (LLM, error) {
 	})
 }
 
+// The scan role is share scans and distillation: the share-rules
+// evaluation behind nominations, run after sessions and, on a server,
+// for every account that has turned sharing on. It inherits the QA
+// provider and model; SHMEM_SCAN_PROVIDER / SHMEM_SCAN_MODEL set it
+// apart, e.g. a cheaper model for a server's background scans.
+var (
+	ScanProviderChain = append([]string{"SHMEM_SCAN_PROVIDER"}, QAProviderChain...)
+	ScanModelChain    = append([]string{"SHMEM_SCAN_MODEL"}, QAModelChain...)
+)
+
+// ScanModel resolves the scan model and the variable it came from.
+// A SHMEM_SCAN_PROVIDER other than the QA provider does not inherit the
+// QA model, which names a model of another provider: without
+// SHMEM_SCAN_MODEL it gets that provider's default, and model is "".
+func ScanModel() (model, from string) {
+	if v := os.Getenv("SHMEM_SCAN_MODEL"); v != "" {
+		return v, "SHMEM_SCAN_MODEL"
+	}
+	if sp := os.Getenv("SHMEM_SCAN_PROVIDER"); sp != "" {
+		qp, _ := FirstEnv(QAProviderChain...)
+		if resolved, _ := resolveProvider(qp); !strings.EqualFold(sp, resolved) {
+			return "", "SHMEM_SCAN_MODEL"
+		}
+	}
+	return FirstEnv(QAModelChain...)
+}
+
+// NewScanLLMFromEnv creates the scan LLM: SHMEM_SCAN_PROVIDER /
+// SHMEM_SCAN_MODEL, else the QA provider and model.
+func NewScanLLMFromEnv() (LLM, error) {
+	provider, providerVar := FirstEnv(ScanProviderChain...)
+	if provider == "" {
+		_, providerVar = FirstEnv(QAProviderChain...) // inherited: point at the QA setting
+	}
+	resolved, source := resolveProvider(provider)
+	announceProvider("scan", providerVar, resolved, source)
+	model, _ := ScanModel()
+	return NewLLM(ProviderConfig{
+		Provider:  resolved,
+		Model:     model,
+		BaseURL:   llmBaseURL(),
+		MaxTokens: DefaultQAMaxTokens,
+		Role:      RoleQA,
+	})
+}
+
 // providerSource describes how a provider value was resolved. The string is
 // part of warning messages — keep them user-readable.
 type providerSource string

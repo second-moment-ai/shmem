@@ -48,7 +48,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
 			}, nil, nil
 		},
 	)
@@ -90,7 +90,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			// notice line when nominations are waiting.
 			maybeBackgroundScan(scope, l, identity.Agent)
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, false)}},
 			}, nil, nil
 		},
 	)
@@ -145,7 +145,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
 			}, nil, nil
 		},
 	)
@@ -194,6 +194,9 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			out, err := AddMemoryBatch(l, scope, input.Facts, callerFromRequest(request))
 			if err != nil {
 				return nil, nil, err
+			}
+			if out.Stored > 0 {
+				sweeps.markDirty(scope)
 			}
 			return &mcp.CallToolResult{
 				StructuredContent: out,

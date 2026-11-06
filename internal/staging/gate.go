@@ -80,6 +80,19 @@ func SetAccountSharing(root string, enabled bool) error {
 	return os.Rename(tmp, accountSharingPath(root))
 }
 
+// InCooldown reports whether the last scan of the workspace at root is
+// more recent than the cooldown (SHMEM_SCAN_COOLDOWN, default 30m).
+func InCooldown(root string) bool {
+	cooldown := scanDefaultCooldown
+	if v := os.Getenv("SHMEM_SCAN_COOLDOWN"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			cooldown = d
+		}
+	}
+	last := LastEval(root)
+	return !last.IsZero() && time.Since(last) < cooldown
+}
+
 // Ambient scan tunables.
 const (
 	scanDefaultMinFacts = 15
@@ -100,14 +113,15 @@ func ShouldScan(root, dbPath, selfUser string) bool {
 		return false
 	}
 
-	last := LastEval(root)
-	cooldown := scanDefaultCooldown
-	if v := os.Getenv("SHMEM_SCAN_COOLDOWN"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			cooldown = d
-		}
-	}
-	if !last.IsZero() && time.Since(last) < cooldown {
+	return ScanDue(root, dbPath, selfUser, false)
+}
+
+// ScanDue is ShouldScan's cooldown and new-facts test without the
+// switches: the cooldown has elapsed and the window holds enough new
+// capture-plane facts. flush waives the minimum, for a window that has
+// waited long enough: any new fact makes it due.
+func ScanDue(root, dbPath, selfUser string, flush bool) bool {
+	if InCooldown(root) {
 		return false
 	}
 
@@ -117,16 +131,15 @@ func ShouldScan(root, dbPath, selfUser string) bool {
 			minFacts = n
 		}
 	}
-	since := last
-	if since.IsZero() {
-		since = time.Now().Add(-4 * time.Hour)
-	}
 	// Probe the same window the scan evaluates, not just minFacts of raw
-	// rows: GatherFacts drops derived kinds (share-events, distilled
+	// rows: the window drops derived kinds (share-events, distilled
 	// outputs) and foreign replicas, so capping the fetch at minFacts
 	// would let a handful of filtered rows in the earliest-N window push
 	// the qualifying count below the threshold and suppress the scan even
 	// when plenty of new facts exist just past the cap.
-	facts, err := GatherFacts(dbPath, since, scanWindow, "", selfUser)
-	return err == nil && len(facts) >= minFacts
+	facts, _, err := gatherWindow(root, dbPath, scanWindow, "", selfUser)
+	if err != nil || len(facts) == 0 {
+		return false
+	}
+	return flush || len(facts) >= minFacts
 }

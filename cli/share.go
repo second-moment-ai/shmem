@@ -280,7 +280,7 @@ func runShareDistill(f *shareFlags) error {
 			}
 		}
 	}
-	title, body, err := distill.Distill(getQALLM(getLLM()), facts, f.about, omissions)
+	title, body, err := distill.Distill(getScanLLM(getLLM()), facts, f.about, omissions)
 	if err != nil {
 		return err
 	}

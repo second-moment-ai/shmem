@@ -33,7 +33,7 @@ import (
 
 func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	genLLM := func() llm.LLM {
-		if q, err := llm.NewQALLMFromEnv(); err == nil {
+		if q, err := llm.NewScanLLMFromEnv(); err == nil {
 			return q
 		}
 		return routingLLM
@@ -87,6 +87,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err != nil {
 				return nil, nil, err
 			}
+			if ws.Hosted() {
+				if last := staging.LastEval(ws.Root()); time.Since(last) < manualScanInterval {
+					return text(fmt.Sprintf("A share scan ran at %s; scans run at most once a minute. Its results are in share_status.", last.Local().Format("15:04:05")))
+				}
+			}
 			res, err := staging.ScanWith(ws.Pub, genLLM(), time.Time{}, "")
 			if err != nil {
 				return nil, nil, err
@@ -97,7 +102,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// scan_shares right after normal writes races it. Don't report
 			// a false "nothing to share" — if a background scan is in
 			// flight, point the agent at share_status for its results.
-			if res.Empty() && scanInFlight.Load() {
+			if res.Empty() && (scanInFlight.Load() || sweeps.busy(ws.Root())) {
 				return text("A share scan is already running (it started automatically after recent writes). Its nominations will land shortly — call share_status in a moment to see them.")
 			}
 			out, _ := json.MarshalIndent(res, "", "  ")
@@ -540,10 +545,13 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 
 // draftNotice appends a one-line notice to memory tool results when
 // nominations are waiting — the hookless surface for the scan pipeline.
+// For an account on a server, with deliver, it first delivers what the
+// server's sweeps produced since the account last heard (see
+// takeShareUpdates).
 // Silent when sharing is off, and gated on the staging store existing so
 // the hot read path never pays sql.Open + schema-migration cost for a
 // root with no nominations.
-func draftNotice(scope RequestScope) string {
+func draftNotice(scope RequestScope, deliver bool) string {
 	if staging.SharingDisabled() {
 		return ""
 	}
@@ -556,6 +564,15 @@ func draftNotice(scope RequestScope) string {
 	}
 	if _, err := os.Stat(staging.Path(root)); err != nil {
 		return "" // no staging store yet: nothing pending by definition
+	}
+	if scope.User != "" && deliver {
+		// The server's sweeps run unseen, so what they produced since
+		// the account last heard is delivered here, once — on reads
+		// only: a write may be a client's sync push, whose result no
+		// agent sees.
+		if d := takeShareUpdates(root); !d.Empty() {
+			return "\n\n" + shareUpdatesNotice(d)
+		}
 	}
 	ib, err := staging.Open(root)
 	if err != nil {
@@ -623,6 +640,8 @@ var scanInFlight atomic.Bool
 
 // maybeBackgroundScan opportunistically runs the scan pipeline after
 // local writes — debounced by the scan cursor, in-process, best-effort.
+// A write to an account on this server marks it for the server's sweep
+// instead.
 // This is how hookless harnesses (Claude Desktop et al.) get
 // nominations without a Stop hook. staging.ShouldScan is the same
 // ambient gate the Stop hook uses (sharing enabled AND activated,
@@ -631,6 +650,7 @@ var scanInFlight atomic.Bool
 // agent is the label of the client whose write triggered the scan.
 func maybeBackgroundScan(scope RequestScope, routingLLM llm.LLM, agent string) {
 	if scope.User != "" {
+		sweeps.markDirty(scope) // an account on this server: see sweeper
 		return
 	}
 	root := projects.GetShmemRoot()
@@ -641,7 +661,7 @@ func maybeBackgroundScan(scope RequestScope, routingLLM llm.LLM, agent string) {
 		return
 	}
 	genLLM := routingLLM
-	if q, err := llm.NewQALLMFromEnv(); err == nil {
+	if q, err := llm.NewScanLLMFromEnv(); err == nil {
 		genLLM = q
 	}
 	go func() {

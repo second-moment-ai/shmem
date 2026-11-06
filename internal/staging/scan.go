@@ -121,7 +121,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	}
 	rules := cfg.aimedRulesFor(project)
 	if len(rules) == 0 {
-		SetLastEval(root, time.Now())
+		// Nothing to evaluate against: move past what has arrived, so
+		// rules added later start from then.
+		skipArrived(root, dbPath)
 		return res, nil
 	}
 	// Lazy: the remote's shared-project listing is fetched only if some
@@ -131,19 +133,39 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		resolver = pub.TargetResolver()
 	}
 
-	if since.IsZero() {
-		since = LastEval(root)
-		if since.IsZero() {
-			since = time.Now().Add(-24 * time.Hour)
-		}
+	// The window: by arrival since the last scan, or by fact time since
+	// an explicit moment.
+	var facts []types.Fact
+	var next refreshState
+	byArrival := since.IsZero()
+	if byArrival {
+		facts, next, err = gatherWindow(root, dbPath, scanWindow, project, actorUser)
+	} else {
+		facts, err = GatherFacts(dbPath, since, scanWindow, project, actorUser)
 	}
-	facts, err := GatherFacts(dbPath, since, scanWindow, project, actorUser)
 	if err != nil {
 		return res, err
 	}
+	advance := func() {
+		if byArrival {
+			saveScanState(root, next)
+			return
+		}
+		// Advance to the newest fact actually evaluated, NOT wall-clock
+		// now: the LLM calls take real time, and a fact written during
+		// them is newer than everything gathered but older than now —
+		// anchoring on now() would step past those and skip them. The
+		// next scan re-examines from this fact's second onward (deduped
+		// by span hash / coverage).
+		SetLastEval(root, maxTimestamp(facts))
+	}
 	res.Evaluated = len(facts)
 	if len(facts) == 0 {
-		SetLastEval(root, time.Now())
+		if byArrival {
+			saveScanState(root, next)
+		} else {
+			SetLastEval(root, time.Now())
+		}
 		return res, nil
 	}
 
@@ -272,14 +294,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			Facts: len(it.SourceIDs), Distilled: it.DistilledID != "", Target: target})
 	}
 
-	// Advance the cursor to the newest fact actually evaluated, NOT
-	// wall-clock now: the LLM calls above take real time, and any fact
-	// written during them is newer than everything we gathered but older
-	// than now — anchoring on now() would step the cursor past those and
-	// skip them forever. The next scan re-examines from this fact's
-	// second onward (deduped by span hash / coverage), so in-flight
-	// writes are picked up rather than lost.
-	SetLastEval(root, maxTimestamp(facts))
+	advance()
 	return res, nil
 }
 

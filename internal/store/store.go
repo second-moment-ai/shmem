@@ -1649,6 +1649,77 @@ func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]ty
 	return scanFacts(rows)
 }
 
+// LastReceived is the arrival cursor past every fact the store holds
+// (see FactsReceivedAfter).
+func (s *FactStore) LastReceived() (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var top sql.NullInt64
+	err := s.db.QueryRow(`SELECT MAX(rowid) FROM facts`).Scan(&top)
+	return top.Int64, err
+}
+
+// FactsReceivedAfter returns facts this store received after seq (its
+// insertion order, the facts rowid) or, when receivedSince is set, at or
+// in a later second, oldest first, whose timestamp is at or after
+// notBefore — a cursor by arrival rather than by fact time, so a fact
+// that arrives late (queued offline, pushed later) is still seen.
+// next is the cursor to resume from: past every row read, or, when
+// fewer than limit matched, past every row in the store, so rows the
+// notBefore floor skipped are not read again.
+func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, next int64, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var top sql.NullInt64
+	if err := s.db.QueryRow(`SELECT MAX(rowid) FROM facts`).Scan(&top); err != nil {
+		return nil, seq, fmt.Errorf("facts received after: %w", err)
+	}
+	query := `SELECT facts.rowid, ` + factColumns + ` FROM facts WHERE facts.rowid <= ? AND datetime(timestamp) >= datetime(?)`
+	args := []any{top.Int64, notBefore.UTC().Format(time.RFC3339Nano)}
+	if receivedSince.IsZero() {
+		query += ` AND facts.rowid > ?`
+		args = append(args, seq)
+	} else {
+		// created_at has whole seconds: from the second after
+		// receivedSince (rows within its second have rowids past seq).
+		query += ` AND (facts.rowid > ? OR created_at > ?)`
+		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"))
+	}
+	if project != "" {
+		cond, condArgs := projectCondition(project)
+		query += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	query += ` ORDER BY facts.rowid ASC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, seq, fmt.Errorf("facts received after: %w", err)
+	}
+	defer rows.Close()
+	next = seq
+	for rows.Next() {
+		var rowid int64
+		f, err := scanFact(prefixScanner{rows, []any{&rowid}})
+		if err != nil {
+			return nil, seq, err
+		}
+		facts = append(facts, *f)
+		next = rowid
+	}
+	if err := rows.Err(); err != nil {
+		return nil, seq, err
+	}
+	if limit <= 0 || len(facts) < limit {
+		next = max(next, top.Int64)
+	}
+	return facts, next, nil
+}
+
 // Len returns the number of facts.
 func (s *FactStore) Len() (int, error) {
 	s.mu.RLock()
@@ -2336,6 +2407,16 @@ func (s *FactStore) Path() string {
 // scanner is implemented by both *sql.Row and *sql.Rows
 type scanner interface {
 	Scan(dest ...any) error
+}
+
+// prefixScanner scans leading columns into prefix before a fact's.
+type prefixScanner struct {
+	row    scanner
+	prefix []any
+}
+
+func (p prefixScanner) Scan(dest ...any) error {
+	return p.row.Scan(append(append([]any{}, p.prefix...), dest...)...)
 }
 
 func scanFact(row scanner) (*types.Fact, error) {
