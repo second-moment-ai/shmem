@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -1265,8 +1266,20 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if broadenedFrom != "" {
 		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
 	}
+	// Only a stdio server is one user's own session: an HTTP server's
+	// callers get the operator's model, which they can't change.
+	if stdioTransport.Load() && llm.IsLocal(qaLLM) && localQANoted.CompareAndSwap(false, true) {
+		body += fmt.Sprintf("\n\n(shmem note, shown once per session: %s. Tell the user once, briefly. %s)",
+			llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
+	}
 	return fmt.Sprintf("%s\n\n%s", header, body), nil
 }
+
+// stdioTransport is set when the server runs over stdio, where one
+// process serves one agent session. localQANoted records that this
+// session's agent has been told, once, that answers come from a local
+// model.
+var stdioTransport, localQANoted atomic.Bool
 
 // resolveEffectiveProject returns the project tag to filter retrievals by
 // and whether that tag came from the auto-default (cwd marker or env)
@@ -1643,6 +1656,7 @@ type ListFactsSinceOutput struct {
 // capture the session, whereas a remote MCP client has no hook and must
 // capture through the tool.
 func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
+	stdioTransport.Store(!hosted)
 	if version == "" {
 		version = "dev"
 	}
