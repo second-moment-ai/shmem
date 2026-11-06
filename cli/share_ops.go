@@ -101,6 +101,8 @@ func shareErr(err error) error {
 	switch {
 	case strings.Contains(msg, "sharing is off for your account"):
 		return errors.New("sharing is off for your account on this server; turn it on with: shmem share enable")
+	case isUnknownToolErr(err):
+		return errors.New("your shmem server doesn't run sharing yet: sharing now runs on the server, and this one needs upgrading to a release with server-side sharing")
 	case errors.Is(err, staging.ErrNoServer):
 		return err
 	}

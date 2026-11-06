@@ -230,6 +230,13 @@ NOMINATES: nothing is shared without an explicit share or a share-mode
 rule you wrote. The server's operator offers sharing by setting
 `SHMEM_SHARING=on` on the server.
 
+If sharing was on for your machine (`SHMEM_SHARING=on` in its
+environment) before sharing moved to the server, the first sharing
+command or hook run against the server moves your share rules and
+history there and turns sharing on for your account, so your rules keep
+running; it says so once. A setting you already chose on the server
+stands.
+
 The server scans after your writes reach it, once a scan is due
 (enough new facts and the cooldown passed, or an hour for a few facts).
 It reads facts by when it received them, so what a client captured

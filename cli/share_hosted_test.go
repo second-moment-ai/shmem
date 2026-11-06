@@ -23,10 +23,37 @@ type fakeShareServer struct {
 	shares   []shares.Entry
 	off      bool // the server answers that sharing is off
 	calls    []string
+	// sharing is the account's setting; nil until one is recorded.
+	sharing *bool
+	// noIfUnset is a release whose set_sharing has no if_unset.
+	noIfUnset bool
 }
 
-func (f *fakeShareServer) tool(ctx context.Context, tool string, args map[string]any, _ any) (string, error) {
+func (f *fakeShareServer) tool(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
+	if tool == "set_sharing" && !f.off {
+		f.calls = append(f.calls, tool)
+		return f.setSharing(args, dst)
+	}
 	return f.call(ctx, tool, args)
+}
+
+func (f *fakeShareServer) setSharing(args map[string]any, dst any) (string, error) {
+	if _, ok := args["if_unset"]; ok && f.noIfUnset {
+		return "", errors.New(`remotedb: set_sharing returned error: validating "arguments": validating root: unexpected additional properties ["if_unset"]`)
+	}
+	res := map[string]bool{}
+	if args["if_unset"] == true && f.sharing != nil {
+		res["enabled"] = *f.sharing
+	} else {
+		on := args["enabled"] == true
+		f.sharing = &on
+		res["enabled"], res["changed"] = on, true
+	}
+	if dst != nil {
+		data, _ := json.Marshal(res)
+		_ = json.Unmarshal(data, dst)
+	}
+	return "ok", nil
 }
 
 func (f *fakeShareServer) call(_ context.Context, tool string, args map[string]any) (string, error) {
@@ -208,5 +235,80 @@ func TestRulesStayLocalUntilTheMove(t *testing.T) {
 	}
 	if err := showOrEditRemoteRules(context.Background(), false); !serverKeepsNoRules(err) {
 		t.Fatalf("rules on a server with sharing off: err = %v; want the local fallback", err)
+	}
+}
+
+// Sharing on for this machine carries over to the account once, after
+// the rules move, unless the user already set it on the server.
+func TestMoveCarriesSharingOver(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	var out bytes.Buffer
+	if err := moveShareWorkspace(context.Background(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || !*fake.sharing {
+		t.Fatal("sharing should be on for the account")
+	}
+	if !strings.Contains(out.String(), "now on for your account") {
+		t.Errorf("notice = %q", out.String())
+	}
+	if last := fake.calls[len(fake.calls)-1]; last != "set_sharing" {
+		t.Errorf("calls = %v; want set_sharing after the move", fake.calls)
+	}
+	fake.calls = nil
+	if err := moveShareWorkspace(context.Background(), &out); err != nil || len(fake.calls) != 0 {
+		t.Errorf("second move: calls %v, %v; want nothing", fake.calls, err)
+	}
+}
+
+func TestMoveKeepsTheUsersServerSetting(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	off := false
+	fake := &fakeShareServer{sharing: &off}
+	hostedRoot(t, fake)
+	var out bytes.Buffer
+	if err := moveShareWorkspace(context.Background(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if *fake.sharing {
+		t.Fatal("the user's opt-out on the server must stand")
+	}
+	if !strings.Contains(out.String(), "as you set it there") {
+		t.Errorf("notice = %q", out.String())
+	}
+}
+
+func TestMoveCarriesNothingWhenSharingIsOffHere(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing != nil {
+		t.Errorf("sharing = %v; want no setting", *fake.sharing)
+	}
+}
+
+// A server release without if_unset is not forced: it is asked again
+// next time, once it can take it.
+func TestMoveRetriesTheCarryOnAnOlderServer(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{noIfUnset: true}
+	hostedRoot(t, fake)
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing != nil {
+		t.Fatal("an older server must not be switched on without if_unset")
+	}
+	fake.noIfUnset = false
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || !*fake.sharing {
+		t.Error("the carry-over should go through once the server takes it")
 	}
 }

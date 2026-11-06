@@ -109,3 +109,10 @@ func TestShareUpdatesReachTheNextPrompt(t *testing.T) {
 		t.Errorf("share_updates called %d times; want once while sharing is off", calls)
 	}
 }
+
+func TestShareErrNamesAnOlderServer(t *testing.T) {
+	err := shareErr(errors.New(`remotedb: share_status returned error: unknown tool "share_status"`))
+	if err == nil || !strings.Contains(err.Error(), "needs upgrading") {
+		t.Errorf("shareErr = %v; want a pointer to upgrading the server", err)
+	}
+}
