@@ -300,7 +300,7 @@ type BatchInsertResult struct {
 }
 
 // BatchInsert pushes many facts under one server-side transaction.
-// Per-fact behavior matches Insert (dedup_key, timestamp, project
+// Per-fact behavior matches Insert (id, dedup_key, timestamp, project
 // propagate; caller_user / caller_agent stripped — server stamps from
 // auth). Use for bulk paths (migration, replay-large-queue); the
 // per-call cost amortization is the difference between 30-minute and
@@ -319,6 +319,10 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 		entry := map[string]any{
 			"content": f.Content,
 			"source":  string(f.Source),
+		}
+		// As in Insert: the server keeps the fact's own id.
+		if f.ID != "" {
+			entry["id"] = string(f.ID)
 		}
 		if f.Project != "" {
 			entry["project"] = f.Project

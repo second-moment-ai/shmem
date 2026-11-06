@@ -25,6 +25,7 @@ import (
 // stub MCP server.
 
 type batchFact struct {
+	ID        string `json:"id,omitempty"`
 	Content   string `json:"content"`
 	Source    string `json:"source"`
 	Project   string `json:"project,omitempty"`
@@ -164,6 +165,36 @@ func TestPushAll_EveryFactHasDedupKey(t *testing.T) {
 	for i, f := range rec.snapshot() {
 		if f.DedupKey == "" {
 			t.Errorf("fact %d uploaded without dedup_key: %+v", i, f)
+		}
+	}
+}
+
+// Every fact keeps its local id on the server. A server-minted id
+// leaves the two copies under different ids, which pull then keeps
+// apart by dedup_key, so deletes and shares by id miss one side.
+func TestPushAll_PreservesFactIDs(t *testing.T) {
+	rec, url := stubBatchServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 3)
+
+	if err := runPushAll("", 100, 1); err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	local, err := memDB.Store.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, f := range local {
+		want[string(f.ID)] = true
+	}
+	got := rec.snapshot()
+	if len(got) != len(want) {
+		t.Fatalf("uploaded %d facts, want %d", len(got), len(want))
+	}
+	for i, f := range got {
+		if !want[f.ID] {
+			t.Errorf("fact %d uploaded with id %q, not its local id", i, f.ID)
 		}
 	}
 }
