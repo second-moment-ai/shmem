@@ -22,6 +22,7 @@ type scopingFlags struct {
 	Mine       bool   // --mine  (only facts the calling user authored)
 	Shared     bool   // --shared
 	Private    bool   // --private
+	NoSpaces   bool   // keep the auto-default to the project alone (query --ids)
 	CallerUser string // resolved at use time from SHMEM_CALLER_USER
 	// Account is the cached account identity (sync state; "" when
 	// unknown). owner_user is stamped from it at write time once known,
@@ -32,6 +33,8 @@ type scopingFlags struct {
 	// are sets of facts (memberships), so project scoping and the
 	// shared/private split are set lookups, not per-fact fields.
 	memberSet map[types.FactID]bool // members of effectiveProject (nil = not loaded)
+	spaceSet  map[types.FactID]bool // members of joined shared spaces; auto-default scope only
+	spaces    []string              // the joined spaces spaceSet was built from
 	sharedSet map[types.FactID]bool // members of any grant-bearing project
 	setsReady bool
 }
@@ -49,6 +52,19 @@ func (s *scopingFlags) LoadSets(st *store.FactStore) {
 	if p := s.effectiveProject(); p != "" && p != "default" {
 		if set, err := st.FactIDsInProjects([]string{p}); err == nil {
 			s.memberSet = set
+		}
+	}
+	// The implicit cwd scope also covers the shared spaces this store
+	// mirrors. Their replicas carry only the space's "owner/name"
+	// membership, never the local project's, so without this a teammate's
+	// shared facts never answer a question asked from the project dir.
+	// Joining a space is the opt-in; an explicit --project/--here stays
+	// exact.
+	if s.autoScoped() && !s.NoSpaces {
+		if spaces, err := st.ForeignSpaces(); err == nil && len(spaces) > 0 {
+			if set, err := st.FactIDsInProjects(spaces); err == nil {
+				s.spaces, s.spaceSet = spaces, set
+			}
 		}
 	}
 	if s.Shared || s.Private {
@@ -96,7 +112,11 @@ func (s *scopingFlags) isShared(f types.Fact) bool {
 
 // inProject reports project membership, preferring the loaded member
 // set (correct under multi-membership) over the primary-project field.
+// Under the auto-default, a fact in a joined shared space counts as in.
 func (s *scopingFlags) inProject(f types.Fact, project string) bool {
+	if s.spaceSet[f.ID] && project == s.defaultProject() {
+		return true
+	}
 	if project == "default" {
 		return f.Project == "" || f.Project == "default"
 	}
@@ -223,6 +243,11 @@ func (s *scopingFlags) activeFilters() []string {
 	var out []string
 	if p := s.effectiveProject(); p != "" {
 		out = append(out, "project="+p)
+		if p == s.defaultProject() {
+			for _, sp := range s.spaces {
+				out = append(out, "space="+sp)
+			}
+		}
 	}
 	if s.Mine {
 		out = append(out, "mine")

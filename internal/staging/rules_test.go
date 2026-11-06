@@ -107,8 +107,8 @@ func TestModeFor(t *testing.T) {
 	if mode, target := cfg.ModeFor("plain", "proj"); mode != ModeShare || target != "g/proj" {
 		t.Errorf("project default: %s %s", mode, target)
 	}
-	// The built-in default rule inherits the project default too.
-	if mode, target := cfg.ModeFor("default", "proj"); mode != ModeShare || target != "g/proj" {
+	// A title the config doesn't name inherits the project default too.
+	if mode, target := cfg.ModeFor("unnamed", "proj"); mode != ModeShare || target != "g/proj" {
 		t.Errorf("default rule under project share: %s %s", mode, target)
 	}
 	if mode, _ := cfg.ModeFor("plain", "other"); mode != ModeDraft {
@@ -124,7 +124,7 @@ func TestModeFor(t *testing.T) {
 	if mode, target := fallback.ModeFor("bare-share", ""); mode != ModeShare || target != "notes" {
 		t.Errorf("rule default-target fallback: %s %s", mode, target)
 	}
-	if mode, target := fallback.ModeFor("default", "p2"); mode != ModeShare || target != "notes" {
+	if mode, target := fallback.ModeFor("unnamed", "p2"); mode != ModeShare || target != "notes" {
 		t.Errorf("project default-target fallback: %s %s", mode, target)
 	}
 	if (RulesConfig{}).DefaultTarget() != "team-memories" {
@@ -213,5 +213,24 @@ func TestTargetsEnumeratesEveryAim(t *testing.T) {
 		if want[rt.Where] != rt.Target {
 			t.Errorf("Targets() entry %q → %q, want %q", rt.Where, rt.Target, want[rt.Where])
 		}
+	}
+}
+
+func TestImportDiscardsOverridesAStagedSpan(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{Title: "staged here", SourceIDs: []string{"a", "b"}})
+	ib.Close()
+	n, err := ImportDiscards(root, []Item{{Title: "turned down there", SourceIDs: []string{"b", "a"}}})
+	if err != nil || n != 1 {
+		t.Fatalf("import = %d, %v", n, err)
+	}
+	ib, _ = Open(root)
+	defer ib.Close()
+	if staged, _ := ib.List(StatusStaged); len(staged) != 0 {
+		t.Fatalf("still staged: %+v; the user's no should apply", staged)
 	}
 }

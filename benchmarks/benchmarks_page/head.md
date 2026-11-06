@@ -29,7 +29,7 @@ Each question has a ground-truth answer. The system retrieves up to 50 facts, th
 
 **QA model**: each model answers from the same retrieved facts, so the comparison isolates reasoning over context rather than retrieval quality. Prompts average **10,400 input tokens**; answers are short, typically under 300 characters.
 
-**Judge**: Claude Sonnet 5, with type-specific judging (preference questions accept superset answers; knowledge-update questions check for the most recent value). Anthropic models are judged via the Batch API; other providers run synchronously.
+**Judge**: Claude Sonnet 5, with type-specific judging (preference questions accept superset answers; knowledge-update questions check for the most recent value). A shortcut that skips the judge now applies only when the answer equals the ground truth exactly. It used to apply whenever the ground truth appeared anywhere in the answer, which credited an answer for naming the right option while choosing the wrong one. On questions that offer a choice, the judge scores what the answer selects, not what it mentions.
 
 **Token budget**: every non-Anthropic model runs with a 16,384-token output budget. This matters more than it sounds. Models that reason before answering bill those reasoning tokens against the same budget as the answer, so too small a budget produces an empty answer rather than a wrong one — and an empty answer scores as wrong without ever looking like a failure. A handful of models still exhaust it (noted below).
 
@@ -37,4 +37,4 @@ Each question has a ground-truth answer. The system retrieves up to 50 facts, th
 
 ## Results
 
-500 questions per model, 50 max facts, Claude Sonnet 5 judge, run 2026-09-14.
+500 questions per model, 50 max facts, Claude Sonnet 5 judge. Answers generated 2026-09-14; every answer re-scored with the current judge 2026-10-26. The re-score moved each model by at most 1.4 points, and two re-scores of the same answers disagreed on 1 question in 500.

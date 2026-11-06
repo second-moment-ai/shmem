@@ -37,6 +37,9 @@ Use this when:
   - You're in CI / containers / any environment without brew
   - You installed via the install.sh one-liner and want to upgrade
 
+Agents already connected over MCP keep their session: on macOS and Linux,
+each running shmem-mcp switches to the new binary at its next request.
+
 If you previously installed via Homebrew, shmem will print a migration
 notice and then proceed. To finish the migration: run 'brew uninstall shmem'
 after this upgrade, so brew stops managing the binary.
@@ -151,6 +154,7 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	// current binary; skip any that aren't there.
 	targetDir := filepath.Dir(selfPath)
 	replaced := 0
+	replacedMCP := false
 	for _, bin := range []string{"shmem", "shmem-mcp"} {
 		srcPath := filepath.Join(tmp, bin)
 		if _, err := os.Stat(srcPath); err != nil {
@@ -170,12 +174,16 @@ After that, 'shmem upgrade' handles all future updates automatically.
 		}
 		fmt.Printf("Installed %s\n", dstPath)
 		replaced++
+		replacedMCP = replacedMCP || bin == "shmem-mcp"
 	}
 
 	if replaced == 0 {
 		return fmt.Errorf("no binaries replaced — none of shmem / shmem-mcp found in target dir %s", targetDir)
 	}
 	fmt.Printf("\nUpgraded to v%s\n", target)
+	if replacedMCP && runtime.GOOS != "windows" {
+		fmt.Println("Running agents switch to it at their next shmem call; no restart needed.")
+	}
 	return nil
 }
 

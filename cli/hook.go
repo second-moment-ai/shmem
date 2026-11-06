@@ -2,11 +2,13 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -260,7 +262,13 @@ func formatToolUseFact(p hookToolUseInput) string {
 		summary = "[" + p.ToolName + "]"
 		if len(inputMap) > 0 {
 			inputJSON, _ := json.Marshal(inputMap)
-			summary += " " + string(inputJSON)
+			if strings.HasPrefix(p.ToolName, "mcp__") {
+				// Same reason as formatMCPToolResponse: keep multi-line
+				// arguments as real lines so each line's first word indexes.
+				summary += " " + unescapeJSONWhitespace(string(inputJSON))
+			} else {
+				summary += " " + string(inputJSON)
+			}
 		}
 	}
 
@@ -269,16 +277,459 @@ func formatToolUseFact(p hookToolUseInput) string {
 	// downstream code could recover what was dropped. Storage is cheap and
 	// the keyword index handles long content.
 	var response string
-	json.Unmarshal(p.ToolResponse, &response)
-	if response == "" {
-		// tool_response might be a raw string, not JSON-quoted
-		response = strings.TrimSpace(string(p.ToolResponse))
+	if strings.HasPrefix(p.ToolName, "mcp__") {
+		response = formatMCPToolResponse(p.ToolResponse)
+	} else {
+		response = formatBuiltinToolResponse(p.ToolName, p.ToolResponse)
 	}
 
 	if response != "" {
 		return summary + "\n" + response
 	}
 	return summary
+}
+
+// formatBuiltinToolResponse renders a built-in tool's tool_response as plain
+// text.
+//
+// Most built-in tools answer with an object, not a string: Bash returns
+// {"stdout":...,"stderr":...}, Read returns {"type":"text","file":{...}}.
+// Storing that JSON verbatim has the same flaw formatMCPToolResponse fixes:
+// newline escapes fuse onto the first word of each following line in the
+// keyword index. Known shapes are rendered as the text they carry; anything
+// else is kept as compact JSON with whitespace escapes unescaped.
+func formatBuiltinToolResponse(toolName string, raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		var text string
+		ok := false
+		switch toolName {
+		case "Bash":
+			text, ok = formatBashResponse(obj)
+		case "Read":
+			text, ok = formatReadResponse(obj)
+		case "Grep", "Glob":
+			text, ok = formatSearchResponse(obj)
+		case "Edit":
+			text, ok = formatEditResponse(obj)
+		case "Write":
+			text, ok = formatWriteResponse(obj)
+		}
+		if ok {
+			if strings.TrimSpace(text) == "" {
+				// The call still happened; an empty fact body would also
+				// leave short calls under the hook's minimum fact length.
+				return "[no output]"
+			}
+			return text
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		// Not JSON at all: keep the raw text.
+		return trimmed
+	}
+	return unescapeJSONWhitespace(buf.String())
+}
+
+// numberField renders obj[key] when it is a JSON number.
+func numberField(obj map[string]any, key string) (string, bool) {
+	v, ok := obj[key].(float64)
+	if !ok {
+		return "", false
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64), true
+}
+
+// stringField returns obj[key] when it is a string. present reports whether
+// the key exists with a string value, so callers can tell "" from missing.
+func stringField(obj map[string]any, key string) (value string, present bool) {
+	value, present = obj[key].(string)
+	return value, present
+}
+
+// joinNonEmpty joins the non-empty, trimmed parts with newlines.
+func joinNonEmpty(parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// formatBashResponse renders {"stdout","stderr","interrupted","isImage",...}
+// as stdout, then stderr under a marker, then markers for the fields that
+// explain the result: the exit code's meaning (returnCodeInterpretation,
+// e.g. "No matches found"), output cut short (persistedOutputPath, where
+// stdout is only a preview), a background task id, and an interruption.
+// Files the command changed (bashEditDiff) follow as their diff hunks.
+func formatBashResponse(obj map[string]any) (string, bool) {
+	stdout, hasOut := stringField(obj, "stdout")
+	stderr, hasErr := stringField(obj, "stderr")
+	if !hasOut && !hasErr {
+		return "", false
+	}
+	if isImage, _ := obj["isImage"].(bool); isImage && stdout != "" {
+		// stdout holds base64 image data, not text.
+		stdout = "[image]"
+	}
+	if strings.TrimSpace(stderr) != "" {
+		stderr = "[stderr] " + strings.TrimSpace(stderr)
+	}
+	var meaning, persisted, background, interrupted string
+	if v, _ := stringField(obj, "returnCodeInterpretation"); strings.TrimSpace(v) != "" {
+		meaning = "[" + strings.TrimSpace(v) + "]"
+	}
+	if v, _ := stringField(obj, "persistedOutputPath"); v != "" {
+		persisted = "[output truncated; full output in " + v + "]"
+	}
+	if v, _ := stringField(obj, "backgroundTaskId"); v != "" {
+		background = "[background task " + v + "]"
+	}
+	if v, _ := obj["interrupted"].(bool); v {
+		interrupted = "[interrupted]"
+	}
+	return joinNonEmpty(stdout, stderr, meaning, persisted, background, interrupted, formatBashEditDiff(obj["bashEditDiff"])), true
+}
+
+// formatBashEditDiff renders bashEditDiff, the files a command changed, as an
+// "[edited <path>]" marker per file followed by its hunks, in the same
+// structuredPatch shape Edit returns.
+func formatBashEditDiff(v any) string {
+	diff, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	files, _ := diff["files"].([]any)
+	var parts []string
+	for _, f := range files {
+		file, ok := f.(map[string]any)
+		if !ok {
+			continue
+		}
+		path, ok := stringField(file, "filePath")
+		if !ok {
+			continue
+		}
+		part := "[edited " + path + "]"
+		// Not joinNonEmpty: trimming would strip a leading context line's space.
+		if hunks, _ := formatStructuredPatch(file["hunks"]); hunks != "" {
+			part += "\n" + hunks
+		}
+		parts = append(parts, part)
+	}
+	if n, ok := diff["moreFiles"].(float64); ok && n > 0 {
+		parts = append(parts, "[and "+strconv.FormatFloat(n, 'f', -1, 64)+" more files edited]")
+	}
+	return joinNonEmpty(parts...)
+}
+
+// formatReadResponse renders {"type":"text","file":{"content":...}} as the
+// file content. Images become a placeholder; other types (notebooks, PDFs)
+// fall back to JSON.
+func formatReadResponse(obj map[string]any) (string, bool) {
+	typ, _ := stringField(obj, "type")
+	file, ok := obj["file"].(map[string]any)
+	if !ok {
+		return "", false
+	}
+	switch typ {
+	case "text":
+		content, ok := stringField(file, "content")
+		if !ok {
+			return "", false
+		}
+		return content, true
+	case "image":
+		return "[image]", true
+	}
+	return "", false
+}
+
+// formatSearchResponse renders Grep and Glob results. Grep's content and
+// count modes carry matching lines in "content"; its files_with_matches mode
+// and Glob carry paths in "filenames". No results renders as a marker, and
+// so does a result cut short by Glob's truncation or Grep's limit and offset.
+func formatSearchResponse(obj map[string]any) (string, bool) {
+	content, hasContent := stringField(obj, "content")
+	rawNames, hasNames := obj["filenames"].([]any)
+	if !hasContent && !hasNames {
+		return "", false
+	}
+	names := make([]string, 0, len(rawNames))
+	for _, n := range rawNames {
+		name, ok := n.(string)
+		if !ok {
+			return "", false
+		}
+		names = append(names, name)
+	}
+	text := content
+	if strings.TrimSpace(text) == "" {
+		text = strings.Join(names, "\n")
+	}
+	if strings.TrimSpace(text) == "" {
+		text = "[no matches]"
+	}
+	if truncated, _ := obj["truncated"].(bool); truncated {
+		text = joinNonEmpty(text, "[truncated]")
+	}
+	if n, ok := numberField(obj, "appliedLimit"); ok {
+		text = joinNonEmpty(text, "[limited to "+n+"]")
+	}
+	if n, ok := numberField(obj, "appliedOffset"); ok {
+		text = joinNonEmpty(text, "[offset "+n+"]")
+	}
+	return text, true
+}
+
+// formatEditResponse renders an Edit result as its diff hunks. The response
+// also carries the whole pre-edit file (originalFile), which is left out: it
+// is a copy of the file, not a record of the edit. Without a patch, the old
+// and new strings stand in for it.
+func formatEditResponse(obj map[string]any) (string, bool) {
+	if _, ok := stringField(obj, "filePath"); !ok {
+		return "", false
+	}
+	if text, ok := formatStructuredPatch(obj["structuredPatch"]); ok && text != "" {
+		return text, true
+	}
+	oldString, hasOld := stringField(obj, "oldString")
+	newString, hasNew := stringField(obj, "newString")
+	if !hasOld || !hasNew {
+		return "", false
+	}
+	return joinNonEmpty(oldString, newString), true
+}
+
+// formatWriteResponse renders a Write result as the content written.
+func formatWriteResponse(obj map[string]any) (string, bool) {
+	if _, ok := stringField(obj, "filePath"); !ok {
+		return "", false
+	}
+	content, ok := stringField(obj, "content")
+	if !ok {
+		return "", false
+	}
+	return content, true
+}
+
+// formatStructuredPatch renders a structuredPatch, a list of hunks whose
+// "lines" are diff lines (" ctx", "-old", "+new"), as one line per diff line.
+func formatStructuredPatch(v any) (string, bool) {
+	hunks, ok := v.([]any)
+	if !ok {
+		return "", false
+	}
+	var lines []string
+	for _, h := range hunks {
+		hunk, ok := h.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		hunkLines, ok := hunk["lines"].([]any)
+		if !ok {
+			return "", false
+		}
+		for _, l := range hunkLines {
+			line, ok := l.(string)
+			if !ok {
+				return "", false
+			}
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+// formatMCPToolResponse renders an MCP tool's tool_response as plain text.
+//
+// MCP tools return content blocks rather than a string: either the bare
+// array ([{"type":"text","text":"..."}]) or a CallToolResult object
+// ({"content":[...],"isError":true}). Storing that JSON verbatim keeps
+// newlines as \n escapes, and the keyword tokenizer then fuses the "n" onto
+// the first word of every following line, so that word stops matching.
+// Text blocks are joined with real newlines; other blocks become a short
+// placeholder. Anything that is not exactly content blocks or a
+// CallToolResult is kept as compact JSON with newline and tab
+// escapes turned back into the real characters.
+func formatMCPToolResponse(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+
+	var blocks []map[string]any
+	if err := json.Unmarshal(raw, &blocks); err == nil {
+		if text, ok := formatContentBlocks(blocks); ok {
+			return text
+		}
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		if text, ok := formatCallToolResult(raw, obj); ok {
+			return text
+		}
+		if onlyKeys(obj, "type", "text", "annotations", "_meta") && obj["type"] == "text" {
+			if text, ok := formatContentBlocks([]map[string]any{obj}); ok {
+				return text
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		// Not JSON at all: keep the raw text.
+		return trimmed
+	}
+	return unescapeJSONWhitespace(buf.String())
+}
+
+// formatCallToolResult renders an object shaped like an MCP CallToolResult:
+// a content block array plus, optionally, isError, structuredContent and
+// _meta. structuredContent is appended as JSON after the text. An object
+// with any other field is not a CallToolResult, and reports false so the
+// caller keeps it whole.
+func formatCallToolResult(raw json.RawMessage, obj map[string]any) (string, bool) {
+	if !onlyKeys(obj, "content", "isError", "structuredContent", "_meta") {
+		return "", false
+	}
+	content, ok := obj["content"].([]any)
+	if !ok {
+		return "", false
+	}
+	blocks := make([]map[string]any, 0, len(content))
+	for _, c := range content {
+		b, ok := c.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		blocks = append(blocks, b)
+	}
+	text, ok := formatContentBlocks(blocks)
+	if !ok {
+		return "", false
+	}
+	if sc, ok := obj["structuredContent"]; ok && sc != nil {
+		var fields struct {
+			StructuredContent json.RawMessage `json:"structuredContent"`
+		}
+		var buf bytes.Buffer
+		if json.Unmarshal(raw, &fields) == nil && json.Compact(&buf, fields.StructuredContent) == nil {
+			text = strings.TrimSpace(text + "\n" + unescapeJSONWhitespace(buf.String()))
+		}
+	}
+	if isErr, _ := obj["isError"].(bool); isErr {
+		text = strings.TrimSpace("[error] " + text)
+	}
+	return text, true
+}
+
+// onlyKeys reports whether every key of obj is one of allowed.
+func onlyKeys(obj map[string]any, allowed ...string) bool {
+	for k := range obj {
+		found := false
+		for _, a := range allowed {
+			if k == a {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// formatContentBlocks renders MCP content blocks as text. It reports false
+// when any element does not look like a content block, so callers can fall
+// back to the raw JSON instead of silently dropping data.
+func formatContentBlocks(blocks []map[string]any) (string, bool) {
+	if len(blocks) == 0 {
+		return "", false
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, b := range blocks {
+		typ, ok := b["type"].(string)
+		if !ok || typ == "" {
+			return "", false
+		}
+		switch typ {
+		case "text":
+			text, ok := b["text"].(string)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, text)
+		case "resource":
+			res, _ := b["resource"].(map[string]any)
+			if text, ok := res["text"].(string); ok {
+				parts = append(parts, text)
+			} else if uri, ok := res["uri"].(string); ok {
+				parts = append(parts, "[resource "+uri+"]")
+			} else {
+				parts = append(parts, "[resource]")
+			}
+		case "resource_link":
+			if uri, ok := b["uri"].(string); ok {
+				parts = append(parts, "[resource_link "+uri+"]")
+			} else {
+				parts = append(parts, "[resource_link]")
+			}
+		case "image", "audio":
+			parts = append(parts, "["+typ+"]")
+		default:
+			// Not an MCP content block type: likely a domain record
+			// with its own "type" field, which must be kept whole.
+			return "", false
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n")), true
+}
+
+// unescapeJSONWhitespace turns \n and \t escapes in encoded JSON back into
+// real newlines and tabs, leaving an escaped backslash (\\) intact so a
+// literal backslash followed by "n" is not misread as a newline.
+func unescapeJSONWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		switch s[i+1] {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		default:
+			b.WriteByte(s[i])
+			b.WriteByte(s[i+1])
+		}
+		i++
+	}
+	return b.String()
 }
 
 // hookGeminiResponseInput is the JSON payload from Gemini CLI's AfterAgent hook.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 func TestAppendAndList(t *testing.T) {

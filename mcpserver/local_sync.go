@@ -110,6 +110,8 @@ var (
 	drainKick = make(chan struct{}, 1)
 	drainOnce stdsync.Once
 	drains    stdsync.WaitGroup // kicks accepted but not yet drained; tests wait on it
+	// drainsPending counts the same kicks, for a check that can't block.
+	drainsPending atomic.Int64
 )
 
 // drainSoon pushes the pending queue in the background, so a write's
@@ -125,14 +127,17 @@ func drainSoon() {
 					defer cancel()
 					_, _ = s.FlushPending(ctx)
 				})
+				drainsPending.Add(-1)
 				drains.Done()
 			}
 		}()
 	})
 	drains.Add(1)
+	drainsPending.Add(1)
 	select {
 	case drainKick <- struct{}{}:
 	default:
+		drainsPending.Add(-1)
 		drains.Done() // coalesced into the drain already waiting
 	}
 }

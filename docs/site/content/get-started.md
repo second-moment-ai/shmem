@@ -72,6 +72,8 @@ shmem upgrade --version v0.2.13   # pin a specific version
 
 `shmem upgrade` fetches the latest release and replaces the running binaries in place. Works the same on every platform shmem supports. The once-per-day update-check nag points at this command directly.
 
+Agents already connected to shmem don't need a restart: on macOS and Linux, each running `shmem-mcp` switches to the new binary at its next request, keeping the agent's session.
+
 ### Migrating from Homebrew
 
 Homebrew support is deprecated. If you installed via `brew install second-moment-ai/tap/shmem`:
@@ -160,7 +162,7 @@ Short aliases (`claude`, `codex`, `gemini`) are accepted everywhere a host name 
 
 Restart Claude Code (or your MCP client) after `init` so it picks up the new config.
 
-**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically; if the project has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts). See [Projects](../projects/) for the full model.
+**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
 
 ### What `shmem init` does
 
@@ -217,8 +219,8 @@ It takes the first of these it finds, records it in `~/.shmem/.env`, and says wh
 1. an existing `SHMEM_QA_PROVIDER` setting
 2. an API key in your environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` (or their `SHMEM_`-prefixed forms)
 3. Claude Code's own cloud settings: `CLAUDE_CODE_USE_BEDROCK=1` → Bedrock, `CLAUDE_CODE_USE_VERTEX=1` with `ANTHROPIC_VERTEX_PROJECT_ID` → Claude on Vertex AI
-4. a running Ollama with a model pulled (shmem's default `qwen2.5:1.5b` if present, otherwise the first non-embedding model)
-5. a signed-in Claude Code or Codex CLI, used headlessly — see `claude-cli` / `codex-cli` below
+4. a signed-in Claude Code or Codex CLI, used headlessly — see `claude-cli` / `codex-cli` below
+5. only when none of the above exists and this machine doesn't sync with a hosted server: a running Ollama with a model pulled (shmem's default `qwen2.5:1.5b` if present, otherwise the first non-embedding model). Install warns that local answers are slower and weaker — see `ollama` below
 
 If none is found, install prints a note instead, and `shmem ask` shows the same note until you add one. You don't need to run install again afterwards: when nothing is configured, `shmem ask` (and the `ask_memory` MCP tool) runs the same search and saves what it finds to `~/.shmem/.env`.
 
@@ -226,29 +228,23 @@ If none is found, install prints a note instead, and `shmem ask` shows the same 
 shmem needs an LLM to answer questions, and found none on this machine.
 Memories are saved either way; answers start working once you add one:
 
-  - an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY / GEMINI_API_KEY)
-    to ~/.shmem/.env
-  - a local model: install Ollama and run `ollama pull qwen2.5:1.5b`
+  - an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY,
+    GEMINI_API_KEY, OPENROUTER_API_KEY) to ~/.shmem/.env
   - or sign in to Claude Code or Codex, and shmem will answer through it
+  - or, to keep everything on this machine, a local model: install Ollama
+    and run `ollama pull qwen2.5:1.5b`. On most laptops its answers are slow
+    and noticeably worse than the options above.
 
 shmem picks it up the next time you ask.
 ```
 
-With no local LLM but a [hosted remote](#hosted) configured, `shmem ask` (and the `ask_memory` MCP tool) answers through the hosted server's QA instead.
+With no API key or agent sign-in but a [hosted remote](#hosted) configured, `shmem ask` (and the `ask_memory` MCP tool) answers through the hosted server's QA instead of a local Ollama.
 
 To choose explicitly: `shmem install --provider <name>`, or set `SHMEM_QA_PROVIDER` in `~/.shmem/.env`.
 
 ### Provider details
 
 **anthropic** — Best answer quality (94% on LongMemEval with Sonnet 4). Get a key at [console.anthropic.com](https://console.anthropic.com) and add `ANTHROPIC_API_KEY=sk-ant-...` to `~/.shmem/.env`.
-
-**ollama** — Free, fully private, runs on your hardware. Requires [Ollama](https://ollama.ai) — install from [ollama.ai/download](https://ollama.ai/download) or `curl -fsSL https://ollama.com/install.sh | sh` on Linux:
-
-```bash
-ollama pull qwen2.5:1.5b
-```
-
-With the daemon running, re-run `shmem install` and it configures `SHMEM_QA_PROVIDER=ollama` and the model automatically.
 
 **openai** — OpenAI API, or any OpenAI-compatible service (Together AI, Groq, Fireworks). Set `SHMEM_OPENAI_BASE_URL` for non-OpenAI hosts:
 
@@ -263,7 +259,15 @@ SHMEM_QA_PROVIDER=openai SHMEM_OPENAI_BASE_URL=https://api.together.xyz/v1 \
 
 **gemini** — Google Gemini API. Requires an API key from [aistudio.google.com](https://aistudio.google.com).
 
-**claude-cli** / **codex-cli** — No API key needed: shmem asks your signed-in Claude Code (`claude -p`, Haiku by default) or Codex (`codex exec`) headlessly, with the agent's hooks, MCP servers and tools turned off so the question isn't itself captured. Each answer uses your agent plan and takes a few seconds; an API key is faster. `shmem install` picks one only when nothing else is available, and says so.
+**claude-cli** / **codex-cli** — No API key needed: shmem asks your signed-in Claude Code (`claude -p`, Haiku by default) or Codex (`codex exec`) headlessly, with the agent's hooks, MCP servers and tools turned off so the question isn't itself captured. Each answer uses your agent plan and takes a few seconds; an API key is faster. `shmem install` picks one only when no API key is set, and says so.
+
+**ollama** — Free, fully private, runs on your hardware, at a cost in quality: the models a typical laptop can run answer slowly and noticeably worse than the cloud options above, so choose it when keeping everything on the machine matters more. A GPU with room for a larger model narrows the gap. Requires [Ollama](https://ollama.ai) — install from [ollama.ai/download](https://ollama.ai/download) or `curl -fsSL https://ollama.com/install.sh | sh` on Linux:
+
+```bash
+ollama pull qwen2.5:1.5b
+```
+
+With the daemon running, `shmem install --provider ollama` configures it (or plain `shmem install`, when nothing else is available).
 
 **mock** — No LLM at all. `recall_memory` / `shmem query` still work for keyword search, but `ask` will not synthesize answers.
 
@@ -566,7 +570,7 @@ Hooks capture entire conversations, which may include API keys, passwords, or ot
 
 Credentials are the most important use, but not the only one — `.shmemignore` is also how you keep repetitive noise out of the store in the first place. See [capture hygiene](#capture-hygiene) below.
 
-**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for the credential shapes we've actually seen leak: Anthropic, OpenAI (modern + classic), Google/Gemini, AWS access key IDs, GitHub tokens, and shmem bearer tokens. Edit the file freely — shmem won't overwrite your customizations on re-init.
+**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init.
 
 Regenerate or audit at any time:
 
@@ -604,6 +608,7 @@ d/-----BEGIN CERTIFICATE/
 
 - Lines starting with `#` and blank lines are ignored
 - Rules are applied in order; drop rules short-circuit — if a drop matches, the fact is rejected immediately
+- A drop rule only sees what earlier rules left. The defaults replace private key blocks with `[REDACTED-PRIVATE-KEY]`, so to drop those facts instead, put `d/BEGIN.*PRIVATE KEY/` above the defaults in the global file, or in the per-project file, which runs first
 
 ### Capture hygiene
 

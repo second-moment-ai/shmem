@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
 // installSandbox isolates everything `shmem install` reads or writes: the
@@ -135,5 +139,70 @@ func TestInstall_ForUnknownHost(t *testing.T) {
 	installSandbox(t)
 	if err := runInstall(installOpts{host: "cursor"}); err == nil || !strings.Contains(err.Error(), "manual wiring") {
 		t.Errorf("cursor should point at manual wiring steps; got %v", err)
+	}
+}
+
+// fakeOllamaTags serves an Ollama tag list with qwen2.5:1.5b pulled and
+// points SHMEM_OLLAMA_URL at it.
+func fakeOllamaTags(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5:1.5b"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
+}
+
+func TestInstall_OllamaAsTheOnlyOptionWarns(t *testing.T) {
+	installSandbox(t)
+	fakeOllamaTags(t)
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	for _, want := range []string{"answers via Ollama (qwen2.5:1.5b)", "Local models answer slowly"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestInstall_PrefersAgentSignInOverOllama(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	fakeOllamaTags(t)
+	claude := "#!/bin/sh\n[ \"$1\" = auth ] && echo '{\"loggedIn\":true}'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if !strings.Contains(out, "answers via your Claude Code sign-in") {
+		t.Errorf("a signed-in Claude Code should win over Ollama:\n%s", out)
+	}
+	if strings.Contains(out, "via Ollama") || strings.Contains(out, "Local models") {
+		t.Errorf("Ollama shouldn't be picked or mentioned:\n%s", out)
+	}
+}
+
+func TestInstall_RemoteBeatsOllama(t *testing.T) {
+	installSandbox(t)
+	fakeOllamaTags(t)
+	if err := remotes.Add("origin", "https://127.0.0.1:1/mcp", "tok"); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if !strings.Contains(out, "answers through your remote") {
+		t.Errorf("with a remote, ask should go through it, not a local Ollama:\n%s", out)
+	}
+	if strings.Contains(out, "via Ollama") || strings.Contains(out, "Local models") {
+		t.Errorf("Ollama shouldn't be picked or mentioned:\n%s", out)
+	}
+}
+
+func TestInstall_ExplicitOllamaWarns(t *testing.T) {
+	installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{provider: "ollama", noImport: true})
+	if !strings.Contains(out, "Local models answer slowly") {
+		t.Errorf("an explicit ollama choice should still get the note:\n%s", out)
 	}
 }

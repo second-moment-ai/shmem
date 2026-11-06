@@ -9,8 +9,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// The fact store holds everything shmem knows. CLAUDE.md's Security section
-// promises "All data files written with 0600, directories with 0700", but
+// The fact store holds everything shmem knows. SECURITY.md promises "Data
+// files are written `0600` and directories `0700`", but
 // SQLite creates shmem.db and its WAL/SHM siblings itself, under the process
 // umask — typically 022, yielding 0644. A user reported the discrepancy on a
 // 318,000-fact store, and it reproduced on a maintainer machine.

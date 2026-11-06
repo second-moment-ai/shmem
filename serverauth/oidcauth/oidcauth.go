@@ -14,7 +14,8 @@
 //
 // The email comes from the token's email claim when present, else
 // from the issuer's userinfo endpoint (cached briefly). An email the
-// provider marks unverified is refused.
+// provider marks unverified is refused, as is one outside
+// AllowedDomains when that is set.
 package oidcauth
 
 import (
@@ -25,9 +26,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -51,6 +54,12 @@ type Config struct {
 	// Provider adapts sign-in to the identity provider's quirks. Nil
 	// means Standard.
 	Provider Provider
+	// AllowedDomains, when non-empty, limits sign-in to verified emails
+	// at these domains (SHMEM_OAUTH_ALLOWED_DOMAINS), lowercase. An
+	// issuer can vouch for people this server isn't meant for: one that
+	// serves several organizations, or one with open sign-up. Only an
+	// exact domain matches; list subdomains separately.
+	AllowedDomains []string
 }
 
 func (c Config) provider() Provider {
@@ -66,7 +75,34 @@ func (c Config) provider() Provider {
 func ConfigFromEnv() (cfg Config, ok bool) {
 	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
 	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
+	if raw, set := os.LookupEnv("SHMEM_OAUTH_ALLOWED_DOMAINS"); set && strings.TrimSpace(raw) != AnyDomain {
+		cfg.AllowedDomains = ParseDomains(raw)
+		if cfg.AllowedDomains == nil {
+			// Set but naming no domain (an empty template variable, a
+			// stray ","). Dropping it would lift the limit the operator
+			// asked for, so keep the raw value for validate to refuse.
+			cfg.AllowedDomains = []string{strings.TrimSpace(raw)}
+		}
+	}
 	return cfg, cfg.Issuer != ""
+}
+
+// AnyDomain, as the whole of SHMEM_OAUTH_ALLOWED_DOMAINS, allows every
+// verified email: the same as leaving it unset, but said on purpose, for
+// builds that require the variable to be set.
+const AnyDomain = "*"
+
+// ParseDomains splits a comma- or space-separated domain list, as in
+// SHMEM_OAUTH_ALLOWED_DOMAINS, into lowercase domains. A leading "@"
+// is dropped, so "@example.com" and "example.com" mean the same.
+func ParseDomains(s string) []string {
+	var out []string
+	for _, d := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if d = strings.ToLower(strings.TrimPrefix(d, "@")); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // PublicMCPURL turns SHMEM_SERVER_DOMAIN into the server's MCP URL:
@@ -97,7 +133,27 @@ func (c Config) validate() error {
 	if _, err := metadataURL(c.Resource); err != nil {
 		return err
 	}
+	for _, d := range c.AllowedDomains {
+		if !isDomain(d) {
+			return fmt.Errorf("oidc: SHMEM_OAUTH_ALLOWED_DOMAINS: %q is not a lowercase domain like example.com (no wildcards)", d)
+		}
+	}
 	return nil
+}
+
+// isDomain reports whether d is a lowercase hostname with at least two
+// labels, each non-empty and made of a-z, 0-9 and "-".
+func isDomain(d string) bool {
+	labels := strings.Split(d, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || strings.Trim(l, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // Accounts maps a verified email to a shmem identity, provisioning an
@@ -112,6 +168,7 @@ type Verifier struct {
 	cfg      Config
 	provider *oidc.Provider
 	verifier *oidc.IDTokenVerifier
+	userinfo *http.Client
 	accounts Accounts
 	emails   *emailCache
 }
@@ -130,10 +187,9 @@ func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) 
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	// go-oidc takes its HTTP client from the context, and the provider
-	// keeps that client for JWKS and userinfo calls; it ignores the
-	// context's cancellation after discovery, so the timeout below
-	// bounds discovery alone.
+	// go-oidc takes its HTTP client from the context. The provider keeps
+	// this one for JWKS fetches; userinfo takes its client from each
+	// call's context, so email passes v.userinfo there.
 	ctx = oidc.ClientContext(ctx, &http.Client{Timeout: httpTimeout})
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
 	defer cancel()
@@ -147,9 +203,29 @@ func New(ctx context.Context, cfg Config, accounts Accounts) (*Verifier, error) 
 		// go-oidc's audience check is framed as a client ID; the value
 		// here is the resource URL, so the check is done in Verify.
 		verifier: provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
+		userinfo: userinfoClient(http.DefaultTransport),
 		accounts: accounts,
 		emails:   newEmailCache(emailCacheTTL),
 	}, nil
+}
+
+// userinfoClient returns the client for userinfo calls. A 5xx or 429
+// answer is the issuer failing, not a judgment of the token, so it
+// becomes a transport error; http.Client reports those, and timeouts, as
+// *url.Error, which email treats as the issuer being unavailable.
+func userinfoClient(base http.RoundTripper) *http.Client {
+	return &http.Client{Timeout: httpTimeout, Transport: failOnServerError{base}}
+}
+
+type failOnServerError struct{ base http.RoundTripper }
+
+func (t failOnServerError) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err == nil && (resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests) {
+		resp.Body.Close()
+		return nil, fmt.Errorf("issuer answered %s", resp.Status)
+	}
+	return resp, err
 }
 
 // Verify implements serverauth.Verifier.
@@ -158,12 +234,31 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 	if err != nil {
 		return serverauth.Identity{}, err
 	}
+	if tc, ok := v.cfg.provider().(TokenChecker); ok {
+		c, err := claimsOf(tok)
+		if err != nil {
+			return serverauth.Identity{}, fmt.Errorf("%w: claims: %v", serverauth.ErrInvalidToken, err)
+		}
+		if err := tc.CheckToken(c); errors.Is(err, serverauth.ErrUnavailable) {
+			return serverauth.Identity{}, fmt.Errorf("oidc: check token for sub %s: %w", tok.Subject, err)
+		} else if err != nil {
+			return serverauth.Identity{}, fmt.Errorf("%w: sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
+		}
+	}
 	email, err := v.email(ctx, tok, token)
 	if err != nil {
 		return serverauth.Identity{}, err
 	}
+	if !v.domainAllowed(email) {
+		_, domain, _ := strings.Cut(email, "@")
+		return serverauth.Identity{}, fmt.Errorf("%w: sub %s: email domain %s is not allowed on this server", serverauth.ErrInvalidToken, tok.Subject, domain)
+	}
 	id, err := v.accounts.Resolve(ctx, email)
 	if err != nil {
+		// The token is good; the server failed to map it to an account.
+		if !errors.Is(err, serverauth.ErrInvalidToken) && !errors.Is(err, serverauth.ErrUnavailable) {
+			err = fmt.Errorf("%w: %w", serverauth.ErrUnavailable, err)
+		}
 		return serverauth.Identity{}, fmt.Errorf("oidc: resolve account for sub %s: %w", tok.Subject, err)
 	}
 	return id, nil
@@ -204,11 +299,16 @@ func claimsOf(tok *oidc.IDToken) (Claims, error) {
 	var extra struct {
 		ClientID  string `json:"client_id"`
 		SessionID string `json:"sid"`
+		// Raw, so an issuer whose org_id isn't a string fails no token:
+		// only a Provider that reads OrgID can care what it holds.
+		OrgID json.RawMessage `json:"org_id"`
 	}
 	if err := tok.Claims(&extra); err != nil {
 		return Claims{}, err
 	}
-	return Claims{Subject: tok.Subject, Audience: tok.Audience, ClientID: extra.ClientID, SessionID: extra.SessionID}, nil
+	var org string
+	_ = json.Unmarshal(extra.OrgID, &org)
+	return Claims{Subject: tok.Subject, Audience: tok.Audience, ClientID: extra.ClientID, SessionID: extra.SessionID, OrgID: org}, nil
 }
 
 // bearer returns the request's bearer token.
@@ -230,6 +330,16 @@ func (v *Verifier) audienceOK(aud []string) bool {
 		}
 	}
 	return false
+}
+
+// domainAllowed reports whether a verified email may sign in here: any
+// may when AllowedDomains is empty.
+func (v *Verifier) domainAllowed(email string) bool {
+	if len(v.cfg.AllowedDomains) == 0 {
+		return true
+	}
+	_, domain, _ := strings.Cut(email, "@")
+	return slices.Contains(v.cfg.AllowedDomains, strings.ToLower(domain))
 }
 
 // emailClaims are the claims read from either the access token or the
@@ -310,13 +420,17 @@ func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (st
 	if email := v.emails.get(tok.Subject); email != "" {
 		return email, nil
 	}
-	ui, err := v.provider.UserInfo(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: raw, TokenType: "Bearer"}))
-	if err != nil {
-		return "", fmt.Errorf("oidc: userinfo for sub %s: %w", tok.Subject, err)
+	ui, err := v.provider.UserInfo(oidc.ClientContext(ctx, v.userinfo), oauth2.StaticTokenSource(&oauth2.Token{AccessToken: raw, TokenType: "Bearer"}))
+	if errors.As(err, new(*url.Error)) {
+		// The issuer couldn't be reached, timed out or failed (see
+		// userinfoClient); any other answer is a refusal below.
+		return "", fmt.Errorf("%w: userinfo for sub %s: %w", serverauth.ErrUnavailable, tok.Subject, err)
+	} else if err != nil {
+		return "", fmt.Errorf("%w: userinfo for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 	}
 	var uiClaims emailClaims
 	if err := ui.Claims(&uiClaims); err != nil {
-		return "", fmt.Errorf("oidc: userinfo claims for sub %s: %w", tok.Subject, err)
+		return "", fmt.Errorf("%w: userinfo claims for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 	}
 	email, err := uiClaims.check()
 	if err != nil {

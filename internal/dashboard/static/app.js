@@ -21,7 +21,7 @@
 
   function route() {
     const hash = location.hash.replace('#/', '') || 'overview';
-    const page = pages[hash] || overview;
+    const page = Object.hasOwn(pages, hash) ? pages[hash] : overview;
     $$('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.page === hash));
     page();
   }

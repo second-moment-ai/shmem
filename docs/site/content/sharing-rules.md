@@ -7,11 +7,29 @@ automatically. This page is the complete specification of
 to set up or modify a user's rules correctly; the system overview lives
 at [sharing](../sharing/).
 
+## Where the rules live
+
+With no remote, the rules are `~/.shmem/share-rules.yml` on your machine.
+With a remote, they live on the server, in your account, which is where
+they run: `shmem share rules` shows them and `shmem share rules --edit`
+edits them, and an agent reads and changes them with the
+`get_share_rules` and `set_share_rules` tools. Both refuse a write based
+on rules that changed in the meantime, so two edits can't clobber each
+other. The local file is kept as a copy of the server's.
+
+The first sharing command after you add a remote moves this machine's
+rules to the server, if you changed them from the starter rules and the
+server's are still the starter rules, along with the nominations you
+discarded, so what you turned down stays turned down. If you have your
+own rules on both, the server's apply: the command says so and keeps
+this machine's version in `share-rules.yml.local`. Pending nominations
+don't move; the server makes its own.
+
 ## How the scan works
 
 `shmem share scan` (run by hooks after sessions, by agents via
 `scan_shares`, or by hand) gathers your new captures since the last
-scan, evaluates them against your rules plus a built-in default, and
+scan, evaluates them against your rules, and
 produces **nominations**: a span of existing facts to share as-is, or a
 distilled fact minted on the spot. Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
@@ -157,14 +175,16 @@ Note that a nomination keeps the target aimed at scan time: fixing a
 rule does **not** re-aim already-staged nominations — share those with
 an explicit `--to`.
 
-## The built-in default rule
+## Default rules
 
-Even with no rules file, every scan applies one built-in draft-mode
-standard: *"completed outcomes a teammate would benefit from hearing
-about: finished work with its key decisions and rationale, discovered
-gotchas, or dead-ends that cost real time."* The default template adds
-`milestones`, `decisions`, `dead-ends`, and `gotchas` as explicit
-draft rules you can edit or delete.
+Your rules are the whole standard: shmem adds none of its own. The
+first scan writes a starter file whose `milestones`, `decisions`,
+`dead-ends`, and `gotchas` rules are explicit drafts you can edit or
+delete. A file with no rules nominates nothing.
+
+A project's `mode: share` applies to the unmarked rules that match its
+facts, so a sharing project needs at least one rule without a `mode`
+(global, or in the project's own `rules:`).
 
 The defaults framework, if you're writing rules for someone: prefer
 **completion-anchored** criteria (things that *finished*), **high value

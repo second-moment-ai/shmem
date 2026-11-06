@@ -232,7 +232,7 @@ func newShareScanCmd() *cobra.Command {
 				}
 				sinceT = t
 			}
-			res, err := staging.Scan(root, projects.GetActiveDBPath(), getQALLM(getLLM()),
+			res, err := staging.Scan(root, projects.GetActiveDBPath(), getScanLLM(getLLM()),
 				sinceT, project, getCallerUser(), caller.Agent())
 			if err != nil {
 				if quiet {
@@ -352,12 +352,24 @@ strict omissions; a manual single-fact share bypasses them (a
 deliberate act) — deterministic .shmemignore filters still apply,
 fail-closed, at the boundary.
 
+With a remote configured, the rules live on the server, which runs
+them; this command shows and edits that copy.
+
 Sharing is off by default: set SHMEM_SHARING=on (in ~/.shmem/.env or
 your shell) to enable it. Once on, the nomination scan runs after
 working sessions and only proposes — nothing shares without an
 explicit act or a share-mode rule. SHMEM_SCAN=off silences just the
 ambient scan while leaving the explicit verbs working.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if hostedEnabled() {
+				err := showOrEditRemoteRules(cmd.Context(), edit)
+				if !serverKeepsNoRules(err) {
+					return err
+				}
+				// The server can't hold the rules (sharing off there, or
+				// a release without the rules tools): this machine's file
+				// is still the one that applies.
+			}
 			root := projects.GetShmemRoot()
 			if err := staging.EnsureRulesFile(root); err != nil {
 				return err

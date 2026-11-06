@@ -13,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
@@ -293,15 +294,21 @@ func installProvider(explicit string) bool {
 		}
 		_ = os.Setenv("SHMEM_QA_PROVIDER", explicit)
 		fmt.Printf("  %s answers via %s\n", markOK(), explicit)
+		printLocalModelNote(explicit, envFile)
 		return true
 	}
 
 	if p := os.Getenv("SHMEM_QA_PROVIDER"); p != "" {
 		fmt.Printf("  %s answers via %s (already configured)\n", markOK(), qasetup.Label(p))
+		printLocalModelNote(p, envFile)
 		return true
 	}
 
 	choice := qasetup.Detect()
+	if choice.Provider == "" && remotedb.HasDefaultRemote() {
+		fmt.Printf("  %s answers through your remote %s\n", markOK(), dim("(no LLM on this machine)"))
+		return true
+	}
 	if choice.Provider == "" {
 		fmt.Printf("  %s no LLM found for answering questions\n", markWarn())
 		for _, ln := range strings.Split(llm.NoQAProviderHelp(tildePath(envFile)), "\n") {
@@ -325,7 +332,22 @@ func installProvider(explicit string) bool {
 		fmt.Println(dim(fmt.Sprintf("    answers, add an API key to %s and run", tildePath(envFile))))
 		fmt.Printf("    %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini)."))
 	}
+	printLocalModelNote(choice.Provider, envFile)
 	return true
+}
+
+// printLocalModelNote warns, under the "answers via" line, that a local
+// model answers slowly and worse. Install picks Ollama only when nothing
+// else is available, and a user who chose it gets the same note, since
+// weak answers are easy to mistake for shmem not working.
+func printLocalModelNote(provider, envFile string) {
+	if provider != "ollama" {
+		return
+	}
+	fmt.Printf("    %s %s\n", markWarn(), yellow("Local models answer slowly and noticeably worse than cloud"))
+	fmt.Println(yellow("      models on most laptops.") + dim(" For better answers, add an API key"))
+	fmt.Println(dim(fmt.Sprintf("      (e.g. ANTHROPIC_API_KEY) to %s and run", tildePath(envFile))))
+	fmt.Printf("      %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini, openrouter)."))
 }
 
 // quietly runs fn with stdout and stderr discarded. install reuses the

@@ -7,15 +7,18 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"regexp"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/ignore"
@@ -749,8 +752,8 @@ func promptProviderInteractive(reader *bufio.Reader) (providerCfg, error) {
 	case "", "1", "anthropic":
 		provider = "anthropic"
 		apiKeyEnvName = "ANTHROPIC_API_KEY"
-		fmt.Print("Anthropic API key (sk-ant-...): ")
-		apiKey = strings.TrimSpace(readLine(reader))
+		fmt.Print("Anthropic API key (sk-ant-..., input hidden): ")
+		apiKey = strings.TrimSpace(readSecret(reader))
 		if apiKey == "" {
 			return providerCfg{}, fmt.Errorf("API key required for anthropic provider")
 		}
@@ -762,8 +765,8 @@ func promptProviderInteractive(reader *bufio.Reader) (providerCfg, error) {
 	case "2", "openai":
 		provider = "openai"
 		apiKeyEnvName = "OPENAI_API_KEY"
-		fmt.Print("API key: ")
-		apiKey = strings.TrimSpace(readLine(reader))
+		fmt.Print("API key (input hidden): ")
+		apiKey = strings.TrimSpace(readSecret(reader))
 		if apiKey == "" {
 			return providerCfg{}, fmt.Errorf("API key required for openai provider")
 		}
@@ -777,8 +780,8 @@ func promptProviderInteractive(reader *bufio.Reader) (providerCfg, error) {
 	case "3", "gemini":
 		provider = "gemini"
 		apiKeyEnvName = "GEMINI_API_KEY"
-		fmt.Print("Gemini API key: ")
-		apiKey = strings.TrimSpace(readLine(reader))
+		fmt.Print("Gemini API key (input hidden): ")
+		apiKey = strings.TrimSpace(readSecret(reader))
 		if apiKey == "" {
 			return providerCfg{}, fmt.Errorf("API key required for gemini provider")
 		}
@@ -1165,6 +1168,41 @@ func stripShmemHookEntries(groups []any, shmemCmd string) []any {
 func readLine(reader *bufio.Reader) string {
 	line, _ := reader.ReadString('\n')
 	return strings.TrimRight(line, "\r\n")
+}
+
+// readSecret reads a line like readLine, but without echoing it when
+// stdin is a terminal, so a pasted API key doesn't land in the scrollback
+// or a screen share. Piped or redirected stdin falls back to readLine.
+// It reads the terminal directly only when reader has nothing buffered:
+// otherwise the pending bytes would be skipped.
+func readSecret(reader *bufio.Reader) string {
+	fd := int(os.Stdin.Fd())
+	if reader.Buffered() > 0 || !term.IsTerminal(fd) {
+		return readLine(reader)
+	}
+	// ReadPassword restores echo in a defer, which a default-handled
+	// Ctrl-C skips; restore it ourselves so the shell isn't left blind.
+	if state, err := term.GetState(fd); err == nil {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		done := make(chan struct{})
+		defer func() { signal.Stop(sig); close(done) }()
+		go func() {
+			select {
+			case <-sig:
+				_ = term.Restore(fd, state)
+				fmt.Println()
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+	}
+	b, err := term.ReadPassword(fd)
+	fmt.Println() // the Enter that ended the input wasn't echoed either
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 func currentUser() string {

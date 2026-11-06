@@ -1,0 +1,51 @@
+shmem {{ .Values.image.tag | default .Chart.AppVersion }} — release {{ .Release.Name }}
+
+Check the server came up:
+
+  kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "shmem.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "shmem.fullname" . }} 8705:{{ .Values.service.port }}
+  curl -s http://127.0.0.1:8705/health
+
+/health should report {"status":"ok","version":"..."} with the version you
+deployed. It is unauthenticated by design, for probes.
+
+{{ if .Values.ingress.enabled -}}
+Point an agent at it:
+
+  shmem remote add origin https://{{ .Values.ingress.host }}/mcp --token <token-from-keys.json>
+  shmem whoami
+{{- else -}}
+No Ingress is enabled, so the server is only reachable inside the cluster.
+Clients connect with:
+
+  shmem remote add origin https://<your-host>/mcp --token <token-from-keys.json>
+
+Expose it with ingress.enabled=true, or put your own gateway in front of the
+Service. Terminate TLS: the bearer token is in the Authorization header.
+{{- end }}
+
+{{ if include "shmem.keysConfigured" . -}}
+Adding or rotating a token means editing the Secret and restarting the pod —
+keys.json lives on the data volume and is mounted with subPath, which the
+kubelet never refreshes:
+
+  kubectl -n {{ .Release.Namespace }} edit secret {{ include "shmem.keysSecretName" . }}
+  kubectl -n {{ .Release.Namespace }} rollout restart statefulset/{{ include "shmem.fullname" . }}
+{{- else -}}
+Authentication is via OIDC ({{ get .Values.env "SHMEM_OAUTH_ISSUER" }}). No
+keys.json is mounted, so service accounts would need auth.existingSecret.
+{{- end }}
+
+{{ if not .Values.persistence.enabled -}}
+WARNING: persistence.enabled=false. The corpus is on an emptyDir and will be
+destroyed when the pod restarts. Do not use this beyond a smoke test.
+{{- end }}
+{{ if .Values.auth.keys -}}
+WARNING: tokens were supplied through auth.keys, so they are stored in the
+release values in cleartext and visible to anyone who can run `helm get
+values {{ .Release.Name }}`. Move them to a Secret and set
+auth.existingSecret.
+{{- end }}
+
+This is a single-instance deployment. Do not scale it up — the SQLite store
+has exactly one writer. Scale the pod vertically instead.

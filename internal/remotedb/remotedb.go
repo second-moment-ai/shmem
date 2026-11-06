@@ -7,11 +7,13 @@ package remotedb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -38,6 +40,12 @@ type Config struct {
 	// the safe default for every caller that isn't sharing.
 	AuthorStamp string
 }
+
+// ErrUnauthorized marks a failure the remote answered with 401
+// Unauthorized: it refused the credentials this client sent, or could
+// not verify them. Callers test for it with errors.Is to tell a refused
+// token from a network failure.
+var ErrUnauthorized = errors.New("server refused this client's credentials (401 Unauthorized)")
 
 // RemoteMemoryDB owns one MCP session against a remote shmem-mcp.
 // Must be Closed when done.
@@ -77,9 +85,10 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 	}
 	// RoundTripper wrapper keeps bearer auth composable across
 	// httptest (default transport) and production (custom transports).
+	bt := &bearerTransport{bearer: bearer, base: httpClient.Transport}
 	httpClient = &http.Client{
 		Timeout:   httpClient.Timeout,
-		Transport: &bearerTransport{bearer: bearer, base: httpClient.Transport},
+		Transport: bt,
 	}
 
 	version := cfg.ClientVersion
@@ -101,6 +110,11 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
+		// The MCP client reports a 401 only as status text, so the
+		// transport's record of it is what classifies the failure.
+		if bt.refused.Load() {
+			return nil, fmt.Errorf("remotedb: connect: %w: %w", ErrUnauthorized, err)
+		}
 		return nil, fmt.Errorf("remotedb: connect: %w", err)
 	}
 
@@ -345,6 +359,9 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 type bearerTransport struct {
 	bearer func(context.Context) (string, error)
 	base   http.RoundTripper
+
+	// refused is set once the remote answers any request with 401.
+	refused atomic.Bool
 }
 
 func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -362,7 +379,11 @@ func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return base.RoundTrip(r2)
+	resp, err := base.RoundTrip(r2)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		b.refused.Store(true)
+	}
+	return resp, err
 }
 
 // factIDRe parses the fact ID out of add_memory's human-readable
