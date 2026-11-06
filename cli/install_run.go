@@ -346,7 +346,7 @@ func printLocalModelNote(w io.Writer, provider, envFile string) {
 		return
 	}
 	fmt.Fprintf(w, "    %s %s\n", markWarn(), yellow("Local models answer slowly and noticeably worse than cloud"))
-	fmt.Fprintln(w, yellow("      models on most laptops.") + dim(" For better answers, add an API key"))
+	fmt.Fprintln(w, yellow("      models on most laptops.")+dim(" For better answers, add an API key"))
 	fmt.Fprintln(w, dim(fmt.Sprintf("      (e.g. ANTHROPIC_API_KEY) to %s and run", tildePath(envFile))))
 	fmt.Fprintf(w, "      %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini, openrouter)."))
 }
