@@ -38,10 +38,10 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
    1. an existing `SHMEM_QA_PROVIDER` setting
    2. an API key in the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
    3. Claude Code's own Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`)
-   4. a running Ollama with a model pulled
-   5. a signed-in Claude Code or Codex CLI, used headlessly (`claude -p` / `codex exec`). Install says so: each answer uses the user's plan and takes a few seconds, and an API key is faster.
+   4. a signed-in Claude Code or Codex CLI, used headlessly (`claude -p` / `codex exec`). Install says so: each answer uses the user's plan and takes a few seconds, and an API key is faster.
+   5. only when none of those exists and the machine doesn't sync with a hosted server: a running Ollama with a model pulled. Install warns that local answers are slower and noticeably worse; relay that line.
 
-   With none of these, install prints a note saying how to add a key or a local model, and still exits 0: capture works without an LLM, only answers wait.
+   With none of these, install prints a note saying how to add a key, an agent sign-in, or a local model, and still exits 0: capture works without an LLM, only answers wait.
 
 Flags, for when you need them:
 

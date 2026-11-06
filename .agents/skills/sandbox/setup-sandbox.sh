@@ -2,7 +2,7 @@
 # Set up a self-contained shmem sandbox for testing the current branch.
 #
 # A sandbox is a single directory holding everything: an isolated data root,
-# the branch binaries, a virtualenv-style activation script, and Claude Code
+# the branch binaries, a virtualenv-style activation script, and agent
 # wiring. Multiple sandboxes coexist — one per branch/worktree — and none of
 # them touch the production ~/.shmem used by the installed release.
 #
@@ -11,12 +11,13 @@
 #     bin -> <repo>/bin       branch binaries (tracks `make build` in the repo)
 #     env.sh                  `source <DIR>/env.sh` activates the sandbox in
 #                             this shell; `shmem_deactivate` restores it
-#     .mcp.json               shmem-dev MCP server against the sandbox
-#     .claude/settings.json   sandboxes the auto-save hooks (per --hooks)
+#     .mcp.json               Claude Code: shmem-dev MCP server against the sandbox
+#     .codex/config.toml      Codex: the same server, and your shmem servers off
+#     .claude/settings.json   Claude Code: SHMEM_ROOT and PATH for the session (per --hooks)
 #
-# Claude Code sessions launched inside <DIR> are sandboxed end to end; the
-# CLI is sandboxed wherever env.sh is sourced. Sessions/shells elsewhere are
-# unaffected.
+# Agent sessions launched from an activated shell inside <DIR> are sandboxed
+# end to end; the CLI is sandboxed wherever env.sh is sourced. Sessions and
+# shells elsewhere are unaffected.
 #
 # Usage: setup-sandbox.sh [flags] [DIR]
 #
@@ -24,12 +25,14 @@
 #                        (default: ~/.shmem-sandboxes/<current branch>)
 #   --seed none          No facts (default)
 #   --seed claude-code   Import real Claude Code transcripts via `shmem import`
+#   --seed codex-cli     Import real Codex sessions via `shmem import`
 #   --seed snapshot      Consistent SQLite snapshot of the production facts DB
-#   --since YYYY-MM-DD   Date filter for --seed claude-code
+#   --since YYYY-MM-DD   Date filter for --seed claude-code / codex-cli
 #   --copy-env           Copy ~/.shmem/.env (API keys) so `ask` works with
 #                        real providers; without it the sandbox defaults to ollama
 #   --hooks LEVEL        How much of Claude Code's auto-save hooks to sandbox
-#                        for sessions launched in DIR:
+#                        for sessions launched in DIR (Codex hooks follow the
+#                        activated shell, which is `full`):
 #                          full  (default) hooks write to the sandbox and run
 #                                the branch binary (session PATH prepend)
 #                          data  hooks write to the sandbox but run the
@@ -66,8 +69,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "$SEED" in none|claude-code|snapshot) ;; *)
-  echo "error: --seed must be none, claude-code, or snapshot (got: $SEED)" >&2; exit 1 ;;
+case "$SEED" in none|claude-code|codex-cli|snapshot) ;; *)
+  echo "error: --seed must be none, claude-code, codex-cli, or snapshot (got: $SEED)" >&2; exit 1 ;;
 esac
 case "$HOOKS" in none|data|full) ;; *)
   echo "error: --hooks must be none, data, or full (got: $HOOKS)" >&2; exit 1 ;;
@@ -143,12 +146,12 @@ case "$SEED" in
     [[ -f "$PROD/projects.json" ]] && cp "$PROD/projects.json" "$ROOT/projects.json"
     chmod -R go-rwx "$ROOT/db"
     ;;
-  claude-code)
-    echo "==> Importing Claude Code transcripts into the sandbox"
-    SHMEM_ROOT="$ROOT" "$REPO/bin/shmem" import --from claude-code ${SINCE:+--since "$SINCE"}
+  claude-code|codex-cli)
+    echo "==> Importing $SEED sessions into the sandbox"
+    SHMEM_ROOT="$ROOT" "$REPO/bin/shmem" import --from "$SEED" ${SINCE:+--since "$SINCE"}
     ;;
   none)
-    echo "==> No facts seeded (use --seed claude-code or --seed snapshot to add some)"
+    echo "==> No facts seeded (use --seed claude-code, codex-cli, or snapshot to add some)"
     ;;
 esac
 
@@ -179,6 +182,11 @@ else
   export PATH="$DIR/bin:\$PATH"
   SHMEM_SANDBOX_ACTIVE=1
   PS1="($LABEL) \${PS1-}"
+  # Codex reads the sandbox's MCP server from .codex/config.toml once this
+  # directory is trusted; say so if it isn't, or if another shmem server leaks in.
+  if command -v codex >/dev/null 2>&1; then
+    python3 "$DIR/.codex/codex-sandbox.py" check "$DIR" || true
+  fi
   shmem_deactivate() {
     PATH="\$_SHMEM_OLD_PATH"
     if [ "\$_SHMEM_OLD_ROOT" = "__unset__" ]; then
@@ -211,36 +219,57 @@ write_scaffold "$DIR/.mcp.json" "$(cat <<EOF
 EOF
 )"
 
+# Claude Code sessions launched from an activated shell inherit its
+# SHMEM_ROOT and its PATH with bin/ first, so every level sets both: a
+# settings env value overrides the inherited one, and a level that left one
+# out would quietly behave like full. Settings env values are literal (no
+# $PATH expansion), so bake in the caller's PATH, minus every sandbox's bin/:
+# the script may run from a shell activated for this sandbox or another.
+# A sandbox is a directory whose env.sh sets SHMEM_ROOT.
+is_sandbox_dir() { grep -qs 'SHMEM_ROOT' "$1/env.sh"; }
+BASE_PATH=""
+IFS=: read -ra _path_dirs <<<"$PATH"
+for _d in "${_path_dirs[@]}"; do
+  [[ -z "$_d" || "$_d" == "$DIR/bin" ]] && continue
+  is_sandbox_dir "$(dirname "$_d")" && continue
+  BASE_PATH="${BASE_PATH:+$BASE_PATH:}$_d"
+done
+# none keeps the caller's own production root when they export one.
+NONE_ROOT="$PROD"
+if [[ -n "${SHMEM_ROOT:-}" && "$SHMEM_ROOT" != "$ROOT" ]] && ! is_sandbox_dir "$(dirname "$SHMEM_ROOT")"; then
+  NONE_ROOT="$SHMEM_ROOT"
+fi
 case "$HOOKS" in
-  full)
-    # The user-level hooks invoke bare `shmem`; prepending the sandbox's bin/
-    # to the session PATH makes them run the branch binary. Settings env
-    # values are literal (no $PATH expansion), so bake in the caller's PATH.
-    write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
-{
-  "env": {
-    "SHMEM_ROOT": "$ROOT",
-    "PATH": "$DIR/bin:$PATH"
-  }
-}
-EOF
-)"
-    ;;
-  data)
-    write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
-{
-  "env": {
-    "SHMEM_ROOT": "$ROOT"
-  }
-}
-EOF
-)"
-    ;;
-  none)
-    rm -f "$DIR/.claude/settings.json"
-    echo "note: --hooks none — auto-save hooks in $DIR keep writing to production ~/.shmem"
-    ;;
+  full) HOOKS_ROOT="$ROOT" HOOKS_PATH="$DIR/bin:$BASE_PATH" ;; # sandbox data, branch binary
+  data) HOOKS_ROOT="$ROOT" HOOKS_PATH="$BASE_PATH" ;;          # sandbox data, installed release
+  none) HOOKS_ROOT="$NONE_ROOT" HOOKS_PATH="$BASE_PATH" ;;     # production, installed release
 esac
+write_scaffold "$DIR/.claude/settings.json" "$(cat <<EOF
+{
+  "env": {
+    "SHMEM_ROOT": "$HOOKS_ROOT",
+    "PATH": "$HOOKS_PATH"
+  }
+}
+EOF
+)"
+[[ "$HOOKS" == none ]] && echo "note: --hooks none — Claude Code's auto-save hooks in $DIR keep writing to production ($NONE_ROOT)"
+
+echo "==> Scaffolding Codex wiring"
+# Codex has no per-directory session env; its hooks inherit SHMEM_ROOT and PATH
+# from the activated shell. The MCP server comes from project config, which
+# also switches off the user-level shmem servers (they read ~/.shmem).
+mkdir -p "$DIR/.codex"
+cp "$(dirname "$0")/codex-sandbox.py" "$DIR/.codex/codex-sandbox.py"
+write_scaffold "$DIR/.codex/config.toml" "$(python3 "$DIR/.codex/codex-sandbox.py" config "$DIR" "$ROOT")"
+CODEX_TRUST_NOTE=""
+if command -v codex >/dev/null 2>&1 && ! python3 "$DIR/.codex/codex-sandbox.py" check "$DIR" 2>/dev/null; then
+  CODEX_TRUST_NOTE="
+For Codex: trust this directory once, in ~/.codex/config.toml:
+  [projects.\"$(cd "$DIR" && pwd -P)\"]
+  trust_level = \"trusted\"
+"
+fi
 
 echo "==> Smoke test"
 SHMEM_ROOT="$ROOT" "$DIR/bin/shmem" admin status
@@ -253,16 +282,18 @@ To use it, open a new shell, then:
   cd $DIR
   source env.sh
 
-From there, run shmem commands or \`claude\` — everything in this directory
-is sandboxed: plain \`shmem\` is the branch build on the sandbox DB, and
+From there, run shmem commands, \`claude\`, or \`codex\` — everything in this
+directory is sandboxed: plain \`shmem\` is the branch build on the sandbox DB,
+Codex sessions (MCP tools + auto-save hooks) run branch code on the sandbox, and
 EOF
 case "$HOOKS" in
   full) echo "Claude sessions (MCP tools + auto-save hooks) run branch code on the sandbox too." ;;
-  data) echo "Claude sessions save to the sandbox (hooks use the installed release binary)." ;;
-  none) echo "Claude MCP tools use the sandbox (auto-save hooks still write to production)." ;;
+  data) echo "Claude sessions save to the sandbox, with the installed release: hooks and the session's own shmem commands (run $DIR/bin/shmem for the branch CLI)." ;;
+  none) echo "Claude MCP tools use the sandbox; auto-save hooks and the session's own shmem commands use production." ;;
 esac
 
 cat <<EOF
+$CODEX_TRUST_NOTE
 When done, close the shell (or run shmem_deactivate).
 
 bin/ tracks $REPO — rebuild with 'make build' there; no re-setup needed.

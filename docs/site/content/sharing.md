@@ -215,6 +215,34 @@ wrote — but it does spend an LLM call per scan. `SHMEM_SCAN=off` is the
 narrower dial that silences just the ambient scan and its notices while
 leaving the explicit verbs working.
 
+### On a shmem server
+
+Sharing needs a server: it is how what you share reaches anyone else.
+An account on a shmem server has its sharing workspace there, in its
+own data root: its share rules, its nominations, and its private
+ledger. The sharing tools then work for an MCP-only client (one with no
+`shmem` binary of its own) exactly as they do for a local agent.
+
+The server's operator offers sharing by setting `SHMEM_SHARING=on` on
+the server. Each account then turns it on for itself, since an MCP-only
+user has no environment of their own to set: ask your agent to turn
+sharing on, and it calls `set_sharing`. With it on, the server runs your
+share rules over the facts you store, which sends those facts to the
+server's LLM provider. Turning it off stops that; nothing you already
+shared is retracted.
+
+The server runs the scan itself, so an account gets nominations without
+a hook: after writes, once the same gate the local scan uses says a scan
+is due (enough new facts, the cooldown passed), or after an hour for a
+few facts. The scan reads facts by when the server received them, so
+facts a client captured offline and pushed later are still scanned; a
+backlog older than a week, such as a new client's first push, is not.
+What a scan nominates or auto-shares is announced in the next tool
+response, or by `share_updates`. Scans run on the server's QA model
+unless its operator sets `SHMEM_SCAN_PROVIDER` / `SHMEM_SCAN_MODEL`,
+and at most `SHMEM_SCAN_WORKERS` (default 2) run at once.
+`SHMEM_SCAN=off` on the server turns them off.
+
 ## For agents
 
 The MCP server exposes the same flows, so an agent never needs the

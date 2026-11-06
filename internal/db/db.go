@@ -35,7 +35,7 @@ type MemoryConfig struct {
 
 	// Query settings
 	DefaultMaxFacts  int    `json:"default_max_facts"`
-	ScoreCombination string `json:"score_combination"` // "max", "sum", "weighted", "rrf"
+	ScoreCombination string `json:"score_combination"` // "", "sum", "weighted", "rrf" ("max" is read as "")
 
 	// Weights for weighted combination. SemanticWeight applies to the dense
 	// embedding index. Under "rrf" these weight each index's rank
@@ -51,6 +51,28 @@ type MemoryConfig struct {
 	// facto default in search engines. Only read when ScoreCombination is
 	// "rrf"; 0 means use the default.
 	RRFK int `json:"rrf_k"`
+}
+
+// scoreCombination resolves the fusion mode for one recall. An explicit
+// non-max setting wins. Otherwise ("" or the legacy "max") it is "rrf" when
+// the embedding index contributed a ranking and "max" when it did not.
+//
+// Both halves are measured (benchmarks/results/rrf_arms, LongMemEval session
+// recall_all@5, n=150). With an embedder, max fusion threw the embedder away:
+// OpenAI under max scored 83.3% against 90.0% under rrf, barely above
+// keyword-only max at 81.3%, because BM25 and cosine scores are not on one
+// scale and the larger one wins. Without one, rrf over keyword and temporal
+// scored 79.3%, below max. So the switch keys on whether this query actually
+// got embedding results, not on whether an embedder is configured: an
+// embedder that fails to load degrades to the keyword baseline, not below it.
+func scoreCombination(configured string, haveEmbedding bool) string {
+	if configured != "" && configured != "max" {
+		return configured
+	}
+	if haveEmbedding {
+		return "rrf"
+	}
+	return "max"
 }
 
 // defaultRRFK is the damping constant from Cormack et al., "Reciprocal Rank
@@ -117,7 +139,7 @@ func DefaultMemoryConfig() MemoryConfig {
 		EnableTemporalIndex: true,
 		FullScanThreshold:   10000,
 		DefaultMaxFacts:     50,
-		ScoreCombination:    "max",
+		ScoreCombination:    "", // automatic: see scoreCombination
 		KeywordWeight:       0.4,
 		TemporalWeight:      0.2,
 		SemanticWeight:      0.4,
@@ -135,11 +157,11 @@ type MemoryStats struct {
 	TemporalIndexSize  int                  `json:"temporal_index_size"`
 	EmbeddingIndexSize int                  `json:"embedding_index_size"`
 
-	// A size of 0 is ambiguous on its own: the temporal index is built
-	// lazily on first recall, so a fresh process reports 0 for an index
-	// that is merely unbuilt, and both indexes report 0 when disabled.
-	// Beta users read that as data loss. These let callers render the
-	// difference. Deliberately not serialized — the JSON shape of this
+	// A size of 0 is ambiguous on its own: an index reports 0 when it is
+	// disabled as well as when it is empty. Beta users read that as data
+	// loss. These let callers render the difference. (The temporal index
+	// now lives in SQLite and is always built; TemporalIndexBuilt stays for
+	// callers that check it.) Deliberately not serialized — the JSON shape of this
 	// struct is a stable surface and this is a presentation concern.
 	TemporalIndexEnabled  bool `json:"-"`
 	TemporalIndexBuilt    bool `json:"-"`
@@ -154,7 +176,6 @@ type MemoryDB struct {
 
 	Store          *store.FactStore
 	keywordIndex   keywordIndexer
-	temporalIndex  *index.TemporalIndex
 	embeddingIndex *index.EmbeddingIndex
 
 	mu    sync.RWMutex
@@ -189,12 +210,8 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		// index it replaces.
 		db.keywordIndex = newFTSKeywordIndex(factStore, 2.0)
 	}
-	if config.EnableTemporalIndex {
-		db.temporalIndex = index.NewTemporalIndex()
-	}
 
-	// Embedding index is opt-in via SHMEM_EMBED_MODEL. Lazy-built like the
-	// keyword/temporal indexes — no cost for write-only processes (hooks):
+	// Embedding index is opt-in via SHMEM_EMBED_MODEL. Lazy-built — no cost for write-only processes (hooks):
 	// Insert only embeds once the index is built, and building happens on
 	// first recall, so `shmem add` never loads a model. Measured at 200
 	// inserts: 28.1ms with embedding off, 25.3ms with it on.
@@ -208,6 +225,7 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		// disk and embeds only new facts, instead of re-embedding the whole
 		// corpus on every process start / cache reload.
 		db.embeddingIndex = index.NewPersistentEmbeddingIndex(embedder, factStore)
+		db.embeddingIndex.SetBuildLock(filepath.Join(path, "facts", "embed-build.lock"))
 	}
 
 	return db, nil
@@ -266,16 +284,13 @@ func (db *MemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
 		return "", fmt.Errorf("store add: %w", err)
 	}
 
-	// Lazy indexes: only forward to the keyword/temporal indexes if they've
+	// Lazy indexes: only forward to the in-process indexes if they've
 	// already been built in this process. If they haven't, SQLite remains the
 	// source of truth — the next ensureIndexesBuilt() will pick up this fact
 	// from the store. This is what makes db.Open() O(1) for write-only
 	// processes (CLI hooks).
 	if db.keywordIndex != nil && db.keywordIndex.IsBuilt() {
 		db.keywordIndex.Add(fact)
-	}
-	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
-		db.temporalIndex.Add(fact)
 	}
 	if db.embeddingIndex != nil && db.embeddingIndex.IsBuilt() {
 		db.embeddingIndex.Add(fact)
@@ -326,7 +341,6 @@ func (db *MemoryDB) InsertBatch(items []types.Fact) ([]types.FactID, error) {
 	// Hoist IsBuilt() checks out of the per-fact loop — the build state
 	// can't change while we hold db.mu.
 	kwBuilt := db.keywordIndex != nil && db.keywordIndex.IsBuilt()
-	tmpBuilt := db.temporalIndex != nil && db.temporalIndex.IsBuilt()
 	embBuilt := db.embeddingIndex != nil && db.embeddingIndex.IsBuilt()
 
 	ids := make([]types.FactID, len(items))
@@ -334,9 +348,6 @@ func (db *MemoryDB) InsertBatch(items []types.Fact) ([]types.FactID, error) {
 		ids[i] = fact.ID
 		if kwBuilt {
 			db.keywordIndex.Add(fact)
-		}
-		if tmpBuilt {
-			db.temporalIndex.Add(fact)
 		}
 		if embBuilt {
 			db.embeddingIndex.Add(fact)
@@ -437,9 +448,6 @@ func (db *MemoryDB) Delete(factID types.FactID) (bool, error) {
 	if db.keywordIndex != nil && db.keywordIndex.IsBuilt() {
 		db.keywordIndex.Remove(factID)
 	}
-	if db.temporalIndex != nil && db.temporalIndex.IsBuilt() {
-		db.temporalIndex.Remove(factID)
-	}
 	if db.embeddingIndex != nil && db.embeddingIndex.IsBuilt() {
 		db.embeddingIndex.Remove(factID)
 	}
@@ -479,9 +487,20 @@ type RecallOptions struct {
 // buried below keyword-dense noise still enter the set to be promoted.
 const defaultDownweightPool = 400
 
+// windowCandidatePool is how many in-window candidates each index contributes
+// to a time-filtered recall, when the caller's limit asks for fewer. Rank
+// fusion rewards facts that rank moderately in several indexes, and a 20-deep
+// list cuts those off: on LongMemEval's _s haystacks loaded into one ~200k-fact
+// store, asking each question within a week of its gold sessions, the top 10
+// held a gold session for 69.8% of questions with 20 per index, 72.2% with
+// 200 and 72.6% with 1000 (72.4% before windows were applied in the indexes,
+// when each index returned up to 1000 or every match). In-window candidates
+// are cheap, so this takes the deep end.
+const windowCandidatePool = 1000
+
 // Recall queries all indexes and merges results.
 func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...RecallOptions) (types.RecallResult, error) {
-	// Hydrate the keyword/temporal indexes from SQLite on first use. Done
+	// Hydrate the in-process indexes from SQLite on first use. Done
 	// outside the main RLock because the build mutates index maps; the
 	// sync.Once inside each index makes concurrent first-callers serialize on
 	// the build (not on db.mu) and provides happens-before for subsequent
@@ -513,16 +532,16 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// head dominate whatever the other indexes think.
 	indexRankings := make(map[string][]types.FactID)
 
-	// When a time filter is active we must not let the per-index top-N
-	// truncate before the filter runs — otherwise low-IDF queries (terms
-	// present in nearly all facts) get tie-broken by fact ID and the
-	// resulting candidate set has no meaningful overlap with the time
-	// window. Pass an unlimited index lookup in that case; the time filter
-	// and final maxFacts truncation below clamp the result.
 	var recallOpts RecallOptions
 	if len(opts) > 0 {
 		recallOpts = opts[0]
 	}
+	// A time window is applied inside each index, before its top-N cut, so
+	// every index contributes its best in-window candidates. Cutting first
+	// and filtering after would leave low-IDF queries (terms in nearly
+	// every fact, tie-broken by fact ID) with no in-window candidates at
+	// all. The exact filter further down still runs as the final word.
+	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before}
 
 	indexLimit := maxFacts * 2
 	// A read-time down-weighter needs a wider candidate pool than the final
@@ -537,12 +556,6 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			indexLimit = pool
 		}
 	}
-	for _, o := range opts {
-		if !o.Since.IsZero() || !o.Before.IsZero() {
-			indexLimit = 0
-			break
-		}
-	}
 
 	fullScan := storeLen < db.config.FullScanThreshold
 
@@ -550,6 +563,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// store so the ranking covers everything; above the threshold each index
 	// contributes a bounded candidate pool.
 	perIndexLimit := indexLimit
+	if !window.IsZero() && perIndexLimit < windowCandidatePool {
+		perIndexLimit = windowCandidatePool
+	}
 	if fullScan {
 		perIndexLimit = storeLen
 	}
@@ -560,7 +576,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// almost every real store, and for every question in the benchmark.
 	var fallbackScored bool
 	if db.keywordIndex != nil {
-		kwResults := db.keywordIndex.Query(query, perIndexLimit)
+		kwResults := db.keywordIndex.Query(query, perIndexLimit, window)
 		if len(kwResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(kwResults))
 			order := make([]types.FactID, 0, len(kwResults))
@@ -588,28 +604,30 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		fallbackScored = true
 	}
 
-	// The temporal index contributes candidates only above the full-scan
-	// threshold, as it always has. Adding it to the full-scan path was tried
+	// Recency contributes candidates only above the full-scan threshold, as
+	// it always has. Adding it to the full-scan path was tried
 	// and measured: it ranks by recency, which is close to orthogonal to
 	// relevance here, and cost ~2 points of session recall@5 on LongMemEval.
 	// Below the threshold it still does its real job further down — temporal
 	// EXPANSION around the top anchors — which is a different mechanism.
-	if !fullScan && db.temporalIndex != nil && classifyTemporalRegex(query) != "" {
-		tempResults := db.temporalIndex.Query(query, perIndexLimit)
-		if len(tempResults) > 0 {
-			contrib := make(map[types.FactID]float64, len(tempResults))
-			order := make([]types.FactID, 0, len(tempResults))
-			for _, sf := range tempResults {
-				contrib[sf.FactID] = sf.Score
-				order = append(order, sf.FactID)
+	if !fullScan && db.config.EnableTemporalIndex && classifyTemporalRegex(query) != "" {
+		recent, err := db.Store.RecentIDs(window, perIndexLimit)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+		if len(recent) > 0 {
+			// Newest scores 1, falling linearly with position.
+			contrib := make(map[types.FactID]float64, len(recent))
+			for i, id := range recent {
+				contrib[id] = 1.0 - float64(i)/float64(len(recent))
 			}
 			indexContributions["temporal"] = contrib
-			indexRankings["temporal"] = order
+			indexRankings["temporal"] = recent
 		}
 	}
 
 	if db.embeddingIndex != nil {
-		embResults := db.embeddingIndex.Query(query, perIndexLimit)
+		embResults := db.embeddingIndex.QueryWindow(query, perIndexLimit, window.Since, window.Before)
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
 			order := make([]types.FactID, 0, len(embResults))
@@ -629,7 +647,12 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// indexes that returned it, so an index cannot win by having a larger
 	// numeric range than its peers, and facts several indexes agree on rise
 	// above facts any one index loves.
-	if db.config.ScoreCombination == "rrf" {
+	//
+	// Without a keyword index the fallback above has already seeded raw
+	// 0..1 scores, and rank terms (at most ~1/61) added on top would leave
+	// the embedding ranking nearly inert, so that path stays on max.
+	combination := scoreCombination(db.config.ScoreCombination, len(indexRankings["embedding"]) > 0 && !fallbackScored)
+	if combination == "rrf" {
 		rrfK := db.config.RRFK
 		if rrfK <= 0 {
 			rrfK = defaultRRFK
@@ -643,7 +666,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	} else {
 		for indexName, results := range indexContributions {
 			for factID, score := range results {
-				switch db.config.ScoreCombination {
+				switch combination {
 				case "max":
 					if existing, ok := allResults[factID]; !ok || score > existing {
 						allResults[factID] = score
@@ -669,7 +692,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// grows; a fixed 0.001 would outrank genuine matches in a large store.
 	if fullScan && !fallbackScored && db.keywordIndex != nil {
 		floor := floorScore
-		if db.config.ScoreCombination == "rrf" {
+		if combination == "rrf" {
 			rrfK := db.config.RRFK
 			if rrfK <= 0 {
 				rrfK = defaultRRFK
@@ -725,7 +748,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 
 	// Temporal expansion
 	temporalHint := classifyTemporalRegex(query)
-	if temporalHint != "" && db.temporalIndex != nil && len(rankedList) > 0 {
+	if temporalHint != "" && db.config.EnableTemporalIndex && len(rankedList) > 0 {
 		// Get top 5 anchors with positive scores
 		var anchors []types.FactID
 		for i, r := range rankedList {
@@ -735,11 +758,17 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			anchors = append(anchors, r.factID)
 		}
 		if len(anchors) > 0 {
-			expandedIDs := make(map[types.FactID]bool)
-			for _, anchorID := range anchors {
-				contextIDs := db.temporalIndex.GetContext(anchorID, 5)
+			// Each neighbour remembers the best anchor that pulled it in.
+			expandedIDs := make(map[types.FactID]float64)
+			for i, anchorID := range anchors {
+				contextIDs, err := db.Store.Neighbors(anchorID, 5)
+				if err != nil {
+					return types.RecallResult{Query: query}, err
+				}
 				for _, cid := range contextIDs {
-					expandedIDs[cid] = true
+					if rankedList[i].score > expandedIDs[cid] {
+						expandedIDs[cid] = rankedList[i].score
+					}
 				}
 			}
 
@@ -748,11 +777,19 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			for _, r := range rankedList {
 				originalScores[r.factID] = r.score
 			}
-			for fid := range expandedIDs {
+			for fid, anchorScore := range expandedIDs {
 				if _, exists := originalScores[fid]; !exists {
 					fact, err := db.Store.Get(fid)
 					if err == nil && fact != nil {
-						originalScores[fid] = llm.ScoreRelevanceSimple(query, fact.Content)
+						relevance := llm.ScoreRelevanceSimple(query, fact.Content)
+						if combination == "rrf" {
+							// Fused scores top out near 1/61, so a raw 0..1
+							// relevance would put loosely related neighbours
+							// above every real hit. Keep them on the fused
+							// scale: below their anchor, ordered by relevance.
+							relevance = anchorScore * 0.99 * (0.5 + 0.5*relevance)
+						}
+						originalScores[fid] = relevance
 					}
 				}
 			}
@@ -766,25 +803,23 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 	}
 
-	// Apply time filters (since/before)
-	var timeOpts RecallOptions
-	if len(opts) > 0 {
-		timeOpts = opts[0]
-	}
-	if !timeOpts.Since.IsZero() || !timeOpts.Before.IsZero() {
+	// Exact time filter. The indexes already applied the window, but at
+	// millisecond resolution, and temporal expansion and the full-scan floor
+	// add facts from outside it.
+	if !window.IsZero() {
+		ids := make([]types.FactID, len(rankedList))
+		for i, r := range rankedList {
+			ids[i] = r.factID
+		}
+		in, err := db.Store.InWindow(ids, window)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
 		filtered := rankedList[:0]
 		for _, r := range rankedList {
-			f, err := db.Store.Get(r.factID)
-			if err != nil || f == nil {
-				continue
+			if in[r.factID] {
+				filtered = append(filtered, r)
 			}
-			if !timeOpts.Since.IsZero() && f.Timestamp.Before(timeOpts.Since) {
-				continue
-			}
-			if !timeOpts.Before.IsZero() && f.Timestamp.After(timeOpts.Before) {
-				continue
-			}
-			filtered = append(filtered, r)
 		}
 		rankedList = filtered
 	}
@@ -835,7 +870,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		tokensUsed = used
 	} else {
 		// Traditional max_facts selection
-		topIDs := make([]types.FactID, 0, maxFacts)
+		var topIDs []types.FactID
 		for i, r := range rankedList {
 			if i >= maxFacts {
 				break
@@ -929,7 +964,10 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 				if v, ok := cfg["default_max_facts"].(float64); ok {
 					config.DefaultMaxFacts = int(v)
 				}
-				if v, ok := cfg["score_combination"].(string); ok {
+				// "max" was the default and Save wrote it into every
+				// db.json, so a stored "max" is indistinguishable from
+				// "never chosen". Read it as automatic.
+				if v, ok := cfg["score_combination"].(string); ok && v != "max" {
 					config.ScoreCombination = v
 				}
 			}
@@ -965,23 +1003,42 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	return db, nil
 }
 
-// ensureIndexesBuilt hydrates the keyword and temporal indexes from SQLite if
-// they have not yet been built in this process. Cheap (atomic check + already-
+// adoptIndexes takes over prev's built embedding index when both handles
+// use the same embedder, pointing it at this handle's store, so a reload
+// doesn't probe the embedder or rescan for facts without vectors from the
+// start. Its next use embeds whatever was added since (see
+// EmbeddingIndex.Refresh).
+func (db *MemoryDB) adoptIndexes(prev *MemoryDB) {
+	if prev == nil || db.embeddingIndex == nil || prev.embeddingIndex == nil {
+		return
+	}
+	if !prev.embeddingIndex.IsBuilt() || prev.embeddingIndex.ModelID() != db.embeddingIndex.ModelID() {
+		return
+	}
+	prev.embeddingIndex.Rebind(db.Store)
+	prev.embeddingIndex.SetBuildLock(filepath.Join(db.path, "facts", "embed-build.lock"))
+	db.embeddingIndex = prev.embeddingIndex
+}
+
+// ensureIndexesBuilt hydrates the in-process indexes (today, the embedding
+// index) from SQLite if they have not yet been built in this process. Cheap (atomic check + already-
 // run sync.Once) on the hot path; the first call pays the historical rebuild
 // cost.
 //
 // Concurrency: the build runs under db.mu.Lock so no concurrent Insert can
-// commit a write to SQLite between the index's Store.All() snapshot and the
+// commit a write to SQLite between the index's snapshot of the store and the
 // `built = true` flip. Without that exclusion, a fact written during the
 // build window would be in SQLite but missing from the index until process
 // restart. The per-index sync.Once still serializes simultaneous first-
 // callers; this method only needs to do real work once per process.
 func (db *MemoryDB) ensureIndexesBuilt() error {
+	if db.embeddingIndex != nil && db.embeddingIndex.NeedsRefresh() {
+		db.mu.Lock()
+		db.embeddingIndex.Refresh()
+		db.mu.Unlock()
+	}
 	needsBuild := false
 	if db.keywordIndex != nil && !db.keywordIndex.IsBuilt() {
-		needsBuild = true
-	}
-	if db.temporalIndex != nil && !db.temporalIndex.IsBuilt() {
 		needsBuild = true
 	}
 	if db.embeddingIndex != nil && !db.embeddingIndex.IsBuilt() {
@@ -997,11 +1054,6 @@ func (db *MemoryDB) ensureIndexesBuilt() error {
 	if db.keywordIndex != nil && !db.keywordIndex.IsBuilt() {
 		if err := db.keywordIndex.BuildFrom(db.Store); err != nil {
 			return fmt.Errorf("build keyword index: %w", err)
-		}
-	}
-	if db.temporalIndex != nil && !db.temporalIndex.IsBuilt() {
-		if err := db.temporalIndex.BuildFrom(db.Store); err != nil {
-			return fmt.Errorf("build temporal index: %w", err)
 		}
 	}
 	if db.embeddingIndex != nil && !db.embeddingIndex.IsBuilt() {
@@ -1053,10 +1105,16 @@ func (db *MemoryDB) Stats() (MemoryStats, error) {
 	if db.keywordIndex != nil {
 		ms.KeywordIndexSize = db.keywordIndex.Len()
 	}
-	if db.temporalIndex != nil {
+	if db.config.EnableTemporalIndex {
+		// Timestamps live in SQLite (fact_times), so there is nothing to
+		// build: the index is always current.
+		n, err := db.Store.CountTimes()
+		if err != nil {
+			return MemoryStats{}, err
+		}
 		ms.TemporalIndexEnabled = true
-		ms.TemporalIndexBuilt = db.temporalIndex.IsBuilt()
-		ms.TemporalIndexSize = db.temporalIndex.Len()
+		ms.TemporalIndexBuilt = true
+		ms.TemporalIndexSize = n
 	}
 	if db.embeddingIndex != nil {
 		ms.EmbeddingIndexEnabled = true

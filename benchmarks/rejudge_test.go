@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -21,8 +22,8 @@ import (
 //	REJUDGE_INPUT=path/to/model.json REJUDGE_OUTPUT=path/to/model.rejudged.json \
 //	  go test -v -timeout 0 ./benchmarks/ -run TestRejudgeExisting
 //
-// Optional judge override (default: anthropic / claude-haiku-4-5-20251001,
-// matching the harness's normal judge):
+// Optional judge override (default: anthropic / judgeModel, matching the
+// harness's normal judge):
 //
 //	REJUDGE_JUDGE_PROVIDER=openai REJUDGE_JUDGE_MODEL=gpt-4o-2024-08-06 \
 //	  REJUDGE_JUDGE_API_KEY=OPENAI_API_KEY ...
@@ -69,7 +70,7 @@ func TestRejudgeExisting(t *testing.T) {
 		Provider:  judgeProvider,
 		Model:     judgeModelOverride,
 		APIKey:    judgeAPIKey,
-		MaxTokens: 512,
+		MaxTokens: 1024, // as in the live harness: 512 starves a reasoning judge into empty verdicts
 	})
 	if err != nil {
 		t.Fatalf("create judge LLM (%s/%s): %v", judgeProvider, judgeModelOverride, err)
@@ -78,14 +79,21 @@ func TestRejudgeExisting(t *testing.T) {
 
 	flipped := 0
 	correct := 0
+	fallbacks := 0
 	byType := make(map[string]*StudyTypeResult)
 	for i := range result.PerQuestion {
 		q := &result.PerQuestion[i]
 		wasCorrect := q.QACorrect
 
-		ok, _, latencyMs := llmJudgeAnswer(qtext[q.QuestionID], q.GeneratedAnswer, q.GroundTruth, judgeLLM, q.QuestionType)
+		ok, explanation, latencyMs := llmJudgeAnswer(qtext[q.QuestionID], q.GeneratedAnswer, q.GroundTruth, judgeLLM, q.QuestionType)
 		q.QACorrect = ok
 		q.JudgeLatencyMs = latencyMs
+		// A failed judge call falls back to substring matching, which is
+		// exactly the scoring a rejudge is usually run to replace.
+		if strings.HasPrefix(explanation, "fallback:") {
+			fallbacks++
+			t.Logf("  [%s] %s: judge call failed, scored by string match: %s", q.QuestionType, q.QuestionID, explanation)
+		}
 
 		if ok != wasCorrect {
 			flipped++
@@ -127,5 +135,9 @@ func TestRejudgeExisting(t *testing.T) {
 	}
 	if err := os.WriteFile(outPath, out, 0644); err != nil {
 		t.Fatalf("write %s: %v", outPath, err)
+	}
+	if fallbacks > 0 {
+		t.Errorf("%d of %d answers were scored by string match after a failed judge call; rerun before trusting %s",
+			fallbacks, len(result.PerQuestion), outPath)
 	}
 }

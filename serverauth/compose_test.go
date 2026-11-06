@@ -18,12 +18,16 @@ func TestChain(t *testing.T) {
 	if id, err := Chain(miss, broken, ok).Verify(context.Background(), "k"); err != nil || id.User != "u" {
 		t.Errorf("a later verifier must still accept: (%+v, %v)", id, err)
 	}
-	_, err := Chain(miss, expired, broken).Verify(context.Background(), "x")
+	_, err := Chain(miss, expired).Verify(context.Background(), "x")
 	if !errors.Is(err, ErrInvalidToken) || err.Error() != "invalid token: token is expired" {
 		t.Errorf("err = %v; want ErrInvalidToken carrying the specific reason", err)
 	}
-	if _, err := Chain(broken).Verify(context.Background(), "x"); err != ErrInvalidToken {
-		t.Errorf("an erroring verifier alone: err = %v, want bare ErrInvalidToken", err)
+	// A verifier that could not decide leaves the token unverified,
+	// not refused, even when another verifier refused it.
+	for _, c := range [][]Verifier{{broken}, {miss, broken}, {broken, expired}} {
+		if _, err := Chain(c...).Verify(context.Background(), "x"); err == nil || err.Error() != "db down" {
+			t.Errorf("chain with an erroring verifier: err = %v, want the verifier's own error", err)
+		}
 	}
 }
 

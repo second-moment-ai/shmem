@@ -28,7 +28,7 @@ func TestTargetWarningsFlagsUnknownAimsAndRuleTargets(t *testing.T) {
 	cfg := staging.RulesConfig{
 		Rules: []staging.Rule{{Title: "perf", Target: "bob/notes"}},
 	}
-	warnings := targetWarnings(pending, cfg)
+	warnings := targetWarnings(sharing.Publisher{}, pending, cfg)
 	if len(warnings) != 2 {
 		t.Fatalf("warnings: %v", warnings)
 	}
@@ -52,7 +52,7 @@ func TestTargetWarningsDedupes(t *testing.T) {
 			{Title: "perf2", Target: "dan/x"},
 		},
 	}
-	warnings := targetWarnings(nil, cfg)
+	warnings := targetWarnings(sharing.Publisher{}, nil, cfg)
 	if len(warnings) != 2 {
 		t.Fatalf("distinct rules warn separately: %v", warnings)
 	}
@@ -62,7 +62,7 @@ func TestTargetWarningsSilentWhenUnverifiable(t *testing.T) {
 	stubTargetResolver(t, nil, false)
 	pending := []staging.Item{{ID: "n-11111111", Target: "dan/shmem-team"}}
 	cfg := staging.RulesConfig{Rules: []staging.Rule{{Title: "perf", Target: "bob/notes"}}}
-	if warnings := targetWarnings(pending, cfg); len(warnings) != 0 {
+	if warnings := targetWarnings(sharing.Publisher{}, pending, cfg); len(warnings) != 0 {
 		t.Errorf("unverifiable listing must not warn: %v", warnings)
 	}
 }

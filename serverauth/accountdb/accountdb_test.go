@@ -2,11 +2,14 @@ package accountdb
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/serverauth"
 )
 
 func openTemp(t *testing.T) (*DB, string) {
@@ -209,8 +212,9 @@ func TestResolveAdoptsExistingAccount(t *testing.T) {
 func TestResolveRefusesUnadoptableMatch(t *testing.T) {
 	d, _ := openTemp(t)
 	d.AdoptExisting(staticDir{"x@example.com": "/data/a", "X@example.com": "/data/b"})
-	if id, err := d.Resolve(context.Background(), "x@example.com"); err == nil {
-		t.Errorf("ambiguous match resolved to %+v; want an error", id)
+	// A refusal, not an outage: retrying can't clear it.
+	if id, err := d.Resolve(context.Background(), "x@example.com"); !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("ambiguous match resolved to (%+v, %v); want ErrInvalidToken", id, err)
 	}
 
 	d2, _ := openTemp(t)
@@ -218,8 +222,8 @@ func TestResolveRefusesUnadoptableMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	d2.AdoptExisting(staticDir{"dana@example.com": "/data/dana"})
-	if id, err := d2.Resolve(context.Background(), "dana@example.com"); err == nil {
-		t.Errorf("match already bound to another email resolved to %+v; want an error", id)
+	if id, err := d2.Resolve(context.Background(), "dana@example.com"); !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("match already bound to another email resolved to (%+v, %v); want ErrInvalidToken", id, err)
 	}
 	if n, _ := d2.Count(); n != 1 {
 		t.Errorf("Count = %d after a refused sign-in, want 1", n)

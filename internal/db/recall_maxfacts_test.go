@@ -104,3 +104,23 @@ func TestRecall_MaxFactsWithoutTokenBudget(t *testing.T) {
 		t.Errorf("max_facts=5 with no budget returned %d facts", len(res.Facts))
 	}
 }
+
+// max_facts comes from the caller. A huge value without a token budget must
+// not size an allocation: on a shared server that would let one caller
+// exhaust memory for everyone.
+func TestRecall_HugeMaxFactsWithoutBudget(t *testing.T) {
+	memDB, err := Open(t.TempDir(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	seedFacts(t, memDB, 20)
+
+	res, err := memDB.Recall("parquet pushdown deployment", 1<<50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) == 0 || len(res.Facts) > 20 {
+		t.Errorf("got %d facts, want 1..20", len(res.Facts))
+	}
+}

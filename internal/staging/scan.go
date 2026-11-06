@@ -85,6 +85,13 @@ func (r ScanResult) Empty() bool {
 // Scan runs one pass. since zero = since the last scan (or 24h on
 // first run).
 func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, actorAgent string) (ScanResult, error) {
+	return ScanWith(sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}, l, since, project)
+}
+
+// ScanWith is Scan for the workspace pub names: its root, store and
+// actor, and, on the server, the Host its auto-shares go through.
+func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string) (ScanResult, error) {
+	root, dbPath, actorUser := pub.Root, pub.DBPath, pub.ActorUser
 	var res ScanResult
 	if SharingDisabled() {
 		return res, ErrSharingDisabled
@@ -105,24 +112,60 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 	if err != nil {
 		return res, err
 	}
-	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: actorUser, ActorAgent: actorAgent}
+	// The user's rules are the whole standard: shmem adds none of its own
+	// (the starter file EnsureRulesFile writes is where defaults live). A
+	// file with no rules nominates nothing, so skip the evaluation.
+	for _, p := range cfg.InertShareProjects() {
+		res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
+			"project %q is set to mode: share, but every rule that applies to it sets its own mode, so nothing auto-shares under the project setting; add a rule without a mode, or fix it with: shmem share rules --edit", p))
+	}
+	rules := cfg.aimedRulesFor(project)
+	if len(rules) == 0 {
+		// Nothing to evaluate against: move past what has arrived, so
+		// rules added later start from then.
+		skipArrived(root, dbPath)
+		return res, nil
+	}
 	// Lazy: the remote's shared-project listing is fetched only if some
 	// nomination actually aims at a foreign target, once per scan.
 	resolver := newTargetResolver()
-
-	if since.IsZero() {
-		since = LastEval(root)
-		if since.IsZero() {
-			since = time.Now().Add(-24 * time.Hour)
-		}
+	if pub.Host != nil {
+		resolver = pub.TargetResolver()
 	}
-	facts, err := GatherFacts(dbPath, since, scanWindow, project, actorUser)
+
+	// The window: by arrival since the last scan, or by fact time since
+	// an explicit moment.
+	var facts []types.Fact
+	var next refreshState
+	byArrival := since.IsZero()
+	if byArrival {
+		facts, next, err = gatherWindow(root, dbPath, scanWindow, project, actorUser)
+	} else {
+		facts, err = GatherFacts(dbPath, since, scanWindow, project, actorUser)
+	}
 	if err != nil {
 		return res, err
 	}
+	advance := func() {
+		if byArrival {
+			saveScanState(root, next)
+			return
+		}
+		// Advance to the newest fact actually evaluated, NOT wall-clock
+		// now: the LLM calls take real time, and a fact written during
+		// them is newer than everything gathered but older than now —
+		// anchoring on now() would step past those and skip them. The
+		// next scan re-examines from this fact's second onward (deduped
+		// by span hash / coverage).
+		SetLastEval(root, maxTimestamp(facts))
+	}
 	res.Evaluated = len(facts)
 	if len(facts) == 0 {
-		SetLastEval(root, time.Now())
+		if byArrival {
+			saveScanState(root, next)
+		} else {
+			SetLastEval(root, time.Now())
+		}
 		return res, nil
 	}
 
@@ -136,7 +179,7 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 	pending, _ := ib.List(StatusStaged)
 	coverage := coverageTitles(pending, activeShares)
 
-	noms, err := Evaluate(l, facts, cfg.aimedRulesFor(project), cfg.Never, coverage)
+	noms, err := Evaluate(l, facts, rules, cfg.Never, coverage)
 	if err != nil {
 		return res, err
 	}
@@ -251,14 +294,7 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 			Facts: len(it.SourceIDs), Distilled: it.DistilledID != "", Target: target})
 	}
 
-	// Advance the cursor to the newest fact actually evaluated, NOT
-	// wall-clock now: the LLM calls above take real time, and any fact
-	// written during them is newer than everything we gathered but older
-	// than now — anchoring on now() would step the cursor past those and
-	// skip them forever. The next scan re-examines from this fact's
-	// second onward (deduped by span hash / coverage), so in-flight
-	// writes are picked up rather than lost.
-	SetLastEval(root, maxTimestamp(facts))
+	advance()
 	return res, nil
 }
 

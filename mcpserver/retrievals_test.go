@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // TestRecallMemory_LogsRetrievals confirms that every fact returned by

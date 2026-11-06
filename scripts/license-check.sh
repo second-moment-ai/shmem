@@ -35,11 +35,11 @@ if ! command -v go-licenses >/dev/null 2>&1; then
   exit 1
 fi
 
-# The dependency set is platform-dependent — modernc.org/sqlite pulls in
-# ncruces/go-strftime on darwin but not linux — so a single-platform scan
+# The dependency set can be platform-dependent (build-tagged imports differ
+# per GOOS), so a single-platform scan
 # produces an inventory that only matches the machine that generated it.
 # We release all of these, so the inventory is the union across all of them.
-PLATFORMS="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64"
+PLATFORMS="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT

@@ -19,7 +19,7 @@ fi
 echo "==> Building shmem + shmem-mcp from $REPO"
 mkdir -p "$DEMO/bin"
 (cd "$REPO" && go run docs/generate.go >/dev/null 2>&1 || true)
-(cd "$REPO" && go build -o "$DEMO/bin/shmem" ./cmd/shmem && go build -o "$DEMO/bin/shmem-mcp" ./cmd/shmem-mcp)
+(cd "$REPO" && go build -tags sqlite_fts5 -o "$DEMO/bin/shmem" ./cmd/shmem && go build -tags sqlite_fts5 -o "$DEMO/bin/shmem-mcp" ./cmd/shmem-mcp)
 
 echo "==> Laying out sandbox at $DEMO"
 # Refuse pre-planted symlinks at the roots where real API keys land:

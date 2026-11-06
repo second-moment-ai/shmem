@@ -91,6 +91,15 @@ func NewTargetResolver() *TargetResolver {
 	return &TargetResolver{fetch: fetchReachableRefs}
 }
 
+// TargetResolver builds the resolver for this Publisher's account: its
+// Host's listing on the server, else the default remote's.
+func (p Publisher) TargetResolver() *TargetResolver {
+	if p.Host != nil {
+		return NewTargetResolverFunc(p.Host.SharedProjects)
+	}
+	return NewTargetResolver()
+}
+
 // NewTargetResolverFunc injects the listing — tests, or a caller that
 // already holds it. ok=false means unverifiable.
 func NewTargetResolverFunc(fetch func() ([]string, bool)) *TargetResolver {

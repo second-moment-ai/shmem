@@ -11,27 +11,39 @@ import (
 // (static keys) before ones that may touch the network (OIDC).
 //
 // A verifier that fails for a reason other than ErrInvalidToken (an
-// unreachable issuer, a broken database) is logged and skipped, so one
-// provider's outage does not lock out callers another provider would
-// accept. The chain itself only ever fails with ErrInvalidToken,
-// carrying the most specific reason a verifier gave (say, an expired
-// OIDC token rather than a bare miss in keys.json), so the rejection
-// log can say why.
+// unreachable issuer, a broken database) does not stop the chain, so
+// one provider's outage does not lock out callers another provider
+// would accept. If no verifier accepts the token and one of them
+// failed that way, the chain returns that failure: the token was not
+// refused, only left unverified. Otherwise it fails with
+// ErrInvalidToken, carrying the most specific reason a verifier gave
+// (say, an expired OIDC token rather than a bare miss in keys.json), so
+// the rejection log can say why.
 func Chain(vs ...Verifier) Verifier {
 	return VerifierFunc(func(ctx context.Context, token string) (Identity, error) {
 		rejection := ErrInvalidToken
+		var failure error
 		for _, v := range vs {
 			id, err := v.Verify(ctx, token)
 			if err == nil {
+				if failure != nil {
+					// Answered 200, so this is the only trace of it.
+					log.Printf("auth: verifier error: %v", failure)
+				}
 				return id, nil
 			}
 			if !errors.Is(err, ErrInvalidToken) {
-				log.Printf("auth: verifier error: %v", err)
+				if failure == nil {
+					failure = err
+				}
 				continue
 			}
 			if err != ErrInvalidToken {
 				rejection = err
 			}
+		}
+		if failure != nil {
+			return Identity{}, failure
 		}
 		return Identity{}, rejection
 	})

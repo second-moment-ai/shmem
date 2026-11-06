@@ -1,0 +1,246 @@
+{{/*
+A StatefulSet, not a Deployment, and with a hard-coded single replica.
+
+Both choices are load-bearing, and neither is a preference:
+
+  * shmem's fact store is SQLite on one volume. Writers are serialized by an
+    flock() on the data directory, which coordinates processes on one machine
+    sharing one filesystem. It is not a distributed lock, and there is no
+    leader election. Two pods writing the same volume is data loss.
+
+  * A Deployment's default RollingUpdate starts the replacement pod before
+    the old one terminates. With ReadWriteOnce that usually deadlocks on
+    volume attachment, but on a node where both pods land together it does
+    the other thing instead, which is worse. A StatefulSet update is
+    strictly ordered: pod-0 is terminated and fully deleted before its
+    replacement is created, so the single-writer invariant holds across
+    upgrades without needing `strategy: Recreate` and remembering why.
+
+The chart therefore exposes no `replicaCount`, and scaling this up is not a
+supported configuration. Scale the pod vertically instead.
+
+One consequence worth knowing before it surprises you: if the node running
+pod-0 goes unreachable, Kubernetes will NOT reschedule it until the node
+object is deleted or the pod is force-deleted. That is the at-most-one
+guarantee working as intended, not a stuck deployment. Force-deleting the
+pod while the old node might still be running it defeats the guarantee.
+*/}}
+{{- include "shmem.validate" . -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "shmem.fullname" . }}
+  labels:
+    {{- include "shmem.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ include "shmem.fullname" . }}-headless
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "shmem.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "shmem.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{/*
+        Roll the pod when a chart-rendered keys Secret changes. The keys file
+        is mounted with subPath (see the volumeMounts below), and subPath
+        mounts are resolved once at container start and never refreshed by
+        the kubelet — so without this, editing auth.keys would update the
+        Secret and change nothing the server can see.
+
+        With auth.existingSecret the chart cannot see the contents, so
+        rotating a token there needs an explicit
+        `kubectl rollout restart statefulset/...`.
+        */}}
+        {{- if .Values.auth.keys }}
+        checksum/keys: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "shmem.serviceAccountName" . }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.initChown.enabled }}
+      {{/*
+      fsGroup makes the volume group-writable but leaves its root owned by
+      uid 0 on most CSI drivers, and `shmem-mcp accounts` refuses to run
+      unless the process uid owns the server root. The server itself is
+      fine either way; this is only needed to run that subcommand in the
+      pod, which the OIDC migration path uses. Off by default because it
+      pulls in a second image with a shell.
+      */}}
+      initContainers:
+        - name: chown-data
+          image: {{ .Values.initChown.image }}
+          command: ["sh", "-c", "chown {{ .Values.podSecurityContext.runAsUser }}:{{ .Values.podSecurityContext.runAsGroup }} {{ include "shmem.dataRoot" . }}"]
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+          volumeMounts:
+            - name: data
+              mountPath: {{ include "shmem.dataRoot" . }}
+      {{- end }}
+      containers:
+        - name: shmem-mcp
+          image: {{ include "shmem.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          args:
+            - --transport
+            - streamable-http
+            {{/*
+            shmem-mcp binds 127.0.0.1 unless told otherwise. In a pod that
+            means the kubelet cannot reach it either, so the readiness probe
+            fails forever and the Service never gets an endpoint.
+            */}}
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8705"
+          ports:
+            - name: http
+              containerPort: 8705
+              protocol: TCP
+          env:
+            {{/*
+            The server root holds keys.json, groups.json, auth.db and the
+            per-user data roots, so it has to be the persistent volume.
+            There is no separate "config directory" to point elsewhere:
+            SHMEM_KEYS_FILE was removed, and setting it is a startup error.
+            */}}
+            - name: SHMEM_ROOT
+              value: {{ include "shmem.dataRoot" . | quote }}
+            - name: HOME
+              value: {{ include "shmem.dataRoot" . | quote }}
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- with .Values.envFromSecrets }}
+          envFrom:
+            {{- range . }}
+            - secretRef:
+                name: {{ . }}
+            {{- end }}
+          {{- end }}
+          {{/*
+          /health is served unauthenticated on the HTTP transports precisely
+          so probes and load balancers can use it. It reports the running
+          version, so treat it as public information.
+          */}}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ include "shmem.dataRoot" . }}
+            {{- if include "shmem.keysConfigured" . }}
+            {{/*
+            keys.json has to land inside the server root, which is the
+            persistent volume — so this is a file mounted on top of a
+            directory from another volume. subPath is what makes that
+            possible; the cost is that the kubelet never refreshes it, hence
+            the checksum annotation above and the rollout-restart note in
+            the README.
+            */}}
+            - name: keys
+              mountPath: {{ printf "%s/keys.json" (include "shmem.dataRoot" .) }}
+              subPath: keys.json
+              readOnly: true
+            {{- end }}
+            {{/* readOnlyRootFilesystem is on, so /tmp has to come from somewhere. */}}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- if include "shmem.keysConfigured" . }}
+        - name: keys
+          secret:
+            secretName: {{ include "shmem.keysSecretName" . }}
+            defaultMode: 0400
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if not .Values.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if .Values.persistence.enabled }}
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: {{ if .Values.persistence.retain }}Retain{{ else }}Delete{{ end }}
+    whenScaled: Retain
+  volumeClaimTemplates:
+    {{- /*
+    Selector labels only, deliberately. volumeClaimTemplates is immutable on
+    an existing StatefulSet, and the full label set carries
+    app.kubernetes.io/version and helm.sh/chart — so including it would make
+    every image-tag or chart-version bump a rejected update ("updates to
+    statefulset spec for fields other than ..."), which is exactly the
+    documented upgrade path.
+    */}}
+    - metadata:
+        name: data
+        labels:
+          {{- include "shmem.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          - {{ .Values.persistence.accessMode }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+        {{- with .Values.persistence.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+  {{- end }}

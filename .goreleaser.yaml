@@ -6,14 +6,34 @@ before:
   hooks:
     - go mod tidy
     - go run docs/generate.go
-    - go test ./...
+    - go test -tags sqlite_fts5 ./...
 
 builds:
   - id: shmem
     main: ./cmd/shmem
     binary: shmem
+    # SQLite is the C library, so every target needs cgo and a C compiler.
+    # release.yml runs this on macOS: the runner's clang builds both darwin
+    # targets, and zig (scripts/install-zig.sh, path in $ZIG) cross-compiles
+    # the rest. zig's musl targets link statically, so the Linux binaries
+    # carry no glibc dependency.
     env:
-      - CGO_ENABLED=0
+      - CGO_ENABLED=1
+    flags:
+      - -tags=sqlite_fts5
+    overrides: &cross_cc
+      - goos: linux
+        goarch: amd64
+        env: [CGO_ENABLED=1, "CC={{ .Env.ZIG }} cc -target x86_64-linux-musl"]
+      - goos: linux
+        goarch: arm64
+        env: [CGO_ENABLED=1, "CC={{ .Env.ZIG }} cc -target aarch64-linux-musl"]
+      - goos: windows
+        goarch: amd64
+        env: [CGO_ENABLED=1, "CC={{ .Env.ZIG }} cc -target x86_64-windows-gnu"]
+      - goos: windows
+        goarch: arm64
+        env: [CGO_ENABLED=1, "CC={{ .Env.ZIG }} cc -target aarch64-windows-gnu"]
     goos:
       - darwin
       - linux
@@ -28,7 +48,10 @@ builds:
     main: ./cmd/shmem-mcp
     binary: shmem-mcp
     env:
-      - CGO_ENABLED=0
+      - CGO_ENABLED=1
+    flags:
+      - -tags=sqlite_fts5
+    overrides: *cross_cc
     goos:
       - darwin
       - linux

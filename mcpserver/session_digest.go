@@ -77,6 +77,9 @@ func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 			if err != nil {
 				return nil, nil, err
 			}
+			if out.Stored > 0 {
+				sweeps.markDirty(scope)
+			}
 			return &mcp.CallToolResult{
 				StructuredContent: out,
 				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(

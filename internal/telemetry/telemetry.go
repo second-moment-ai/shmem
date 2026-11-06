@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/store"
 )
 
@@ -160,6 +161,7 @@ func readSetting() choice {
 	if err != nil {
 		return choiceUnset
 	}
+	config.RecordRead(path)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return choiceUnset

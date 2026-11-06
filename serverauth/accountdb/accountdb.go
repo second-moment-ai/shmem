@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite" // pure-Go driver, matches internal/store
+	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv" // pure-Go driver, matches internal/store
 
 	"github.com/second-moment-ai/shmem/serverauth"
 )
@@ -191,7 +191,7 @@ func (d *DB) Bind(email, user, root string) (Account, error) {
 func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, error) {
 	email = NormalizeEmail(email)
 	if email == "" {
-		return serverauth.Identity{}, fmt.Errorf("resolve: empty email")
+		return serverauth.Identity{}, fmt.Errorf("%w: resolve: empty email", serverauth.ErrInvalidToken)
 	}
 	if a, ok, err := d.Get(email); err != nil {
 		return serverauth.Identity{}, err
@@ -239,8 +239,9 @@ func (d *DB) Resolve(_ context.Context, email string) (serverauth.Identity, erro
 // errAdoptConflict refuses a first sign-in that matches an existing
 // account it can't cleanly adopt. Provisioning a new account instead
 // would reuse that account's id with a different root, merging two
-// people's identities.
-var errAdoptConflict = errors.New("an existing account matches but can't be adopted automatically; bind it explicitly with accountdb.Bind")
+// people's identities. It is a refusal, not an outage: retrying won't
+// clear it, only an operator binding the account.
+var errAdoptConflict = fmt.Errorf("%w: an existing account matches but can't be adopted automatically; bind it explicitly with accountdb.Bind", serverauth.ErrInvalidToken)
 
 // adoptable finds the account in the existing directory whose id is
 // this email. ok is false when none matches; an error means one or more

@@ -190,14 +190,53 @@ func TestVerify_RejectsUnverifiedUserinfoEmail(t *testing.T) {
 	}
 }
 
-func TestVerify_AccountsFailureIsNotInvalidToken(t *testing.T) {
+func TestVerify_AccountsFailureIsUnavailable(t *testing.T) {
 	idp := oidctest.New(t)
 	v := newVerifier(t, idp, &fakeAccounts{err: errors.New("disk full")})
 	_, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
 		"sub": "u", "aud": testAud, "email": "x@example.com",
 	}))
-	if err == nil || errors.Is(err, serverauth.ErrInvalidToken) {
-		t.Errorf("err = %v; want a non-ErrInvalidToken error, so the operator sees an outage, not a bad token", err)
+	if !errors.Is(err, serverauth.ErrUnavailable) || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("err = %v; want ErrUnavailable carrying the cause, so the client isn't told to sign in again", err)
+	}
+}
+
+// roundTripFunc stands in for the network on the way to userinfo.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Userinfo that can't be reached leaves the token unverified; userinfo
+// that answers, with anything, has judged it.
+func TestVerify_UserinfoUnreachableIsUnavailable(t *testing.T) {
+	idp := oidctest.New(t)
+	v := newVerifier(t, idp, &fakeAccounts{})
+	tok := idp.Token(t, map[string]any{"sub": "u", "aud": testAud})
+	via := func(rt roundTripFunc) context.Context {
+		v.userinfo = userinfoClient(rt)
+		v.emails = newEmailCache(emailCacheTTL)
+		return context.Background()
+	}
+
+	_, err := v.Verify(via(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("connection refused")
+	}), tok)
+	if !errors.Is(err, serverauth.ErrUnavailable) || errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("userinfo unreachable: err = %v, want ErrUnavailable", err)
+	}
+	_, err = v.Verify(via(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: http.NoBody, Request: r}, nil
+	}), tok)
+	if !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("userinfo answering 401: err = %v, want ErrInvalidToken", err)
+	}
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		_, err = v.Verify(via(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: http.NoBody, Request: r}, nil
+		}), tok)
+		if !errors.Is(err, serverauth.ErrUnavailable) || errors.Is(err, serverauth.ErrInvalidToken) {
+			t.Errorf("userinfo answering %d: err = %v, want ErrUnavailable", code, err)
+		}
 	}
 }
 
@@ -224,6 +263,30 @@ func TestConfigFromEnv(t *testing.T) {
 	cfg, ok := ConfigFromEnv()
 	if !ok || cfg.Issuer != "https://issuer.example.com" || cfg.Resource != "https://m.example.com/mcp" {
 		t.Errorf("ConfigFromEnv = %+v, %v", cfg, ok)
+	}
+	if cfg.AllowedDomains != nil {
+		t.Errorf("AllowedDomains = %q with SHMEM_OAUTH_ALLOWED_DOMAINS unset, want nil", cfg.AllowedDomains)
+	}
+	t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", "example.com, corp.example.org")
+	if cfg, _ := ConfigFromEnv(); len(cfg.AllowedDomains) != 2 {
+		t.Errorf("AllowedDomains = %q, want two domains", cfg.AllowedDomains)
+	}
+	t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", " * ")
+	if cfg, _ := ConfigFromEnv(); cfg.AllowedDomains != nil || cfg.validate() != nil {
+		t.Errorf("SHMEM_OAUTH_ALLOWED_DOMAINS=* gave %q, %v; want any domain", cfg.AllowedDomains, cfg.validate())
+	}
+	t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", "*, example.com")
+	if cfg, _ := ConfigFromEnv(); cfg.validate() == nil {
+		t.Error("SHMEM_OAUTH_ALLOWED_DOMAINS=\"*, example.com\" validated; * only means any on its own")
+	}
+	// Set but naming no domain must not lift the limit: validation
+	// refuses it rather than letting every email in.
+	for _, raw := range []string{"", " ", ",", "@"} {
+		t.Setenv("SHMEM_OAUTH_ALLOWED_DOMAINS", raw)
+		cfg, _ := ConfigFromEnv()
+		if err := cfg.validate(); err == nil {
+			t.Errorf("SHMEM_OAUTH_ALLOWED_DOMAINS=%q validated; want an error, not an unrestricted server", raw)
+		}
 	}
 }
 
@@ -301,5 +364,68 @@ func TestVerify_EmailVerifiedRequired(t *testing.T) {
 	}))
 	if err != nil || id.User != "acct:y@example.com" {
 		t.Errorf("userinfo confirming the token's email: id %+v, err %v", id, err)
+	}
+}
+
+func TestVerify_AllowedDomains(t *testing.T) {
+	idp := oidctest.New(t)
+	idp.SetUserinfo(map[string]any{"sub": "user_ui", "email": "dana@Other.example", "email_verified": true})
+	accts := &fakeAccounts{}
+	v, err := New(context.Background(), Config{
+		Issuer:         idp.URL,
+		Resource:       testAud,
+		AllowedDomains: []string{"example.com", "corp.example.org"},
+	}, accts)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for email, want := range map[string]bool{
+		"alice@example.com":         true,
+		"bob@EXAMPLE.com":           true,
+		"carol@corp.example.org":    true,
+		"mallory@other.example":     false,
+		"eve@sub.example.com":       false, // exact domain only
+		"trent@example.com.evil.io": false,
+	} {
+		_, err := v.Verify(context.Background(), idp.Token(t, map[string]any{
+			"sub": "u", "aud": testAud, "email": email, "email_verified": true,
+		}))
+		if want && err != nil {
+			t.Errorf("%s: Verify: %v, want accepted", email, err)
+		}
+		if !want && !errors.Is(err, serverauth.ErrInvalidToken) {
+			t.Errorf("%s: err = %v, want ErrInvalidToken", email, err)
+		}
+	}
+
+	// The email can come from userinfo; the domain is checked there too.
+	if _, err := v.Verify(context.Background(), idp.Token(t, map[string]any{"sub": "user_ui", "aud": testAud})); !errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("userinfo email outside the allowed domains: err = %v, want ErrInvalidToken", err)
+	}
+	for _, seen := range accts.seen {
+		if !strings.HasSuffix(strings.ToLower(seen), "@example.com") && !strings.HasSuffix(seen, "@corp.example.org") {
+			t.Errorf("disallowed email reached Accounts: %s", seen)
+		}
+	}
+}
+
+func TestNew_RejectsMalformedAllowedDomains(t *testing.T) {
+	idp := oidctest.New(t)
+	for _, d := range []string{"alice@example.com", "https://example.com", "localhost", "Example.com", "*.example.com", ".example.com", "example..com", "example.com.", ""} {
+		if _, err := New(context.Background(), Config{Issuer: idp.URL, Resource: testAud, AllowedDomains: []string{d}}, &fakeAccounts{}); err == nil {
+			t.Errorf("AllowedDomains %q: New succeeded, want error", d)
+		}
+	}
+}
+
+func TestParseDomains(t *testing.T) {
+	got := ParseDomains(" Example.com, @corp.example.org  other.example,,")
+	want := []string{"example.com", "corp.example.org", "other.example"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("ParseDomains = %q, want %q", got, want)
+	}
+	if ParseDomains("") != nil {
+		t.Error("ParseDomains(\"\") is non-nil, which would restrict sign-in to no domain")
 	}
 }

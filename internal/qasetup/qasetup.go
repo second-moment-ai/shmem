@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 )
 
 // Choice is a detected provider.
@@ -37,10 +38,13 @@ func KeysProvider() string {
 	return ""
 }
 
-// Detect walks the provider chain documented on `shmem install`, cheapest
-// and most deliberate signal first. Explicit keys beat everything; a
-// signed-in agent CLI is last because it spends the user's plan and is
-// the slowest to answer. The zero Choice means nothing was found.
+// Detect walks the provider chain documented on `shmem install`, most
+// deliberate signal first. Explicit keys beat everything. A signed-in
+// agent CLI comes next: it spends the user's plan and takes a few seconds
+// per answer, but answers well. Ollama is last, and only when this machine
+// has no remote to answer through, because the models a laptop can run
+// answer slowly and noticeably worse. The zero Choice means nothing was
+// found.
 func Detect() Choice {
 	keyVars := map[string]string{
 		"anthropic":  "ANTHROPIC_API_KEY",
@@ -72,15 +76,18 @@ func Detect() Choice {
 		return Choice{Provider: "vertex", Via: "Claude on Vertex AI (from Claude Code's settings)", Env: env}
 	}
 
-	if models, err := llm.OllamaModels(time.Second); err == nil {
-		if m := llm.PickOllamaModel(models); m != "" {
-			return Choice{Provider: "ollama", Via: fmt.Sprintf("Ollama (%s)", m), Env: map[string]string{"SHMEM_QA_MODEL": m}}
-		}
-	}
-
 	for _, p := range []string{llm.ProviderClaudeCLI, llm.ProviderCodexCLI} {
 		if llm.AgentCLISignedIn(p) {
 			return Choice{Provider: p, Via: fmt.Sprintf("your %s sign-in (%s)", llm.AgentCLILabel(p), AgentCLICommand(p))}
+		}
+	}
+
+	if remotedb.HasDefaultRemote() {
+		return Choice{}
+	}
+	if models, err := llm.OllamaModels(time.Second); err == nil {
+		if m := llm.PickOllamaModel(models); m != "" {
+			return Choice{Provider: "ollama", Via: fmt.Sprintf("Ollama (%s)", m), Env: map[string]string{"SHMEM_QA_MODEL": m}}
 		}
 	}
 	return Choice{}

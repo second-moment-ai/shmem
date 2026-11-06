@@ -1089,7 +1089,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 	// Collect QA results
 	t.Logf("  Streaming QA results...")
-	stream := client.Messages.Batches.ResultsStreaming(context.Background(), qaBatch.ID)
+	stream := client.Messages.Batches.ResultsStreaming(context.Background(), qaBatch.ID, anthropic.MessageBatchResultsParams{})
 	for stream.Next() {
 		entry := stream.Current()
 		if entry.Result.Type == "succeeded" {
@@ -1204,7 +1204,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 		// Collect judge results
 		t.Logf("  Streaming judge results...")
-		jStream := client.Messages.Batches.ResultsStreaming(context.Background(), judgeBatch.ID)
+		jStream := client.Messages.Batches.ResultsStreaming(context.Background(), judgeBatch.ID, anthropic.MessageBatchResultsParams{})
 		for jStream.Next() {
 			entry := jStream.Current()
 			qid := strings.TrimPrefix(entry.CustomID, "judge-")
@@ -1280,7 +1280,7 @@ func pollBatch(t *testing.T, client anthropic.Client, batchID, modelName, phase 
 	start := time.Now()
 
 	for {
-		batch, err := client.Messages.Batches.Get(context.Background(), batchID)
+		batch, err := client.Messages.Batches.Get(context.Background(), batchID, anthropic.MessageBatchGetParams{})
 		if err != nil {
 			t.Fatalf("Poll %s batch %s: %v", phase, batchID, err)
 		}

@@ -151,8 +151,10 @@ func runStatus(version string, probe bool) error {
 	// Embedding index — opt-in, so "off" is normal, but it must never be
 	// silent: users have read the missing third index as a broken install,
 	// and a provider without an embeddings API makes the opt-in
-	// unreachable without SHMEM_EMBED_PROVIDER (#374).
-	fmt.Printf("Embeds:  %s\n", embedStatusLine())
+	// unreachable without SHMEM_EMBED_PROVIDER (#374). Nor may "on" be a
+	// guess: an embedder that fails to load is swallowed at recall time,
+	// which then runs keyword-only, so status is the one place it shows.
+	fmt.Printf("Embeds:  %s\n", embedStatusLine(memDB.Store, stats.FactCount, probe))
 
 	// Binary staleness. Agent-driven machines have sat five releases
 	// behind without anyone noticing (#389); status is the diagnostic
@@ -430,18 +432,87 @@ func joinParts(parts []string) string {
 	return result
 }
 
+// vectorCounter is the slice of the fact store embedStatusLine needs.
+type vectorCounter interface {
+	CountVectors(model string) (int, error)
+}
+
 // embedStatusLine summarizes the embedding index's state for status output.
-func embedStatusLine() string {
+// With probe on, it embeds one string, which for potion loads (and on first
+// use downloads) the model: that is the failure this line exists to show.
+func embedStatusLine(vs vectorCounter, factCount int, probe bool) string {
 	model := os.Getenv("SHMEM_EMBED_MODEL")
 	provider := llm.EmbedProviderFromEnv()
 	switch {
 	case model == "":
 		return "off (opt-in — set SHMEM_EMBED_MODEL to enable the dense-vector index)"
 	case !llm.EmbedProviderSupported(provider):
-		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=ollama or openai", provider)
-	default:
-		return fmt.Sprintf("on (%s/%s)", provider, model)
+		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai", provider)
 	}
+
+	label := provider + "/" + model
+	e := llm.EmbedderFromEnv()
+	if e == nil {
+		// newEmbedder has already printed why (unknown model, missing key).
+		return fmt.Sprintf("broken (%s) — embedder could not be created; recall is keyword-only", label)
+	}
+
+	coverage := "vector count unavailable"
+	if n, err := vs.CountVectors(e.ModelID()); err == nil {
+		coverage = fmt.Sprintf("%d/%d facts embedded", n, factCount)
+		if n == 0 && factCount > 0 {
+			coverage += ", builds on first recall"
+		}
+	}
+
+	if !probe {
+		return fmt.Sprintf("on (%s) — %s; embedder not checked (--no-probe)", label, coverage)
+	}
+	probed, err := probeEmbedder(e, modelProbeTimeout)
+	switch {
+	case !probed:
+		// No answer is not a failure: a slow link or potion's first download
+		// can outlast the probe. Like modelHealth, unverified must never
+		// render as broken.
+		return fmt.Sprintf("on (%s) — %s; embedder not verified (no answer within %s%s)", label, coverage, modelProbeTimeout, embedSlowHint(provider))
+	case err != nil:
+		return fmt.Sprintf("broken (%s) — %v; recall is keyword-only%s", label, err, embedFailureHint(provider))
+	}
+	return fmt.Sprintf("on (%s) — %s", label, coverage)
+}
+
+// probeEmbedder embeds one string, giving up after timeout so a stalled
+// provider cannot hang status. probed is false on timeout. The abandoned call
+// finishes or dies with the process; potion writes its model by temp file and
+// rename, so an interrupted download leaves no corrupt cache behind.
+func probeEmbedder(e llm.Embedder, timeout time.Duration) (probed bool, err error) {
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Embed([]string{"shmem status probe"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return true, err
+	case <-time.After(timeout):
+		return false, nil
+	}
+}
+
+// embedSlowHint explains the likeliest cause of a probe timeout.
+func embedSlowHint(provider string) string {
+	if strings.EqualFold(provider, "potion") {
+		return "; potion's first use downloads ~125 MB, and a recall will retry it"
+	}
+	return ""
+}
+
+// embedFailureHint says where a failing embedder most likely went wrong.
+func embedFailureHint(provider string) string {
+	if strings.EqualFold(provider, "potion") {
+		return ". The model downloads from huggingface.co on first use and caches under the user cache directory: run once with network access, or set GO_POTION_HOME to a writable directory"
+	}
+	return ""
 }
 
 // updateStatusLine renders the Update: line for runStatus. Cache first
