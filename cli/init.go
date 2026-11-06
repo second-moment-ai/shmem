@@ -25,6 +25,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
@@ -497,40 +498,22 @@ func writeMCPJSON(cwd string, shmemMCP, projectName string, cfg providerCfg) err
 //  1. SHMEM_QA_PROVIDER already set in env / .env → log and skip.
 //     Re-running init shouldn't clobber an existing configuration.
 //
-//  2. Provider API key already in env (ANTHROPIC_API_KEY,
-//     OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY) → auto-detect
-//     the matching provider, write it to .env. The user already
-//     supplied the key out-of-band; respect that.
+//  2. Detect one the way `shmem install` does (qasetup.Detect): an API
+//     key, Claude Code's Bedrock/Vertex settings, a signed-in Claude
+//     Code or Codex, then a running Ollama with a model pulled only
+//     when none of those exists and no remote can answer. Ollama comes
+//     with a note that local answers are slower and weaker.
 //
-//  3. Local Ollama daemon reachable at the configured URL → write
-//     SHMEM_QA_PROVIDER=ollama with the default model. No prompt
-//     because the daemon is already running — picking it is the
-//     lowest-risk default, and the runtime already falls back to ollama
-//     when nothing else is set.
+//  3. No LLM but a remote → ask answers through it; nothing to write.
 //
-//  4. Interactive with no provider AND Ollama not installed → prompt to
-//     install Ollama (Y/n). On consent, run brew/curl install, start the
-//     daemon, pull the default model, and configure provider=ollama.
-//     This is the "first 5 minutes" polish path — a user with no key gets
-//     a working local LLM with one keystroke.
-//
-//  5. Interactive with no provider AND Ollama installed but not running →
-//     fall through to the legacy multi-provider prompt (anthropic /
-//     openai / gemini / ollama / mock). The user has explicitly chosen
-//     to be in front of the terminal; let them pick.
-//
-//  6. Non-interactive with no provider → print the structured
+//  4. Non-interactive with nothing found → print the structured
 //     PROVIDER_REQUIRED block to STDOUT (not stderr — agents grep stdout
 //     for the delimited block and relay it verbatim to their user).
 //     Don't fail; capture is still useful without LLM.
 //
-// Pre-v0.2.3 only writeMCPJSON had the prompt — meaning every default
-// `shmem init` left users with no provider configured. Most fell
-// through to ollama qwen2.5:1.5b at runtime via auto-detect (when an
-// API key happened to be in shell env); users without keys hit "Try:
-// ollama serve" errors. The new detection order (3-6 above) closes
-// that gap for both human users (steps 4-5) and AI-agent installers
-// (step 6 — the PROVIDER_REQUIRED block contract).
+//  5. Interactive with nothing found → the provider chooser, which
+//     defaults to an API key and labels Ollama with its quality cost.
+//
 // providerCfg is the shape returned by ensureProviderConfigured —
 // callers (writeMCPJSON, etc.) need these values to populate downstream
 // configs like .mcp.json env blocks.
@@ -561,37 +544,29 @@ func ensureProviderConfiguredWith(reader *bufio.Reader, stdout, stderr io.Writer
 		}, nil
 	}
 
-	// Step 2: API key already in env → use the matching provider.
-	if detected := detectProviderFromKeys(); detected != "" {
-		if err := writeProviderEnv(detected); err != nil {
+	// Step 2: detect one the way `shmem install` does (qasetup.Detect):
+	// an API key, Claude Code's cloud settings, a signed-in agent CLI,
+	// then a running Ollama only when nothing else exists and no remote
+	// can answer. One order everywhere, so init can't quietly pick a
+	// weaker model than install would.
+	if c := qasetup.Detect(); c.Provider != "" {
+		if err := qasetup.Save(c); err != nil {
 			return providerCfg{}, fmt.Errorf("write SHMEM_QA_PROVIDER: %w", err)
 		}
-		fmt.Fprintf(stdout, "  detected provider from env: %s → wrote SHMEM_QA_PROVIDER=%s\n", detected, detected)
+		fmt.Fprintf(stdout, "  answers via %s → wrote SHMEM_QA_PROVIDER=%s\n", c.Via, c.Provider)
+		printLocalModelNote(stdout, c.Provider, config.EnvFilePath())
 		return providerCfg{
-			Provider: detected,
+			Provider: c.Provider,
 			Model:    os.Getenv("SHMEM_QA_MODEL"),
 			BaseURL:  os.Getenv("SHMEM_OPENAI_BASE_URL"),
 		}, nil
 	}
-
-	// Step 3: Local Ollama daemon already running → silent auto-pick.
-	// Only fires when the binary is on PATH AND the HTTP probe returns
-	// 2xx in under 1s. Both checks live in detectOllamaRunning.
-	if detectOllamaRunning() {
-		if err := writeProviderEnv("ollama"); err != nil {
-			return providerCfg{}, fmt.Errorf("write SHMEM_QA_PROVIDER: %w", err)
-		}
-		if err := writeEnvFile("SHMEM_QA_MODEL", llm.DefaultOllamaModel); err != nil {
-			return providerCfg{}, fmt.Errorf("write SHMEM_QA_MODEL: %w", err)
-		}
-		fmt.Fprintf(stdout, "  detected running Ollama daemon → wrote SHMEM_QA_PROVIDER=ollama (model=%s)\n", llm.DefaultOllamaModel)
-		return providerCfg{
-			Provider: "ollama",
-			Model:    llm.DefaultOllamaModel,
-		}, nil
+	if remotedb.HasDefaultRemote() {
+		fmt.Fprintln(stdout, "  answers through your remote (no LLM on this machine)")
+		return providerCfg{}, nil
 	}
 
-	// Non-interactive with no provider AND no daemon: print the
+	// Non-interactive with nothing found: print the
 	// structured PROVIDER_REQUIRED block to stdout so an AI agent
 	// running `shmem install --auto` on a fresh box can relay it
 	// verbatim to its user. We don't return an error — capture is still
@@ -737,7 +712,8 @@ func promptProviderInteractive(reader *bufio.Reader) (providerCfg, error) {
 	fmt.Println("  1. anthropic — Claude API (best quality, requires API key)")
 	fmt.Println("  2. openai    — OpenAI API or compatible (Together AI, Groq, Fireworks)")
 	fmt.Println("  3. gemini    — Google Gemini API")
-	fmt.Println("  4. ollama    — local LLM via Ollama (free, requires ollama)")
+	fmt.Println("  4. ollama    — local LLM via Ollama (free and private, but on most")
+	fmt.Println("                laptops slow and noticeably worse than 1-3)")
 	fmt.Println("  5. mock      — keyword-only, no LLM (synthesis disabled)")
 	fmt.Print("Choose [1/2/3/4/5] (default: 1): ")
 	choice := strings.TrimSpace(readLine(reader))
