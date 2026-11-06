@@ -124,7 +124,7 @@ func runStatus(version string, probe bool) error {
 		fmt.Printf(" (%s — model not verified, --no-probe)", qaStatus)
 	}
 	fmt.Println()
-	if qaProvider == "ollama" {
+	if llm.QAIsLocal() {
 		fmt.Printf("         ! %s.\n", llm.LocalQANote)
 		fmt.Printf("         %s\n", llm.LocalQAAdvice(config.EnvFilePath()))
 	}

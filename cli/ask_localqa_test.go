@@ -35,13 +35,27 @@ func TestNoteLocalQA_OncePerInterval(t *testing.T) {
 	}
 }
 
-func TestNoteLocalQA_SilentForCloudProviders(t *testing.T) {
-	envSandbox(t)
-	t.Setenv("SHMEM_QA_PROVIDER", "anthropic")
+func TestGetQALLM_NotesLocalFallback(t *testing.T) {
+	if err := os.MkdirAll(envSandbox(t), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHMEM_QA_PROVIDER", "openai") // no key, so it fails to build
 
-	var out bytes.Buffer
-	noteLocalQA(&out, time.Now())
-	if out.Len() != 0 {
-		t.Errorf("a cloud provider gets no note; got %q", out.String())
+	out := captureStderr(t, func() { getQALLM(llm.NewOllamaLLM("qwen2.5:1.5b", "http://127.0.0.1:1")) })
+	if !strings.Contains(out, llm.LocalQANote) {
+		t.Errorf("a cloud provider that falls back to a local model should get the note; got %q", out)
+	}
+}
+
+func TestGetQALLM_SilentForCloudProviders(t *testing.T) {
+	if err := os.MkdirAll(envSandbox(t), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHMEM_QA_PROVIDER", "anthropic")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-test")
+
+	out := captureStderr(t, func() { getQALLM(llm.NewMockLLM()) })
+	if strings.Contains(out, llm.LocalQANote) {
+		t.Errorf("a cloud provider gets no note; got %q", out)
 	}
 }

@@ -141,7 +141,7 @@ func captureConfig() configSnapshot {
 	snap.QA = append(snap.QA, configValue{
 		Key: "model_check", Value: qaHealth.Summary, Source: "live provider model list",
 	})
-	if qaProvider == "ollama" {
+	if llm.QAIsLocal() {
 		snap.QA = append(snap.QA, configValue{
 			Key: "quality", Value: llm.LocalQANote, Source: "add an API key for better answers",
 		})

@@ -15,8 +15,8 @@ func TestQAIsLocal(t *testing.T) {
 	if QAIsLocal() {
 		t.Error("an API key in the environment means QA isn't local")
 	}
-	t.Setenv("SHMEM_QA_PROVIDER", "ollama")
+	t.Setenv("SHMEM_QA_PROVIDER", "Ollama")
 	if !QAIsLocal() {
-		t.Error("an explicit ollama setting is local even with a key set")
+		t.Error("an explicit ollama setting, in any case, is local even with a key set")
 	}
 }

@@ -1,6 +1,9 @@
 package llm
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // LocalQANote is the warning shown wherever answers come from a local
 // Ollama model. The models a typical laptop can run answer slowly and
@@ -10,15 +13,24 @@ import "fmt"
 // is a legitimate choice for privacy or offline use.
 const LocalQANote = "answers come from a local model, which on most laptops is slow and noticeably worse than a cloud model"
 
-// QAIsLocal reports whether QA synthesis resolves to Ollama, whether
-// configured explicitly or as the fallback when no provider or API key
-// is set.
+// QAIsLocal reports whether the configured QA provider resolves to
+// Ollama, explicitly or as the fallback when no provider or API key is
+// set. Surfaces that report configuration use it; surfaces that answer
+// use IsLocal on the LLM they actually built.
 func QAIsLocal() bool {
 	p, _ := FirstEnv(QAProviderChain...)
 	if p == "" {
 		p = detectProvider()
 	}
-	return p == "" || p == "ollama"
+	return p == "" || strings.EqualFold(p, "ollama")
+}
+
+// IsLocal reports whether l answers with a local Ollama model. It
+// catches a configured cloud provider that failed to build and fell
+// back to a local routing model.
+func IsLocal(l LLM) bool {
+	_, ok := l.(*OllamaLLM)
+	return ok
 }
 
 // LocalQAAdvice says how to switch to a cloud model, for the surfaces

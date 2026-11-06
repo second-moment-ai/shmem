@@ -300,9 +300,11 @@ func getQALLM(fallback llm.LLM) llm.LLM {
 	l, err := llm.NewQALLMFromEnv()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: QA LLM unavailable (%v), using routing LLM\n", err)
-		return fallback
+		l = fallback
 	}
-	noteLocalQA(os.Stderr, time.Now())
+	if llm.IsLocal(l) {
+		noteLocalQA(os.Stderr, time.Now())
+	}
 	return l
 }
 
@@ -311,13 +313,10 @@ func getQALLM(fallback llm.LLM) llm.LLM {
 // the model, rarely enough not to nag someone who chose it on purpose.
 const localQANoteInterval = 24 * time.Hour
 
-// noteLocalQA prints the local-model note when answers come from Ollama
-// and it hasn't been shown in the last localQANoteInterval. A marker
-// file's mtime records the last showing.
+// noteLocalQA prints the local-model note unless it was shown in the
+// last localQANoteInterval. A marker file's mtime records the last
+// showing.
 func noteLocalQA(w io.Writer, now time.Time) {
-	if !llm.QAIsLocal() {
-		return
-	}
 	marker := filepath.Join(filepath.Dir(config.EnvFilePath()), ".local-qa-noted")
 	if fi, err := os.Stat(marker); err == nil && now.Sub(fi.ModTime()) < localQANoteInterval {
 		return
