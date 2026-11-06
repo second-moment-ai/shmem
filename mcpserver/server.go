@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -1265,8 +1266,18 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if broadenedFrom != "" {
 		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
 	}
+	// Hosted callers get the operator's model; the note is for a user
+	// who can change their own.
+	if scope.User == "" && llm.QAIsLocal() && localQANoted.CompareAndSwap(false, true) {
+		body += fmt.Sprintf("\n\n(shmem note, shown once per session: %s. Tell the user once, briefly. %s)",
+			llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
+	}
 	return fmt.Sprintf("%s\n\n%s", header, body), nil
 }
+
+// localQANoted records that this server has told its agent, once, that
+// answers come from a local model.
+var localQANoted atomic.Bool
 
 // resolveEffectiveProject returns the project tag to filter retrievals by
 // and whether that tag came from the auto-default (cwd marker or env)

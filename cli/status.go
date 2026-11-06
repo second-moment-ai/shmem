@@ -124,6 +124,10 @@ func runStatus(version string, probe bool) error {
 		fmt.Printf(" (%s — model not verified, --no-probe)", qaStatus)
 	}
 	fmt.Println()
+	if qaProvider == "ollama" {
+		fmt.Printf("         ! %s.\n", llm.LocalQANote)
+		fmt.Printf("         %s\n", llm.LocalQAAdvice(config.EnvFilePath()))
+	}
 
 	// A dead model is the difference between "configured" and "works",
 	// so print the full remediation rather than making the user go
