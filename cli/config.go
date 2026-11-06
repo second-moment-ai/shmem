@@ -141,6 +141,11 @@ func captureConfig() configSnapshot {
 	snap.QA = append(snap.QA, configValue{
 		Key: "model_check", Value: qaHealth.Summary, Source: "live provider model list",
 	})
+	if llm.QAIsLocal() {
+		snap.QA = append(snap.QA, configValue{
+			Key: "quality", Value: llm.LocalQANote, Source: "add an API key for better answers",
+		})
+	}
 
 	// --- Scan provider/model: share scans and distillation. Inherits
 	// the QA pair unless SHMEM_SCAN_* is set (llm.NewScanLLMFromEnv).

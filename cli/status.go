@@ -130,6 +130,10 @@ func runStatus(version string, probe bool) error {
 			fmt.Printf(" (%s — model not verified, --no-probe)", qaStatus)
 		}
 		fmt.Println()
+		if llm.QAIsLocal() {
+			fmt.Printf("         ! %s.\n", llm.LocalQANote)
+			fmt.Printf("         %s\n", llm.LocalQAAdvice(tildePath(config.EnvFilePath())))
+		}
 	case remotedb.HasDefaultRemote():
 		fmt.Println("QA LLM:  none on this machine; ask answers through your remote")
 	default:
@@ -232,17 +236,11 @@ func fileMentions(path, needle string) bool {
 }
 
 // detectProvider infers the provider from available API keys when no explicit
-// SHMEM_QA_PROVIDER is set. This prevents the confusing default-to-ollama
-// behavior when a user has configured an API key but not the provider name.
+// SHMEM_QA_PROVIDER is set, falling back to ollama as the runtime does. It
+// shares autodetectProvider with config show so the two can't disagree.
 func detectProvider() string {
-	if os.Getenv("SHMEM_ANTHROPIC_KEY") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
-		return "anthropic"
-	}
-	if os.Getenv("SHMEM_OPENAI_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
-		return "openai"
-	}
-	if os.Getenv("SHMEM_GEMINI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != "" {
-		return "gemini"
+	if p := autodetectProvider(); p != "" {
+		return p
 	}
 	return "ollama"
 }
@@ -264,6 +262,11 @@ func checkQAProvider(provider string) string {
 			return "API key configured"
 		}
 		return "NO API KEY — set SHMEM_GEMINI_API_KEY or GEMINI_API_KEY"
+	case "openrouter":
+		if os.Getenv("SHMEM_OPENROUTER_API_KEY") != "" || os.Getenv("OPENROUTER_API_KEY") != "" {
+			return "API key configured"
+		}
+		return "NO API KEY — set SHMEM_OPENROUTER_API_KEY or OPENROUTER_API_KEY"
 	case "ollama", "":
 		baseURL := os.Getenv("SHMEM_OLLAMA_URL")
 		if baseURL == "" {
