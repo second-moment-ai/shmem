@@ -87,6 +87,9 @@ type SetSharingResult struct {
 func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, error) {
 	root := rootOf(scope)
 	if cur, set := staging.AccountSharing(root); ifUnset && set {
+		if cur && staging.SharingDisabled() {
+			return SetSharingResult{}, errServerSharingOff // on for the account, but not here
+		}
 		return SetSharingResult{Enabled: cur}, nil
 	}
 	if enabled && staging.SharingDisabled() {

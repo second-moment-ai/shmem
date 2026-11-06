@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -200,6 +201,26 @@ func TestSetSharingIfUnset(t *testing.T) {
 	}
 	if staging.AccountSharingEnabled(rootOf(solo)) {
 		t.Error("if_unset must not override the user's opt-out")
+	}
+
+	// On for the account while the operator has sharing off: not "on".
+	if _, err := setSharing(solo, true, false); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHMEM_SHARING", "")
+	if _, err := setSharing(solo, true, true); !errors.Is(err, errServerSharingOff) {
+		t.Errorf("if_unset with the server off: err = %v; want errServerSharingOff", err)
+	}
+}
+
+// A setting that can't be read is not taken for unset.
+func TestUnreadableSettingIsNotUnset(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sharing.json"), 0700); err != nil { // reading it fails
+		t.Fatal(err)
+	}
+	if enabled, set := staging.AccountSharing(root); enabled || !set {
+		t.Errorf("AccountSharing = %v, %v; want off and set", enabled, set)
 	}
 }
 
