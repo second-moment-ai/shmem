@@ -128,10 +128,15 @@ func envSandbox(t *testing.T) string {
 		"SHMEM_OPENROUTER_API_KEY",
 		"OPENROUTER_API_KEY",
 		"SHMEM_OLLAMA_URL",
+		"CLAUDE_CODE_USE_BEDROCK",
+		"CLAUDE_CODE_USE_VERTEX",
 	} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
+	// No real agent CLI: a signed-in claude or codex on the developer's
+	// PATH would otherwise win detection.
+	t.Setenv("PATH", t.TempDir()+":/usr/bin:/bin")
 	return root
 }
 
@@ -189,44 +194,61 @@ func TestEnsureProvider_KeyInEnvWritesProvider(t *testing.T) {
 	}
 }
 
-// TestEnsureProvider_OllamaRunningWritesProvider — Step 3. With no
-// API key but a running daemon, we silently pick ollama. The test
-// stands in for the real daemon via httptest.
-func TestEnsureProvider_OllamaRunningWritesProvider(t *testing.T) {
+// TestEnsureProvider_OllamaAsLastResort — with no API key, no agent
+// sign-in and no remote, a running Ollama with a model pulled is used,
+// with the note that local answers are slower and weaker.
+func TestEnsureProvider_OllamaAsLastResort(t *testing.T) {
 	root := envSandbox(t)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, `{"models":[]}`)
-	}))
-	defer srv.Close()
-	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
-	stubOllamaProbe(t, func() string { return os.Getenv("SHMEM_OLLAMA_URL") })
-
-	// detectOllamaRunning also requires `ollama` on PATH. We can't
-	// guarantee that in CI, so this test exercises the "would write"
-	// branch by calling ensureProviderConfiguredWith only when the
-	// binary is present. When it's not, exercise the daemon-reachable
-	// branch directly via ollamaDaemonReachable (covered in another test)
-	// and skip the write-through assertion.
-	if _, err := lookPathOllama(); err != nil {
-		t.Skipf("ollama not on PATH; skipping write-through assertion: %v", err)
-	}
+	ollamaWithModel(t)
 
 	var stdout, stderr bytes.Buffer
 	cfg, err := ensureProviderConfiguredWith(bufio.NewReader(strings.NewReader("")), &stdout, &stderr, false)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if cfg.Provider != "ollama" {
-		t.Errorf("cfg.Provider = %q, want ollama", cfg.Provider)
+	if cfg.Provider != "ollama" || cfg.Model != llm.DefaultOllamaModel {
+		t.Errorf("cfg = %+v, want ollama/%s", cfg, llm.DefaultOllamaModel)
 	}
-	if cfg.Model != llm.DefaultOllamaModel {
-		t.Errorf("cfg.Model = %q, want %q", cfg.Model, llm.DefaultOllamaModel)
+	if !strings.Contains(stdout.String(), "Local models answer slowly") {
+		t.Errorf("stdout should carry the local-model note; got:\n%s", stdout.String())
 	}
 	data, _ := os.ReadFile(filepath.Join(root, ".env"))
 	if !strings.Contains(string(data), "SHMEM_QA_PROVIDER=ollama") {
 		t.Errorf(".env missing SHMEM_QA_PROVIDER=ollama; got:\n%s", string(data))
 	}
+}
+
+// TestEnsureProvider_AgentSignInBeatsOllama — init detects the way
+// install does, so a signed-in Claude Code wins over a running Ollama.
+func TestEnsureProvider_AgentSignInBeatsOllama(t *testing.T) {
+	envSandbox(t)
+	ollamaWithModel(t)
+	bin := t.TempDir()
+	claude := "#!/bin/sh\n[ \"$1\" = auth ] && echo '{\"loggedIn\":true}'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+
+	var stdout, stderr bytes.Buffer
+	cfg, err := ensureProviderConfiguredWith(bufio.NewReader(strings.NewReader("")), &stdout, &stderr, false)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if cfg.Provider != llm.ProviderClaudeCLI {
+		t.Errorf("cfg.Provider = %q, want %s", cfg.Provider, llm.ProviderClaudeCLI)
+	}
+}
+
+// ollamaWithModel serves an Ollama daemon with shmem's default model
+// pulled.
+func ollamaWithModel(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"models":[{"name":%q}]}`, llm.DefaultOllamaModel)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
 }
 
 // TestEnsureProvider_NonInteractive_NoProvider_EmitsBlock — Step 6.
