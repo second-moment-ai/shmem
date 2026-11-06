@@ -59,3 +59,18 @@ func TestGetQALLM_SilentForCloudProviders(t *testing.T) {
 		t.Errorf("a cloud provider gets no note; got %q", out)
 	}
 }
+
+func TestResolveQAProviderModel_OpenRouterKeyOnly(t *testing.T) {
+	envSandbox(t)
+	for _, k := range []string{"SHMEM_PROVIDER", "SHMEM_LLM_PROVIDER"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-test")
+
+	if p, _ := resolveQAProviderModel(); p != "openrouter" {
+		t.Errorf("an OpenRouter key alone should resolve to openrouter, got %q", p)
+	}
+	if got := checkQAProvider("openrouter"); got != "API key configured" {
+		t.Errorf("checkQAProvider(openrouter) = %q", got)
+	}
+}
