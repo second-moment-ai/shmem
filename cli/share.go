@@ -528,14 +528,15 @@ func newUnshareCmd() *cobra.Command {
 	var everywhere bool
 	var yes bool
 	cmd := &cobra.Command{
-		Use:   "unshare <fact-id>",
+		Use:   "unshare <fact-id | n-id>",
 		Short: "Retract a shared fact (confirmed; the retraction is visible)",
 		Long: `Retracts a shared fact from a target project. A fact shared as part of
 a SPAN retracts the whole span by default — any member id names it;
 --only retracts just the named fact. --from picks the space when the
 fact is in several; --everywhere retracts from all of them. With write
 access to a space you can retract ANOTHER author's fact; the act is
-stamped with your identity in the space log.`,
+stamped with your identity in the space log. A nomination's id (n-…,
+as share notices give) unshares what sharing it placed.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -543,6 +544,17 @@ stamped with your identity in the space log.`,
 			v, err := shareShow(ctx, factID)
 			if err != nil {
 				return err
+			}
+			if v.Kind == "nomination" {
+				// A nomination id, as the share notices give: unshare
+				// what sharing it placed.
+				if v.SharedFact == "" {
+					return fmt.Errorf("%s hasn't been shared (%s); nothing to unshare", factID, v.Status)
+				}
+				factID = v.SharedFact
+				if v, err = shareShow(ctx, factID); err != nil {
+					return err
+				}
 			}
 			if len(v.Placements) == 0 {
 				return fmt.Errorf("%s is not currently shared anywhere", factID)

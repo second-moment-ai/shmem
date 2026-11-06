@@ -312,3 +312,26 @@ func TestMoveRetriesTheCarryOnAnOlderServer(t *testing.T) {
 		t.Error("the carry-over should go through once the server takes it")
 	}
 }
+
+// `shmem share disable` as the first command on an upgraded machine
+// turns sharing off without first carrying it on.
+func TestDisableSettlesTheSettingWithoutCarrying(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	cmd := newShareEnableCmd(false)
+	cmd.SetArgs(nil)
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || *fake.sharing {
+		t.Fatal("sharing should be off for the account")
+	}
+	if n := strings.Count(strings.Join(fake.calls, " "), "set_sharing"); n != 1 {
+		t.Errorf("calls = %v; want one set_sharing, the user's", fake.calls)
+	}
+	fake.calls = nil
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil || len(fake.calls) != 0 {
+		t.Errorf("later move: calls %v, %v; want nothing carried over", fake.calls, err)
+	}
+}

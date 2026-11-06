@@ -3,9 +3,12 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 )
 
@@ -84,34 +87,44 @@ func TestShareUpdatesReachTheNextPrompt(t *testing.T) {
 		t.Errorf("second delivery = %q; each update is delivered once", again)
 	}
 
-	// An account with sharing off isn't asked again for a day.
-	calls := 0
-	shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
-		if tool == "share_updates" {
-			calls++
-			return "", errors.New("remotedb: share_updates returned error: sharing is off for your account on this server")
+	// An account with sharing off isn't asked again for a day, nor is a
+	// server from before sharing moved there.
+	for _, refusal := range []string{
+		"remotedb: share_updates returned error: sharing is off for your account on this server",
+		`remotedb: share_updates: calling "tools/call": unknown tool "share_updates"`,
+	} {
+		_ = os.Remove(filepath.Join(projects.GetShmemRoot(), "share-account.json"))
+		calls := 0
+		shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
+			if tool == "share_updates" {
+				calls++
+				return "", errors.New(refusal)
+			}
+			return `{"applied":true}`, nil
 		}
-		return `{"applied":true}`, nil
-	}
-	in := shareclient.LoadInbox()
-	in.Fetched = in.Fetched.Add(-2 * shareclient.UpdatesEvery)
-	shareclient.SaveInbox(in)
-	if err := fetchShareUpdates(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	in = shareclient.LoadInbox()
-	in.Fetched = in.Fetched.Add(-2 * shareclient.UpdatesEvery)
-	shareclient.SaveInbox(in)
-	if err := fetchShareUpdates(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Errorf("share_updates called %d times; want once while sharing is off", calls)
+		for range 2 {
+			in := shareclient.LoadInbox()
+			in.Fetched = in.Fetched.Add(-2 * shareclient.UpdatesEvery)
+			shareclient.SaveInbox(in)
+			if err := fetchShareUpdates(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls != 1 {
+			t.Errorf("%s: share_updates called %d times; want once", refusal, calls)
+		}
 	}
 }
 
 func TestShareErrNamesAnOlderServer(t *testing.T) {
 	err := shareErr(errors.New(`remotedb: share_status returned error: unknown tool "share_status"`))
+	if err == nil || !strings.Contains(err.Error(), "needs upgrading") {
+		t.Errorf("shareErr = %v; want a pointer to upgrading the server", err)
+	}
+}
+
+func TestShareErrNamesAServerFromBeforeTheMove(t *testing.T) {
+	err := shareErr(errors.New("remotedb: share_status returned error: sharing is off on this machine (set SHMEM_SHARING=on in ~/.shmem/.env to enable it)"))
 	if err == nil || !strings.Contains(err.Error(), "needs upgrading") {
 		t.Errorf("shareErr = %v; want a pointer to upgrading the server", err)
 	}

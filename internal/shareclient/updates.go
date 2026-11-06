@@ -102,8 +102,12 @@ func FetchUpdates(ctx context.Context, call CallFunc) error {
 
 	out, err := call(ctx, "share_updates", nil, nil)
 	if err != nil {
+		// Sharing off for the account or on the server, or a server from
+		// before sharing moved there: ask again daily, not every minute.
 		if msg := err.Error(); strings.Contains(msg, "sharing is off for your account") ||
-			strings.Contains(msg, "sharing is not enabled on this server") {
+			strings.Contains(msg, "sharing is not enabled on this server") ||
+			strings.Contains(msg, "sharing is off on this machine") ||
+			strings.Contains(msg, "unknown tool") {
 			SetCachedSharing(false)
 			return nil
 		}

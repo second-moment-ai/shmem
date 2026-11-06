@@ -264,9 +264,10 @@ func moveShareWorkspace(ctx context.Context, out io.Writer) error {
 // have moved, so the first scan uses them. A setting the user already
 // chose on the server stands (set_sharing's if_unset). A server that
 // can't take it yet (sharing off there, or a release without if_unset)
-// is asked again next time.
+// is asked again next time. `shmem share enable` / `disable` skip it:
+// the user's choice settles the setting (see noCarry).
 func carrySharing(ctx context.Context, r remotes.Remote, out io.Writer) error {
-	if staging.SharingDisabled() {
+	if staging.SharingDisabled() || ctx.Value(noCarry{}) != nil {
 		return nil
 	}
 	if _, done := loadShareMoveState().Carried[r.URL]; done {
@@ -282,12 +283,7 @@ func carrySharing(ctx context.Context, r remotes.Remote, out io.Writer) error {
 		}
 		return err
 	}
-	st := loadShareMoveState()
-	if st.Carried == nil {
-		st.Carried = map[string]time.Time{}
-	}
-	st.Carried[r.URL] = time.Now().UTC()
-	if err := saveShareMoveState(st); err != nil {
+	if err := markSharingCarried(r.URL); err != nil {
 		return err
 	}
 	shareclient.SetCachedSharing(res.Enabled)
@@ -378,6 +374,21 @@ func moveHistory(ctx context.Context, root string) error {
 }
 
 // errNoServerSharing reports a server that doesn't offer sharing.
+// noCarry is a context key: the move runs without carrying this
+// machine's sharing setting over.
+type noCarry struct{}
+
+// markSharingCarried records that the account's sharing setting on the
+// server at url is settled, so this machine's is not carried over.
+func markSharingCarried(url string) error {
+	st := loadShareMoveState()
+	if st.Carried == nil {
+		st.Carried = map[string]time.Time{}
+	}
+	st.Carried[url] = time.Now().UTC()
+	return saveShareMoveState(st)
+}
+
 // isUnknownArgErr reports a server that rejected an argument its
 // release doesn't know.
 func isUnknownArgErr(err error) bool {

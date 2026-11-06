@@ -453,6 +453,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				out["fact_ids"] = append(ids, p.Dropped...)
 				out["facts"] = facts
+				if fact, err := sharedFactOf(ws.Root(), input.FactID); err == nil && fact != "" {
+					out["shared_fact"] = fact // what unshare_facts names
+				}
 			} else {
 				v, err := ws.Pub.VisibilityOf(input.FactID)
 				if err != nil {
@@ -485,7 +488,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"A fact shared as part of a SPAN retracts the whole span by default — pass only_this to retract just the named fact. " +
 				"Use when the user wants to pull back something shared (including auto-shared facts, and — with a write grant — another author's fact in a co-writable space). " +
 				"Re-sharing with changes is unshare_facts followed by share_facts with edited_content.\n\n" +
-				"Args:\n    fact_id: the fact to unshare\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with",
+				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			FactID   string `json:"fact_id"`
@@ -495,6 +498,16 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			ws, err := sharingWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
+			}
+			if strings.HasPrefix(input.FactID, "n-") {
+				fact, err := sharedFactOf(ws.Root(), input.FactID)
+				if err != nil {
+					return nil, nil, err
+				}
+				if fact == "" {
+					return nil, nil, fmt.Errorf("%s hasn't been shared; nothing to unshare", input.FactID)
+				}
+				input.FactID = fact
 			}
 			p := ws.Pub
 			memberships, err := p.SharesOf(input.FactID)
@@ -790,4 +803,29 @@ func parseRelativeDays(s string) (time.Duration, error) {
 		return time.Duration(n) * 7 * 24 * time.Hour, nil
 	}
 	return 0, fmt.Errorf("bad duration %q", s)
+}
+
+// sharedFactOf names the fact a shared nomination placed, the one
+// unshare_facts retracts: its distilled fact, else the head of its span
+// (unsharing a span member retracts the span). "" while the nomination
+// hasn't been shared.
+func sharedFactOf(root, nominationID string) (string, error) {
+	ib, err := staging.Open(root)
+	if err != nil {
+		return "", err
+	}
+	defer ib.Close()
+	it, err := ib.Get(nominationID)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case it.Status != staging.StatusShared && it.Status != staging.StatusAutoShared:
+		return "", nil
+	case it.DistilledID != "":
+		return it.DistilledID, nil
+	case len(it.SourceIDs) > 0:
+		return it.SourceIDs[0], nil
+	}
+	return "", nil
 }

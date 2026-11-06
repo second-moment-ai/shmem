@@ -101,7 +101,9 @@ func shareErr(err error) error {
 	switch {
 	case strings.Contains(msg, "sharing is off for your account"):
 		return errors.New("sharing is off for your account on this server; turn it on with: shmem share enable")
-	case isUnknownToolErr(err):
+	case isUnknownToolErr(err) || strings.Contains(msg, "sharing is off on this machine"):
+		// A release from before sharing moved to the server: it lacks the
+		// tools, or answers with its own machine's setting.
 		return errors.New("your shmem server doesn't run sharing yet: sharing now runs on the server, and this one needs upgrading to a release with server-side sharing")
 	case errors.Is(err, staging.ErrNoServer):
 		return err
@@ -148,7 +150,8 @@ type showView struct {
 	Distilled   bool                `json:"distilled"`
 	SourceCount int                 `json:"source_count"`
 	Dropped     []string            `json:"dropped"`
-	FactIDs     []string            `json:"fact_ids"` // a nomination's facts
+	FactIDs     []string            `json:"fact_ids"`    // a nomination's facts
+	SharedFact  string              `json:"shared_fact"` // what a shared nomination placed
 	Facts       []struct {
 		ID      string `json:"id"`
 		Content string `json:"content"`
@@ -206,12 +209,24 @@ wrote share without asking. That sends your facts to the server's LLM
 provider. Turning it off stops the scans and the sharing verbs; nothing
 already shared is retracted.`,
 		Args: cobra.NoArgs,
+		// The move runs first, as for every sharing verb, but doesn't
+		// carry this machine's setting over: the user is choosing it.
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if !hostedEnabled() {
+				return staging.ErrNoServer
+			}
+			ensureShareWorkspaceMoved(context.WithValue(cmd.Context(), noCarry{}, true))
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out, err := shareCallTool(cmd.Context(), "set_sharing", map[string]any{"enabled": enable})
 			if err != nil {
 				return shareErr(err)
 			}
 			shareclient.SetCachedSharing(enable)
+			if r, ok := shareclient.Remote(); ok {
+				_ = markSharingCarried(r.URL)
+			}
 			if enable {
 				fmt.Println("Sharing is on for your account. The server scans your facts against your share rules")
 				fmt.Println("(shmem share rules) with its LLM provider and nominates what may be worth sharing;")
