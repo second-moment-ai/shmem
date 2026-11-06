@@ -29,9 +29,10 @@ import (
 // variable so tests can answer for the server.
 var shareTool = func(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
 	switch tool {
-	case "share_facts", "distill_facts", "scan_shares":
+	case "share_facts", "distill_facts", "scan_shares", "import_share_history":
 		// The facts must be on the server first: push writes still
-		// queued here (an offline capture, a failed push).
+		// queued here (an offline capture, a failed push), which a
+		// moved nomination may name.
 		flushQueuedWrites(ctx)
 	}
 	return shareclient.Call(ctx, tool, args, dst)

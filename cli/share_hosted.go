@@ -219,11 +219,10 @@ func saveShareMoveState(st shareMoveState) error {
 
 // moveShareWorkspace moves this machine's sharing workspace to the
 // default remote, once per server: its rules, if the user wrote any and
-// the server's are still the starter rules, and its discards, so what
-// the user turned down stays turned down. When both have the user's own
-// rules the server's win, and the local file becomes a copy of them. Pending nominations stay behind: the server
-// makes its own. notices go to out. A failed step leaves the move to be
-// retried next time.
+// the server's are still the starter rules, and its sharing history
+// (see moveHistory). When both have the user's own rules the server's
+// win, and the local file becomes a copy of them. notices go to out. A
+// failed step leaves the move to be retried next time.
 func moveShareWorkspace(ctx context.Context, out io.Writer) error {
 	store, err := remotes.Load()
 	if err != nil {
@@ -333,16 +332,20 @@ func moveShareWorkspaceTo(ctx context.Context, r remotes.Remote, out io.Writer) 
 
 // moveHistory sends the server this machine's sharing history: its
 // discarded nominations, so what the user turned down stays turned
-// down, and its standing shares, so a span shared from here still
+// down, the nominations still awaiting review, so no draft is lost, and
+// its standing shares, so a span shared from here still
 // retracts whole and its placements in other spaces are still found.
 func moveHistory(ctx context.Context, root string) error {
-	var discards []staging.Item
+	var discards, pending []staging.Item
 	if _, err := os.Stat(staging.Path(root)); err == nil {
 		ib, err := staging.Open(root)
 		if err != nil {
 			return err
 		}
 		discards, err = ib.List(staging.StatusDiscarded)
+		if err == nil {
+			pending, err = ib.List(staging.StatusStaged)
+		}
 		ib.Close()
 		if err != nil {
 			return err
@@ -361,14 +364,16 @@ func moveHistory(ctx context.Context, root string) error {
 		}
 	}
 	const batch = 200
-	for len(discards) > 0 || len(standing) > 0 {
-		nd, ns := min(batch, len(discards)), min(batch, len(standing))
-		if _, err := shareCallTool(ctx, "import_share_history", map[string]any{
-			"discards": discards[:nd], "shares": standing[:ns],
-		}); err != nil {
+	for len(discards) > 0 || len(pending) > 0 || len(standing) > 0 {
+		nd, np, ns := min(batch, len(discards)), min(batch, len(pending)), min(batch, len(standing))
+		args := map[string]any{"discards": discards[:nd], "shares": standing[:ns]}
+		if np > 0 {
+			args["pending"] = pending[:np]
+		}
+		if _, err := shareCallTool(ctx, "import_share_history", args); err != nil {
 			return err
 		}
-		discards, standing = discards[nd:], standing[ns:]
+		discards, pending, standing = discards[nd:], pending[np:], standing[ns:]
 	}
 	return nil
 }

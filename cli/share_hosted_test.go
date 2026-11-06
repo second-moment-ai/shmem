@@ -20,6 +20,7 @@ import (
 type fakeShareServer struct {
 	rules    string
 	discards []staging.Item
+	pending  []staging.Item
 	shares   []shares.Entry
 	off      bool // the server answers that sharing is off
 	calls    []string
@@ -78,6 +79,9 @@ func (f *fakeShareServer) call(_ context.Context, tool string, args map[string]a
 		return `{"applied":true,"version":"v"}`, nil
 	case "import_share_history":
 		f.discards = append(f.discards, args["discards"].([]staging.Item)...)
+		if p, ok := args["pending"].([]staging.Item); ok {
+			f.pending = append(f.pending, p...)
+		}
 		f.shares = append(f.shares, args["shares"].([]shares.Entry)...)
 		return "ok", nil
 	}
@@ -130,6 +134,9 @@ func TestMoveShareWorkspaceUploadsRulesAndDiscards(t *testing.T) {
 	}
 	if len(fake.discards) != 1 || fake.discards[0].Title != "no thanks" {
 		t.Errorf("moved discards = %+v; want only the discarded one", fake.discards)
+	}
+	if len(fake.pending) != 1 || fake.pending[0].Title != "pending" || fake.pending[0].ID == "" {
+		t.Errorf("moved pending = %+v; want the pending one, with its id", fake.pending)
 	}
 	if len(fake.shares) != 1 || fake.shares[0].Selector != "f3" || len(fake.shares[0].SourceIDs) != 2 {
 		t.Errorf("moved shares = %+v; want the standing span share", fake.shares)
