@@ -73,14 +73,29 @@ func workspaceForScope(scope RequestScope, agent string) (sharingWorkspace, erro
 	return accountWorkspace(scope, agent)
 }
 
-// setSharing records an account's sharing setting. Turning sharing off
-// is always recorded: an opt-out must hold even while the operator has
-// sharing off, or it would lapse when they turn it back on.
-func setSharing(scope RequestScope, enabled bool) error {
-	if enabled && staging.SharingDisabled() {
-		return errServerSharingOff
+// SetSharingResult is set_sharing's structured result: the account's
+// setting after the call, and whether the call changed what was recorded.
+type SetSharingResult struct {
+	Enabled bool `json:"enabled"`
+	Changed bool `json:"changed"`
+}
+
+// setSharing records an account's sharing setting, or with ifUnset
+// only when the account has none yet. Turning sharing off is always
+// recorded: an opt-out must hold even while the operator has sharing
+// off, or it would lapse when they turn it back on.
+func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, error) {
+	root := rootOf(scope)
+	if cur, set := staging.AccountSharing(root); ifUnset && set {
+		return SetSharingResult{Enabled: cur}, nil
 	}
-	return staging.SetAccountSharing(rootOf(scope), enabled)
+	if enabled && staging.SharingDisabled() {
+		return SetSharingResult{}, errServerSharingOff
+	}
+	if err := staging.SetAccountSharing(root, enabled); err != nil {
+		return SetSharingResult{}, err
+	}
+	return SetSharingResult{Enabled: enabled, Changed: true}, nil
 }
 
 // rootOf is the data root of an account's own (unresolved) scope. A

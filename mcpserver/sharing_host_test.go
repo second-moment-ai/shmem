@@ -171,14 +171,35 @@ func TestAccountSharesIntoCoWritableSpace(t *testing.T) {
 func TestOptOutHoldsWhileTheServerIsOff(t *testing.T) {
 	alice, _ := sharingAccounts(t)
 	t.Setenv("SHMEM_SHARING", "")
-	if err := setSharing(alice.Scope, false); err != nil {
+	if _, err := setSharing(alice.Scope, false, false); err != nil {
 		t.Fatalf("opting out with the server off: %v", err)
 	}
 	if staging.AccountSharingEnabled(alice.Root()) {
 		t.Fatal("the opt-out should be recorded")
 	}
-	if err := setSharing(alice.Scope, true); !errors.Is(err, errServerSharingOff) {
+	if _, err := setSharing(alice.Scope, true, false); !errors.Is(err, errServerSharingOff) {
 		t.Fatalf("opting in with the server off: err = %v", err)
+	}
+}
+
+// if_unset carries a setting over only to an account that has none: a
+// choice the user already made on the server stands.
+func TestSetSharingIfUnset(t *testing.T) {
+	sharingAccounts(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	solo := RequestScope{User: "solo"}
+	if res, err := setSharing(solo, true, true); err != nil || !res.Enabled || !res.Changed {
+		t.Fatalf("unset account: %+v, %v; want turned on", res, err)
+	}
+	if _, err := setSharing(solo, false, false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := setSharing(solo, true, true)
+	if err != nil || res.Enabled || res.Changed {
+		t.Fatalf("after the user turned it off: %+v, %v; want left off", res, err)
+	}
+	if staging.AccountSharingEnabled(rootOf(solo)) {
+		t.Error("if_unset must not override the user's opt-out")
 	}
 }
 
@@ -186,7 +207,7 @@ func TestAccountWithoutARootUsesTheServers(t *testing.T) {
 	sharingAccounts(t)
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
-	if err := setSharing(RequestScope{User: "solo"}, true); err != nil {
+	if _, err := setSharing(RequestScope{User: "solo"}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	ws, err := workspaceForScope(RequestScope{User: "solo"}, "")

@@ -59,12 +59,22 @@ func accountSharingPath(root string) string { return filepath.Join(root, "sharin
 // AccountSharingEnabled reports whether the account whose root this is
 // has turned sharing on.
 func AccountSharingEnabled(root string) bool {
+	enabled, _ := AccountSharing(root)
+	return enabled
+}
+
+// AccountSharing reports the account's sharing setting, and whether it
+// has ever set one.
+func AccountSharing(root string) (enabled, set bool) {
 	data, err := os.ReadFile(accountSharingPath(root))
 	if err != nil {
-		return false
+		return false, false
 	}
 	var s accountSharing
-	return json.Unmarshal(data, &s) == nil && s.Enabled
+	if json.Unmarshal(data, &s) != nil {
+		return false, true
+	}
+	return s.Enabled, true
 }
 
 // SetAccountSharing records an account's sharing setting in its root.
