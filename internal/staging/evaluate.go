@@ -153,14 +153,27 @@ func formatNumberedFacts(facts []types.Fact) string {
 // parseNominations tolerantly extracts the JSON array from model output
 // (some models wrap JSON in fences or prose despite instructions).
 func parseNominations(out string) ([]Nomination, error) {
-	start := strings.Index(out, "[")
-	end := strings.LastIndex(out, "]")
-	if start < 0 || end <= start {
-		return nil, fmt.Errorf("no JSON array found")
+	// The first JSON array that decodes is the answer: prose around it
+	// may cite facts as [N], so decode one value from each "[" in turn
+	// rather than slicing to the last "]".
+	var first error
+	for i := strings.Index(out, "["); i >= 0; {
+		var noms []Nomination
+		err := json.NewDecoder(strings.NewReader(out[i:])).Decode(&noms)
+		if err == nil {
+			return noms, nil
+		}
+		if first == nil {
+			first = err
+		}
+		next := strings.Index(out[i+1:], "[")
+		if next < 0 {
+			break
+		}
+		i += next + 1
 	}
-	var noms []Nomination
-	if err := json.Unmarshal([]byte(out[start:end+1]), &noms); err != nil {
-		return nil, err
+	if first == nil {
+		first = fmt.Errorf("no JSON array found")
 	}
-	return noms, nil
+	return nil, first
 }
