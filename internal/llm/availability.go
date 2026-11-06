@@ -24,10 +24,12 @@ func NoQAProviderHelp(envFile string) string {
 	return fmt.Sprintf(`shmem needs an LLM to answer questions, and found none on this machine.
 Memories are saved either way; answers start working once you add one:
 
-  - an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY / GEMINI_API_KEY)
-    to %s
-  - a local model: install Ollama and run `+"`ollama pull %s`"+`
+  - an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY,
+    GEMINI_API_KEY, OPENROUTER_API_KEY) to %s
   - or sign in to Claude Code or Codex, and shmem will answer through it
+  - or, to keep everything on this machine, a local model: install Ollama
+    and run `+"`ollama pull %s`"+`. On most laptops its answers are slow
+    and noticeably worse than the options above.
 
 shmem picks it up the next time you ask.`, envFile, DefaultOllamaModel)
 }
@@ -45,19 +47,17 @@ func (e noQAProviderError) Error() string { return e.help }
 func (e noQAProviderError) Unwrap() error { return ErrNoQAProvider }
 
 // QAProviderAvailable reports whether `ask` has something to synthesize
-// with: an explicitly configured provider, an API key in the environment,
-// or a reachable Ollama daemon. False means the only remaining option is
-// the old implicit fallback to an Ollama that isn't there, which callers
-// should replace with ErrNoQAProvider (or a remote, when one is set up).
+// with: an explicitly configured provider or an API key in the
+// environment. A running Ollama doesn't count until it is configured:
+// callers adopt one through qasetup, which ranks it below an agent CLI
+// sign-in and a remote, so an unconfigured daemon never preempts those.
+// False means callers should adopt a provider, ask the remote, or return
+// ErrNoQAProvider.
 func QAProviderAvailable() bool {
 	if p, _ := FirstEnv(QAProviderChain...); p != "" {
 		return true
 	}
-	if detectProvider() != "" {
-		return true
-	}
-	_, err := OllamaModels(time.Second)
-	return err == nil
+	return detectProvider() != ""
 }
 
 // OllamaModels lists the models a reachable Ollama daemon has pulled.

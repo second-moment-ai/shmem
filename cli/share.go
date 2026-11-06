@@ -83,6 +83,9 @@ Examples:
 		if staging.SharingDisabled() {
 			return staging.ErrSharingDisabled
 		}
+		if hostedEnabled() {
+			ensureShareWorkspaceMoved(cmd.Context())
+		}
 		return nil
 	}
 	cmd.Flags().StringArrayVar(&f.to, "to", nil, "Target project (bare name = yours, owner/name = a co-writable space); repeatable")
@@ -277,7 +280,7 @@ func runShareDistill(f *shareFlags) error {
 			}
 		}
 	}
-	title, body, err := distill.Distill(getQALLM(getLLM()), facts, f.about, omissions)
+	title, body, err := distill.Distill(getScanLLM(getLLM()), facts, f.about, omissions)
 	if err != nil {
 		return err
 	}

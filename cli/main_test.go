@@ -1,15 +1,31 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 )
+
+// cliArgsEnv, when set in a test binary's environment, makes the binary
+// run the shmem CLI with these JSON-encoded args instead of the tests,
+// so a test can observe a command's real output and exit status (see
+// runCLI).
+const cliArgsEnv = "SHMEM_TEST_CLI_ARGS"
 
 // TestMain keeps the prompt hook from spawning real processes: under
 // `go test`, os.Executable is the test binary, and a detached
 // `<test binary> pull --background` would re-run the whole suite.
 // Tests that exercise the spawn install their own recorder.
 func TestMain(m *testing.M) {
+	if raw := os.Getenv(cliArgsEnv); raw != "" {
+		var args []string
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			os.Exit(2)
+		}
+		os.Args = append([]string{"shmem"}, args...)
+		Execute("test", "none")
+		os.Exit(0)
+	}
 	spawnBackgroundPull = func() error { return nil }
 	os.Exit(m.Run())
 }

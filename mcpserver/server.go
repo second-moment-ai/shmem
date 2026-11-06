@@ -477,13 +477,17 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
 	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	var spaces map[types.FactID]bool
+	if autoScoped {
+		spaces = joinedSpaceMembers(memDB.Store)
+	}
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return in
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project {
+			if project != "" && f.Project != project && !spaces[f.ID] {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -1224,12 +1228,16 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// nothing). Project filter precedence and auto-broaden semantics
 	// mirror RecallMemory and the CLI's `shmem ask`.
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	var spaces map[types.FactID]bool
+	if autoScoped {
+		spaces = joinedSpaceMembers(memDB.Store)
+	}
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project {
+			if project != "" && f.Project != project && !spaces[f.ID] {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
@@ -1311,11 +1319,27 @@ func resolveEffectiveProject(explicit string) (project string, autoScoped bool) 
 	return "", false
 }
 
+// joinedSpaceMembers returns the facts in the shared spaces this store
+// mirrors. The auto-default project scope includes them: replicas carry
+// only the space's "owner/name" membership, so a project filter alone
+// would hide a teammate's shared facts. Mirrors cli/scoping.go's
+// LoadSets. nil when there are none or the lookup fails.
+func joinedSpaceMembers(st *store.FactStore) map[types.FactID]bool {
+	spaces, err := st.ForeignSpaces()
+	if err != nil || len(spaces) == 0 {
+		return nil
+	}
+	set, err := st.FactIDsInProjects(spaces)
+	if err != nil {
+		return nil
+	}
+	return set
+}
+
 // temporalIndexStatus renders the temporal index size, distinguishing the
-// three states a bare "0" collapses together. The index is built in memory
-// on first recall, so a process that has only ever served get_stats reports
-// an unbuilt index — which reads as data loss to anyone who doesn't know the
-// build is lazy.
+// states a bare "0" collapses together. The index lives in SQLite and is
+// always built today; the unbuilt state stays for stats from older builds,
+// where it was built in memory on first recall.
 func temporalIndexStatus(stats db.MemoryStats) string {
 	switch {
 	case !stats.TemporalIndexEnabled:
@@ -1672,9 +1696,12 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	addMembershipTools(server, l)
 
 	// Agent sharing tools (scan_shares, distill_facts, share_facts,
-	// share_status, discard_nomination, unshare_facts) — local-agent
-	// only.
+	// share_status, discard_nomination, unshare_facts, set_sharing), on
+	// the caller's sharing workspace: the local root, or the account's
+	// root for an authenticated caller.
 	registerSharingTools(server, l)
+	registerShareRulesTools(server)
+	registerShareUpdatesTool(server)
 
 	// session_digest — remote-only capture tool. A local stdio server's
 	// session is captured by hooks; a remote MCP client has none, so it
@@ -1691,16 +1718,6 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	addProjectAdminTools(server, l)
 
 	return server
-}
-
-// RunSTDIO starts the MCP server on stdin/stdout.
-func RunSTDIO(ctx context.Context, server *mcp.Server) error {
-	transport := &mcp.StdioTransport{}
-	session, err := server.Connect(ctx, transport, nil)
-	if err != nil {
-		return fmt.Errorf("connect STDIO: %w", err)
-	}
-	return session.Wait()
 }
 
 // NewHTTPHandler creates an http.Handler for the given transport type.
@@ -1843,7 +1860,11 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 			for _, p := range ov.MetadataPaths() {
 				routes["GET "+p] = ov.MetadataHandler()
 			}
-			log.Printf("OIDC auth enabled: issuer=%s resource=%s", cfg.Issuer, cfg.Resource)
+			domains := "any"
+			if len(cfg.AllowedDomains) > 0 {
+				domains = strings.Join(cfg.AllowedDomains, ",")
+			}
+			log.Printf("OIDC auth enabled: issuer=%s resource=%s email domains=%s", cfg.Issuer, cfg.Resource, domains)
 		}
 	}
 
@@ -1882,6 +1903,17 @@ func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *a
 	return v, accounts, nil
 }
 
+// pingLatest is the release lookup /v1/ping answers with, or nil when
+// the operator has turned version checks off (SHMEM_NO_UPDATE_CHECK, or
+// telemetry off). A server told not to phone home must not fetch from
+// GitHub on behalf of an anonymous request either.
+func pingLatest() ping.Latest {
+	if !update.Allowed() {
+		return nil
+	}
+	return update.FetchLatestVersion
+}
+
 // withAuthRoutes wraps h in a mux that also serves the unauthenticated
 // endpoints, GET /health for external monitors and POST /v1/ping for
 // opted-in clients reporting usage, and the auth endpoints in routes
@@ -1905,7 +1937,7 @@ func withAuthRoutes(h http.Handler, version string, routes map[string]http.Handl
 		}
 		json.NewEncoder(w).Encode(health)
 	})
-	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(update.FetchLatestVersion))
+	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(pingLatest()))
 	for pattern, rh := range routes {
 		mux.Handle(pattern, rh)
 	}

@@ -1,0 +1,65 @@
+# Codex project config: the MCP server and sandbox that .mcp.json and
+# .claude/settings.json give Claude Code. Codex loads it only for a trusted
+# checkout (docs/agents.md). scripts/check-harness-config.py fails CI when the
+# two drift apart.
+
+# The guide is AGENTS.md alone; the default 32 KiB budget silently truncates.
+project_doc_max_bytes = 65536
+
+default_permissions = "shmem-repo"
+
+[features]
+network_proxy = true
+
+[mcp_servers.shmem]
+command = "shmem-mcp"
+# Codex starts MCP servers with a minimal environment (PATH, HOME, ...), where
+# Claude Code passes its whole one; forward what shmem-mcp reads from it.
+env_vars = [
+  "SHMEM_ROOT",
+  "ANTHROPIC_API_KEY", "SHMEM_ANTHROPIC_KEY",
+  "OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY",
+  "GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY",
+  "OPENROUTER_API_KEY", "SHMEM_OPENROUTER_API_KEY",
+]
+
+[mcp_servers.shmem.env]
+SHMEM_PROJECT = "shmem"
+SHMEM_CALLER_AGENT = "codex-cli"
+SHMEM_QA_PROVIDER = "anthropic"
+SHMEM_QA_MODEL = "claude-haiku-4-5-20251001"
+
+[permissions.shmem-repo]
+extends = ":workspace"
+
+[permissions.shmem-repo.filesystem]
+"~/Library/Caches/go-build" = "write"
+"~/.cache/go-build" = "write"
+"~/go/pkg/mod" = "write"
+"~/repos/shmem-worktrees" = "write"
+"~/.shmem" = "write"
+
+# Codex write-protects .git inside workspace roots; reopen it so commits work
+# sandboxed, as they do in Claude Code. config and hooks stay read-only: either
+# could make git run code outside the sandbox later.
+[permissions.shmem-repo.filesystem.":workspace_roots"]
+".git" = "write"
+".git/config" = "read"
+".git/hooks" = "read"
+
+[permissions.shmem-repo.network]
+enabled = true
+allow_local_binding = true
+
+[permissions.shmem-repo.network.domains]
+"github.com" = "allow"
+"*.github.com" = "allow"
+"*.githubusercontent.com" = "allow"
+"shmem.secondmoment.ai" = "allow"
+"api.anthropic.com" = "allow"
+"api.openai.com" = "allow"
+"generativelanguage.googleapis.com" = "allow"
+"openrouter.ai" = "allow"
+"proxy.golang.org" = "allow"
+"sum.golang.org" = "allow"
+"*.amazonaws.com" = "allow"

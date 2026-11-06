@@ -1,0 +1,123 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
+)
+
+// accountClients starts a server with sharing offered and two accounts,
+// returning a connected client for each.
+func accountClients(t *testing.T) (alice, bob *remotedb.RemoteMemoryDB, aliceRoot string) {
+	t.Helper()
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_SHARING", "on")
+	users := t.TempDir()
+	aliceRoot = filepath.Join(users, "alice")
+	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{
+		"alice-token": {User: "alice", Root: aliceRoot},
+		"bob-token":   {User: "bob", Root: filepath.Join(users, "bob")},
+	})
+	connect := func(token string) *remotedb.RemoteMemoryDB {
+		conn, err := remotedb.New(context.Background(), remotedb.Config{URL: srv.URL + "/mcp", Token: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	return connect("alice-token"), connect("bob-token"), aliceRoot
+}
+
+func call(t *testing.T, conn *remotedb.RemoteMemoryDB, tool string, args map[string]any) string {
+	t.Helper()
+	out, err := conn.CallTool(context.Background(), tool, args)
+	if err != nil {
+		t.Fatalf("%s: %v", tool, err)
+	}
+	return out
+}
+
+func TestAccountSharingOverHTTP(t *testing.T) {
+	alice, bob, _ := accountClients(t)
+	ctx := context.Background()
+
+	// Off until the account turns it on.
+	if _, err := alice.CallTool(ctx, "share_status", nil); err == nil || !strings.Contains(err.Error(), "set_sharing") {
+		t.Fatalf("share_status before opting in: err = %v, want a pointer to set_sharing", err)
+	}
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+
+	// Alice grants bob read on her team project.
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
+	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+
+	added := call(t, alice, "add_memory", map[string]any{"content": "the deploy runs from the release tag"})
+	id := factIDIn(t, added)
+
+	out := call(t, alice, "share_facts", map[string]any{"fact_ids": []string{id}, "to": "team"})
+	if !strings.Contains(out, "Shared 1 fact") {
+		t.Fatalf("share_facts = %q", out)
+	}
+	// Bob reads it through the grant.
+	if got := call(t, bob, "recall_memory", map[string]any{"query": "deploy release tag", "project": "alice/team"}); !strings.Contains(got, "release tag") {
+		t.Fatalf("bob's recall = %q; want alice's shared fact", got)
+	}
+
+	var status struct {
+		Spaces []struct {
+			Target string `json:"target"`
+			Shared int    `json:"shared"`
+		} `json:"spaces"`
+	}
+	if err := json.Unmarshal([]byte(call(t, alice, "share_status", nil)), &status); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, sp := range status.Spaces {
+		found = found || (sp.Target == "team" && sp.Shared == 1)
+	}
+	if !found {
+		t.Fatalf("share_status spaces = %+v; want team with one share", status.Spaces)
+	}
+
+	// Bob, with read access only, can't share into alice's space; with a
+	// write grant he can, and can retract it again.
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "rw"})
+	call(t, bob, "set_sharing", map[string]any{"enabled": true})
+	bobFact := factIDIn(t, call(t, bob, "add_memory", map[string]any{"content": "bob's note on the deploy"}))
+	call(t, bob, "share_facts", map[string]any{"fact_ids": []string{bobFact}, "to": "alice/team"})
+	if out := call(t, bob, "unshare_facts", map[string]any{"fact_id": bobFact}); !strings.Contains(out, "Unshared 1 fact") {
+		t.Fatalf("bob's unshare of his fact in alice/team = %q", out)
+	}
+
+	out = call(t, alice, "unshare_facts", map[string]any{"fact_id": id})
+	if !strings.Contains(out, "Unshared 1 fact") {
+		t.Fatalf("unshare_facts = %q", out)
+	}
+	if got := call(t, bob, "recall_memory", map[string]any{"query": "deploy release tag", "project": "alice/team"}); strings.Contains(got, "release tag") {
+		t.Fatalf("bob still sees the retracted fact: %q", got)
+	}
+}
+
+// factIDIn pulls the stored fact id out of an add_memory result.
+func factIDIn(t *testing.T, result string) string {
+	t.Helper()
+	i := strings.Index(result, "id=")
+	if i < 0 {
+		t.Fatalf("no id in %q", result)
+	}
+	id := result[i+3:]
+	if j := strings.IndexAny(id, ",) \n"); j >= 0 {
+		id = id[:j]
+	}
+	return id
+}

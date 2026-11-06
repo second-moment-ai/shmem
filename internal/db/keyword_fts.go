@@ -14,7 +14,7 @@ import (
 // (persisted, trigger-maintained); the interface remains as the seam a test
 // double can stand in on.
 type keywordIndexer interface {
-	Query(query string, limit int) []types.ScoredFact
+	Query(query string, limit int, w store.TimeWindow) []types.ScoredFact
 	AllFactIDs() []types.FactID
 	Add(fact types.Fact)
 	Remove(factID types.FactID)
@@ -41,7 +41,10 @@ func newFTSKeywordIndex(s *store.FactStore, userBoost float64) *ftsKeywordIndex 
 // and maps BM25 to a (0,1]-ish relevance score comparable to the temporal and
 // embedding indexes so max-combination in Recall behaves. Mirrors the in-memory
 // index's shape: top match ~1.0, others scaled down, [user] facts boosted.
-func (f *ftsKeywordIndex) Query(query string, limit int) []types.ScoredFact {
+//
+// A non-zero window restricts the search to facts in it before the limit
+// applies.
+func (f *ftsKeywordIndex) Query(query string, limit int, w store.TimeWindow) []types.ScoredFact {
 	tokens := llm.FilterQueryTokens(query)
 	if len(tokens) == 0 {
 		return nil
@@ -54,7 +57,7 @@ func (f *ftsKeywordIndex) Query(query string, limit int) []types.ScoredFact {
 	}
 	match := strings.Join(quoted, " OR ")
 
-	hits, err := f.store.KeywordSearch(match, limit)
+	hits, err := f.store.KeywordSearchIn(match, limit, w)
 	if err != nil || len(hits) == 0 {
 		return nil
 	}

@@ -37,7 +37,7 @@ func (f *fakeConn) GroupMembers(_ context.Context, group string) ([]string, erro
 func (f *fakeConn) Close() error { return nil }
 
 func serverRoster(conn *fakeConn) *ServerRoster {
-	return &ServerRoster{members: map[string][]string{}, dial: func(context.Context) (rosterConn, error) { return conn, nil }}
+	return &ServerRoster{members: map[string][]string{}, dial: func(context.Context) (RosterConn, error) { return conn, nil }}
 }
 
 func TestRosterAsksServerForOwnGrants(t *testing.T) {

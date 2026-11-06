@@ -12,7 +12,10 @@ package serverauth
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -33,13 +36,25 @@ type Identity struct {
 }
 
 // ErrInvalidToken is returned by a Verifier when the token is absent,
-// unknown, or no longer valid. The HTTP layer answers it with 401. It
-// is the MCP SDK's sentinel, so the SDK's middleware recognizes it.
+// unknown, or no longer valid, or when policy refuses its holder. The
+// HTTP layer answers it with 401, which tells the client to sign in
+// again. It is the MCP SDK's sentinel, so the SDK's middleware
+// recognizes it.
 var ErrInvalidToken = auth.ErrInvalidToken
+
+// ErrUnavailable is returned by a Verifier that could not decide
+// whether to accept a token because something it depends on failed: an
+// unreachable identity provider, a database error. The HTTP layer
+// answers it with 503, since signing in again would not help. Any error
+// that is not ErrInvalidToken is treated the same way; this sentinel
+// lets a verifier say so explicitly, and lets code that wraps a
+// verifier tell the two apart.
+var ErrUnavailable = errors.New("authentication temporarily unavailable")
 
 // Verifier resolves a bearer token to an Identity. Implementations
 // must return ErrInvalidToken (possibly wrapped) for a token they do
-// not accept, and must be safe for concurrent use.
+// not accept, and only for that: a failure to reach a verdict must not
+// look like a refused token. They must be safe for concurrent use.
 type Verifier interface {
 	Verify(ctx context.Context, token string) (Identity, error)
 }
@@ -66,12 +81,16 @@ const tokenLifetime = 24 * time.Hour
 
 // TokenVerifier adapts v to the MCP SDK's TokenVerifier, logging every
 // rejection (rate-limited) so a server that turns callers away leaves a
-// trace.
+// trace, and every verification that could not complete, with its
+// cause.
 func TokenVerifier(v Verifier) auth.TokenVerifier {
 	return func(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
 		id, err := v.Verify(ctx, token)
-		if err != nil {
+		if errors.Is(err, ErrInvalidToken) {
 			logAuthFailure(r, token, err)
+			return nil, err
+		} else if err != nil {
+			log.Printf("auth: could not verify a token: %v", err)
 			return nil, err
 		}
 		return &auth.TokenInfo{
@@ -90,9 +109,45 @@ func TokenVerifier(v Verifier) auth.TokenVerifier {
 // available to handlers via IdentityFromTokenInfo. opts may be nil; an
 // OAuth-capable server sets ResourceMetadataURL so a rejected client
 // learns where to log in.
+//
+// A token v refuses (ErrInvalidToken) is answered 401 with the
+// WWW-Authenticate challenge. Any other error means the server could
+// not verify the token, and is answered 503 with Retry-After: a client
+// must not take it as a reason to sign in again. Neither response body
+// carries the verifier's error text, which is logged instead.
 func RequireBearerToken(v Verifier, opts *auth.RequireBearerTokenOptions) func(http.Handler) http.Handler {
-	return auth.RequireBearerToken(TokenVerifier(v), opts)
+	verify := TokenVerifier(v)
+	return func(next http.Handler) http.Handler {
+		// The SDK's middleware stores the TokenInfo where the MCP
+		// transports look for it, and writes the 401 challenge. It is
+		// handed the verdict reached below rather than verifying again.
+		sdk := auth.RequireBearerToken(func(ctx context.Context, _ string, _ *http.Request) (*auth.TokenInfo, error) {
+			if info, ok := ctx.Value(verifiedKey{}).(*auth.TokenInfo); ok {
+				return info, nil
+			}
+			return nil, ErrInvalidToken
+		}, opts)(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The SDK answers a request without a bearer token itself.
+			if f := strings.Fields(r.Header.Get("Authorization")); len(f) == 2 && strings.EqualFold(f[0], "bearer") {
+				info, err := verify(r.Context(), f[1], r)
+				if err != nil && !errors.Is(err, ErrInvalidToken) {
+					w.Header().Set("Retry-After", retryAfter)
+					http.Error(w, ErrUnavailable.Error(), http.StatusServiceUnavailable)
+					return
+				}
+				if err == nil {
+					r = r.WithContext(context.WithValue(r.Context(), verifiedKey{}, info))
+				}
+			}
+			sdk.ServeHTTP(w, r)
+		})
+	}
 }
+
+// verifiedKey carries a verified request's TokenInfo from
+// RequireBearerToken to the SDK middleware it wraps.
+type verifiedKey struct{}
 
 // IdentityFromTokenInfo recovers the Identity that TokenVerifier
 // stored. Returns the zero Identity if info is nil.
@@ -118,3 +173,6 @@ func StaticKey(key string, id Identity) Verifier {
 		return id, nil
 	})
 }
+
+// retryAfter is the Retry-After, in seconds, sent with a 503.
+const retryAfter = "30"

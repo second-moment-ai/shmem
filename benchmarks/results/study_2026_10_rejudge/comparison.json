@@ -1,0 +1,962 @@
+[
+  {
+    "model_name": "claude-fable-5-1",
+    "provider": "anthropic",
+    "model_id": "claude-fable-5-1",
+    "overall_accuracy": 0.968,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 1182.806252084,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9871794871794872,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9398496240601504,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-fable-5",
+    "provider": "anthropic",
+    "model_id": "claude-fable-5",
+    "overall_accuracy": 0.95,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 5112.040488333,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9743589743589743,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.924812030075188,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9323308270676691,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-opus-5",
+    "provider": "anthropic",
+    "model_id": "claude-opus-5",
+    "overall_accuracy": 0.948,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 2634.137442375,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9323308270676691,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9323308270676691,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "glm-5.3-flash",
+    "provider": "openrouter",
+    "model_id": "z-ai/glm-5.3-flash",
+    "overall_accuracy": 0.944,
+    "avg_qa_latency_ms": 7819.077089999994,
+    "total_time_s": 717.872559334,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9743589743589743,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9714285714285714,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9398496240601504,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "inkling-small",
+    "provider": "openrouter",
+    "model_id": "thinkingmachines/inkling-small",
+    "overall_accuracy": 0.94,
+    "avg_qa_latency_ms": 4759.953373999999,
+    "total_time_s": 480.711128833,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9230769230769231,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gpt-6-astra",
+    "provider": "openai",
+    "model_id": "gpt-6-astra",
+    "overall_accuracy": 0.94,
+    "avg_qa_latency_ms": 3305.3836299999984,
+    "total_time_s": 335.338589375,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8974358974358975,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9548872180451128,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "glm-5.3",
+    "provider": "openrouter",
+    "model_id": "z-ai/glm-5.3",
+    "overall_accuracy": 0.94,
+    "avg_qa_latency_ms": 6895.338315999995,
+    "total_time_s": 712.272863583,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8947368421052632,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9571428571428572,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "kimi-k3",
+    "provider": "openrouter",
+    "model_id": "moonshotai/kimi-k3",
+    "overall_accuracy": 0.938,
+    "avg_qa_latency_ms": 18379.17837600001,
+    "total_time_s": 1455.738562458,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8333333333333334,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9323308270676691,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-sonnet-4-6",
+    "provider": "anthropic",
+    "model_id": "claude-sonnet-4-6",
+    "overall_accuracy": 0.936,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 973.644700667,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9102564102564102,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8947368421052632,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9571428571428572,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-opus-4-8",
+    "provider": "anthropic",
+    "model_id": "claude-opus-4-8",
+    "overall_accuracy": 0.934,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 5110.299798416,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9102564102564102,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8872180451127819,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9714285714285714,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-sonnet-5",
+    "provider": "anthropic",
+    "model_id": "claude-sonnet-5",
+    "overall_accuracy": 0.934,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 5115.486903417,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9102564102564102,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9571428571428572,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "glm-5.2",
+    "provider": "openrouter",
+    "model_id": "z-ai/glm-5.2",
+    "overall_accuracy": 0.932,
+    "avg_qa_latency_ms": 9130.97026,
+    "total_time_s": 823.741069625,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8872180451127819,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9714285714285714,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9323308270676691,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-opus-4-5",
+    "provider": "anthropic",
+    "model_id": "claude-opus-4-5-20251101",
+    "overall_accuracy": 0.932,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 974.578236583,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8571428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "inkling",
+    "provider": "openrouter",
+    "model_id": "thinkingmachines/inkling",
+    "overall_accuracy": 0.93,
+    "avg_qa_latency_ms": 9368.447713999998,
+    "total_time_s": 861.4645605,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8846153846153846,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8872180451127819,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "deepseek-v4.1-flash",
+    "provider": "openrouter",
+    "model_id": "deepseek/deepseek-v4.1-flash",
+    "overall_accuracy": 0.928,
+    "avg_qa_latency_ms": 14627.395999999997,
+    "total_time_s": 1302.510758875,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8974358974358975,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8872180451127819,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9714285714285714,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gemma-4-31b",
+    "provider": "openrouter",
+    "model_id": "google/gemma-4-31b-it",
+    "overall_accuracy": 0.924,
+    "avg_qa_latency_ms": 5073.625820000002,
+    "total_time_s": 0.000171375,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8646616541353384,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9642857142857143,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9323308270676691,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gpt-5.6-sol",
+    "provider": "openai",
+    "model_id": "gpt-5.6-sol",
+    "overall_accuracy": 0.922,
+    "avg_qa_latency_ms": 3880.999208000003,
+    "total_time_s": 383.6336155,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9102564102564102,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9097744360902256,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9642857142857143,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9285714285714286,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.924812030075188,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "qwen3.5-397b",
+    "provider": "openrouter",
+    "model_id": "qwen/qwen3.5-397b-a17b",
+    "overall_accuracy": 0.92,
+    "avg_qa_latency_ms": 70744.84769600003,
+    "total_time_s": 6201.891552208,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9230769230769231,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9285714285714286,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gemini-3.8-flash",
+    "provider": "gemini",
+    "model_id": "gemini-3.8-flash",
+    "overall_accuracy": 0.92,
+    "avg_qa_latency_ms": 3809.8150320000013,
+    "total_time_s": 618.148173458,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8974358974358975,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8721804511278195,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8333333333333334,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9571428571428572,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9548872180451128,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "qwen3.8-max",
+    "provider": "openrouter",
+    "model_id": "qwen/qwen3.8-max-0902",
+    "overall_accuracy": 0.92,
+    "avg_qa_latency_ms": 33725.69632800006,
+    "total_time_s": 900.338670791,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9102564102564102,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8721804511278195,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9571428571428572,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "deepseek-v4-pro",
+    "provider": "openrouter",
+    "model_id": "deepseek/deepseek-v4-pro-0813",
+    "overall_accuracy": 0.916,
+    "avg_qa_latency_ms": 15167.674716000003,
+    "total_time_s": 1416.317365791,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8846153846153846,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8796992481203008,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gemini-3.1-pro",
+    "provider": "gemini",
+    "model_id": "gemini-3.1-pro-preview",
+    "overall_accuracy": 0.906,
+    "avg_qa_latency_ms": 9831.166894000004,
+    "total_time_s": 880.783757959,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9102564102564102,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8571428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.7333333333333333,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9428571428571428,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9398496240601504,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-haiku-4-5",
+    "provider": "anthropic",
+    "model_id": "claude-haiku-4-5-20251001",
+    "overall_accuracy": 0.902,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 975.955478125,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8846153846153846,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8571428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9642857142857143,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8333333333333334,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gemma-4-26b-a4b",
+    "provider": "openrouter",
+    "model_id": "google/gemma-4-26b-a4b-it",
+    "overall_accuracy": 0.882,
+    "avg_qa_latency_ms": 7019.344403999999,
+    "total_time_s": 574.762236834,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8589743589743589,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.7744360902255639,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.7666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9714285714285714,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9398496240601504,
+        "avg_latency_ms": 0
+      }
+    }
+  }
+]

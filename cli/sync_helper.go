@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -162,7 +163,7 @@ func openHostedSyncFor(local *db.MemoryDB, remoteName string) (*sync.SyncedMemor
 		fmt.Fprintf(os.Stderr, "warning: hosted remote unreachable; queuing writes for later (%v)\n", rerr)
 	}
 
-	synced, err := sync.New(sync.Config{Local: local, Remote: remote, Queue: queue, State: state, Account: state.Account})
+	synced, err := sync.New(sync.Config{Local: local, Remote: remote, Queue: queue, State: state, Account: state.Account, DialErr: rerr})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: hosted mode disabled (sync new: %v)\n", err)
 		if remote != nil {
@@ -191,9 +192,34 @@ func pullIfHosted(local *db.MemoryDB) {
 	}
 	defer closer()
 
-	if err := s.PullBeforeRead(sync.ReadPullBudget); err != nil && globalFlags.Verbose {
+	err := s.PullBeforeRead(sync.ReadPullBudget)
+	switch {
+	case sync.IsRefusal(err):
+		warn.Warnf("sync", "%v (answering from local data)", remoteRefusedError("", err))
+	case err != nil && globalFlags.Verbose:
 		fmt.Fprintf(os.Stderr, "warning: sync pull failed (continuing with local data): %v\n", err)
 	}
+}
+
+// remoteRefusedError turns a credential refusal (sync.IsRefusal) into
+// the message push and pull report: which server, what happened, and
+// how to sign back in. Any other error is returned unchanged.
+func remoteRefusedError(remoteName string, err error) error {
+	var signedOut *remotes.SignedOutError
+	switch {
+	case errors.As(err, &signedOut):
+		return signedOut
+	case !errors.Is(err, remotedb.ErrUnauthorized):
+		return err
+	}
+	where := "the remote"
+	if s, lerr := remotes.Load(); lerr == nil {
+		if r, ok := s.Get(remoteName); ok {
+			where = r.URL
+		}
+	}
+	return fmt.Errorf("%s: %w — the token is no longer valid, or the server could not verify it; run `shmem login` to sign in again",
+		where, remotedb.ErrUnauthorized)
 }
 
 // displayPath renders a database's location for diagnostics.

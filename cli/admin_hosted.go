@@ -13,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // `shmem admin queue` — inspection + manual operation on the
@@ -105,6 +106,9 @@ func runAdminQueue(flush, clear, tailLog bool) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		res, err := synced.FlushPending(ctx)
+		if sync.IsRefusal(err) {
+			return remoteRefusedError("", err)
+		}
 		if res.Dropped > 0 {
 			fmt.Printf("Flush: sent=%d failed=%d skipped=%d dropped=%d\n", res.Sent, res.Failed, res.Skipped, res.Dropped)
 		} else {

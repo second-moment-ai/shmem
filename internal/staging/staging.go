@@ -1,6 +1,6 @@
 // Package staging is the staging area for sharing: a scan proposes
 // NOMINATIONS — share-worthy moments surfaced by the user's
-// natural-language rules plus a built-in default prompt — which are
+// natural-language rules — which are
 // STAGED here until they are shared or discarded. A nomination is either
 // a SPAN of existing facts (shared as-is) or points at a DISTILLED fact
 // the scan minted (a new fact with distilled_from provenance). Rules
@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "modernc.org/sqlite"
+	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // Item statuses.
@@ -340,6 +340,18 @@ func (d *DB) SetStatus(id, status, distilledID string) error {
 	return nil
 }
 
+// discardSpan marks the staged item for a span and target discarded,
+// reporting whether there was one.
+func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
+	res, err := d.db.Exec(`UPDATE items SET status = ?, modified = ? WHERE span_hash = ? AND target = ? AND status = ?`,
+		StatusDiscarded, nowStamp(), spanHash(sourceIDs), target, StatusStaged)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // StagedCount is a cheap badge count for surfaces (dashboard, nudges).
 func (d *DB) StagedCount() (int, error) {
 	var n int
@@ -353,25 +365,38 @@ func (d *DB) StagedCount() (int, error) {
 
 type refreshState struct {
 	LastEval time.Time `json:"last_eval"`
+	// Seq is the arrival cursor: facts the store received up to this
+	// point in its insertion order have been evaluated.
+	Seq int64 `json:"seq,omitempty"`
+	// ByArrival marks a state the arrival cursor wrote; without it, a
+	// LastEval is a fact-time cursor from before the arrival cursor.
+	ByArrival bool `json:"by_arrival,omitempty"`
 }
 
 func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
 
-// LastEval returns the last evaluation time (zero when never evaluated).
-func LastEval(root string) time.Time {
-	data, err := os.ReadFile(statePath(root))
-	if err != nil {
-		return time.Time{}
-	}
+func loadScanState(root string) refreshState {
 	var st refreshState
-	if json.Unmarshal(data, &st) != nil {
-		return time.Time{}
+	if data, err := os.ReadFile(statePath(root)); err == nil {
+		_ = json.Unmarshal(data, &st)
 	}
-	return st.LastEval
+	return st
 }
 
-// SetLastEval records an evaluation time.
-func SetLastEval(root string, t time.Time) error {
-	data, _ := json.Marshal(refreshState{LastEval: t.UTC()})
+func saveScanState(root string, st refreshState) error {
+	st.LastEval = st.LastEval.UTC()
+	data, _ := json.Marshal(st)
 	return os.WriteFile(statePath(root), data, 0600)
+}
+
+// LastEval returns the last evaluation time (zero when never evaluated).
+func LastEval(root string) time.Time {
+	return loadScanState(root).LastEval
+}
+
+// SetLastEval records an evaluation time, keeping the arrival cursor.
+func SetLastEval(root string, t time.Time) error {
+	st := loadScanState(root)
+	st.LastEval = t
+	return saveScanState(root, st)
 }

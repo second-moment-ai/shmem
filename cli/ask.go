@@ -37,13 +37,14 @@ timestamps and session structure, and generates a synthesized answer.
 
 When you run ask from inside a project directory (one with a
 .shmem/project marker in the cwd walkup), retrieval defaults to that
-project's facts. If the project has zero matches, ask auto-broadens
+project's facts plus the facts in shared spaces you've joined. If that
+has zero matches, ask auto-broadens
 to all projects and notes that on stderr before answering.
 
 Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --project NAME    only consider facts tagged with this project
-  --here            scope to the cwd-walked project (same as the auto-
-                    default; explicit means "no auto-broaden if empty")
+  --here            scope to the cwd-walked project alone: no shared
+                    spaces, and no auto-broaden if empty
   --global          opt out of the auto-default; search every project
                     (also enabled by SHMEM_DEFAULT_PROJECT=ALL)
   --mine            only facts the calling user authored
@@ -317,7 +318,7 @@ otherwise fails with setup instructions.`,
 	cmd.Flags().StringVar(&nowOverride, "now", "", "Override current time for temporal reasoning and time filters (RFC3339 or YYYY/MM/DD)")
 	cmd.Flags().StringVar(&sinceFlag, "since", "", "Only consider facts after this time (RFC3339 or relative: 1h, 7d, 2w). Tightens the QA context when sessions are long.")
 	cmd.Flags().StringVarP(&project, "project", "p", "", "Restrict to this project tag")
-	cmd.Flags().BoolVar(&here, "here", false, "Restrict to the cwd-walked project (explicit; disables auto-broaden)")
+	cmd.Flags().BoolVar(&here, "here", false, "Restrict to the cwd-walked project alone (no shared spaces; disables auto-broaden)")
 	cmd.Flags().BoolVar(&global, "global", false, "Search every project (opt out of the auto-default current-project scope)")
 	cmd.Flags().BoolVar(&mine, "mine", false, "Restrict to facts the calling user authored (uses SHMEM_CALLER_USER)")
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
@@ -331,6 +332,17 @@ func getQALLM(fallback llm.LLM) llm.LLM {
 	l, err := llm.NewQALLMFromEnv()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: QA LLM unavailable (%v), using routing LLM\n", err)
+		return fallback
+	}
+	return l
+}
+
+// getScanLLM returns the LLM share scans and distillation run on
+// (SHMEM_SCAN_*, inheriting the QA model), or fallback.
+func getScanLLM(fallback llm.LLM) llm.LLM {
+	l, err := llm.NewScanLLMFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: sweep LLM unavailable (%v), using routing LLM\n", err)
 		return fallback
 	}
 	return l

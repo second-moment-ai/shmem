@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -66,10 +67,15 @@ func Main(o Options) {
 	host := flag.String("host", "127.0.0.1", "Bind address for HTTP transports")
 	port := flag.Int("port", 8705, "Bind port for HTTP transports")
 	showVersion := flag.Bool("version", false, "Print version and exit")
+	selfReplaceCheck := flag.Bool(mcpserver.SelfReplaceCheckFlag, false, "Print the session handoff protocol this build can resume, and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("shmem-mcp %s (%s)\n", version, commit)
+		os.Exit(0)
+	}
+	if *selfReplaceCheck {
+		fmt.Println(mcpserver.SelfReplaceProtocol)
 		os.Exit(0)
 	}
 
@@ -110,10 +116,16 @@ func Main(o Options) {
 			defer close(tickerDone)
 			mcpserver.RunSyncTicker(syncCtx, 0)
 		}()
-		err := mcpserver.RunSTDIO(ctx, server)
-		stopSync()
-		<-tickerDone
-		disableSync()
+		var stopOnce sync.Once
+		stopBackground := func() {
+			stopOnce.Do(func() {
+				stopSync()
+				<-tickerDone
+				disableSync()
+			})
+		}
+		err := mcpserver.RunSTDIO(ctx, server, mcpserver.StdioOptions{BeforeReplace: stopBackground})
+		stopBackground()
 		if err != nil {
 			log.Fatalf("Server error: %v", err)
 		}

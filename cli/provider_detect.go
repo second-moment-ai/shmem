@@ -38,9 +38,9 @@ const (
 )
 
 // providerRequiredBody is the human-readable middle of the block. The
-// content is plain prose with three numbered options (free local /
-// Anthropic key / hosted). Order reflects "cheapest first" because the
-// agent will relay this verbatim and most users will read top-to-bottom.
+// content is plain prose with three lettered options (Anthropic key /
+// hosted / local). Order is best answers first, because the agent will
+// relay this verbatim and most users will take the first option.
 const providerRequiredBody = `
 shmem needs an LLM provider configured to answer questions. Capture
 will still work (every conversation gets saved automatically), but
@@ -48,20 +48,21 @@ will still work (every conversation gets saved automatically), but
 
 Pick one option below and re-run ` + "`shmem install --auto`" + `:
 
-  A. Free local inference:
-       brew install ollama && ollama pull qwen2.5:1.5b
-       (Linux: curl -fsSL https://ollama.com/install.sh | sh)
-     Then re-run ` + "`shmem install --auto`" + `.
-
-  B. Anthropic API key (recommended for best quality):
+  A. Anthropic API key (recommended for best quality):
        Sign up at https://console.anthropic.com, then:
        echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.shmem/.env
      Re-run ` + "`shmem install --auto`" + `.
 
-  C. Hosted shmem (no local LLM needed):
+  B. Hosted shmem (no local LLM needed):
        Contact hello@secondmoment.ai for an access token, then:
        shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-shm-...
      Re-run ` + "`shmem install --auto`" + `.
+
+  C. Local inference (private and free, but on most laptops answers are
+     slow and noticeably worse):
+       brew install ollama && ollama pull qwen2.5:1.5b
+       (Linux: curl -fsSL https://ollama.com/install.sh | sh)
+     Then re-run ` + "`shmem install --auto`" + `.
 
 `
 

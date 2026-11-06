@@ -10,13 +10,6 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// defaultRule is the built-in nomination standard, applied even with no
-// user rules: the things a teammate would plainly want to know.
-var defaultRule = Rule{
-	Title:    "default",
-	Criteria: "completed outcomes a teammate would benefit from hearing about: finished work with its key decisions and rationale, discovered gotchas, or dead-ends that cost real time",
-}
-
 // evaluatePromptTemplate frames nomination. The evaluator proposes; the
 // human (or an explicit share rule) disposes — precision over recall,
 // an over-eager scanner trains users to bulk-discard.
@@ -75,7 +68,7 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 	}
 
 	ruleBlock := ""
-	for _, r := range append([]Rule{defaultRule}, rules...) {
+	for _, r := range rules {
 		aim := ""
 		if r.Target != "" {
 			aim = " (target: " + r.Target + ")"

@@ -8,6 +8,7 @@ package sharestatus
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -100,7 +101,17 @@ type Input struct {
 // The only network use is the roster: members of the groups granted
 // access to each space.
 func Load() (Summary, error) {
-	root := projects.GetShmemRoot()
+	you := youSpellings()
+	roster := NewRoster(projects.GetShmemRoot(), you)
+	defer roster.Close()
+	return LoadFor(sharing.NewPublisher(), you, roster)
+}
+
+// LoadFor is Load for the workspace pub names, with you as the current
+// user's spellings and roster answering who reads each space. The server
+// calls it on an account's root with its own roster.
+func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error) {
+	root := pub.Root
 	if err := staging.EnsureRulesFile(root); err != nil {
 		return Summary{}, err
 	}
@@ -112,15 +123,12 @@ func Load() (Summary, error) {
 	pending, _ := ib.List(staging.StatusStaged)
 	ib.Close()
 
-	log, err := sharing.NewPublisher().ShareLog("", time.Time{}, false)
+	log, err := pub.ShareLog("", time.Time{}, false)
 	if err != nil {
 		return Summary{}, err
 	}
-	you := youSpellings()
-	roster := NewRoster(root, you)
-	defer roster.Close()
 	return Compute(Input{
-		Config: cfg, Pending: pending, Log: log, Granted: grantedProjects(),
+		Config: cfg, Pending: pending, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
 		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root),
 	}), nil
 }
@@ -138,9 +146,9 @@ func youSpellings() []string {
 }
 
 // grantedProjects lists own projects carrying at least one group grant,
-// from the local permissions mirror.
-func grantedProjects() []string {
-	projectsRoot := projects.GetProjectsRoot()
+// from the permissions files under projectsRoot (on a client, the local
+// mirror).
+func grantedProjects(projectsRoot string) []string {
 	entries, err := os.ReadDir(projectsRoot)
 	if err != nil {
 		return nil
@@ -150,7 +158,7 @@ func grantedProjects() []string {
 		if !entry.IsDir() {
 			continue
 		}
-		pp, err := permissions.LoadProjectPermissions(projectsRoot + "/" + entry.Name())
+		pp, err := permissions.LoadProjectPermissions(filepath.Join(projectsRoot, entry.Name()))
 		if err != nil || pp == nil || len(pp.Grants) == 0 {
 			continue
 		}
