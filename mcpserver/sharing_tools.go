@@ -33,7 +33,7 @@ import (
 
 func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	genLLM := func() llm.LLM {
-		if q, err := llm.NewSweepLLMFromEnv(); err == nil {
+		if q, err := llm.NewScanLLMFromEnv(); err == nil {
 			return q
 		}
 		return routingLLM
@@ -661,7 +661,7 @@ func maybeBackgroundScan(scope RequestScope, routingLLM llm.LLM, agent string) {
 		return
 	}
 	genLLM := routingLLM
-	if q, err := llm.NewSweepLLMFromEnv(); err == nil {
+	if q, err := llm.NewScanLLMFromEnv(); err == nil {
 		genLLM = q
 	}
 	go func() {

@@ -53,7 +53,7 @@ func newConfigShowCmd() *cobra.Command {
 
   - QA provider + model (and where the value came from)
   - Routing provider + model
-  - Share-scan (sweep) provider + model, which inherit QA's by default
+  - Share-scan provider + model, which inherit QA's by default
   - API key presence per provider (redacted, never printed in full)
   - Caller identity (the SHMEM_CALLER_* fields stamped on writes)
   - Project route from cwd + active DB path + fact count
@@ -92,7 +92,7 @@ type configValue struct {
 type configSnapshot struct {
 	QA          []configValue `json:"qa"`
 	Routing     []configValue `json:"routing"`
-	Sweep       []configValue `json:"sweep"`
+	Scan        []configValue `json:"scan"`
 	APIKeys     []configValue `json:"api_keys"`
 	Caller      []configValue `json:"caller"`
 	Project     []configValue `json:"project"`
@@ -142,25 +142,25 @@ func captureConfig() configSnapshot {
 		Key: "model_check", Value: qaHealth.Summary, Source: "live provider model list",
 	})
 
-	// --- Sweep provider/model: share scans and distillation. Inherits
-	// the QA pair unless SHMEM_SWEEP_* is set (llm.NewSweepLLMFromEnv).
-	sweepProv, sweepProvSrc := resolveEnvChain(llm.SweepProviderChain)
-	if sweepProv == "" {
-		sweepProv, sweepProvSrc = qaProvider, "inherits QA"
+	// --- Scan provider/model: share scans and distillation. Inherits
+	// the QA pair unless SHMEM_SCAN_* is set (llm.NewScanLLMFromEnv).
+	scanProv, scanProvSrc := resolveEnvChain(llm.ScanProviderChain)
+	if scanProv == "" {
+		scanProv, scanProvSrc = qaProvider, "inherits QA"
 	}
-	sweepModel, sweepModelSrc := qaModel, "inherits QA"
-	if m, from := llm.SweepModel(); from == "SHMEM_SWEEP_MODEL" {
+	scanModel, scanModelSrc := qaModel, "inherits QA"
+	if m, from := llm.ScanModel(); from == "SHMEM_SCAN_MODEL" {
 		if m == "" {
-			m = defaultModelFor(sweepProv, llm.RoleQA)
-			sweepModelSrc = "default for " + sweepProv
+			m = defaultModelFor(scanProv, llm.RoleQA)
+			scanModelSrc = "default for " + scanProv
 		} else {
-			_, sweepModelSrc = resolveEnv("SHMEM_SWEEP_MODEL")
+			_, scanModelSrc = resolveEnv("SHMEM_SCAN_MODEL")
 		}
-		sweepModel = m
+		scanModel = m
 	}
-	snap.Sweep = []configValue{
-		{Key: "provider", Value: sweepProv, Source: sweepProvSrc},
-		{Key: "model", Value: sweepModel, Source: sweepModelSrc},
+	snap.Scan = []configValue{
+		{Key: "provider", Value: scanProv, Source: scanProvSrc},
+		{Key: "model", Value: scanModel, Source: scanModelSrc},
 	}
 
 	// --- Routing provider/model. Mirrors the runtime's resolveProvider
@@ -350,7 +350,7 @@ func (s configSnapshot) PrintHuman(w *os.File) {
 	}
 	render("QA pipeline", s.QA)
 	render("Routing", s.Routing)
-	render("Share scans (sweep)", s.Sweep)
+	render("Share scans", s.Scan)
 	render("API keys (presence only — values redacted)", s.APIKeys)
 	render("Caller identity", s.Caller)
 	render("Project + storage", s.Project)

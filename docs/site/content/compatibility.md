@@ -38,7 +38,7 @@ This covers two things:
   `share_status`, `share_log`, `share_show`, `scan_shares`,
   `discard_nomination`, `distill_facts`, `set_sharing`, `get_share_rules`,
   `set_share_rules`, `share_updates`, and the internal
-  `import_share_history`), the ambient scan and the server's sweeps, and
+  `import_share_history`), the ambient scan and the server's background scans, and
   the sharing views in the dashboard.
 - **The membership tools** — `add_membership`, `remove_membership`,
   `list_memberships_since`, and `get_facts`. These are part of the same model

@@ -239,8 +239,8 @@ facts a client captured offline and pushed later are still scanned; a
 backlog older than a week, such as a new client's first push, is not.
 What a scan nominates or auto-shares is announced in the next tool
 response, or by `share_updates`. Scans run on the server's QA model
-unless its operator sets `SHMEM_SWEEP_PROVIDER` / `SHMEM_SWEEP_MODEL`,
-and at most `SHMEM_SWEEP_WORKERS` (default 2) run at once.
+unless its operator sets `SHMEM_SCAN_PROVIDER` / `SHMEM_SCAN_MODEL`,
+and at most `SHMEM_SCAN_WORKERS` (default 2) run at once.
 `SHMEM_SCAN=off` on the server turns them off.
 
 ## For agents

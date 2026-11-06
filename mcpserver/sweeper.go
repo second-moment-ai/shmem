@@ -11,7 +11,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
-// Server sweeps: the share scan for accounts on a server. An MCP-only
+// Server sweeps: the background share scan for accounts on a server
+// (not internal/sync's shared-project sweep). An MCP-only
 // client has no Stop hook to run it, and a client that pushes to the
 // server leaves the scanning to it, so the server scans for every
 // account that has turned sharing on. A write marks the account dirty;
@@ -19,8 +20,8 @@ import (
 // (staging.ScanDue: cooldown, enough new facts) says it's due, or once
 // it has waited sweepBackstop with fewer facts than the minimum. Scans
 // run on a bounded pool, one per account at a time (staging.Scan also
-// takes the account root's scan lock), on the sweep LLM
-// (SHMEM_SWEEP_*, inheriting the QA model).
+// takes the account root's scan lock), on the scan LLM
+// (SHMEM_SCAN_*, inheriting the QA model).
 
 const (
 	sweepTick     = time.Minute
@@ -55,7 +56,7 @@ func newSweeper() *sweeper {
 		accounts: map[string]*sweepAccount{},
 		slots:    make(chan struct{}, sweepWorkers()),
 		newLLM: func() llm.LLM {
-			if l, err := llm.NewSweepLLMFromEnv(); err == nil {
+			if l, err := llm.NewScanLLMFromEnv(); err == nil {
 				return l
 			}
 			return GetLLM()
@@ -66,10 +67,10 @@ func newSweeper() *sweeper {
 	}
 }
 
-// sweepWorkers is how many sweeps may run at once: SHMEM_SWEEP_WORKERS,
+// sweepWorkers is how many sweeps may run at once: SHMEM_SCAN_WORKERS,
 // default 2.
 func sweepWorkers() int {
-	if n, err := strconv.Atoi(os.Getenv("SHMEM_SWEEP_WORKERS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("SHMEM_SCAN_WORKERS")); err == nil && n > 0 {
 		return n
 	}
 	return 2
@@ -167,7 +168,7 @@ func (s *sweeper) sweep(a *sweepAccount, ws sharingWorkspace, started time.Time)
 	defer func() { <-s.slots }()
 	defer func() {
 		if r := recover(); r != nil { // never take the server down
-			log.Printf("shmem: share sweep for %s panicked: %v", a.scope.User, r)
+			log.Printf("shmem: background share scan for %s panicked: %v", a.scope.User, r)
 		}
 		s.mu.Lock()
 		a.running = false
@@ -181,11 +182,11 @@ func (s *sweeper) sweep(a *sweepAccount, ws sharingWorkspace, started time.Time)
 		s.mu.Lock()
 		a.retryAt = time.Now().Add(sweepRetry)
 		s.mu.Unlock()
-		log.Printf("shmem: share sweep for %s: %v", a.scope.User, err)
+		log.Printf("shmem: background share scan for %s: %v", a.scope.User, err)
 		return
 	}
 	if !res.Empty() {
-		log.Printf("shmem: share sweep for %s: %d evaluated, %d nominated, %d auto-shared",
+		log.Printf("shmem: background share scan for %s: %d evaluated, %d nominated, %d auto-shared",
 			a.scope.User, res.Evaluated, len(res.Nominations), len(res.AutoShared))
 	}
 	s.forget(a, started)

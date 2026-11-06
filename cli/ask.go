@@ -302,10 +302,10 @@ func getQALLM(fallback llm.LLM) llm.LLM {
 	return l
 }
 
-// getSweepLLM returns the LLM share scans and distillation run on
-// (SHMEM_SWEEP_*, inheriting the QA model), or fallback.
-func getSweepLLM(fallback llm.LLM) llm.LLM {
-	l, err := llm.NewSweepLLMFromEnv()
+// getScanLLM returns the LLM share scans and distillation run on
+// (SHMEM_SCAN_*, inheriting the QA model), or fallback.
+func getScanLLM(fallback llm.LLM) llm.LLM {
+	l, err := llm.NewScanLLMFromEnv()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: sweep LLM unavailable (%v), using routing LLM\n", err)
 		return fallback
