@@ -3,6 +3,7 @@ package llm
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -216,9 +217,25 @@ func NewQALLMFromEnv() (LLM, error) {
 		Provider:  resolved,
 		Model:     model,
 		BaseURL:   llmBaseURL(),
-		MaxTokens: DefaultQAMaxTokens,
+		MaxTokens: QAMaxTokens(),
 		Role:      RoleQA,
 	})
+}
+
+// QAMaxTokens is the QA LLM's output-token limit: SHMEM_QA_MAX_TOKENS
+// when it is a positive integer, else DefaultQAMaxTokens. An invalid
+// value warns and falls back rather than failing ask.
+func QAMaxTokens() int {
+	v := os.Getenv("SHMEM_QA_MAX_TOKENS")
+	if v == "" {
+		return DefaultQAMaxTokens
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n <= 0 {
+		warn.Warnf("config", "SHMEM_QA_MAX_TOKENS=%q is not a positive integer; using %d", v, DefaultQAMaxTokens)
+		return DefaultQAMaxTokens
+	}
+	return n
 }
 
 // The scan role is share scans and distillation: the share-rules

@@ -128,6 +128,10 @@ type Result struct {
 	FactIDs     []string
 	RetrievalMs float64
 	SynthesisMs float64
+	// Truncated reports that synthesis stopped at the QA LLM's
+	// output-token limit. Answer and RawResponse then end with
+	// truncationNote, so the cut is visible wherever they are shown.
+	Truncated bool
 }
 
 // FactFilter is a function that returns true if a fact should be included.
@@ -410,7 +414,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// relevance-ordered from Recall, so dropping from the tail keeps
 	// the highest-signal context. Pre-v0.2.2 had no cap at all —
 	// long sessions could pack 200K+ tokens and the LLM call 400'd.
-	const contextTokenBudget = 150000
+	// The answer reservation was sized for a 2048-token output limit:
+	// any limit above that comes out of the fact budget, since Claude
+	// rejects input plus max_tokens over the context window.
+	contextTokenBudget := 150000 - max(0, llm.QAMaxTokens()-2048)
 	// No single fact may consume more than half the budget: one oversized
 	// fact can't starve the rest, and — critically — a top-ranked oversized
 	// fact can no longer blow the model's hard context limit. Oversized facts
@@ -419,7 +426,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// whole or, worse, passed through whole. Pre-fix, the first fact bypassed
 	// the budget check entirely (`&& len(kept) > 0`), so a single 225K-token
 	// fact produced a 225K-token prompt and a deterministic 400.
-	const maxPerFactTokens = contextTokenBudget / 2
+	maxPerFactTokens := contextTokenBudget / 2
 	if len(recallResult.Facts) > 0 {
 		originalCount := len(recallResult.Facts)
 		budgetUsed := 0
@@ -468,7 +475,8 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	prompt := BuildPrompt(question, context, questionType, today, false)
 
 	t1 := time.Now()
-	rawResponse, err := p.LLM.Generate(prompt)
+	completion, err := complete(p.LLM, prompt)
+	rawResponse := completion.Text
 	synthesisMs := float64(time.Since(t1).Microseconds()) / 1000.0
 
 	factIDs := make([]string, 0, len(recallResult.Facts))
@@ -488,16 +496,36 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	// Extract answer
 	answer := ExtractAnswer(rawResponse, questionType)
+	if completion.Truncated {
+		note := fmt.Sprintf(truncationNote, completion.MaxTokens)
+		answer += note
+		rawResponse += note
+	}
 
 	return Result{
 		Answer:         answer,
 		RawResponse:    rawResponse,
+		Truncated:      completion.Truncated,
 		QuestionType:   questionType,
 		FactsConsulted: len(recallResult.Facts),
 		FactIDs:        factIDs,
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
 	}, nil
+}
+
+// truncationNote ends an answer that stopped at the output-token limit.
+// Without it a cut-off answer reads as a finished one.
+const truncationNote = "\n\n[answer truncated: reached the %d-token output limit. Ask a narrower question, or raise SHMEM_QA_MAX_TOKENS.]"
+
+// complete generates with the LLM, keeping the truncation signal when the
+// provider reports one.
+func complete(l llm.LLM, prompt string) (llm.Completion, error) {
+	if c, ok := l.(llm.Completer); ok {
+		return c.Complete(prompt)
+	}
+	text, err := l.Generate(prompt)
+	return llm.Completion{Text: text}, err
 }
 
 // keepFacts returns the facts for which keep is true, in order.

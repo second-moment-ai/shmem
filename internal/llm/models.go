@@ -94,9 +94,13 @@ const (
 
 // MaxTokens defaults for the two LLM roles. The routing LLM runs short
 // structured prompts (classify / extract / score) where 512 output
-// tokens is more than enough. The QA LLM runs synthesis prompts that
-// occasionally produce paragraph-length answers, so it gets headroom.
+// tokens is more than enough. The QA LLM writes ask answers, and a
+// broad question over many facts ("the story of X since June") runs
+// long: at 2048 such answers stopped mid-sentence around 7,500
+// characters. Providers bill generated tokens, not the limit, so the
+// headroom costs nothing on short answers. SHMEM_QA_MAX_TOKENS
+// overrides it, e.g. for a local server whose context cannot fit it.
 const (
 	DefaultRoutingMaxTokens = 512
-	DefaultQAMaxTokens      = 2048
+	DefaultQAMaxTokens      = 8192
 )
