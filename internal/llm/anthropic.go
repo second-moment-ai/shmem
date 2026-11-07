@@ -81,6 +81,12 @@ func NewAnthropicLLM(model string, maxTokens int) (*AnthropicLLM, error) {
 
 // call makes a single request to the Anthropic API with retry logic.
 func (a *AnthropicLLM) call(prompt string, _ bool) (string, error) {
+	c, err := a.Complete(prompt)
+	return c.Text, err
+}
+
+// Complete is Generate plus whether the answer stopped at MaxTokens.
+func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 	var lastErr error
 	for attempt := range a.MaxRetries {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -115,19 +121,23 @@ func (a *AnthropicLLM) call(prompt string, _ bool) (string, error) {
 			// deterministic 4xx). Returning pe rather than the bare error
 			// means the caller gets the remediation attached.
 			if pe.Kind.Terminal() || !anthropicRetryable(err) {
-				return "", pe
+				return Completion{}, pe
 			}
 			lastErr = pe
 			if attempt < a.MaxRetries-1 {
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
+			return Completion{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
 		}
 
-		return strings.TrimSpace(FirstTextBlock(msg.Content)), nil
+		return Completion{
+			Text:      strings.TrimSpace(FirstTextBlock(msg.Content)),
+			Truncated: msg.StopReason == anthropic.StopReasonMaxTokens,
+			MaxTokens: a.MaxTokens,
+		}, nil
 	}
-	return "", fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
+	return Completion{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
 }
 
 // classify converts an SDK error into a ProviderError.

@@ -147,6 +147,7 @@ type geminiResponse struct {
 				Text string `json:"text"`
 			} `json:"parts"`
 		} `json:"content"`
+		FinishReason string `json:"finishReason"`
 	} `json:"candidates"`
 	Error *struct {
 		Message string `json:"message"`
@@ -155,6 +156,16 @@ type geminiResponse struct {
 
 // call makes a single request to the Gemini API with retry logic.
 func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
+	c, err := g.complete(prompt, jsonMode)
+	return c.Text, err
+}
+
+// Complete is Generate plus whether the answer stopped at MaxTokens.
+func (g *GeminiLLM) Complete(prompt string) (Completion, error) {
+	return g.complete(prompt, false)
+}
+
+func (g *GeminiLLM) complete(prompt string, jsonMode bool) (Completion, error) {
 	url, diagURL := g.endpoints()
 
 	req := geminiRequest{
@@ -172,20 +183,20 @@ func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", fmt.Errorf("marshal gemini request: %w", err)
+		return Completion{}, fmt.Errorf("marshal gemini request: %w", err)
 	}
 
 	var lastErr error
 	for attempt := range g.MaxRetries {
 		httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 		if err != nil {
-			return "", fmt.Errorf("create request: %w", err)
+			return Completion{}, fmt.Errorf("create request: %w", err)
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if g.tokenSource != nil {
 			tok, err := g.tokenSource.Token()
 			if err != nil {
-				return "", fmt.Errorf("vertex: get GCP access token: %w", err)
+				return Completion{}, fmt.Errorf("vertex: get GCP access token: %w", err)
 			}
 			httpReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 		}
@@ -197,7 +208,7 @@ func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", lastErr
+			return Completion{}, lastErr
 		}
 
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, 50<<20))
@@ -208,7 +219,7 @@ func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", fmt.Errorf("read response: %w", lastErr)
+			return Completion{}, fmt.Errorf("read response: %w", lastErr)
 		}
 
 		// One classification point for every non-OK response. Terminal
@@ -219,7 +230,7 @@ func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
 		if resp.StatusCode != http.StatusOK {
 			pe := httpProviderError(g.identity(), resp.StatusCode, string(respBody), diagURL)
 			if pe.Kind.Terminal() || attempt == g.MaxRetries-1 {
-				return "", pe
+				return Completion{}, pe
 			}
 			lastErr = pe
 			time.Sleep(geminiRetryWait(attempt, resp))
@@ -228,16 +239,16 @@ func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
 
 		var result geminiResponse
 		if err := json.Unmarshal(respBody, &result); err != nil {
-			return "", fmt.Errorf("unmarshal gemini response: %w", err)
+			return Completion{}, fmt.Errorf("unmarshal gemini response: %w", err)
 		}
 
 		if result.Error != nil {
-			return "", httpProviderError(g.identity(), resp.StatusCode, result.Error.Message, diagURL)
+			return Completion{}, httpProviderError(g.identity(), resp.StatusCode, result.Error.Message, diagURL)
 		}
 
 		if len(result.Candidates) == 0 ||
 			len(result.Candidates[0].Content.Parts) == 0 {
-			return "", nil
+			return Completion{MaxTokens: g.MaxTokens}, nil
 		}
 
 		text := strings.TrimSpace(result.Candidates[0].Content.Parts[0].Text)
@@ -247,9 +258,13 @@ func (g *GeminiLLM) call(prompt string, jsonMode bool) (string, error) {
 			text = strings.TrimSpace(text[idx+len("</think>"):])
 		}
 
-		return text, nil
+		return Completion{
+			Text:      text,
+			Truncated: result.Candidates[0].FinishReason == "MAX_TOKENS",
+			MaxTokens: g.MaxTokens,
+		}, nil
 	}
-	return "", fmt.Errorf("gemini API call failed after %d attempts: %w", g.MaxRetries, lastErr)
+	return Completion{}, fmt.Errorf("gemini API call failed after %d attempts: %w", g.MaxRetries, lastErr)
 }
 
 // geminiRetryWait computes the backoff for a retryable response.

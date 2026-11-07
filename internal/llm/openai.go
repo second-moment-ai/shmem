@@ -162,7 +162,7 @@ type openaiResponse struct {
 
 // reasoningRetryTokens is the output budget for the one retry made when a
 // model returns no answer because it hit MaxTokens: reasoning models (GLM,
-// DeepSeek-R1) can spend a 2048-token budget entirely on thinking. Only that
+// DeepSeek-R1) can spend a whole output budget on thinking. Only that
 // retry uses it, so models whose output limit is below it are unaffected
 // unless they fail that way.
 const reasoningRetryTokens = 16384
@@ -175,10 +175,16 @@ var ErrOutputBudgetExhausted = errors.New("output budget exhausted without an an
 
 // call makes a single request to the OpenAI-compatible API with retry logic.
 func (o *OpenAILLM) call(prompt string, jsonMode bool) (string, error) {
-	return o.callBudget(prompt, jsonMode, o.MaxTokens)
+	c, err := o.callBudget(prompt, jsonMode, o.MaxTokens)
+	return c.Text, err
 }
 
-func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (string, error) {
+// Complete is Generate plus whether the answer stopped at MaxTokens.
+func (o *OpenAILLM) Complete(prompt string) (Completion, error) {
+	return o.callBudget(prompt, false, o.MaxTokens)
+}
+
+func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (Completion, error) {
 	url := o.BaseURL + "/chat/completions"
 
 	req := openaiRequest{
@@ -203,14 +209,14 @@ func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (str
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", fmt.Errorf("marshal openai request: %w", err)
+		return Completion{}, fmt.Errorf("marshal openai request: %w", err)
 	}
 
 	var lastErr error
 	for attempt := range o.MaxRetries {
 		httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 		if err != nil {
-			return "", fmt.Errorf("create request: %w", err)
+			return Completion{}, fmt.Errorf("create request: %w", err)
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Authorization", "Bearer "+o.APIKey)
@@ -222,7 +228,7 @@ func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (str
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", lastErr
+			return Completion{}, lastErr
 		}
 
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, 50<<20))
@@ -233,7 +239,7 @@ func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (str
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", fmt.Errorf("read response: %w", lastErr)
+			return Completion{}, fmt.Errorf("read response: %w", lastErr)
 		}
 
 		// One classification point for every non-OK response. Terminal
@@ -245,7 +251,7 @@ func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (str
 		if resp.StatusCode != http.StatusOK {
 			pe := httpProviderError(o.identity(), resp.StatusCode, string(respBody), url)
 			if pe.Kind.Terminal() || attempt == o.MaxRetries-1 {
-				return "", pe
+				return Completion{}, pe
 			}
 			lastErr = pe
 			time.Sleep(openAIRetryWait(attempt, resp))
@@ -260,18 +266,18 @@ func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (str
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", lastErr
+			return Completion{}, lastErr
 		}
 
 		if result.Error != nil {
 			// A 200 carrying an error envelope — common from
 			// OpenAI-compatible proxies. Classify it the same way so a
 			// retired model surfaced this way still gets remediation.
-			return "", httpProviderError(o.identity(), resp.StatusCode, result.Error.Message, url)
+			return Completion{}, httpProviderError(o.identity(), resp.StatusCode, result.Error.Message, url)
 		}
 
 		if len(result.Choices) == 0 {
-			return "", nil
+			return Completion{MaxTokens: maxTokens}, nil
 		}
 
 		text := strings.TrimSpace(result.Choices[0].Message.Content)
@@ -301,13 +307,13 @@ func (o *OpenAILLM) callBudget(prompt string, jsonMode bool, maxTokens int) (str
 			if maxTokens < reasoningRetryTokens {
 				return o.callBudget(prompt, jsonMode, reasoningRetryTokens)
 			}
-			return "", fmt.Errorf("%s model %s used its whole %d-token output budget (a reasoning model can spend it all on reasoning): %w",
+			return Completion{}, fmt.Errorf("%s model %s used its whole %d-token output budget (a reasoning model can spend it all on reasoning): %w",
 				o.identity().provider, o.Model, maxTokens, ErrOutputBudgetExhausted)
 		}
 
-		return text, nil
+		return Completion{Text: text, Truncated: atLimit, MaxTokens: maxTokens}, nil
 	}
-	return "", fmt.Errorf("%s API call failed after %d attempts: %w", o.identity().provider, o.MaxRetries, lastErr)
+	return Completion{}, fmt.Errorf("%s API call failed after %d attempts: %w", o.identity().provider, o.MaxRetries, lastErr)
 }
 
 // openAIRetryWait computes the backoff for a retryable response.
