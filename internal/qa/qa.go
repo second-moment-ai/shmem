@@ -130,7 +130,8 @@ type Result struct {
 	SynthesisMs float64
 	// Truncated reports that synthesis stopped at the QA LLM's
 	// output-token limit. Answer and RawResponse then end with
-	// truncationNote, so the cut is visible wherever they are shown.
+	// Completion.TruncationNote, so the cut is visible wherever they are
+	// shown.
 	Truncated bool
 }
 
@@ -475,7 +476,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	prompt := BuildPrompt(question, context, questionType, today, false)
 
 	t1 := time.Now()
-	completion, err := complete(p.LLM, prompt)
+	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
 	rawResponse := completion.Text
 	synthesisMs := float64(time.Since(t1).Microseconds()) / 1000.0
 
@@ -496,8 +497,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	// Extract answer
 	answer := ExtractAnswer(rawResponse, questionType)
-	if completion.Truncated {
-		note := fmt.Sprintf(truncationNote, completion.MaxTokens)
+	if note := completion.TruncationNote(); note != "" {
 		answer += note
 		rawResponse += note
 	}
@@ -512,20 +512,6 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
 	}, nil
-}
-
-// truncationNote ends an answer that stopped at the output-token limit.
-// Without it a cut-off answer reads as a finished one.
-const truncationNote = "\n\n[answer truncated: reached the %d-token output limit. Ask a narrower question, or raise SHMEM_QA_MAX_TOKENS.]"
-
-// complete generates with the LLM, keeping the truncation signal when the
-// provider reports one.
-func complete(l llm.LLM, prompt string) (llm.Completion, error) {
-	if c, ok := l.(llm.Completer); ok {
-		return c.Complete(prompt)
-	}
-	text, err := l.Generate(prompt)
-	return llm.Completion{Text: text}, err
 }
 
 // keepFacts returns the facts for which keep is true, in order.
