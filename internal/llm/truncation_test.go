@@ -3,6 +3,7 @@ package llm
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -80,7 +81,7 @@ func TestAnthropicLLM_CompleteReportsMaxTokensStop(t *testing.T) {
 	for _, tc := range []struct {
 		stop string
 		want bool
-	}{{"max_tokens", true}, {"end_turn", false}} {
+	}{{"max_tokens", true}, {"model_context_window_exceeded", true}, {"end_turn", false}} {
 		t.Run(tc.stop, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -124,6 +125,46 @@ func TestAnthropicLLM_LargeMaxTokensNotRefused(t *testing.T) {
 	a, _ := NewAnthropicLLM("m", 64000)
 	if c, err := a.Complete("q"); err != nil || c.Text != "ok" {
 		t.Fatalf("Complete = %+v, %v; want ok", c, err)
+	}
+}
+
+func TestOllamaLLM_CompleteReportsLengthStop(t *testing.T) {
+	for _, tc := range []struct {
+		done string
+		want bool
+	}{{"length", true}, {"stop", false}} {
+		t.Run(tc.done, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/tags" {
+					_, _ = w.Write([]byte(`{"models":[]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"response":"the story so far","done":true,"done_reason":"` + tc.done + `"}`))
+			}))
+			defer srv.Close()
+
+			c, err := NewOllamaLLM("m", srv.URL).Complete("q")
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			if c.Text != "the story so far" || c.Truncated != tc.want {
+				t.Errorf("got %+v, want text kept, Truncated=%v", c, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompletion_TruncationNote(t *testing.T) {
+	if n := (Completion{Text: "x"}).TruncationNote(); n != "" {
+		t.Errorf("untruncated: got %q, want no note", n)
+	}
+	if n := (Completion{Truncated: true, MaxTokens: 8192}).TruncationNote(); !strings.Contains(n, "8192-token output limit") || !strings.Contains(n, "SHMEM_QA_MAX_TOKENS") {
+		t.Errorf("with a limit: got %q", n)
+	}
+	// Ollama sets no limit, so neither a 0-token figure nor a setting
+	// that has no effect there.
+	if n := (Completion{Truncated: true}).TruncationNote(); strings.Contains(n, "0-token") || strings.Contains(n, "SHMEM_QA_MAX_TOKENS") || !strings.Contains(n, "truncated") {
+		t.Errorf("no limit: got %q", n)
 	}
 }
 

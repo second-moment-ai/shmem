@@ -136,8 +136,11 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 		}
 
 		return Completion{
-			Text:      strings.TrimSpace(FirstTextBlock(msg.Content)),
-			Truncated: msg.StopReason == anthropic.StopReasonMaxTokens,
+			Text: strings.TrimSpace(FirstTextBlock(msg.Content)),
+			// model_context_window_exceeded: input plus output reached
+			// the context window before max_tokens did. Still a cut.
+			Truncated: msg.StopReason == anthropic.StopReasonMaxTokens ||
+				msg.StopReason == anthropic.StopReasonModelContextWindowExceeded,
 			MaxTokens: a.MaxTokens,
 		}, nil
 	}
