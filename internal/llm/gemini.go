@@ -248,7 +248,10 @@ func (g *GeminiLLM) complete(prompt string, jsonMode bool) (Completion, error) {
 
 		if len(result.Candidates) == 0 ||
 			len(result.Candidates[0].Content.Parts) == 0 {
-			return Completion{MaxTokens: g.MaxTokens}, nil
+			// gemini-2.5 counts thinking against maxOutputTokens, so a
+			// MAX_TOKENS stop can arrive with no parts at all.
+			atLimit := len(result.Candidates) > 0 && result.Candidates[0].FinishReason == "MAX_TOKENS"
+			return Completion{Truncated: atLimit, MaxTokens: g.MaxTokens}, nil
 		}
 
 		text := strings.TrimSpace(result.Candidates[0].Content.Parts[0].Text)

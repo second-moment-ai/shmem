@@ -101,7 +101,11 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			Messages: []anthropic.MessageParam{
 				anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 			},
-		})
+			// An explicit timeout, matching ctx, skips the SDK's guess at
+			// generation time, which rejects a non-streaming request whose
+			// max_tokens (a raised SHMEM_QA_MAX_TOKENS) it expects to run
+			// past 10 minutes.
+		}, option.WithRequestTimeout(5*time.Minute))
 		cancel()
 
 		if err != nil {

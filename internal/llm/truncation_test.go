@@ -57,6 +57,25 @@ func TestGeminiLLM_CompleteReportsMaxTokensStop(t *testing.T) {
 	}
 }
 
+// gemini-2.5 counts thinking against the limit, so a MAX_TOKENS stop can
+// carry no parts. That is still a cut, not an empty memory.
+func TestGeminiLLM_CompleteReportsMaxTokensStopWithNoParts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model"},"finishReason":"MAX_TOKENS"}]}`))
+	}))
+	defer srv.Close()
+
+	g, _ := NewGeminiLLM("test-model", "test-key", 100)
+	g.BaseURL = srv.URL
+	c, err := g.Complete("q")
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if c.Text != "" || !c.Truncated {
+		t.Errorf("got %+v, want empty text with Truncated=true", c)
+	}
+}
+
 func TestAnthropicLLM_CompleteReportsMaxTokensStop(t *testing.T) {
 	for _, tc := range []struct {
 		stop string
@@ -85,6 +104,26 @@ func TestAnthropicLLM_CompleteReportsMaxTokensStop(t *testing.T) {
 				t.Errorf("got %+v, want text kept, Truncated=%v, MaxTokens=100", c, tc.want)
 			}
 		})
+	}
+}
+
+// The SDK refuses a non-streaming request whose max_tokens it expects to
+// take over 10 minutes (about 21K tokens) unless a request timeout is set.
+// A raised SHMEM_QA_MAX_TOKENS must not make every ask fail.
+func TestAnthropicLLM_LargeMaxTokensNotRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"m",
+			"content":[{"type":"text","text":"ok"}],
+			"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("SHMEM_ANTHROPIC_KEY", "sk-ant-test")
+
+	a, _ := NewAnthropicLLM("m", 64000)
+	if c, err := a.Complete("q"); err != nil || c.Text != "ok" {
+		t.Fatalf("Complete = %+v, %v; want ok", c, err)
 	}
 }
 

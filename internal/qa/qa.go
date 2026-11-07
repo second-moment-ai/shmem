@@ -414,7 +414,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// relevance-ordered from Recall, so dropping from the tail keeps
 	// the highest-signal context. Pre-v0.2.2 had no cap at all —
 	// long sessions could pack 200K+ tokens and the LLM call 400'd.
-	const contextTokenBudget = 150000
+	// The answer reservation was sized for a 2048-token output limit:
+	// any limit above that comes out of the fact budget, since Claude
+	// rejects input plus max_tokens over the context window.
+	contextTokenBudget := 150000 - max(0, llm.QAMaxTokens()-2048)
 	// No single fact may consume more than half the budget: one oversized
 	// fact can't starve the rest, and — critically — a top-ranked oversized
 	// fact can no longer blow the model's hard context limit. Oversized facts
@@ -423,7 +426,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// whole or, worse, passed through whole. Pre-fix, the first fact bypassed
 	// the budget check entirely (`&& len(kept) > 0`), so a single 225K-token
 	// fact produced a 225K-token prompt and a deterministic 400.
-	const maxPerFactTokens = contextTokenBudget / 2
+	maxPerFactTokens := contextTokenBudget / 2
 	if len(recallResult.Facts) > 0 {
 		originalCount := len(recallResult.Facts)
 		budgetUsed := 0
