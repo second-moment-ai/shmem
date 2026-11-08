@@ -6,6 +6,8 @@ shmem runs on your machine and stores memories locally by default — you bring 
 
 > By installing and using shmem you agree to the [Self-Hosted Software Terms of Use](/docs/self-hosted-terms).
 
+> **Installed with Homebrew?** Homebrew is deprecated. Check `shmem --version`. On v0.2.25 or earlier, run `brew uninstall shmem` *before* the one-liner below, because those versions refuse to be replaced. On v0.2.26 or later, see [Migrating from Homebrew](#migrating-from-homebrew).
+
 **One-liner** (macOS, Linux, Windows/WSL; amd64 + arm64). Auto-detects OS + arch, fetches the latest release, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed):
 
 ```bash
