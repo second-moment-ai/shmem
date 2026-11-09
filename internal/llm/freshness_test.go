@@ -109,6 +109,12 @@ func TestDefaultModelsAreCurrent(t *testing.T) {
 		})
 	}
 	if checked == 0 {
-		t.Fatal("SHMEM_MODEL_FRESHNESS is set but no provider API key is, so nothing was checked")
+		// The scheduled run sets SHMEM_MODEL_FRESHNESS_STRICT, since a check
+		// that checks nothing must not look green there. Pull-request runs
+		// don't: Dependabot and fork runs get no secrets.
+		if os.Getenv("SHMEM_MODEL_FRESHNESS_STRICT") != "" {
+			t.Fatal("SHMEM_MODEL_FRESHNESS_STRICT is set but no provider API key is, so nothing was checked")
+		}
+		t.Skip("no provider API key in the environment, so nothing was checked")
 	}
 }

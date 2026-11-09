@@ -9,8 +9,10 @@
 # the default, per the policy in models.go.
 #
 # Monthly is enough: providers ship a generation every few months. A provider
-# whose secret isn't set is skipped, not failed; with none set the job fails,
-# since a check that checks nothing should not look green.
+# whose secret isn't set is skipped, not failed. On the scheduled and manual
+# runs, having none set fails the job, since a check that checks nothing should
+# not look green. Pull-request runs skip instead: Dependabot's runs never get
+# Actions secrets, and neither do forks'.
 name: Model freshness
 
 on:
@@ -43,6 +45,7 @@ jobs:
       - name: Compare defaults with each provider's live catalog
         env:
           SHMEM_MODEL_FRESHNESS: '1'
+          SHMEM_MODEL_FRESHNESS_STRICT: ${{ github.event_name != 'pull_request' && '1' || '' }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
