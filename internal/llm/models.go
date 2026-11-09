@@ -19,12 +19,16 @@ package llm
 // default at comparable cost, bump it here and note the new baseline in
 // memory/MEMORY.md. Keep at least one full benchmark run on the new
 // default before merging.
+//
+// TestDefaultModelsAreCurrent (freshness_test.go) runs monthly in CI
+// (model-freshness.yml) and fails when a provider serves a newer model in
+// a default's family, so a stale default shows up as a failing job.
 const (
-	// Anthropic. Haiku 4.5 is the cheapest first-class Claude model and
-	// hits 85% on LongMemEval — strong enough as a default for both
-	// routing and QA. Bump to a sonnet/opus tier only if the user opts
-	// in via SHMEM_QA_MODEL.
-	DefaultAnthropicModel = "claude-haiku-4-5-20251001"
+	// Anthropic. Haiku is the cheapest first-class Claude tier and strong
+	// enough as a default for both routing and QA (Haiku 4.5 hit 85% on
+	// LongMemEval). Bump to a sonnet/opus tier only if the user opts in
+	// via SHMEM_QA_MODEL.
+	DefaultAnthropicModel = "claude-haiku-5-5"
 
 	// OpenAI. The GPT-5.6 family (sol / terra / luna) is the current
 	// lineup; the 4o and 4.1 lines it replaced are on the retirement

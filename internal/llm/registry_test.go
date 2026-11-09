@@ -126,7 +126,7 @@ func TestNewLLM_DefaultModels(t *testing.T) {
 		role     Role
 		want     string
 	}{
-		{name: "anthropic", provider: "anthropic", want: "claude-haiku-4-5-20251001"},
+		{name: "anthropic", provider: "anthropic", want: "claude-haiku-5-5"},
 		{name: "gemini", provider: "gemini", apiKey: "test", want: "gemini-2.5-flash"},
 		{name: "openrouter", provider: "openrouter", apiKey: "test", want: "google/gemini-2.5-flash"},
 		{name: "ollama", provider: "ollama", want: "qwen2.5:1.5b"},
@@ -141,7 +141,7 @@ func TestNewLLM_DefaultModels(t *testing.T) {
 		{name: "openai/unspecified-role", provider: "openai", apiKey: "test", want: "gpt-5.6-terra"},
 
 		// Other providers ignore the role.
-		{name: "anthropic/routing", provider: "anthropic", role: RoleRouting, want: "claude-haiku-4-5-20251001"},
+		{name: "anthropic/routing", provider: "anthropic", role: RoleRouting, want: "claude-haiku-5-5"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -47,7 +47,7 @@ func (a *AnthropicLLM) identity() providerIdentity {
 }
 
 // NewAnthropicLLM creates a new AnthropicLLM client.
-// model defaults to "claude-haiku-4-5-20251001". maxTokens defaults to 512.
+// model defaults to DefaultAnthropicModel. maxTokens defaults to 512.
 // Reads API key from SHMEM_ANTHROPIC_KEY first, then falls back to ANTHROPIC_API_KEY.
 func NewAnthropicLLM(model string, maxTokens int) (*AnthropicLLM, error) {
 	if model == "" {

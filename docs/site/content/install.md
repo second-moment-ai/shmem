@@ -278,7 +278,7 @@ If the user said "use shmem for this project" while sitting in a specific repo, 
 
 `shmem install --auto` configures the QA provider for you. The priority order it uses:
 
-1. `$ANTHROPIC_API_KEY` set → `SHMEM_QA_PROVIDER=anthropic`, model `claude-haiku-4-5-20251001`
+1. `$ANTHROPIC_API_KEY` set → `SHMEM_QA_PROVIDER=anthropic`, model `claude-haiku-5-5`
 2. else `$OPENAI_API_KEY` → `SHMEM_QA_PROVIDER=openai`, model `gpt-5.6-terra`
 3. else `$GEMINI_API_KEY` → `SHMEM_QA_PROVIDER=gemini`, model `gemini-2.5-flash`
 4. else Ollama daemon reachable at `localhost:11434` → `SHMEM_QA_PROVIDER=ollama`, model `qwen2.5:1.5b`
