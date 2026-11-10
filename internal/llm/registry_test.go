@@ -127,8 +127,8 @@ func TestNewLLM_DefaultModels(t *testing.T) {
 		want     string
 	}{
 		{name: "anthropic", provider: "anthropic", want: "claude-haiku-5-5"},
-		{name: "gemini", provider: "gemini", apiKey: "test", want: "gemini-2.5-flash"},
-		{name: "openrouter", provider: "openrouter", apiKey: "test", want: "google/gemini-2.5-flash"},
+		{name: "gemini", provider: "gemini", apiKey: "test", want: "gemini-3.8-flash"},
+		{name: "openrouter", provider: "openrouter", apiKey: "test", want: "google/gemini-3.8-flash"},
 		{name: "ollama", provider: "ollama", want: "qwen2.5:1.5b"},
 
 		// OpenAI is the one provider whose default is role-dependent:

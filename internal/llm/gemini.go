@@ -84,11 +84,11 @@ func (g *GeminiLLM) endpoints() (reqURL, diagURL string) {
 const geminiCanonicalBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 
 // NewGeminiLLM creates a new GeminiLLM client.
-// model defaults to "gemini-2.5-flash". maxTokens defaults to 2048.
+// model defaults to DefaultGeminiModel. maxTokens defaults to 2048.
 // Reads API key from SHMEM_GEMINI_API_KEY, then GEMINI_API_KEY.
 func NewGeminiLLM(model, apiKey string, maxTokens int) (*GeminiLLM, error) {
 	if model == "" {
-		model = "gemini-2.5-flash"
+		model = DefaultGeminiModel
 	}
 	if apiKey == "" {
 		apiKey = geminiKey()

@@ -77,18 +77,36 @@ const (
 	// Do NOT read these against the published leaderboard: that run
 	// predates the 2026-07-31 judge max_tokens 512→1024 fix, which was
 	// dropping ~18% of verdicts. Same-judge comparisons only.
+	//
+	// The next generation was benchmarked and not adopted (oracle, same
+	// judge, 2026-11-09, all four in one pass):
+	//
+	//	gpt-5.6-terra   94.2%   multi-session 90.2%
+	//	gpt-6.1-terra   92.2%   multi-session 84.2%
+	//	gpt-6-luna      94.0%   multi-session 88.0%
+	//	gpt-5.6-luna    93.4%   multi-session 88.0%
+	//
+	// 6.1-terra is worse at QA. 6-luna is within judge noise of 5.6-luna,
+	// and routing prompts are too short for the difference to show. Both
+	// are listed in benchmarkedNotAdopted below so the freshness check
+	// stops flagging them.
 	DefaultOpenAIModel        = "gpt-5.6-terra"
 	DefaultOpenAIRoutingModel = "gpt-5.6-luna"
 
 	// Google. Flash beats Pro on most QA categories and is ~10× cheaper.
 	// Default to Flash; users with a strong reason can pin Pro via
-	// SHMEM_QA_MODEL.
-	DefaultGeminiModel = "gemini-2.5-flash"
+	// SHMEM_QA_MODEL. Google stopped serving gemini-2.5-flash to new API
+	// keys (a 404 saying so), while still listing it in the models
+	// catalog.
+	//
+	// LongMemEval oracle, same judge and pass as the Anthropic numbers
+	// above: gemini-3.8-flash 93.6%, multi-session 91.0%.
+	DefaultGeminiModel = "gemini-3.8-flash"
 
 	// OpenRouter. Defaults to the Gemini-Flash route since most users
 	// reach for OpenRouter as a billing aggregator rather than a model
 	// choice. The "google/" prefix is OpenRouter's namespacing.
-	DefaultOpenRouterModel = "google/gemini-2.5-flash"
+	DefaultOpenRouterModel = "google/gemini-3.8-flash"
 
 	// Ollama. qwen2.5:1.5b is small enough to run on a laptop and
 	// adequate for routing decisions. Bumping this to a 7B model
@@ -101,6 +119,14 @@ const (
 	// ollama installs Just Work.
 	DefaultOllamaBaseURL = "http://localhost:11434"
 )
+
+// benchmarkedNotAdopted maps a default to newer models in its family that
+// were benchmarked against it and not adopted, so TestDefaultModelsAreCurrent
+// doesn't keep flagging them. Record the numbers next to the default.
+var benchmarkedNotAdopted = map[string][]string{
+	DefaultOpenAIModel:        {"gpt-6.1-terra"},
+	DefaultOpenAIRoutingModel: {"gpt-6-luna"},
+}
 
 // MaxTokens defaults for the two LLM roles. The routing LLM runs short
 // structured prompts (classify / extract / score) where 512 output

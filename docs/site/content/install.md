@@ -280,7 +280,7 @@ If the user said "use shmem for this project" while sitting in a specific repo, 
 
 1. `$ANTHROPIC_API_KEY` set → `SHMEM_QA_PROVIDER=anthropic`, model `claude-haiku-5-5`
 2. else `$OPENAI_API_KEY` → `SHMEM_QA_PROVIDER=openai`, model `gpt-5.6-terra`
-3. else `$GEMINI_API_KEY` → `SHMEM_QA_PROVIDER=gemini`, model `gemini-2.5-flash`
+3. else `$GEMINI_API_KEY` → `SHMEM_QA_PROVIDER=gemini`, model `gemini-3.8-flash`
 4. else Ollama daemon reachable at `localhost:11434` → `SHMEM_QA_PROVIDER=ollama`, model `qwen2.5:1.5b`
 5. else `shmem install --auto` prints a structured `PROVIDER_REQUIRED` block on **stdout** (see contract below) and exits 0. Capture (hooks) is still configured; only `ask_memory` is blocked until the user picks a provider.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -70,10 +71,21 @@ func TestNewerInFamily(t *testing.T) {
 
 // TestDefaultModelsAreCurrent asks each provider with a key in the
 // environment for its live catalog and fails when it serves a newer model
-// in the same family as shmem's default. It runs on a schedule in CI so a
+// in the same family as shmem's default that nobody has benchmarked, or
+// when the default itself no longer answers. It runs on a schedule in CI so a
 // stale default shows up as a failing job; locally:
 //
 //	SHMEM_MODEL_FRESHNESS=1 ANTHROPIC_API_KEY=... go test -tags sqlite_fts5 -run TestDefaultModelsAreCurrent ./internal/llm/
+func notYetBenchmarked(def string, newer []string) []string {
+	var out []string
+	for _, id := range newer {
+		if !slices.Contains(benchmarkedNotAdopted[def], id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func TestDefaultModelsAreCurrent(t *testing.T) {
 	if os.Getenv("SHMEM_MODEL_FRESHNESS") == "" {
 		t.Skip("set SHMEM_MODEL_FRESHNESS=1 and provider API keys (calls each provider's models endpoint)")
@@ -103,8 +115,18 @@ func TestDefaultModelsAreCurrent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list %s models: %v", c.provider, err)
 			}
-			if newer := NewerInFamily(def, served); len(newer) > 0 {
-				t.Errorf("%s default %q is behind: the provider serves %v. Bump it in internal/llm/models.go after a benchmark run (see the bump policy there).", c.provider, def, newer)
+			if newer := notYetBenchmarked(def, NewerInFamily(def, served)); len(newer) > 0 {
+				t.Errorf("%s default %q is behind: the provider serves %v. Benchmark it, then bump the default or add it to benchmarkedNotAdopted (internal/llm/models.go).", c.provider, def, newer)
+			}
+			// A provider can stop serving a model while still listing it
+			// (Gemini withdrew gemini-2.5-flash from new keys that way), so
+			// make one tiny call to the default itself.
+			l, err := NewLLM(ProviderConfig{Provider: c.provider, Model: def, MaxTokens: 256})
+			if err != nil {
+				t.Fatalf("create %s client for %q: %v", c.provider, def, err)
+			}
+			if _, err := l.Generate("Reply with the word OK."); err != nil {
+				t.Errorf("%s default %q does not answer: %v", c.provider, def, err)
 			}
 		})
 	}
