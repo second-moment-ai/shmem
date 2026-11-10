@@ -254,7 +254,7 @@ func fetchShareUpdates(ctx context.Context) error {
 	var notices strings.Builder
 	err := moveShareWorkspace(ctx, &notices)
 	for _, line := range strings.Split(notices.String(), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimPrefix(strings.TrimSpace(line), "shmem: "); line != "" {
 			shareclient.AddNotice(line)
 		}
 	}

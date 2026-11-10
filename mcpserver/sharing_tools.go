@@ -316,7 +316,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "share_status",
-			Description: "Check the sharing setup: one entry per space the user shares into (spaces) — who can read it (people, with roster_complete false when the server couldn't be reached), the rules aimed at it, the never rules protecting it, and counts of standing shares (shared, retracted, recent within window, and per person) — plus nominations awaiting review and the share-rules configuration. " +
+			Description: "Check the sharing setup: one entry per space the user shares into (spaces) — who can read it (people, with roster_complete false when the server couldn't be reached), the rules aimed at it, the never rules protecting it, and counts of standing shares (shared, retracted, recent within window, and per person) — plus nominations awaiting review, what share-mode rules auto-shared inside the window (auto_shared), and the share-rules configuration. " +
 				"Read-only and always safe. Use before share_facts to see whether a share-mode rule covers a project, or when the user asks what's waiting to be shared or who they share with. The specific facts shared are in share_log (use its since argument for a window). " +
 				"This tool returns the current parsed configuration (rules, never, projects, default_target). Schema for editing share-rules.yml: each rule has a title and criteria, plus an optional mode (share|draft — default draft) and optional target project; never-rules (global or under a project) are omission criteria; projects may set their own mode/target/never. Always preserve existing never-rules when editing. " +
 				"target_warnings lists share targets the remote doesn't know (a staged nomination's aim, or a configured rule target) — sharing at those will fail; surface them to the user with the suggested spelling.",
@@ -340,6 +340,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"projects":       cfg.Projects,
 				"default_target": cfg.DefaultTarget(),
 				"auto_projects":  sum.AutoProjects,
+			}
+			if len(sum.AutoShared) > 0 {
+				status["auto_shared"] = sum.AutoShared
 			}
 			if !sum.LastScan.IsZero() {
 				status["last_scan"] = sum.LastScan

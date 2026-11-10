@@ -211,3 +211,18 @@ func TestUnshareAnEditedNominationByItsID(t *testing.T) {
 		t.Fatalf("unshare_facts by n-id = %q; want the revision retracted", out)
 	}
 }
+
+// share_status lists what share-mode rules auto-shared in the window.
+func TestShareStatusListsAutoShares(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "an auto-share", SourceIDs: []string{"f1"}, Status: staging.StatusAutoShared})
+	ib.Close()
+	if out := call(t, alice, "share_status", nil); !strings.Contains(out, `"auto_shared"`) || !strings.Contains(out, "an auto-share") {
+		t.Fatalf("share_status = %q; want the auto-share", out)
+	}
+}
