@@ -505,7 +505,7 @@ type categoryResult struct {
 // Usage:
 //
 //	set -a && source .env && set +a
-//	SHMEM_QA_PROVIDER=openrouter SHMEM_QA_MODEL=google/gemini-2.5-flash \
+//	SHMEM_QA_PROVIDER=openrouter SHMEM_QA_MODEL=google/gemini-3.8-flash \
 //	  go test -v -run TestLoCoMoBenchmark -timeout 0 ./benchmarks/
 func TestLoCoMoBenchmark(t *testing.T) {
 	// Skip unless QA provider is configured
@@ -516,7 +516,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 
 	qaModel := os.Getenv("SHMEM_QA_MODEL")
 	if qaModel == "" {
-		qaModel = "google/gemini-2.5-flash"
+		qaModel = "google/gemini-3.8-flash"
 	}
 
 	// Judge uses same provider/model unless overridden

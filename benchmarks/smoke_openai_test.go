@@ -52,7 +52,7 @@ func TestGeminiSmoke(t *testing.T) {
 		t.Skip("GEMINI_API_KEY not set")
 	}
 
-	l, err := llm.NewGeminiLLM("gemini-2.5-flash", "", 2048)
+	l, err := llm.NewGeminiLLM(llm.DefaultGeminiModel, "", 2048)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

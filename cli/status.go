@@ -18,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
 
@@ -75,6 +76,15 @@ func runStatus(version string, probe bool) error {
 	// tells the user the old directories are safe to remove.
 	defer func() {
 		if n := legacyDirsNotice(stats.FactCount); n != "" {
+			fmt.Println()
+			fmt.Println(n)
+		}
+	}()
+
+	// A space someone stopped sharing takes its facts with it, usually
+	// during a background sweep, so say so where the count is shown.
+	defer func() {
+		if n := sync.LostSpaceNotice(time.Now()); n != "" {
 			fmt.Println()
 			fmt.Println(n)
 		}

@@ -1,0 +1,53 @@
+# Are shmem's default models still each provider's current ones?
+#
+# The defaults in internal/llm/models.go are constants, bumped by hand under a
+# benchmark-gated policy. Nothing prompted anyone to apply it, so defaults
+# drifted a generation behind before anyone noticed. This job asks every
+# provider whose key is configured for its live catalog and fails when it
+# serves a newer model in a default's family (a newer Haiku, Gemini Flash,
+# GPT -terra...). A failure here means: benchmark the newer model and bump
+# the default, per the policy in models.go.
+#
+# Monthly is enough: providers ship a generation every few months. A provider
+# whose secret isn't set is skipped, not failed. On the scheduled and manual
+# runs, having none set fails the job, since a check that checks nothing should
+# not look green. Pull-request runs skip instead: Dependabot's runs never get
+# Actions secrets, and neither do forks'.
+name: Model freshness
+
+on:
+  schedule:
+    # The 1st of each month, 07:00 UTC.
+    - cron: '0 7 1 * *'
+  pull_request:
+    paths:
+      - 'internal/llm/freshness.go'
+      - 'internal/llm/freshness_test.go'
+      - '.github/workflows/model-freshness.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  defaults:
+    # Secrets aren't passed to pull requests from forks; skip there rather
+    # than fail.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Compare defaults with each provider's live catalog
+        env:
+          SHMEM_MODEL_FRESHNESS: '1'
+          SHMEM_MODEL_FRESHNESS_STRICT: ${{ github.event_name != 'pull_request' && '1' || '' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: go test -tags sqlite_fts5 -run TestDefaultModelsAreCurrent -v ./internal/llm/

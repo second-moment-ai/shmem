@@ -17,9 +17,10 @@ import (
 
 const (
 	// defaultVertexModel is used when SHMEM_QA_MODEL / SHMEM_LLM_MODEL is
-	// unset. Gemini is the natural default on Google's own platform; users
-	// wanting Claude-on-Vertex pin a claude* model via SHMEM_QA_MODEL.
-	defaultVertexModel = "gemini-2.5-flash"
+	// unset. Gemini is the natural default on Google's own platform, and it
+	// follows the Gemini API default; users wanting Claude-on-Vertex pin a
+	// claude* model via SHMEM_QA_MODEL.
+	defaultVertexModel = DefaultGeminiModel
 
 	// defaultVertexLocation is the region used when SHMEM_VERTEX_LOCATION /
 	// GOOGLE_CLOUD_LOCATION is unset. Claude models are only served from a
