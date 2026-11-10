@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
@@ -30,6 +31,50 @@ type AnthropicLLM struct {
 	Provider string
 	// Role is which shmem slot this client fills (QA vs routing).
 	Role Role
+
+	// fallbackModel, when set, replaces Model once if the provider refuses
+	// Model itself (no access, unknown id). Only the Bedrock default sets
+	// it: AWS gates access to newer Claude models per account, and an
+	// account without it should still get a working default.
+	fallbackModel string
+	mu            sync.Mutex
+}
+
+// model returns the model to call, which a fallback can change.
+func (a *AnthropicLLM) model() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Model
+}
+
+// fallBack switches to fallbackModel after a refusal of from, at most once,
+// and reports whether a retry should follow.
+func (a *AnthropicLLM) fallBack(from string, pe *ProviderError) bool {
+	if !refusesModel(pe) {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Model != from {
+		return true // another call already switched
+	}
+	if a.fallbackModel == "" {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "shmem: %s refused the default model %s; using %s instead. Set SHMEM_QA_MODEL / SHMEM_LLM_MODEL to choose a model.\n", pe.Provider, from, a.fallbackModel)
+	a.Model, a.fallbackModel = a.fallbackModel, ""
+	return true
+}
+
+// refusesModel reports whether pe is the provider refusing the model
+// itself (unknown id, or an account without access to it), as opposed to
+// bad credentials, quota or a transient failure.
+func refusesModel(pe *ProviderError) bool {
+	if pe.Kind == KindModelNotFound {
+		return true
+	}
+	d := strings.ToLower(pe.Detail)
+	return strings.Contains(d, "access to the model") || strings.Contains(d, "accessdeniedexception")
 }
 
 // identity bundles the fields the error constructors need.
@@ -40,7 +85,7 @@ func (a *AnthropicLLM) identity() providerIdentity {
 	}
 	return providerIdentity{
 		provider: p,
-		model:    a.Model,
+		model:    a.model(),
 		role:     a.Role,
 		apiKey:   anthropicKey(),
 	}
@@ -89,15 +134,16 @@ func (a *AnthropicLLM) call(prompt string, _ bool) (string, error) {
 func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 	var lastErr error
 	for attempt := range a.MaxRetries {
+		model := a.model()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		msg, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
-			Model:     anthropic.Model(a.Model),
+			Model:     anthropic.Model(model),
 			MaxTokens: int64(a.MaxTokens),
 			// Some Anthropic models (opus-4-7 and presumably future
 			// extended-thinking models) reject explicit temperature with
 			// a 400. anthropicTemperature returns the SDK's zero-value
 			// Opt for those, which omits the field from the wire request.
-			Temperature: anthropicTemperature(a.Model, 0.0),
+			Temperature: anthropicTemperature(model, 0.0),
 			Messages: []anthropic.MessageParam{
 				anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 			},
@@ -125,6 +171,9 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			// deterministic 4xx). Returning pe rather than the bare error
 			// means the caller gets the remediation attached.
 			if pe.Kind.Terminal() || !anthropicRetryable(err) {
+				if a.fallBack(model, pe) {
+					return a.Complete(prompt)
+				}
 				return Completion{}, pe
 			}
 			lastErr = pe
@@ -266,10 +315,10 @@ func SupportsTemperature(model string) bool {
 
 func anthropicSupportsTemperature(model string) bool {
 	// Normalize Bedrock model IDs to the bare first-party ID so the deny-list
-	// matches: strip a cross-region inference-profile prefix (us./eu./apac.)
+	// matches: strip a cross-region inference-profile prefix (us., eu., global., …)
 	// then the `anthropic.` provider prefix. A first-party ID is unchanged.
 	m := model
-	for _, rp := range []string{"us.", "eu.", "apac."} {
+	for _, rp := range bedrockProfilePrefixes {
 		m = strings.TrimPrefix(m, rp)
 	}
 	m = strings.TrimPrefix(m, "anthropic.")
