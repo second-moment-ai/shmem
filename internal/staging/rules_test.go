@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"github.com/second-moment-ai/shmem/internal/shares"
 	"os"
 	"testing"
 	"time"
@@ -232,5 +233,35 @@ func TestImportDiscardsOverridesAStagedSpan(t *testing.T) {
 	defer ib.Close()
 	if staged, _ := ib.List(StatusStaged); len(staged) != 0 {
 		t.Fatalf("still staged: %+v; the user's no should apply", staged)
+	}
+}
+
+func TestSettleSharedSettlesAStagedSpan(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{ID: "n-span", Title: "shared there", SourceIDs: []string{"a", "b"}})
+	ib.Add(Item{ID: "n-dist", Title: "distilled there", SourceIDs: []string{"c"}})
+	ib.Add(Item{ID: "n-else", Title: "aimed elsewhere", SourceIDs: []string{"d"}, Target: "other"})
+	ib.Close()
+	entries := []shares.Entry{
+		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "a", Target: "team", SourceIDs: []string{"b", "a"}},
+		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "m1", Target: "team", SourceIDs: []string{"c"}},
+		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "d", Target: "team", SourceIDs: []string{"d"}},
+	}
+	if n, err := SettleShared(root, entries); err != nil || n != 2 {
+		t.Fatalf("SettleShared = %d, %v; want 2", n, err)
+	}
+	ib, _ = Open(root)
+	defer ib.Close()
+	for id, want := range map[string]string{"n-span": "", "n-dist": "m1"} {
+		if it, _ := ib.Get(id); it.Status != StatusShared || it.DistilledID != want {
+			t.Errorf("%s = %s, distilled %q; want shared, %q", id, it.Status, it.DistilledID, want)
+		}
+	}
+	if it, _ := ib.Get("n-else"); it.Status != StatusStaged {
+		t.Errorf("n-else = %s; a nomination aimed elsewhere stays staged", it.Status)
 	}
 }

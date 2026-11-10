@@ -352,6 +352,19 @@ func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
 	return n > 0, nil
 }
 
+// shareSpan marks shared the staged item for a span aimed at target or
+// at the default target, recording distilledID, and reports whether
+// there was one.
+func (d *DB) shareSpan(sourceIDs []string, target, distilledID string) (bool, error) {
+	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, modified = ? WHERE span_hash = ? AND (target = ? OR target = '') AND status = ?`,
+		StatusShared, distilledID, nowStamp(), spanHash(sourceIDs), target, StatusStaged)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // StagedCount is a cheap badge count for surfaces (dashboard, nudges).
 func (d *DB) StagedCount() (int, error) {
 	var n int

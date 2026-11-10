@@ -140,6 +140,9 @@ func registerShareRulesTools(server *mcp.Server) {
 			if err != nil {
 				return nil, nil, err
 			}
+			if _, err := staging.SettleShared(ws.Root(), input.Shares); err != nil {
+				return nil, nil, err
+			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
 				Text: fmt.Sprintf("Imported %d of %d discarded nominations, %d of %d pending nominations and %d of %d standing shares.",
 					nd, len(input.Discards), np, len(input.Pending), ns, len(input.Shares)),
