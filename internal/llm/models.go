@@ -25,9 +25,15 @@ package llm
 // a default's family, so a stale default shows up as a failing job.
 const (
 	// Anthropic. Haiku is the cheapest first-class Claude tier and strong
-	// enough as a default for both routing and QA (Haiku 4.5 hit 85% on
-	// LongMemEval). Bump to a sonnet/opus tier only if the user opts in
-	// via SHMEM_QA_MODEL.
+	// enough as a default for both routing and QA. Bump to a sonnet/opus
+	// tier only if the user opts in via SHMEM_QA_MODEL.
+	//
+	// LongMemEval oracle, 500 questions, max_facts=50, claude-sonnet-5
+	// judge (2026-11-09), all three in the same pass:
+	//
+	//	claude-sonnet-5-5   95.8%   multi-session 95.5%
+	//	claude-haiku-5-5    95.2%   multi-session 89.5%
+	//	claude-haiku-4-5    90.2%   multi-session 87.2%   ← the previous default
 	DefaultAnthropicModel = "claude-haiku-5-5"
 
 	// OpenAI. The GPT-5.6 family (sol / terra / luna) is the current
