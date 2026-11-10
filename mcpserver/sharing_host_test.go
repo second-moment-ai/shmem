@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -171,14 +172,55 @@ func TestAccountSharesIntoCoWritableSpace(t *testing.T) {
 func TestOptOutHoldsWhileTheServerIsOff(t *testing.T) {
 	alice, _ := sharingAccounts(t)
 	t.Setenv("SHMEM_SHARING", "")
-	if err := setSharing(alice.Scope, false); err != nil {
+	if _, err := setSharing(alice.Scope, false, false); err != nil {
 		t.Fatalf("opting out with the server off: %v", err)
 	}
 	if staging.AccountSharingEnabled(alice.Root()) {
 		t.Fatal("the opt-out should be recorded")
 	}
-	if err := setSharing(alice.Scope, true); !errors.Is(err, errServerSharingOff) {
+	if _, err := setSharing(alice.Scope, true, false); !errors.Is(err, errServerSharingOff) {
 		t.Fatalf("opting in with the server off: err = %v", err)
+	}
+}
+
+// if_unset carries a setting over only to an account that has none: a
+// choice the user already made on the server stands.
+func TestSetSharingIfUnset(t *testing.T) {
+	sharingAccounts(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	solo := RequestScope{User: "solo"}
+	if res, err := setSharing(solo, true, true); err != nil || !res.Enabled || !res.Changed {
+		t.Fatalf("unset account: %+v, %v; want turned on", res, err)
+	}
+	if _, err := setSharing(solo, false, false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := setSharing(solo, true, true)
+	if err != nil || res.Enabled || res.Changed {
+		t.Fatalf("after the user turned it off: %+v, %v; want left off", res, err)
+	}
+	if staging.AccountSharingEnabled(rootOf(solo)) {
+		t.Error("if_unset must not override the user's opt-out")
+	}
+
+	// On for the account while the operator has sharing off: not "on".
+	if _, err := setSharing(solo, true, false); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHMEM_SHARING", "")
+	if _, err := setSharing(solo, true, true); !errors.Is(err, errServerSharingOff) {
+		t.Errorf("if_unset with the server off: err = %v; want errServerSharingOff", err)
+	}
+}
+
+// A setting that can't be read is not taken for unset.
+func TestUnreadableSettingIsNotUnset(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sharing.json"), 0700); err != nil { // reading it fails
+		t.Fatal(err)
+	}
+	if enabled, set := staging.AccountSharing(root); enabled || !set {
+		t.Errorf("AccountSharing = %v, %v; want off and set", enabled, set)
 	}
 }
 
@@ -186,7 +228,7 @@ func TestAccountWithoutARootUsesTheServers(t *testing.T) {
 	sharingAccounts(t)
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
-	if err := setSharing(RequestScope{User: "solo"}, true); err != nil {
+	if _, err := setSharing(RequestScope{User: "solo"}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	ws, err := workspaceForScope(RequestScope{User: "solo"}, "")
@@ -278,4 +320,35 @@ func TestAccountShareStatusResolvesRosterInProcess(t *testing.T) {
 		t.Fatalf("team people = %+v; want bob as a reader", sp.People)
 	}
 	t.Fatalf("no team space in %+v", sum.Spaces)
+}
+
+// Pending nominations moved from a machine keep their ids, share only
+// facts the account holds, and import once.
+func TestImportPendingNominations(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	held := string(addTestFact(t, alice.Scope, "a draft worth sharing", "alice"))
+	items := []staging.Item{
+		{ID: "n-0000000a", Title: "held", SourceIDs: []string{held, "not-here"}, DistilledID: "not-here-either", Target: "team"},
+		{ID: "n-0000000b", Title: "nothing held", SourceIDs: []string{"not-here"}},
+	}
+	got, err := heldHere(alice, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[0].SourceIDs) != 1 || got[0].SourceIDs[0] != held || got[0].DistilledID != "" {
+		t.Fatalf("heldHere = %+v; want the held fact's span, undistilled", got)
+	}
+	for want := 1; want >= 0; want-- {
+		if n, err := staging.ImportPending(alice.Root(), got); err != nil || n != want {
+			t.Fatalf("ImportPending = %d, %v; want %d", n, err, want)
+		}
+	}
+	ib, err := staging.Open(alice.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ib.Close()
+	if it, err := ib.Get("n-0000000a"); err != nil || it.Status != staging.StatusStaged {
+		t.Errorf("imported nomination = %+v, %v; want staged under its id", it, err)
+	}
 }

@@ -1,0 +1,198 @@
+[
+  {
+    "model_name": "gpt-5.6-terra",
+    "provider": "openai",
+    "model_id": "gpt-5.6-terra",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.938,
+    "avg_qa_latency_ms": 1889.2773839999986,
+    "total_time_s": 234.53295025,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9230769230769231,
+        "avg_latency_ms": 1139.503397435898
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 2337.9976466165426
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 974.6309821428574
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 4576.472999999999
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 978.8417857142855
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 2138.430751879699
+      }
+    }
+  },
+  {
+    "model_name": "gpt-6-luna",
+    "provider": "openai",
+    "model_id": "gpt-6-luna",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.938,
+    "avg_qa_latency_ms": 2544.399968000002,
+    "total_time_s": 301.452430791,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 1839.0239615384617
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8646616541353384,
+        "avg_latency_ms": 3329.1413759398497
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 1225.6632142857145
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 1,
+        "avg_latency_ms": 4372.0582
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 1265.1874999999998
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9548872180451128,
+        "avg_latency_ms": 2989.6112857142866
+      }
+    }
+  },
+  {
+    "model_name": "gpt-5.6-luna",
+    "provider": "openai",
+    "model_id": "gpt-5.6-luna",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.932,
+    "avg_qa_latency_ms": 1926.0500320000008,
+    "total_time_s": 238.710007875,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9102564102564102,
+        "avg_latency_ms": 1058.7360641025643
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9097744360902256,
+        "avg_latency_ms": 2489.9305939849614
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9642857142857143,
+        "avg_latency_ms": 871.890125
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.7333333333333333,
+        "avg_latency_ms": 4312.9823
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 802.8878142857143
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9624060150375939,
+        "avg_latency_ms": 2367.4088045112794
+      }
+    }
+  },
+  {
+    "model_name": "gpt-6.1-terra",
+    "provider": "openai",
+    "model_id": "gpt-6.1-terra",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.918,
+    "avg_qa_latency_ms": 2070.827402,
+    "total_time_s": 264.369655125,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9615384615384616,
+        "avg_latency_ms": 1347.72341025641
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8345864661654135,
+        "avg_latency_ms": 2792.3041278195487
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 1209.8514464285713
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 3696.143466666667
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 1253.966185714286
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.924812030075188,
+        "avg_latency_ms": 2199.257203007519
+      }
+    }
+  }
+]

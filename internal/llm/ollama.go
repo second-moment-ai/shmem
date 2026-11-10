@@ -69,7 +69,8 @@ type ollamaRequest struct {
 
 // ollamaResponse is the JSON response from /api/generate.
 type ollamaResponse struct {
-	Response string `json:"response"`
+	Response   string `json:"response"`
+	DoneReason string `json:"done_reason,omitempty"`
 }
 
 // checkHealth does a fast connectivity check on first use.
@@ -90,8 +91,20 @@ func (o *OllamaLLM) checkHealth() error {
 
 // call makes a single request to the Ollama API with retry logic.
 func (o *OllamaLLM) call(prompt string, jsonMode bool) (string, error) {
+	c, err := o.complete(prompt, jsonMode)
+	return c.Text, err
+}
+
+// Complete is Generate plus whether the answer was cut off. shmem sends no
+// num_predict, so the limit is the server's or the model's own, and
+// MaxTokens is 0.
+func (o *OllamaLLM) Complete(prompt string) (Completion, error) {
+	return o.complete(prompt, false)
+}
+
+func (o *OllamaLLM) complete(prompt string, jsonMode bool) (Completion, error) {
 	if err := o.checkHealth(); err != nil {
-		return "", err
+		return Completion{}, err
 	}
 
 	url := o.BaseURL + "/api/generate"
@@ -110,14 +123,14 @@ func (o *OllamaLLM) call(prompt string, jsonMode bool) (string, error) {
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", fmt.Errorf("marshal ollama request: %w", err)
+		return Completion{}, fmt.Errorf("marshal ollama request: %w", err)
 	}
 
 	var lastErr error
 	for attempt := range o.MaxRetries {
 		httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 		if err != nil {
-			return "", fmt.Errorf("create request: %w", err)
+			return Completion{}, fmt.Errorf("create request: %w", err)
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 
@@ -128,7 +141,7 @@ func (o *OllamaLLM) call(prompt string, jsonMode bool) (string, error) {
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", fmt.Errorf("ollama API call failed after %d attempts: %w", o.MaxRetries, lastErr)
+			return Completion{}, fmt.Errorf("ollama API call failed after %d attempts: %w", o.MaxRetries, lastErr)
 		}
 
 		// Limit response body to 50MB to prevent resource exhaustion
@@ -140,7 +153,7 @@ func (o *OllamaLLM) call(prompt string, jsonMode bool) (string, error) {
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return "", fmt.Errorf("read response: %w", lastErr)
+			return Completion{}, fmt.Errorf("read response: %w", lastErr)
 		}
 
 		// A missing local model is the single most common Ollama
@@ -149,7 +162,7 @@ func (o *OllamaLLM) call(prompt string, jsonMode bool) (string, error) {
 		if resp.StatusCode != http.StatusOK {
 			pe := httpProviderError(o.identity(), resp.StatusCode, string(respBody), url)
 			if pe.Kind.Terminal() || attempt == o.MaxRetries-1 {
-				return "", pe
+				return Completion{}, pe
 			}
 			lastErr = pe
 			time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
@@ -158,10 +171,14 @@ func (o *OllamaLLM) call(prompt string, jsonMode bool) (string, error) {
 
 		var result ollamaResponse
 		if err := json.Unmarshal(respBody, &result); err != nil {
-			return "", fmt.Errorf("unmarshal ollama response: %w", err)
+			return Completion{}, fmt.Errorf("unmarshal ollama response: %w", err)
 		}
 
-		return strings.TrimSpace(result.Response), nil
+		// "length": generation hit num_predict or the context limit.
+		return Completion{
+			Text:      strings.TrimSpace(result.Response),
+			Truncated: result.DoneReason == "length",
+		}, nil
 	}
-	return "", fmt.Errorf("ollama API call failed after %d attempts: %w", o.MaxRetries, lastErr)
+	return Completion{}, fmt.Errorf("ollama API call failed after %d attempts: %w", o.MaxRetries, lastErr)
 }

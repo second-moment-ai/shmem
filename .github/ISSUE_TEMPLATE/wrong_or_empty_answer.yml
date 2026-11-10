@@ -85,7 +85,7 @@ body:
     attributes:
       label: QA provider and model
       description: "`SHMEM_QA_PROVIDER` and `SHMEM_QA_MODEL`, if you've set them."
-      placeholder: anthropic / claude-haiku-4-5-20251001
+      placeholder: anthropic / claude-haiku-5-5
     validations:
       required: false
 

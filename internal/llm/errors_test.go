@@ -60,6 +60,14 @@ func TestClassifyHTTP(t *testing.T) {
 			want:   KindModelNotFound,
 		},
 		{
+			// Gemini withdraws a model from new API keys with a 404 whose
+			// body names the model but none of the other markers.
+			name:   "gemini model withdrawn from new keys",
+			status: 404,
+			body:   `{"error":{"code":404,"message":"This model models/gemini-1.0-flash is no longer available to new users.","status":"NOT_FOUND"}}`,
+			want:   KindModelNotFound,
+		},
+		{
 			name:   "unsupported parameter 400 is not a model problem",
 			status: 400,
 			body:   `{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}`,

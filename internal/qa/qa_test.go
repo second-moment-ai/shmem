@@ -475,3 +475,44 @@ func TestPipeline_EmptyPromptDoesNotFilterAll(t *testing.T) {
 	// the filter wasn't the cause.)
 	_ = res
 }
+
+// truncatingLLM reports that every answer stopped at the output limit.
+type truncatingLLM struct{ *captureLLM }
+
+func (c truncatingLLM) Complete(prompt string) (llm.Completion, error) {
+	text, err := c.Generate(prompt)
+	return llm.Completion{Text: text, Truncated: true, MaxTokens: 2048}, err
+}
+
+// An answer cut off at the output-token limit must say so where the CLI
+// and MCP show it (RawResponse), not end mid-sentence as if finished.
+func TestPipeline_TruncatedAnswerIsMarked(t *testing.T) {
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	facts := []types.Fact{
+		{ID: "1", Content: "shmem is an external memory system for LLMs.", Source: types.SourceLLM, Timestamp: ts, Metadata: map[string]string{}},
+	}
+	p, cap := newTestPipeline(t, facts, "shmem began as a")
+	p.LLM = truncatingLLM{cap}
+	res, err := p.Ask("what is shmem?", 10, nil)
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if !res.Truncated {
+		t.Error("Truncated = false, want true")
+	}
+	for name, got := range map[string]string{"RawResponse": res.RawResponse, "Answer": res.Answer} {
+		if !strings.HasPrefix(got, "shmem began as a") || !strings.Contains(got, "[answer truncated: reached the 2048-token output limit.") {
+			t.Errorf("%s = %q, want the text followed by the truncation note", name, got)
+		}
+	}
+
+	// A provider without Complete keeps the old, unmarked behavior.
+	p.LLM = cap
+	res, err = p.Ask("what is shmem?", 10, nil)
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if res.Truncated || strings.Contains(res.RawResponse, "truncated") {
+		t.Errorf("plain Generate answer was marked: %+v", res)
+	}
+}
