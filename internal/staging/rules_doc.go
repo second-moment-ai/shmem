@@ -148,8 +148,13 @@ func ImportDiscards(root string, items []Item) (int, error) {
 // already shared from another workspace of theirs (standing share
 // entries), so a scan here that ran before that history arrived doesn't
 // leave them awaiting review. A nomination aimed at a different target
-// is left as it is.
+// is left as it is, and so is an unaimed one, unless the share went to
+// the default target.
 func SettleShared(root string, entries []shares.Entry) (int, error) {
+	cfg, err := LoadRulesConfig(root)
+	if err != nil {
+		return 0, err
+	}
 	ib, err := Open(root)
 	if err != nil {
 		return 0, err
@@ -166,7 +171,7 @@ func SettleShared(root string, entries []shares.Entry) (int, error) {
 		if slices.Contains(e.SourceIDs, e.Selector) {
 			distilled = ""
 		}
-		settled, err := ib.shareSpan(e.SourceIDs, e.Target, distilled)
+		settled, err := ib.shareSpan(e.SourceIDs, e.Target, cfg.DefaultTarget(), distilled, e.Selector)
 		if err != nil {
 			return n, err
 		}

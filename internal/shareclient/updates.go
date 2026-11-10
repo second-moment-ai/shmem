@@ -33,10 +33,15 @@ type Inbox struct {
 	Fetched    time.Time `json:"fetched"`
 	AutoShared []Update  `json:"auto_shared,omitempty"`
 	Drafts     []Update  `json:"nominations,omitempty"`
+	// Notices are messages for the user from a background move of this
+	// machine's sharing setup, which has no terminal to print them to.
+	Notices []string `json:"notices,omitempty"`
 }
 
 // Empty reports whether the inbox holds nothing to deliver.
-func (in Inbox) Empty() bool { return len(in.AutoShared) == 0 && len(in.Drafts) == 0 }
+func (in Inbox) Empty() bool {
+	return len(in.AutoShared) == 0 && len(in.Drafts) == 0 && len(in.Notices) == 0
+}
 
 // Update is one item of share_updates' response.
 type Update struct {
@@ -59,20 +64,45 @@ func LoadInbox() Inbox {
 	return in
 }
 
-// SaveInbox writes the inbox.
+// SaveInbox writes the inbox, replacing it whole so a reader never sees
+// part of it.
 func SaveInbox(in Inbox) {
 	data, _ := json.Marshal(in)
-	_ = os.WriteFile(inboxPath(), data, 0600)
+	path := inboxPath()
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// updateInbox applies fn to the inbox under the inbox lock. The fetch,
+// the hooks and a local shmem-mcp all change the inbox, from separate
+// processes; the lock keeps one from saving over another's change.
+func updateInbox(fn func(*Inbox)) {
+	_ = withInboxLock(func() error {
+		in := LoadInbox()
+		fn(&in)
+		SaveInbox(in)
+		return nil
+	})
 }
 
 // TakeInbox empties the inbox, returning what it held.
 func TakeInbox() Inbox {
-	in := LoadInbox()
-	if in.Empty() {
-		return in
-	}
-	SaveInbox(Inbox{Fetched: in.Fetched})
-	return in
+	var took Inbox
+	updateInbox(func(in *Inbox) {
+		took = *in
+		*in = Inbox{Fetched: in.Fetched}
+	})
+	return took
+}
+
+// AddNotice queues a message for the user, for the hooks to deliver.
+func AddNotice(msg string) {
+	updateInbox(func(in *Inbox) { in.Notices = append(in.Notices, msg) })
 }
 
 // FetchDue reports whether a fetch would run now.
@@ -96,9 +126,7 @@ func FetchUpdates(ctx context.Context, call CallFunc) error {
 	if !FetchDue() {
 		return nil
 	}
-	in := LoadInbox()
-	in.Fetched = time.Now().UTC()
-	SaveInbox(in)
+	updateInbox(func(in *Inbox) { in.Fetched = time.Now().UTC() })
 
 	out, err := call(ctx, "share_updates", nil, nil)
 	if err != nil {
@@ -121,10 +149,10 @@ func FetchUpdates(ctx context.Context, call CallFunc) error {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		return fmt.Errorf("unrecognized share_updates response: %w", err)
 	}
-	in = LoadInbox()
-	in.AutoShared = append(in.AutoShared, got.AutoShared...)
-	in.Drafts = append(in.Drafts, got.Drafts...)
-	SaveInbox(in)
+	updateInbox(func(in *Inbox) {
+		in.AutoShared = append(in.AutoShared, got.AutoShared...)
+		in.Drafts = append(in.Drafts, got.Drafts...)
+	})
 	return nil
 }
 

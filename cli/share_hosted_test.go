@@ -383,3 +383,24 @@ func TestDisableSettlesTheSettingWithoutCarrying(t *testing.T) {
 		t.Errorf("later move: calls %v, %v; want nothing carried over", fake.calls, err)
 	}
 }
+
+// The Stop hook's detached fetch is often the first command after an
+// upgrade, and has no terminal: the carry's notice waits in the inbox
+// for the next prompt.
+func TestBackgroundCarryNoticeReachesTheNextPrompt(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	cmd := NewRootCmd("test")
+	cmd.SetArgs([]string{"share", "fetch-updates"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || !*fake.sharing {
+		t.Fatal("sharing should be on for the account")
+	}
+	got := scanDelta()
+	if !strings.Contains(got, "NOTICE for the user") || !strings.Contains(got, "now on for your account") {
+		t.Fatalf("delta = %q; want the carry's notice", got)
+	}
+}

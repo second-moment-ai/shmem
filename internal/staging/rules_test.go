@@ -245,23 +245,29 @@ func TestSettleSharedSettlesAStagedSpan(t *testing.T) {
 	ib.Add(Item{ID: "n-span", Title: "shared there", SourceIDs: []string{"a", "b"}})
 	ib.Add(Item{ID: "n-dist", Title: "distilled there", SourceIDs: []string{"c"}})
 	ib.Add(Item{ID: "n-else", Title: "aimed elsewhere", SourceIDs: []string{"d"}, Target: "other"})
+	ib.Add(Item{ID: "n-unaimed", Title: "shared to a non-default space", SourceIDs: []string{"e"}})
 	ib.Close()
+	team := RulesConfig{}.DefaultTarget()
 	entries := []shares.Entry{
-		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "a", Target: "team", SourceIDs: []string{"b", "a"}},
-		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "m1", Target: "team", SourceIDs: []string{"c"}},
-		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "d", Target: "team", SourceIDs: []string{"d"}},
+		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "a", Target: team, SourceIDs: []string{"b", "a"}},
+		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "m1", Target: team, SourceIDs: []string{"c"}},
+		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "d", Target: team, SourceIDs: []string{"d"}},
+		{Action: shares.ActionPublish, Unit: shares.UnitFact, Selector: "e", Target: "notes", SourceIDs: []string{"e"}},
 	}
 	if n, err := SettleShared(root, entries); err != nil || n != 2 {
 		t.Fatalf("SettleShared = %d, %v; want 2", n, err)
 	}
 	ib, _ = Open(root)
 	defer ib.Close()
-	for id, want := range map[string]string{"n-span": "", "n-dist": "m1"} {
-		if it, _ := ib.Get(id); it.Status != StatusShared || it.DistilledID != want {
-			t.Errorf("%s = %s, distilled %q; want shared, %q", id, it.Status, it.DistilledID, want)
+	for id, want := range map[string][2]string{"n-span": {"", "a"}, "n-dist": {"m1", "m1"}} {
+		if it, _ := ib.Get(id); it.Status != StatusShared || it.DistilledID != want[0] || it.PlacedID != want[1] {
+			t.Errorf("%s = %s, distilled %q, placed %q; want shared, %q, %q", id, it.Status, it.DistilledID, it.PlacedID, want[0], want[1])
 		}
 	}
 	if it, _ := ib.Get("n-else"); it.Status != StatusStaged {
 		t.Errorf("n-else = %s; a nomination aimed elsewhere stays staged", it.Status)
+	}
+	if it, _ := ib.Get("n-unaimed"); it.Status != StatusStaged {
+		t.Errorf("n-unaimed = %s; an unaimed nomination stays staged when the share went to another space", it.Status)
 	}
 }

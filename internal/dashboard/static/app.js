@@ -976,12 +976,12 @@
   function renderAutoShared(container, items) {
     if (!items.length) return;
     container.innerHTML = `
-      <h3 class="muted">Auto-shared (no review — retract with <code>shmem unshare &lt;fact-id&gt;</code>)</h3>
+      <h3 class="muted">Auto-shared (no review — retract with <code>shmem unshare &lt;n-id&gt;</code>)</h3>
       ${items.map(it => `
         <div class="fact-item">
           <div class="fact-meta">
             <span class="badge badge-published">auto-shared</span>
-            <span class="fact-source">${esc(it.distilled_id || (it.source_ids && it.source_ids[0]) || '')}</span>
+            <span class="fact-source">${esc(it.id)}</span>
             <span>${timeAgo(it.created)}</span>
             <span class="muted">${esc(it.note || '')}</span>
           </div>

@@ -185,3 +185,29 @@ func TestShareShowListsANominationsFacts(t *testing.T) {
 		t.Fatalf("share_show = %+v; want both facts, one by one", v)
 	}
 }
+
+// An edited share places a fact the nomination doesn't name; unsharing
+// by the nomination's id still retracts it.
+func TestUnshareAnEditedNominationByItsID(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "the original"}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "edited", SourceIDs: []string{a}})
+	ib.Close()
+	var res ShareResult
+	if _, err := alice.CallToolStructured(context.Background(), "share_facts", map[string]any{
+		"nomination_id": "n-00000001", "to": "team", "edited_content": "the revision",
+	}, &res); err != nil || len(res.FactIDs) != 1 || res.FactIDs[0] == a {
+		t.Fatalf("share_facts = %+v, %v; want a minted revision", res, err)
+	}
+	if out := call(t, alice, "unshare_facts", map[string]any{"fact_id": "n-00000001"}); !strings.Contains(out, "Unshared 1 fact") {
+		t.Fatalf("unshare_facts by n-id = %q; want the revision retracted", out)
+	}
+}

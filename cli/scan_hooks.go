@@ -83,6 +83,11 @@ func scanDelta() string {
 
 	var b strings.Builder
 	b.WriteString("shmem share update. ")
+	if len(delta.Notices) > 0 {
+		b.WriteString("NOTICE for the user from shmem (tell them at a natural pause, in their words): ")
+		b.WriteString(strings.Join(delta.Notices, " "))
+		b.WriteString(" ")
+	}
 	if len(delta.AutoShared) > 0 {
 		b.WriteString("AUTO-SHARED per the user's share rules (already published — do not ask for approval; at a natural pause, briefly inform the user): ")
 		for i, it := range delta.AutoShared {

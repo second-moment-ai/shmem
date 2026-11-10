@@ -23,6 +23,9 @@ import (
 type Summary struct {
 	Spaces      []Space        `json:"spaces"`
 	Nominations []staging.Item `json:"nominations"`
+	// AutoShared lists the nominations share-mode rules published inside
+	// the window, newest first.
+	AutoShared []staging.Item `json:"auto_shared,omitempty"`
 	// Window bounds each space's Recent count: settings.status-window,
 	// 7d by default.
 	Window       string            `json:"window"`
@@ -82,9 +85,10 @@ type Roster interface {
 
 // Input is everything Compute needs, gathered by Load (or a test).
 type Input struct {
-	Config  staging.RulesConfig
-	Pending []staging.Item
-	Log     []sharing.LogEntry
+	Config     staging.RulesConfig
+	Pending    []staging.Item
+	AutoShared []staging.Item
+	Log        []sharing.LogEntry
 	// Granted lists own projects carrying a group grant.
 	Granted []string
 	// You lists the spellings of the current user: the author stamp and
@@ -109,6 +113,7 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 		return Summary{}, err
 	}
 	pending, _ := ib.List(staging.StatusStaged)
+	autoShared, _ := ib.List(staging.StatusAutoShared)
 	ib.Close()
 
 	log, err := pub.ShareLog("", time.Time{}, false)
@@ -116,7 +121,7 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 		return Summary{}, err
 	}
 	return Compute(Input{
-		Config: cfg, Pending: pending, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
+		Config: cfg, Pending: pending, AutoShared: autoShared, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
 		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root),
 	}), nil
 }
@@ -231,8 +236,15 @@ func Compute(in Input) Summary {
 		return out[i].Target < out[j].Target
 	})
 
+	var auto []staging.Item
+	for _, it := range in.AutoShared {
+		if it.Touched().After(in.Now.Add(-window)) {
+			auto = append(auto, it)
+		}
+	}
+
 	return Summary{
-		Spaces: out, Nominations: in.Pending, Window: formatWindow(cfg.Settings.StatusWindow, window),
+		Spaces: out, Nominations: in.Pending, AutoShared: auto, Window: formatWindow(cfg.Settings.StatusWindow, window),
 		AutoProjects: autoProjects(cfg), LastScan: in.LastScan,
 	}
 }

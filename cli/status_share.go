@@ -400,12 +400,14 @@ func newShareLogCmd() *cobra.Command {
 		Use:   "log",
 		Short: "History of shared facts (your spaces; --all adds private judgments)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var t time.Time
 			if since != "" {
-				if _, err := parseTimeArg(since); err != nil {
+				var err error
+				if t, err = parseTimeArg(since); err != nil {
 					return fmt.Errorf("invalid --since: %w", err)
 				}
 			}
-			return renderShareLog(cmd.Context(), project, since, all, asJSON)
+			return renderShareLog(cmd.Context(), project, t, all, asJSON)
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Only events from this shared project")
@@ -415,13 +417,15 @@ func newShareLogCmd() *cobra.Command {
 	return cmd
 }
 
-func renderShareLog(ctx context.Context, project, sinceArg string, all, asJSON bool) error {
+func renderShareLog(ctx context.Context, project string, since time.Time, all, asJSON bool) error {
 	args := map[string]any{}
 	if project != "" {
 		args["project"] = project
 	}
-	if sinceArg != "" {
-		args["since"] = sinceArg
+	if !since.IsZero() {
+		// Parsed here, so the server reads the user's time, not its own
+		// zone or its own (narrower) set of forms.
+		args["since"] = since.UTC().Format(time.RFC3339)
 	}
 	if all {
 		args["include_private"] = true
@@ -437,11 +441,6 @@ func renderShareLog(ctx context.Context, project, sinceArg string, all, asJSON b
 		return fmt.Errorf("unrecognized share_log response: %w", err)
 	}
 	rows := got.Log
-	var since time.Time
-	if sinceArg != "" {
-		since, _ = parseTimeArg(sinceArg)
-	}
-
 	if asJSON {
 		return json.NewEncoder(os.Stdout).Encode(rows)
 	}

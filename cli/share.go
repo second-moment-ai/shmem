@@ -345,39 +345,55 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 		return nil
 	}
 	fmt.Printf("Amending %s (retract-and-replace in %s)\n", f.amend, strings.Join(targets, ", "))
-	// Retract-and-replace one space at a time, continuing past failures:
-	// aborting midway would leave later spaces retracted with no
-	// replacement.
+	// Replace-then-retract one space at a time, continuing past failures:
+	// a space never goes without the fact, and a failure leaves at worst
+	// both copies visible. The first share mints the revision from the
+	// edited text; the rest share that fact.
 	ids, revision := []string{f.amend}, edited
 	var failures []string
 	for _, target := range targets {
-		if _, err := shareTool(ctx, "unshare_facts", map[string]any{"fact_id": f.amend, "from": target, "only_this": true}, nil); err != nil {
-			failures = append(failures, fmt.Sprintf("%s: retract failed: %v", target, shareErr(err)))
-			continue
-		}
 		args := map[string]any{"fact_ids": ids, "to": target}
 		if revision != "" {
 			args["edited_content"] = revision
 		}
 		var res shareResult
 		if _, err := shareTool(ctx, "share_facts", args, &res); err != nil {
-			failures = append(failures, fmt.Sprintf("%s: RETRACTED but re-share failed: %v", target, shareErr(err)))
+			failures = append(failures, fmt.Sprintf("%s: share of the revision failed, original left in place: %v", target, shareErr(err)))
 			continue
 		}
 		printShareResult(res)
 		if revision != "" && len(res.FactIDs) > 0 {
 			ids, revision = res.FactIDs, ""
 		}
-	}
-	if len(failures) > 0 {
-		hint := ""
-		if revision == "" {
-			hint = fmt.Sprintf("\n  finish with: shmem share %s --to <space>", ids[0])
+		if _, err := shareTool(ctx, "unshare_facts", map[string]any{"fact_id": f.amend, "from": target, "only_this": true}, nil); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: revision shared but retracting the original failed: %v — finish with: shmem unshare %s --from %s", target, shareErr(err), f.amend, target))
 		}
-		return fmt.Errorf("amend incomplete in %d of %d space(s):\n  %s%s",
-			len(failures), len(targets), strings.Join(failures, "\n  "), hint)
 	}
-	return nil
+	if len(failures) == 0 {
+		return nil
+	}
+	hint := ""
+	if revision == "" {
+		hint = fmt.Sprintf("\n  the revision is %s; share it to a space with: shmem share %s --to <space>", ids[0], ids[0])
+	} else if path, err := saveAmendDraft(edited); err == nil {
+		// Nothing minted the revision: keep the edit rather than lose it.
+		hint = "\n  your edit is saved in " + path
+	}
+	return fmt.Errorf("amend incomplete in %d of %d space(s):\n  %s%s",
+		len(failures), len(targets), strings.Join(failures, "\n  "), hint)
+}
+
+// saveAmendDraft keeps an amend's edited text when no share took it.
+func saveAmendDraft(content string) (string, error) {
+	f, err := os.CreateTemp(projects.GetShmemRoot(), "amend-*.md")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // newShareShowCmd implements `shmem share show <id>` — inspect one fact

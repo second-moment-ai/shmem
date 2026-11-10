@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -250,7 +249,16 @@ func fetchShareUpdates(ctx context.Context) error {
 	if !shareclient.FetchDue() {
 		return nil
 	}
-	if err := moveShareWorkspace(ctx, os.Stderr); err != nil && !serverKeepsNoRules(err) {
+	// Detached, with no terminal: what the move has to tell the user
+	// waits in the inbox for the hooks to deliver.
+	var notices strings.Builder
+	err := moveShareWorkspace(ctx, &notices)
+	for _, line := range strings.Split(notices.String(), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			shareclient.AddNotice(line)
+		}
+	}
+	if err != nil && !serverKeepsNoRules(err) {
 		return err
 	}
 	return shareclient.FetchUpdates(ctx, shareTool)
@@ -264,6 +272,14 @@ func newShareFetchUpdatesCmd() *cobra.Command {
 		Short:  "Fetch what the server's share scans produced into the local inbox (run by the Stop hook)",
 		Hidden: true,
 		Args:   cobra.NoArgs,
+		// Not requireShareServer: that moves the workspace with notices
+		// to stderr, which is /dev/null here. fetchShareUpdates moves it.
+		PersistentPreRunE: func(*cobra.Command, []string) error {
+			if !hostedEnabled() {
+				return staging.ErrNoServer
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 			defer cancel()

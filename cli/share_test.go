@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
@@ -142,5 +144,58 @@ func TestShareStatusSaysSharingIsOff(t *testing.T) {
 	})
 	if !strings.HasPrefix(out, "Sharing is off for your account") || !strings.Contains(out, "shmem share enable") {
 		t.Errorf("status = %q; want it to lead with sharing being off", out)
+	}
+}
+
+// An amend shares the revision before retracting the original, so a
+// failed share leaves the original standing and keeps the edit.
+func TestAmendKeepsTheOriginalWhenTheShareFails(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	script := writeExecutable(t, "#!/bin/sh\nprintf 'the revision\\n' > \"$1\"\n")
+	t.Setenv("SHMEM_EDITOR", script)
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "")
+	var calls []string
+	shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
+		calls = append(calls, tool)
+		switch tool {
+		case "share_show":
+			return `{"kind":"fact","id":"f1","content":"the original","placements":[{"project":"team"}]}`, nil
+		case "share_facts":
+			return "", errors.New("remotedb: share_facts returned error: server unavailable")
+		}
+		return "", nil
+	}
+	err := runShareAmend(context.Background(), &shareFlags{amend: "f1"})
+	if err == nil || !strings.Contains(err.Error(), "original left in place") {
+		t.Fatalf("amend = %v; want the failed share reported", err)
+	}
+	if slices.Contains(calls, "unshare_facts") {
+		t.Errorf("calls = %v; the original must stay shared when its revision didn't", calls)
+	}
+	i := strings.Index(err.Error(), "saved in ")
+	if i < 0 {
+		t.Fatalf("amend = %v; want where the edit was saved", err)
+	}
+	if data, rerr := os.ReadFile(strings.TrimSpace(err.Error()[i+len("saved in "):])); rerr != nil || !strings.Contains(string(data), "the revision") {
+		t.Errorf("saved edit = %q, %v", data, rerr)
+	}
+}
+
+func TestShareLogSendsTheParsedTime(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	var since string
+	shareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		since, _ = args["since"].(string)
+		return `{"log":[]}`, nil
+	}
+	cmd := NewRootCmd("test")
+	cmd.SetArgs([]string{"share", "log", "--since", "3 days"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := time.Parse(time.RFC3339, since)
+	if err != nil || time.Since(got) < 71*time.Hour || time.Since(got) > 73*time.Hour {
+		t.Errorf("since sent = %q; want three days ago, in RFC3339", since)
 	}
 }

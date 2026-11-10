@@ -13,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // Sharing surface: nominations awaiting a decision, actively-shared
@@ -83,9 +84,13 @@ func (s *Server) handleStaging(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []staging.Item{}
 	}
+	auto := st.AutoShared
+	if auto == nil {
+		auto = []staging.Item{}
+	}
 	writeJSON(w, map[string]any{
 		"items": items, "pending_count": len(items),
-		"auto_shared": []staging.Item{}, "rules": st.Rules, "auto_projects": st.AutoProjects,
+		"auto_shared": auto, "rules": st.Rules, "auto_projects": st.AutoProjects,
 	})
 }
 
@@ -109,20 +114,20 @@ func shareLog(r *http.Request, project string, private bool) ([]sharing.LogEntry
 // handleSpaceLog renders the audience-visible log of a space: its share
 // and unshare events, titles joined to the live facts by the server.
 func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
+	var st shareStatus
+	if err := shareCall(r, "share_status", nil, &st); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	space := r.URL.Query().Get("space")
-	held := 0
 	if space == "" {
 		// The frontend passes no space: the user's default target.
-		var st shareStatus
-		if err := shareCall(r, "share_status", nil, &st); err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
-			return
-		}
 		space = st.DefaultTarget
-		for _, sp := range st.Spaces {
-			if sp.Target == space {
-				held = sp.Shared
-			}
+	}
+	held := 0
+	for _, sp := range st.Spaces {
+		if sp.Target == space {
+			held = sp.Shared
 		}
 	}
 	log, err := shareLog(r, space, false)
@@ -185,9 +190,27 @@ func (s *Server) handleStagingDiscard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"discarded": req.ID})
 }
 
+// standing keeps the share events no later unshare in the same space
+// names. The log is newest first, so an unshare is seen before the share
+// it retracts.
+func standing(log []sharing.LogEntry) []sharing.LogEntry {
+	retracted := map[string]bool{}
+	var out []sharing.LogEntry
+	for _, e := range log {
+		key := e.Target + "\x00" + e.FactID
+		if e.Event == "unshare" {
+			retracted[key] = true
+			continue
+		}
+		if e.Event == "share" && !retracted[key] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // handleMemories lists the shares still standing (the /api/memories
-// route name is kept for the frontend; the unit is facts now): every
-// share event whose span head no later unshare in the same space names.
+// route name is kept for the frontend; the unit is facts now).
 func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	log, err := shareLog(r, "", false)
 	if err != nil {
@@ -203,22 +226,24 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		Title       string `json:"title"`
 		SourceCount int    `json:"source_count"`
 	}
-	// The log is newest first: an unshare is seen before the share it
-	// retracts.
-	retracted := map[string]bool{}
+	// Bodies join to the local copy of the fact (the log carries ids, not
+	// content); one this machine doesn't hold renders an empty body.
+	body := func(string) string { return "" }
+	if memDB, closeMemDB, err := s.openMemDB(); err == nil {
+		defer closeMemDB()
+		body = func(id string) string {
+			if f, err := memDB.Get(types.FactID(id)); err == nil && f != nil {
+				return f.Content
+			}
+			return ""
+		}
+	}
 	views := []sharedView{}
-	for _, e := range log {
-		key := e.Target + "\x00" + e.FactID
-		if e.Event == "unshare" {
-			retracted[key] = true
-			continue
-		}
-		if e.Event != "share" || retracted[key] {
-			continue
-		}
+	for _, e := range standing(log) {
 		views = append(views, sharedView{
 			ID: e.FactID, Created: e.When.Local().Format("2006-01-02 15:04"),
-			Status: "shared", Targets: e.Target, Title: e.Snippet, SourceCount: len(e.FactIDs),
+			Status: "shared", Targets: e.Target, Title: e.Snippet,
+			Body: body(e.FactID), SourceCount: len(e.FactIDs),
 		})
 	}
 	writeJSON(w, map[string]any{"memories": views})
@@ -242,12 +267,11 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 		SourceIDs []string          `json:"source_ids,omitempty"`
 		Refs      map[string]string `json:"refs,omitempty"`
 	}
-	active := r.URL.Query().Get("active") == "1"
+	if r.URL.Query().Get("active") == "1" {
+		log = standing(log)
+	}
 	entries := []entry{}
 	for _, e := range log {
-		if active && e.Event != "share" {
-			continue
-		}
 		action := e.Event
 		if action == "unshare" {
 			action = "revoke"

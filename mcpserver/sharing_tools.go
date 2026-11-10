@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -289,11 +290,15 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// path resolves by its id; the explicit fact_ids path resolves
 			// by the ORIGINAL source ids — not the minted id, which no
 			// nomination references — mirroring the CLI.
+			placed := ""
+			if len(res.FactIDs) > 0 {
+				placed = res.FactIDs[0]
+			}
 			if input.NominationID != "" {
-				staging.ResolveNomination(p.Root, input.NominationID)
+				staging.ResolveNomination(p.Root, input.NominationID, placed)
 			} else {
 				for _, id := range sourceIDs {
-					staging.ResolveNomination(p.Root, id, target)
+					staging.ResolveNomination(p.Root, id, placed, target)
 				}
 			}
 			note := ""
@@ -571,17 +576,26 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	)
 }
 
+// relayFetching is set while relayedNotice's background fetch runs.
+var relayFetching atomic.Bool
+
 // relayedNotice delivers, to a local agent with no hooks to deliver them,
-// what the server's sweeps produced: fetched into the local inbox at most
-// once a minute (see shareclient.FetchUpdates), on reads only.
+// what the server's sweeps produced, on reads only. It fetches into the
+// local inbox at most once a minute (see shareclient.FetchUpdates), in
+// the background so a read never waits on the server; what a fetch
+// brings is delivered by the next read. SHMEM_SCAN=off silences it, as
+// it does the hooks.
 func relayedNotice() string {
-	if !localSyncEnabled.Load() {
+	if !localSyncEnabled.Load() || os.Getenv("SHMEM_SCAN") == "off" {
 		return ""
 	}
-	if shareclient.FetchDue() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = shareclient.FetchUpdates(ctx, shareclient.Call)
-		cancel()
+	if shareclient.FetchDue() && relayFetching.CompareAndSwap(false, true) {
+		go func() {
+			defer relayFetching.Store(false)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = shareclient.FetchUpdates(ctx, shareclient.Call)
+		}()
 	}
 	in := shareclient.TakeInbox()
 	if in.Empty() {
@@ -598,7 +612,14 @@ func relayedNotice() string {
 		}
 		return out
 	}
-	return "\n\n" + shareUpdatesNotice(staging.Delta{AutoShared: toItems(in.AutoShared), Drafts: toItems(in.Drafts)})
+	var parts []string
+	if len(in.Notices) > 0 {
+		parts = append(parts, "[shmem: NOTICE for the user (tell them at a natural pause): "+strings.Join(in.Notices, " ")+"]")
+	}
+	if n := shareUpdatesNotice(staging.Delta{AutoShared: toItems(in.AutoShared), Drafts: toItems(in.Drafts)}); n != "" {
+		parts = append(parts, n)
+	}
+	return "\n\n" + strings.Join(parts, "\n")
 }
 
 // DistillResult is distill_facts' structured result.
@@ -809,7 +830,8 @@ func parseRelativeDays(s string) (time.Duration, error) {
 }
 
 // sharedFactOf names the fact a shared nomination placed, the one
-// unshare_facts retracts: its distilled fact, else the head of its span
+// unshare_facts retracts: as recorded, else (a share recorded before
+// placements were) its distilled fact, else the head of its span
 // (unsharing a span member retracts the span). "" while the nomination
 // hasn't been shared.
 func sharedFactOf(root, nominationID string) (string, error) {
@@ -825,6 +847,8 @@ func sharedFactOf(root, nominationID string) (string, error) {
 	switch {
 	case it.Status != staging.StatusShared && it.Status != staging.StatusAutoShared:
 		return "", nil
+	case it.PlacedID != "":
+		return it.PlacedID, nil
 	case it.DistilledID != "":
 		return it.DistilledID, nil
 	case len(it.SourceIDs) > 0:
