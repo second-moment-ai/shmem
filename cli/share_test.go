@@ -80,7 +80,7 @@ func TestShareUpdatesReachTheNextPrompt(t *testing.T) {
 	}
 	got := scanDelta()
 	if !strings.Contains(got, "AUTO-SHARED") || !strings.Contains(got, `"release notes" (n-1)`) ||
-		!strings.Contains(got, `"a gotcha" (n-2, span of 3 fact(s))`) {
+		!strings.Contains(got, `"a gotcha" (n-2, span of 3 fact(s))`) || !strings.Contains(got, "shmem unshare <n-id>") {
 		t.Fatalf("delta = %q", got)
 	}
 	if again := scanDelta(); again != "" {
@@ -127,5 +127,20 @@ func TestShareErrNamesAServerFromBeforeTheMove(t *testing.T) {
 	err := shareErr(errors.New("remotedb: share_status returned error: sharing is off on this machine (set SHMEM_SHARING=on in ~/.shmem/.env to enable it)"))
 	if err == nil || !strings.Contains(err.Error(), "needs upgrading") {
 		t.Errorf("shareErr = %v; want a pointer to upgrading the server", err)
+	}
+}
+
+func TestShareStatusSaysSharingIsOff(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	shareTool = func(context.Context, string, map[string]any, any) (string, error) {
+		return `{"spaces":[],"nominations":[],"window":"7d","sharing_off":true}`, nil
+	}
+	out := captureStdout(t, func() {
+		if err := renderShareStatus(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.HasPrefix(out, "Sharing is off for your account") || !strings.Contains(out, "shmem share enable") {
+		t.Errorf("status = %q; want it to lead with sharing being off", out)
 	}
 }

@@ -95,7 +95,7 @@ func scanDelta() string {
 			}
 			b.WriteString(")")
 		}
-		b.WriteString(". Review: `shmem share log`; pull back: `shmem unshare <fact-id>`. ")
+		b.WriteString(". Review: `shmem share log`; pull back: `shmem unshare <n-id>`. ")
 	}
 	if len(delta.Drafts) > 0 {
 		b.WriteString("NEW share NOMINATIONS are ready (nothing shared yet — nominations are safe): ")

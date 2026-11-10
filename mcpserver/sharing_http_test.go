@@ -52,8 +52,8 @@ func TestAccountSharingOverHTTP(t *testing.T) {
 	ctx := context.Background()
 
 	// Off until the account turns it on.
-	if _, err := alice.CallTool(ctx, "share_status", nil); err == nil || !strings.Contains(err.Error(), "set_sharing") {
-		t.Fatalf("share_status before opting in: err = %v, want a pointer to set_sharing", err)
+	if _, err := alice.CallTool(ctx, "scan_shares", nil); err == nil || !strings.Contains(err.Error(), "set_sharing") {
+		t.Fatalf("scan_shares before opting in: err = %v, want a pointer to set_sharing", err)
 	}
 	call(t, alice, "set_sharing", map[string]any{"enabled": true})
 
@@ -103,6 +103,18 @@ func TestAccountSharingOverHTTP(t *testing.T) {
 		t.Fatalf("bob's unshare of his fact in alice/team = %q", out)
 	}
 
+	// Turned off, sharing shares nothing new, but alice still sees and
+	// retracts what she shared.
+	call(t, alice, "set_sharing", map[string]any{"enabled": false})
+	if _, err := alice.CallTool(ctx, "share_facts", map[string]any{"fact_ids": []string{id}, "to": "team"}); err == nil {
+		t.Fatal("share_facts with sharing off: want a refusal")
+	}
+	if out := call(t, alice, "share_status", nil); !strings.Contains(out, `"sharing_off": true`) {
+		t.Fatalf("share_status with sharing off = %q; want sharing_off", out)
+	}
+	if out := call(t, alice, "share_log", nil); !strings.Contains(out, id) {
+		t.Fatalf("share_log with sharing off = %q; want the share", out)
+	}
 	out = call(t, alice, "unshare_facts", map[string]any{"fact_id": id})
 	if !strings.Contains(out, "Unshared 1 fact") {
 		t.Fatalf("unshare_facts = %q", out)

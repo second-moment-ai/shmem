@@ -40,9 +40,14 @@ func renderShareStatus(ctx context.Context, asJSON bool) error {
 		// A nomination keeps the target aimed at scan time, so a rule
 		// fix does not heal it; the server names the unknown aims.
 		TargetWarnings []string `json:"target_warnings"`
+		SharingOff     bool     `json:"sharing_off"`
 	}
 	if err := json.Unmarshal([]byte(out), &view); err != nil {
 		return fmt.Errorf("unrecognized share_status response: %w", err)
+	}
+	if view.SharingOff {
+		fmt.Println("Sharing is off for your account: nothing new is nominated or shared. Turn it on with: shmem share enable")
+		fmt.Println()
 	}
 	printShareStatus(os.Stdout, view.Summary, time.Now(), nil)
 	for _, w := range view.TargetWarnings {

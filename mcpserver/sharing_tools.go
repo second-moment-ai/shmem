@@ -74,7 +74,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				msg = "Sharing is already " + state + " for your account, as you set it; left unchanged."
 			case !res.Enabled:
-				msg = "Sharing is off for your account. Nothing already shared was retracted; unshare_facts still works after you turn it back on."
+				msg = "Sharing is off for your account. Nothing already shared was retracted, and unshare_facts still pulls it back."
 			}
 			return structured(msg, res)
 		},
@@ -317,7 +317,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"target_warnings lists share targets the remote doesn't know (a staged nomination's aim, or a configured rule target) — sharing at those will fail; surface them to the user with the suggested spelling.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -342,6 +342,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if w := targetWarnings(ws.Pub, sum.Nominations, cfg); len(w) > 0 {
 				status["target_warnings"] = w
 			}
+			if !staging.AccountSharingEnabled(ws.Root()) {
+				status["sharing_off"] = true
+			}
 			out, _ := json.MarshalIndent(status, "", "  ")
 			return text(string(out))
 		},
@@ -357,7 +360,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			NominationID string `json:"nomination_id"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -382,7 +385,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Since          string `json:"since,omitempty"`
 			IncludePrivate bool   `json:"include_private,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -419,7 +422,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Offset int    `json:"offset,omitempty"`
 			Limit  int    `json:"limit,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -495,7 +498,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			From     string `json:"from,omitempty"`
 			OnlyThis bool   `json:"only_this,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}

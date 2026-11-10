@@ -63,8 +63,8 @@ func TestLocalSharingToolsRelayToTheRemote(t *testing.T) {
 	}
 	defer EnableLocalSync()()
 
-	if out, isErr := localCall(t, cs, "share_status", nil); !isErr || !strings.Contains(out, "set_sharing") {
-		t.Fatalf("share_status before opting in = %q; want the account's opt-in error from the server", out)
+	if out, isErr := localCall(t, cs, "scan_shares", nil); !isErr || !strings.Contains(out, "set_sharing") {
+		t.Fatalf("scan_shares before opting in = %q; want the account's opt-in error from the server", out)
 	}
 	if _, isErr := localCall(t, cs, "set_sharing", map[string]any{"enabled": true}); isErr {
 		t.Fatal("set_sharing should reach the server")
