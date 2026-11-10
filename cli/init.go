@@ -426,7 +426,7 @@ func sanitizeProjectName(name string) string {
 // --- Embedded file contents ---
 
 const claudeMDSnippet = `## Memory (shmem)
-<!-- shmem-memory-snippet: v6-mcp -->
+<!-- shmem-memory-snippet: v7-mcp -->
 
 This project uses shmem for cross-session memory. Hooks save the conversation
 automatically — never call ` + "`" + `add_memory` + "`" + ` unless the user explicitly says "remember this".
@@ -463,6 +463,15 @@ retrieval rather than ` + "`" + `shmem ask` + "`" + ` via Bash: the CLI binary i
 sandboxed environments (Cowork, containers, hosted deployments). Only if the
 shmem MCP tools aren't loaded in this session, fall back to the shell:
 ` + "`" + `shmem ask "<the question>"` + "`" + ` for an answer, ` + "`" + `shmem query "<keywords>"` + "`" + ` for raw facts.
+
+### Usage reporting
+
+shmem's anonymous usage reporting is off unless the user turns it on. When an
+` + "`" + `ask_memory` + "`" + ` result ends with ` + "`" + `(usage reporting: not yet asked)` + "`" + `, end that reply
+to the user with one short question: would they like to turn it on to help
+improve shmem? It sends a daily count of facts and reads and the model used,
+never content or identity. Call ` + "`" + `set_telemetry` + "`" + ` with their answer; only an
+explicit yes turns it on. It is asked once.
 
 ### Sharing with a team (optional, off by default)
 

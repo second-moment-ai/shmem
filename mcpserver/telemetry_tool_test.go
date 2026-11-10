@@ -51,11 +51,11 @@ func TestAskMemoryOffersUsageReportingOnce(t *testing.T) {
 
 	callText(t, cs, "add_memory", map[string]any{"content": "The burst clamp broke because the limiter reset on deploy.", "source": "user"})
 	first := callText(t, cs, "ask_memory", map[string]any{"question": "what broke the burst clamp?"})
-	if !strings.Contains(first, "set_telemetry") {
+	if !strings.Contains(first, telemetryOfferNote) {
 		t.Fatalf("first answer has no usage-reporting note:\n%s", first)
 	}
 	second := callText(t, cs, "ask_memory", map[string]any{"question": "what broke the burst clamp?"})
-	if strings.Contains(second, "set_telemetry") {
+	if strings.Contains(second, telemetryOfferNote) {
 		t.Fatalf("second answer repeats the note:\n%s", second)
 	}
 

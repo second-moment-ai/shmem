@@ -8,13 +8,12 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
-// telemetryOfferNote rides on one ask_memory answer per machine, asking
-// the agent to put the usage-reporting question to its user.
-const telemetryOfferNote = "(shmem note, shown once: shmem can send anonymous usage statistics — " +
-	"once a day, how many facts the user has, how often they read them, and which model answers; " +
-	"never their content, questions, or anything identifying them. It stays off unless the user turns it on. " +
-	"After answering, ask the user once, briefly, whether they'd like to turn it on to help improve shmem, " +
-	"and call set_telemetry with their answer. Only an explicit yes turns it on; never decide for them.)"
+// telemetryOfferNote rides on one ask_memory answer per machine. The
+// instruction it triggers lives in the recall note install writes to the
+// agent's user instructions (CLAUDE.md, AGENTS.md, GEMINI.md), because
+// agents rightly treat instructions inside a tool result as data; the
+// result only carries the marker that note looks for.
+const telemetryOfferNote = "(usage reporting: not yet asked)"
 
 // registerSetTelemetry adds the tool that records the user's answer to
 // the usage-reporting question. Only a local server registers it: the
