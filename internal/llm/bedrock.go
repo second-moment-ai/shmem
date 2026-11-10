@@ -16,8 +16,34 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 )
 
+// bedrockProfilePrefixes are the cross-region inference-profile prefixes a
+// Bedrock model id can carry.
+var bedrockProfilePrefixes = []string{"global.", "us.", "eu.", "apac.", "jp.", "au."}
+
 // defaultBedrockModel returns the Bedrock model ID used when SHMEM_QA_MODEL /
-// SHMEM_LLM_MODEL is unset, chosen for the given AWS region.
+// SHMEM_LLM_MODEL is unset, chosen for the given AWS region: Claude Haiku 5.5
+// through the inference profile for the region's geography (us, eu, jp, au),
+// or the global profile where there is none. AWS sets access to Haiku 5.5
+// per account, so NewBedrockLLM pairs it with fallbackBedrockModel, the
+// Haiku 4.5 profile every Bedrock customer can use.
+func defaultBedrockModel(region string) string {
+	const base = "anthropic.claude-haiku-5-5"
+	switch {
+	case strings.HasPrefix(region, "us-"), region == "ca-central-1":
+		return "us." + base
+	case strings.HasPrefix(region, "eu-"):
+		return "eu." + base
+	case region == "ap-northeast-1", region == "ap-northeast-3":
+		return "jp." + base
+	case region == "ap-southeast-2", region == "ap-southeast-4":
+		return "au." + base
+	default:
+		return "global." + base
+	}
+}
+
+// fallbackBedrockModel returns the Haiku 4.5 inference profile for the
+// region, used when the account can't invoke defaultBedrockModel.
 //
 // Current Anthropic models on Bedrock are published as cross-region inference
 // profiles, NOT on-demand foundation models — so the bare foundation-model ID
@@ -27,7 +53,7 @@ import (
 // which prefixes the model ID with `us.` / `eu.` / `apac.`. We pick the prefix
 // from the region so the default works out of the box in each partition; users
 // in other partitions (or wanting a different model) override via SHMEM_QA_MODEL.
-func defaultBedrockModel(region string) string {
+func fallbackBedrockModel(region string) string {
 	const base = "anthropic.claude-haiku-4-5-20251001-v1:0"
 	switch {
 	case strings.HasPrefix(region, "eu-"):
@@ -86,8 +112,10 @@ func NewBedrockLLM(model string, maxTokens int, region string) (*AnthropicLLM, e
 
 	// Resolve the default model only now that the region is known — the valid
 	// inference-profile prefix depends on the region partition. See defaultBedrockModel.
+	fallback := ""
 	if model == "" {
 		model = defaultBedrockModel(awsCfg.Region)
+		fallback = fallbackBedrockModel(awsCfg.Region)
 	}
 
 	client := anthropic.NewClient(
@@ -101,6 +129,8 @@ func NewBedrockLLM(model string, maxTokens int, region string) (*AnthropicLLM, e
 		MaxRetries: 3,
 		Provider:   "bedrock",
 		client:     client,
+
+		fallbackModel: fallback,
 	}
 	a.BaseLLM = BaseLLM{
 		Call:             a.call,

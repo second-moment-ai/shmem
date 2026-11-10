@@ -113,13 +113,24 @@ func TestStdioServerRestartsForSettings(t *testing.T) {
 	if err := os.WriteFile(envFile, []byte("SHMEM_DEFAULT_PROJECT=bravo-2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := project(3); !strings.Contains(got, "bravo-2") {
-		t.Fatalf("after the change: %q, want project bravo-2", got)
+	// The server restarts only once it is idle, so a request that arrives
+	// while startup's background work is still running is answered by the
+	// old process. Ask until the new setting shows, as a client would.
+	id := 3
+	for deadline := time.Now().Add(20 * time.Second); ; id++ {
+		got := project(id)
+		if strings.Contains(got, "bravo-2") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the change: %q, want project bravo-2\nstderr:\n%s", got, stderr.String())
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	if log := stderr.String(); !strings.Contains(log, ".env changed; restarting in place") {
 		t.Errorf("stderr lacks the restart:\n%s", log)
 	}
-	project(4) // nothing changed since: no further restart
+	project(id + 1) // nothing changed since: no further restart
 	if log := stderr.String(); strings.Count(log, "Starting shmem MCP server") != 2 {
 		t.Errorf("want exactly one restart:\n%s", log)
 	}

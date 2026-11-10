@@ -23,13 +23,16 @@ func TestNewBedrockLLM_DefaultModelAndRegion(t *testing.T) {
 	// Default model is region-aware: current Anthropic models on Bedrock are
 	// invocable only via a region-partition inference profile, so the default
 	// must carry the matching prefix or invoke fails with a 400.
-	cases := map[string]string{
-		"us-east-1":      "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-		"us-west-2":      "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-		"eu-west-1":      "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
-		"ap-northeast-1": "apac.anthropic.claude-haiku-4-5-20251001-v1:0",
+	cases := map[string][2]string{
+		"us-east-1":      {"us.anthropic.claude-haiku-5-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"},
+		"us-west-2":      {"us.anthropic.claude-haiku-5-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"},
+		"eu-west-1":      {"eu.anthropic.claude-haiku-5-5", "eu.anthropic.claude-haiku-4-5-20251001-v1:0"},
+		"ap-northeast-1": {"jp.anthropic.claude-haiku-5-5", "apac.anthropic.claude-haiku-4-5-20251001-v1:0"},
+		"ap-southeast-2": {"au.anthropic.claude-haiku-5-5", "apac.anthropic.claude-haiku-4-5-20251001-v1:0"},
+		"sa-east-1":      {"global.anthropic.claude-haiku-5-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"},
 	}
-	for region, want := range cases {
+	for region, models := range cases {
+		want, wantFallback := models[0], models[1]
 		t.Run(region, func(t *testing.T) {
 			a, err := NewBedrockLLM("", 0, region)
 			if err != nil {
@@ -37,6 +40,9 @@ func TestNewBedrockLLM_DefaultModelAndRegion(t *testing.T) {
 			}
 			if a.Model != want {
 				t.Errorf("Model = %q, want %q", a.Model, want)
+			}
+			if a.fallbackModel != wantFallback {
+				t.Errorf("fallbackModel = %q, want %q", a.fallbackModel, wantFallback)
 			}
 			if a.MaxTokens != 512 {
 				t.Errorf("MaxTokens = %d, want 512", a.MaxTokens)
@@ -55,6 +61,9 @@ func TestNewBedrockLLM_ModelOverridePreserved(t *testing.T) {
 	}
 	if a.Model != "us.anthropic.claude-opus-4-8" {
 		t.Errorf("Model = %q, want the override", a.Model)
+	}
+	if a.fallbackModel != "" {
+		t.Errorf("fallbackModel = %q; a model the user chose must not be swapped out", a.fallbackModel)
 	}
 	if a.MaxTokens != 4096 {
 		t.Errorf("MaxTokens = %d, want 4096", a.MaxTokens)
