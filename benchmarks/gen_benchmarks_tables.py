@@ -14,18 +14,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from study_plot_config import PRICING, PROVIDER, RESULTS_DIR  # noqa: E402
+from study_plot_config import PRICING, PROVIDER, RESULT_SETS, load_result  # noqa: E402
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-RESULTS = os.path.join(SCRIPT_DIR, RESULTS_DIR)
-LATENCY_SAMPLE = os.path.join(SCRIPT_DIR, "results/study_2026_09_latency")
 
 DISPLAY = {
     "claude-opus-5": "Claude Opus 5", "claude-fable-5-1": "Claude Fable 5.1",
     "claude-opus-4-8": "Claude Opus 4.8", "claude-opus-4-5": "Claude Opus 4.5",
     "claude-sonnet-5": "Claude Sonnet 5", "claude-sonnet-4-6": "Claude Sonnet 4.6",
     "claude-fable-5": "Claude Fable 5", "claude-haiku-4-5": "Claude Haiku 4.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
     "gpt-6-astra": "GPT-6 Astra", "gpt-5.6-sol": "GPT-5.6 Sol",
+    "gpt-6.1-terra": "GPT-6.1 Terra", "gpt-5.6-terra": "GPT-5.6 Terra",
+    "gpt-6-luna": "GPT-6 Luna", "gpt-5.6-luna": "GPT-5.6 Luna",
     "gemini-3.8-flash": "Gemini 3.8 Flash", "gemini-3.1-pro": "Gemini 3.1 Pro",
     "kimi-k3": "Kimi K3", "inkling": "Inkling", "inkling-small": "Inkling Small",
     "glm-5.3": "GLM-5.3", "glm-5.3-flash": "GLM-5.3 Flash", "glm-5.2": "GLM-5.2",
@@ -54,23 +55,12 @@ TYPE_HEAD = ["Temporal", "Multi-session", "Knowledge update",
 def load():
     out = []
     for name in PRICING:
-        path = os.path.join(RESULTS, "%s.json" % name)
-        if not os.path.exists(path):
+        r = load_result(SCRIPT_DIR, name)
+        if r is None:
+            print("  (skipping %s: no complete n=500 run)" % name, file=sys.stderr)
             continue
-        d = json.load(open(path))
-        pq = d.get("per_question") or []
-        if len(pq) < 500:
-            print("  (skipping %s: only %d/500 questions)" % (name, len(pq)),
-                  file=sys.stderr)
-            continue
-        lat = [q["qa_latency_ms"] for q in pq if q.get("qa_latency_ms")]
-        sampled = False
-        if not lat:
-            sp = os.path.join(LATENCY_SAMPLE, "%s.json" % name)
-            if os.path.exists(sp):
-                lat = [q["qa_latency_ms"] for q in json.load(open(sp))["per_question"]
-                       if q.get("qa_latency_ms")]
-                sampled = True
+        pq = r["data"]["per_question"]
+        lat, sampled = r["latencies_ms"], r["sampled"]
         by_type = {}
         for t in TYPE_ORDER:
             rows = [q for q in pq if q["question_type"] == t]
@@ -96,7 +86,7 @@ def load():
 def main():
     models = load()
     if not models:
-        sys.exit("no complete (n=500) model results under %s" % RESULTS)
+        sys.exit("no complete (n=500) model results under %s" % [d for d, _ in RESULT_SETS])
 
     print("### Leaderboard (%d models)\n" % len(models))
     print("| Model | Accuracy | Avg latency | Input $/Mt | Provider |")
