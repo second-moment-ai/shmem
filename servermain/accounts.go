@@ -133,19 +133,27 @@ func listAccounts(w io.Writer, root string) error {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	// The SIGN-IN column is about sign-in only. A keys.json account's
+	// keys work whatever it says, so a bind hint is phrased as a step
+	// to take before sign-in, not as a fault (a key-only server shows
+	// one on every row).
+	unbound := false
 	for _, id := range ids {
 		var state string
 		switch {
 		case bound[id] != "":
 			state = bound[id]
 		case folded[accountdb.NormalizeEmail(id)] > 1:
-			state = "needs bind (ids differ only in case)"
+			state = "bind before sign-in (ids differ only in case)"
 		case !keys[id].explicit:
-			state = "needs bind (no root in keys.json)"
+			state = "bind before sign-in (no root in keys.json)"
 		case strings.Contains(id, "@"):
 			state = "on first sign-in as " + accountdb.NormalizeEmail(id)
 		default:
-			state = "needs bind (id isn't an email)"
+			state = "bind before sign-in (id isn't an email)"
+		}
+		if strings.HasPrefix(state, "bind before") {
+			unbound = true
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", id, state, keys[id].root)
 	}
@@ -154,7 +162,13 @@ func listAccounts(w io.Writer, root string) error {
 			fmt.Fprintf(tw, "%s\t%s\t%s\n", a.User, a.Email, a.Root)
 		}
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if unbound {
+		fmt.Fprintln(w, "\nkeys.json keys work as they are. \"bind before sign-in\" matters only if you turn on\nsign-in (SHMEM_OAUTH_ISSUER): see `shmem-mcp accounts bind`.")
+	}
+	return nil
 }
 
 // shmemRoot is the server root: SHMEM_ROOT, else ~/.shmem.

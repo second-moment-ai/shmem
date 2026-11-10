@@ -25,7 +25,7 @@ from matplotlib.lines import Line2D
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from study_plot_config import (  # noqa: E402
     PRICING, PROVIDER, PROVIDER_COLORS, PROVIDER_LABELS,
-    RESULTS_DIR, get_color, pareto_frontier,
+    RESULTS_DIR, get_color, load_result, pareto_frontier,
 )
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -35,42 +35,31 @@ RESULTS = os.path.join(SCRIPT_DIR, RESULTS_DIR)
 # no per-call timing — so their latency comes from a synchronous re-run over a
 # 101-question stratified sample, at the same concurrency=6 as every sync model
 # in the main run. Accuracy always comes from the full n=500 sweep; only
-# latency is sampled, and only for these. Empty dir => no latency chart for
-# them, rather than a silently wrong one.
-LATENCY_SAMPLE_DIR = os.path.join(SCRIPT_DIR, "results/study_2026_09_latency")
+# latency is sampled, and only for these. A model with no publishable timing
+# appears on the cost chart and is left off the latency charts, rather than
+# plotted at a wrong latency (see load_result).
 
 
 def load_models():
-    """One record per model: accuracy from the full sweep, latency from
-    whichever run actually timed it."""
+    """One record per model: accuracy from its newest full run, latency from
+    whichever run timed it (None when none did)."""
     out = []
     for name in sorted(PRICING):
-        main = os.path.join(RESULTS, "%s.json" % name)
-        if not os.path.exists(main):
-            print("  skip %s (no results)" % name)
+        r = load_result(SCRIPT_DIR, name)
+        if r is None:
+            print("  skip %s (no complete run)" % name)
             continue
-        with open(main) as f:
-            data = json.load(f)
-        answered = [q for q in data.get("per_question", []) if q.get("question_id")]
-        # A partial model is not plottable next to complete ones: its accuracy
-        # is measured over a different, non-stratified subset of the question
-        # set. Same n=500 bar the table generator applies.
-        if len(answered) < 500:
-            print("  skip %s (only %d/500 questions)" % (name, len(answered)))
+        accuracy = r["data"]["overall_accuracy"] * 100
+        sampled = r["sampled"]
+        if not r["latencies_ms"]:
+            print("  %s: no publishable latency; cost chart only" % name)
+            out.append({
+                "name": name, "accuracy": accuracy, "cost": PRICING[name],
+                "latency": None, "p90": None, "color": get_color(name),
+                "provider": PROVIDER[name], "sampled": False, "n": 0,
+            })
             continue
-        pq = [q for q in answered if q.get("qa_latency_ms")]
-        accuracy = data["overall_accuracy"] * 100
-
-        sample = os.path.join(LATENCY_SAMPLE_DIR, "%s.json" % name)
-        sampled = False
-        if not pq and os.path.exists(sample):
-            with open(sample) as f:
-                pq = [q for q in json.load(f).get("per_question", [])
-                      if q.get("qa_latency_ms")]
-            sampled = True
-        if not pq:
-            print("  skip %s (no latency data)" % name)
-            continue
+        pq = [{"qa_latency_ms": v} for v in r["latencies_ms"]]
 
         lat = sorted(q["qa_latency_ms"] / 1000 for q in pq)
         out.append({
@@ -236,10 +225,12 @@ def main():
     # could not be placed at all. A reader comparing 3s against 6s cannot do it
     # on an axis scaled for 70s.
     lat_ticks = [2, 3, 5, 10, 20, 30, 50, 80]
-    render(models, "latency", "Average QA latency (s, log scale)",
+    timed = [m for m in models if m["latency"] is not None]
+    sub = "500 questions · 50 max facts · Claude Sonnet 5 judge · %d models" % len(timed)
+    render(timed, "latency", "Average QA latency (s, log scale)",
            "LongMemEval: accuracy vs average latency\n" + sub,
            "efficient_frontier", logx=True, xticks=lat_ticks)
-    render(models, "p90", "p90 QA latency (s, log scale)",
+    render(timed, "p90", "p90 QA latency (s, log scale)",
            "LongMemEval: accuracy vs p90 latency\n" + sub,
            "efficient_frontier_p90", logx=True, xticks=lat_ticks)
 

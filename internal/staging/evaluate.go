@@ -153,14 +153,37 @@ func formatNumberedFacts(facts []types.Fact) string {
 // parseNominations tolerantly extracts the JSON array from model output
 // (some models wrap JSON in fences or prose despite instructions).
 func parseNominations(out string) ([]Nomination, error) {
-	start := strings.Index(out, "[")
-	end := strings.LastIndex(out, "]")
-	if start < 0 || end <= start {
-		return nil, fmt.Errorf("no JSON array found")
+	// Prose around the answer may cite facts as [N] or echo "[]", so
+	// slicing from the first "[" to the last "]" doesn't find it. Decode
+	// one JSON value from each "[" in turn: a non-empty array of
+	// nominations is the answer. An answer-shaped array ("[{") that
+	// doesn't decode fails the scan, so it is retried rather than its
+	// facts skipped, even if an empty array appears elsewhere; a "[]"
+	// counts only when nothing else could be the answer.
+	var answerErr error
+	empty := false
+	for i := strings.Index(out, "["); i >= 0; {
+		var noms []Nomination
+		err := json.NewDecoder(strings.NewReader(out[i:])).Decode(&noms)
+		switch {
+		case err == nil && len(noms) > 0:
+			return noms, nil
+		case err == nil:
+			empty = true
+		case answerErr == nil && strings.HasPrefix(strings.TrimLeft(out[i+1:], " \t\r\n"), "{"):
+			answerErr = err
+		}
+		next := strings.Index(out[i+1:], "[")
+		if next < 0 {
+			break
+		}
+		i += next + 1
 	}
-	var noms []Nomination
-	if err := json.Unmarshal([]byte(out[start:end+1]), &noms); err != nil {
-		return nil, err
+	switch {
+	case answerErr != nil:
+		return nil, answerErr
+	case empty:
+		return nil, nil
 	}
-	return noms, nil
+	return nil, fmt.Errorf("no JSON array found")
 }

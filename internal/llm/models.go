@@ -19,12 +19,22 @@ package llm
 // default at comparable cost, bump it here and note the new baseline in
 // memory/MEMORY.md. Keep at least one full benchmark run on the new
 // default before merging.
+//
+// TestDefaultModelsAreCurrent (freshness_test.go) runs monthly in CI
+// (model-freshness.yml) and fails when a provider serves a newer model in
+// a default's family, so a stale default shows up as a failing job.
 const (
-	// Anthropic. Haiku 4.5 is the cheapest first-class Claude model and
-	// hits 85% on LongMemEval — strong enough as a default for both
-	// routing and QA. Bump to a sonnet/opus tier only if the user opts
-	// in via SHMEM_QA_MODEL.
-	DefaultAnthropicModel = "claude-haiku-4-5-20251001"
+	// Anthropic. Haiku is the cheapest first-class Claude tier and strong
+	// enough as a default for both routing and QA. Bump to a sonnet/opus
+	// tier only if the user opts in via SHMEM_QA_MODEL.
+	//
+	// LongMemEval oracle, 500 questions, max_facts=50, claude-sonnet-5
+	// judge (2026-11-09), all three in the same pass:
+	//
+	//	claude-sonnet-5-5   95.8%   multi-session 95.5%
+	//	claude-haiku-5-5    95.2%   multi-session 89.5%
+	//	claude-haiku-4-5    90.2%   multi-session 87.2%   ← the previous default
+	DefaultAnthropicModel = "claude-haiku-5-5"
 
 	// OpenAI. The GPT-5.6 family (sol / terra / luna) is the current
 	// lineup; the 4o and 4.1 lines it replaced are on the retirement
@@ -67,18 +77,36 @@ const (
 	// Do NOT read these against the published leaderboard: that run
 	// predates the 2026-07-31 judge max_tokens 512→1024 fix, which was
 	// dropping ~18% of verdicts. Same-judge comparisons only.
+	//
+	// The next generation was benchmarked and not adopted (oracle, same
+	// judge, 2026-11-09, all four in one pass):
+	//
+	//	gpt-5.6-terra   94.2%   multi-session 90.2%
+	//	gpt-6.1-terra   92.2%   multi-session 84.2%
+	//	gpt-6-luna      94.0%   multi-session 88.0%
+	//	gpt-5.6-luna    93.4%   multi-session 88.0%
+	//
+	// 6.1-terra is worse at QA. 6-luna is within judge noise of 5.6-luna,
+	// and routing prompts are too short for the difference to show. Both
+	// are listed in benchmarkedNotAdopted below so the freshness check
+	// stops flagging them.
 	DefaultOpenAIModel        = "gpt-5.6-terra"
 	DefaultOpenAIRoutingModel = "gpt-5.6-luna"
 
 	// Google. Flash beats Pro on most QA categories and is ~10× cheaper.
 	// Default to Flash; users with a strong reason can pin Pro via
-	// SHMEM_QA_MODEL.
-	DefaultGeminiModel = "gemini-2.5-flash"
+	// SHMEM_QA_MODEL. Google stopped serving gemini-2.5-flash to new API
+	// keys (a 404 saying so), while still listing it in the models
+	// catalog.
+	//
+	// LongMemEval oracle, same judge and pass as the Anthropic numbers
+	// above: gemini-3.8-flash 93.6%, multi-session 91.0%.
+	DefaultGeminiModel = "gemini-3.8-flash"
 
 	// OpenRouter. Defaults to the Gemini-Flash route since most users
 	// reach for OpenRouter as a billing aggregator rather than a model
 	// choice. The "google/" prefix is OpenRouter's namespacing.
-	DefaultOpenRouterModel = "google/gemini-2.5-flash"
+	DefaultOpenRouterModel = "google/gemini-3.8-flash"
 
 	// Ollama. qwen2.5:1.5b is small enough to run on a laptop and
 	// adequate for routing decisions. Bumping this to a 7B model
@@ -92,11 +120,23 @@ const (
 	DefaultOllamaBaseURL = "http://localhost:11434"
 )
 
+// benchmarkedNotAdopted maps a default to newer models in its family that
+// were benchmarked against it and not adopted, so TestDefaultModelsAreCurrent
+// doesn't keep flagging them. Record the numbers next to the default.
+var benchmarkedNotAdopted = map[string][]string{
+	DefaultOpenAIModel:        {"gpt-6.1-terra"},
+	DefaultOpenAIRoutingModel: {"gpt-6-luna"},
+}
+
 // MaxTokens defaults for the two LLM roles. The routing LLM runs short
 // structured prompts (classify / extract / score) where 512 output
-// tokens is more than enough. The QA LLM runs synthesis prompts that
-// occasionally produce paragraph-length answers, so it gets headroom.
+// tokens is more than enough. The QA LLM writes ask answers, and a
+// broad question over many facts ("the story of X since June") runs
+// long: at 2048 such answers stopped mid-sentence around 7,500
+// characters. Providers bill generated tokens, not the limit, so the
+// headroom costs nothing on short answers. SHMEM_QA_MAX_TOKENS
+// overrides it, e.g. for a local server whose context cannot fit it.
 const (
 	DefaultRoutingMaxTokens = 512
-	DefaultQAMaxTokens      = 2048
+	DefaultQAMaxTokens      = 8192
 )
