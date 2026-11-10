@@ -556,7 +556,7 @@ Facts:   247
 Sources: llm=98, user=142, tool=7
 Last:    2026-02-28 14:30 (5h ago)
 WAW:     3/4 active weeks (last 28 days)
-QA LLM:  anthropic/claude-haiku-4-5-20251001 (OK — provider serves this model)
+QA LLM:  anthropic/claude-haiku-5-5 (OK — provider serves this model)
 Config:  /Users/you/.shmem/.env
 
 Setup: OK — CLI mode (hooks configured, no MCP server)
@@ -992,9 +992,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_PROVIDER` | Provider for **both** roles — QA synthesis and routing. The simplest way to configure shmem: one choice, both jobs. A role-specific variable below overrides it for that role. | auto-detect |
 | `SHMEM_MODEL` | Model for **both** roles. Overridden per role by `SHMEM_QA_MODEL` / `SHMEM_LLM_MODEL`. | provider default |
 | `SHMEM_LLM_PROVIDER` | Routing/summarization provider: `ollama`, `anthropic`, `bedrock`, `vertex`, `openai`, `gemini`, `openrouter`, or `mock` | `ollama` |
-| `SHMEM_LLM_MODEL` | Routing model | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
+| `SHMEM_LLM_MODEL` | Routing model | `qwen2.5:1.5b` (ollama), `claude-haiku-5-5` (anthropic), `gpt-5.6-luna` (openai), `gemini-3.8-flash` (gemini) |
 | `SHMEM_QA_PROVIDER` | Provider for `ask_memory` synthesis. If unset, falls back to `SHMEM_LLM_PROVIDER`, then auto-detects from available API keys (anthropic > openai > gemini > openrouter), then `ollama`. `shmem init` writes this on first run so the resolved value is visible at the `.env` layer rather than only at runtime. | auto-detect |
-| `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`, or the `eu.`/`apac.` prefix in those partitions) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 4.5 profile for your region. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
+| `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-5-5`, or the `eu.`/`jp.`/`au.`/`global.` prefix) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 5.5 profile for your region; if your AWS account has no access to Haiku 5.5, shmem says so once and uses the Haiku 4.5 profile instead. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
 | `SHMEM_SCAN_PROVIDER` | Provider for share scans and distillation (the share-rules evaluation behind nominations, and on a server the background scans it runs for every account with sharing on). If unset, the QA provider. | QA provider |
 | `SHMEM_SCAN_MODEL` | Model for share scans and distillation, e.g. a cheaper model for a server's background scans. If unset, the QA model; when `SHMEM_SCAN_PROVIDER` names a different provider than QA, that provider's default instead. | QA model |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |

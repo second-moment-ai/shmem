@@ -356,6 +356,16 @@ func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResu
 	return results
 }
 
+// requireAnswers fails the run when every question was dropped, so a
+// model that answers nothing (retired, wrong id, bad key) can't pass with
+// an accuracy of 0/0.
+func requireAnswers(t *testing.T, name string, results []StudyQuestionResult) {
+	t.Helper()
+	if len(results) == 0 {
+		t.Errorf("%s: no question was answered; see the dropped-question errors above", name)
+	}
+}
+
 // --- Main study test ---
 
 func TestLongMemEvalStudy(t *testing.T) {
@@ -747,6 +757,8 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	// Final save
 	saveStudyResults(t, outputPath, model, allResults, totalTime)
 
+	requireAnswers(t, model.Name, allResults)
+
 	// Print summary
 	qaCorrect := 0
 	var totalQALatency float64
@@ -903,6 +915,8 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 	// Final save
 	saveStudyResults(t, outputPath, model, allResults, totalTime)
+
+	requireAnswers(t, model.Name, allResults)
 
 	// Print summary
 	qaCorrect := 0
@@ -1254,6 +1268,8 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 	// Clean up batch state file
 	os.Remove(batchStatePath)
+
+	requireAnswers(t, model.Name, allResults)
 
 	// Print summary
 	qaCorrect := 0

@@ -189,7 +189,7 @@ everyone else's facts. For HTTP transports (`--transport sse` or `--transport st
 | `SHMEM_PROJECT` | **Deprecated for the `shmem` CLI** — replaced by `SHMEM_DEFAULT_PROJECT` (or a `.shmem/project` marker). Still the canonical config mechanism for `shmem-mcp` server instances in `.mcp.json`. | — |
 | `SHMEM_ROOT` | Root data directory | `~/.shmem` |
 | `SHMEM_LLM_PROVIDER` | `ollama`, `anthropic`, `openai`, `gemini`, or `mock` | `ollama` |
-| `SHMEM_LLM_MODEL` | Model for routing/summarization | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
+| `SHMEM_LLM_MODEL` | Model for routing/summarization | `qwen2.5:1.5b` (ollama), `claude-haiku-5-5` (anthropic), `gpt-5.6-luna` (openai), `gemini-3.8-flash` (gemini) |
 | `SHMEM_QA_PROVIDER` | Override provider for QA synthesis | same as `SHMEM_LLM_PROVIDER` |
 | `SHMEM_QA_MODEL` | Override model for QA synthesis | same as `SHMEM_LLM_MODEL` |
 | `SHMEM_EMBED_MODEL` | Enable the **opt-in** dense-embedding index by naming an embedding model (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Unset = embeddings off (the default). | — (off) |
