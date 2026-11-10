@@ -141,3 +141,30 @@ func ImportDiscards(root string, items []Item) (int, error) {
 	}
 	return n, nil
 }
+
+// ImportPending records nominations still awaiting the user's review in
+// another workspace of theirs, under their own ids, so a draft the user
+// was told about keeps its id. A span already here for the same target
+// (staged, shared or discarded) is left as it is.
+func ImportPending(root string, items []Item) (int, error) {
+	ib, err := Open(root)
+	if err != nil {
+		return 0, err
+	}
+	defer ib.Close()
+	n := 0
+	for _, it := range items {
+		if len(it.SourceIDs) == 0 {
+			continue
+		}
+		it.Status = StatusStaged
+		added, err := ib.Add(it)
+		if err != nil {
+			return n, err
+		}
+		if added {
+			n++
+		}
+	}
+	return n, nil
+}

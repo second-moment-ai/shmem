@@ -8,8 +8,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // Share-rules editing: the rules file lives in the sharing workspace (see
@@ -110,10 +113,11 @@ func registerShareRulesTools(server *mcp.Server) {
 		&mcp.Tool{
 			Name:        "import_share_history",
 			Annotations: annAdditive,
-			Description: "Internal sharing endpoint: records sharing history from another workspace of the user's — nominations they discarded (never nominated again) and their standing shares (so spans still retract whole). Used by shmem clients moving their sharing workspace to the server; agents should use discard_nomination instead.",
+			Description: "Internal sharing endpoint: records sharing history from another workspace of the user's — nominations they discarded (never nominated again), nominations still awaiting their review, and their standing shares (so spans still retract whole). Used by shmem clients moving their sharing workspace to the server; agents should use discard_nomination instead.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Discards []staging.Item `json:"discards,omitempty" jsonschema:"Discarded nominations: title, rule, project, target, source_ids"`
+			Pending  []staging.Item `json:"pending,omitempty" jsonschema:"Nominations awaiting review: id, created, title, summary, rule, project, target, source_ids, distilled_id"`
 			Shares   []shares.Entry `json:"shares,omitempty" jsonschema:"Standing share (publish) entries from the user's ledger"`
 		}) (*mcp.CallToolResult, any, error) {
 			ws, err := rulesWorkspaceFor(request)
@@ -124,12 +128,21 @@ func registerShareRulesTools(server *mcp.Server) {
 			if err != nil {
 				return nil, nil, err
 			}
+			pending, err := heldHere(ws, input.Pending)
+			if err != nil {
+				return nil, nil, err
+			}
+			np, err := staging.ImportPending(ws.Root(), pending)
+			if err != nil {
+				return nil, nil, err
+			}
 			ns, err := importShares(ws.Root(), input.Shares)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
-				Text: fmt.Sprintf("Imported %d of %d discarded nominations and %d of %d standing shares.", nd, len(input.Discards), ns, len(input.Shares)),
+				Text: fmt.Sprintf("Imported %d of %d discarded nominations, %d of %d pending nominations and %d of %d standing shares.",
+					nd, len(input.Discards), np, len(input.Pending), ns, len(input.Shares)),
 			}}}, nil, nil
 		},
 	)
@@ -161,4 +174,54 @@ func importShares(root string, entries []shares.Entry) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// heldHere trims imported nominations to the facts this account holds,
+// since a nomination can only share facts that are here: source ids not
+// here are dropped (a nomination left with none is dropped), and a
+// distilled fact not here leaves the nomination sharing its span.
+func heldHere(ws sharingWorkspace, items []staging.Item) ([]staging.Item, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	var ids []types.FactID
+	for _, it := range items {
+		for _, id := range it.SourceIDs {
+			ids = append(ids, types.FactID(id))
+		}
+		if it.DistilledID != "" {
+			ids = append(ids, types.FactID(it.DistilledID))
+		}
+	}
+	memDB, err := db.Open(ws.Pub.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.GetMany(ids)
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[string]bool, len(facts))
+	for _, f := range facts {
+		held[string(f.ID)] = true
+	}
+	var out []staging.Item
+	for _, it := range items {
+		var src []string
+		for _, id := range it.SourceIDs {
+			if held[id] {
+				src = append(src, id)
+			}
+		}
+		if len(src) == 0 {
+			continue
+		}
+		it.SourceIDs = src
+		if !held[it.DistilledID] {
+			it.DistilledID = ""
+		}
+		out = append(out, it)
+	}
+	return out, nil
 }

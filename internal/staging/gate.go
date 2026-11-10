@@ -3,6 +3,7 @@ package staging
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,12 +60,27 @@ func accountSharingPath(root string) string { return filepath.Join(root, "sharin
 // AccountSharingEnabled reports whether the account whose root this is
 // has turned sharing on.
 func AccountSharingEnabled(root string) bool {
+	enabled, _ := AccountSharing(root)
+	return enabled
+}
+
+// AccountSharing reports the account's sharing setting, and whether it
+// has ever set one. A file that exists but can't be read or parsed counts
+// as set and off, so nothing takes it for unset and overwrites an
+// opt-out.
+func AccountSharing(root string) (enabled, set bool) {
 	data, err := os.ReadFile(accountSharingPath(root))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false
+	}
 	if err != nil {
-		return false
+		return false, true
 	}
 	var s accountSharing
-	return json.Unmarshal(data, &s) == nil && s.Enabled
+	if json.Unmarshal(data, &s) != nil {
+		return false, true
+	}
+	return s.Enabled, true
 }
 
 // SetAccountSharing records an account's sharing setting in its root.

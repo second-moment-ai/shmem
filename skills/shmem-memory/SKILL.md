@@ -113,7 +113,7 @@ Add to your Claude Desktop or Claude Code MCP configuration:
       "env": {
         "SHMEM_PROJECT": "my-project",
         "SHMEM_QA_PROVIDER": "anthropic",
-        "SHMEM_QA_MODEL": "claude-haiku-4-5-20251001"
+        "SHMEM_QA_MODEL": "claude-haiku-5-5"
       }
     }
   }
