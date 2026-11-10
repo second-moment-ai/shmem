@@ -337,6 +337,82 @@ func TestScopingFlags_DefaultProjectIncludesJoinedSpaces(t *testing.T) {
 	}
 }
 
+func TestScopingFlags_DefaultProjectIncludesOwnTeamProjects(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(root, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pulled := func(f types.Fact) types.Fact {
+		f.Metadata = map[string]string{store.ViaKey: store.ViaPull}
+		return f
+	}
+	local := mkScopingFact("local", "myapp", "alice@example.com")
+	// bob wrote into alice's own project team-notes; alice pulled it
+	fromBob := pulled(mkScopingFact("from bob", "team-notes", "bob@example.com"))
+	filed := mkScopingFact("filed in team-notes", "team-notes", "alice@example.com")
+	ledger := mkScopingFact("[share-event] share 1 fact(s)", "team-notes", "alice@example.com")
+	ledger.Metadata = map[string]string{"kind": "share-event"}
+	// alice's own facts pulled from her other machine don't make a team project
+	otherMachine := pulled(mkScopingFact("from my laptop", "notes", "alice@example.com"))
+	facts := []types.Fact{local, fromBob, filed, ledger, otherMachine}
+	for _, f := range facts {
+		if err := st.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	contents := func(fs []types.Fact) string {
+		var out []string
+		for _, f := range fs {
+			out = append(out, f.Content)
+		}
+		return strings.Join(out, "|")
+	}
+	me := scopingFlags{CallerUser: "alice@laptop", Account: "alice@example.com"}
+	cases := []struct {
+		name  string
+		scope scopingFlags
+		want  string
+	}{
+		{"auto-default adds own projects teammates write into", me, "local|from bob|filed in team-notes"},
+		{"--here stays exact", scopingFlags{Here: true, CallerUser: me.CallerUser, Account: me.Account}, "local"},
+		{"--project names the team project", scopingFlags{Project: "team-notes", CallerUser: me.CallerUser, Account: me.Account},
+			"from bob|filed in team-notes|[share-event] share 1 fact(s)"},
+		{"no identity adds nothing", scopingFlags{}, "local"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.scope
+			s.LoadSets(st)
+			if got := contents(s.apply(facts)); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	s := me
+	s.LoadSets(st)
+	if got := strings.Join(s.activeFilters(), ","); got != "project=myapp,space=team-notes" {
+		t.Errorf("activeFilters = %q", got)
+	}
+}
+
 func TestScopingFlags_DefaultProject_NoMarker(t *testing.T) {
 	// In a directory with no .shmem/project marker walking up.
 	root := t.TempDir()

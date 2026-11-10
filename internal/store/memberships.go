@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -203,6 +204,64 @@ func (s *FactStore) ForeignSpaces() ([]string, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// OwnProjectsWithTeammateFacts lists this root's own projects (bare
+// names, not "default") holding a replica owned by someone other than
+// mine: a teammate's write into a project you shared, pulled here.
+// Your own facts there also sit in the project they were captured in;
+// a teammate's sit only here. Empty when mine names no one, since
+// every owner would then look foreign.
+func (s *FactStore) OwnProjectsWithTeammateFacts(mine []string) ([]string, error) {
+	var ids []any
+	for _, m := range mine {
+		if m != "" {
+			ids = append(ids, m)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT DISTINCT m.project FROM memberships m JOIN facts f ON f.id = m.fact_id
+		WHERE m.project NOT LIKE '%/%' AND m.project NOT IN ('', 'default')
+		AND f.owner_user != '' AND f.owner_user NOT IN (?`+strings.Repeat(", ?", len(ids)-1)+`)
+		AND json_valid(f.metadata) AND json_extract(f.metadata, '$.`+ViaKey+`') IS NOT NULL
+		ORDER BY m.project`, ids...)
+	if err != nil {
+		return nil, fmt.Errorf("own projects with teammate facts: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ScopeSpaces lists what an implicit project scope adds to project: the
+// foreign spaces this store mirrors, and own projects holding facts
+// teammates wrote (OwnProjectsWithTeammateFacts).
+func (s *FactStore) ScopeSpaces(project string, mine []string) ([]string, error) {
+	spaces, err := s.ForeignSpaces()
+	if err != nil {
+		return nil, err
+	}
+	own, err := s.OwnProjectsWithTeammateFacts(mine)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range own {
+		if p != project {
+			spaces = append(spaces, p)
+		}
+	}
+	return spaces, nil
 }
 
 // FactIDsInProjects returns the set of fact ids holding a membership in

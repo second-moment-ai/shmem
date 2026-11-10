@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -389,6 +390,45 @@ func TestGetCallerIdentityEmpty(t *testing.T) {
 // store mirrors: a replica holds only the space's "owner/name"
 // membership, so filtering on the project alone hides it (shmem#75).
 // An explicit project stays exact.
+func TestRecallMemoryAutoScopeIncludesOwnTeamProjects(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")
+	t.Setenv("SHMEM_CALLER_USER", "alice@example.com")
+	l := newTestLLM()
+
+	memDB, path, err := cachedDB(l, RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(content, project, owner string, meta map[string]string) {
+		f := types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceUser,
+			Timestamp: time.Now(), Project: project, CallerUser: owner, OwnerUser: owner, Metadata: meta}
+		if err := memDB.Store.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("zebra migration plan, local", "myapp", "alice@example.com", nil)
+	add("zebra migration plan, from bob", "team-notes", "bob@example.com", map[string]string{store.ViaKey: store.ViaPull})
+	add("zebra migration plan, other project", "otherapp", "alice@example.com", nil)
+	markCacheDirty(path)
+
+	got, err := RecallMemory(l, RequestScope{}, "zebra migration plan", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "local") || !strings.Contains(got, "from bob") || strings.Contains(got, "other project") {
+		t.Errorf("auto scope should return the project's fact and bob's in team-notes, not other projects':\n%s", got)
+	}
+
+	got, err = RecallMemory(l, RequestScope{Project: "myapp"}, "zebra migration plan", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "from bob") {
+		t.Errorf("an explicit project should not pull in team projects:\n%s", got)
+	}
+}
+
 func TestRecallMemoryAutoScopeIncludesJoinedSpaces(t *testing.T) {
 	isolateProjectEnv(t)
 	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")

@@ -33,8 +33,8 @@ type scopingFlags struct {
 	// are sets of facts (memberships), so project scoping and the
 	// shared/private split are set lookups, not per-fact fields.
 	memberSet map[types.FactID]bool // members of effectiveProject (nil = not loaded)
-	spaceSet  map[types.FactID]bool // members of joined shared spaces; auto-default scope only
-	spaces    []string              // the joined spaces spaceSet was built from
+	spaceSet  map[types.FactID]bool // members of joined shared spaces and own team projects; auto-default scope only
+	spaces    []string              // the joined spaces and own team projects spaceSet was built from
 	sharedSet map[types.FactID]bool // members of any grant-bearing project
 	setsReady bool
 }
@@ -59,9 +59,10 @@ func (s *scopingFlags) LoadSets(st *store.FactStore) {
 	// membership, never the local project's, so without this a teammate's
 	// shared facts never answer a question asked from the project dir.
 	// Joining a space is the opt-in; an explicit --project/--here stays
-	// exact.
+	// exact. Your own projects that teammates write into count too: their
+	// facts carry only that project's membership.
 	if s.autoScoped() && !s.NoSpaces {
-		if spaces, err := st.ForeignSpaces(); err == nil && len(spaces) > 0 {
+		if spaces, err := st.ScopeSpaces(s.defaultProject(), []string{s.CallerUser, s.Account}); err == nil && len(spaces) > 0 {
 			if set, err := st.FactIDsInProjects(spaces); err == nil {
 				s.spaces, s.spaceSet = spaces, set
 			}
@@ -114,7 +115,7 @@ func (s *scopingFlags) isShared(f types.Fact) bool {
 // set (correct under multi-membership) over the primary-project field.
 // Under the auto-default, a fact in a joined shared space counts as in.
 func (s *scopingFlags) inProject(f types.Fact, project string) bool {
-	if s.spaceSet[f.ID] && project == s.defaultProject() {
+	if s.spaceSet[f.ID] && project == s.defaultProject() && f.Metadata["kind"] != "share-event" {
 		return true
 	}
 	if project == "default" {

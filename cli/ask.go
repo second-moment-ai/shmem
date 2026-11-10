@@ -36,7 +36,8 @@ timestamps and session structure, and generates a synthesized answer.
 
 When you run ask from inside a project directory (one with a
 .shmem/project marker in the cwd walkup), retrieval defaults to that
-project's facts plus the facts in shared spaces you've joined. If that
+project's facts plus the facts in shared spaces you've joined and
+teammates' facts in your own projects you've shared. If that
 has zero matches, ask auto-broadens
 to all projects and notes that on stderr before answering.
 

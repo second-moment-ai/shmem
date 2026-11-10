@@ -478,7 +478,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store)
+		spaces = joinedSpaceMembers(memDB.Store, wantProject, askerIdentities(scope))
 	}
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
@@ -486,7 +486,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project && !spaces[f.ID] {
+			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -1202,14 +1202,14 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store)
+		spaces = joinedSpaceMembers(memDB.Store, wantProject, askerIdentities(scope))
 	}
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project && !spaces[f.ID] {
+			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
@@ -1304,12 +1304,13 @@ func resolveEffectiveProject(explicit string) (project string, autoScoped bool) 
 }
 
 // joinedSpaceMembers returns the facts in the shared spaces this store
-// mirrors. The auto-default project scope includes them: replicas carry
-// only the space's "owner/name" membership, so a project filter alone
-// would hide a teammate's shared facts. Mirrors cli/scoping.go's
+// mirrors and in your other projects holding facts teammates wrote
+// (mine names you). The auto-default project scope includes them:
+// replicas carry only the space's or project's membership, so a project
+// filter alone would hide a teammate's facts. Mirrors cli/scoping.go's
 // LoadSets. nil when there are none or the lookup fails.
-func joinedSpaceMembers(st *store.FactStore) map[types.FactID]bool {
-	spaces, err := st.ForeignSpaces()
+func joinedSpaceMembers(st *store.FactStore, project string, mine []string) map[types.FactID]bool {
+	spaces, err := st.ScopeSpaces(project, mine)
 	if err != nil || len(spaces) == 0 {
 		return nil
 	}
@@ -1318,6 +1319,13 @@ func joinedSpaceMembers(st *store.FactStore) map[types.FactID]bool {
 		return nil
 	}
 	return set
+}
+
+// inJoinedSpace reports whether the auto-default scope takes f in
+// through joinedSpaceMembers. Share-event records are the spaces'
+// ledger, not memory, and stay out.
+func inJoinedSpace(spaces map[types.FactID]bool, f types.Fact) bool {
+	return spaces[f.ID] && f.Metadata["kind"] != "share-event"
 }
 
 // temporalIndexStatus renders the temporal index size, distinguishing the
