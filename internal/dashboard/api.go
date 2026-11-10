@@ -824,13 +824,14 @@ func (s *Server) serveInsight(w http.ResponseWriter, r *http.Request, section st
 	prompt := buildPrompt(context, today, req.Days)
 
 	start := time.Now()
-	response, err := s.qaLLM.Generate(prompt)
+	completion, err := llm.CompleteOrGenerate(s.qaLLM, prompt)
 	synthesisMs := float64(time.Since(start).Microseconds()) / 1000.0
 
 	if err != nil {
 		writeError(w, 500, fmt.Sprintf("LLM synthesis failed: %v", err))
 		return
 	}
+	response := completion.Text + completion.TruncationNote()
 
 	// Cache result
 	ci := cachedInsight{

@@ -266,3 +266,19 @@ func TestLoadExistingCodexHooks(t *testing.T) {
 		t.Errorf("malformed JSON should error")
 	}
 }
+
+// Codex's hook review names each hook by its statusMessage; without one
+// it shows "Unnamed hook".
+func TestMergeCodexHooks_EveryHookIsNamed(t *testing.T) {
+	merged := mergeCodexHooksIntoFile(nil, "/usr/local/bin/shmem", "codex-cli")
+	hooks := merged["hooks"].(map[string]any)
+	for event, groups := range hooks {
+		for _, g := range groups.([]any) {
+			for _, h := range g.(map[string]any)["hooks"].([]any) {
+				if msg, _ := h.(map[string]any)["statusMessage"].(string); msg == "" {
+					t.Errorf("%s hook has no statusMessage: %v", event, h)
+				}
+			}
+		}
+	}
+}

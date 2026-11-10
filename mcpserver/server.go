@@ -34,6 +34,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/update"
@@ -1301,6 +1302,12 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		body += fmt.Sprintf("\n\n(shmem note, shown once per session: %s. Tell the user once, briefly. %s)",
 			llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
 	}
+	// Once per machine, after an answer that drew on the user's facts:
+	// the agent is the only one who can put the usage-reporting question
+	// to someone who never opens a terminal.
+	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
+		body += "\n\n" + telemetryOfferNote
+	}
 	return fmt.Sprintf("%s\n\n%s", header, body), nil
 }
 
@@ -1426,6 +1433,13 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 	}
 	if hint := legacyMigrationNotice(stats.FactCount); hint != "" {
 		lines = append(lines, "", hint)
+	}
+	// Lost spaces live in this machine's own sync state: only its own
+	// local request may see them, never a hosted or cross-user caller.
+	if localSyncScope(scope) {
+		if n := sync.LostSpaceNotice(time.Now()); n != "" {
+			lines = append(lines, "", n)
+		}
 	}
 	return strings.Join(lines, "\n"), nil
 }
@@ -1721,6 +1735,8 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+	} else {
+		registerSetTelemetry(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)

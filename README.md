@@ -68,13 +68,13 @@ shmem install
 
 ## Getting started
 
-Your agent calls `shmem ask` / `shmem query` via its shell, and the hooks `shmem install` wrote auto-save every turn. No MCP server involved for Claude Code, Codex, or Gemini CLI.
+`shmem install` gives each agent it finds capture hooks that auto-save every turn, shmem's memory tools (`ask_memory`, `recall_memory`, …) as an MCP server registered in the agent's user config, and a short note on when to reach for them. Nothing is written into your repos.
 
-If you're using a client without shell access (Claude Desktop, Cursor) or want a repo to have its own project tag, use `shmem init` inside the repo:
+To give a repo its own project tag, run `shmem init` inside it. It writes `.shmem/project`, which you can commit so teammates' sessions in the repo land in the same project, and changes nothing else:
 
 ```bash
-shmem init              # project-scoped hooks + memory rules for this repo
-shmem init --mcp        # configure a local MCP server (stdio) for Desktop/Cursor
+shmem init              # project named after the directory
+shmem init my-app       # or name it
 ```
 
 **First-run note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database — so `shmem ask "..."` searches across everything by default. Use `--here` to scope to your current directory's project, `--project NAME` to scope to any tag, or `--mine` to filter to facts you authored. See [docs/site/content/projects.md](docs/site/content/projects.md) for the full model.
@@ -128,7 +128,7 @@ For clients without shell access (Claude Desktop, Cursor) or for remote/team dep
 | `unshare_project` | Remove group access from a project |
 | `list_shared_projects` | List projects shared with you |
 
-`shmem init --mcp` writes a `.mcp.json` like this for stdio:
+To register `shmem-mcp` with an MCP client `shmem install` doesn't wire (Claude Desktop, Cursor), add an entry like this:
 
 ```json
 {
@@ -136,8 +136,6 @@ For clients without shell access (Claude Desktop, Cursor) or for remote/team dep
     "shmem": {
       "command": "shmem-mcp",
       "env": {
-        "SHMEM_PROJECT": "my-project",
-        "SHMEM_QA_PROVIDER": "anthropic",
         "SHMEM_CALLER_AGENT": "claude-desktop"
       }
     }
@@ -147,8 +145,7 @@ For clients without shell access (Claude Desktop, Cursor) or for remote/team dep
 
 API keys go in `~/.shmem/.env`, not in `.mcp.json`. Caller identity
 (`SHMEM_CALLER_USER`) also lives in `~/.shmem/.env` — `shmem install` writes it
-there, so a committed `.mcp.json` doesn't stamp one developer's identity on
-everyone else's facts. For HTTP transports (`--transport sse` or `--transport streamable-http`), put bearer tokens in `keys.json` in the server's root, or set `SHMEM_OAUTH_ISSUER` for per-user login. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
+there, so the server entry carries no one developer's identity. For HTTP transports (`--transport sse` or `--transport streamable-http`), put bearer tokens in `keys.json` in the server's root, or set `SHMEM_OAUTH_ISSUER` for per-user login. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
 
 ## How it works
 
@@ -191,7 +188,7 @@ everyone else's facts. For HTTP transports (`--transport sse` or `--transport st
 | `SHMEM_PROJECT` | **Deprecated for the `shmem` CLI** — replaced by `SHMEM_DEFAULT_PROJECT` (or a `.shmem/project` marker). Still the canonical config mechanism for `shmem-mcp` server instances in `.mcp.json`. | — |
 | `SHMEM_ROOT` | Root data directory | `~/.shmem` |
 | `SHMEM_LLM_PROVIDER` | `ollama`, `anthropic`, `openai`, `gemini`, or `mock` | `ollama` |
-| `SHMEM_LLM_MODEL` | Model for routing/summarization | `qwen2.5:1.5b` (ollama), `claude-haiku-4-5-20251001` (anthropic), `gpt-5.6-luna` (openai), `gemini-2.5-flash` (gemini) |
+| `SHMEM_LLM_MODEL` | Model for routing/summarization | `qwen2.5:1.5b` (ollama), `claude-haiku-5-5` (anthropic), `gpt-5.6-luna` (openai), `gemini-3.8-flash` (gemini) |
 | `SHMEM_QA_PROVIDER` | Override provider for QA synthesis | same as `SHMEM_LLM_PROVIDER` |
 | `SHMEM_QA_MODEL` | Override model for QA synthesis | same as `SHMEM_LLM_MODEL` |
 | `SHMEM_EMBED_MODEL` | Enable the **opt-in** dense-embedding index by naming an embedding model (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Unset = embeddings off (the default). | — (off) |

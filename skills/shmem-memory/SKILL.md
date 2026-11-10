@@ -94,11 +94,11 @@ Counts memories grouped by source type (user, llm, tool).
 
 ## Setup
 
-Install shmem and initialize a project:
+Install shmem; `shmem install` wires every agent it finds, including the MCP server:
 
 ```bash
 brew install second-moment-ai/tap/shmem
-shmem init
+shmem install
 ```
 
 ### MCP Configuration
@@ -113,7 +113,7 @@ Add to your Claude Desktop or Claude Code MCP configuration:
       "env": {
         "SHMEM_PROJECT": "my-project",
         "SHMEM_QA_PROVIDER": "anthropic",
-        "SHMEM_QA_MODEL": "claude-haiku-4-5-20251001"
+        "SHMEM_QA_MODEL": "claude-haiku-5-5"
       }
     }
   }

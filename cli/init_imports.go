@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"database/sql"
 	"fmt"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattn/go-isatty"
 	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
@@ -282,81 +280,6 @@ func fmtCount(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// printImportOffer writes the import-suggestion block to w. Does
-// nothing (prints no header, no whitespace) if probes is empty —
-// callers can call this unconditionally without ugly blank blocks.
-//
-// Format:
-//
-//	Found existing agent history you can import now:
-//	  • Claude Code sessions   (69 sessions)   → shmem import --from claude-code
-//	  • Cursor chats           (workspace history) → shmem import --from cursor
-//	  ...
-//
-// This is intentionally a one-block readout, not interactive. The
-// "should we offer to run it for you" interactive prompt is a
-// follow-up — keeping this PR minimal and easy to revert.
-func printImportOffer(w io.Writer, probes []importProbe) {
-	if len(probes) == 0 {
-		return
-	}
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Found existing agent history you can import now:")
-	// Compute a label width for column alignment so the arrows line
-	// up. Don't bother with summary-column alignment — the hint is
-	// the load-bearing column.
-	maxLabel := 0
-	for _, p := range probes {
-		if len(p.label) > maxLabel {
-			maxLabel = len(p.label)
-		}
-	}
-	for _, p := range probes {
-		pad := strings.Repeat(" ", maxLabel-len(p.label))
-		if p.summary != "" {
-			fmt.Fprintf(w, "  • %s%s  (%s)  → %s\n", p.label, pad, p.summary, p.hint)
-		} else {
-			fmt.Fprintf(w, "  • %s%s  → %s\n", p.label, pad, p.hint)
-		}
-	}
-	// `--auto` only runs the sources that have an entry in
-	// importersByHint. Anything else (github, which needs --repo/--org/
-	// --since to be meaningful) falls through runAllImports's default
-	// branch and is merely printed as a manual step. Saying "run them
-	// all" without that caveat is a promise we don't keep, so name the
-	// exceptions here instead of surprising the user afterwards.
-	if manual := manualOnlyLabels(probes); len(manual) > 0 {
-		// When *everything* detected is manual-only there is no "rest"
-		// for --auto to run, so offering it at all is the same broken
-		// promise in a smaller form. Reachable in practice: `gh` is
-		// authenticated but no Claude/Codex/Cursor history exists on
-		// disk, which is an ordinary fresh machine.
-		if len(manual) == len(probes) {
-			fmt.Fprintln(w, "\nEach of these needs its own flags — run the commands above individually.")
-			return
-		}
-		fmt.Fprintf(w, "\nOr run the rest in one step: shmem import --auto\n")
-		fmt.Fprintf(w, "  (%s needs its own flags — run it separately, as listed above.)\n",
-			strings.Join(manual, " and "))
-		return
-	}
-	fmt.Fprintln(w, "\nOr run them all: shmem import --auto")
-}
-
-// manualOnlyLabels returns the labels of probes that `--auto` will not
-// actually import because they have no importersByHint entry. Keeping
-// this next to printImportOffer means the offer text and runAllImports's
-// fallthrough branch cannot drift apart silently.
-func manualOnlyLabels(probes []importProbe) []string {
-	var out []string
-	for _, p := range probes {
-		if _, ok := importersByHint[p.hint]; !ok {
-			out = append(out, p.label)
-		}
-	}
-	return out
-}
-
 // importerFn is the per-source runner signature for runAllImports's
 // dispatch. Wrapping the real runImportX functions as zero-arg
 // closures keeps the dispatch table simple and lets tests verify the
@@ -411,46 +334,4 @@ func runAllImports(probes []importProbe, w io.Writer) error {
 		}
 	}
 	return firstErr
-}
-
-// skipImportPrompt suppresses the post-init import offer. Set by
-// `shmem init --no-import`. This was an undocumented env var
-// (SHMEM_INIT_NO_IMPORT_PROMPT) whose only setter in the tree was a test; a
-// flag is discoverable in --help, which an env var nobody documented was not.
-var skipImportPrompt bool
-
-// maybeRunImports prompts the user (if interactive) to run the
-// detected importers right now, then invokes runAllImports on accept.
-// Silently skipped when:
-//   - probes is empty
-//   - --no-import was passed
-//   - stdin is not a TTY (piped input, install manifests)
-//
-// The default answer on bare Enter is "yes" — we already know there's
-// something useful to import; making the user type "y" is friction
-// for the wedge moment.
-func maybeRunImports(stdin io.Reader, stdout io.Writer, probes []importProbe) {
-	if len(probes) == 0 {
-		return
-	}
-	if skipImportPrompt {
-		return
-	}
-	f, ok := stdin.(*os.File)
-	if !ok || !isatty.IsTerminal(f.Fd()) {
-		return
-	}
-	fmt.Fprint(stdout, "\nImport all detected sources now? [Y/n]: ")
-	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil {
-		return
-	}
-	answer := strings.TrimSpace(line)
-	if answer != "" && !strings.HasPrefix(strings.ToLower(answer), "y") {
-		fmt.Fprintln(stdout, "Skipped. Run any of the commands above when ready, or `shmem import --auto` to do them all.")
-		return
-	}
-	if err := runAllImports(probes, stdout); err != nil {
-		fmt.Fprintf(stdout, "\nOne or more imports reported an error (first: %v). Other sources still completed.\n", err)
-	}
 }

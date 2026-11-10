@@ -1,7 +1,10 @@
 // Package llm defines the LLM interface and implementations for shmem.
 package llm
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // ErrNotSupported is returned when an LLM doesn't support an operation.
 var ErrNotSupported = errors.New("operation not supported by this LLM")
@@ -25,4 +28,45 @@ type LLM interface {
 
 	// CanGenerate returns true if this LLM supports free-form generation.
 	CanGenerate() bool
+}
+
+// Completion is free-form output plus whether it was cut off.
+type Completion struct {
+	Text string
+	// Truncated reports that the model stopped at its output-token
+	// limit, so Text ends mid-answer.
+	Truncated bool
+	// MaxTokens is the output-token limit the request ran under.
+	MaxTokens int
+}
+
+// Completer is implemented by LLMs that can report whether a generation
+// stopped at the output-token limit. Generate drops that signal, and a
+// cut-off answer then reads as a finished one.
+type Completer interface {
+	Complete(prompt string) (Completion, error)
+}
+
+// CompleteOrGenerate generates with l, keeping the truncation signal when
+// l is a Completer.
+func CompleteOrGenerate(l LLM, prompt string) (Completion, error) {
+	if c, ok := l.(Completer); ok {
+		return c.Complete(prompt)
+	}
+	text, err := l.Generate(prompt)
+	return Completion{Text: text}, err
+}
+
+// TruncationNote is appended to an answer that stopped at its output
+// limit, or "" when c was not truncated. Without it a cut-off answer reads
+// as a finished one.
+func (c Completion) TruncationNote() string {
+	if !c.Truncated {
+		return ""
+	}
+	if c.MaxTokens <= 0 {
+		// Ollama: shmem sets no limit, so the server's or model's applied.
+		return "\n\n[answer truncated: reached the model's output limit. Ask a narrower question.]"
+	}
+	return fmt.Sprintf("\n\n[answer truncated: reached the %d-token output limit. Ask a narrower question, or raise SHMEM_QA_MAX_TOKENS.]", c.MaxTokens)
 }

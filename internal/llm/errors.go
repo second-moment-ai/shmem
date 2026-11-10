@@ -295,6 +295,8 @@ var modelNotFoundMarkers = []string{
 	"could not be found",
 	"deprecated",
 	"has been retired",
+	"no longer available", // gemini, for a model withdrawn from new keys
+	"publisher model",     // vertex: "Publisher Model `…/claude-…` not found"
 }
 
 // classifyHTTP maps an HTTP status + response body to an ErrKind.

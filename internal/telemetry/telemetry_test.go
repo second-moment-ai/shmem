@@ -332,3 +332,37 @@ func TestSendToleratesSilentCollector(t *testing.T) {
 		t.Errorf("latest = %q, want empty", latest)
 	}
 }
+
+func TestDeclineStopsAskingButKeepsTheUpdateCheck(t *testing.T) {
+	scratchHome(t)
+	if Chosen() {
+		t.Fatal("Chosen() = true with no setting")
+	}
+	if err := Decline(); err != nil {
+		t.Fatal(err)
+	}
+	if !Chosen() || Enabled() || !VersionChecksAllowed() {
+		t.Fatalf("after Decline: Chosen=%v Enabled=%v VersionChecksAllowed=%v, want true false true",
+			Chosen(), Enabled(), VersionChecksAllowed())
+	}
+}
+
+func TestClaimAgentOfferOncePerMachine(t *testing.T) {
+	scratchHome(t)
+	if !ClaimAgentOffer() {
+		t.Fatal("first ClaimAgentOffer() = false, want true")
+	}
+	if ClaimAgentOffer() {
+		t.Fatal("second ClaimAgentOffer() = true, want false")
+	}
+}
+
+func TestClaimAgentOfferNotAfterAnAnswer(t *testing.T) {
+	scratchHome(t)
+	if err := Enable(); err != nil {
+		t.Fatal(err)
+	}
+	if ClaimAgentOffer() {
+		t.Fatal("ClaimAgentOffer() = true after the user answered")
+	}
+}

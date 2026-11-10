@@ -35,7 +35,7 @@ func TestAccountsBind(t *testing.T) {
 	if err := runAccounts(&out, root, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`otter\s+needs bind \(id isn't an email\)`, `dana@example.com\s+on first sign-in as dana@example.com`} {
+	for _, want := range []string{`otter\s+bind before sign-in \(id isn't an email\)`, `dana@example.com\s+on first sign-in as dana@example.com`} {
 		if !regexp.MustCompile(want).MatchString(out.String()) {
 			t.Errorf("list missing %q:\n%s", want, out.String())
 		}
@@ -80,10 +80,17 @@ func TestAccountsBindSingleTenant(t *testing.T) {
 	writeKeys(t, root, map[string]keysfile.Entry{"sk-1": {User: "me@example.com"}})
 	var out bytes.Buffer
 	// Sign-in adopts only entries naming a root, so an email id without
-	// one still needs binding.
+	// one still needs binding — but only before sign-in. Its keys work
+	// as they are, and the listing must not read as a fault.
 	runAccounts(&out, root, nil)
-	if !regexp.MustCompile(`me@example.com\s+needs bind \(no root`).MatchString(out.String()) {
+	if !regexp.MustCompile(`me@example.com\s+bind before sign-in \(no root`).MatchString(out.String()) {
 		t.Errorf("root-less email id listed as adoptable:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "needs bind") {
+		t.Errorf("key-only account reads as needing action:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "keys.json keys work as they are") {
+		t.Errorf("listing doesn't say the keys work:\n%s", out.String())
 	}
 	out.Reset()
 	if err := runAccounts(&out, root, []string{"bind", "me@example.com", "me@example.com"}); err != nil {

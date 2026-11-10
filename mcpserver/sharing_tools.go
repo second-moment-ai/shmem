@@ -50,10 +50,12 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "Turn sharing on or off for the user's account on this server. Sharing is off until the user turns it on. " +
 				"With it on, the sharing tools work for them here, and the server runs their share rules over the facts they store: that sends those facts to the server's LLM provider, which nominates what may be worth sharing (nominations share nothing; only the user's own share-mode rules share without asking). " +
 				"Only call this when the user asks to turn sharing on or off, and tell them about the LLM provider before turning it on. Turning it off stops the scans and the tools; nothing already shared is retracted.\n\n" +
-				"Args:\n    enabled: true to turn sharing on, false to turn it off",
+				"Args:\n    enabled: true to turn sharing on, false to turn it off\n" +
+				"    if_unset: only if the account has never set it; a setting the user already chose stands (for a client carrying over the user's setting from a machine)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Enabled bool `json:"enabled"`
+			IfUnset bool `json:"if_unset,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
@@ -63,13 +65,22 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				return text("Sharing is " + state + " on this machine; it follows SHMEM_SHARING in ~/.shmem/.env (on to enable). This tool sets it for an account on a shmem server.")
 			}
-			if err := setSharing(scope, input.Enabled); err != nil {
+			res, err := setSharing(scope, input.Enabled, input.IfUnset)
+			if err != nil {
 				return nil, nil, err
 			}
-			if !input.Enabled {
-				return text("Sharing is off for your account. Nothing already shared was retracted; unshare_facts still works after you turn it back on.")
+			msg := "Sharing is on for your account. Share rules run on this server; see share_status for your rules and nominations."
+			switch {
+			case !res.Changed:
+				state := "off"
+				if res.Enabled {
+					state = "on"
+				}
+				msg = "Sharing is already " + state + " for your account, as you set it; left unchanged."
+			case !res.Enabled:
+				msg = "Sharing is off for your account. Nothing already shared was retracted; unshare_facts still works after you turn it back on."
 			}
-			return text("Sharing is on for your account. Share rules run on this server; see share_status for your rules and nominations.")
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}, StructuredContent: res}, nil, nil
 		},
 	)
 
