@@ -57,7 +57,7 @@ func TestAgentCLI_ClaudeGenerate(t *testing.T) {
 
 func TestAgentCLI_CodexReadsLastMessageFile(t *testing.T) {
 	// codex exec writes its final message to the -o file, not stdout.
-	fakeAgentCLI(t, "codex", `
+	dir := fakeAgentCLI(t, "codex", `
 cat > /dev/null
 out=""
 while [ $# -gt 0 ]; do
@@ -77,6 +77,14 @@ echo "codex says hi" > "$out"`)
 	}
 	if got != "codex says hi" {
 		t.Errorf("Generate = %q, want the -o file's contents", got)
+	}
+	// No hooks and not shmem's MCP server: the user's config registers it,
+	// and it would otherwise start, and recall, inside every answer.
+	args, _ := os.ReadFile(filepath.Join(dir, "args"))
+	for _, want := range []string{"features.hooks=false", "mcp_servers.shmem.enabled=false"} {
+		if !strings.Contains(string(args), want+"\n") {
+			t.Errorf("codex args missing %q; got:\n%s", want, args)
+		}
 	}
 }
 

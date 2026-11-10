@@ -141,7 +141,12 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 			"--skip-git-repo-check",
 			"--sandbox", "read-only",
 			"--ephemeral",
+			// As for claude: no hooks, and not shmem's own MCP server,
+			// which the user's config registers. It would start per
+			// question and, told by AGENTS.md to recall at session
+			// start, ask shmem again from inside the answer.
 			"-c", "features.hooks=false",
+			"-c", "mcp_servers.shmem.enabled=false",
 			"-o", outFile,
 		}
 		if l.Model != "" {
