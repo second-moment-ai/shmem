@@ -322,6 +322,9 @@ func mergeHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent strin
 			"type":    "command",
 			"command": shmemCmd + " hook tool-use" + agentSuffix,
 			"timeout": 10,
+			// Codex's hook review names each hook by its statusMessage,
+			// and lists one without as "Unnamed hook".
+			"statusMessage": "Saving tool use to memory...",
 		},
 		"Stop": {
 			"type":          "command",
