@@ -57,7 +57,8 @@ def main():
     body = io.StringIO()
     body.write(head.rstrip() + "\n\n")
     body.write(leaderboard + "\n\n")
-    body.write("\\* latency sampled over 101 questions; see below.\n\n")
+    body.write("\\* latency sampled over 101 questions; see below. — not yet measured "
+               "for publication.\n\n")
     body.write(analysis.rstrip() + "\n\n")
     body.write(by_type + "\n\n")
     body.write(tail.rstrip() + "\n")

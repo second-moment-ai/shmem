@@ -16,7 +16,55 @@ card on 2026-09-14; the open-weight models are quoted at OpenRouter's rate
 because this run served all of them through OpenRouter (see PROVIDER).
 """
 
-RESULTS_DIR = "results/study_2026_10_rejudge"
+import json
+import os
+
+# Result sets, oldest first, each with whether its per-call times are fit to
+# publish. A model's accuracy comes from the newest set holding a complete
+# (n=500) run of it; its latency from the newest timed set that has one, else
+# the Anthropic latency sample. Every set uses the same oracle corpus,
+# max_facts=50 and the Claude Sonnet 5 judge, so accuracies compare across them.
+RESULT_SETS = [
+    ("results/study_2026_10_rejudge", True),
+    # 2026-11-09: Claude Sonnet 5.5, Claude Haiku 5.5 and four OpenAI models,
+    # with the same output budgets as the runs above. Accuracy only: the
+    # Anthropic models went through the Batch API, which records no per-call
+    # time, and the OpenAI runs shared the machine with other runs.
+    ("results/study_2026_11_refresh", False),
+]
+# The newest set; the charts are written here.
+RESULTS_DIR = RESULT_SETS[-1][0]
+LATENCY_SAMPLE_DIR = "results/study_2026_09_latency"
+
+
+def load_result(script_dir, name):
+    """Return {"data", "latencies_ms", "sampled"} for a model's newest complete
+    run, or None when no set has one."""
+    data = None
+    for d, _ in RESULT_SETS:
+        path = os.path.join(script_dir, d, "%s.json" % name)
+        if os.path.exists(path):
+            run = json.load(open(path))
+            answered = [q for q in run.get("per_question", []) if q.get("question_id")]
+            if len(answered) >= 500:
+                data = run
+    if data is None:
+        return None
+    lat, sampled = [], False
+    for d, timed in reversed(RESULT_SETS):
+        path = os.path.join(script_dir, d, "%s.json" % name)
+        if timed and os.path.exists(path):
+            lat = [q["qa_latency_ms"] for q in json.load(open(path))["per_question"]
+                   if q.get("qa_latency_ms")]
+            if lat:
+                break
+    if not lat:
+        sp = os.path.join(script_dir, LATENCY_SAMPLE_DIR, "%s.json" % name)
+        if os.path.exists(sp):
+            lat = [q["qa_latency_ms"] for q in json.load(open(sp))["per_question"]
+                   if q.get("qa_latency_ms")]
+            sampled = bool(lat)
+    return {"data": data, "latencies_ms": lat, "sampled": sampled}
 
 # input $/M tokens, verified 2026-09-14
 PRICING = {
@@ -31,9 +79,20 @@ PRICING = {
     "claude-sonnet-4-6":   3.00,
     "claude-fable-5":     10.00,
     "claude-haiku-4-5":    1.00,
+    # Added 2026-11-09. Haiku 5.5's $0.10 holds for prompts up to 100K tokens;
+    # these average 10.4K.
+    "claude-sonnet-5-5":   2.00,
+    "claude-haiku-5-5":    0.10,
     # OpenAI — developers.openai.com/api/docs/pricing
     "gpt-6-astra":        10.00,
     "gpt-5.6-sol":         4.00,
+    # Added 2026-11-09. gpt-6.1-terra and gpt-6-luna from the rate card that
+    # day; gpt-5.6-terra and gpt-5.6-luna no longer appear on it, so theirs are
+    # the 2026-08 rates shmem's defaults were chosen on.
+    "gpt-6.1-terra":       1.00,
+    "gpt-5.6-terra":       2.00,
+    "gpt-6-luna":          0.10,
+    "gpt-5.6-luna":        0.20,
     # Google — ai.google.dev/gemini-api/docs/pricing. Gemini 3.8 Flash is at a
     # promotional rate through 2026-12-31; it doubles to $1.50 on 2027-01-01,
     # which would move it off the cost frontier. Re-check before republishing.
@@ -66,7 +125,10 @@ PROVIDER = {
     "claude-opus-4-8": "anthropic", "claude-opus-4-5": "anthropic",
     "claude-sonnet-5": "anthropic", "claude-sonnet-4-6": "anthropic",
     "claude-fable-5": "anthropic", "claude-haiku-4-5": "anthropic",
+    "claude-sonnet-5-5": "anthropic", "claude-haiku-5-5": "anthropic",
     "gpt-6-astra": "openai", "gpt-5.6-sol": "openai",
+    "gpt-6.1-terra": "openai", "gpt-5.6-terra": "openai",
+    "gpt-6-luna": "openai", "gpt-5.6-luna": "openai",
     "gemini-3.8-flash": "google", "gemini-3.1-pro": "google",
     "kimi-k3": "openrouter", "inkling": "openrouter",
     "inkling-small": "openrouter", "glm-5.3": "openrouter",

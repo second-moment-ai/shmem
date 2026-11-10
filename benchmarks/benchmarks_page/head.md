@@ -38,3 +38,5 @@ Each question has a ground-truth answer. The system retrieves up to 50 facts, th
 ## Results
 
 500 questions per model, 50 max facts, Claude Sonnet 5 judge. Answers generated 2026-09-14; every answer re-scored with the current judge 2026-10-26. The re-score moved each model by at most 1.4 points, and two re-scores of the same answers disagreed on 1 question in 500.
+
+Six models were added 2026-11-09 with the same corpus, settings and judge: Claude Sonnet 5.5, Claude Haiku 5.5, GPT-6.1 Terra, GPT-5.6 Terra, GPT-6 Luna and GPT-5.6 Luna. Claude Haiku 4.5, re-run alongside them as a control, scored the same 90.2% it did in October. Those runs report accuracy only, so their latency column is blank.
