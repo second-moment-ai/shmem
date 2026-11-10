@@ -155,6 +155,47 @@ func TestMoveShareWorkspaceUploadsRulesAndDiscards(t *testing.T) {
 	}
 }
 
+// A release before the server ran sharing moved the rules and went on
+// nominating, discarding and sharing here. That history moves once this
+// release takes over; the rules, moved already, are left alone.
+func TestMoveFinishesAWorkspaceAnOlderReleaseMoved(t *testing.T) {
+	fake := &fakeShareServer{rules: "rules:\n  - title: server\n    criteria: edited there\n"}
+	root := hostedRoot(t, fake)
+	if _, err := staging.WriteRules(root, localRules, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveShareMoveState(shareMoveState{Moved: map[string]time.Time{"https://memory.example.com/mcp": time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	ib, err := staging.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{Title: "no thanks", SourceIDs: []string{"f1"}, Status: staging.StatusDiscarded})
+	ib.Add(staging.Item{Title: "pending", SourceIDs: []string{"f2"}})
+	ib.Close()
+	if _, err := shares.AppendUnder(root, shares.Entry{Action: shares.ActionPublish, Unit: shares.UnitFact,
+		Selector: "f3", Target: "team", SourceIDs: []string{"f3"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.discards) != 1 || len(fake.pending) != 1 || len(fake.shares) != 1 {
+		t.Errorf("moved %d discards, %d pending, %d shares; want 1 each", len(fake.discards), len(fake.pending), len(fake.shares))
+	}
+	for _, c := range fake.calls {
+		if c == "set_share_rules" {
+			t.Errorf("calls = %v; the rules moved already", fake.calls)
+		}
+	}
+	fake.calls = nil
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil || len(fake.calls) != 0 {
+		t.Errorf("second move: calls %v, %v; want nothing", fake.calls, err)
+	}
+}
+
 func TestMoveShareWorkspaceServerRulesWin(t *testing.T) {
 	serverRules := "rules:\n  - title: server\n    criteria: from the server\n"
 	fake := &fakeShareServer{rules: serverRules}

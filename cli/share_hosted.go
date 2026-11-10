@@ -177,6 +177,12 @@ type shareMoveState struct {
 	// Carried records, per remote URL, that this machine's sharing
 	// setting was carried over to the account (see carrySharing).
 	Carried map[string]time.Time `json:"sharing_carried,omitempty"`
+	// HistoryMoved records, per remote URL, that this machine's sharing
+	// history has moved (see moveHistory). It is kept apart from Moved
+	// because releases before the server ran sharing moved the rules
+	// and went on nominating, discarding and sharing on this machine:
+	// that history still has to move once this release takes over.
+	HistoryMoved map[string]time.Time `json:"history_moved,omitempty"`
 }
 
 // moveRetry is how long a failed move waits before the next attempt.
@@ -233,13 +239,14 @@ func moveShareWorkspace(ctx context.Context, out io.Writer) error {
 		return nil
 	}
 	st := loadShareMoveState()
-	if _, done := st.Moved[r.URL]; done {
+	_, rulesMoved := st.Moved[r.URL]
+	if _, done := st.HistoryMoved[r.URL]; done && rulesMoved {
 		return carrySharing(ctx, r, out)
 	}
 	if time.Now().Before(st.RetryAfter[r.URL]) {
 		return nil
 	}
-	if err := moveShareWorkspaceTo(ctx, r, out); err != nil {
+	if err := moveShareWorkspaceTo(ctx, r, rulesMoved, out); err != nil {
 		st = loadShareMoveState()
 		if st.RetryAfter == nil {
 			st.RetryAfter = map[string]time.Time{}
@@ -249,7 +256,13 @@ func moveShareWorkspace(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	st = loadShareMoveState()
-	st.Moved[r.URL] = time.Now().UTC()
+	if st.HistoryMoved == nil {
+		st.HistoryMoved = map[string]time.Time{}
+	}
+	if !rulesMoved {
+		st.Moved[r.URL] = time.Now().UTC()
+	}
+	st.HistoryMoved[r.URL] = time.Now().UTC()
 	delete(st.RetryAfter, r.URL)
 	if err := saveShareMoveState(st); err != nil {
 		return err
@@ -295,9 +308,14 @@ func carrySharing(ctx context.Context, r remotes.Remote, out io.Writer) error {
 	return nil
 }
 
-// moveShareWorkspaceTo is moveShareWorkspace's one attempt.
-func moveShareWorkspaceTo(ctx context.Context, r remotes.Remote, out io.Writer) error {
+// moveShareWorkspaceTo is moveShareWorkspace's one attempt. With
+// rulesMoved, an earlier release already moved the rules, and only the
+// history is left.
+func moveShareWorkspaceTo(ctx context.Context, r remotes.Remote, rulesMoved bool, out io.Writer) error {
 	root := projects.GetShmemRoot()
+	if rulesMoved {
+		return moveHistory(ctx, root)
+	}
 
 	local, err := staging.ReadRules(root)
 	if err != nil {
