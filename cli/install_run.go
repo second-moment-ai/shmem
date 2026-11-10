@@ -295,12 +295,14 @@ func installProvider(explicit string) bool {
 		}
 		_ = os.Setenv("SHMEM_QA_PROVIDER", explicit)
 		fmt.Printf("  %s answers via %s\n", markOK(), explicit)
+		printAgentCLISandboxNote(os.Stdout, explicit)
 		printLocalModelNote(os.Stdout, explicit, envFile)
 		return true
 	}
 
 	if p := os.Getenv("SHMEM_QA_PROVIDER"); p != "" {
 		fmt.Printf("  %s answers via %s (already configured)\n", markOK(), qasetup.Label(p))
+		printAgentCLISandboxNote(os.Stdout, p)
 		printLocalModelNote(os.Stdout, p, envFile)
 		return true
 	}
@@ -326,6 +328,7 @@ func installProvider(explicit string) bool {
 		return false
 	}
 	fmt.Printf("  %s answers via %s\n", markOK(), choice.Via)
+	printAgentCLISandboxNote(os.Stdout, choice.Provider)
 	if llm.IsAgentCLIProvider(choice.Provider) {
 		label := llm.AgentCLILabel(choice.Provider)
 		fmt.Println(dim(fmt.Sprintf("    No API key found, so shmem asks %s headlessly. Each answer", label)))
@@ -335,6 +338,12 @@ func installProvider(explicit string) bool {
 	}
 	printLocalModelNote(os.Stdout, choice.Provider, envFile)
 	return true
+}
+
+func printAgentCLISandboxNote(w io.Writer, provider string) {
+	if err := llm.CheckAgentCLISandbox(provider); err != nil {
+		fmt.Fprintf(w, "    %s %s\n", markWarn(), yellow(err.Error()))
+	}
 }
 
 // printLocalModelNote warns, under the "answers via" line, that a local

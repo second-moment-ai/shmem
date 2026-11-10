@@ -13,6 +13,7 @@ import (
 // returned directory, then runs body.
 func fakeAgentCLI(t *testing.T, bin, body string) string {
 	t.Helper()
+	t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "")
 	dir := t.TempDir()
 	script := "#!/bin/sh\n" +
 		`printf '%s\n' "$@" > "` + dir + `/args"` + "\n" +
@@ -23,6 +24,56 @@ func fakeAgentCLI(t *testing.T, bin, body string) string {
 	}
 	t.Setenv("PATH", dir+":/usr/bin:/bin")
 	return dir
+}
+
+func TestAgentCLI_NetworkDisabledSandboxDoesNotSpawn(t *testing.T) {
+	for _, provider := range []string{ProviderCodexCLI, ProviderClaudeCLI} {
+		t.Run(provider, func(t *testing.T) {
+			dir := fakeAgentCLI(t, AgentCLIBinary(provider), `echo "must not run"; exit 1`)
+			l, err := NewAgentCLILLM(provider, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Check at call time: sandbox state can change after construction.
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "1")
+			// The guard must also run before Codex creates its reply file.
+			t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
+			_, err = l.Generate("prompt")
+			if err == nil {
+				t.Fatal("expected a sandbox error")
+			}
+			for _, want := range []string{provider, "CODEX_SANDBOX_NETWORK_DISABLED=1", "regular terminal", "API key", "network access"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error missing %q: %v", want, err)
+				}
+			}
+			var terminal interface{ Retryable() bool }
+			if !errors.As(err, &terminal) || terminal.Retryable() {
+				t.Errorf("sandbox error must be non-retryable: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "args")); !os.IsNotExist(err) {
+				t.Errorf("agent CLI was spawned: %v", err)
+			}
+		})
+	}
+}
+
+func TestAgentCLI_SessionMarkersDoNotImplyNetworkDisabled(t *testing.T) {
+	for _, marker := range []string{"", "0"} {
+		t.Run("network-disabled="+marker, func(t *testing.T) {
+			fakeAgentCLI(t, "claude", `cat > /dev/null; echo "answer"`)
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", marker)
+			t.Setenv("CLAUDECODE", "1")
+			t.Setenv("CODEX_THREAD_ID", "test-thread")
+			l, err := NewAgentCLILLM(ProviderClaudeCLI, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := l.Generate("prompt"); err != nil || got != "answer" {
+				t.Fatalf("network-enabled session: got %q, %v", got, err)
+			}
+		})
+	}
 }
 
 func TestAgentCLI_ClaudeGenerate(t *testing.T) {

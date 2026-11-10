@@ -32,13 +32,46 @@ func installSandbox(t *testing.T) (root, claudeDir, binDir string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+":/usr/bin:/bin")
-	for _, k := range []string{"CLAUDECODE", "SHMEM_LLM_PROVIDER", "SHMEM_PROVIDER",
+	for _, k := range []string{"CLAUDECODE", "CODEX_SANDBOX_NETWORK_DISABLED", "SHMEM_LLM_PROVIDER", "SHMEM_PROVIDER",
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
 	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
 	return root, claudeDir, binDir
+}
+
+func TestInstall_AgentCLISandboxWarning(t *testing.T) {
+	for _, mode := range []string{"detected", "explicit", "configured", "api-key", "network-enabled"} {
+		t.Run(mode, func(t *testing.T) {
+			_, _, binDir := installSandbox(t)
+			fake := "#!/bin/sh\nif [ \"$1\" = login ]; then echo 'Logged in using ChatGPT'; fi\n"
+			if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "1")
+			opts := installOpts{noImport: true}
+			switch mode {
+			case "explicit":
+				opts.provider = "codex-cli"
+			case "configured":
+				t.Setenv("SHMEM_QA_PROVIDER", "codex-cli")
+			case "api-key":
+				t.Setenv("OPENAI_API_KEY", "test-key")
+			case "network-enabled":
+				t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "0")
+				t.Setenv("CODEX_THREAD_ID", "test-thread")
+			}
+			out := runInstallCaptured(t, opts)
+			wantWarning := mode != "api-key" && mode != "network-enabled"
+			if got := strings.Contains(out, "CODEX_SANDBOX_NETWORK_DISABLED=1"); got != wantWarning {
+				t.Errorf("sandbox warning present = %v, want %v:\n%s", got, wantWarning, out)
+			}
+			if wantWarning && (!strings.Contains(out, "regular terminal") || !strings.Contains(out, "network access")) {
+				t.Errorf("sandbox warning missing remediation:\n%s", out)
+			}
+		})
+	}
 }
 
 func runInstallCaptured(t *testing.T, opts installOpts) string {

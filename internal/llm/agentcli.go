@@ -69,6 +69,26 @@ func IsAgentCLIProvider(provider string) bool {
 	return provider == ProviderClaudeCLI || provider == ProviderCodexCLI
 }
 
+// CheckAgentCLISandbox reports when an inherited Codex command sandbox
+// explicitly disables networking. Session markers alone do not establish
+// that restriction, and the same sandbox blocks either child agent CLI.
+func CheckAgentCLISandbox(provider string) error {
+	if IsAgentCLIProvider(provider) && os.Getenv("CODEX_SANDBOX_NETWORK_DISABLED") == "1" {
+		return &agentCLISandboxError{provider: provider}
+	}
+	return nil
+}
+
+type agentCLISandboxError struct{ provider string }
+
+func (e *agentCLISandboxError) Error() string {
+	return fmt.Sprintf("%s cannot answer inside this Codex command sandbox: network access is disabled (CODEX_SANDBOX_NETWORK_DISABLED=1).\n"+
+		"  Run `shmem ask` from a regular terminal outside the agent session.\n"+
+		"  Alternatively, add an API key to %s and run `shmem install --provider openai` (or anthropic, gemini, openrouter) in an environment with network access.", e.provider, envFileHint())
+}
+
+func (*agentCLISandboxError) Retryable() bool { return false }
+
 // AgentCLILLM implements LLM by shelling out to an agent CLI.
 type AgentCLILLM struct {
 	BaseLLM
@@ -106,6 +126,9 @@ func (l *AgentCLILLM) Generate(prompt string) (string, error) {
 }
 
 func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
+	if err := CheckAgentCLISandbox(l.Provider); err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), agentCLITimeout)
 	defer cancel()
 
