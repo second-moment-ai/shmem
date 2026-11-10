@@ -81,7 +81,7 @@ func resolveBinaryPaths() (shmemCmd, shmemMCP string) {
 // takes silence for no.
 //
 // Three rules it must not break. It only runs on a TTY: a prompt in an
-// agent-driven or scripted `shmem init` would hang, and a question
+// agent-driven or scripted `shmem install` would hang, and a question
 // nobody sees is not consent. It only runs if the user has never
 // answered, in either direction. And the default is no — an opt-in
 // prompt whose empty answer means yes is an opt-out prompt wearing a

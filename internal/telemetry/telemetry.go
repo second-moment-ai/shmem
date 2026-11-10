@@ -142,7 +142,7 @@ func current() (choice, bool) {
 
 // Invalidate drops the cached setting so the next read picks up a
 // change made during this process. Enable and Disable call it: `shmem
-// init` asks the opt-in question and then fires a milestone, and
+// install` asks the opt-in question and then fires a milestone, and
 // without this the answer would not take effect until the next command.
 func Invalidate() {
 	mu.Lock()

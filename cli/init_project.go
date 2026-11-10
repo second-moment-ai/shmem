@@ -9,7 +9,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
 func newInitCmd() *cobra.Command {
@@ -81,9 +80,6 @@ func runInitProject(name string, install installOpts) error {
 	fmt.Println()
 	fmt.Printf("Sessions under %s are now filed under project %q.\n", tildePath(cwd), name)
 	fmt.Println("Commit .shmem/project so teammates' sessions here land in it too.")
-
-	maybeOfferTelemetry(os.Stdin, os.Stdout)
-	telemetry.Activation(telemetry.MilestoneConfigured)
 	return nil
 }
 

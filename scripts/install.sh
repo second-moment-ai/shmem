@@ -237,9 +237,10 @@ note "    https://shmem.secondmoment.ai/docs/self-hosted-terms"
 note ""
 
 # --- Set up ---
-# `shmem install` is the rest of setup, and it never prompts, so it runs
-# here: one command for a person and for an agent following llms.txt. Its
-# stdin is the script itself under `curl | sh`, so give it /dev/null.
+# `shmem install` is the rest of setup, and it asks nothing without a
+# terminal, so it runs here: one command for a person and for an agent
+# following llms.txt. Its stdin is the script itself under `curl | sh`, so
+# give it /dev/null.
 # It runs from $TARGET_DIR even when that isn't on PATH yet; hooks it
 # writes then use the absolute path.
 if [ -z "${SHMEM_NO_SETUP:-}" ]; then
