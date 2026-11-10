@@ -26,15 +26,19 @@ import os
 # max_facts=50 and the Claude Sonnet 5 judge, so accuracies compare across them.
 RESULT_SETS = [
     ("results/study_2026_10_rejudge", True),
-    # 2026-11-09: Claude Sonnet 5.5, Claude Haiku 5.5 and four OpenAI models,
-    # with the same output budgets as the runs above. Accuracy only: the
-    # Anthropic models went through the Batch API, which records no per-call
-    # time, and the OpenAI runs shared the machine with other runs.
+    # 2026-11-09: Claude Sonnet 5.5 and Claude Haiku 5.5 through the Batch
+    # API, which records no per-call time; their latency comes from the
+    # 2026-11 sample below.
     ("results/study_2026_11_refresh", False),
+    # 2026-11-10: four OpenAI models, synchronous at concurrency 6, one model
+    # at a time, as the 2026-09 OpenAI shard ran.
+    ("results/study_2026_11_openai", True),
 ]
-# The newest set; the charts are written here.
+# The charts are written next to the newest results.
 RESULTS_DIR = RESULT_SETS[-1][0]
-LATENCY_SAMPLE_DIR = "results/study_2026_09_latency"
+# Synchronous re-runs of Batch-API models over the same 101-question
+# stratified sample at concurrency 6, for latency only.
+LATENCY_SAMPLE_DIRS = ["results/study_2026_09_latency", "results/study_2026_11_latency"]
 
 
 def load_result(script_dir, name):
@@ -58,8 +62,10 @@ def load_result(script_dir, name):
                    if q.get("qa_latency_ms")]
             if lat:
                 break
-    if not lat:
-        sp = os.path.join(script_dir, LATENCY_SAMPLE_DIR, "%s.json" % name)
+    for sd in reversed(LATENCY_SAMPLE_DIRS):
+        if lat:
+            break
+        sp = os.path.join(script_dir, sd, "%s.json" % name)
         if os.path.exists(sp):
             lat = [q["qa_latency_ms"] for q in json.load(open(sp))["per_question"]
                    if q.get("qa_latency_ms")]
