@@ -1223,7 +1223,7 @@ func sanitizeProjectName(name string) string {
 // --- Embedded file contents ---
 
 const claudeMDSnippet = `## Memory (shmem)
-<!-- shmem-memory-snippet: v5-mcp -->
+<!-- shmem-memory-snippet: v6-mcp -->
 
 This project uses shmem for cross-session memory. Hooks save the conversation
 automatically — never call ` + "`" + `add_memory` + "`" + ` unless the user explicitly says "remember this".
@@ -1255,10 +1255,11 @@ magic word." If you can't fully ground the answer from what you can see, ask.
 Use ` + "`" + `recall_memory` + "`" + ` when you need raw timestamped facts (filtered by ` + "`" + `since` + "`" + `,
 ` + "`" + `source` + "`" + `, etc.) rather than a synthesized answer.
 
-**Tool preference.** Always use the ` + "`" + `ask_memory` + "`" + ` and ` + "`" + `recall_memory` + "`" + ` MCP tools
-for retrieval — never invoke ` + "`" + `shmem ask` + "`" + ` via Bash. The CLI binary is not
-available in sandboxed environments (Cowork, containers, hosted deployments)
-and running it via Bash prevents the fact from being properly filtered.
+**Tool preference.** Use the ` + "`" + `ask_memory` + "`" + ` and ` + "`" + `recall_memory` + "`" + ` MCP tools for
+retrieval rather than ` + "`" + `shmem ask` + "`" + ` via Bash: the CLI binary is not available in
+sandboxed environments (Cowork, containers, hosted deployments). Only if the
+shmem MCP tools aren't loaded in this session, fall back to the shell:
+` + "`" + `shmem ask "<the question>"` + "`" + ` for an answer, ` + "`" + `shmem query "<keywords>"` + "`" + ` for raw facts.
 
 ### Sharing with a team (optional, off by default)
 

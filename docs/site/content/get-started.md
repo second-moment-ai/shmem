@@ -18,8 +18,8 @@ It detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.loc
 Welcome to shmem, long-term memory for you and your agents.
 
   ✓ memory created at ~/.shmem
-  ✓ Claude Code found: installed capture hooks and a recall note in CLAUDE.md
-  ✓ Codex found: installed capture hooks and a recall note in AGENTS.md
+  ✓ Claude Code found: installed capture hooks, memory tools (MCP) and a recall note in CLAUDE.md
+  ✓ Codex found: installed capture hooks, memory tools (MCP) and a recall note in AGENTS.md
     From now on, their sessions are saved to memory automatically.
   · importing past sessions
       Claude Code sessions (214) … 5210 memories (4s)
@@ -38,7 +38,7 @@ Setup is done. Everything is on this machine; there is no account.
 What `shmem install` does, in order:
 
 1. **Creates the memory store** at `~/.shmem` (or `$SHMEM_ROOT`).
-2. **Wires every agent it detects** — Claude Code, Codex, Gemini CLI, OpenCode — with capture hooks (OpenCode: MCP tools and a capture plugin) and a short note telling the agent how to recall. Config locations honor each agent's own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, and `XDG_CONFIG_HOME` (OpenCode).
+2. **Wires every agent it detects** — Claude Code, Codex, Gemini CLI, OpenCode — with capture hooks (OpenCode: a capture plugin), shmem's memory tools as a user-level MCP server, and a short note telling the agent how to recall. Config locations honor each agent's own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, and `XDG_CONFIG_HOME` (OpenCode).
 3. **Imports past sessions** from Claude Code, Codex, Cursor, Cline, and OpenCode. No LLM calls — it's parse-and-insert. A ChatGPT export or GitHub history it finds is pointed at, not imported (`shmem import --from chatgpt`, `shmem import --from github`).
 4. **Finds an LLM to answer questions** — see [LLM provider options](#llm-provider-options).
 
