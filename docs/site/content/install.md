@@ -65,15 +65,15 @@ Run the one-liner anyway, or just `shmem install` — it re-wires idempotently a
 
 ### Claude Code
 
-Merges `UserPromptSubmit` / `PostToolUse` / `Stop` hooks into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), each tagged `--caller-agent claude-code`, and adds a short memory section to the user-level `CLAUDE.md` so Claude knows to call `shmem ask` / `shmem query`. Claude calls shmem through the CLI; no MCP server is needed.
+Merges `UserPromptSubmit` / `PostToolUse` / `Stop` hooks into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), each tagged `--caller-agent claude-code`, registers the `shmem-mcp` server at user scope (through `claude mcp add-json --scope user` when `claude` is on `PATH`, otherwise in `~/.claude.json`), and adds a short memory section to the user-level `CLAUDE.md` so Claude reaches for `ask_memory` / `recall_memory`. A `shmem` server entry that doesn't run `shmem-mcp` (a hosted URL, say) is left as it is.
 
 ### Codex CLI
 
-Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`), sets `[features] hooks = true` in `config.toml` (Codex only runs hooks with this flag), and appends the memory section to `AGENTS.md`.
+Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`), sets `[features] hooks = true` in `config.toml` (Codex only runs hooks with this flag), registers `shmem-mcp` under `[mcp_servers.shmem]` there, and appends the memory section to `AGENTS.md`.
 
 ### Gemini CLI
 
-Writes `BeforeAgent` / `AfterAgent` hooks to `~/.gemini/settings.json` (Gemini's `timeout` is in milliseconds; shmem sets 10000) and appends the memory section to `~/.gemini/GEMINI.md`.
+Writes `BeforeAgent` / `AfterAgent` hooks to `~/.gemini/settings.json` (Gemini's `timeout` is in milliseconds; shmem sets 10000), registers `shmem-mcp` under `mcpServers` there, and appends the memory section to `~/.gemini/GEMINI.md`.
 
 ### OpenCode
 
