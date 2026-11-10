@@ -22,7 +22,6 @@ type installOpts struct {
 	host     string // "" = every detected agent
 	provider string // "" or "auto" = detect
 	noImport bool
-	noPrompt bool // skip the usage-reporting question
 }
 
 // installHost is one agent `shmem install` knows how to wire.
@@ -203,6 +202,8 @@ func runInstall(opts installOpts) error {
 	// 4. An LLM to answer with.
 	haveLLM := installProvider(opts.provider)
 
+	telemetry.Activation(telemetry.MilestoneConfigured)
+
 	var askNote string
 	switch {
 	case !haveLLM:
@@ -221,13 +222,6 @@ func runInstall(opts installOpts) error {
 	fmt.Println(dim("      " + askNote))
 	fmt.Println("  " + cyan("shmem login"))
 	fmt.Println(dim("      to use this memory on your other machines or share it with teammates"))
-
-	// Asked last, once setup has succeeded, and only on a terminal; the
-	// milestone fires after it so an opt-in here is counted.
-	if !opts.noPrompt {
-		maybeOfferTelemetry(os.Stdin, os.Stdout)
-	}
-	telemetry.Activation(telemetry.MilestoneConfigured)
 	return nil
 }
 

@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -18,7 +16,6 @@ import (
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
-	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
 // normalizeHost maps user-supplied --for values to canonical host names.
@@ -75,46 +72,6 @@ func resolveBinaryPaths() (shmemCmd, shmemMCP string) {
 		shmemMCP = absMCP
 	}
 	return
-}
-
-// maybeOfferTelemetry puts the opt-in question once, to a human, and
-// takes silence for no.
-//
-// Three rules it must not break. It only runs on a TTY: a prompt in an
-// agent-driven or scripted `shmem install` would hang, and a question
-// nobody sees is not consent. It only runs if the user has never
-// answered, in either direction. And the default is no — an opt-in
-// prompt whose empty answer means yes is an opt-out prompt wearing a
-// costume.
-func maybeOfferTelemetry(stdin io.Reader, stdout io.Writer) {
-	if telemetry.Chosen() {
-		return
-	}
-	f, ok := stdin.(*os.File)
-	if !ok || !isatty.IsTerminal(f.Fd()) {
-		return
-	}
-	fmt.Fprintln(stdout)
-	fmt.Fprintln(stdout, "One ask: shmem doesn't report any usage back to us unless you say so.")
-	fmt.Fprintln(stdout, "If you turn it on, once a day it sends how many facts you have, how")
-	fmt.Fprintln(stdout, "often you read them, and which model you use — never their content,")
-	fmt.Fprintln(stdout, "your queries, or anything identifying you.")
-	fmt.Fprintf(stdout, "  Details: %s\n", telemetryDocsURL)
-	fmt.Fprint(stdout, "\nTurn on anonymous usage reporting? [y/N]: ")
-
-	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil {
-		return
-	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y") {
-		fmt.Fprintln(stdout, "Left off. Change your mind any time: shmem admin telemetry on")
-		return
-	}
-	if err := telemetry.Enable(); err != nil {
-		fmt.Fprintf(stdout, "Couldn't save that setting (%v) — leaving it off.\n", err)
-		return
-	}
-	fmt.Fprintln(stdout, "Thank you. Turn it back off any time: shmem admin telemetry off")
 }
 
 // detectProviderFromKeys returns the provider implied by which API keys

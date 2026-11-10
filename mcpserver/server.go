@@ -1301,6 +1301,12 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		body += fmt.Sprintf("\n\n(shmem note, shown once per session: %s. Tell the user once, briefly. %s)",
 			llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
 	}
+	// Once per machine, after an answer that drew on the user's facts:
+	// the agent is the only one who can put the usage-reporting question
+	// to someone who never opens a terminal.
+	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
+		body += "\n\n" + telemetryOfferNote
+	}
 	return fmt.Sprintf("%s\n\n%s", header, body), nil
 }
 
@@ -1721,6 +1727,8 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+	} else {
+		registerSetTelemetry(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)

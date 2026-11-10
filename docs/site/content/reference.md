@@ -828,6 +828,7 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
 | `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
 | `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `share_status`, `scan_shares` and the rest) work on your account's sharing workspace on the server |
+| `set_telemetry` | Local server only. Record your answer to whether shmem may send anonymous usage statistics from this machine; your agent asks you once, after an `ask_memory` answer, and calls it only with your explicit answer. See [Telemetry](#telemetry) |
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.
 
@@ -1061,6 +1062,8 @@ When set, `shmem hook` subcommands return immediately without writing. `shmem as
 
 **shmem sends no usage data unless you turn it on.** It is off by default, and nothing below happens until you opt in.
 
+shmem asks once. The first `shmem ask` you run in a terminal that answers ends with the question (default no), and your agent asks too: once per machine, after an `ask_memory` answer, it is told to put the question to you and record your explicit answer with the `set_telemetry` tool. Whichever answer comes first is kept, and a no is remembered, so you aren't asked again. Nothing asks during install.
+
 ```bash
 shmem admin telemetry        # show what's on
 shmem admin telemetry on     # opt in — persistent, writes ~/.shmem/telemetry
@@ -1080,6 +1083,7 @@ There are three states, not two, because the update check and the usage heartbea
 |---------|-----------------|--------------|
 | unset (default) | off | on |
 | `on` | on | on |
+| `declined` (a no to the question) | off | on |
 | `off` | off | off |
 
 Leaving it unset sends nothing about you or your store. Setting it to `off` additionally stops the [update check](#update-check), on the reading that someone who says "off" means no network calls at all.
@@ -1092,7 +1096,7 @@ Once on, two kinds of event are sent:
 
 **Heartbeat** (at most once per ~20h, from either `shmem` or `shmem-mcp` — whichever you run): a hashed anonymous machine ID, shmem version, OS/arch, fact count, rolling 7-day activity counts (recalls / asks / inserts, distinct callers), active weeks, the configured QA provider/model, and a hashed project name (for cardinality only). The last-sent timestamp lives at `~/.shmem/.last_heartbeat`.
 
-**Activation milestones** (at most once each, ever): a hashed anonymous machine ID, shmem version, OS/arch, and which milestone was reached — `installed` (first run of any command), `configured` (an agent was wired up via `shmem init` / `shmem install`), `imported` (an import first stored facts), and `first_read` (a successful `ask` or `query`). These record whether setup actually completed; the heartbeat alone cannot, because it only starts once `shmem-mcp` is running. Fired milestones are recorded in `~/.shmem/.activation`, which may be deleted safely.
+**Activation milestones** (at most once each, ever): a hashed anonymous machine ID, shmem version, OS/arch, and which milestone was reached — `installed` (first run of any command), `configured` (`shmem install` finished), `imported` (an import first stored facts), and `first_read` (a successful `ask` or `query`). These record whether setup actually completed; the heartbeat alone cannot, because it only starts once `shmem-mcp` is running. Fired milestones are recorded in `~/.shmem/.activation`, which may be deleted safely.
 
 **What is never sent**: fact content, queries, answers, project names in the clear, API keys, or any personal identity. Sends are best-effort with a 3-second timeout and never block a command.
 
