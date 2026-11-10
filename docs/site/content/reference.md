@@ -30,23 +30,15 @@ Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Co
 
 ### shmem init
 
-Per-repo setup: give the current directory its own project tag and project-level agent config. Not needed to get started — `shmem install` already captures every session.
+Make the current directory a project: writes `.shmem/project`, so memories captured anywhere under it are tagged with that project and `shmem ask --here` scopes to it. Not needed to get started — `shmem install` already captures every session.
 
 ```bash
 cd your-project
-shmem init
+shmem init              # project named after the directory
+shmem init my-app       # or name it
 ```
 
-By default writes hooks and memory rules without an MCP server (CLI mode). Flags:
-
-| Flag | What it does |
-|------|--------------|
-| `--mcp` | Also write `.mcp.json` that spawns a local `shmem-mcp` over stdio. For clients without shell access (Claude Desktop, Cursor). |
-| `--global` | Install hooks at `~/.claude/settings.json` instead of the current project. For multi-directory agents (Cowork). Does not write a `.shmem/project` marker; routing is decided per-directory at hook-call time. Mutually exclusive with `--mcp`. |
-| `--gemini` | Install hooks at `~/.gemini/settings.json` for Gemini CLI. Captures `BeforeAgent` (user prompt) and `AfterAgent` (model response). User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--codex` / `--mcp`. |
-| `--codex` | Install hooks at `~/.codex/hooks.json` for OpenAI Codex CLI and set `[features] hooks = true` in `~/.codex/config.toml`. Captures `UserPromptSubmit`, `PostToolUse`, and `Stop`. User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--gemini` / `--mcp`. |
-
-To wire this client to a remote shmem server, run `shmem remote add origin <url> --token <token>` — the hosted-sync layer activates automatically when a default remote is configured.
+It changes nothing else in the repo; hooks, the memory note and the MCP server are per-user, from `shmem install`, which `init` runs first on a machine where shmem isn't set up. Commit `.shmem/project` so teammates' sessions in the repo share the project.
 
 ### shmem login / shmem logout
 

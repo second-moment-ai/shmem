@@ -138,46 +138,13 @@ No binary, no config file, no API key of your own — we run the server and cove
 If you want a repo to have its own project tag — to scope `shmem ask --here`, or to share one repo's memory — run `shmem init` inside it:
 
 ```bash
-shmem init                          # Claude Code (default), project-scoped
-shmem init --for codex-cli          # Codex CLI, project-scoped
-shmem init --for gemini-cli         # Gemini CLI, project-scoped
-shmem init --for <host> --global    # user-level only (what `shmem install` does)
+shmem init              # project named after the directory
+shmem init my-app       # or name it
 ```
 
-By default, `shmem init` inherits your existing default project so `shmem ask` from a new directory keeps querying your full history. Pass `--isolate` if you want this directory to have its own dedicated project (separate facts, no overlap with your default).
-
-`shmem init` per-host details:
-
-- `--for claude-code` (default): writes `./CLAUDE.md` memory-rules snippet + `.claude/settings.json` hooks. Your agent calls `shmem ask` / `shmem query` via Bash; the hooks auto-save every turn. When user-level hooks are also installed, each event is still captured once — the most specific registration wins.
-- `--for codex-cli`: writes `./AGENTS.md` (the read-loop primer Codex picks up at session start), writes the `.shmem/project` marker, and idempotently wires user-level hooks at `~/.codex/hooks.json` (Codex only reads hooks from user-level — there is no project-level hook config). Enables `[features] hooks = true` in `~/.codex/config.toml` (required by Codex).
-- `--for gemini-cli`: writes `./GEMINI.md`, the `.shmem/project` marker, and idempotently wires user-level hooks at `~/.gemini/settings.json` (`BeforeAgent` and `AfterAgent`).
-- `--for <host> --global`: user-level install — the agent's user-level hooks and doc snippet (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or `~/.gemini/GEMINI.md`), no project marker.
-
-Claude Code transport variants (mutually exclusive with `--global`):
-
-- `shmem init --mcp` — writes a `.mcp.json` that runs `shmem-mcp` over stdio. Use for Claude Desktop, Cursor, or any MCP client without shell access.
-- `shmem remote add origin <url> --token <token>` — register a remote shmem server; subsequent `shmem init` runs auto-detect it and wire up hosted sync. See [Hosted](#hosted).
-
-Short aliases (`claude`, `codex`, `gemini`) are accepted everywhere a host name appears, but the canonical full forms are what get written to logs and `caller_agent` stamps.
-
-Restart Claude Code (or your MCP client) after `init` so it picks up the new config.
+It writes `.shmem/project` and nothing else: no hooks, agent docs or MCP config in the repo, since `shmem install` already set those up for your user. Commit the file and teammates' sessions in the repo land in the same project. On a machine where shmem isn't set up yet, `init` runs `shmem install` first.
 
 **Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
-
-### What `shmem init` does
-
-Filenames depend on the host (Claude Code's `CLAUDE.md`/`.claude/settings.json`, Codex's `AGENTS.md`/`~/.codex/hooks.json`, Gemini's `GEMINI.md`/`~/.gemini/settings.json`). The Claude-Code default column is shown below; the same set is written for other hosts at the per-host paths.
-
-| What | Default (`--for claude-code`) | `--mcp` | hosted (with default remote) | `--global` (any host) |
-|------|-------------------|---------|------------|------------|
-| `~/.shmem/db/` (unified store) | ✓ (created on first write) | ✓ | ✓ (local canonical, syncs to remote) | ✓ |
-| `~/.shmem/.env` (caller identity + QA provider + API key) | ✓ | ✓ | ✓ | ✓ |
-| `./.shmem/project` (cwd marker — sets project tag for writes from this dir) | ✓ | ✓ | ✓ | — |
-| Project hooks (`./.claude/settings.json`) | ✓ | ✓ | ✓ | — |
-| User-level hooks (`~/.claude/settings.json`, `~/.codex/hooks.json`, or `~/.gemini/settings.json`) | — (for Claude Code) / ✓ idempotent (for Codex/Gemini, which only support user-level hooks) | — | — | ✓ |
-| Project doc (`./CLAUDE.md`, `./AGENTS.md`, or `./GEMINI.md`) | ✓ (memory rules) | ✓ | ✓ | — |
-| User-level doc (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or `~/.gemini/GEMINI.md`) | — | — | — | ✓ (memory rules) |
-| `./.mcp.json` | — | ✓ (stdio) | ✓ (streamable-http) | — |
 
 ### Verify
 
