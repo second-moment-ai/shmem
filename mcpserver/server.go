@@ -478,7 +478,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store, wantProject, askerIdentities(scope))
+		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
@@ -1202,7 +1202,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store, wantProject, askerIdentities(scope))
+		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
@@ -1304,18 +1304,16 @@ func resolveEffectiveProject(explicit string) (project string, autoScoped bool) 
 }
 
 // joinedSpaceMembers returns the facts in the shared spaces this store
-// mirrors and in your other projects holding facts teammates wrote
-// (mine names you). The auto-default project scope includes them:
-// replicas carry only the space's or project's membership, so a project
-// filter alone would hide a teammate's facts. Mirrors cli/scoping.go's
-// LoadSets. nil when there are none or the lookup fails.
-func joinedSpaceMembers(st *store.FactStore, project string, mine []string) map[types.FactID]bool {
-	spaces, err := st.ScopeSpaces(project, mine)
-	if err != nil || len(spaces) == 0 {
-		return nil
-	}
-	set, err := st.FactIDsInProjects(spaces)
-	if err != nil {
+// mirrors and the facts teammates placed in your other projects,
+// private ones excepted. The auto-default project scope
+// includes them: these replicas carry only the space's or project's
+// membership, so a project filter alone would hide a teammate's facts.
+// Mirrors cli/scoping.go's LoadSets. nil when there are none or the
+// lookup fails.
+func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bool {
+	_, set, err := st.ScopeSpaces(sync.CachedAccount(""), []string{os.Getenv("SHMEM_CALLER_USER")},
+		append(projects.PrivateProjectNames(), project))
+	if err != nil || len(set) == 0 {
 		return nil
 	}
 	return set

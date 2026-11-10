@@ -33,8 +33,8 @@ type scopingFlags struct {
 	// are sets of facts (memberships), so project scoping and the
 	// shared/private split are set lookups, not per-fact fields.
 	memberSet map[types.FactID]bool // members of effectiveProject (nil = not loaded)
-	spaceSet  map[types.FactID]bool // members of joined shared spaces and own team projects; auto-default scope only
-	spaces    []string              // the joined spaces and own team projects spaceSet was built from
+	spaceSet  map[types.FactID]bool // members of joined shared spaces, and teammates' facts in own projects; auto-default scope only
+	spaces    []string              // the spaces and own projects spaceSet was built from
 	sharedSet map[types.FactID]bool // members of any grant-bearing project
 	setsReady bool
 }
@@ -59,13 +59,12 @@ func (s *scopingFlags) LoadSets(st *store.FactStore) {
 	// membership, never the local project's, so without this a teammate's
 	// shared facts never answer a question asked from the project dir.
 	// Joining a space is the opt-in; an explicit --project/--here stays
-	// exact. Your own projects that teammates write into count too: their
-	// facts carry only that project's membership.
+	// exact. So do teammates' writes into your own shared projects, which
+	// carry only that project's membership; private projects stay out.
 	if s.autoScoped() && !s.NoSpaces {
-		if spaces, err := st.ScopeSpaces(s.defaultProject(), []string{s.CallerUser, s.Account}); err == nil && len(spaces) > 0 {
-			if set, err := st.FactIDsInProjects(spaces); err == nil {
-				s.spaces, s.spaceSet = spaces, set
-			}
+		skip := append(projects.PrivateProjectNames(), s.defaultProject())
+		if spaces, set, err := st.ScopeSpaces(s.Account, []string{s.CallerUser}, skip); err == nil && len(spaces) > 0 {
+			s.spaces, s.spaceSet = spaces, set
 		}
 	}
 	if s.Shared || s.Private {

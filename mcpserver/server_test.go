@@ -1,12 +1,16 @@
 package mcpserver
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -390,34 +394,65 @@ func TestGetCallerIdentityEmpty(t *testing.T) {
 // store mirrors: a replica holds only the space's "owner/name"
 // membership, so filtering on the project alone hides it (shmem#75).
 // An explicit project stays exact.
-func TestRecallMemoryAutoScopeIncludesOwnTeamProjects(t *testing.T) {
+func TestRecallMemoryAutoScopeIncludesTeammateFacts(t *testing.T) {
 	isolateProjectEnv(t)
 	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")
-	t.Setenv("SHMEM_CALLER_USER", "alice@example.com")
+	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
+	// signed in as alice, as a previous pull would have recorded
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"),
+		[]byte(`{"version":1,"default":"origin","remotes":{"origin":{"url":"https://shmem.example.com/mcp","token":"tok"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := sync.LoadState(filepath.Join(root, ".sync"), "https://shmem.example.com/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Account = "alice@example.com"
+	if err := state.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projects.CreateProject("secret", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.SetProjectPrivate("secret", true); err != nil {
+		t.Fatal(err)
+	}
 	l := newTestLLM()
 
 	memDB, path, err := cachedDB(l, RequestScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	add := func(content, project, owner string, meta map[string]string) {
+	add := func(content, project, owner string) {
 		f := types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceUser,
-			Timestamp: time.Now(), Project: project, CallerUser: owner, OwnerUser: owner, Metadata: meta}
+			Timestamp: time.Now(), Project: project, CallerUser: owner, OwnerUser: owner}
+		if owner == "bob@example.com" {
+			f.Project, f.Metadata = "", map[string]string{store.ViaKey: store.ViaPull}
+		}
 		if err := memDB.Store.Add(f); err != nil {
 			t.Fatal(err)
 		}
+		if f.Project == "" {
+			if _, err := memDB.Store.AddMembership(f.ID, project, owner, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	add("zebra migration plan, local", "myapp", "alice@example.com", nil)
-	add("zebra migration plan, from bob", "team-notes", "bob@example.com", map[string]string{store.ViaKey: store.ViaPull})
-	add("zebra migration plan, other project", "otherapp", "alice@example.com", nil)
+	add("zebra migration plan, local", "myapp", "alice@laptop")
+	add("zebra migration plan, from bob", "team-notes", "bob@example.com")
+	add("zebra migration plan, private", "secret", "bob@example.com")
+	add("zebra migration plan, other project", "otherapp", "alice@laptop")
 	markCacheDirty(path)
 
 	got, err := RecallMemory(l, RequestScope{}, "zebra migration plan", 0, 0, 0, "", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "local") || !strings.Contains(got, "from bob") || strings.Contains(got, "other project") {
-		t.Errorf("auto scope should return the project's fact and bob's in team-notes, not other projects':\n%s", got)
+	if !strings.Contains(got, "local") || !strings.Contains(got, "from bob") ||
+		strings.Contains(got, "other project") || strings.Contains(got, "private") {
+		t.Errorf("auto scope should return the project's fact and bob's in team-notes, not other or private projects':\n%s", got)
 	}
 
 	got, err = RecallMemory(l, RequestScope{Project: "myapp"}, "zebra migration plan", 0, 0, 0, "", "", "", "")
@@ -425,7 +460,7 @@ func TestRecallMemoryAutoScopeIncludesOwnTeamProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(got, "from bob") {
-		t.Errorf("an explicit project should not pull in team projects:\n%s", got)
+		t.Errorf("an explicit project should not pull in teammates' facts:\n%s", got)
 	}
 }
 

@@ -206,62 +206,82 @@ func (s *FactStore) ForeignSpaces() ([]string, error) {
 	return out, rows.Err()
 }
 
-// OwnProjectsWithTeammateFacts lists this root's own projects (bare
-// names, not "default") holding a replica owned by someone other than
-// mine: a teammate's write into a project you shared, pulled here.
-// Your own facts there also sit in the project they were captured in;
-// a teammate's sit only here. Empty when mine names no one, since
-// every owner would then look foreign.
-func (s *FactStore) OwnProjectsWithTeammateFacts(mine []string) ([]string, error) {
-	var ids []any
-	for _, m := range mine {
-		if m != "" {
-			ids = append(ids, m)
+// TeammateFacts returns the facts teammates placed in this root's own
+// projects (bare names, not "default"), and the projects holding them:
+// a replica whose owner and placing actor are both someone other than
+// you (account, or any of aliases, such as this machine's author stamp),
+// as a teammate's write into a project you shared arrives on
+// pull. Your own facts there sit in the project they were captured in
+// as well, so only these need adding to another project's scope. A
+// replica you filed yourself has you as its actor and stays out.
+// Projects in skip are left out. Empty when the account is unknown:
+// facts from your other machines would then look foreign.
+func (s *FactStore) TeammateFacts(account string, aliases, skip []string) ([]string, map[types.FactID]bool, error) {
+	if account == "" {
+		return nil, nil, nil
+	}
+	me := []any{account}
+	for _, a := range aliases {
+		if a != "" {
+			me = append(me, a)
 		}
 	}
-	if len(ids) == 0 {
-		return nil, nil
+	in := func(n int) string { return "(?" + strings.Repeat(", ?", n-1) + ")" }
+	args := append(append([]any{}, me...), me...)
+	q := `SELECT m.project, m.fact_id FROM memberships m JOIN facts f ON f.id = m.fact_id
+		WHERE m.project NOT LIKE '%/%' AND m.project NOT IN ('', 'default')
+		AND f.owner_user != '' AND f.owner_user NOT IN ` + in(len(me)) + `
+		AND m.actor != '' AND m.actor NOT IN ` + in(len(me)) + `
+		AND json_valid(f.metadata) AND json_extract(f.metadata, '$.` + ViaKey + `') IS NOT NULL`
+	if len(skip) > 0 {
+		q += ` AND m.project NOT IN ` + in(len(skip))
+		for _, p := range skip {
+			args = append(args, p)
+		}
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.Query(`SELECT DISTINCT m.project FROM memberships m JOIN facts f ON f.id = m.fact_id
-		WHERE m.project NOT LIKE '%/%' AND m.project NOT IN ('', 'default')
-		AND f.owner_user != '' AND f.owner_user NOT IN (?`+strings.Repeat(", ?", len(ids)-1)+`)
-		AND json_valid(f.metadata) AND json_extract(f.metadata, '$.`+ViaKey+`') IS NOT NULL
-		ORDER BY m.project`, ids...)
+	rows, err := s.db.Query(q+` ORDER BY m.project`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("own projects with teammate facts: %w", err)
+		return nil, nil, fmt.Errorf("teammate facts: %w", err)
 	}
 	defer rows.Close()
-	var out []string
+	var projects []string
+	ids := map[types.FactID]bool{}
 	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			return nil, err
+		var p, id string
+		if err := rows.Scan(&p, &id); err != nil {
+			return nil, nil, err
 		}
-		out = append(out, p)
+		if len(projects) == 0 || projects[len(projects)-1] != p {
+			projects = append(projects, p)
+		}
+		ids[types.FactID(id)] = true
 	}
-	return out, rows.Err()
+	return projects, ids, rows.Err()
 }
 
-// ScopeSpaces lists what an implicit project scope adds to project: the
-// foreign spaces this store mirrors, and own projects holding facts
-// teammates wrote (OwnProjectsWithTeammateFacts).
-func (s *FactStore) ScopeSpaces(project string, mine []string) ([]string, error) {
+// ScopeSpaces returns what an implicit project scope adds: the members
+// of the foreign spaces this store mirrors and the facts teammates
+// placed in own projects (TeammateFacts), with the spaces and projects
+// they come from. Own projects in skip are left out.
+func (s *FactStore) ScopeSpaces(account string, aliases, skip []string) ([]string, map[types.FactID]bool, error) {
 	spaces, err := s.ForeignSpaces()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	own, err := s.OwnProjectsWithTeammateFacts(mine)
+	set, err := s.FactIDsInProjects(spaces)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, p := range own {
-		if p != project {
-			spaces = append(spaces, p)
-		}
+	own, ids, err := s.TeammateFacts(account, aliases, skip)
+	if err != nil {
+		return nil, nil, err
 	}
-	return spaces, nil
+	for id := range ids {
+		set[id] = true
+	}
+	return append(spaces, own...), set, nil
 }
 
 // FactIDsInProjects returns the set of fact ids holding a membership in
