@@ -300,9 +300,9 @@ type BatchInsertResult struct {
 }
 
 // BatchInsert pushes many facts under one server-side transaction.
-// Per-fact behavior matches Insert (dedup_key, timestamp, project
-// propagate; caller_user / caller_agent stripped — server stamps from
-// auth). Use for bulk paths (migration, replay-large-queue); the
+// Per-fact behavior matches Insert (id, dedup_key, timestamp, project
+// and the rest of the metadata propagate; caller_user / caller_agent
+// stripped — server stamps from auth). Use for bulk paths (migration, replay-large-queue); the
 // per-call cost amortization is the difference between 30-minute and
 // 30-second migrations on a 14k-fact corpus.
 func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (BatchInsertResult, error) {
@@ -320,6 +320,10 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 			"content": f.Content,
 			"source":  string(f.Source),
 		}
+		// As in Insert: the server keeps the fact's own id.
+		if f.ID != "" {
+			entry["id"] = string(f.ID)
+		}
 		if f.Project != "" {
 			entry["project"] = f.Project
 		}
@@ -334,6 +338,9 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 		}
 		if !f.Timestamp.IsZero() {
 			entry["timestamp"] = f.Timestamp.Format(time.RFC3339Nano)
+		}
+		if m := cleanClientMetadata(f.Metadata); len(m) > 0 {
+			entry["metadata"] = m
 		}
 		payload = append(payload, entry)
 	}
