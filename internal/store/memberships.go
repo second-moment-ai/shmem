@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -203,6 +204,84 @@ func (s *FactStore) ForeignSpaces() ([]string, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// TeammateFacts returns the facts teammates placed in this root's own
+// projects (bare names, not "default"), and the projects holding them:
+// a replica whose owner and placing actor are both someone other than
+// you (account, or any of aliases, such as this machine's author stamp),
+// as a teammate's write into a project you shared arrives on
+// pull. Your own facts there sit in the project they were captured in
+// as well, so only these need adding to another project's scope. A
+// replica you filed yourself has you as its actor and stays out.
+// Projects in skip are left out. Empty when the account is unknown:
+// facts from your other machines would then look foreign.
+func (s *FactStore) TeammateFacts(account string, aliases, skip []string) ([]string, map[types.FactID]bool, error) {
+	if account == "" {
+		return nil, nil, nil
+	}
+	me := []any{account}
+	for _, a := range aliases {
+		if a != "" {
+			me = append(me, a)
+		}
+	}
+	in := func(n int) string { return "(?" + strings.Repeat(", ?", n-1) + ")" }
+	args := append(append([]any{}, me...), me...)
+	q := `SELECT m.project, m.fact_id FROM memberships m JOIN facts f ON f.id = m.fact_id
+		WHERE m.project NOT LIKE '%/%' AND m.project NOT IN ('', 'default')
+		AND f.owner_user != '' AND f.owner_user NOT IN ` + in(len(me)) + `
+		AND m.actor != '' AND m.actor NOT IN ` + in(len(me)) + `
+		AND json_valid(f.metadata) AND json_extract(f.metadata, '$.` + ViaKey + `') IS NOT NULL`
+	if len(skip) > 0 {
+		q += ` AND m.project NOT IN ` + in(len(skip))
+		for _, p := range skip {
+			args = append(args, p)
+		}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(q+` ORDER BY m.project`, args...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("teammate facts: %w", err)
+	}
+	defer rows.Close()
+	var projects []string
+	ids := map[types.FactID]bool{}
+	for rows.Next() {
+		var p, id string
+		if err := rows.Scan(&p, &id); err != nil {
+			return nil, nil, err
+		}
+		if len(projects) == 0 || projects[len(projects)-1] != p {
+			projects = append(projects, p)
+		}
+		ids[types.FactID(id)] = true
+	}
+	return projects, ids, rows.Err()
+}
+
+// ScopeSpaces returns what an implicit project scope adds: the members
+// of the foreign spaces this store mirrors and the facts teammates
+// placed in own projects (TeammateFacts), with the spaces and projects
+// they come from. Own projects in skip are left out.
+func (s *FactStore) ScopeSpaces(account string, aliases, skip []string) ([]string, map[types.FactID]bool, error) {
+	spaces, err := s.ForeignSpaces()
+	if err != nil {
+		return nil, nil, err
+	}
+	set, err := s.FactIDsInProjects(spaces)
+	if err != nil {
+		return nil, nil, err
+	}
+	own, ids, err := s.TeammateFacts(account, aliases, skip)
+	if err != nil {
+		return nil, nil, err
+	}
+	for id := range ids {
+		set[id] = true
+	}
+	return append(spaces, own...), set, nil
 }
 
 // FactIDsInProjects returns the set of fact ids holding a membership in
