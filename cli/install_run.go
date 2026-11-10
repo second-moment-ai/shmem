@@ -38,7 +38,7 @@ func installHosts() []installHost {
 		{
 			name:   "claude-code",
 			label:  "Claude Code",
-			wiring: "capture hooks and a short recall note",
+			wiring: "capture hooks, memory tools (MCP) and a short recall note",
 			present: func() bool {
 				return os.Getenv("CLAUDECODE") == "1" || dirExists(claudeConfigDir()) || onPath("claude")
 			},
@@ -47,34 +47,40 @@ func installHosts() []installHost {
 		{
 			name:   "codex-cli",
 			label:  "Codex",
-			wiring: "capture hooks and a short recall note",
+			wiring: "capture hooks, memory tools (MCP) and a short recall note",
 			present: func() bool {
 				dir, err := codexHomeDir()
 				return (err == nil && dirExists(dir)) || onPath("codex")
 			},
-			wire: func(shmemCmd, _ string) error {
+			wire: func(shmemCmd, shmemMCP string) error {
 				if err := writeCodexHooksAndFeature(shmemCmd); err != nil {
+					return err
+				}
+				if err := wireCodexMCP(shmemMCP); err != nil {
 					return err
 				}
 				dir, err := codexHomeDir()
 				if err != nil {
 					return err
 				}
-				return appendAgentDocSnippet(filepath.Join(dir, "AGENTS.md"), claudeMDSnippetCLI, "AGENTS.md")
+				return appendAgentDocSnippet(filepath.Join(dir, "AGENTS.md"), claudeMDSnippet, "AGENTS.md")
 			},
 		},
 		{
 			name:   "gemini-cli",
 			label:  "Gemini CLI",
-			wiring: "capture hooks and a short recall note",
+			wiring: "capture hooks, memory tools (MCP) and a short recall note",
 			present: func() bool {
 				return dirExists(geminiConfigDir()) || onPath("gemini")
 			},
-			wire: func(shmemCmd, _ string) error {
+			wire: func(shmemCmd, shmemMCP string) error {
 				if err := writeGeminiHooks(shmemCmd); err != nil {
 					return err
 				}
-				return appendAgentDocSnippet(filepath.Join(geminiConfigDir(), "GEMINI.md"), claudeMDSnippetCLI, "GEMINI.md")
+				if err := wireGeminiMCP(shmemMCP); err != nil {
+					return err
+				}
+				return appendAgentDocSnippet(filepath.Join(geminiConfigDir(), "GEMINI.md"), claudeMDSnippet, "GEMINI.md")
 			},
 		},
 		{
@@ -91,9 +97,10 @@ func installHosts() []installHost {
 	}
 }
 
-// wireClaudeCode merges shmem's hooks into Claude Code's user settings and
-// adds the recall note to its user CLAUDE.md.
-func wireClaudeCode(shmemCmd, _ string) error {
+// wireClaudeCode merges shmem's hooks into Claude Code's user settings,
+// registers the MCP server at user scope, and adds the recall note to its
+// user CLAUDE.md.
+func wireClaudeCode(shmemCmd, shmemMCP string) error {
 	dir := claudeConfigDir()
 	if dir == "" {
 		return fmt.Errorf("resolve Claude Code config dir: no home directory")
@@ -110,7 +117,10 @@ func wireClaudeCode(shmemCmd, _ string) error {
 	if err := os.WriteFile(settingsPath, append(data, '\n'), 0600); err != nil {
 		return fmt.Errorf("write %s: %w", settingsPath, err)
 	}
-	return appendClaudeMDSnippetStr(filepath.Join(dir, "CLAUDE.md"), claudeMDSnippetCLI)
+	if err := wireClaudeCodeMCP(shmemMCP); err != nil {
+		return err
+	}
+	return appendClaudeMDSnippetStr(filepath.Join(dir, "CLAUDE.md"), claudeMDSnippet)
 }
 
 func runInstall(opts installOpts) error {

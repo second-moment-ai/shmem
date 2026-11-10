@@ -47,7 +47,7 @@ func TestStatus_ListsConnectedAgents(t *testing.T) {
 			t.Errorf("runStatus: %v", err)
 		}
 	})
-	if !strings.Contains(out, "Setup: OK — capturing from Claude Code, Codex, Gemini CLI, OpenCode") {
+	if !strings.Contains(out, "Setup: OK — capturing from Claude Code (hooks and MCP server), Codex, Gemini CLI, OpenCode") {
 		t.Errorf("status should list every wired agent:\n%s", out)
 	}
 }
