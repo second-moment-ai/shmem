@@ -20,15 +20,16 @@ import (
 // than as a file on its own disk. Reads and writes are whole-file, and a
 // write names the version it was based on.
 
-// rulesWorkspaceFor is sharingWorkspaceFor without the account opt-in:
-// an account may keep rules on the server before turning sharing on (a
-// client moving its rules there does exactly that), and rules share
-// nothing by themselves.
-func rulesWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error) {
+// ownWorkspaceFor is sharingWorkspaceFor without the account opt-in,
+// for the tools that share nothing new: an account may keep rules on
+// the server before turning sharing on (a client moving its rules there
+// does exactly that), and one that turned sharing off can still see,
+// retract and discard what sharing already did.
+func ownWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error) {
 	scope := scopeFromRequest(request)
 	agent := callerFromRequest(request).Agent
 	if scope.User == "" {
-		return workspaceForScope(scope, agent)
+		return sharingWorkspace{}, staging.ErrNoServer
 	}
 	if staging.SharingDisabled() {
 		return sharingWorkspace{}, errServerSharingOff
@@ -43,7 +44,7 @@ func registerShareRulesTools(server *mcp.Server) {
 	}
 
 	// get_share_rules
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "get_share_rules",
 			Annotations: annReadOnly,
@@ -52,7 +53,7 @@ func registerShareRulesTools(server *mcp.Server) {
 				"customized is false while the rules are shmem's starter rules (or there is no file yet).",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			ws, err := rulesWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -65,7 +66,7 @@ func registerShareRulesTools(server *mcp.Server) {
 	)
 
 	// set_share_rules
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name: "set_share_rules",
 			Description: "Replace the user's share rules (share-rules.yml) with new text. Only call this when the user asked to change their rules, and show them the change. " +
@@ -79,7 +80,7 @@ func registerShareRulesTools(server *mcp.Server) {
 			Version   string `json:"version,omitempty"`
 			IfDefault bool   `json:"if_default,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := rulesWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -109,7 +110,7 @@ func registerShareRulesTools(server *mcp.Server) {
 	)
 
 	// import_share_history
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "import_share_history",
 			Annotations: annAdditive,
@@ -120,7 +121,7 @@ func registerShareRulesTools(server *mcp.Server) {
 			Pending  []staging.Item `json:"pending,omitempty" jsonschema:"Nominations awaiting review: id, created, title, summary, rule, project, target, source_ids, distilled_id"`
 			Shares   []shares.Entry `json:"shares,omitempty" jsonschema:"Standing share (publish) entries from the user's ledger"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := rulesWorkspaceFor(request)
+			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -138,6 +139,9 @@ func registerShareRulesTools(server *mcp.Server) {
 			}
 			ns, err := importShares(ws.Root(), input.Shares)
 			if err != nil {
+				return nil, nil, err
+			}
+			if _, err := staging.SettleShared(ws.Root(), input.Shares); err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{

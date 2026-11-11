@@ -39,7 +39,8 @@ timestamps and session structure, and generates a synthesized answer.
 
 When you run ask from inside a project directory (one with a
 .shmem/project marker in the cwd walkup), retrieval defaults to that
-project's facts plus the facts in shared spaces you've joined. If that
+project's facts plus the facts in shared spaces you've joined and
+teammates' facts in your own projects you've shared. If that
 has zero matches, ask auto-broadens
 to all projects and notes that on stderr before answering.
 
@@ -359,17 +360,6 @@ func noteLocalQA(w io.Writer, now time.Time) {
 	if err := os.WriteFile(marker, nil, 0o600); err == nil {
 		_ = os.Chtimes(marker, now, now)
 	}
-}
-
-// getScanLLM returns the LLM share scans and distillation run on
-// (SHMEM_SCAN_*, inheriting the QA model), or fallback.
-func getScanLLM(fallback llm.LLM) llm.LLM {
-	l, err := llm.NewScanLLMFromEnv()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: sweep LLM unavailable (%v), using routing LLM\n", err)
-		return fallback
-	}
-	return l
 }
 
 // buildAskPipeline constructs the QA pipeline for `shmem ask`.
