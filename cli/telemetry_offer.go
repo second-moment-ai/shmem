@@ -9,6 +9,7 @@ import (
 
 	"github.com/mattn/go-isatty"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
@@ -17,21 +18,16 @@ import (
 // Agents ask their user the same question through the MCP server (see
 // ClaimAgentOffer); whichever answer comes first is the one kept.
 //
-// Three rules it must not break. It only runs when stdin and out are a
-// terminal: an agent's or a script's ask has nobody to answer, and a
-// question nobody sees is not consent. It only runs if the user has
-// never answered, in either direction. And the default is no — an
-// opt-in prompt whose empty answer means yes is an opt-out prompt
-// wearing a costume.
-func maybeOfferTelemetry(stdin io.Reader, out io.Writer) {
-	if telemetry.Chosen() {
-		return
-	}
-	in, ok := stdin.(*os.File)
-	if !ok || !isatty.IsTerminal(in.Fd()) {
-		return
-	}
-	if f, ok := out.(*os.File); !ok || !isatty.IsTerminal(f.Fd()) {
+// Three rules it must not break. It only runs for a person: no agent
+// made the call (callerAgent is caller.CLI), and stdin and out are a
+// terminal. An agent's or a script's ask has nobody to answer, and a
+// question nobody sees is not consent; an agent whose shell runs in a
+// pseudo-terminal would otherwise hang on the prompt or answer it
+// itself. It only runs if the user has never answered, in either
+// direction. And the default is no — an opt-in prompt whose empty
+// answer means yes is an opt-out prompt wearing a costume.
+func maybeOfferTelemetry(callerAgent string, stdin io.Reader, out io.Writer) {
+	if !offerTelemetryTo(callerAgent, isTerminal(stdin), isTerminal(out)) || telemetry.Chosen() {
 		return
 	}
 	fmt.Fprintln(out)
@@ -59,4 +55,16 @@ func maybeOfferTelemetry(stdin io.Reader, out io.Writer) {
 		return
 	}
 	fmt.Fprintln(out, "Thank you. Turn it back off any time: shmem admin telemetry off")
+}
+
+// offerTelemetryTo reports whether a `shmem ask` may put the opt-in
+// question: only to a person at a terminal, never to an agent, even one
+// whose shell gives it a terminal.
+func offerTelemetryTo(callerAgent string, stdinTTY, outTTY bool) bool {
+	return callerAgent == caller.CLI && stdinTTY && outTTY
+}
+
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
+	return ok && isatty.IsTerminal(f.Fd())
 }

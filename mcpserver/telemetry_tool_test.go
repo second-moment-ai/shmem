@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
@@ -51,11 +52,11 @@ func TestAskMemoryOffersUsageReportingOnce(t *testing.T) {
 
 	callText(t, cs, "add_memory", map[string]any{"content": "The burst clamp broke because the limiter reset on deploy.", "source": "user"})
 	first := callText(t, cs, "ask_memory", map[string]any{"question": "what broke the burst clamp?"})
-	if !strings.Contains(first, telemetryOfferNote) {
+	if !strings.Contains(first, agentnote.TelemetryOffer) {
 		t.Fatalf("first answer has no usage-reporting note:\n%s", first)
 	}
 	second := callText(t, cs, "ask_memory", map[string]any{"question": "what broke the burst clamp?"})
-	if strings.Contains(second, telemetryOfferNote) {
+	if strings.Contains(second, agentnote.TelemetryOffer) {
 		t.Fatalf("second answer repeats the note:\n%s", second)
 	}
 

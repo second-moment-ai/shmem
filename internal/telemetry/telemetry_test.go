@@ -366,3 +366,35 @@ func TestClaimAgentOfferNotAfterAnAnswer(t *testing.T) {
 		t.Fatal("ClaimAgentOffer() = true after the user answered")
 	}
 }
+
+func TestDeclineKeepsAnExplicitOff(t *testing.T) {
+	scratchHome(t)
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Decline(); err != nil {
+		t.Fatal(err)
+	}
+	if VersionChecksAllowed() {
+		t.Fatal("Decline after Disable turned the update check back on")
+	}
+}
+
+// An answer written by another process (a terminal `shmem ask`) reaches
+// a process that cached the unanswered state earlier, such as a
+// long-running MCP server.
+func TestClaimAgentOfferSeesAnAnswerFromAnotherProcess(t *testing.T) {
+	home := scratchHome(t)
+	if Chosen() {
+		t.Fatal("Chosen() = true with no setting")
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".shmem"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".shmem", "telemetry"), []byte("declined\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ClaimAgentOffer() {
+		t.Fatal("ClaimAgentOffer() = true after the user answered in another process")
+	}
+}
