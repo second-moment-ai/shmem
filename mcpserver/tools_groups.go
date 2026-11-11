@@ -19,10 +19,11 @@ import (
 // addGroupTools registers group management and project-level sharing: the
 // older sharing model, in which a group is granted standing access to a whole
 // project. It predates the fact-level membership model in tools_membership
-// and sharing_tools, and the two coexist.
+// and sharing_tools, and the two coexist. Groups and grants live on the
+// server, so a local caller's calls are relayed there (addSharingTool).
 func addGroupTools(server *mcp.Server, l llm.LLM) {
 	// create_group
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "create_group",
 			Annotations: annAdditive,
@@ -48,7 +49,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	)
 
 	// delete_group
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "delete_group",
 			Annotations: annDestructive,
@@ -71,7 +72,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	)
 
 	// invite_to_group
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "invite_to_group",
 			Annotations: annAdditive,
@@ -95,7 +96,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	)
 
 	// accept_invitation
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "accept_invitation",
 			Annotations: annAdditive,
@@ -118,7 +119,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	)
 
 	// list_groups
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "list_groups",
 			Annotations: annReadOnly,
@@ -164,7 +165,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	)
 
 	// share_project
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "share_project",
 			Annotations: annAdditive,
@@ -197,7 +198,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	)
 
 	// unshare_project
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "unshare_project",
 			Annotations: annDestructive,
@@ -226,7 +227,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	)
 
 	// list_shared_projects
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "list_shared_projects",
 			Annotations: annReadOnly,
@@ -279,7 +280,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 	// group they own or belong to, not just enumerate group names.
 	// Wraps permissions.GetGroupMembers, which validates that the
 	// caller is the owner or a member before disclosing the roster.
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name:        "members_of_group",
 			Annotations: annReadOnly,
