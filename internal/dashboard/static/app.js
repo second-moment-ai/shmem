@@ -962,7 +962,7 @@
       </div>
       <div class="section">
         <h2>Private audit log</h2>
-        <p class="muted">Append-only ledger of every sharing action, including judgments that never leave this machine.</p>
+        <p class="muted">Every sharing action, including your private judgments (discards), which no one else sees.</p>
         <div id="shares-log"></div>
       </div>`;
 
@@ -976,12 +976,12 @@
   function renderAutoShared(container, items) {
     if (!items.length) return;
     container.innerHTML = `
-      <h3 class="muted">Auto-shared (no review — retract with <code>shmem unshare &lt;fact-id&gt;</code>)</h3>
+      <h3 class="muted">Auto-shared (no review — retract with <code>shmem unshare &lt;n-id&gt;</code>)</h3>
       ${items.map(it => `
         <div class="fact-item">
           <div class="fact-meta">
             <span class="badge badge-published">auto-shared</span>
-            <span class="fact-source">${esc(it.distilled_id || (it.source_ids && it.source_ids[0]) || '')}</span>
+            <span class="fact-source">${esc(it.id)}</span>
             <span>${timeAgo(it.created)}</span>
             <span class="muted">${esc(it.note || '')}</span>
           </div>
@@ -1011,7 +1011,7 @@
 
   function renderStagingItems(container, items) {
     if (!items.length) {
-      container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (<code>shmem share scan</code> evaluates new facts; hooks run it after sessions.)</p>';
+      container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
       return;
     }
     container.innerHTML = items.map(it => `

@@ -2,20 +2,19 @@
 
 The rules engine watches your captured facts and **nominates**
 share-worthy moments — or, where you've explicitly said so, shares them
-automatically. This page is the complete specification of
-`~/.shmem/share-rules.yml`. It is written to be sufficient for an agent
+automatically. This page is the complete specification of the rules
+file, `share-rules.yml`. It is written to be sufficient for an agent
 to set up or modify a user's rules correctly; the system overview lives
 at [sharing](../sharing/).
 
 ## Where the rules live
 
-With no remote, the rules are `~/.shmem/share-rules.yml` on your machine.
-With a remote, they live on the server, in your account, which is where
+The rules live on your shmem server, in your account, which is where
 they run: `shmem share rules` shows them and `shmem share rules --edit`
 edits them, and an agent reads and changes them with the
 `get_share_rules` and `set_share_rules` tools. Both refuse a write based
 on rules that changed in the meantime, so two edits can't clobber each
-other. The local file is kept as a copy of the server's.
+other. `~/.shmem/share-rules.yml` is kept as a copy of the server's.
 
 The first sharing command after you add a remote moves this machine's
 rules to the server, if you changed them from the starter rules and the
@@ -27,9 +26,9 @@ don't move; the server makes its own.
 
 ## How the scan works
 
-`shmem share scan` (run by hooks after sessions, by agents via
-`scan_shares`, or by hand) gathers your new captures since the last
-scan, evaluates them against your rules, and
+The server's scan (run after your writes arrive, by agents via
+`scan_shares`, or by hand with `shmem share scan`) gathers your new
+captures since the last scan, evaluates them against your rules, and
 produces **nominations**: a span of existing facts to share as-is, or a
 distilled fact minted on the spot. Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
@@ -42,7 +41,7 @@ overlapping nominations merge; already-shared content is skipped.
 ## The file
 
 ```yaml
-# ~/.shmem/share-rules.yml
+# share-rules.yml
 
 settings:
   status-window: 7d              # the window status counts recent shares in
@@ -196,7 +195,7 @@ missing a nomination.
 
 ```console
 $ shmem share rules          # print the active file (--edit to open it)
-$ shmem share scan --since 4h  # dry-run the pipeline over recent work
+$ shmem share scan            # run the pipeline over what arrived since the last scan
 $ shmem share                # nominations waiting; footer shows
                              # "Rules: N draft · N share · N never."
 ```

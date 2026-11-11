@@ -6,50 +6,39 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"time"
 
-	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 )
 
-// Hook glue for the scan pipeline. The Stop hook cheaply gates and
-// spawns a detached `shmem share scan --quiet`; the UserPromptSubmit
-// hook surfaces the scan delta (new drafts to offer, auto-shares to
-// announce) to the agent as additionalContext with the user's next
-// message. The delivery cursor is separate from the scan cursor and
-// from status's fixed window — an agent consuming a delta can never
-// hide anything from the human surfaces.
+// Hook glue for the scan pipeline. The share scan runs on the server,
+// after this machine's captures reach it. The Stop hook starts a
+// detached `shmem share fetch-updates`, which moves what the server's
+// scans produced into a local inbox; the UserPromptSubmit hook delivers
+// the inbox (new drafts to offer, auto-shares to announce) to the agent
+// as additionalContext with the user's next message, without waiting on
+// the network. The server's delivery cursor is separate from its scan
+// cursor and from status's fixed window — an agent consuming updates can
+// never hide anything from the human surfaces.
 //
-// Sharing is off by default (opt-in via SHMEM_SHARING=on), so neither
-// surface does anything until the user enables it; once on,
-// SHMEM_SCAN=off disables both spawning and delivery.
+// With no remote there is no sharing and neither hook does anything;
+// SHMEM_SCAN=off silences the delivery.
 
 // maybeSpawnScan is called from the Stop hook after a successful
-// capture. It must stay cheap (the hook has a 10s budget): a state
-// read, one counting query, then a detached spawn that does the real
-// work outside the hook's lifetime. staging.ShouldScan is the ONE
-// ambient gate every surface shares.
-func maybeSpawnScan(cwd string) {
-	root := projects.GetShmemRoot()
-	if !staging.ShouldScan(root, projects.GetActiveDBPath(), getCallerUser()) {
+// capture. It must stay cheap (the hook has a 10s budget): a file read,
+// then a detached spawn that does the network work outside the hook's
+// lifetime.
+func maybeSpawnScan(string) {
+	if os.Getenv("SHMEM_SCAN") == "off" || !hostedEnabled() {
 		return
 	}
-
+	if !shareclient.FetchDue() {
+		return
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return
 	}
-	project := ""
-	if cwd != "" {
-		if tag := projects.ResolveProjectTagFromCwd(cwd); tag != "default" {
-			project = tag
-		}
-	}
-	args := []string{"share", "scan", "--quiet"}
-	if project != "" {
-		args = append(args, "--project", project)
-	}
-	c := exec.Command(exe, args...)
+	c := exec.Command(exe, "share", "fetch-updates")
 	c.Stdout, c.Stderr, c.Stdin = nil, nil, nil
 	if err := c.Start(); err != nil {
 		return
@@ -84,34 +73,34 @@ func deliverHookContext() {
 // the last delivery ("" if nothing): drafts are offered, auto-shares
 // are announced.
 func scanDelta() string {
-	if os.Getenv("SHMEM_SCAN") == "off" {
+	if os.Getenv("SHMEM_SCAN") == "off" || !hostedEnabled() {
 		return ""
 	}
-	root := projects.GetShmemRoot()
-	if staging.SharingDisabled() {
+	delta := shareclient.TakeInbox()
+	if delta.Empty() {
 		return ""
 	}
-	since := staging.LastDelivered(root)
-	if since.IsZero() {
-		since = time.Now().Add(-24 * time.Hour)
-	}
-	delta, err := staging.DeltaSince(root, since)
-	if err != nil || delta.Empty() {
-		return ""
-	}
-	staging.SetLastDelivered(root, time.Now())
 
 	var b strings.Builder
 	b.WriteString("shmem share update. ")
+	if len(delta.Notices) > 0 {
+		b.WriteString("NOTICE for the user from shmem (tell them at a natural pause, in their words): ")
+		b.WriteString(strings.Join(delta.Notices, " "))
+		b.WriteString(" ")
+	}
 	if len(delta.AutoShared) > 0 {
 		b.WriteString("AUTO-SHARED per the user's share rules (already published — do not ask for approval; at a natural pause, briefly inform the user): ")
 		for i, it := range delta.AutoShared {
 			if i > 0 {
 				b.WriteString("; ")
 			}
-			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, it.Note)
+			fmt.Fprintf(&b, "%q (%s", it.Title, it.ID)
+			if it.Note != "" {
+				fmt.Fprintf(&b, ", %s", it.Note)
+			}
+			b.WriteString(")")
 		}
-		b.WriteString(". Review: `shmem share log`; pull back: `shmem unshare <fact-id>`. ")
+		b.WriteString(". Review: `shmem share log`; pull back: `shmem unshare <n-id>`. ")
 	}
 	if len(delta.Drafts) > 0 {
 		b.WriteString("NEW share NOMINATIONS are ready (nothing shared yet — nominations are safe): ")
@@ -119,8 +108,8 @@ func scanDelta() string {
 			if i > 0 {
 				b.WriteString("; ")
 			}
-			kind := fmt.Sprintf("span of %d fact(s)", len(it.SourceIDs))
-			if it.DistilledID != "" {
+			kind := fmt.Sprintf("span of %d fact(s)", it.Facts)
+			if it.Distilled {
 				kind = "distilled fact"
 			}
 			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, kind)

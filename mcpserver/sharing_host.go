@@ -22,11 +22,11 @@ import (
 )
 
 // The sharing workspace (staging.db, share-rules.yml, the private
-// shares.db ledger) lives in a root. A local caller's is the local
-// root; an authenticated caller's is their account root on this server,
-// so one sharing engine serves every account and the CLI, the agent
-// tools and an MCP-only client all reach the same rules, nominations and
-// ledger.
+// shares.db ledger) lives in the account's root on the server, so one
+// sharing engine serves every account and the CLI, the agent tools and
+// an MCP-only client all reach the same rules, nominations and ledger.
+// A local caller's sharing calls are relayed to their remote (see
+// forwardSharing).
 
 // errServerSharingOff is returned to authenticated callers when the
 // server's operator has not enabled sharing.
@@ -44,9 +44,6 @@ func (w sharingWorkspace) Root() string { return w.Pub.Root }
 // DBPath is the workspace's unified fact store.
 func (w sharingWorkspace) DBPath() string { return w.Pub.DBPath }
 
-// Hosted reports whether the workspace is an account root on this server.
-func (w sharingWorkspace) Hosted() bool { return w.Scope.User != "" }
-
 // sharingWorkspaceFor resolves the workspace for a sharing tool call,
 // refusing when sharing is off for the caller.
 func sharingWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error) {
@@ -57,12 +54,7 @@ func sharingWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error)
 // scope and agent label.
 func workspaceForScope(scope RequestScope, agent string) (sharingWorkspace, error) {
 	if scope.User == "" {
-		if staging.SharingDisabled() {
-			return sharingWorkspace{}, staging.ErrSharingDisabled
-		}
-		p := sharing.NewPublisher()
-		p.ActorAgent = agent
-		return sharingWorkspace{Scope: scope, Pub: p}, nil
+		return sharingWorkspace{}, staging.ErrNoServer
 	}
 	if staging.SharingDisabled() {
 		return sharingWorkspace{}, errServerSharingOff
@@ -341,9 +333,6 @@ func (c serverRosterConn) Close() error { return nil }
 
 // shareStatusFor computes share_status for a workspace.
 func shareStatusFor(ws sharingWorkspace) (sharestatus.Summary, error) {
-	if !ws.Hosted() {
-		return sharestatus.Load()
-	}
 	you := []string{ws.Scope.User}
 	roster := sharestatus.NewRosterConn(you, serverRosterConn{scope: ws.Scope})
 	defer roster.Close()
