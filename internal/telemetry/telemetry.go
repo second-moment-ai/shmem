@@ -216,8 +216,16 @@ func Enable() error { return writeSetting("on") }
 
 // Decline records a "no" to the opt-in question. Unlike Disable it
 // leaves the update check on: declining to report usage is not asking
-// for no network calls at all.
-func Decline() error { return writeSetting("declined") }
+// for no network calls at all. It never replaces an explicit "off":
+// that already says no, and more, and an agent relaying a "no" must not
+// turn the update check back on.
+func Decline() error {
+	Invalidate()
+	if c, _ := current(); c == choiceOff {
+		return nil
+	}
+	return writeSetting("declined")
+}
 
 // offeredPath marks that an agent has been asked to put the opt-in
 // question to its user, so no other session is asked to.
@@ -235,6 +243,9 @@ func offeredPath() (string, error) {
 // machine. A user the agent never asks is never opted in; `shmem ask` in
 // a terminal still puts the question.
 func ClaimAgentOffer() bool {
+	// A long-running MCP server would otherwise see the setting it
+	// cached at start, and miss an answer given since in a terminal.
+	Invalidate()
 	if Chosen() {
 		return false
 	}

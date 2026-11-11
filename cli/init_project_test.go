@@ -65,6 +65,42 @@ func TestInit_SetUpMachineOnlyMarksProject(t *testing.T) {
 	}
 }
 
+// A machine set up by the old project-scoped init has ~/.shmem/.env but
+// hooks only in that one repo, so init must still install user-level.
+func TestInit_OldProjectScopedSetupStillInstalls(t *testing.T) {
+	installSandbox(t)
+	if err := writeCallerIdentityToEnv(); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	t.Chdir(repo)
+
+	out := runInitCmdCaptured(t, "--no-import")
+
+	if !strings.Contains(out, "Welcome to shmem") {
+		t.Errorf("a .env without user-level wiring should still get install:\n%s", out)
+	}
+}
+
+// An older user-level install left hooks in the Claude settings but no
+// agents.json; that machine is set up.
+func TestInit_UserLevelHooksCountAsSetUp(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	settings := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"shmem hook user-message"}]}]}}`
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !machineWired() {
+		t.Fatal("user-level shmem hooks should count as set up")
+	}
+	repo := t.TempDir()
+	t.Chdir(repo)
+
+	if out := runInitCmdCaptured(t, "notes"); strings.Contains(out, "Welcome to shmem") {
+		t.Errorf("install shouldn't rerun on a machine with user-level hooks:\n%s", out)
+	}
+}
+
 func TestInit_GlobalIsInstall(t *testing.T) {
 	installSandbox(t)
 	repo := t.TempDir()

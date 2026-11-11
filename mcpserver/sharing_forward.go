@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -81,9 +82,28 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	}
 	defer conn.Close()
 	res, err := conn.CallToolResult(ctx, request.Params.Name, args)
-	if err == nil && !res.IsError && request.Params.Name == "set_sharing" {
-		enabled, _ := args["enabled"].(bool)
-		shareclient.SetCachedSharing(enabled) // the hooks fetch updates from now on
+	if err == nil && !res.IsError {
+		mirrorLocally(request.Params.Name, args)
 	}
 	return res, true, err
+}
+
+// mirrorLocally keeps the local copies of server state in step after a
+// relayed call succeeds, as the CLI does after the same calls.
+func mirrorLocally(tool string, args map[string]any) {
+	str := func(k string) string { v, _ := args[k].(string); return v }
+	project := str("project")
+	if project == "" {
+		project = projects.DefaultProject
+	}
+	switch tool {
+	case "set_sharing":
+		enabled, _ := args["enabled"].(bool)
+		shareclient.SetCachedSharing(enabled) // the hooks fetch updates from now on
+	case "share_project":
+		// the grant mirror is what status, scoping and retraction read
+		projects.MirrorGrant(project, str("group"), str("permission"), os.Getenv("SHMEM_CALLER_USER"))
+	case "unshare_project":
+		projects.RemoveGrantMirror(project, str("group"))
+	}
 }

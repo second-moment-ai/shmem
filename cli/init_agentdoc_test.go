@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 )
 
 // appendAgentDocSnippet is the shared helper used to write the
@@ -194,7 +196,7 @@ func TestAppendAgentDocSnippet_ErrorMessageUsesFileLabel(t *testing.T) {
 // The recall note is where agents learn to put the usage-reporting question;
 // ask_memory only carries the marker it names.
 func TestRecallNoteNamesTheUsageReportingMarker(t *testing.T) {
-	if !strings.Contains(claudeMDSnippet, "(usage reporting: not yet asked)") || !strings.Contains(claudeMDSnippet, "set_telemetry") {
+	if !strings.Contains(claudeMDSnippet, agentnote.TelemetryOffer) || !strings.Contains(claudeMDSnippet, "set_telemetry") {
 		t.Error("recall note should name the ask_memory marker and set_telemetry")
 	}
 }

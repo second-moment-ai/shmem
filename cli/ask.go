@@ -124,7 +124,7 @@ otherwise fails with setup instructions.`,
 				if status == "succeeded" {
 					// Asked before the milestone, so an opt-in here
 					// counts this first read.
-					maybeOfferTelemetry(os.Stdin, os.Stderr)
+					maybeOfferTelemetry(callerAgent, os.Stdin, os.Stderr)
 					telemetry.Activation(telemetry.MilestoneFirstRead)
 				}
 			}()
