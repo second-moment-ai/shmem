@@ -20,9 +20,41 @@ import (
 type fakeShareServer struct {
 	rules    string
 	discards []staging.Item
+	pending  []staging.Item
 	shares   []shares.Entry
 	off      bool // the server answers that sharing is off
 	calls    []string
+	// sharing is the account's setting; nil until one is recorded.
+	sharing *bool
+	// noIfUnset is a release whose set_sharing has no if_unset.
+	noIfUnset bool
+}
+
+func (f *fakeShareServer) tool(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
+	if tool == "set_sharing" && !f.off {
+		f.calls = append(f.calls, tool)
+		return f.setSharing(args, dst)
+	}
+	return f.call(ctx, tool, args)
+}
+
+func (f *fakeShareServer) setSharing(args map[string]any, dst any) (string, error) {
+	if _, ok := args["if_unset"]; ok && f.noIfUnset {
+		return "", errors.New(`remotedb: set_sharing returned error: validating "arguments": validating root: unexpected additional properties ["if_unset"]`)
+	}
+	res := map[string]bool{}
+	if args["if_unset"] == true && f.sharing != nil {
+		res["enabled"] = *f.sharing
+	} else {
+		on := args["enabled"] == true
+		f.sharing = &on
+		res["enabled"], res["changed"] = on, true
+	}
+	if dst != nil {
+		data, _ := json.Marshal(res)
+		_ = json.Unmarshal(data, dst)
+	}
+	return "ok", nil
 }
 
 func (f *fakeShareServer) call(_ context.Context, tool string, args map[string]any) (string, error) {
@@ -47,6 +79,9 @@ func (f *fakeShareServer) call(_ context.Context, tool string, args map[string]a
 		return `{"applied":true,"version":"v"}`, nil
 	case "import_share_history":
 		f.discards = append(f.discards, args["discards"].([]staging.Item)...)
+		if p, ok := args["pending"].([]staging.Item); ok {
+			f.pending = append(f.pending, p...)
+		}
 		f.shares = append(f.shares, args["shares"].([]shares.Entry)...)
 		return "ok", nil
 	}
@@ -64,9 +99,9 @@ func hostedRoot(t *testing.T, fake *fakeShareServer) string {
 	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	orig := shareCallTool
-	shareCallTool = fake.call
-	t.Cleanup(func() { shareCallTool = orig })
+	orig := shareTool
+	shareTool = fake.tool
+	t.Cleanup(func() { shareTool = orig })
 	return root
 }
 
@@ -100,6 +135,9 @@ func TestMoveShareWorkspaceUploadsRulesAndDiscards(t *testing.T) {
 	if len(fake.discards) != 1 || fake.discards[0].Title != "no thanks" {
 		t.Errorf("moved discards = %+v; want only the discarded one", fake.discards)
 	}
+	if len(fake.pending) != 1 || fake.pending[0].Title != "pending" || fake.pending[0].ID == "" {
+		t.Errorf("moved pending = %+v; want the pending one, with its id", fake.pending)
+	}
 	if len(fake.shares) != 1 || fake.shares[0].Selector != "f3" || len(fake.shares[0].SourceIDs) != 2 {
 		t.Errorf("moved shares = %+v; want the standing span share", fake.shares)
 	}
@@ -114,6 +152,47 @@ func TestMoveShareWorkspaceUploadsRulesAndDiscards(t *testing.T) {
 	}
 	if len(fake.calls) != 0 {
 		t.Errorf("second move called %v; want nothing", fake.calls)
+	}
+}
+
+// A release before the server ran sharing moved the rules and went on
+// nominating, discarding and sharing here. That history moves once this
+// release takes over; the rules, moved already, are left alone.
+func TestMoveFinishesAWorkspaceAnOlderReleaseMoved(t *testing.T) {
+	fake := &fakeShareServer{rules: "rules:\n  - title: server\n    criteria: edited there\n"}
+	root := hostedRoot(t, fake)
+	if _, err := staging.WriteRules(root, localRules, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveShareMoveState(shareMoveState{Moved: map[string]time.Time{"https://memory.example.com/mcp": time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	ib, err := staging.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{Title: "no thanks", SourceIDs: []string{"f1"}, Status: staging.StatusDiscarded})
+	ib.Add(staging.Item{Title: "pending", SourceIDs: []string{"f2"}})
+	ib.Close()
+	if _, err := shares.AppendUnder(root, shares.Entry{Action: shares.ActionPublish, Unit: shares.UnitFact,
+		Selector: "f3", Target: "team", SourceIDs: []string{"f3"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.discards) != 1 || len(fake.pending) != 1 || len(fake.shares) != 1 {
+		t.Errorf("moved %d discards, %d pending, %d shares; want 1 each", len(fake.discards), len(fake.pending), len(fake.shares))
+	}
+	for _, c := range fake.calls {
+		if c == "set_share_rules" {
+			t.Errorf("calls = %v; the rules moved already", fake.calls)
+		}
+	}
+	fake.calls = nil
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil || len(fake.calls) != 0 {
+		t.Errorf("second move: calls %v, %v; want nothing", fake.calls, err)
 	}
 }
 
@@ -150,14 +229,14 @@ func TestMoveShareWorkspaceRetriesAfterFailure(t *testing.T) {
 	if _, err := staging.WriteRules(root, localRules, ""); err != nil {
 		t.Fatal(err)
 	}
-	shareCallTool = func(context.Context, string, map[string]any) (string, error) {
+	shareTool = func(context.Context, string, map[string]any, any) (string, error) {
 		return "", os.ErrDeadlineExceeded
 	}
 	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err == nil {
 		t.Fatal("want the failure reported")
 	}
 	// Not asked again right away...
-	shareCallTool = fake.call
+	shareTool = fake.tool
 	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil || len(fake.calls) != 0 {
 		t.Fatalf("retry before the backoff: err %v, calls %v", err, fake.calls)
 	}
@@ -204,5 +283,124 @@ func TestRulesStayLocalUntilTheMove(t *testing.T) {
 	}
 	if err := showOrEditRemoteRules(context.Background(), false); !serverKeepsNoRules(err) {
 		t.Fatalf("rules on a server with sharing off: err = %v; want the local fallback", err)
+	}
+}
+
+// Sharing on for this machine carries over to the account once, after
+// the rules move, unless the user already set it on the server.
+func TestMoveCarriesSharingOver(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	var out bytes.Buffer
+	if err := moveShareWorkspace(context.Background(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || !*fake.sharing {
+		t.Fatal("sharing should be on for the account")
+	}
+	if !strings.Contains(out.String(), "now on for your account") {
+		t.Errorf("notice = %q", out.String())
+	}
+	if last := fake.calls[len(fake.calls)-1]; last != "set_sharing" {
+		t.Errorf("calls = %v; want set_sharing after the move", fake.calls)
+	}
+	fake.calls = nil
+	if err := moveShareWorkspace(context.Background(), &out); err != nil || len(fake.calls) != 0 {
+		t.Errorf("second move: calls %v, %v; want nothing", fake.calls, err)
+	}
+}
+
+func TestMoveKeepsTheUsersServerSetting(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	off := false
+	fake := &fakeShareServer{sharing: &off}
+	hostedRoot(t, fake)
+	var out bytes.Buffer
+	if err := moveShareWorkspace(context.Background(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if *fake.sharing {
+		t.Fatal("the user's opt-out on the server must stand")
+	}
+	if !strings.Contains(out.String(), "as you set it there") {
+		t.Errorf("notice = %q", out.String())
+	}
+}
+
+func TestMoveCarriesNothingWhenSharingIsOffHere(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing != nil {
+		t.Errorf("sharing = %v; want no setting", *fake.sharing)
+	}
+}
+
+// A server release without if_unset is not forced: it is asked again
+// next time, once it can take it.
+func TestMoveRetriesTheCarryOnAnOlderServer(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{noIfUnset: true}
+	hostedRoot(t, fake)
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing != nil {
+		t.Fatal("an older server must not be switched on without if_unset")
+	}
+	fake.noIfUnset = false
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || !*fake.sharing {
+		t.Error("the carry-over should go through once the server takes it")
+	}
+}
+
+// `shmem share disable` as the first command on an upgraded machine
+// turns sharing off without first carrying it on.
+func TestDisableSettlesTheSettingWithoutCarrying(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	cmd := newShareEnableCmd(false)
+	cmd.SetArgs(nil)
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || *fake.sharing {
+		t.Fatal("sharing should be off for the account")
+	}
+	if n := strings.Count(strings.Join(fake.calls, " "), "set_sharing"); n != 1 {
+		t.Errorf("calls = %v; want one set_sharing, the user's", fake.calls)
+	}
+	fake.calls = nil
+	if err := moveShareWorkspace(context.Background(), &bytes.Buffer{}); err != nil || len(fake.calls) != 0 {
+		t.Errorf("later move: calls %v, %v; want nothing carried over", fake.calls, err)
+	}
+}
+
+// The Stop hook's detached fetch is often the first command after an
+// upgrade, and has no terminal: the carry's notice waits in the inbox
+// for the next prompt.
+func TestBackgroundCarryNoticeReachesTheNextPrompt(t *testing.T) {
+	t.Setenv("SHMEM_SHARING", "on")
+	fake := &fakeShareServer{}
+	hostedRoot(t, fake)
+	cmd := NewRootCmd("test")
+	cmd.SetArgs([]string{"share", "fetch-updates"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.sharing == nil || !*fake.sharing {
+		t.Fatal("sharing should be on for the account")
+	}
+	got := scanDelta()
+	if !strings.Contains(got, "NOTICE for the user") || !strings.Contains(got, "now on for your account") {
+		t.Fatalf("delta = %q; want the carry's notice", got)
 	}
 }

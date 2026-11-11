@@ -7,7 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
@@ -48,8 +52,8 @@ func TestAccountSharingOverHTTP(t *testing.T) {
 	ctx := context.Background()
 
 	// Off until the account turns it on.
-	if _, err := alice.CallTool(ctx, "share_status", nil); err == nil || !strings.Contains(err.Error(), "set_sharing") {
-		t.Fatalf("share_status before opting in: err = %v, want a pointer to set_sharing", err)
+	if _, err := alice.CallTool(ctx, "scan_shares", nil); err == nil || !strings.Contains(err.Error(), "set_sharing") {
+		t.Fatalf("scan_shares before opting in: err = %v, want a pointer to set_sharing", err)
 	}
 	call(t, alice, "set_sharing", map[string]any{"enabled": true})
 
@@ -99,6 +103,18 @@ func TestAccountSharingOverHTTP(t *testing.T) {
 		t.Fatalf("bob's unshare of his fact in alice/team = %q", out)
 	}
 
+	// Turned off, sharing shares nothing new, but alice still sees and
+	// retracts what she shared.
+	call(t, alice, "set_sharing", map[string]any{"enabled": false})
+	if _, err := alice.CallTool(ctx, "share_facts", map[string]any{"fact_ids": []string{id}, "to": "team"}); err == nil {
+		t.Fatal("share_facts with sharing off: want a refusal")
+	}
+	if out := call(t, alice, "share_status", nil); !strings.Contains(out, `"sharing_off": true`) {
+		t.Fatalf("share_status with sharing off = %q; want sharing_off", out)
+	}
+	if out := call(t, alice, "share_log", nil); !strings.Contains(out, id) {
+		t.Fatalf("share_log with sharing off = %q; want the share", out)
+	}
 	out = call(t, alice, "unshare_facts", map[string]any{"fact_id": id})
 	if !strings.Contains(out, "Unshared 1 fact") {
 		t.Fatalf("unshare_facts = %q", out)
@@ -120,4 +136,93 @@ func factIDIn(t *testing.T, result string) string {
 		id = id[:j]
 	}
 	return id
+}
+
+func TestEditedDistillationKeepsItsProvenance(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	id := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+		"content": "# Outcome\n\nThe draft", "metadata": map[string]string{"distilled_from": "s1,s2"},
+	}))
+	var res ShareResult
+	if _, err := alice.CallToolStructured(context.Background(), "share_facts", map[string]any{
+		"fact_ids": []string{id}, "to": "team", "edited_content": "# Outcome\n\nThe revision",
+	}, &res); err != nil || len(res.FactIDs) != 1 {
+		t.Fatalf("share_facts = %+v, %v", res, err)
+	}
+	memDB, err := db.Open(filepath.Join(aliceRoot, "db"), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	got, err := memDB.Store.Get(types.FactID(res.FactIDs[0]))
+	if err != nil || got == nil || got.Metadata["distilled_from"] != "s1,s2" {
+		t.Fatalf("revision = %+v, %v; want the draft's distilled_from", got, err)
+	}
+}
+
+func TestShareShowListsANominationsFacts(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "first part"}))
+	b := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "second part"}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "two parts", SourceIDs: []string{a, b}})
+	ib.Close()
+	var v struct {
+		FactIDs []string `json:"fact_ids"`
+		Facts   []struct {
+			Content string `json:"content"`
+		} `json:"facts"`
+	}
+	if err := json.Unmarshal([]byte(call(t, alice, "share_show", map[string]any{"fact_id": "n-00000001"})), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.FactIDs) != 2 || len(v.Facts) != 2 || v.Facts[0].Content != "first part" {
+		t.Fatalf("share_show = %+v; want both facts, one by one", v)
+	}
+}
+
+// An edited share places a fact the nomination doesn't name; unsharing
+// by the nomination's id still retracts it.
+func TestUnshareAnEditedNominationByItsID(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "the original"}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "edited", SourceIDs: []string{a}})
+	ib.Close()
+	var res ShareResult
+	if _, err := alice.CallToolStructured(context.Background(), "share_facts", map[string]any{
+		"nomination_id": "n-00000001", "to": "team", "edited_content": "the revision",
+	}, &res); err != nil || len(res.FactIDs) != 1 || res.FactIDs[0] == a {
+		t.Fatalf("share_facts = %+v, %v; want a minted revision", res, err)
+	}
+	if out := call(t, alice, "unshare_facts", map[string]any{"fact_id": "n-00000001"}); !strings.Contains(out, "Unshared 1 fact") {
+		t.Fatalf("unshare_facts by n-id = %q; want the revision retracted", out)
+	}
+}
+
+// share_status lists what share-mode rules auto-shared in the window.
+func TestShareStatusListsAutoShares(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "an auto-share", SourceIDs: []string{"f1"}, Status: staging.StatusAutoShared})
+	ib.Close()
+	if out := call(t, alice, "share_status", nil); !strings.Contains(out, `"auto_shared"`) || !strings.Contains(out, "an auto-share") {
+		t.Fatalf("share_status = %q; want the auto-share", out)
+	}
 }

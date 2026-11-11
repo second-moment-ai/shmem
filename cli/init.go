@@ -1263,10 +1263,12 @@ shmem MCP tools aren't loaded in this session, fall back to the shell:
 
 ### Sharing with a team (optional, off by default)
 
-Some setups let the user share memories with teammates. Sharing is off until
-the user sets ` + "`" + `SHMEM_SHARING=on` + "`" + `; if it's off, every sharing tool refuses with
-a clear error — don't work around it. When it's on, a background scan proposes
-share-worthy moments; when a shmem share update appears in your context, relay
+Some setups let the user share memories with teammates, through their shmem
+server. Sharing is off until the user turns it on for their account (on their
+request, ` + "`" + `set_sharing` + "`" + `; tell them first that the server's LLM provider then
+reads their facts); if it's off, every sharing tool refuses with a clear error —
+don't work around it. When it's on, the server's scan proposes share-worthy
+moments; when a shmem share update appears in your context, relay
 it in a sentence or two and offer — but never share anything without the
 user's explicit yes in the conversation (or a share rule they set). Reach for
 the MCP tools, not the shell: ` + "`" + `share_status` + "`" + ` /
@@ -1277,7 +1279,7 @@ the editor — pass their refinements as ` + "`" + `edited_content` + "`" + `), 
 `
 
 const claudeMDSnippetCLI = `## Memory (shmem)
-<!-- shmem-memory-snippet: v4-cli -->
+<!-- shmem-memory-snippet: v5-cli -->
 
 This project uses shmem for cross-session memory. Hooks save the conversation
 automatically — never call ` + "`" + `shmem add` + "`" + ` unless the user explicitly says "remember this".
@@ -1315,10 +1317,11 @@ shmem query "<keywords>"          # raw timestamped facts; useful with --since 1
 
 ### Sharing with a team (optional, off by default)
 
-Some setups let the user share memories with teammates. Sharing is off until
-the user sets ` + "`" + `SHMEM_SHARING=on` + "`" + `; if it's off, every sharing verb refuses
-with a clear error — don't work around it. When it's on, a background scan
-proposes share-worthy moments; relay a shmem share update when it appears and
+Some setups let the user share memories with teammates, through their shmem
+server. Sharing is off until the user turns it on for their account
+(` + "`" + `shmem share enable` + "`" + `); if it's off, every sharing verb refuses with a clear
+error — don't work around it. When it's on, the server's scan proposes
+share-worthy moments; relay a shmem share update when it appears and
 offer — but never share anything without the user's explicit yes (or a share
 rule they set). ` + "`" + `shmem share` + "`" + ` shows what's pending; ` + "`" + `shmem share log` + "`" + ` and
 ` + "`" + `shmem share show <id>` + "`" + ` inspect what's shared and who can see it;

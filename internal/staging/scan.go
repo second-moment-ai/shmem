@@ -342,6 +342,9 @@ func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target st
 		return res, StatusStaged
 	}
 	ib.SetStatus(it.ID, StatusAutoShared, it.DistilledID)
+	if len(shareRes.FactIDs) > 0 {
+		ib.SetPlaced(it.ID, shareRes.FactIDs[0])
+	}
 	ib.SetNote(it.ID, "rule: "+it.Rule)
 	res.AutoShared = append(res.AutoShared, AutoShare{
 		ID: it.ID, Title: it.Title, Target: shareRes.Target,

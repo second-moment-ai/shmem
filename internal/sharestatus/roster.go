@@ -2,13 +2,9 @@ package sharestatus
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
-	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/remotedb"
-	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
 // rosterBudget bounds all roster lookups for one status render. Group
@@ -16,24 +12,19 @@ import (
 // server degrades to an incomplete roster rather than a hang.
 const rosterBudget = 5 * time.Second
 
-// ServerRoster resolves readers from group grants. With a remote, the
-// server is the authority for all of it: project_info names an own
-// project's groups (the local permissions mirror only records grants
-// made from this machine), list_shared_projects names a foreign space's,
-// and members_of_group lists each group. Without one, the local
-// permissions files and groups file are the authority. One session
-// serves every lookup, opened on first use; any failed lookup marks the
-// roster unavailable for the rest of the render, since they all share
-// one deadline.
+// ServerRoster resolves readers from group grants, which the server is
+// the authority for: an own project's groups, the groups granting a
+// foreign space, and each group's members. One session serves every
+// lookup, opened on first use; any failed lookup marks the roster
+// unavailable for the rest of the render, since they all share one
+// deadline.
 type ServerRoster struct {
-	root  string
-	you   []string
-	ctx   context.Context
-	stop  context.CancelFunc
-	conn  RosterConn
-	dial  func(context.Context) (RosterConn, error)
-	local bool // no remote configured: groups are local
-	dead  bool // the server could not be reached; stop trying
+	you  []string
+	ctx  context.Context
+	stop context.CancelFunc
+	conn RosterConn
+	dial func(context.Context) (RosterConn, error)
+	dead bool // the server could not be reached; stop trying
 
 	members         map[string][]string // group → members
 	foreign         map[string][]string // owner/name → granting groups
@@ -46,21 +37,6 @@ type RosterConn interface {
 	SharedProjectGroups(ctx context.Context) (map[string][]string, bool, error)
 	GroupMembers(ctx context.Context, group string) ([]string, error)
 	Close() error
-}
-
-// NewRoster builds the roster for this machine's configuration. Close
-// releases its server session.
-func NewRoster(root string, you []string) *ServerRoster {
-	r := &ServerRoster{root: root, you: you, members: map[string][]string{}, dial: dialDefault}
-	store, err := remotes.Load()
-	if err != nil {
-		r.local = true
-		return r
-	}
-	if _, ok := store.DefaultRemote(); !ok {
-		r.local = true
-	}
-	return r
 }
 
 // NewRosterConn builds a roster answered by conn: the server's own,
@@ -82,7 +58,7 @@ func (r *ServerRoster) Close() {
 
 // session opens the server session on first use.
 func (r *ServerRoster) session() (RosterConn, bool) {
-	if r.local || r.dead {
+	if r.dead {
 		return nil, false
 	}
 	if r.conn != nil {
@@ -96,18 +72,6 @@ func (r *ServerRoster) session() (RosterConn, bool) {
 	}
 	r.conn = conn
 	return conn, true
-}
-
-func dialDefault(ctx context.Context) (RosterConn, error) {
-	store, err := remotes.Load()
-	if err != nil {
-		return nil, err
-	}
-	remote, ok := store.DefaultRemote()
-	if !ok {
-		return nil, fmt.Errorf("no default remote")
-	}
-	return remotedb.New(ctx, remotedb.Config{URL: remote.URL, Bearer: remote.Bearer()})
 }
 
 // Readers lists who can read target: its owner plus the members of
@@ -142,17 +106,6 @@ func (r *ServerRoster) Readers(target string) ([]string, bool) {
 
 // ownGroups lists the groups granted access to an own project.
 func (r *ServerRoster) ownGroups(project string) ([]string, bool) {
-	if r.local {
-		var groups []string
-		if path, err := projects.GetProjectPath(project); err == nil {
-			if pp, err := permissions.LoadProjectPermissions(path); err == nil && pp != nil {
-				for _, g := range pp.Grants {
-					groups = append(groups, g.Group)
-				}
-			}
-		}
-		return groups, true
-	}
 	conn, ok := r.session()
 	if !ok {
 		return nil, false
@@ -189,28 +142,14 @@ func (r *ServerRoster) groupMembers(group string) ([]string, bool) {
 	if m, ok := r.members[group]; ok {
 		return m, true
 	}
-	var members []string
-	if r.local {
-		caller := ""
-		if len(r.you) > 0 {
-			caller = r.you[0]
-		}
-		m, _, err := permissions.GetGroupMembers(r.root, caller, group)
-		if err != nil {
-			return nil, false
-		}
-		members = m
-	} else {
-		conn, ok := r.session()
-		if !ok {
-			return nil, false
-		}
-		m, err := conn.GroupMembers(r.ctx, group)
-		if err != nil {
-			r.dead = true
-			return nil, false
-		}
-		members = m
+	conn, ok := r.session()
+	if !ok {
+		return nil, false
+	}
+	members, err := conn.GroupMembers(r.ctx, group)
+	if err != nil {
+		r.dead = true
+		return nil, false
 	}
 	r.members[group] = members
 	return members, true
