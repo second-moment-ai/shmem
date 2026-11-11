@@ -152,9 +152,9 @@ trailing content.
 	if c := strings.Count(got, "## Memory (shmem)"); c != 1 {
 		t.Errorf("section count = %d after upgrade, want 1:\n%s", c, got)
 	}
-	// And it should be the v4-cli version.
-	if !strings.Contains(got, "shmem-memory-snippet: v4-cli") {
-		t.Errorf("v4-cli marker missing after upgrade:\n%s", got)
+	// And it should be the v5-cli version.
+	if !strings.Contains(got, "shmem-memory-snippet: v5-cli") {
+		t.Errorf("v5-cli marker missing after upgrade:\n%s", got)
 	}
 	// Pre-existing content outside the shmem section must survive.
 	if !strings.Contains(got, "# Project") {

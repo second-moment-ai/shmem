@@ -86,9 +86,9 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			// Hookless harnesses get the scan pipeline through the MCP
-			// surface: a debounced background scan after writes, and a
-			// notice line when nominations are waiting.
-			maybeBackgroundScan(scope, l, identity.Agent)
+			// surface: the server's sweep after writes, and a notice when
+			// it has produced something.
+			noteWrite(scope)
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, false)}},
 			}, nil, nil
@@ -196,7 +196,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			if out.Stored > 0 {
-				sweeps.markDirty(scope)
+				noteWrite(scope)
 			}
 			return &mcp.CallToolResult{
 				StructuredContent: out,
