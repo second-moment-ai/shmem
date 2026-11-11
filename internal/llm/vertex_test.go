@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -180,5 +181,17 @@ func TestAnthropicLLM_FallsBackOnVertexMissingModel(t *testing.T) {
 	}
 	if got := seen(); len(got) != 2 || got[1] != fallbackVertexClaudeModel {
 		t.Errorf("models requested = %v, want the default then %s", got, fallbackVertexClaudeModel)
+	}
+}
+
+func TestAnthropicLLM_ExpiredGoogleLoginIsAuth(t *testing.T) {
+	a := &AnthropicLLM{Model: "claude-haiku-5-5", Provider: "vertex"}
+	pe := a.classify(errors.New(`Post "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/anthropic/models/claude-haiku-5-5:rawPredict": oauth2: "invalid_grant" "reauth related error (invalid_rapt)"`))
+	if pe.Kind != KindAuth {
+		t.Fatalf("Kind = %v, want auth: retrying can't fix an expired login", pe.Kind)
+	}
+	msg := pe.Error()
+	if !strings.Contains(msg, "gcloud auth application-default login") || strings.Contains(msg, "API key") {
+		t.Errorf("remediation should point at a Google login, not an API key:\n%s", msg)
 	}
 }
