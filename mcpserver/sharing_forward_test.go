@@ -8,6 +8,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -118,6 +120,40 @@ func TestLocalGroupToolsRelayToTheRemote(t *testing.T) {
 	if out, isErr := localCall(t, cs, "list_groups", nil); isErr || !strings.Contains(out, "bob/crew") {
 		t.Errorf("list_groups = %q (error=%v); want bob/crew from the remote", out, isErr)
 	}
+
+	// A grant made through the relay is mirrored locally, where status
+	// and scoping read it, and a relayed unshare clears it again.
+	alice, err := remotedb.New(context.Background(), remotedb.Config{URL: srv.URL + "/mcp", Token: "alice-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { alice.Close() })
+	call(t, alice, "create_project", map[string]any{"name": "plans"})
+	if out, isErr := localCall(t, cs, "share_project", map[string]any{"project": "plans", "group": "bob/crew", "permission": "rw"}); isErr {
+		t.Fatalf("share_project: %s", out)
+	}
+	if g := localGrants(t, "plans"); len(g) != 1 || g[0].Group != "bob/crew" || g[0].Perms != "rw" {
+		t.Errorf("local grants after a relayed share = %+v; want bob/crew rw", g)
+	}
+	if out, isErr := localCall(t, cs, "unshare_project", map[string]any{"project": "plans", "group": "bob/crew"}); isErr {
+		t.Fatalf("unshare_project: %s", out)
+	}
+	if g := localGrants(t, "plans"); len(g) != 0 {
+		t.Errorf("local grants after a relayed unshare = %+v; want none", g)
+	}
+}
+
+func localGrants(t *testing.T, project string) []permissions.Grant {
+	t.Helper()
+	path, err := projects.GetProjectPath(project)
+	if err != nil {
+		t.Fatalf("no local project %s: %v", project, err)
+	}
+	pp, err := permissions.LoadProjectPermissions(path)
+	if err != nil || pp == nil {
+		return nil
+	}
+	return pp.Grants
 }
 
 func TestLocalGroupToolsNeedAServer(t *testing.T) {
