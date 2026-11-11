@@ -364,7 +364,7 @@ func TestResolveNominationByFactIsPerTarget(t *testing.T) {
 	}
 	ib.Close()
 
-	ResolveNomination(root, "f1", "bug-reports")
+	ResolveNomination(root, "f1", "", "bug-reports")
 
 	ib, _ = Open(root)
 	defer ib.Close()

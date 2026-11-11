@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -350,5 +351,45 @@ func TestImportPendingNominations(t *testing.T) {
 	defer ib.Close()
 	if it, err := ib.Get("n-0000000a"); err != nil || it.Status != staging.StatusStaged {
 		t.Errorf("imported nomination = %+v, %v; want staged under its id", it, err)
+	}
+}
+
+// A share notice names nominations, so unshare takes a shared
+// nomination's id: its distilled fact, else its span's head.
+func TestSharedFactOfANomination(t *testing.T) {
+	root := t.TempDir()
+	ib, err := staging.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "span", SourceIDs: []string{"f1", "f2"}, Status: staging.StatusShared})
+	ib.Add(staging.Item{ID: "n-00000002", Title: "distilled", SourceIDs: []string{"f3"}, DistilledID: "d1", Status: staging.StatusShared})
+	ib.Add(staging.Item{ID: "n-00000003", Title: "pending", SourceIDs: []string{"f4"}})
+	ib.Add(staging.Item{ID: "n-00000004", Title: "auto", SourceIDs: []string{"f5"}, Status: staging.StatusAutoShared})
+	ib.Add(staging.Item{ID: "n-00000005", Title: "redacted", SourceIDs: []string{"f6"}, Status: staging.StatusShared})
+	ib.SetPlaced("n-00000005", "r1")
+	ib.Close()
+	for id, want := range map[string]string{"n-00000001": "f1", "n-00000002": "d1", "n-00000003": "", "n-00000004": "f5", "n-00000005": "r1"} {
+		if got, err := sharedFactOf(root, id); err != nil || got != want {
+			t.Errorf("sharedFactOf(%s) = %q, %v; want %q", id, got, err, want)
+		}
+	}
+}
+
+// A local shmem-mcp delivers the inbox on reads, without waiting on a
+// fetch, and not at all under SHMEM_SCAN=off.
+func TestRelayedNoticeDeliversTheInbox(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	localSyncEnabled.Store(true)
+	t.Cleanup(func() { localSyncEnabled.Store(false) })
+	shareclient.AddNotice("sharing is now on for your account")
+
+	t.Setenv("SHMEM_SCAN", "off")
+	if got := relayedNotice(); got != "" {
+		t.Errorf("with SHMEM_SCAN=off = %q; want nothing", got)
+	}
+	t.Setenv("SHMEM_SCAN", "")
+	if got := relayedNotice(); !strings.Contains(got, "NOTICE for the user") || !strings.Contains(got, "now on for your account") {
+		t.Errorf("relayedNotice = %q; want the notice", got)
 	}
 }

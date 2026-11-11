@@ -827,7 +827,7 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `get_share_rules` | Read your share rules as text, with a version for editing |
 | `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
 | `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
-| `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `share_status`, `scan_shares` and the rest) work on your account's sharing workspace on the server. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
+| `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `scan_shares` and the rest) work on your account's sharing workspace on the server; with it off, `share_status`, `share_log`, `share_show`, `discard_nomination` and `unshare_facts` still do, so what was shared can be reviewed and pulled back. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.
 
