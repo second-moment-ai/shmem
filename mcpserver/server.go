@@ -68,7 +68,7 @@ func ValidateLLMConfig() {
 		if os.Getenv("SHMEM_ANTHROPIC_KEY") == "" && os.Getenv("ANTHROPIC_API_KEY") == "" {
 			log.Printf("WARNING: QA provider is anthropic but no API key found")
 			log.Printf("  ask_memory will not work until a key is configured")
-			log.Printf("  Run 'shmem init' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
+			log.Printf("  Run 'shmem install' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
 		}
 	case "openai":
 		if os.Getenv("SHMEM_OPENAI_API_KEY") == "" && os.Getenv("OPENAI_API_KEY") == "" {

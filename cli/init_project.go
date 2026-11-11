@@ -50,9 +50,10 @@ first on a machine where shmem isn't set up yet.`,
 }
 
 // runInitProject marks cwd as a project, running install first when this
-// machine has no shmem setup (or when an agent was named with --for).
+// machine has no user-level shmem setup (or when an agent was named with
+// --for).
 func runInitProject(name string, install installOpts) error {
-	if !hasExistingShmemConfig() || install.host != "" {
+	if !machineWired() || install.host != "" {
 		if err := runInstall(install); err != nil {
 			return err
 		}
@@ -90,4 +91,18 @@ func readProjectMarker(cwd string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// machineWired reports whether shmem's user-level setup has run on this
+// machine: install records the agents it saw in agents.json, and earlier
+// installs left shmem's hooks in the user-level Claude settings.
+// ~/.shmem/.env alone doesn't count. The project-scoped init of earlier
+// versions wrote it while leaving hooks only in each repo, so a new repo
+// would get no capture.
+func machineWired() bool {
+	if _, err := os.Stat(agentsSeenPath()); err == nil {
+		return true
+	}
+	dir := claudeConfigDir()
+	return dir != "" && len(shmemHookCommandsForEvent(filepath.Join(dir, "settings.json"), "UserPromptSubmit")) > 0
 }
