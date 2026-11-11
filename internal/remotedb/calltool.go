@@ -26,6 +26,38 @@ func (r *RemoteMemoryDB) CallTool(ctx context.Context, name string, args map[str
 	return text, nil
 }
 
+// CallToolResult invokes a tool and returns its whole result, an error
+// result included: for a caller relaying the result as it came.
+func (r *RemoteMemoryDB) CallToolResult(ctx context.Context, name string, args any) (*mcp.CallToolResult, error) {
+	if r == nil || r.session == nil {
+		return nil, fmt.Errorf("remotedb: CallTool on closed session")
+	}
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		return nil, fmt.Errorf("remotedb: %s: %w", name, err)
+	}
+	return result, nil
+}
+
+// CallToolStructured invokes a tool and decodes its structured result
+// into dst, returning the text too. An error result is an error.
+func (r *RemoteMemoryDB) CallToolStructured(ctx context.Context, name string, args map[string]any, dst any) (string, error) {
+	result, err := r.CallToolResult(ctx, name, args)
+	if err != nil {
+		return "", err
+	}
+	text := extractText(result)
+	if result.IsError {
+		return "", fmt.Errorf("remotedb: %s returned error: %s", name, text)
+	}
+	if dst != nil && result.StructuredContent != nil {
+		if err := decodeStructured(result.StructuredContent, dst); err != nil {
+			return text, fmt.Errorf("remotedb: %s: %w", name, err)
+		}
+	}
+	return text, nil
+}
+
 // CallToolOnce opens a session against url/token, invokes one tool,
 // and closes. For one-shot admin calls outside a sync session.
 func CallToolOnce(ctx context.Context, cfg Config, name string, args map[string]any) (string, error) {

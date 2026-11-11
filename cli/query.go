@@ -37,7 +37,8 @@ Returns timestamped facts ranked by relevance.
 
 When you run query from inside a project directory (one with a
 .shmem/project marker in the cwd walkup), results default to that
-project's facts plus the facts in shared spaces you've joined. If that
+project's facts plus the facts in shared spaces you've joined and
+teammates' facts in your own projects you've shared. If that
 has zero matches, query auto-broadens
 to all projects and notes that on stderr.
 
