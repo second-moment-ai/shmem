@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
@@ -78,5 +79,56 @@ func TestLocalSharingToolsRelayToTheRemote(t *testing.T) {
 	}
 	if cfg, err := staging.LoadRulesConfig(aliceRoot); err != nil || len(cfg.Rules) != 1 {
 		t.Fatalf("rules should land in alice's root on the server: %+v %v", cfg, err)
+	}
+}
+
+// The group tools need a server too, and a local caller's calls go to
+// the remote like the other sharing tools.
+func TestLocalGroupToolsRelayToTheRemote(t *testing.T) {
+	isolateProjectEnv(t)
+	users := t.TempDir()
+	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{
+		"alice-token": {User: "alice", Root: filepath.Join(users, "alice")},
+		"bob-token":   {User: "bob", Root: filepath.Join(users, "bob")},
+	})
+	bob, err := remotedb.New(context.Background(), remotedb.Config{URL: srv.URL + "/mcp", Token: "bob-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bob.Close() })
+	call(t, bob, "create_project", map[string]any{"name": "notes"})
+	call(t, bob, "create_group", map[string]any{"name": "crew"})
+	call(t, bob, "invite_to_group", map[string]any{"group": "bob/crew", "user": "alice"})
+
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) {
+		return remotes.Remote{URL: srv.URL + "/mcp", Token: "alice-token"}, true
+	}
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+
+	if out, isErr := localCall(t, cs, "accept_invitation", map[string]any{"group": "bob/crew"}); isErr {
+		t.Fatalf("accept_invitation: %s", out)
+	}
+	call(t, bob, "share_project", map[string]any{"project": "notes", "group": "bob/crew", "permission": "r"})
+	if out, isErr := localCall(t, cs, "list_shared_projects", nil); isErr || !strings.Contains(out, "bob/notes") {
+		t.Errorf("list_shared_projects = %q (error=%v); want bob/notes from the remote", out, isErr)
+	}
+	if out, isErr := localCall(t, cs, "list_groups", nil); isErr || !strings.Contains(out, "bob/crew") {
+		t.Errorf("list_groups = %q (error=%v); want bob/crew from the remote", out, isErr)
+	}
+}
+
+func TestLocalGroupToolsNeedAServer(t *testing.T) {
+	isolateProjectEnv(t)
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) { return remotes.Remote{}, false }
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+	out, isErr := localCall(t, cs, "list_shared_projects", nil)
+	if !isErr || !strings.Contains(out, "sharing needs a shmem server") {
+		t.Errorf("list_shared_projects with no remote = %q (error=%v); want the needs-a-server error", out, isErr)
 	}
 }
