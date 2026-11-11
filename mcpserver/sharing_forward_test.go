@@ -8,6 +8,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
@@ -78,5 +81,90 @@ func TestLocalSharingToolsRelayToTheRemote(t *testing.T) {
 	}
 	if cfg, err := staging.LoadRulesConfig(aliceRoot); err != nil || len(cfg.Rules) != 1 {
 		t.Fatalf("rules should land in alice's root on the server: %+v %v", cfg, err)
+	}
+}
+
+// The group tools need a server too, and a local caller's calls go to
+// the remote like the other sharing tools.
+func TestLocalGroupToolsRelayToTheRemote(t *testing.T) {
+	isolateProjectEnv(t)
+	users := t.TempDir()
+	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{
+		"alice-token": {User: "alice", Root: filepath.Join(users, "alice")},
+		"bob-token":   {User: "bob", Root: filepath.Join(users, "bob")},
+	})
+	bob, err := remotedb.New(context.Background(), remotedb.Config{URL: srv.URL + "/mcp", Token: "bob-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bob.Close() })
+	call(t, bob, "create_project", map[string]any{"name": "notes"})
+	call(t, bob, "create_group", map[string]any{"name": "crew"})
+	call(t, bob, "invite_to_group", map[string]any{"group": "bob/crew", "user": "alice"})
+
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) {
+		return remotes.Remote{URL: srv.URL + "/mcp", Token: "alice-token"}, true
+	}
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+
+	if out, isErr := localCall(t, cs, "accept_invitation", map[string]any{"group": "bob/crew"}); isErr {
+		t.Fatalf("accept_invitation: %s", out)
+	}
+	call(t, bob, "share_project", map[string]any{"project": "notes", "group": "bob/crew", "permission": "r"})
+	if out, isErr := localCall(t, cs, "list_shared_projects", nil); isErr || !strings.Contains(out, "bob/notes") {
+		t.Errorf("list_shared_projects = %q (error=%v); want bob/notes from the remote", out, isErr)
+	}
+	if out, isErr := localCall(t, cs, "list_groups", nil); isErr || !strings.Contains(out, "bob/crew") {
+		t.Errorf("list_groups = %q (error=%v); want bob/crew from the remote", out, isErr)
+	}
+
+	// A grant made through the relay is mirrored locally, where status
+	// and scoping read it, and a relayed unshare clears it again.
+	alice, err := remotedb.New(context.Background(), remotedb.Config{URL: srv.URL + "/mcp", Token: "alice-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { alice.Close() })
+	call(t, alice, "create_project", map[string]any{"name": "plans"})
+	if out, isErr := localCall(t, cs, "share_project", map[string]any{"project": "plans", "group": "bob/crew", "permission": "rw"}); isErr {
+		t.Fatalf("share_project: %s", out)
+	}
+	if g := localGrants(t, "plans"); len(g) != 1 || g[0].Group != "bob/crew" || g[0].Perms != "rw" {
+		t.Errorf("local grants after a relayed share = %+v; want bob/crew rw", g)
+	}
+	if out, isErr := localCall(t, cs, "unshare_project", map[string]any{"project": "plans", "group": "bob/crew"}); isErr {
+		t.Fatalf("unshare_project: %s", out)
+	}
+	if g := localGrants(t, "plans"); len(g) != 0 {
+		t.Errorf("local grants after a relayed unshare = %+v; want none", g)
+	}
+}
+
+func localGrants(t *testing.T, project string) []permissions.Grant {
+	t.Helper()
+	path, err := projects.GetProjectPath(project)
+	if err != nil {
+		t.Fatalf("no local project %s: %v", project, err)
+	}
+	pp, err := permissions.LoadProjectPermissions(path)
+	if err != nil || pp == nil {
+		return nil
+	}
+	return pp.Grants
+}
+
+func TestLocalGroupToolsNeedAServer(t *testing.T) {
+	isolateProjectEnv(t)
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) { return remotes.Remote{}, false }
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+	out, isErr := localCall(t, cs, "list_shared_projects", nil)
+	if !isErr || !strings.Contains(out, "sharing needs a shmem server") {
+		t.Errorf("list_shared_projects with no remote = %q (error=%v); want the needs-a-server error", out, isErr)
 	}
 }
