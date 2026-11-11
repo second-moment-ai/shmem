@@ -138,6 +138,24 @@ func TestGeminiLLM_RequestIncludesRole(t *testing.T) {
 	}
 }
 
+// SHMEM_QA_MODEL=claude without a location goes to the global endpoint,
+// which serves both its models; us-central1, the Gemini default, serves
+// neither. A location the user set always wins.
+func TestVertexLocation_ClaudeDefaultsToGlobal(t *testing.T) {
+	t.Setenv("SHMEM_VERTEX_LOCATION", "")
+	t.Setenv("GOOGLE_CLOUD_LOCATION", "")
+	if got := vertexLocation(VertexClaudeModel, ""); got != "global" {
+		t.Errorf("claude, nothing set: %q, want global", got)
+	}
+	if got := vertexLocation("gemini-3.8-flash", ""); got != defaultVertexLocation {
+		t.Errorf("gemini, nothing set: %q, want %q", got, defaultVertexLocation)
+	}
+	t.Setenv("SHMEM_VERTEX_LOCATION", "us-east5")
+	if got := vertexLocation(VertexClaudeModel, ""); got != "us-east5" {
+		t.Errorf("claude, SHMEM_VERTEX_LOCATION=us-east5: %q", got)
+	}
+}
+
 // SHMEM_QA_MODEL=claude on Vertex picks shmem's default Claude with the
 // same once-only fallback the Bedrock default has.
 func TestNewVertexLLM_ClaudeDefaultHasFallback(t *testing.T) {
