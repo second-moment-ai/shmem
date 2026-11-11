@@ -503,10 +503,10 @@ func checkReplacement(path string) error {
 	return nil
 }
 
-// backgroundBusy reports whether a write's background push or share scan
-// is still running; a swap would cut it off mid-write.
+// backgroundBusy reports whether a write's background push is still
+// running; a swap would cut it off mid-write.
 func backgroundBusy() bool {
-	return drainsPending.Load() > 0 || scanInFlight.Load()
+	return drainsPending.Load() > 0
 }
 
 func writeReplaceState(st replaceState) (string, error) {

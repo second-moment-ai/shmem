@@ -480,7 +480,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store)
+		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
@@ -488,7 +488,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project && !spaces[f.ID] {
+			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -1122,14 +1122,6 @@ func callerFromRequest(request *mcp.CallToolRequest) types.CallerIdentity {
 	return id
 }
 
-// publisherFor is sharing.NewPublisher with the requesting client as the
-// actor agent, so share, unshare and retract events say which client acted.
-func publisherFor(request *mcp.CallToolRequest) sharing.Publisher {
-	p := sharing.NewPublisher()
-	p.ActorAgent = callerFromRequest(request).Agent
-	return p
-}
-
 // clientName is the name the MCP client reported for itself: from the
 // initialize handshake, or from the request's _meta when the client speaks
 // the stateless protocol and sends no handshake. "" when neither has one.
@@ -1231,14 +1223,14 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store)
+		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project && !spaces[f.ID] {
+			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
@@ -1339,20 +1331,26 @@ func resolveEffectiveProject(explicit string) (project string, autoScoped bool) 
 }
 
 // joinedSpaceMembers returns the facts in the shared spaces this store
-// mirrors. The auto-default project scope includes them: replicas carry
-// only the space's "owner/name" membership, so a project filter alone
-// would hide a teammate's shared facts. Mirrors cli/scoping.go's
-// LoadSets. nil when there are none or the lookup fails.
-func joinedSpaceMembers(st *store.FactStore) map[types.FactID]bool {
-	spaces, err := st.ForeignSpaces()
-	if err != nil || len(spaces) == 0 {
-		return nil
-	}
-	set, err := st.FactIDsInProjects(spaces)
-	if err != nil {
+// mirrors and the facts teammates placed in your other projects,
+// private ones excepted. The auto-default project scope
+// includes them: these replicas carry only the space's or project's
+// membership, so a project filter alone would hide a teammate's facts.
+// Mirrors cli/scoping.go's LoadSets. nil when there are none or the
+// lookup fails.
+func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bool {
+	_, set, err := st.ScopeSpaces(sync.CachedAccount(""), []string{os.Getenv("SHMEM_CALLER_USER")},
+		append(projects.PrivateProjectNames(), project))
+	if err != nil || len(set) == 0 {
 		return nil
 	}
 	return set
+}
+
+// inJoinedSpace reports whether the auto-default scope takes f in
+// through joinedSpaceMembers. Share-event records are the spaces'
+// ledger, not memory, and stay out.
+func inJoinedSpace(spaces map[types.FactID]bool, f types.Fact) bool {
+	return spaces[f.ID] && f.Metadata["kind"] != "share-event"
 }
 
 // temporalIndexStatus renders the temporal index size, distinguishing the

@@ -25,11 +25,13 @@ import (
 // stub MCP server.
 
 type batchFact struct {
-	Content   string `json:"content"`
-	Source    string `json:"source"`
-	Project   string `json:"project,omitempty"`
-	DedupKey  string `json:"dedup_key,omitempty"`
-	Timestamp string `json:"timestamp,omitempty"`
+	ID        string            `json:"id,omitempty"`
+	Content   string            `json:"content"`
+	Source    string            `json:"source"`
+	Project   string            `json:"project,omitempty"`
+	DedupKey  string            `json:"dedup_key,omitempty"`
+	Timestamp string            `json:"timestamp,omitempty"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
 }
 
 type batchInput struct {
@@ -165,6 +167,64 @@ func TestPushAll_EveryFactHasDedupKey(t *testing.T) {
 		if f.DedupKey == "" {
 			t.Errorf("fact %d uploaded without dedup_key: %+v", i, f)
 		}
+	}
+}
+
+// Every fact keeps its local id on the server. A server-minted id
+// leaves the two copies under different ids, which pull then keeps
+// apart by dedup_key, so deletes and shares by id miss one side.
+func TestPushAll_PreservesFactIDs(t *testing.T) {
+	rec, url := stubBatchServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 3)
+
+	if err := runPushAll("", 100, 1); err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	local, err := memDB.Store.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, f := range local {
+		want[string(f.ID)] = true
+	}
+	got := rec.snapshot()
+	if len(got) != len(want) {
+		t.Fatalf("uploaded %d facts, want %d", len(got), len(want))
+	}
+	for i, f := range got {
+		if !want[f.ID] {
+			t.Errorf("fact %d uploaded with id %q, not its local id", i, f.ID)
+		}
+	}
+}
+
+// A fact's metadata (a share-event's kind, event and fact_ids) must
+// reach the server, minus the fields the server stamps or the wire
+// carries on its own.
+func TestPushAll_SendsFactMetadata(t *testing.T) {
+	rec, url := stubBatchServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 0)
+	if _, err := memDB.Insert("[share-event] unshare 1 fact(s)", types.SourceUser, time.Now().Add(-time.Hour),
+		map[string]string{"caller_user": "alice", "kind": "share-event", "event": "unshare", "fact_ids": "f1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runPushAll("", 100, 1); err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	got := rec.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("uploaded %d facts, want 1", len(got))
+	}
+	m := got[0].Metadata
+	if m["kind"] != "share-event" || m["event"] != "unshare" || m["fact_ids"] != "f1" {
+		t.Errorf("metadata = %v, want kind, event and fact_ids", m)
+	}
+	if _, ok := m["caller_user"]; ok {
+		t.Errorf("metadata carries caller_user: %v", m)
 	}
 }
 
