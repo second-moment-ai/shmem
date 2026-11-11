@@ -353,16 +353,19 @@ func installProvider(explicit string) bool {
 }
 
 // printAgentCLISandboxNote warns, under the "answers via" line, that an
-// agent CLI can't answer from inside a Codex command sandbox with its
-// network off, and reports whether it did. Its remedy replaces the
-// agent-CLI speed note, which would suggest an API key is enough.
+// agent CLI may not answer from inside a Codex command sandbox that marks
+// its network as off, and reports whether it did. The marker is only a
+// hint (see llm.AgentCLINetworkMarkedOff), so the note hedges. Its remedy
+// replaces the agent-CLI speed note, which would suggest an API key is
+// enough.
 func printAgentCLISandboxNote(w io.Writer, provider, envFile string) bool {
-	if llm.CheckAgentCLISandbox(provider) == nil {
+	if !llm.AgentCLINetworkMarkedOff(provider) {
 		return false
 	}
-	fmt.Fprintf(w, "    %s %s\n", markWarn(), yellow(fmt.Sprintf("%s can't answer inside this Codex sandbox: its network is off", llm.AgentCLILabel(provider))))
-	fmt.Fprintln(w, yellow("      (CODEX_SANDBOX_NETWORK_DISABLED=1).")+dim(" Run `shmem ask` from a"))
-	fmt.Fprintln(w, dim(fmt.Sprintf("      regular terminal, or add an API key to %s and run", tildePath(envFile))))
+	fmt.Fprintf(w, "    %s %s\n", markWarn(), yellow(fmt.Sprintf("%s may not be able to answer inside this Codex sandbox,", llm.AgentCLILabel(provider))))
+	fmt.Fprintln(w, yellow("      which marks its network as off (CODEX_SANDBOX_NETWORK_DISABLED=1)."))
+	fmt.Fprintln(w, dim("      If an answer fails, run `shmem ask` from a regular terminal,"))
+	fmt.Fprintln(w, dim(fmt.Sprintf("      or add an API key to %s and run", tildePath(envFile))))
 	fmt.Fprintf(w, "      %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini, openrouter)"))
 	fmt.Fprintln(w, dim("      somewhere with network access."))
 	return true
