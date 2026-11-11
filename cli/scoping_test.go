@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -333,6 +334,101 @@ func TestScopingFlags_DefaultProjectIncludesJoinedSpaces(t *testing.T) {
 	s := scopingFlags{}
 	s.LoadSets(st)
 	if got := strings.Join(s.activeFilters(), ","); got != "project=myapp,space=alice@example.com/team-notes" {
+		t.Errorf("activeFilters = %q", got)
+	}
+}
+
+func TestScopingFlags_DefaultProjectIncludesTeammateFacts(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projects.CreateProject("secret", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.SetProjectPrivate("secret", true); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(root, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var facts []types.Fact
+	// place adds f, pulled here as a replica when owner isn't alice's
+	// local stamp, with one membership placed by actor.
+	place := func(f types.Fact, project, actor string, meta map[string]string) types.Fact {
+		f.Metadata = meta
+		if err := st.Add(f); err != nil {
+			t.Fatal(err)
+		}
+		if project != "" {
+			if _, err := st.AddMembership(f.ID, project, actor, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		facts = append(facts, f)
+		return f
+	}
+	pulled := map[string]string{store.ViaKey: store.ViaPull}
+	place(mkScopingFact("local", "myapp", "alice@laptop"), "", "", nil)
+	// bob wrote into alice's shared project team-notes; alice pulled it
+	place(mkScopingFact("from bob", "", "bob@example.com"), "team-notes", "bob@example.com", pulled)
+	place(mkScopingFact("[share-event] share 1 fact(s)", "", "bob@example.com"), "team-notes", "bob@example.com",
+		map[string]string{store.ViaKey: store.ViaPull, "kind": "share-event"})
+	// alice's own fact in team-notes is in the project it was captured in too
+	place(mkScopingFact("filed in team-notes", "team-notes", "alice@laptop"), "", "", nil)
+	// bob's write into a project alice keeps private
+	place(mkScopingFact("from bob, private", "", "bob@example.com"), "secret", "bob@example.com", pulled)
+	// a replica of bob's that alice filed into her own project herself
+	place(mkScopingFact("refiled by alice", "", "bob@example.com"), "research", "alice@example.com", pulled)
+	place(mkScopingFact("research notes", "research", "alice@laptop"), "", "", nil)
+	// alice's own fact, pulled from her other machine
+	place(mkScopingFact("from my desktop", "", "alice@example.com"), "notes", "alice@example.com", pulled)
+
+	contents := func(fs []types.Fact) string {
+		var out []string
+		for _, f := range fs {
+			out = append(out, f.Content)
+		}
+		return strings.Join(out, "|")
+	}
+	me := scopingFlags{CallerUser: "alice@laptop", Account: "alice@example.com"}
+	cases := []struct {
+		name  string
+		scope scopingFlags
+		want  string
+	}{
+		{"auto-default adds teammates' facts in own projects", me, "local|from bob"},
+		{"--here stays exact", scopingFlags{Here: true, CallerUser: me.CallerUser, Account: me.Account}, "local"},
+		{"--project names the team project", scopingFlags{Project: "team-notes", CallerUser: me.CallerUser, Account: me.Account},
+			"from bob|[share-event] share 1 fact(s)|filed in team-notes"},
+		{"unknown account adds nothing", scopingFlags{CallerUser: me.CallerUser}, "local"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.scope
+			s.LoadSets(st)
+			if got := contents(s.apply(facts)); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	s := me
+	s.LoadSets(st)
+	if got := strings.Join(s.activeFilters(), ","); got != "project=myapp,space=team-notes" {
 		t.Errorf("activeFilters = %q", got)
 	}
 }
