@@ -674,7 +674,7 @@ func shareProjectEverywhere(cmd *cobra.Command, project, group, perm string) err
 		"project": project, "group": group, "permission": perm,
 	})
 	if err == nil {
-		mirrorGrantLocally(project, group, perm)
+		projects.MirrorGrant(project, group, perm, getCallerUser())
 	}
 	return err
 }
@@ -686,7 +686,7 @@ func unshareProjectEverywhere(cmd *cobra.Command, project, group string) error {
 	}
 	_, err := callRemoteTool(cmd.Context(), "unshare_project", args)
 	if err == nil {
-		removeGrantMirror(project, group)
+		projects.RemoveGrantMirror(project, group)
 	}
 	return err
 }

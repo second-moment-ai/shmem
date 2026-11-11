@@ -807,7 +807,7 @@ authorized against. It is not necessarily the same string as your local
 
 ### Group & sharing tools (multi-user HTTP only)
 
-These tools are available on multi-user HTTP servers (authenticated via bearer tokens). They enable unix-style project sharing: create groups, invite collaborators, grant read or read-write access to projects.
+These tools are available on multi-user HTTP servers (authenticated via bearer tokens). They enable unix-style project sharing: create groups, invite collaborators, grant read or read-write access to projects. A local `shmem-mcp` relays the group and project-grant tools, `create_group` through `list_shared_projects`, to your remote, so they work from an agent's local server once you've run `shmem login`.
 
 | Tool | Purpose |
 |------|---------|

@@ -1,6 +1,6 @@
 module github.com/second-moment-ai/shmem
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.84.0
@@ -17,7 +17,6 @@ require (
 	go.yaml.in/yaml/v4 v4.0.0-rc.2
 	golang.org/x/oauth2 v0.37.0
 	golang.org/x/sys v0.49.0
-	golang.org/x/term v0.47.0
 )
 
 require golang.org/x/tools v0.52.0 // indirect
