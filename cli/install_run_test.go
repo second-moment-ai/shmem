@@ -70,6 +70,9 @@ func TestInstall_AgentCLISandboxWarning(t *testing.T) {
 			if wantWarning && (!strings.Contains(out, "regular terminal") || !strings.Contains(out, "network access")) {
 				t.Errorf("sandbox warning missing remediation:\n%s", out)
 			}
+			if wantWarning && strings.Contains(out, "No API key found") {
+				t.Errorf("the speed note's API-key advice contradicts the sandbox warning:\n%s", out)
+			}
 		})
 	}
 }

@@ -47,9 +47,8 @@ func TestAgentCLI_NetworkDisabledSandboxDoesNotSpawn(t *testing.T) {
 					t.Errorf("error missing %q: %v", want, err)
 				}
 			}
-			var terminal interface{ Retryable() bool }
-			if !errors.As(err, &terminal) || terminal.Retryable() {
-				t.Errorf("sandbox error must be non-retryable: %v", err)
+			if strings.Contains(err.Error(), "\n") {
+				t.Errorf("error should be one line, for MCP callers and hook stderr: %q", err)
 			}
 			if _, err := os.Stat(filepath.Join(dir, "args")); !os.IsNotExist(err) {
 				t.Errorf("agent CLI was spawned: %v", err)

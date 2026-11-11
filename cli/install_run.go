@@ -305,14 +305,14 @@ func installProvider(explicit string) bool {
 		}
 		_ = os.Setenv("SHMEM_QA_PROVIDER", explicit)
 		fmt.Printf("  %s answers via %s\n", markOK(), explicit)
-		printAgentCLISandboxNote(os.Stdout, explicit)
+		printAgentCLISandboxNote(os.Stdout, explicit, envFile)
 		printLocalModelNote(os.Stdout, explicit, envFile)
 		return true
 	}
 
 	if p := os.Getenv("SHMEM_QA_PROVIDER"); p != "" {
 		fmt.Printf("  %s answers via %s (already configured)\n", markOK(), qasetup.Label(p))
-		printAgentCLISandboxNote(os.Stdout, p)
+		printAgentCLISandboxNote(os.Stdout, p, envFile)
 		printLocalModelNote(os.Stdout, p, envFile)
 		return true
 	}
@@ -338,7 +338,9 @@ func installProvider(explicit string) bool {
 		return false
 	}
 	fmt.Printf("  %s answers via %s\n", markOK(), choice.Via)
-	printAgentCLISandboxNote(os.Stdout, choice.Provider)
+	if printAgentCLISandboxNote(os.Stdout, choice.Provider, envFile) {
+		return true
+	}
 	if llm.IsAgentCLIProvider(choice.Provider) {
 		label := llm.AgentCLILabel(choice.Provider)
 		fmt.Println(dim(fmt.Sprintf("    No API key found, so shmem asks %s headlessly. Each answer", label)))
@@ -350,10 +352,20 @@ func installProvider(explicit string) bool {
 	return true
 }
 
-func printAgentCLISandboxNote(w io.Writer, provider string) {
-	if err := llm.CheckAgentCLISandbox(provider); err != nil {
-		fmt.Fprintf(w, "    %s %s\n", markWarn(), yellow(err.Error()))
+// printAgentCLISandboxNote warns, under the "answers via" line, that an
+// agent CLI can't answer from inside a Codex command sandbox with its
+// network off, and reports whether it did. Its remedy replaces the
+// agent-CLI speed note, which would suggest an API key is enough.
+func printAgentCLISandboxNote(w io.Writer, provider, envFile string) bool {
+	if llm.CheckAgentCLISandbox(provider) == nil {
+		return false
 	}
+	fmt.Fprintf(w, "    %s %s\n", markWarn(), yellow(fmt.Sprintf("%s can't answer inside this Codex sandbox: its network is off", llm.AgentCLILabel(provider))))
+	fmt.Fprintln(w, yellow("      (CODEX_SANDBOX_NETWORK_DISABLED=1).")+dim(" Run `shmem ask` from a"))
+	fmt.Fprintln(w, dim(fmt.Sprintf("      regular terminal, or add an API key to %s and run", tildePath(envFile))))
+	fmt.Fprintf(w, "      %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini, openrouter)"))
+	fmt.Fprintln(w, dim("      somewhere with network access."))
+	return true
 }
 
 // printLocalModelNote warns, under the "answers via" line, that a local
