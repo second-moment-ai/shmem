@@ -29,7 +29,9 @@ const historyDownloadTimeout = 2 * time.Hour
 // Reports whether older memories are downloading, for
 // catchUpResultLines. Never dials; a failure to record or spawn only
 // warns, and the next login or pull resumes.
-func startHistoryDownload(remoteName string) bool {
+//
+// A variable so login's tests can stub it.
+var startHistoryDownload = func(remoteName string) bool {
 	needed, err := sync.RequestHistoryDownload(remoteName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: couldn't start downloading older memories: %v\nRun `shmem pull` to retry.\n", err)

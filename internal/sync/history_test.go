@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -25,7 +26,10 @@ type accountStub struct {
 	facts     []types.Fact // ascending by timestamp
 	sinces    []time.Time  // since of every list_facts_since call
 	failAfter atomic.Int32 // fail calls once this many succeeded (0 = never)
-	served    atomic.Int32
+	// placed puts every fact in a project: the own-root membership
+	// stream lists one row per fact, as capture's project tags do.
+	placed bool
+	served atomic.Int32
 }
 
 func (a *accountStub) calls() []time.Time {
@@ -77,15 +81,38 @@ func newAccountStub(t *testing.T, a *accountStub) string {
 			Content:           []mcp.Content{&mcp.TextContent{Text: "ok"}},
 		}, nil, nil
 	})
-	empty := func(key string) func(context.Context, *mcp.CallToolRequest, listInput) (*mcp.CallToolResult, any, error) {
-		return func(context.Context, *mcp.CallToolRequest, listInput) (*mcp.CallToolResult, any, error) {
-			return &mcp.CallToolResult{
-				StructuredContent: map[string]any{key: []any{}, "has_more": false},
-				Content:           []mcp.Content{&mcp.TextContent{Text: "ok"}},
-			}, nil, nil
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_memberships_since"}, func(_ context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, any, error) {
+		rows := []store.Membership{}
+		if a.placed && in.Project == "" {
+			since, _ := time.Parse(time.RFC3339Nano, in.Since)
+			for _, f := range a.facts {
+				if f.Timestamp.After(since) {
+					rows = append(rows, store.Membership{FactID: f.ID, Project: "work", Actor: "dan", TS: f.Timestamp})
+				}
+			}
 		}
-	}
-	mcp.AddTool(srv, &mcp.Tool{Name: "list_memberships_since"}, empty("memberships"))
+		return &mcp.CallToolResult{
+			StructuredContent: map[string]any{"memberships": rows, "has_more": false},
+			Content:           []mcp.Content{&mcp.TextContent{Text: "ok"}},
+		}, nil, nil
+	})
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_facts"}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
+		FactIDs []string `json:"fact_ids"`
+		Project string   `json:"project,omitempty"`
+	}) (*mcp.CallToolResult, any, error) {
+		out := []types.Fact{}
+		for _, f := range a.facts {
+			for _, id := range in.FactIDs {
+				if string(f.ID) == id {
+					out = append(out, f)
+				}
+			}
+		}
+		return &mcp.CallToolResult{
+			StructuredContent: map[string]any{"facts": out},
+			Content:           []mcp.Content{&mcp.TextContent{Text: "ok"}},
+		}, nil, nil
+	})
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_shared_projects"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "No projects shared with you."}}}, nil, nil
 	})
@@ -343,6 +370,17 @@ func TestHistory_SingleInstanceAndRunningStatus(t *testing.T) {
 	if line := HistoryStatusLine(""); line != "older memories: downloading (1,234 so far)" {
 		t.Errorf("running status line = %q", line)
 	}
+	h.Downloaded = 0
+	if err := h.save(); err != nil {
+		t.Fatal(err)
+	}
+	if line := HistoryStatusLine(""); line != "older memories: downloading" {
+		t.Errorf("running status line with nothing added yet = %q, want no count", line)
+	}
+	h.Downloaded = 1234
+	if err := h.save(); err != nil {
+		t.Fatal(err)
+	}
 	if HistoryNeedsResume("", false) {
 		t.Error("a running download needs a resume")
 	}
@@ -421,5 +459,34 @@ func TestFormatCount(t *testing.T) {
 		if got := FormatCount(n); got != want {
 			t.Errorf("FormatCount(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// When every older fact is placed in a project, the first pull's
+// membership walk (which starts at the beginning) already fetches them
+// all. The history download then adds nothing and says so: it counts
+// only its own inserts, and completes.
+func TestHistory_CatchUpAlreadyBroughtOlderFacts(t *testing.T) {
+	now := time.Now()
+	a := &accountStub{facts: accountHistory(now, 200, 100, 60, 2), placed: true}
+	s, local, dir := historyEnv(t, a)
+	if err := s.PullThenRead(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := factCount(t, local); got != len(a.facts) {
+		t.Fatalf("after the first pull: %d facts, want all %d via memberships", got, len(a.facts))
+	}
+	if _, err := RequestHistoryDownload(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DownloadHistory(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	h := loadHistory(dir, s.state.RemoteURL)
+	if h.Status != HistoryComplete || h.Downloaded != 0 {
+		t.Errorf("history = %+v, want complete with nothing added", h)
+	}
+	if got := factCount(t, local); got != len(a.facts) {
+		t.Errorf("%d facts after the download, want %d", got, len(a.facts))
 	}
 }

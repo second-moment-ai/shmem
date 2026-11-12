@@ -226,16 +226,24 @@ func HistoryStatusLine(remoteName string) string {
 	return h.statusLine(historyRunning(dir))
 }
 
+// statusLine counts only what the download itself added. The regular
+// pull can bring older memories too (it fetches the facts behind every
+// project membership, whatever their age), so a download may add few
+// or none; then the line shows no count rather than "0 so far".
 func (h *History) statusLine(running bool) string {
+	soFar := ""
+	if h.Downloaded > 0 {
+		soFar = fmt.Sprintf(" (%s so far)", FormatCount(h.Downloaded))
+	}
 	switch {
 	case running:
-		return fmt.Sprintf("older memories: downloading (%s so far)", FormatCount(h.Downloaded))
+		return "older memories: downloading" + soFar
 	case h.Status == HistoryPending:
 		return "older memories: not downloaded yet. shmem pull starts it"
 	default:
 		// Failed, or a download whose process ended without finishing
 		// (the machine slept, the process was killed).
-		return fmt.Sprintf("older memories: download stopped (%s so far). shmem pull resumes it", FormatCount(h.Downloaded))
+		return "older memories: download stopped" + soFar + ". shmem pull resumes it"
 	}
 }
 
