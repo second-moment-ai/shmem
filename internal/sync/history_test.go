@@ -2,6 +2,8 @@ package sync
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,8 +21,9 @@ import (
 )
 
 // accountStub is a remote holding one account's history: it serves
-// list_facts_since with real since/limit paging, and can fail every
-// call after a number of them to cut a download short.
+// list_facts_since with the server's paging (facts in a later whole
+// second than since, at most limit of them, capped at 5000), and can
+// fail every call after a number of them to cut a download short.
 type accountStub struct {
 	mu        stdsync.Mutex
 	facts     []types.Fact // ascending by timestamp
@@ -53,14 +56,14 @@ func newAccountStub(t *testing.T, a *accountStub) string {
 		a.mu.Lock()
 		a.sinces = append(a.sinces, since)
 		a.mu.Unlock()
-		limit := in.Limit
+		limit := min(in.Limit, 5000)
 		if limit == 0 {
 			limit = 1000
 		}
 		out := []map[string]any{}
 		more := false
 		for _, f := range a.facts {
-			if !f.Timestamp.After(since) {
+			if !f.Timestamp.Truncate(time.Second).After(since.Truncate(time.Second)) {
 				continue
 			}
 			if len(out) == limit {
@@ -74,6 +77,7 @@ func newAccountStub(t *testing.T, a *accountStub) string {
 				"timestamp":   f.Timestamp.Format(time.RFC3339Nano),
 				"dedup_key":   f.DedupKey,
 				"caller_user": f.CallerUser,
+				"metadata":    f.Metadata,
 			})
 		}
 		return &mcp.CallToolResult{
@@ -237,7 +241,7 @@ func TestHistory_FirstLoginGetsThirtyDaysThenTheRest(t *testing.T) {
 // The download stops at the 30-day boundary: facts the regular pull
 // covers are not fetched page after page a second time.
 func TestHistory_StopsAtCatchUpBoundary(t *testing.T) {
-	smallPages(t, 1)
+	smallPages(t, 2)
 	now := time.Now()
 	a := &accountStub{facts: accountHistory(now, 60, 50, 10, 5, 2, 1)}
 	s, _, dir := historyEnv(t, a)
@@ -248,10 +252,11 @@ func TestHistory_StopsAtCatchUpBoundary(t *testing.T) {
 	if err := s.DownloadHistory(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	// Pages of one: the 60- and 50-day facts, then one page past the
-	// boundary that ends the walk.
-	if got := len(a.calls()) - pullCalls; got != 3 {
-		t.Errorf("history fetched %d pages, want 3", got)
+	// Pages of two: the 60- and 50-day facts, then the 50-day fact
+	// again (each page re-reads its last second) with the 10-day one,
+	// past the boundary, which ends the walk.
+	if got := len(a.calls()) - pullCalls; got != 2 {
+		t.Errorf("history fetched %d pages, want 2", got)
 	}
 	h := loadHistory(dir, s.state.RemoteURL)
 	if h == nil || h.Status != HistoryComplete || h.Downloaded != 2 {
@@ -299,8 +304,8 @@ func TestHistory_InterruptedDownloadResumes(t *testing.T) {
 	if err := s.DownloadHistory(context.Background(), nil); err != nil {
 		t.Fatalf("resumed download: %v", err)
 	}
-	if since := a.calls()[firstResume]; !since.Equal(a.facts[1].Timestamp) {
-		t.Errorf("resume asked for facts since %v, want the cursor %v", since, a.facts[1].Timestamp)
+	if since, want := a.calls()[firstResume], historySince(a.facts[1].Timestamp); !since.Equal(want) {
+		t.Errorf("resume asked for facts since %v, want the start of the cursor's second %v", since, want)
 	}
 	if got := factCount(t, local); got != len(a.facts) {
 		t.Errorf("after resuming: %d facts, want %d", got, len(a.facts))
@@ -360,7 +365,7 @@ func TestHistory_SingleInstanceAndRunningStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	release := tryLock(dir, historyLockName)
+	release := tryHistoryLock(dir)
 	if release == nil {
 		t.Fatal("lock unavailable")
 	}
@@ -488,5 +493,133 @@ func TestHistory_CatchUpAlreadyBroughtOlderFacts(t *testing.T) {
 	}
 	if got := factCount(t, local); got != len(a.facts) {
 		t.Errorf("%d facts after the download, want %d", got, len(a.facts))
+	}
+}
+
+// A page that ends partway through a second loses none of that
+// second: the next page asks again from its start, and a second that
+// fills a whole page grows the page until it fits.
+func TestHistory_PageBoundaryInsideASecond(t *testing.T) {
+	smallPages(t, 2)
+	now := time.Now()
+	burst := now.Add(-90 * 24 * time.Hour).Truncate(time.Second)
+	var facts []types.Fact
+	add := func(id string, ts time.Time) {
+		facts = append(facts, types.Fact{
+			ID: types.FactID(id), Content: "fact " + id, Source: types.SourceLLM, Timestamp: ts,
+			CallerUser: "dan@laptop", DedupKey: ComputeDedupKey("c"+id, "dan@laptop", ts),
+		})
+	}
+	add("before", burst.Add(-time.Hour))
+	// Five facts in one second, as a markdown import stamps them.
+	for i := range 5 {
+		add(fmt.Sprintf("burst-%d", i), burst.Add(time.Duration(i)*time.Millisecond))
+	}
+	add("after", burst.Add(time.Hour))
+	a := &accountStub{facts: facts}
+	s, local, dir := historyEnv(t, a)
+	if err := s.DownloadHistory(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := factCount(t, local); got != len(facts) {
+		t.Errorf("%d facts downloaded, want all %d", got, len(facts))
+	}
+	h := loadHistory(dir, s.state.RemoteURL)
+	if h.Status != HistoryComplete || h.Downloaded != len(facts) {
+		t.Errorf("history = %+v, want complete with %d downloaded", h, len(facts))
+	}
+}
+
+// A second holding more than the server's largest page is stepped
+// past rather than asked for forever.
+func TestHistory_SecondLargerThanMaxPage(t *testing.T) {
+	smallPages(t, 2)
+	orig := historyMaxPageSize
+	historyMaxPageSize = 4
+	t.Cleanup(func() { historyMaxPageSize = orig })
+	burst := time.Now().Add(-90 * 24 * time.Hour).Truncate(time.Second)
+	var facts []types.Fact
+	for i := range 6 {
+		ts := burst.Add(time.Duration(i) * time.Millisecond)
+		facts = append(facts, types.Fact{ID: types.FactID(fmt.Sprintf("b-%d", i)), Content: fmt.Sprintf("b %d", i), Source: types.SourceLLM, Timestamp: ts})
+	}
+	facts = append(facts, types.Fact{ID: "later", Content: "later", Source: types.SourceLLM, Timestamp: burst.Add(time.Hour)})
+	s, local, _ := historyEnv(t, &accountStub{facts: facts})
+	if err := s.DownloadHistory(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := local.Store.Get("later"); f == nil {
+		t.Errorf("the download stopped at the oversized second; %d facts", factCount(t, local))
+	}
+}
+
+// A download still running for the account this machine switched away
+// from stops instead of writing over the new account's record, and
+// status and resume ignore a record left by another account.
+func TestHistory_AccountSwitchSupersedesRunningDownload(t *testing.T) {
+	smallPages(t, 1)
+	a := &accountStub{facts: accountHistory(time.Now(), 300, 200, 100, 90)}
+	s, local, dir := historyEnv(t, a)
+	if _, err := RequestHistoryDownload(""); err != nil {
+		t.Fatal(err)
+	}
+	pages := 0
+	err := s.DownloadHistory(context.Background(), func(HistoryProgress) {
+		pages++
+		if pages == 1 {
+			// The machine signs in as erin mid-download.
+			if err := ResetAccountState("", "erin"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if !errors.Is(err, errHistorySuperseded) {
+		t.Fatalf("DownloadHistory = %v, want superseded", err)
+	}
+	if got := factCount(t, local); got != 1 {
+		t.Errorf("%d facts, want the one page before the switch", got)
+	}
+	h := loadHistory(dir, s.state.RemoteURL)
+	if h.Account != "erin" || h.Status != HistoryPending {
+		t.Errorf("history after the switch = %+v, want erin's pending record", h)
+	}
+	if !HistoryNeedsResume("", true) {
+		t.Error("erin's download isn't started by the next pull")
+	}
+
+	// A record another account's download left behind reads as none.
+	h.Account, h.Status = "dan", HistoryComplete
+	if err := h.save(); err != nil {
+		t.Fatal(err)
+	}
+	if HistoryNeedsResume("", false) {
+		t.Error("dan's record stands in for erin's")
+	}
+	if line := HistoryStatusLine(""); line != "" {
+		t.Errorf("status line from dan's record = %q", line)
+	}
+}
+
+// An unreachable or refusing remote records the failure, so status
+// says the download stopped and background pulls back off.
+func TestHistory_NoRemoteRecordsFailure(t *testing.T) {
+	a := &accountStub{facts: accountHistory(time.Now(), 90)}
+	s, _, dir := historyEnv(t, a)
+	if _, err := RequestHistoryDownload(""); err != nil {
+		t.Fatal(err)
+	}
+	s.remote = nil
+	if err := s.DownloadHistory(context.Background(), nil); !errors.Is(err, ErrNoRemote) {
+		t.Fatalf("DownloadHistory offline = %v, want ErrNoRemote", err)
+	}
+	h := loadHistory(dir, s.state.RemoteURL)
+	if h.Status != HistoryFailed || h.Error == "" {
+		t.Errorf("history offline = %+v, want failed with the error", h)
+	}
+	if HistoryNeedsResume("", true) {
+		t.Error("a background pull retries at once while offline")
+	}
+	if line := HistoryStatusLine(""); !strings.Contains(line, "download stopped") {
+		t.Errorf("offline status line = %q", line)
 	}
 }

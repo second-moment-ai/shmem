@@ -25,9 +25,17 @@ import (
 // short resumes from its cursor on the next login or pull.
 //
 // The download is single-instance (history.lock, held for the whole
-// run) and shares the store with every other sync: each page is
-// inserted under the sync lock, so a pull or hook writing the same
-// facts at the same moment never races its dedup checks.
+// run, across processes on every platform) and shares the store with
+// every other sync: each page is inserted under the sync lock, so a
+// pull or hook writing the same facts at the same moment never races
+// its dedup checks.
+//
+// The server pages facts by whole seconds, strictly after the cursor,
+// so a page that ends partway through a second would lose the rest of
+// that second. Each page therefore asks again from the start of the
+// last second it reached, the id and dedup-key checks drop what is
+// already here, and a page filled by a single second grows until the
+// second fits.
 
 const (
 	historyFileName = "history.json"
@@ -44,7 +52,12 @@ const (
 )
 
 // historyPageSize is the download's page size; a variable for tests.
-var historyPageSize = 500
+// historyMaxPageSize is the most the server returns in one page, the
+// ceiling a page grows to when one second holds more facts than fit.
+var (
+	historyPageSize    = 500
+	historyMaxPageSize = 5000
+)
 
 // History download states, as stored in history.json.
 const (
@@ -57,6 +70,11 @@ const (
 // ErrHistoryBusy reports that another process is running the download.
 var ErrHistoryBusy = errors.New("sync: the history download is already running")
 
+// errHistorySuperseded stops a download whose record was replaced
+// while it ran (the machine switched accounts): the new record is the
+// new account's, and this download must not write over it.
+var errHistorySuperseded = errors.New("sync: history: the download was superseded by a new sign-in")
+
 // History is the persisted progress of the full-history download for
 // one account on one remote.
 type History struct {
@@ -67,7 +85,7 @@ type History struct {
 	// the regular pull. Fixed when the download first starts.
 	Until time.Time `json:"until,omitempty"`
 	// Cursor is the timestamp of the last fact downloaded; a resumed
-	// download asks for facts after it.
+	// download asks again from the start of its second.
 	Cursor time.Time `json:"cursor,omitempty"`
 	// Downloaded counts memories this download added to the store.
 	Downloaded int       `json:"downloaded"`
@@ -160,12 +178,38 @@ func resetHistory(dir, url, account string) error {
 
 // historyRunning reports whether a process holds the download lock.
 func historyRunning(dir string) bool {
-	release := tryLock(dir, historyLockName)
+	release := tryHistoryLock(dir)
 	if release == nil {
 		return true
 	}
 	release()
 	return false
+}
+
+// currentHistory loads the named remote's history record, or nil when
+// there is none or it belongs to another account than the one this
+// machine is signed in as: a download that was running when the
+// machine switched accounts may still have written it.
+func currentHistory(remoteName string) (dir string, h *History) {
+	dir, url, ok := historyPaths(remoteName)
+	if !ok {
+		return "", nil
+	}
+	h = loadHistory(dir, url)
+	if h == nil {
+		return dir, nil
+	}
+	if account := CachedAccount(remoteName); account != "" && h.Account != "" && h.Account != account {
+		return dir, nil
+	}
+	return dir, h
+}
+
+// superseded reports whether the record on disk is no longer this
+// one's: another account's, or gone.
+func (h *History) superseded() bool {
+	cur := loadHistory(filepath.Dir(h.path), h.RemoteURL)
+	return cur == nil || cur.Account != h.Account
 }
 
 // RequestHistoryDownload records that the named remote's account
@@ -194,11 +238,7 @@ func RequestHistoryDownload(remoteName string) (bool, error) {
 // failed recently is left alone until historyRetryAfter has passed.
 // Never dials; a remote with no history record never needs one.
 func HistoryNeedsResume(remoteName string, auto bool) bool {
-	dir, url, ok := historyPaths(remoteName)
-	if !ok {
-		return false
-	}
-	h := loadHistory(dir, url)
+	dir, h := currentHistory(remoteName)
 	if h == nil || h.Status == HistoryComplete {
 		return false
 	}
@@ -215,11 +255,7 @@ func HistoryNeedsResume(remoteName string, auto bool) bool {
 // history download: progress while it runs, a retry hint when it
 // stopped, and "" when it is complete or was never requested.
 func HistoryStatusLine(remoteName string) string {
-	dir, url, ok := historyPaths(remoteName)
-	if !ok {
-		return ""
-	}
-	h := loadHistory(dir, url)
+	dir, h := currentHistory(remoteName)
 	if h == nil || h.Status == HistoryComplete {
 		return ""
 	}
@@ -257,24 +293,27 @@ type HistoryProgress struct {
 // DownloadHistory downloads the account's history older than the
 // regular pull's reach, resuming a download cut short. Returns
 // ErrHistoryBusy when another process is running it, and nil at once
-// when it is already complete. A failure is recorded for status and
-// the next resume continues from the last page that landed.
+// when it is already complete. A failure, including an unreachable or
+// refusing remote, is recorded for status and backoff, and the next
+// resume continues from the last page that landed.
 func (s *SyncedMemoryDB) DownloadHistory(ctx context.Context, onPage func(HistoryProgress)) (err error) {
-	if s.remote == nil {
-		if s.refused != nil {
-			return fmt.Errorf("sync: history: %w", s.refused)
-		}
-		return ErrNoRemote
-	}
 	dir := s.stateDir()
 	if dir == "" {
 		return fmt.Errorf("sync: history: no sync-state dir")
 	}
-	release := tryLock(dir, historyLockName)
+	release := tryHistoryLock(dir)
 	if release == nil {
 		return ErrHistoryBusy
 	}
 	defer release()
+	if s.remote == nil {
+		err := ErrNoRemote
+		if s.refused != nil {
+			err = fmt.Errorf("sync: history: %w", s.refused)
+		}
+		s.recordHistoryFailure(dir, err)
+		return err
+	}
 
 	s.mu.Lock()
 	url := s.state.RemoteURL
@@ -301,22 +340,23 @@ func (s *SyncedMemoryDB) DownloadHistory(ctx context.Context, onPage func(Histor
 		return fmt.Errorf("sync: history: %w", serr)
 	}
 	defer func() {
-		if err != nil {
+		if err != nil && !errors.Is(err, errHistorySuperseded) {
 			h.Status = HistoryFailed
 			h.Error = err.Error()
 			_ = h.save()
 		}
 	}()
 
-	cursor := h.Cursor
-	if cursor.IsZero() {
-		cursor = time.Unix(0, 0)
-	}
+	pageSize := historyPageSize
 	for {
 		if cerr := ctx.Err(); cerr != nil {
 			return fmt.Errorf("sync: history: %w", cerr)
 		}
-		facts, hasMore, ferr := s.remote.ListFactsSince(ctx, cursor, historyPageSize, "")
+		if h.superseded() {
+			return errHistorySuperseded
+		}
+		since := historySince(h.Cursor)
+		facts, hasMore, ferr := s.remote.ListFactsSince(ctx, since, pageSize, "")
 		if ferr != nil {
 			return fmt.Errorf("sync: history: %w", ferr)
 		}
@@ -332,24 +372,71 @@ func (s *SyncedMemoryDB) DownloadHistory(ctx context.Context, onPage func(Histor
 			return ierr
 		}
 		reachedEnd := !hasMore || len(facts) == 0 || len(inRange) < len(facts)
+		stuck := false
 		if len(inRange) > 0 {
-			cursor = inRange[len(inRange)-1].Timestamp
+			last := inRange[len(inRange)-1].Timestamp
+			// A full page that never left the second it started in
+			// would ask for that same second again, forever.
+			stuck = !reachedEnd && !historySince(last).After(since)
+			if stuck && pageSize < historyMaxPageSize {
+				pageSize = min(pageSize*2, historyMaxPageSize)
+			} else if stuck {
+				// More facts share one second than the server returns
+				// in a page; step past it rather than stop for good.
+				warn.Warnf("sync", "history download: more than %d memories share the second %s; some of them may be missing", historyMaxPageSize, last.UTC().Format(time.RFC3339))
+				last = last.Truncate(time.Second).Add(time.Second)
+				stuck = false
+			}
+			if !stuck {
+				h.Cursor = last
+			}
 		}
-		h.Cursor = cursor
 		h.Downloaded += imported
 		if reachedEnd {
 			h.Status = HistoryComplete
+		}
+		if h.superseded() {
+			return errHistorySuperseded
 		}
 		if serr := h.save(); serr != nil {
 			warn.Warnf("sync", "saving history download progress: %v", serr)
 		}
 		if onPage != nil {
-			onPage(HistoryProgress{Fetched: len(facts), Downloaded: h.Downloaded, Cursor: cursor})
+			onPage(HistoryProgress{Fetched: len(facts), Downloaded: h.Downloaded, Cursor: h.Cursor})
 		}
 		if reachedEnd {
 			return nil
 		}
 	}
+}
+
+// historySince is the request cursor that re-reads cursor's whole
+// second: the server returns facts in a later second than the one it
+// is given. A download that hasn't started asks from the beginning.
+func historySince(cursor time.Time) time.Time {
+	if cursor.IsZero() {
+		return time.Unix(0, 0)
+	}
+	return cursor.Truncate(time.Second).Add(-time.Second)
+}
+
+// recordHistoryFailure marks a requested, unfinished download for this
+// account as failed with err, so status says it stopped and background
+// pulls back off. Called with the download lock held.
+func (s *SyncedMemoryDB) recordHistoryFailure(dir string, err error) {
+	s.mu.Lock()
+	url := s.state.RemoteURL
+	s.mu.Unlock()
+	h := loadHistory(dir, url)
+	if h == nil || h.Status == HistoryComplete {
+		return
+	}
+	if s.account != "" && h.Account != "" && h.Account != s.account {
+		return
+	}
+	h.Status = HistoryFailed
+	h.Error = err.Error()
+	_ = h.save()
 }
 
 // historyBoundary is where the download stops. When the regular pull
