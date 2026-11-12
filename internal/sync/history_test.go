@@ -214,8 +214,8 @@ func TestHistory_FirstLoginGetsThirtyDaysThenTheRest(t *testing.T) {
 	if len(progress) < 2 {
 		t.Errorf("progress reported %v, want one report per page", progress)
 	}
-	if line := HistoryStatusLine(""); line != "" {
-		t.Errorf("status line after completion = %q, want none", line)
+	if line := HistoryStatusLine(""); line != "older memories: all downloaded" {
+		t.Errorf("status line after completion = %q, want it to say so", line)
 	}
 	if needed, _ := RequestHistoryDownload(""); needed {
 		t.Error("a completed download was requested again")
