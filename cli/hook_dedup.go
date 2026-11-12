@@ -187,7 +187,7 @@ func shmemHookCommandsForEvent(path, event string) [][]string {
 	var out [][]string
 	for _, group := range settings.Hooks[event] {
 		for _, h := range group.Hooks {
-			tokens := normalizeHookCommand(strings.Fields(h.Command))
+			tokens := normalizeHookCommand(shellFields(h.Command))
 			if tokens != nil && tokens[2] == sub {
 				out = append(out, tokens)
 			}
@@ -281,4 +281,54 @@ func cleanupStaleMarkers(dir string) {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
+}
+
+// shellFields splits a hook command into the arguments a POSIX shell would
+// pass, so a quoted argument (a --root with a space, say) compares equal to
+// its os.Args form. It handles single and double quotes and backslash
+// escapes, which is all install writes; anything fancier is compared as is.
+func shellFields(s string) []string {
+	var out []string
+	var cur strings.Builder
+	inWord := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\'':
+			inWord = true
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 { // unterminated: take the rest
+				cur.WriteString(s[i+1:])
+				i = len(s)
+				continue
+			}
+			cur.WriteString(s[i+1 : i+1+j])
+			i += j + 1
+		case c == '"':
+			inWord = true
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("\"\\$`", s[i+1]) >= 0 {
+					i++
+				}
+				cur.WriteByte(s[i])
+			}
+		case c == '\\' && i+1 < len(s):
+			inWord = true
+			i++
+			cur.WriteByte(s[i])
+		case c == ' ' || c == '\t' || c == '\n':
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			inWord = true
+			cur.WriteByte(c)
+		}
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out
 }
