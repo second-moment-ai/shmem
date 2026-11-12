@@ -492,6 +492,9 @@ func createTables(db *sql.DB) error {
 	if err := migrateFactTimes(db); err != nil {
 		return err
 	}
+	if err := migrateFactArrivals(db); err != nil {
+		return err
+	}
 	if err := migrateEmbeddings(db); err != nil {
 		return err
 	}

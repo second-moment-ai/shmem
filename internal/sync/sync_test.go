@@ -249,9 +249,13 @@ func TestPullThenRead_ImportsRemoteFacts(t *testing.T) {
 		t.Errorf("after pull, local FactCount = %d, want 1", stats.FactCount)
 	}
 
-	// State cursor advanced.
+	// State cursor advanced. The stub predates the arrival cursor (it
+	// rejects after_seq), so the pull pages by timestamp.
 	if s.state.LastSync.IsZero() {
 		t.Errorf("LastSync should be advanced after a successful pull")
+	}
+	if s.state.PullSeq != nil {
+		t.Errorf("PullSeq = %d against a server without arrival paging, want unset", *s.state.PullSeq)
 	}
 
 	// Second pull is a no-op: dedup_key matches, fact already local.

@@ -964,17 +964,24 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// ListFactsSince returns facts whose timestamp is strictly after the
-// given cutoff. Hosted-mode clients call this on the sync-pull hot
-// path; the structured response (ListFactsSinceOutput) round-trips
-// through the MCP tool result's StructuredContent so clients get
-// typed Fact values without parsing free-form text.
+// ListFactsSince returns facts for a hosted-mode client's sync pull.
+// The structured response (ListFactsSinceOutput) round-trips through
+// the MCP tool result's StructuredContent so clients get typed Fact
+// values without parsing free-form text.
+//
+// With afterSeq nil it pages by fact timestamp: facts stamped in a
+// later second than since, NextSince echoing the last one's timestamp.
+// With afterSeq set it pages by arrival (FactStore.FactsArrivedAfter):
+// facts this server received after that cursor, in arrival order, with
+// since only a floor on their timestamps, and NextSeq the cursor for
+// the next call. Fact timestamps are set by the writing machine's
+// clock, so only the arrival cursor is safe against clock skew and
+// against facts that share a timestamp.
 //
 // limit caps the batch size — server-side hardcap is 5000, default
 // 1000. The HasMore flag signals there are more facts after the last
-// one returned; NextSince echoes the last-returned timestamp so
-// pagination cursors are obvious to clients.
-func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (ListFactsSinceOutput, error) {
+// one returned.
+func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64, limit int) (ListFactsSinceOutput, error) {
 	var out ListFactsSinceOutput
 	if strings.TrimSpace(since) == "" {
 		return out, fmt.Errorf("since timestamp required")
@@ -1006,6 +1013,17 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 	// hosted-mode sync want their whole dataset, not just whatever
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
+	if afterSeq != nil {
+		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter)
+		if err != nil {
+			return out, err
+		}
+		if facts == nil {
+			facts = []types.Fact{}
+		}
+		out.Facts, out.HasMore, out.NextSeq = facts, more, &next
+		return out, nil
+	}
 	// Over-fetch by one to detect has_more cheaply.
 	facts, err := memDB.Store.FactsSince(cutoff, limit+1, projectFilter)
 	if err != nil {
@@ -1738,20 +1756,23 @@ type AskInput struct {
 // surface area is structured for client code, not natural-language
 // callers.
 type ListFactsSinceInput struct {
-	Since   string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
-	Project string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	Since    string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this (with after_seq, only a floor on fact timestamps)"`
+	AfterSeq *int64 `json:"after_seq,omitempty" jsonschema:"Arrival cursor from a previous next_seq (0 to start); pages by when the server received facts instead of by their timestamps"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
+	Project  string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
 }
 
 // ListFactsSinceOutput is the StructuredContent shape returned by
 // list_facts_since. Clients unmarshal CallToolResult.StructuredContent
-// into this type. The Facts slice is ordered by timestamp ascending so
-// the client can advance its last_sync cursor with Facts[len-1].Timestamp
-// for the next pull.
+// into this type. The Facts slice is in cursor order: by timestamp
+// ascending, or by arrival when the request passed after_seq.
 type ListFactsSinceOutput struct {
 	Facts     []types.Fact `json:"facts"`
 	HasMore   bool         `json:"has_more"`
 	NextSince string       `json:"next_since,omitempty"`
+	// NextSeq is the arrival cursor to pass as after_seq next; set only
+	// when the request paged by arrival.
+	NextSeq *int64 `json:"next_seq,omitempty"`
 }
 
 // NewServer creates a configured MCP server with all shmem tools

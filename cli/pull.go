@@ -339,7 +339,11 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	} else {
 		fmt.Printf("Pulling everything from %s (%s)...\n", r.Name, r.URL)
 	}
+	// Page by the server's arrival order; a server that predates it
+	// pages by fact timestamp.
 	cursor := time.Unix(0, 0)
+	var seq int64
+	byArrival := true
 	const pageSize = 500
 	totalFetched := 0
 	totalInserted := 0
@@ -357,7 +361,20 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 			}
 		}
 		pctx, pcancel := context.WithTimeout(deadlineCtx, perPage)
-		facts, hasMore, ferr := conn.ListFactsSince(pctx, cursor, pageSize, project)
+		var (
+			facts   []types.Fact
+			hasMore bool
+			ferr    error
+		)
+		if byArrival {
+			facts, seq, hasMore, ferr = conn.ListFactsArrivedAfter(pctx, seq, time.Time{}, pageSize, project)
+			if errors.Is(ferr, remotedb.ErrNoArrivalCursor) {
+				byArrival = false
+			}
+		}
+		if !byArrival {
+			facts, hasMore, ferr = conn.ListFactsSince(pctx, cursor, pageSize, project)
+		}
 		pcancel()
 		if ferr != nil {
 			return fmt.Errorf("list_facts_since: %w", ferr)

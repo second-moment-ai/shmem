@@ -273,7 +273,7 @@ func TestDelete_PartialFailureRetractsOnlyRemovedFacts(t *testing.T) {
 // other machines read them from the own-root stream.
 func (w retractWorld) deleted(t *testing.T) []string {
 	t.Helper()
-	out, err := ListFactsSince(newTestLLM(), w.owner, time.Unix(0, 0).Format(time.RFC3339Nano), 5000)
+	out, err := ListFactsSince(newTestLLM(), w.owner, time.Unix(0, 0).Format(time.RFC3339Nano), nil, 5000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestDeleteMemory_WritesOwnDeleteEvent(t *testing.T) {
 	if got := w.deleted(t); !slices.Equal(got, []string{string(w.fact)}) {
 		t.Fatalf("delete events name %v, want only %s", got, w.fact)
 	}
-	out, _ := ListFactsSince(newTestLLM(), w.owner, time.Unix(0, 0).Format(time.RFC3339Nano), 5000)
+	out, _ := ListFactsSince(newTestLLM(), w.owner, time.Unix(0, 0).Format(time.RFC3339Nano), nil, 5000)
 	for _, f := range out.Facts {
 		if !sync.IsDeleteEvent(f) {
 			continue
