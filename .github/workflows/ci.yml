@@ -285,19 +285,30 @@ jobs:
   # The workflows themselves: every action resolves through
   # .github/workflows/actions.lock, so the lockfile must match the
   # workflows, and zizmor audits them for GitHub Actions security pitfalls.
+  # Skipped on tags: release.yml calls this workflow, and main's workflows
+  # were already audited, so a new zizmor rule can't block a release.
   workflows:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
+      # The tool that enforces the lockfile is checked by digest, not
+      # fetched by a tag that could be moved.
       - name: actions.lock matches the workflows
         env:
           GH_TOKEN: ${{ github.token }}
+          GAL_VERSION: v0.4.1
+          GAL_SHA256: 39deb2fe714dbf74b073d8245fc7f3d50cd0eee18d5c0900e9e849ae933ae17e  # linux-amd64
         run: |
-          gh extension install github/gh-actions-lock --pin v0.4.1
-          gh actions-lock --verify
+          set -euo pipefail
+          gh release download "$GAL_VERSION" --repo github/gh-actions-lock \
+            --pattern linux-amd64 --dir "$RUNNER_TEMP"
+          echo "$GAL_SHA256  $RUNNER_TEMP/linux-amd64" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/linux-amd64"
+          "$RUNNER_TEMP/linux-amd64" --verify
 
       - name: zizmor
         uses: zizmorcore/zizmor-action@v0.8.1
