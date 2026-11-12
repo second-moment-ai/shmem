@@ -323,8 +323,15 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	account := ""
 	if synced != nil {
 		actx, acancel := context.WithTimeout(deadlineCtx, 10*time.Second)
-		account, _ = conn.Account(actx)
+		named, aerr := conn.Account(actx)
 		acancel()
+		var ok bool
+		if account, ok = sync.DeleteEventAccount(named, aerr, synced.Account()); !ok {
+			// Unchecked events could come from anyone who writes to
+			// the root; leave them for a later pull.
+			warn.Warnf("sync", "could not confirm which account this is (%v); deletes made on other machines are not applied this time", aerr)
+			synced = nil // closed by the deferred closeSynced
+		}
 	}
 
 	if project != "" {
@@ -399,7 +406,11 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 			totalInserted++
 		}
 		if synced != nil {
-			totalDeleted += synced.ApplyDeleteEvents(account, facts)
+			n, derr := synced.ApplyDeleteEvents(account, facts)
+			totalDeleted += n
+			if derr != nil {
+				warn.Warnf("sync", "a fact deleted on another machine is still here: %v", derr)
+			}
 		}
 
 		fmt.Printf("  fetched=%d inserted=%d deduped=%d deleted=%d (cursor=%s)\n",

@@ -2,14 +2,16 @@ package sync
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
-	"github.com/second-moment-ai/shmem/internal/warn"
 )
 
 // Own-root delete propagation. Deleting a fact removes it from the
@@ -73,12 +75,14 @@ func deleteEventIDs(f types.Fact) []types.FactID {
 // ApplyDeleteEvents applies the own-root delete events among just-pulled
 // facts (see the rule above): each named fact's queued push is
 // withdrawn from q (nil skips that), then its local copy is deleted.
-// account is the account this machine authenticates as ("" if the
-// remote does not say); events not attributed to it are ignored.
-// Pulled facts that are not delete events are untouched. Idempotent: a
-// replayed event finds nothing left to delete. Returns how many local
-// facts were deleted.
-func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pulled []types.Fact) int {
+// account is the account this machine authenticates as ("" only when
+// the remote names no account; a failed lookup must not call this);
+// events not attributed to it are ignored. Pulled facts that are not
+// delete events are untouched. Idempotent: a replayed event finds
+// nothing left to delete. Returns how many local facts were deleted,
+// and an error when an event could not be fully applied, so the caller
+// can pull it again rather than move past it.
+func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pulled []types.Fact) (int, error) {
 	var ids []types.FactID
 	seen := map[types.FactID]bool{}
 	for _, f := range pulled {
@@ -93,7 +97,7 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 		}
 	}
 	if len(ids) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	if q != nil {
@@ -106,19 +110,21 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 		if _, err := q.Remove(ids, keys); err != nil {
 			// Deleting while the push stays queued would only have the
 			// next drain restore the fact on the server.
-			warn.Warnf("sync", "a fact deleted on another machine is kept here: withdrawing its queued push failed: %v", err)
-			return 0
+			return 0, fmt.Errorf("withdraw the queued push of a fact deleted on another machine: %w", err)
 		}
 	}
 
 	deleted := 0
+	var firstErr error
 	for _, id := range ids {
 		if inForeignSpace(memDB, id) {
 			continue
 		}
 		ok, err := memDB.Delete(id)
 		if err != nil {
-			warn.Warnf("sync", "a fact deleted on another machine is still here: %v", err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("delete a fact deleted on another machine: %w", err)
+			}
 			continue
 		}
 		if ok {
@@ -128,7 +134,7 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 	if deleted > 0 {
 		memDB.Save()
 	}
-	return deleted
+	return deleted, firstErr
 }
 
 // inForeignSpace reports whether the local store places the fact in
@@ -149,17 +155,43 @@ func inForeignSpace(memDB *db.MemoryDB, id types.FactID) bool {
 // ApplyDeleteEvents is the package function on this machine's store
 // and pending queue. account overrides the cached account identity
 // when non-empty.
-func (s *SyncedMemoryDB) ApplyDeleteEvents(account string, pulled []types.Fact) int {
+func (s *SyncedMemoryDB) ApplyDeleteEvents(account string, pulled []types.Fact) (int, error) {
 	if account == "" {
 		account = s.account
 	}
 	return ApplyDeleteEvents(s.local, s.queue, account, pulled)
 }
 
+// errAccountUnknown means delete events were not applied because the
+// account they must be attributed to could not be looked up.
+var errAccountUnknown = errors.New("the account to check delete events against could not be looked up")
+
+// DeleteEventAccount resolves the account delete events are checked
+// against, from an account lookup's answer: the account when the lookup
+// named one, "" when the remote names no account (it does not
+// authenticate, or predates whoami), and ok=false when the lookup
+// failed. A failed lookup says nothing about who may write to the root,
+// so events must not be applied on it; cached is used instead when
+// this machine learned its account before.
+func DeleteEventAccount(account string, err error, cached string) (string, bool) {
+	switch {
+	case err == nil && account != "":
+		return account, true
+	case cached != "":
+		return cached, true
+	case err == nil || remotedb.NamesNoAccount(err):
+		return "", true
+	default:
+		return "", false
+	}
+}
+
 // applyPulledDeletes is ApplyDeleteEvents for the own-root pull. The
 // first page carrying a delete event learns the account when this
 // machine never has, so the attribution check has something to check.
-func (s *SyncedMemoryDB) applyPulledDeletes(ctx context.Context, pulled []types.Fact) int {
+// An error means the page's events were not all applied, and the
+// caller must not move its cursor past them.
+func (s *SyncedMemoryDB) applyPulledDeletes(ctx context.Context, pulled []types.Fact) (int, error) {
 	hasEvent := false
 	for _, f := range pulled {
 		if IsDeleteEvent(f) {
@@ -168,12 +200,15 @@ func (s *SyncedMemoryDB) applyPulledDeletes(ctx context.Context, pulled []types.
 		}
 	}
 	if !hasEvent {
-		return 0
+		return 0, nil
 	}
 	if s.account == "" {
 		actx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, _ = s.RefreshAccount(actx)
+		account, err := s.RefreshAccount(actx)
 		cancel()
+		if _, ok := DeleteEventAccount(account, err, s.account); !ok {
+			return 0, fmt.Errorf("%w: %v", errAccountUnknown, err)
+		}
 	}
 	return s.ApplyDeleteEvents("", pulled)
 }

@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -33,6 +34,7 @@ type stubMCP struct {
 	lastAdd   atomic.Pointer[addArgs]
 	failNext  atomic.Bool
 	pullFacts []types.Fact // returned from list_facts_since
+	whoamiErr string       // whoami fails with this; "" answers as a server without whoami
 }
 
 type addArgs struct {
@@ -70,6 +72,13 @@ func newStub(t *testing.T) (*stubMCP, *httptest.Server) {
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: "Memory stored (id=00000000-0000-0000-0000-000000000001)"}},
 		}, nil, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "whoami"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		if stub.whoamiErr != "" {
+			return nil, nil, errors.New(stub.whoamiErr)
+		}
+		return nil, nil, errors.New("unknown tool \"whoami\"")
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_facts_since"}, func(_ context.Context, _ *mcp.CallToolRequest, _ listInput) (*mcp.CallToolResult, any, error) {

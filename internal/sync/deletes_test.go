@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -66,7 +68,10 @@ func TestApplyDeleteEvents_DeletesNamedCopies(t *testing.T) {
 	authored := addLocal(t, local, "written on this machine, deleted on another", nil)
 	kept := addLocal(t, local, "not named", nil)
 
-	n := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", pulled, authored, types.NewFactID())})
+	n, err := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", pulled, authored, types.NewFactID())})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n != 2 {
 		t.Errorf("deleted %d, want 2", n)
 	}
@@ -76,7 +81,7 @@ func TestApplyDeleteEvents_DeletesNamedCopies(t *testing.T) {
 	if !present(local, kept) {
 		t.Error("a fact the event does not name was deleted")
 	}
-	if n := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", pulled, authored)}); n != 0 {
+	if n, _ := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", pulled, authored)}); n != 0 {
 		t.Errorf("replayed event deleted %d, want 0", n)
 	}
 }
@@ -91,7 +96,9 @@ func TestApplyDeleteEvents_WithdrawsQueuedPush(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", id)})
+	if _, err := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", id)}); err != nil {
+		t.Fatal(err)
+	}
 	if st, _ := q.Stats(); st.Pending != 0 {
 		t.Errorf("queue still holds %d push(es) for the deleted fact", st.Pending)
 	}
@@ -115,13 +122,13 @@ func TestApplyDeleteEvents_IgnoresUntrustedEvents(t *testing.T) {
 		"replica":         replica,
 		"unshare":         unshare,
 	} {
-		if n := ApplyDeleteEvents(local, q, "alice", []types.Fact{ev}); n != 0 || !present(local, id) {
+		if n, _ := ApplyDeleteEvents(local, q, "alice", []types.Fact{ev}); n != 0 || !present(local, id) {
 			t.Errorf("%s: deleted %d, want the fact kept", name, n)
 		}
 	}
 	// A remote that names no account authenticates nobody: every writer
 	// is the owner.
-	if n := ApplyDeleteEvents(local, q, "", []types.Fact{deleteEvent("alice@laptop", id)}); n != 1 {
+	if n, _ := ApplyDeleteEvents(local, q, "", []types.Fact{deleteEvent("alice@laptop", id)}); n != 1 {
 		t.Errorf("unauthenticated remote: deleted %d, want 1", n)
 	}
 }
@@ -133,7 +140,7 @@ func TestApplyDeleteEvents_KeepsForeignSpaceCopy(t *testing.T) {
 	if _, err := local.Store.AddMembership(id, "bob/team", "bob", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if n := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", id)}); n != 0 || !present(local, id) {
+	if n, _ := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", id)}); n != 0 || !present(local, id) {
 		t.Errorf("deleted %d; a foreign space's copy should be left to its sweep", n)
 	}
 }
@@ -163,5 +170,56 @@ func TestPullThenRead_AppliesDeleteEvents(t *testing.T) {
 	}
 	if present(local, ev.ID) {
 		t.Error("the delete event was stored as a fact")
+	}
+}
+
+// A failed account lookup is not a remote that names no account: the
+// events go unapplied and are not passed over.
+func TestDeleteEventAccount(t *testing.T) {
+	for _, c := range []struct {
+		name, account, cached string
+		err                   error
+		want                  string
+		ok                    bool
+	}{
+		{"named", "alice", "", nil, "alice", true},
+		{"cached on failure", "", "alice", errors.New("timeout"), "alice", true},
+		{"no whoami", "", "", remotedb.ErrWhoamiUnsupported, "", true},
+		{"unauthenticated", "", "", remotedb.ErrNoAccount, "", true},
+		{"lookup failed", "", "", errors.New("timeout"), "", false},
+	} {
+		got, ok := DeleteEventAccount(c.account, c.err, c.cached)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%s: got (%q, %v), want (%q, %v)", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// When the account cannot be looked up, the own-root pull applies no
+// delete event and keeps its cursor before it, so a later pull retries.
+func TestPullThenRead_KeepsDeleteEventWhenAccountUnknown(t *testing.T) {
+	stub, ts := newStub(t)
+	s, _, local := newOrchestrator(t, ts.URL)
+	gone := types.Fact{ID: types.NewFactID(), Content: "deleted on another machine", Source: types.SourceUser,
+		Timestamp: time.Now().Add(-time.Hour)}
+	stub.pullFacts = []types.Fact{gone}
+	if err := s.PullThenRead(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	stub.whoamiErr = "transient failure"
+	ev := deleteEvent("mallory", gone.ID)
+	stub.pullFacts = []types.Fact{ev}
+	if err := s.PullThenRead(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !present(local, gone.ID) {
+		t.Error("a delete event was applied without knowing the account")
+	}
+	s.mu.Lock()
+	cursor := s.state.LastSync
+	s.mu.Unlock()
+	if !cursor.Before(ev.Timestamp) {
+		t.Errorf("cursor %v moved past the unapplied delete event at %v", cursor, ev.Timestamp)
 	}
 }
