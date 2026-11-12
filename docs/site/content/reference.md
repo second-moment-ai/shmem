@@ -61,7 +61,7 @@ Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over
 
 `shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays. A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
 
-### `shmem remote add | list | remove | show | set-default`
+### `shmem remote add | list | remove | show | set-default | set-token`
 
 Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.
 
@@ -71,7 +71,10 @@ shmem remote list           # marker * shows default
 shmem remote show origin    # full details including token
 shmem remote set-default staging
 shmem remote remove origin  # promotes the next remote to default
+echo "$KEY" | shmem remote set-token origin   # replace the token in place
 ```
+
+`set-token` replaces a remote's token, keeping its URL and default status; it reads the token from stdin when no token argument is given, which keeps it out of the process list. Apps that mint a short-lived key per session use it to install each new key (see [Embedding shmem](../embedded/)). On a remote signed in with `shmem login`, it ends that session.
 
 ### `shmem push [remote]`
 

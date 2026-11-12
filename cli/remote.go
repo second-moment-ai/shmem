@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -34,6 +35,7 @@ unless an explicit --remote flag overrides.`,
 		newRemoteRemoveCmd(),
 		newRemoteShowCmd(),
 		newRemoteSetDefaultCmd(),
+		newRemoteSetTokenCmd(),
 	)
 	return cmd
 }
@@ -77,6 +79,46 @@ Example:
 	_ = cmd.MarkFlagRequired("token")
 	cmd.Flags().BoolVar(&noPush, "no-push", false, "Skip uploading existing local facts to the new remote")
 	return cmd
+}
+
+func newRemoteSetTokenCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "set-token <name> [token]",
+		Short: "Replace a remote's bearer token",
+		Long: `Replace the bearer token of an existing remote, keeping its URL and
+whether it is the default. Pass the token as an argument, or omit it (or
+pass -) to read it from stdin, which keeps it out of the process list.
+
+A remote signed in with ` + "`shmem login`" + ` ends that session and uses the
+new token from then on.
+
+Apps that give each session a short-lived key install every new key this
+way:
+
+  echo "$SESSION_KEY" | shmem remote set-token origin`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			token := "-"
+			if len(args) == 2 {
+				token = args[1]
+			}
+			if token == "-" {
+				b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+				if err != nil {
+					return fmt.Errorf("read token from stdin: %w", err)
+				}
+				token = strings.TrimSpace(string(b))
+			}
+			prev, err := remotes.SetToken(name, token)
+			if err != nil {
+				return err
+			}
+			endSession(cmd.Context(), prev)
+			fmt.Fprintf(cmd.OutOrStdout(), "Updated the token for remote %q.\n", name)
+			return nil
+		},
+	}
 }
 
 func newRemoteListCmd() *cobra.Command {
