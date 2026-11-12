@@ -184,5 +184,5 @@ Check `~/.shmem/.env` for the config that's loaded and `shmem admin status` for 
 ## What this guide does NOT cover
 
 - **Hosted shmem server** (shared team memory). See [Hosted](../hosted/).
-- **Per-repo projects.** `shmem init` inside a repo gives it its own project tag and project-level agent config; it isn't part of getting started. See [Projects](../projects/).
+- **Per-repo projects.** `shmem init` inside a repo gives it its own project tag (it writes `.shmem/project` and nothing else); it isn't part of getting started. See [Projects](../projects/).
 - **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall.

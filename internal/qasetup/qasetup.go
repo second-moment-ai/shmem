@@ -68,7 +68,7 @@ func Detect() Choice {
 	if claudeEnv(cc, "CLAUDE_CODE_USE_VERTEX") == "1" && claudeEnv(cc, "ANTHROPIC_VERTEX_PROJECT_ID") != "" {
 		env := map[string]string{
 			"SHMEM_VERTEX_PROJECT": claudeEnv(cc, "ANTHROPIC_VERTEX_PROJECT_ID"),
-			"SHMEM_QA_MODEL":       "claude-haiku-4-5@20251001",
+			"SHMEM_QA_MODEL":       llm.VertexClaudeModel,
 		}
 		if r := claudeEnv(cc, "CLOUD_ML_REGION"); r != "" {
 			env["SHMEM_VERTEX_LOCATION"] = r

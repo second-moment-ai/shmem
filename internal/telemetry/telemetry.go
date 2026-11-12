@@ -61,7 +61,7 @@ func Endpoint() string {
 	return defaultEndpoint
 }
 
-// settingPath is the persistent on/off setting written by Enable and
+// settingPath is the persistent setting written by Enable, Decline and
 // Disable. Absent means "never chose", which reads as off for usage
 // reporting and on for the update check.
 func settingPath() (string, error) {
@@ -81,6 +81,10 @@ const (
 	choiceUnset choice = iota
 	choiceOn
 	choiceOff
+	// choiceDeclined is a "no" to the opt-in question: usage reporting
+	// stays off and the update check runs, as when unset, but the user
+	// isn't asked again.
+	choiceDeclined
 )
 
 var (
@@ -142,8 +146,8 @@ func current() (choice, bool) {
 
 // Invalidate drops the cached setting so the next read picks up a
 // change made during this process. Enable and Disable call it: `shmem
-// init` asks the opt-in question and then fires a milestone, and
-// without this the answer would not take effect until the next command.
+// ask` puts the opt-in question and then fires a milestone, and without
+// this the answer would not take effect until the next command.
 func Invalidate() {
 	mu.Lock()
 	loaded = false
@@ -171,6 +175,8 @@ func readSetting() choice {
 		return choiceOff
 	case "on":
 		return choiceOn
+	case "declined":
+		return choiceDeclined
 	}
 	return choiceUnset
 }
@@ -207,6 +213,56 @@ func Disable() error { return writeSetting("off") }
 
 // Enable records an explicit "on", turning usage reporting on.
 func Enable() error { return writeSetting("on") }
+
+// Decline records a "no" to the opt-in question. Unlike Disable it
+// leaves the update check on: declining to report usage is not asking
+// for no network calls at all. It never replaces an explicit "off":
+// that already says no, and more, and an agent relaying a "no" must not
+// turn the update check back on.
+func Decline() error {
+	Invalidate()
+	if c, _ := current(); c == choiceOff {
+		return nil
+	}
+	return writeSetting("declined")
+}
+
+// offeredPath marks that an agent has been asked to put the opt-in
+// question to its user, so no other session is asked to.
+func offeredPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".shmem", ".telemetry_offered"), nil
+}
+
+// ClaimAgentOffer reports whether an agent should offer usage reporting
+// to its user now: the user hasn't answered, and no agent has been asked
+// to offer before. It records the offer, so it is true at most once per
+// machine. A user the agent never asks is never opted in; `shmem ask` in
+// a terminal still puts the question.
+func ClaimAgentOffer() bool {
+	// A long-running MCP server would otherwise see the setting it
+	// cached at start, and miss an answer given since in a terminal.
+	Invalidate()
+	if Chosen() {
+		return false
+	}
+	path, err := offeredPath()
+	if err != nil {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return false
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return false
+	}
+	_, _ = f.WriteString(time.Now().UTC().Format(time.RFC3339) + "\n")
+	return f.Close() == nil
+}
 
 func writeSetting(v string) error {
 	path, err := settingPath()
