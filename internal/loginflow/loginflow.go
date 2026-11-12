@@ -197,7 +197,10 @@ type Checked struct {
 	Next        remotes.Remote
 	Account     string // who the server says it is; "" when it is too old to say
 	PrevAccount string // who this machine synced as on this server, if the same server
-	Plan        *login.Plan
+	// PrevOwner is who this machine synced as before, on whichever
+	// server: the account an earlier login made its memory the own of.
+	PrevOwner string
+	Plan      *login.Plan
 }
 
 // Check asks the server who the new credential signs in as, before it
@@ -211,8 +214,11 @@ func Check(ctx context.Context, t *Target, next remotes.Remote, plan *login.Plan
 	// Who this machine synced as on this server. Same server means
 	// same scheme and host: a saved URL spelled differently (a trailing
 	// slash, no /mcp) still names this server.
-	if t.HasRemote && SameServer(t.Current.URL, next.URL) {
-		c.PrevAccount = shsync.CachedAccount(t.Name)
+	if t.HasRemote {
+		c.PrevOwner = shsync.CachedAccount(t.Name)
+		if SameServer(t.Current.URL, next.URL) {
+			c.PrevAccount = c.PrevOwner
+		}
 	}
 	account, err := Whoami(ctx, remotes.Remote{Name: next.Name, URL: next.URL, Token: next.Token})
 	if err != nil {
@@ -312,7 +318,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 		}
 		res.FirstSync = true
 	}
-	if n, err := ReconcileOwner(c.Account, res.FirstSync); err != nil {
+	if n, err := ReconcileOwner(c.Account, res.FirstSync, c.PrevOwner); err != nil {
 		fmt.Fprintf(warn, "warning: making this machine's memory your account's: %v\n", err)
 	} else {
 		res.Moved = n
@@ -354,11 +360,18 @@ func openStore() (*store.FactStore, error) {
 // With claimUnowned (a first sign-in), memories with no owner at all
 // move too: imported history carries neither owner nor author, and a
 // local, non-replica fact with no owner can only be this machine's.
-func ReconcileOwner(account string, claimUnowned bool) (int, error) {
+//
+// prevAccount is the account this machine synced as before, when it
+// signs in as another (a switch of account or server): an earlier login
+// made this machine's memory that account's, and it moves on to the
+// new one, so the switch uploads it there.
+func ReconcileOwner(account string, claimUnowned bool, prevAccount string) (int, error) {
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	var from []string
-	if stamp != "" && stamp != account {
-		from = append(from, stamp)
+	for _, f := range []string{stamp, prevAccount} {
+		if f != "" && f != account && (len(from) == 0 || from[0] != f) {
+			from = append(from, f)
+		}
 	}
 	if claimUnowned {
 		from = append(from, "")

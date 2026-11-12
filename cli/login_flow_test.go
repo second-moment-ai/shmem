@@ -121,6 +121,35 @@ func TestLogin_NewMachineCatchesUp(t *testing.T) {
 	}
 }
 
+// Switching accounts moves this machine's memory on to the new account
+// and uploads it there, though the first login made it the old one's.
+func TestLogin_SwitchAccountUploadsMemory(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 3)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+
+	approveWhenAsked(t, iss, "erin@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if !strings.Contains(out, "✓ signed in as erin@example.com") || !strings.Contains(out, "✓ uploaded 3 memories from this machine") {
+		t.Errorf("output:\n%s", out)
+	}
+	counts, _, err := ownerCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["dana@example.com"] != 0 || counts["erin@example.com"] != 3 {
+		t.Errorf("owners after the switch = %v; want all 3 owned by the new account", counts)
+	}
+}
+
 // While the session works, login says so and opens no browser;
 // --switch-account still signs in again.
 func TestLogin_AlreadySignedIn(t *testing.T) {
