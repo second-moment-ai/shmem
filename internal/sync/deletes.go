@@ -1,0 +1,179 @@
+package sync
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/warn"
+)
+
+// Own-root delete propagation. Deleting a fact removes it from the
+// user's server root, but the user's other machines hold pulled copies,
+// and the own-root pull only ever adds: a fact that simply vanishes
+// from the root is never noticed. So the server, when it deletes facts
+// from a root, also writes an id-only delete event into that root's
+// fact stream (kind=share-event, event=delete, fact_ids a comma-joined
+// id list, no content). Every machine of the account pulls the event
+// with the rest of the stream and applies it here.
+//
+// Which local copies an event deletes: every local fact whose id it
+// names, pulled or authored on this machine alike. A fact keeps one id
+// on every database it reaches, so the id IS the fact; the server lists
+// an id only after deleting that fact from the root, which means the
+// fact had already synced; and a fact deleted anywhere by its owner is
+// meant to be gone everywhere for that owner. A copy authored here is
+// no exception: it reached the server (that is how the server could
+// delete it), and keeping it would only strand it on this machine. Its
+// queued push, if any, is withdrawn first so a later drain cannot put
+// the fact back on the server.
+//
+// The one exception is a copy also placed in a foreign space (a local
+// membership under an "owner/name" ref): those bytes belong to that
+// space, whose sweep and its unshare events decide when they go.
+
+// DeleteEvent is the share-event name of an own-root delete event.
+const DeleteEvent = "delete"
+
+// IsDeleteEvent reports whether f is an own-root delete event.
+func IsDeleteEvent(f types.Fact) bool {
+	return f.Metadata["kind"] == "share-event" && f.Metadata["event"] == DeleteEvent
+}
+
+// trustedDeleteEvent reports whether a pulled delete event may delete
+// local facts. Only the root's owner deletes from it, so the event
+// must be native to the root — no replica marker, which the server
+// stamps on bytes another account wrote into it — and, when this
+// machine knows its account, attributed to that account (the server
+// stamps caller_user from the token, so another writer cannot assume
+// it). An unknown account means the remote does not authenticate
+// accounts, and then everyone writing to the root is its owner.
+func trustedDeleteEvent(f types.Fact, account string) bool {
+	if !IsDeleteEvent(f) || f.Metadata[store.ViaKey] != "" {
+		return false
+	}
+	return account == "" || f.CallerUser == account
+}
+
+// deleteEventIDs returns the ids a delete event names.
+func deleteEventIDs(f types.Fact) []types.FactID {
+	var ids []types.FactID
+	for _, id := range strings.Split(f.Metadata["fact_ids"], ",") {
+		if id = strings.TrimSpace(id); types.ValidFactID(id) {
+			ids = append(ids, types.FactID(id))
+		}
+	}
+	return ids
+}
+
+// ApplyDeleteEvents applies the own-root delete events among just-pulled
+// facts (see the rule above): each named fact's queued push is
+// withdrawn from q (nil skips that), then its local copy is deleted.
+// account is the account this machine authenticates as ("" if the
+// remote does not say); events not attributed to it are ignored.
+// Pulled facts that are not delete events are untouched. Idempotent: a
+// replayed event finds nothing left to delete. Returns how many local
+// facts were deleted.
+func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pulled []types.Fact) int {
+	var ids []types.FactID
+	seen := map[types.FactID]bool{}
+	for _, f := range pulled {
+		if !trustedDeleteEvent(f, account) {
+			continue
+		}
+		for _, id := range deleteEventIDs(f) {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return 0
+	}
+
+	if q != nil {
+		var keys []string
+		for _, id := range ids {
+			if f, _ := memDB.Store.Get(id); f != nil && f.DedupKey != "" {
+				keys = append(keys, f.DedupKey)
+			}
+		}
+		if _, err := q.Remove(ids, keys); err != nil {
+			// Deleting while the push stays queued would only have the
+			// next drain restore the fact on the server.
+			warn.Warnf("sync", "a fact deleted on another machine is kept here: withdrawing its queued push failed: %v", err)
+			return 0
+		}
+	}
+
+	deleted := 0
+	for _, id := range ids {
+		if inForeignSpace(memDB, id) {
+			continue
+		}
+		ok, err := memDB.Delete(id)
+		if err != nil {
+			warn.Warnf("sync", "a fact deleted on another machine is still here: %v", err)
+			continue
+		}
+		if ok {
+			deleted++
+		}
+	}
+	if deleted > 0 {
+		memDB.Save()
+	}
+	return deleted
+}
+
+// inForeignSpace reports whether the local store places the fact in
+// another account's space ("owner/name").
+func inForeignSpace(memDB *db.MemoryDB, id types.FactID) bool {
+	ms, err := memDB.Store.MembershipsOf(id)
+	if err != nil {
+		return true // unknown: leave the bytes alone
+	}
+	for _, m := range ms {
+		if strings.Contains(m.Project, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyDeleteEvents is the package function on this machine's store
+// and pending queue. account overrides the cached account identity
+// when non-empty.
+func (s *SyncedMemoryDB) ApplyDeleteEvents(account string, pulled []types.Fact) int {
+	if account == "" {
+		account = s.account
+	}
+	return ApplyDeleteEvents(s.local, s.queue, account, pulled)
+}
+
+// applyPulledDeletes is ApplyDeleteEvents for the own-root pull. The
+// first page carrying a delete event learns the account when this
+// machine never has, so the attribution check has something to check.
+func (s *SyncedMemoryDB) applyPulledDeletes(ctx context.Context, pulled []types.Fact) int {
+	hasEvent := false
+	for _, f := range pulled {
+		if IsDeleteEvent(f) {
+			hasEvent = true
+			break
+		}
+	}
+	if !hasEvent {
+		return 0
+	}
+	if s.account == "" {
+		actx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, _ = s.RefreshAccount(actx)
+		cancel()
+	}
+	return s.ApplyDeleteEvents("", pulled)
+}

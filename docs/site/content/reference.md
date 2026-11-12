@@ -89,7 +89,7 @@ shmem push staging --all  # explicit remote
 
 ### `shmem pull [remote]`
 
-Pulls remote writes into the local DB. Default mode is delta-since-cursor, then a sweep of the projects shared with you; `--all` walks the entire remote dataset from time 0 (use after restoring from a backup or bootstrapping a fresh machine). You rarely need it: CLI reads, a local `shmem-mcp`'s read tools and background ticker, and the prompt hook all run the same pull automatically (see [Sharing: when a machine syncs](/docs/sharing#when-a-machine-syncs)). If another sync is already running, `shmem pull` waits for it to finish.
+Pulls remote writes into the local DB. Default mode is delta-since-cursor, then a sweep of the projects shared with you; `--all` walks the entire remote dataset from time 0 (use after restoring from a backup or bootstrapping a fresh machine); it also applies every delete recorded in that walk, so it catches up on deletes made on your other machines. You rarely need it: CLI reads, a local `shmem-mcp`'s read tools and background ticker, and the prompt hook all run the same pull automatically (see [Sharing: when a machine syncs](/docs/sharing#when-a-machine-syncs)). If another sync is already running, `shmem pull` waits for it to finish.
 
 ```bash
 shmem pull           # delta-since-cursor from default

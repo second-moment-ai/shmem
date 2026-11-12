@@ -1028,7 +1028,9 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 // retracts from all of their shared projects; a cross-user caller only
 // from the one project their grant reaches. Retractions are planned
 // before the delete (it removes the memberships they are read from)
-// and published after it, only for ids actually removed.
+// and published after it, only for ids actually removed. The owner's
+// delete also writes delete events into their root, so their other
+// machines drop their copies on their next pull (publishOwnDeletes).
 func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
 	if len(factIDs) == 0 {
 		return "", fmt.Errorf("no fact IDs provided")
@@ -1106,6 +1108,9 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		retracted, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
+		}
+		if oerr := publishOwnDeletes(memDB, scope, ids, done); delErr == nil && oerr != nil {
+			delErr = fmt.Errorf("facts deleted, but %w — your other machines keep their copies", oerr)
 		}
 
 		if deleted > 0 || len(retracted) > 0 {

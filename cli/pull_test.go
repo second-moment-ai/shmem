@@ -237,3 +237,43 @@ func TestPullAll_DedupsByIDWhenLocalFactLacksDedupKey(t *testing.T) {
 		}
 	}
 }
+
+// A delete event in the walk deletes the local copy it names, even one
+// an earlier --all stored without a pulled-copy marker, and is not
+// stored itself.
+func TestPullAll_AppliesDeleteEvents(t *testing.T) {
+	base := time.Now().Add(-1 * time.Hour).Truncate(time.Second)
+	remoteFacts := makeRemoteFacts(2, base)
+	gone := remoteFacts[0]
+	ev := types.Fact{
+		ID: types.NewFactID(), Content: "[share-event] delete 1 fact(s) by sparks", Source: types.SourceTool,
+		Timestamp: base.Add(time.Hour), CallerUser: "sparks",
+		Metadata: map[string]string{"kind": "share-event", "event": shsync.DeleteEvent, "fact_ids": string(gone.ID)},
+	}
+	_, url := stubPullServer(t, append(remoteFacts[1:], ev), 10, 3)
+	configureRemote(t, url)
+
+	dir := t.TempDir()
+	t.Setenv("SHMEM_TREE_PATH", dir)
+	memDB, err := db.Open(dir, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = memDB.Close() })
+	if _, err := memDB.InsertFact(gone); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if err := runPullAll("", 10*time.Second, ""); err != nil {
+		t.Fatalf("pull --all: %v", err)
+	}
+	if f, _ := memDB.Store.Get(gone.ID); f != nil {
+		t.Error("pull --all kept a fact a delete event names")
+	}
+	if f, _ := memDB.Store.Get(ev.ID); f != nil {
+		t.Error("pull --all stored the delete event")
+	}
+	if f, _ := memDB.Store.Get(remoteFacts[1].ID); f == nil {
+		t.Error("pull --all did not import the surviving fact")
+	}
+}

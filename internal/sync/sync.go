@@ -415,6 +415,11 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		imported := 0
 		deduped := 0
 		for _, f := range facts {
+			// A delete event is applied below, not stored: it is
+			// bookkeeping for this account's machines, not memory.
+			if IsDeleteEvent(f) {
+				continue
+			}
 			// A fact id already present is the same fact (replication
 			// preserves ids) — skip before InsertFact to avoid a
 			// primary-key collision warning when the same fact also
@@ -477,8 +482,10 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		}
 
 		// Retractions ride the fact stream as unshare events; apply
-		// them so another machine's unshare converges here.
+		// them so another machine's unshare converges here. Deletes
+		// ride it as delete events, so another machine's delete does.
 		ApplyShareEvents(s.local, "", facts)
+		s.applyPulledDeletes(ctx, facts)
 
 		if !hasMore || len(facts) == 0 {
 			break

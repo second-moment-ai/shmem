@@ -75,13 +75,20 @@ func newStub(t *testing.T) (*stubMCP, *httptest.Server) {
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_facts_since"}, func(_ context.Context, _ *mcp.CallToolRequest, _ listInput) (*mcp.CallToolResult, any, error) {
 		factsOut := make([]map[string]any, 0, len(stub.pullFacts))
 		for _, f := range stub.pullFacts {
-			factsOut = append(factsOut, map[string]any{
+			out := map[string]any{
 				"id":        string(f.ID),
 				"content":   f.Content,
 				"source":    string(f.Source),
 				"timestamp": f.Timestamp.Format(time.RFC3339Nano),
 				"dedup_key": f.DedupKey,
-			})
+			}
+			if f.CallerUser != "" {
+				out["caller_user"] = f.CallerUser
+			}
+			if len(f.Metadata) > 0 {
+				out["metadata"] = f.Metadata
+			}
+			factsOut = append(factsOut, out)
 		}
 		return &mcp.CallToolResult{
 			StructuredContent: map[string]any{

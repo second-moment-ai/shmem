@@ -14,6 +14,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -428,6 +429,37 @@ func TestDeleteLocalOnlyLeavesQueueAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.Root, "pending")); !os.IsNotExist(err) {
 		t.Errorf("local-only delete touched the pending queue dir (stat err %v)", err)
+	}
+}
+
+// Local-only, this store is the root another machine may sync from:
+// the delete is recorded in its fact stream as a delete event naming
+// the deleted ids, and nothing else.
+func TestDeleteLocalOnlyRecordsDeleteEvent(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	if _, err := p.Delete([]string{string(ids[0]), "missing-id"}); err != nil {
+		t.Fatal(err)
+	}
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	all, err := memDB.Store.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []types.Fact
+	for _, f := range all {
+		if sync.IsDeleteEvent(f) {
+			events = append(events, f)
+		}
+	}
+	if len(events) != 1 || events[0].Metadata["fact_ids"] != string(ids[0]) || events[0].CallerUser != "dan" {
+		t.Fatalf("delete events = %+v, want one naming %s by dan", events, ids[0])
+	}
+	if strings.Contains(events[0].Content, "burst clamp") {
+		t.Errorf("delete event carries content: %q", events[0].Content)
 	}
 }
 
