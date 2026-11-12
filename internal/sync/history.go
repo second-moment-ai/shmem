@@ -253,7 +253,7 @@ func HistoryNeedsResume(remoteName string, auto bool) bool {
 
 // HistoryStatusLine is the one line `shmem status` shows about the
 // history download: progress while it runs, a retry hint when it
-// stopped, that it finished for a week after it does (so whoever asks
+// stopped, that it finished for a day after it does (so whoever asks
 // right after sign-in can tell it is done), and "" otherwise.
 func HistoryStatusLine(remoteName string) string {
 	dir, h := currentHistory(remoteName)
@@ -270,7 +270,7 @@ func HistoryStatusLine(remoteName string) string {
 }
 
 // historyDoneShown is how long status keeps saying the download finished.
-const historyDoneShown = 7 * 24 * time.Hour
+const historyDoneShown = 24 * time.Hour
 
 // statusLine counts only what the download itself added. The regular
 // pull can bring older memories too (it fetches the facts behind every
