@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -58,6 +59,9 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
 			_ = yes
+			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
+				return fmt.Errorf("unknown provider %q. Choose one of: auto, %s", provider, strings.Join(llm.KnownProviders(), ", "))
+			}
 			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport})
 		},
 	}

@@ -169,20 +169,28 @@ func runInstall(opts installOpts) error {
 	// 2. Agents.
 	shmemCmd, shmemMCP := resolveBinaryPaths()
 	wired := 0
+	failed := map[string]bool{}
 	for _, h := range hosts {
-		if opts.host == "" && !h.present() {
+		present := h.present()
+		if opts.host == "" && !present {
 			continue
 		}
 		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
 			fmt.Printf("  %s %s: %v\n", markFail(), bold(h.label), err)
+			failed[h.name] = true
 			continue
 		}
-		fmt.Printf("  %s %s found: installed %s\n", markOK(), bold(h.label), h.wiring)
+		found := " found"
+		if !present {
+			found = "" // named with --for before it's installed
+		}
+		fmt.Printf("  %s %s%s: installed %s\n", markOK(), bold(h.label), found, h.wiring)
 		wired++
 	}
-	// Later runs connect agents installed after this one.
-	recordPresentAgents(opts.noImport)
-	if wired == 0 {
+	// Later runs connect agents installed after this one, and retry any
+	// that failed here.
+	recordPresentAgents(opts.noImport, failed)
+	if wired == 0 && len(failed) == 0 {
 		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Gemini CLI, OpenCode).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
 	} else {
@@ -195,7 +203,7 @@ func runInstall(opts installOpts) error {
 		imported = runInstallImports()
 	}
 	factsAfter, _ := cheapFactCount()
-	if imported == 0 && factsAfter == 0 {
+	if !opts.noImport && imported == 0 && factsAfter == 0 {
 		fmt.Printf("  %s no past sessions here. Used shmem elsewhere? %s\n", markNote(), cyan("shmem login"))
 	}
 
@@ -304,6 +312,10 @@ func installProvider(explicit string) bool {
 			}
 		}
 		_ = os.Setenv("SHMEM_QA_PROVIDER", explicit)
+		if v := qasetup.KeyVar(explicit); v != "" && !llm.HasCredential(explicit) {
+			fmt.Printf("  %s answers via %s once %s is set: add it to %s\n", markWarn(), explicit, v, tildePath(envFile))
+			return false
+		}
 		fmt.Printf("  %s answers via %s\n", markOK(), explicit)
 		printAgentCLISandboxNote(os.Stdout, explicit, envFile)
 		printLocalModelNote(os.Stdout, explicit, envFile)
