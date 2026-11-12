@@ -107,8 +107,14 @@ func (s *SyncedMemoryDB) sweepSharedProjects(ctx context.Context) {
 	for _, ref := range projects {
 		s.sweepSpace(ctx, ref)
 	}
+	// Names are display only: a server without the people tool, or one
+	// that fails to answer, leaves the cached names as they were.
+	people, peopleErr := s.remote.People(ctx)
 
 	s.mu.Lock()
+	if peopleErr == nil {
+		s.state.People = people
+	}
 	s.state.LastSharedSweep = time.Now()
 	_ = s.state.Save()
 	s.mu.Unlock()

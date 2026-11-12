@@ -710,6 +710,12 @@ type State struct {
 	// a per-process network call.
 	Account string `json:"account,omitempty"`
 
+	// People caches display names by account for the people this
+	// account can see in its groups, from the remote's people tool.
+	// Local surfaces name people with it; it is refreshed with each
+	// shared-space sweep.
+	People map[string]string `json:"people,omitempty"`
+
 	// MembershipCursor tracks the own-root membership pull. Shares of
 	// OLD facts create NEW membership rows, so fact-time cursors miss
 	// them — memberships sync on their own timeline.

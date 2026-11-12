@@ -205,7 +205,7 @@ func factPerson(f types.Fact) string { return f.Person() }
 // asker. Measured on a store holding a teammate's replicated project (70% of
 // facts theirs): "what do you know about me?" answered with the teammate's
 // quotes, work history and working style.
-func people(facts []types.Fact, asker []string) (*personLabels, string) {
+func people(facts []types.Fact, asker []string, names func(string) string) (*personLabels, string) {
 	isAsker := make(map[string]bool, len(asker))
 	askerName := ""
 	for _, a := range asker {
@@ -235,6 +235,10 @@ func people(facts []types.Fact, asker []string) (*personLabels, string) {
 		return nil, ""
 	}
 	labels := &personLabels{isAsker: isAsker, askerName: askerName}
+	labels.shown = shownNames(seen, isAsker, askerName, names)
+	if n := labels.shown[askerName]; n != "" {
+		labels.askerName = n
+	}
 	preamble := `(These memories come from more than one person. Each group is labeled with whose memory it is. The asker's own groups are marked "the asker", and "I", "me" and "my" in the question mean the asker. ` +
 		pronounClause + ` Credit each statement to the person named.)`
 	return labels, preamble
@@ -256,6 +260,42 @@ const pronounClause = `Pronouns inside a memory belong to that memory's own cont
 type personLabels struct {
 	isAsker   map[string]bool
 	askerName string
+	// shown maps an account to how it is shown, when that isn't the
+	// account itself.
+	shown map[string]string
+}
+
+// shownNames decides how each person is shown: by display name where one
+// is known, else by account. Two people who share a name are both shown
+// as "name <account>", so their memories never read as one person's.
+func shownNames(seen, isAsker map[string]bool, askerName string, names func(string) string) map[string]string {
+	if names == nil {
+		return nil
+	}
+	accounts := make(map[string]bool, len(seen)+1)
+	for p := range seen {
+		if isAsker[p] {
+			p = askerName
+		}
+		accounts[p] = true
+	}
+	byName := make(map[string][]string)
+	for a := range accounts {
+		if n := names(a); n != "" {
+			byName[n] = append(byName[n], a)
+		}
+	}
+	shown := make(map[string]string)
+	for n, as := range byName {
+		for _, a := range as {
+			if len(as) > 1 {
+				shown[a] = n + " <" + a + ">"
+			} else {
+				shown[a] = n
+			}
+		}
+	}
+	return shown
 }
 
 // name is how a person's own lines are prefixed.
@@ -265,6 +305,8 @@ func (l *personLabels) name(p string) string {
 		return "unknown"
 	case l.isAsker[p]:
 		return l.askerName
+	case l.shown[p] != "":
+		return l.shown[p]
 	default:
 		return p
 	}
@@ -295,10 +337,17 @@ func FormatContext(facts []types.Fact, maxCharsPerFact int) string {
 // the facts span more than one person, each group is labeled with whose
 // memory it is, and the asker's own groups are marked as the asker's.
 func FormatContextFor(facts []types.Fact, maxCharsPerFact int, asker []string) string {
+	return FormatContextNamed(facts, maxCharsPerFact, asker, nil)
+}
+
+// FormatContextNamed is FormatContextFor with display names: names gives a
+// person's name by account ("" when unknown), and labels use it in place of
+// the account.
+func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) string {
 	if len(facts) == 0 {
 		return ""
 	}
-	labels, peoplePreamble := people(facts, asker)
+	labels, peoplePreamble := people(facts, asker, names)
 
 	dateMap := make(map[string]*[]sessionGroup)
 	var dateOrder []string

@@ -43,3 +43,16 @@ func TestSharedGrantAndProjectGrantPatterns(t *testing.T) {
 		t.Errorf("project groups = %v, want %v", groups, want)
 	}
 }
+
+func TestParsePeople(t *testing.T) {
+	got, err := parsePeople(`{"people":[{"account":"a@x","name":"Ann"},{"account":"b@x"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["a@x"] != "Ann" {
+		t.Errorf("parsePeople = %v, want only the named account", got)
+	}
+	if _, err := parsePeople("Unknown tool: people"); err == nil {
+		t.Error("non-JSON answer parsed")
+	}
+}

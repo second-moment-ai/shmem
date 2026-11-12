@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -163,6 +164,14 @@ type Accounts interface {
 	Resolve(ctx context.Context, email string) (serverauth.Identity, error)
 }
 
+// Namer is implemented by Accounts that keep display names
+// (accountdb.DB). The verifier sets the name from the provider's name
+// claims whenever it sees one; an implementation should make setting an
+// unchanged name cheap.
+type Namer interface {
+	SetName(user, name string) error
+}
+
 // Verifier validates OIDC access tokens. It is a serverauth.Verifier.
 type Verifier struct {
 	cfg      Config
@@ -245,7 +254,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 			return serverauth.Identity{}, fmt.Errorf("%w: sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 		}
 	}
-	email, err := v.email(ctx, tok, token)
+	email, name, err := v.email(ctx, tok, token)
 	if err != nil {
 		return serverauth.Identity{}, err
 	}
@@ -260,6 +269,13 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 			err = fmt.Errorf("%w: %w", serverauth.ErrUnavailable, err)
 		}
 		return serverauth.Identity{}, fmt.Errorf("oidc: resolve account for sub %s: %w", tok.Subject, err)
+	}
+	if n, ok := v.accounts.(Namer); ok && name != "" {
+		// A display name is advisory: failing to record it must not
+		// turn away a caller the token already authenticated.
+		if err := n.SetName(id.User, name); err != nil {
+			log.Printf("oidc: set name for sub %s: %v", tok.Subject, err)
+		}
 	}
 	return id, nil
 }
@@ -348,6 +364,19 @@ func (v *Verifier) domainAllowed(email string) bool {
 type emailClaims struct {
 	Email         string    `json:"email"`
 	EmailVerified *flexBool `json:"email_verified"`
+	// The standard profile claims, for the account's display name.
+	Name       string `json:"name"`
+	GivenName  string `json:"given_name"`
+	FamilyName string `json:"family_name"`
+}
+
+// displayName is the person's name from the profile claims: name, else
+// given and family names joined. Empty when the provider sent none.
+func (c emailClaims) displayName() string {
+	if n := strings.TrimSpace(c.Name); n != "" {
+		return n
+	}
+	return strings.TrimSpace(strings.TrimSpace(c.GivenName) + " " + strings.TrimSpace(c.FamilyName))
 }
 
 // flexBool decodes a JSON boolean, or a string "true"/"false": some
@@ -405,42 +434,45 @@ func (c emailClaims) check() (string, error) {
 var errNotMarkedVerified = fmt.Errorf("%w: email not marked verified", serverauth.ErrInvalidToken)
 
 // email returns the caller's verified email: from the token's claims,
-// else from userinfo (some providers keep it out of access tokens).
-func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (string, error) {
+// else from userinfo (some providers keep it out of access tokens). name
+// is the display name from the same claims, empty when there is none; a
+// token that carries the email is not followed to userinfo for a name.
+func (v *Verifier) email(ctx context.Context, tok *oidc.IDToken, raw string) (email, name string, err error) {
 	var claims emailClaims
 	if err := tok.Claims(&claims); err != nil {
-		return "", fmt.Errorf("%w: email claims: %v", serverauth.ErrInvalidToken, err)
+		return "", "", fmt.Errorf("%w: email claims: %v", serverauth.ErrInvalidToken, err)
 	}
 	// A token's email without email_verified may still be confirmed
 	// by userinfo; anything else is final.
 	if email, err := claims.check(); (err != nil && !errors.Is(err, errNotMarkedVerified)) || email != "" {
-		return email, err
+		return email, claims.displayName(), err
 	}
 
-	if email := v.emails.get(tok.Subject); email != "" {
-		return email, nil
+	if e, ok := v.emails.get(tok.Subject); ok {
+		return e.email, e.name, nil
 	}
 	ui, err := v.provider.UserInfo(oidc.ClientContext(ctx, v.userinfo), oauth2.StaticTokenSource(&oauth2.Token{AccessToken: raw, TokenType: "Bearer"}))
 	if errors.As(err, new(*url.Error)) {
 		// The issuer couldn't be reached, timed out or failed (see
 		// userinfoClient); any other answer is a refusal below.
-		return "", fmt.Errorf("%w: userinfo for sub %s: %w", serverauth.ErrUnavailable, tok.Subject, err)
+		return "", "", fmt.Errorf("%w: userinfo for sub %s: %w", serverauth.ErrUnavailable, tok.Subject, err)
 	} else if err != nil {
-		return "", fmt.Errorf("%w: userinfo for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
+		return "", "", fmt.Errorf("%w: userinfo for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 	}
 	var uiClaims emailClaims
 	if err := ui.Claims(&uiClaims); err != nil {
-		return "", fmt.Errorf("%w: userinfo claims for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
+		return "", "", fmt.Errorf("%w: userinfo claims for sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)
 	}
-	email, err := uiClaims.check()
+	email, err = uiClaims.check()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if email == "" {
-		return "", fmt.Errorf("%w: no email for sub %s in token or userinfo", serverauth.ErrInvalidToken, tok.Subject)
+		return "", "", fmt.Errorf("%w: no email for sub %s in token or userinfo", serverauth.ErrInvalidToken, tok.Subject)
 	}
-	v.emails.put(tok.Subject, email)
-	return email, nil
+	name = uiClaims.displayName()
+	v.emails.put(tok.Subject, email, name)
+	return email, name, nil
 }
 
 // BearerOptions returns the bearer middleware options that make a 401
@@ -548,6 +580,7 @@ type emailCache struct {
 
 type emailEntry struct {
 	email  string
+	name   string
 	expiry time.Time
 }
 
@@ -555,25 +588,25 @@ func newEmailCache(ttl time.Duration) *emailCache {
 	return &emailCache{ttl: ttl, m: make(map[string]emailEntry)}
 }
 
-func (c *emailCache) get(sub string) string {
+func (c *emailCache) get(sub string) (emailEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.m[sub]
 	if !ok {
-		return ""
+		return emailEntry{}, false
 	}
 	if time.Now().After(e.expiry) {
 		delete(c.m, sub)
-		return ""
+		return emailEntry{}, false
 	}
-	return e.email
+	return e, true
 }
 
-func (c *emailCache) put(sub, email string) {
+func (c *emailCache) put(sub, email, name string) {
 	if sub == "" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.m[sub] = emailEntry{email: email, expiry: time.Now().Add(c.ttl)}
+	c.m[sub] = emailEntry{email: email, name: name, expiry: time.Now().Add(c.ttl)}
 }

@@ -580,7 +580,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	}
 
 	maxFactChars := int(float64(maxFactTokens) * 3.5) // reverse of EstimateTokens
-	others := othersLabel(scope)
+	others := othersLabel(scope, namesFor(scope))
 	for i, fact := range result.Facts {
 		ts := fact.Timestamp.Format("2006-01-02 15:04")
 		content := fact.Content
@@ -598,7 +598,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 // otherwise reads as the caller: a teammate's "User leads the launch"
 // recalled as the caller's own. With no caller identity known, nothing
 // can be told apart, and facts carry their source alone.
-func othersLabel(scope RequestScope) func(types.Fact) string {
+func othersLabel(scope RequestScope, names func(string) string) func(types.Fact) string {
 	self := make(map[string]bool)
 	for _, id := range askerIdentities(scope) {
 		if id != "" {
@@ -607,7 +607,7 @@ func othersLabel(scope RequestScope) func(types.Fact) string {
 	}
 	return func(f types.Fact) string {
 		if p := f.Person(); len(self) > 0 && p != "" && !self[p] {
-			return fmt.Sprintf("%s, from %s", f.Source, p)
+			return fmt.Sprintf("%s, from %s", f.Source, shownName(names, p))
 		}
 		return string(f.Source)
 	}
@@ -1282,7 +1282,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		}
 	}
 
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope)}}
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope)}}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {
@@ -1786,6 +1786,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 
 	// --- Group & sharing tools ---
 	addGroupTools(server, l)
+	registerPeopleTool(server)
 	addProjectAdminTools(server, l)
 
 	return server
@@ -1923,6 +1924,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 			log.Printf("WARNING: account database unavailable; sign-in and API keys disabled: %v", err)
 		} else {
 			accounts = db
+			accountNames.Store(db)
 			// A first sign-in whose email is already a keys.json account
 			// id keeps that account's data root.
 			if len(dirs) > 0 {
