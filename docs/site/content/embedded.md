@@ -86,6 +86,10 @@ A store directory is a cache of the user's account, not the account itself. You 
 
 Your backend can use a session key the same way when it reads or writes memory outside an agent session, for a bulk import, say.
 
+### Saving conversations
+
+Embedded shmem has no automatic capture. Coding agents get it from hooks that shmem installs, but your harness has none, so nothing is remembered unless something writes it. Save each turn from your harness, not by asking the model to: after a turn, call the `add_memory_batch` tool with the user's message as a `user` fact and the reply as an `llm` fact. Then the agent only needs to recall, and memory doesn't depend on the model choosing to store something. Tell the agent its user's name, so anything it writes itself names people instead of saying "the user", which reads wrong once a teammate has it shared.
+
 ### 4. End access
 
 | To end | Call | Effect |
