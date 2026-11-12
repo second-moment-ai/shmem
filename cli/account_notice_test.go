@@ -282,3 +282,46 @@ func TestInstall_CodexTrustNote(t *testing.T) {
 		t.Errorf("install:\n%s", out)
 	}
 }
+
+// `shmem status` leads with plain words; the diagnostic view (paths,
+// project tag, per-source counts) is under -v and in `shmem admin status`.
+func TestStatus_PlainByDefault(t *testing.T) {
+	accountSandbox(t)
+	stdout, _, _ := runCLI(t, "status", "--no-probe")
+	for _, want := range []string{"Setup:", "Memory:  none yet", "QA LLM:", "Account: not signed in", "shmem status -v"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("status missing %q:\n%s", want, stdout)
+		}
+	}
+	for _, plumbing := range []string{"DB path:", "Write tag:", "Facts:", "Sources:"} {
+		if strings.Contains(stdout, plumbing) {
+			t.Errorf("status shows %q without -v:\n%s", plumbing, stdout)
+		}
+	}
+	for _, args := range [][]string{{"status", "-v", "--no-probe"}, {"admin", "status", "--no-probe"}} {
+		stdout, _, _ = runCLI(t, args...)
+		if !strings.Contains(stdout, "DB path:") || !strings.Contains(stdout, "Facts:") {
+			t.Errorf("%v should show the diagnostic view:\n%s", args, stdout)
+		}
+	}
+}
+
+func TestMemoryLine(t *testing.T) {
+	now := time.Date(2026, 11, 12, 12, 0, 0, 0, time.Local)
+	cases := []struct {
+		n     int
+		since time.Time
+		want  string
+	}{
+		{0, time.Time{}, "none yet · saved as you work with your agents"},
+		{1, now.AddDate(0, -1, 0), "1 memory · since Oct 12"},
+		{24779, time.Date(2026, 3, 3, 9, 0, 0, 0, time.Local), "24,779 memories · since Mar 3"},
+		{1234567, time.Date(2025, 3, 3, 9, 0, 0, 0, time.Local), "1,234,567 memories · since Mar 3, 2025"},
+		{999, time.Time{}, "999 memories"},
+	}
+	for _, tc := range cases {
+		if got := memoryLine(tc.n, tc.since, now); got != tc.want {
+			t.Errorf("memoryLine(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}
