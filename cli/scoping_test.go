@@ -579,3 +579,46 @@ func TestScopingFlags_AccountWideMemory(t *testing.T) {
 		})
 	}
 }
+
+// An auto-scoped read broadens when nothing kept is from the project or
+// its joined spaces, even if account-wide memory matched.
+func TestScopingFlags_ShouldBroaden(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+
+	inApp := mkScopingFact("in myapp", "myapp", "alice@laptop")
+	acct := mkScopingFact("note to self", "", "alice@laptop")
+	auto := scopingFlags{CallerUser: "alice@laptop"}
+	here := scopingFlags{CallerUser: "alice@laptop", Here: true}
+	cases := []struct {
+		name  string
+		scope scopingFlags
+		facts []types.Fact
+		want  bool
+	}{
+		{"nothing kept", auto, nil, true},
+		{"only account-wide", auto, []types.Fact{acct}, true},
+		{"a project fact", auto, []types.Fact{acct, inApp}, false},
+		{"explicit scope never broadens", here, []types.Fact{acct}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.scope
+			if got := s.shouldBroaden(tc.facts); got != tc.want {
+				t.Errorf("shouldBroaden = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

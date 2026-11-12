@@ -24,18 +24,13 @@ func TestServerInstructionsSayWhichServerToUse(t *testing.T) {
 }
 
 func TestInstallURL(t *testing.T) {
-	cases := []struct{ installURL, domain, want string }{
-		{"", "", ""},
-		{"", "shmem.example.com", "https://shmem.example.com/install"},
-		{"", "http://localhost:8705", "http://localhost:8705/install"},
-		{"https://get.example.com/shmem", "shmem.example.com", "https://get.example.com/shmem"},
+	t.Setenv("SHMEM_INSTALL_URL", "")
+	if got := installURL(); got != defaultInstallURL {
+		t.Errorf("installURL() unset = %q, want %q", got, defaultInstallURL)
 	}
-	for _, tc := range cases {
-		t.Setenv("SHMEM_INSTALL_URL", tc.installURL)
-		t.Setenv("SHMEM_SERVER_DOMAIN", tc.domain)
-		if got := installURL(); got != tc.want {
-			t.Errorf("installURL(%q, %q) = %q, want %q", tc.installURL, tc.domain, got, tc.want)
-		}
+	t.Setenv("SHMEM_INSTALL_URL", "https://get.example.com/shmem")
+	if got := installURL(); got != "https://get.example.com/shmem" {
+		t.Errorf("installURL() = %q, want SHMEM_INSTALL_URL", got)
 	}
 }
 
@@ -43,8 +38,7 @@ func TestInstallURL(t *testing.T) {
 // says where memory comes from, instead of "no memories".
 func TestEmptyAccountPointsToInstall(t *testing.T) {
 	isolateProjectEnv(t)
-	t.Setenv("SHMEM_INSTALL_URL", "")
-	t.Setenv("SHMEM_SERVER_DOMAIN", "shmem.example.com")
+	t.Setenv("SHMEM_INSTALL_URL", "https://shmem.example.com/install")
 	l := newTestLLM()
 	want := "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (https://shmem.example.com/install) and sign in with this same email."
 

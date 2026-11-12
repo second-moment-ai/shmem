@@ -528,11 +528,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	}
 	filtered := applyFilters(result.Facts, wantProject)
 
-	// Auto-broaden: if the cwd-driven auto-scope produced zero matches,
-	// retry without the project filter and prepend a one-line note so
+	// Auto-broaden: if the cwd-driven auto-scope kept nothing from the
+	// project itself (only account-wide memory, or nothing), retry without the project filter and prepend a one-line note so
 	// the calling agent can tell its user what scope it ended up using.
 	broadenedFrom := ""
-	if len(filtered) == 0 && autoScoped {
+	if autoScoped && noProjectHits(filtered, spaces, wantProject) {
 		broadenedFrom = wantProject
 		filtered = applyFilters(result.Facts, "")
 	}
@@ -1325,12 +1325,12 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
 	}
 
-	// Auto-broaden if the cwd-driven default returned no facts. Worst
-	// case is two pipeline runs, but the empty-scope synthesis is fast
-	// and only happens when the user asked something out-of-project
-	// from inside a project dir.
+	// Auto-broaden if the cwd-driven default drew on nothing from the
+	// project itself (only account-wide memory, or nothing). Worst case
+	// is two pipeline runs, and only when the user asked something
+	// out-of-project from inside a project dir.
 	broadenedFrom := ""
-	if result.FactsConsulted == 0 && autoScoped {
+	if autoScoped && answerNeedsBroaden(memDB.Store, result, spaces, wantProject) {
 		broadenedFrom = wantProject
 		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
 		if err != nil {
@@ -1427,11 +1427,33 @@ func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bo
 func inProjectScope(scope RequestScope, spaces map[types.FactID]bool) func(f types.Fact, project string) bool {
 	me := askerIdentities(scope)
 	return func(f types.Fact, project string) bool {
-		if f.Project == project || inJoinedSpace(spaces, f) {
+		if inProjectProper(spaces, f, project) {
 			return true
 		}
 		return !scope.CrossUser && store.AccountWide(f, me...)
 	}
+}
+
+// inProjectProper is inProjectScope without account-wide memory: the
+// project's own facts and the auto-default's joined spaces.
+func inProjectProper(spaces map[types.FactID]bool, f types.Fact, project string) bool {
+	if f.Project == project || inJoinedSpace(spaces, f) {
+		return true
+	}
+	return project == "default" && f.Project == ""
+}
+
+// noProjectHits reports whether an auto-scoped read should broaden to
+// all projects: none of facts is in the project or its joined spaces.
+// Account-wide memory answers in every scope, so it alone doesn't show
+// the project had an answer; the unscoped retry keeps it.
+func noProjectHits(facts []types.Fact, spaces map[types.FactID]bool, project string) bool {
+	for _, f := range facts {
+		if inProjectProper(spaces, f, project) {
+			return false
+		}
+	}
+	return true
 }
 
 // inJoinedSpace reports whether the auto-default scope takes f in
@@ -1795,19 +1817,17 @@ func serverInstructions(hosted bool) string {
 	return instructionsLocal
 }
 
+// defaultInstallURL is the published install guide.
+const defaultInstallURL = "https://shmem.secondmoment.ai/docs/latest/install/"
+
 // installURL is where a person installs shmem on a computer, for the
-// empty-account answer: SHMEM_INSTALL_URL, else /install on this
-// server's public origin (SHMEM_SERVER_DOMAIN), else "" when neither is
-// set.
+// empty-account answer: SHMEM_INSTALL_URL, else the published install
+// guide.
 func installURL() string {
 	if u := strings.TrimSpace(os.Getenv("SHMEM_INSTALL_URL")); u != "" {
 		return u
 	}
-	mcpURL, err := oidcauth.PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSuffix(mcpURL, "/mcp") + "/install"
+	return defaultInstallURL
 }
 
 // emptyAccountAnswer is what ask_memory and recall_memory return to an
@@ -1815,11 +1835,8 @@ func installURL() string {
 // connector signed in before any machine was. Memory comes from coding
 // agents on a computer, so it says where to get shmem.
 func emptyAccountAnswer() string {
-	where := "install shmem on your computer"
-	if u := installURL(); u != "" {
-		where += " (" + u + ")"
-	}
-	return "This shmem account has no memory yet. Memory comes from your coding agents: " + where + " and sign in with this same email."
+	return "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (" +
+		installURL() + ") and sign in with this same email."
 }
 
 // accountIsEmpty reports whether an authenticated caller is reading
@@ -2166,3 +2183,21 @@ var (
 	annAdditive    = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(false), OpenWorldHint: annBoolPtr(false)}
 	annDestructive = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(true), OpenWorldHint: annBoolPtr(false)}
 )
+
+// answerNeedsBroaden is noProjectHits for a QA answer, given the facts
+// it drew on. If those can't be read back, only an answer with none
+// broadens.
+func answerNeedsBroaden(st *store.FactStore, r qa.Result, spaces map[types.FactID]bool, project string) bool {
+	if len(r.FactIDs) == 0 {
+		return true
+	}
+	ids := make([]types.FactID, len(r.FactIDs))
+	for i, id := range r.FactIDs {
+		ids[i] = types.FactID(id)
+	}
+	fs, err := st.GetMany(ids)
+	if err != nil {
+		return false
+	}
+	return noProjectHits(fs, spaces, project)
+}

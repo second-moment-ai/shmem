@@ -643,3 +643,47 @@ func TestRecallMemoryIncludesAccountWideMemory(t *testing.T) {
 		t.Errorf("a teammate reading alice's project must not see her account-wide memory:\n%s", got)
 	}
 }
+
+// Account-wide memory alone doesn't keep an auto-scoped read from
+// broadening: when nothing in the project matches, recall retries across
+// all projects and keeps the account-wide match too. An explicit project
+// stays exact.
+func TestRecallMemoryBroadensPastAccountWideMemory(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")
+	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
+	l := newTestLLM()
+
+	memDB, path, err := cachedDB(l, RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []types.Fact{
+		{Content: "walrus deploy steps, in otherapp", Project: "otherapp"},
+		{Content: "walrus deploy steps, note to self"},
+	} {
+		f.ID, f.Source, f.Timestamp = types.NewFactID(), types.SourceUser, time.Now()
+		f.CallerUser, f.OwnerUser = "alice@laptop", "alice@laptop"
+		if err := memDB.Store.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	markCacheDirty(path)
+
+	got, err := RecallMemory(l, RequestScope{}, "walrus deploy steps", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "broadened to all projects") || !strings.Contains(got, "in otherapp") ||
+		!strings.Contains(got, "note to self") {
+		t.Errorf("auto scope with only account-wide hits should broaden and keep them:\n%s", got)
+	}
+
+	got, err = RecallMemory(l, RequestScope{Project: "myapp"}, "walrus deploy steps", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "broadened") || strings.Contains(got, "in otherapp") || !strings.Contains(got, "note to self") {
+		t.Errorf("an explicit project should stay exact, with account-wide memory:\n%s", got)
+	}
+}
