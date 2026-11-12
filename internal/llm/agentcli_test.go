@@ -13,6 +13,7 @@ import (
 // returned directory, then runs body.
 func fakeAgentCLI(t *testing.T, bin, body string) string {
 	t.Helper()
+	t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "")
 	dir := t.TempDir()
 	script := "#!/bin/sh\n" +
 		`printf '%s\n' "$@" > "` + dir + `/args"` + "\n" +
@@ -23,6 +24,91 @@ func fakeAgentCLI(t *testing.T, bin, body string) string {
 	}
 	t.Setenv("PATH", dir+":/usr/bin:/bin")
 	return dir
+}
+
+// The Codex marker is a hint: with it set, the CLI still runs, and an
+// answer comes back when the network turns out to work.
+func TestAgentCLI_NetworkMarkerStillTriesTheCall(t *testing.T) {
+	for _, provider := range []string{ProviderCodexCLI, ProviderClaudeCLI} {
+		t.Run(provider, func(t *testing.T) {
+			dir := fakeAgentCLI(t, AgentCLIBinary(provider), `
+cat > /dev/null
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; fi
+  shift
+done
+if [ -n "$out" ]; then echo "answer" > "$out"; else echo "answer"; fi`)
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "1")
+			l, err := NewAgentCLILLM(provider, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := l.Generate("prompt"); err != nil || got != "answer" {
+				t.Fatalf("allowlisted sandbox: got %q, %v", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "args")); err != nil {
+				t.Errorf("agent CLI was not run: %v", err)
+			}
+		})
+	}
+}
+
+// When the marked sandbox's call fails like a cut-off network, the error
+// says why and how to get answers; other failures keep the CLI's own
+// message.
+func TestAgentCLI_NetworkMarkerExplainsNetworkFailures(t *testing.T) {
+	for _, provider := range []string{ProviderCodexCLI, ProviderClaudeCLI} {
+		t.Run(provider, func(t *testing.T) {
+			fakeAgentCLI(t, AgentCLIBinary(provider), `cat > /dev/null; echo "error sending request: dns error: failed to lookup address" >&2; exit 1`)
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "1")
+			l, err := NewAgentCLILLM(provider, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = l.Generate("prompt")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, want := range []string{provider, "CODEX_SANDBOX_NETWORK_DISABLED=1", "failed to lookup address", "regular terminal", "API key", "network access"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error missing %q: %v", want, err)
+				}
+			}
+			if strings.Contains(err.Error(), "\n") {
+				t.Errorf("error should be one line, for MCP callers and hook stderr: %q", err)
+			}
+		})
+	}
+
+	fakeAgentCLI(t, "claude", `cat > /dev/null; echo "Invalid API key · Please run /login" >&2; exit 1`)
+	t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "1")
+	l, err := NewAgentCLILLM(ProviderClaudeCLI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = l.Generate("prompt")
+	if err == nil || !strings.Contains(err.Error(), "/login") || strings.Contains(err.Error(), "CODEX_SANDBOX_NETWORK_DISABLED") {
+		t.Errorf("a sign-in failure should keep the CLI's message, not blame the sandbox; got %v", err)
+	}
+}
+
+func TestAgentCLI_SessionMarkersDoNotImplyNetworkDisabled(t *testing.T) {
+	for _, marker := range []string{"", "0"} {
+		t.Run("network-disabled="+marker, func(t *testing.T) {
+			fakeAgentCLI(t, "claude", `cat > /dev/null; echo "answer"`)
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", marker)
+			t.Setenv("CLAUDECODE", "1")
+			t.Setenv("CODEX_THREAD_ID", "test-thread")
+			l, err := NewAgentCLILLM(ProviderClaudeCLI, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := l.Generate("prompt"); err != nil || got != "answer" {
+				t.Fatalf("network-enabled session: got %q, %v", got, err)
+			}
+		})
+	}
 }
 
 func TestAgentCLI_ClaudeGenerate(t *testing.T) {

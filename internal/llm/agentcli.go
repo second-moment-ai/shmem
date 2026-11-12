@@ -75,6 +75,42 @@ func IsAgentCLIProvider(provider string) bool {
 	return provider == ProviderClaudeCLI || provider == ProviderCodexCLI
 }
 
+// AgentCLINetworkMarkedOff reports whether an inherited Codex command
+// sandbox says its network is off. It is a hint, not proof: Codex sets
+// the marker whenever its policy lacks full network access, which
+// includes proxy allowlists and approved escalated runs that do reach
+// the network. So the call is still tried, and the marker only shapes
+// the error when the call fails the way a cut-off network does. Session
+// markers alone (CLAUDECODE, CODEX_THREAD_ID) say nothing either way.
+func AgentCLINetworkMarkedOff(provider string) bool {
+	return IsAgentCLIProvider(provider) && os.Getenv("CODEX_SANDBOX_NETWORK_DISABLED") == "1"
+}
+
+// looksLikeNoNetwork reports whether an agent CLI's failure output reads
+// like it could not reach its service at all.
+func looksLikeNoNetwork(out string) bool {
+	out = strings.ToLower(out)
+	for _, m := range []string{
+		"network", "connection", "connect", "dns", "resolve", "lookup",
+		"enotfound", "econnrefused", "econnreset", "etimedout", "eai_again",
+		"unreachable", "timed out", "timeout", "stream disconnected",
+		"error sending request", "fetch failed",
+	} {
+		if strings.Contains(out, m) {
+			return true
+		}
+	}
+	return false
+}
+
+type agentCLISandboxError struct{ provider, cause string }
+
+func (e *agentCLISandboxError) Error() string {
+	return fmt.Sprintf("%s could not reach its service, and this Codex command sandbox marks its network as off (CODEX_SANDBOX_NETWORK_DISABLED=1): %s. "+
+		"Run `shmem ask` from a regular terminal outside the agent session, or add an API key to %s and run "+
+		"`shmem install --provider anthropic` (or openai, gemini, openrouter) somewhere with network access.", e.provider, e.cause, envFileHint())
+}
+
 // AgentCLILLM implements LLM by shelling out to an agent CLI.
 type AgentCLILLM struct {
 	BaseLLM
@@ -172,10 +208,17 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		out := lastLines(stderr.String()+stdout.String(), 3)
 		if ctx.Err() != nil {
+			if AgentCLINetworkMarkedOff(l.Provider) {
+				return "", &agentCLISandboxError{provider: l.Provider, cause: "timed out after " + agentCLITimeout.String()}
+			}
 			return "", fmt.Errorf("%s timed out after %s", l.Provider, agentCLITimeout)
 		}
-		return "", fmt.Errorf("%s failed: %w: %s", l.Provider, err, lastLines(stderr.String()+stdout.String(), 3))
+		if AgentCLINetworkMarkedOff(l.Provider) && looksLikeNoNetwork(out) {
+			return "", &agentCLISandboxError{provider: l.Provider, cause: out}
+		}
+		return "", fmt.Errorf("%s failed: %w: %s", l.Provider, err, out)
 	}
 	if outFile != "" {
 		data, err := os.ReadFile(outFile)
