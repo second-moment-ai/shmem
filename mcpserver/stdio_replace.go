@@ -353,14 +353,17 @@ type observingWriter struct {
 	session *stdioSession
 }
 
+// Write records the message before sending it. Once a response leaves,
+// the client may send its next request at once, and the swap check on that
+// request must already see the answered one as done; recording afterwards
+// leaves a window where the swap is wrongly deferred. A failed write ends
+// the session anyway, so recording a message that never arrived is
+// harmless.
 func (w *observingWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	n, err := w.w.Write(p)
-	if err == nil {
-		w.session.observeOutgoing(p)
-	}
-	return n, err
+	w.session.observeOutgoing(p)
+	return w.w.Write(p)
 }
 
 func (w *observingWriter) Close() error { return nil }
