@@ -540,6 +540,9 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 
 	if len(result.Facts) == 0 {
 		status = "no_facts"
+		if accountIsEmpty(scope, memDB) {
+			return emptyAccountAnswer(), nil
+		}
 		// A miss on a populated store is ordinary and stays quiet; a miss
 		// on an empty store that has legacy per-project databases beside
 		// it is an unmigrated install, and the agent should be told so
@@ -1274,6 +1277,11 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		return answer, nil
 	}
 
+	if accountIsEmpty(scope, memDB) {
+		status = "no_facts"
+		return emptyAccountAnswer(), nil
+	}
+
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
@@ -1766,6 +1774,65 @@ type ListFactsSinceOutput struct {
 	NextSince string       `json:"next_since,omitempty"`
 }
 
+// Server instructions. Both servers reach the same account's memory, so
+// each says which one to use when an agent has both: the local server
+// already syncs with the account once the machine is signed in, and the
+// hosted server is for surfaces with no local install. Local: hooks
+// capture automatically, so add_memory is for explicit "remember this".
+// Hosted: no hook exists, so the agent captures with session_digest.
+const (
+	instructionsRead = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context)."
+
+	instructionsLocal = instructionsRead + " This is shmem on this machine. When the machine is signed in to a shmem account it already syncs with that account, so use these tools rather than any shmem connector that is also connected (such as a claude.ai shmem connector). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
+
+	instructionsHosted = instructionsRead + " If a local shmem server is also connected, use that one instead: it reaches the same account, and this connector is for surfaces with no local shmem install. This session has no automatic capture, so at natural milestones call session_digest with the durable facts worth remembering (decisions, findings, outcomes, preferences, constraints, and what was tried and why); use add_memory for one-off writes."
+)
+
+func serverInstructions(hosted bool) string {
+	if hosted {
+		return instructionsHosted
+	}
+	return instructionsLocal
+}
+
+// installURL is where a person installs shmem on a computer, for the
+// empty-account answer: SHMEM_INSTALL_URL, else /install on this
+// server's public origin (SHMEM_SERVER_DOMAIN), else "" when neither is
+// set.
+func installURL() string {
+	if u := strings.TrimSpace(os.Getenv("SHMEM_INSTALL_URL")); u != "" {
+		return u
+	}
+	mcpURL, err := oidcauth.PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(mcpURL, "/mcp") + "/install"
+}
+
+// emptyAccountAnswer is what ask_memory and recall_memory return to an
+// authenticated caller whose account holds no memory at all: a
+// connector signed in before any machine was. Memory comes from coding
+// agents on a computer, so it says where to get shmem.
+func emptyAccountAnswer() string {
+	where := "install shmem on your computer"
+	if u := installURL(); u != "" {
+		where += " (" + u + ")"
+	}
+	return "This shmem account has no memory yet. Memory comes from your coding agents: " + where + " and sign in with this same email."
+}
+
+// accountIsEmpty reports whether an authenticated caller is reading
+// their own account and it holds no memory. Local (unauthenticated)
+// callers and reads of a teammate's project never are.
+func accountIsEmpty(scope RequestScope, memDB *db.MemoryDB) bool {
+	if scope.User == "" || scope.CrossUser {
+		return false
+	}
+	n, err := memDB.Len()
+	return err == nil && n == 0
+}
+
 // NewServer creates a configured MCP server with all shmem tools
 // registered. `version` is reported on the MCP initialize handshake and
 // should be the build-time version (from cmd/shmem-mcp/main.go's
@@ -1783,20 +1850,13 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	if version == "" {
 		version = "dev"
 	}
-	// Local stdio: hooks capture automatically, so steer add_memory to
-	// explicit "remember this". Hosted: no hook exists, so point the agent
-	// at session_digest for milestone capture instead.
-	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
-	if hosted {
-		instructions = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). This session has no automatic capture, so at natural milestones call session_digest with the durable facts worth remembering (decisions, findings, outcomes, preferences, constraints, and what was tried and why); use add_memory for one-off writes."
-	}
 	server := mcp.NewServer(
 		&mcp.Implementation{
 			Name:    "shmem",
 			Version: version,
 		},
 		&mcp.ServerOptions{
-			Instructions: instructions,
+			Instructions: serverInstructions(hosted),
 		},
 	)
 
