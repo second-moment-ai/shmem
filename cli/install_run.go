@@ -170,20 +170,23 @@ func runInstall(opts installOpts) error {
 	// 2. Agents.
 	shmemCmd, shmemMCP := resolveBinaryPaths()
 	wired := 0
+	failed := map[string]bool{}
 	for _, h := range hosts {
 		if opts.host == "" && !h.present() {
 			continue
 		}
 		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
 			fmt.Printf("  ✗ %s: %v\n", h.label, err)
+			failed[h.name] = true
 			continue
 		}
 		fmt.Printf("  ✓ %s detected: %s\n", h.label, h.wiring)
 		wired++
 	}
-	// Later runs connect agents installed after this one.
-	recordPresentAgents(opts.noImport)
-	if wired == 0 {
+	// Later runs connect agents installed after this one, and retry any
+	// that failed here.
+	recordPresentAgents(opts.noImport, failed)
+	if wired == 0 && len(failed) == 0 {
 		fmt.Println("  · no supported agents found (Claude Code, Codex, Gemini CLI, OpenCode).")
 		fmt.Println("    Install one and shmem connects it the next time it runs.")
 	} else {
