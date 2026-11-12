@@ -171,7 +171,8 @@ func runInstall(opts installOpts) error {
 	wired := 0
 	failed := map[string]bool{}
 	for _, h := range hosts {
-		if opts.host == "" && !h.present() {
+		present := h.present()
+		if opts.host == "" && !present {
 			continue
 		}
 		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
@@ -179,7 +180,11 @@ func runInstall(opts installOpts) error {
 			failed[h.name] = true
 			continue
 		}
-		fmt.Printf("  %s %s found: installed %s\n", markOK(), bold(h.label), h.wiring)
+		found := " found"
+		if !present {
+			found = "" // named with --for before it's installed
+		}
+		fmt.Printf("  %s %s%s: installed %s\n", markOK(), bold(h.label), found, h.wiring)
 		wired++
 	}
 	// Later runs connect agents installed after this one, and retry any

@@ -273,3 +273,14 @@ func TestInstall_NoImportDoesNotClaimNoHistory(t *testing.T) {
 		t.Errorf("--no-import skipped the history; it shouldn't say there is none:\n%s", out)
 	}
 }
+
+// --for an agent that isn't installed yet wires it without claiming it
+// was found.
+func TestInstall_ForAbsentAgentDoesNotSayFound(t *testing.T) {
+	installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{host: "gemini-cli", noImport: true})
+	if strings.Contains(out, "Gemini CLI found") || !strings.Contains(out, "Gemini CLI: installed") {
+		t.Errorf("want the wiring reported without \"found\":\n%s", out)
+	}
+}
