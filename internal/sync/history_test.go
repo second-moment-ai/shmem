@@ -623,3 +623,21 @@ func TestHistory_NoRemoteRecordsFailure(t *testing.T) {
 		t.Errorf("offline status line = %q", line)
 	}
 }
+
+// A pulled fact's caller_user is the account; the machine comes from
+// the author stamp its push kept.
+func TestFactMachine(t *testing.T) {
+	for _, c := range []struct {
+		f    types.Fact
+		want string
+	}{
+		{types.Fact{CallerUser: "dan@secondmoment.ai", Metadata: map[string]string{store.AuthorStampKey: "dan@desk"}}, "desk"},
+		{types.Fact{CallerUser: "dan@laptop"}, "laptop"},
+		{types.Fact{CallerUser: "dan@secondmoment.ai"}, ""},
+		{types.Fact{}, ""},
+	} {
+		if got := FactMachine(c.f); got != c.want {
+			t.Errorf("FactMachine(%+v) = %q, want %q", c.f, got, c.want)
+		}
+	}
+}

@@ -525,13 +525,24 @@ func MachineOf(callerUser string) string {
 	return host
 }
 
+// FactMachine is the machine a fact was written on. A pulled fact's
+// caller_user is the account (the server stamps it from the sign-in),
+// so the device stamp it was pushed with, kept as its author stamp,
+// comes first. "" when neither names a machine.
+func FactMachine(f types.Fact) string {
+	if m := MachineOf(f.Metadata[store.AuthorStampKey]); m != "" {
+		return m
+	}
+	return MachineOf(f.CallerUser)
+}
+
 // machinesOf lists the distinct machines facts were written on, in
 // first-seen order.
 func machinesOf(facts []types.Fact) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, f := range facts {
-		m := MachineOf(f.CallerUser)
+		m := FactMachine(f)
 		if m == "" || seen[m] {
 			continue
 		}
