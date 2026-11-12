@@ -267,7 +267,10 @@ func runInstallImports() int {
 			if n := leadingInt(p.summary); n > 0 {
 				count = fmt.Sprint(n)
 			}
-			fmt.Printf("      %s (%s) %s ", p.label, count, dim("…"))
+			if count != "" {
+				count = " (" + count + ")"
+			}
+			fmt.Printf("      %s%s %s ", p.label, count, dim("…"))
 			before, _ := cheapFactCount()
 			start := time.Now()
 			err := quietly(importersByHint[p.hint])

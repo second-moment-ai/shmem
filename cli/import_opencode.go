@@ -4,7 +4,7 @@
 //
 //	$XDG_DATA_HOME/opencode/opencode.db  (falls back to ~/.local/share)
 //
-// Relevant tables:
+// OpenCode 1.x tables:
 //
 //	session(id, title, directory, time_created, ...)
 //	  directory is the cwd when the session started — used for project routing.
@@ -15,6 +15,18 @@
 //	part(id, message_id, session_id, time_created, data)
 //	  data JSON: { "type": "text"|"reasoning"|"tool"|"step-start"|"step-finish", "text": "..." }
 //	  Only type="text" parts are imported as fact content.
+//
+// OpenCode 2.x tables (the 1.x ones are absent from a database 2.x created):
+//
+//	session_v2(id, title, directory, time_created, ...)
+//
+//	session_message(id, session_id, type, seq, time_created, data)
+//	  type "user":      data JSON { "text": "..." }
+//	  type "assistant": data JSON { "content": [{ "type": "text", "text": "..." }, ...] }
+//	  Other types (e.g. "idle") carry no conversation text.
+//
+// A database may hold either layout, or both; both are read, and a session
+// in both is read once, from session_v2.
 //
 // OpenCode sessions carry a directory field; facts route to the git-root-
 // derived project name for that directory, matching Cursor's behaviour.
@@ -50,13 +62,64 @@ type openCodePartData struct {
 	Text string `json:"text"`
 }
 
-// openCodeSession is a row from the session table.
+// openCodeV2MessageData is the JSON stored in session_message.data (2.x).
+type openCodeV2MessageData struct {
+	Text    string             `json:"text"`
+	Content []openCodePartData `json:"content"`
+}
+
+// openCodeSession is a row from the session (1.x) or session_v2 (2.x) table.
 type openCodeSession struct {
 	ID          string
 	Title       string
 	Directory   string // absolute cwd when the session was started
 	TimeCreated int64  // unix ms
+	V2          bool   // read from session_v2
 }
+
+// openCodeTables reports which session tables conn's database has.
+func openCodeTables(conn *sql.DB) (v1, v2 bool, err error) {
+	rows, err := conn.Query("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session', 'session_v2')")
+	if err != nil {
+		return false, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, false, err
+		}
+		v1 = v1 || name == "session"
+		v2 = v2 || name == "session_v2"
+	}
+	return v1, v2, rows.Err()
+}
+
+// openCodeSessionCount counts the sessions in conn's database across both
+// layouts. It fails when the database has neither, so a layout this
+// importer doesn't know is reported rather than read as empty.
+func openCodeSessionCount(conn *sql.DB) (int, error) {
+	v1, v2, err := openCodeTables(conn)
+	if err != nil {
+		return 0, err
+	}
+	var q string
+	switch {
+	case v1 && v2:
+		q = "SELECT COUNT(*) FROM (SELECT id FROM session_v2 UNION SELECT id FROM session)"
+	case v2:
+		q = "SELECT COUNT(*) FROM session_v2"
+	case v1:
+		q = "SELECT COUNT(*) FROM session"
+	default:
+		return 0, errUnknownOpenCodeLayout
+	}
+	var n int
+	err = conn.QueryRow(q).Scan(&n)
+	return n, err
+}
+
+var errUnknownOpenCodeLayout = errors.New("no session or session_v2 table: an OpenCode database layout this version of shmem can't read")
 
 // openCodeDBPath returns the path to opencode.db. Honors $XDG_DATA_HOME.
 func openCodeDBPath() (string, error) {
@@ -187,34 +250,56 @@ func discoverOpenCodeSessions(dbPath string, since time.Time) ([]openCodeSession
 	}
 	defer conn.Close()
 
-	query := "SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_created,0) FROM session ORDER BY time_created ASC"
-	rows, err := conn.Query(query)
+	v1, v2, err := openCodeTables(conn)
 	if err != nil {
-		// Tolerate schema mismatch across versions.
-		return nil, fmt.Errorf("query sessions: %w", err)
+		return nil, fmt.Errorf("read tables: %w", err)
 	}
-	defer rows.Close()
+	if !v1 && !v2 {
+		return nil, errUnknownOpenCodeLayout
+	}
 
 	var out []openCodeSession
-	for rows.Next() {
-		var s openCodeSession
-		if err := rows.Scan(&s.ID, &s.Title, &s.Directory, &s.TimeCreated); err != nil {
-			continue
+	seen := make(map[string]bool)
+	read := func(table string, isV2 bool) error {
+		rows, err := conn.Query("SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_created,0) FROM " + table + " ORDER BY time_created ASC")
+		if err != nil {
+			return fmt.Errorf("query %s: %w", table, err)
 		}
-		if !since.IsZero() {
-			ts := openCodeMillisToTime(s.TimeCreated)
-			if !ts.IsZero() && ts.Before(since) {
+		defer rows.Close()
+		for rows.Next() {
+			s := openCodeSession{V2: isV2}
+			if err := rows.Scan(&s.ID, &s.Title, &s.Directory, &s.TimeCreated); err != nil {
 				continue
 			}
+			if seen[s.ID] {
+				continue
+			}
+			if !since.IsZero() {
+				ts := openCodeMillisToTime(s.TimeCreated)
+				if !ts.IsZero() && ts.Before(since) {
+					continue
+				}
+			}
+			seen[s.ID] = true
+			out = append(out, s)
 		}
-		out = append(out, s)
+		return rows.Err()
 	}
-	return out, rows.Err()
+	if v2 {
+		if err := read("session_v2", true); err != nil {
+			return nil, err
+		}
+	}
+	if v1 {
+		if err := read("session", false); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // parseOpenCodeSession reads all messages for one session and returns them as
-// facts. Content is assembled from part rows where type="text"; other part
-// types (tool, reasoning, step-start, step-finish) are skipped.
+// facts. Only message text is imported; tool calls and reasoning are skipped.
 func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, matcher *ignore.Matcher) ([]types.Fact, error) {
 	dsn := fmt.Sprintf("file:%s?mode=ro&immutable=1", dbPath)
 	conn, err := sql.Open("sqlite", dsn)
@@ -222,23 +307,6 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 		return nil, fmt.Errorf("open %s: %w", dbPath, err)
 	}
 	defer conn.Close()
-
-	// Single query: join message + part, keep only text parts, order by
-	// message time then part time to preserve turn order within a message.
-	const q = `
-SELECT m.id, m.data, COALESCE(m.time_created,0),
-       p.data
-FROM message m
-JOIN part p ON p.message_id = m.id
-WHERE m.session_id = ?
-  AND json_extract(p.data, '$.type') = 'text'
-ORDER BY m.time_created ASC, p.time_created ASC`
-
-	rows, err := conn.Query(q, sess.ID)
-	if err != nil {
-		return nil, fmt.Errorf("query messages for session %s: %w", sess.ID, err)
-	}
-	defer rows.Close()
 
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
 	baseMeta := map[string]string{
@@ -249,50 +317,17 @@ ORDER BY m.time_created ASC, p.time_created ASC`
 		baseMeta["session_title"] = sess.Title
 	}
 
-	// Accumulate text parts per message ID, preserving insertion order.
-	type msgAccum struct {
-		role        string
-		timeCreated int64
-		texts       []string
+	read := readOpenCodeV1Messages
+	if sess.V2 {
+		read = readOpenCodeV2Messages
 	}
-	order := make([]string, 0)
-	accum := make(map[string]*msgAccum)
-
-	for rows.Next() {
-		var msgID string
-		var msgDataRaw, partDataRaw []byte
-		var timeCreatedMs int64
-		if err := rows.Scan(&msgID, &msgDataRaw, &timeCreatedMs, &partDataRaw); err != nil {
-			continue
-		}
-
-		a, seen := accum[msgID]
-		if !seen {
-			var msg openCodeMessageData
-			if err := json.Unmarshal(msgDataRaw, &msg); err != nil {
-				continue
-			}
-			a = &msgAccum{role: msg.Role, timeCreated: timeCreatedMs}
-			accum[msgID] = a
-			order = append(order, msgID)
-		}
-
-		var part openCodePartData
-		if err := json.Unmarshal(partDataRaw, &part); err != nil {
-			continue
-		}
-		if t := strings.TrimSpace(part.Text); t != "" {
-			a.texts = append(a.texts, t)
-		}
-	}
-	if err := rows.Err(); err != nil {
+	msgs, err := read(conn, sess.ID)
+	if err != nil {
 		return nil, err
 	}
 
 	var facts []types.Fact
-	for _, msgID := range order {
-		a := accum[msgID]
-
+	for _, a := range msgs {
 		ts := openCodeMillisToTime(a.timeCreated)
 		if ts.IsZero() {
 			ts = time.Now()
@@ -341,6 +376,105 @@ ORDER BY m.time_created ASC, p.time_created ASC`
 		})
 	}
 	return facts, nil
+}
+
+// openCodeMessage is one message's role, creation time and text, in
+// either layout.
+type openCodeMessage struct {
+	role        string
+	timeCreated int64 // unix ms
+	texts       []string
+}
+
+// readOpenCodeV1Messages reads a 1.x session's messages: message rows
+// joined to their type="text" part rows, in turn order.
+func readOpenCodeV1Messages(conn *sql.DB, sessionID string) ([]*openCodeMessage, error) {
+	const q = `
+SELECT m.id, m.data, COALESCE(m.time_created,0),
+       p.data
+FROM message m
+JOIN part p ON p.message_id = m.id
+WHERE m.session_id = ?
+  AND json_extract(p.data, '$.type') = 'text'
+ORDER BY m.time_created ASC, p.time_created ASC`
+
+	rows, err := conn.Query(q, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("query messages for session %s: %w", sessionID, err)
+	}
+	defer rows.Close()
+
+	var out []*openCodeMessage
+	byID := make(map[string]*openCodeMessage)
+	for rows.Next() {
+		var msgID string
+		var msgDataRaw, partDataRaw []byte
+		var timeCreatedMs int64
+		if err := rows.Scan(&msgID, &msgDataRaw, &timeCreatedMs, &partDataRaw); err != nil {
+			continue
+		}
+
+		m, seen := byID[msgID]
+		if !seen {
+			var msg openCodeMessageData
+			if err := json.Unmarshal(msgDataRaw, &msg); err != nil {
+				continue
+			}
+			m = &openCodeMessage{role: msg.Role, timeCreated: timeCreatedMs}
+			byID[msgID] = m
+			out = append(out, m)
+		}
+
+		var part openCodePartData
+		if err := json.Unmarshal(partDataRaw, &part); err != nil {
+			continue
+		}
+		if t := strings.TrimSpace(part.Text); t != "" {
+			m.texts = append(m.texts, t)
+		}
+	}
+	return out, rows.Err()
+}
+
+// readOpenCodeV2Messages reads a 2.x session's user and assistant
+// messages from session_message, in turn order. An assistant message's
+// text is its content items of type "text"; tool calls and reasoning are
+// skipped, as in 1.x.
+func readOpenCodeV2Messages(conn *sql.DB, sessionID string) ([]*openCodeMessage, error) {
+	rows, err := conn.Query(`
+SELECT type, data, COALESCE(time_created,0)
+FROM session_message
+WHERE session_id = ? AND type IN ('user', 'assistant')
+ORDER BY seq ASC`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("query messages for session %s: %w", sessionID, err)
+	}
+	defer rows.Close()
+
+	var out []*openCodeMessage
+	for rows.Next() {
+		var typ string
+		var dataRaw []byte
+		var timeCreatedMs int64
+		if err := rows.Scan(&typ, &dataRaw, &timeCreatedMs); err != nil {
+			continue
+		}
+		var data openCodeV2MessageData
+		if err := json.Unmarshal(dataRaw, &data); err != nil {
+			continue
+		}
+		m := &openCodeMessage{role: typ, timeCreated: timeCreatedMs}
+		if t := strings.TrimSpace(data.Text); t != "" {
+			m.texts = append(m.texts, t)
+		}
+		for _, c := range data.Content {
+			if t := strings.TrimSpace(c.Text); c.Type == "text" && t != "" {
+				m.texts = append(m.texts, t)
+			}
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // openCodeMillisToTime converts a millisecond epoch value to time.Time.

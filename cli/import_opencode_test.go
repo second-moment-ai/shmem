@@ -2,6 +2,7 @@ package cli
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -510,5 +511,175 @@ func TestParseOpenCodeSession_SessionTitleInMetadata(t *testing.T) {
 	}
 	if facts[0].Metadata["session_title"] != "My Architecture Chat" {
 		t.Errorf("expected session_title='My Architecture Chat', got %q", facts[0].Metadata["session_title"])
+	}
+}
+
+// --- OpenCode 2.x layout ---
+
+// newOpenCodeV2Fixture builds a database in OpenCode 2.x's layout:
+// session_v2 and session_message, with no 1.x tables.
+func newOpenCodeV2Fixture(t *testing.T) *openCodeFixture {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "opencode.db")
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExecDB(t, conn,
+		`CREATE TABLE session_v2 (
+			id TEXT PRIMARY KEY,
+			title TEXT,
+			directory TEXT NOT NULL,
+			time_created INTEGER NOT NULL,
+			time_updated INTEGER NOT NULL
+		)`)
+	mustExecDB(t, conn,
+		`CREATE TABLE session_message (
+			id TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL,
+			type TEXT NOT NULL,
+			seq INTEGER NOT NULL,
+			time_created INTEGER NOT NULL,
+			time_updated INTEGER NOT NULL,
+			data TEXT NOT NULL
+		)`)
+	return &openCodeFixture{dir: dir, dbPath: dbPath, dbConn: conn}
+}
+
+func (f *openCodeFixture) addV2Session(t *testing.T, id, title, directory string, timeMs int64) {
+	t.Helper()
+	mustExecDB(t, f.dbConn,
+		"INSERT INTO session_v2 (id, title, directory, time_created, time_updated) VALUES (?, ?, ?, ?, ?)",
+		id, title, directory, timeMs, timeMs)
+}
+
+// addV2Message inserts a session_message row with the given type and data
+// JSON, as OpenCode 2.x writes them.
+func (f *openCodeFixture) addV2Message(t *testing.T, sessionID, typ string, seq int, timeMs int64, data string) {
+	t.Helper()
+	mustExecDB(t, f.dbConn,
+		"INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		fmt.Sprintf("msg-%s-%d", sessionID, seq), sessionID, typ, seq, timeMs, timeMs, data)
+}
+
+func TestParseOpenCodeSession_V2(t *testing.T) {
+	f := newOpenCodeV2Fixture(t)
+	defer f.close()
+	f.addV2Session(t, "ses_1", "Rate limiter", "/src/api", 1794517825000)
+	// Shapes copied from an OpenCode 2.2.7 database.
+	f.addV2Message(t, "ses_1", "user", 4, 1794517828963,
+		`{"time":{"created":1794517828963},"text":"Why does the rate limiter reject bursts?","files":[]}`)
+	f.addV2Message(t, "ses_1", "assistant", 5, 1794517828973,
+		`{"agent":"build","content":[{"type":"reasoning","text":"thinking it over"},{"type":"tool","tool":"read"},{"type":"text","text":"The token bucket refills once a second, so a burst drains it."}],"finish":"stop"}`)
+	f.addV2Message(t, "ses_1", "idle", 10, 1794517828988, `{"outcome":"succeeded"}`)
+
+	sessions, err := discoverOpenCodeSessions(f.dbPath, time.Time{})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	if len(sessions) != 1 || !sessions[0].V2 || sessions[0].Directory != "/src/api" {
+		t.Fatalf("sessions = %+v, want one session_v2 row in /src/api", sessions)
+	}
+	facts, err := parseOpenCodeSession(f.dbPath, sessions[0], time.Time{}, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(facts) != 2 {
+		t.Fatalf("got %d facts, want 2 (user and assistant): %+v", len(facts), facts)
+	}
+	if facts[0].Source != types.SourceUser || facts[0].Content != "Why does the rate limiter reject bursts?" {
+		t.Errorf("fact 0 = %s %q", facts[0].Source, facts[0].Content)
+	}
+	if facts[1].Source != types.SourceLLM || facts[1].Content != "The token bucket refills once a second, so a burst drains it." {
+		t.Errorf("fact 1 = %s %q, want only the text content", facts[1].Source, facts[1].Content)
+	}
+	if got := facts[1].Metadata["session_title"]; got != "Rate limiter" {
+		t.Errorf("session_title = %q", got)
+	}
+}
+
+func TestDiscoverOpenCodeSessions_BothLayouts(t *testing.T) {
+	f := newOpenCodeFixture(t)
+	defer f.close()
+	mustExecDB(t, f.dbConn, `CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)`)
+	f.addSession(t, "ses_old", "only in 1.x", 1000)
+	f.addSession(t, "ses_both", "1.x copy", 2000)
+	f.addV2Session(t, "ses_both", "2.x copy", "", 2000)
+
+	sessions, err := discoverOpenCodeSessions(f.dbPath, time.Time{})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	got := map[string]openCodeSession{}
+	for _, s := range sessions {
+		got[s.ID] = s
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("got %d sessions, want 2: %+v", len(sessions), sessions)
+	}
+	if s := got["ses_both"]; !s.V2 || s.Title != "2.x copy" {
+		t.Errorf("ses_both = %+v, want it read once, from session_v2", s)
+	}
+	if s := got["ses_old"]; s.V2 {
+		t.Errorf("ses_old = %+v, want it read from session", s)
+	}
+
+	conn, _ := sql.Open("sqlite", f.dbPath)
+	defer conn.Close()
+	if n, err := openCodeSessionCount(conn); err != nil || n != 2 {
+		t.Errorf("openCodeSessionCount = %d, %v; want 2", n, err)
+	}
+}
+
+func TestDiscoverOpenCodeSessions_UnknownLayout(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "opencode.db")
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExecDB(t, conn, `CREATE TABLE conversations (id TEXT)`)
+	conn.Close()
+
+	if _, err := discoverOpenCodeSessions(dbPath, time.Time{}); !errors.Is(err, errUnknownOpenCodeLayout) {
+		t.Errorf("err = %v, want errUnknownOpenCodeLayout", err)
+	}
+}
+
+// An OpenCode 2.x history is offered to install with its count, and a
+// layout the importer can't read is still offered, so the import reports
+// why instead of install saying there's no history.
+func TestProbeOpenCode_Layouts(t *testing.T) {
+	home := t.TempDir()
+	xdgData := filepath.Join(home, "data")
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	dbPath := filepath.Join(xdgData, "opencode", "opencode.db")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newOpenCodeV2Fixture(t)
+	f.addV2Session(t, "ses_1", "", "", 1000)
+	f.addV2Session(t, "ses_2", "", "", 2000)
+	f.close()
+	data, _ := os.ReadFile(f.dbPath)
+	if err := os.WriteFile(dbPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p := probeOpenCode(home); p == nil || p.summary != "2 sessions" {
+		t.Errorf("2.x probe = %+v, want 2 sessions", p)
+	}
+
+	if err := os.Remove(dbPath); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExecDB(t, conn, `CREATE TABLE conversations (id TEXT)`)
+	conn.Close()
+	if p := probeOpenCode(home); p == nil || p.hint != "shmem import --from opencode" {
+		t.Errorf("unknown-layout probe = %+v, want the import offered", p)
 	}
 }
