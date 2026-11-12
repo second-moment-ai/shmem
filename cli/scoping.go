@@ -22,7 +22,7 @@ type scopingFlags struct {
 	Mine     bool   // --mine  (only facts the calling user authored)
 	Shared   bool   // --shared
 	Private  bool   // --private
-	NoSpaces bool   // keep the auto-default to the project alone (query --ids)
+	NoSpaces bool   // keep the scope to the project alone: no spaces, no account-wide memory (query --ids)
 	// Meta is the --meta filter: only facts whose metadata matches. It is
 	// applied inside retrieval, not as a post-filter.
 	Meta       types.MetaFilter
@@ -115,13 +115,20 @@ func (s *scopingFlags) isShared(f types.Fact) bool {
 
 // inProject reports project membership, preferring the loaded member
 // set (correct under multi-membership) over the primary-project field.
-// Under the auto-default, a fact in a joined shared space counts as in.
+// Under the auto-default, a fact in a joined shared space counts as in;
+// under any project scope, so does account-wide memory (store.AccountWide).
 func (s *scopingFlags) inProject(f types.Fact, project string) bool {
 	if s.spaceSet[f.ID] && project == s.defaultProject() && f.Metadata["kind"] != "share-event" {
 		return true
 	}
 	if project == "default" {
 		return f.Project == "" || f.Project == "default"
+	}
+	// Memory with no project belongs to the account, so every project
+	// scope includes it. --ids keeps to the project alone, since its
+	// stream feeds deletes.
+	if !s.NoSpaces && store.AccountWide(f, s.CallerUser, s.Account) {
+		return true
 	}
 	if s.memberSet != nil {
 		return s.memberSet[f.ID]

@@ -509,13 +509,14 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	if autoScoped {
 		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
+	inScope := inProjectScope(scope, spaces)
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return in
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
+			if project != "" && !inScope(f, project) {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -1289,12 +1290,13 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if autoScoped {
 		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
+	inScope := inProjectScope(scope, spaces)
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
+			if project != "" && !inScope(f, project) {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
@@ -1407,6 +1409,21 @@ func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bo
 		return nil
 	}
 	return set
+}
+
+// inProjectScope returns whether a project-scoped read takes f in: a
+// fact in the project, one the auto-default adds through spaces, or
+// account-wide memory (store.AccountWide), which belongs to no project
+// and so answers in all of them. Reading another user's project never
+// includes that user's account-wide memory.
+func inProjectScope(scope RequestScope, spaces map[types.FactID]bool) func(f types.Fact, project string) bool {
+	me := askerIdentities(scope)
+	return func(f types.Fact, project string) bool {
+		if f.Project == project || inJoinedSpace(spaces, f) {
+			return true
+		}
+		return !scope.CrossUser && store.AccountWide(f, me...)
+	}
 }
 
 // inJoinedSpace reports whether the auto-default scope takes f in
