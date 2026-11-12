@@ -190,6 +190,9 @@ func runInstall(opts installOpts) error {
 			found = "" // named with --for before it's installed
 		}
 		fmt.Printf("  %s %s%s: installed %s\n", markOK(), bold(h.label), found, h.wiring)
+		if h.name == "codex-cli" {
+			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
+		}
 		wired++
 	}
 	// Later runs connect agents installed after this one, and retry any

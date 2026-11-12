@@ -270,3 +270,15 @@ func TestInstall_RemoteWithoutCredentialIsNotSignedIn(t *testing.T) {
 		t.Errorf("install:\n%s", out)
 	}
 }
+
+// Codex asks once to trust new hooks; install says what to answer.
+func TestInstall_CodexTrustNote(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := runInstallCaptured(t, installOpts{noImport: true, provider: "mock"})
+	if !strings.Contains(out, "Codex asks once to trust shmem's hooks; choose Trust.") {
+		t.Errorf("install:\n%s", out)
+	}
+}

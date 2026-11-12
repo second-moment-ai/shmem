@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -141,18 +140,14 @@ func claudeAppNotice(signIn string) string {
 	return "The user has a shmem account (they use shmem in the Claude app), but this machine isn't signed in to it: memory saved here isn't reaching their account. Tell the user briefly, and offer to sign this machine in " + signIn + ". It's usually one click in the browser."
 }
 
-// signInReminderEvery spaces out the sign-in notice, so the agent isn't
-// told on every prompt.
-const signInReminderEvery = time.Hour
-
-// signInReminder is the hook's nudge to sign in, at most once per
-// signInReminderEvery: this machine's sign-in has ended, or it was
-// never signed in while the user has an account through the Claude app.
+// signInReminder is the hook's nudge to sign in, at most once an hour
+// (shared with the local MCP server's note): this machine's sign-in has
+// ended, or it was never signed in while the user has an account
+// through the Claude app.
 func signInReminder(cwd, agent string) string {
 	// The stamp first: on most prompts nothing is due, and working out
 	// how the agent can sign in reads agent config.
-	stamp := filepath.Join(projects.GetShmemRoot(), ".signed-out-notice")
-	if fi, err := os.Stat(stamp); err == nil && time.Since(fi.ModTime()) < signInReminderEvery {
+	if !account.ReminderDue() {
 		return ""
 	}
 	notice := signedOutNotice
@@ -166,7 +161,6 @@ func signInReminder(cwd, agent string) string {
 	if msg == "" {
 		return ""
 	}
-	_ = os.WriteFile(stamp, nil, 0o600)
-	_ = os.Chtimes(stamp, time.Now(), time.Now())
+	account.MarkReminded()
 	return msg
 }

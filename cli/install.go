@@ -19,9 +19,10 @@ import (
 
 // newInstallCmd is the one setup command, for humans and agents alike:
 // create the memory store, wire every agent it detects, import their past
-// sessions, and find an LLM to answer with. It never prompts — the same
-// run works in a terminal, under `curl | sh`, or from an agent following
-// llms.txt — and it is idempotent, so re-running it is how a user picks up
+// sessions, and find an LLM to answer with. It asks at most one question,
+// only on a terminal (signing in, for someone who already uses shmem in
+// the Claude app), so the same run works in a terminal, under
+// `curl | sh`, or from an agent following llms.txt; and it is idempotent, so re-running it is how a user picks up
 // a newly installed agent or a newly added API key.
 func newInstallCmd() *cobra.Command {
 	var (

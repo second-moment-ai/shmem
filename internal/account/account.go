@@ -8,6 +8,7 @@ package account
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -155,6 +156,40 @@ func SignedInRemote() (remotes.Remote, bool) {
 // while the person has an account (through the Claude app) that this
 // machine isn't signed in to.
 const NotSignedInLine = "! this machine isn't signed in: memory saved here isn't reaching your shmem account. shmem login"
+
+// AgentNotSignedInNote is NotSignedInLine as an instruction to an
+// agent, for the local MCP server's answers, at most once per
+// reminderEvery (shared with the capture hook's sign-in notice), else "".
+func AgentNotSignedInNote() string {
+	if NotSignedInNag() == "" || !ReminderDue() {
+		return ""
+	}
+	MarkReminded()
+	return "Note for the assistant: this machine isn't signed in to shmem, so memory saved here isn't reaching the user's shmem account (they use shmem in the Claude app). Tell the user once, briefly, and offer to sign this machine in with shmem's `login` tool (or `shmem login` in a terminal)."
+}
+
+// reminderEvery spaces out sign-in reminders to an agent, from the
+// capture hook and the local MCP server alike.
+const reminderEvery = time.Hour
+
+func reminderStamp() string {
+	return filepath.Join(projects.GetShmemRoot(), ".signed-out-notice")
+}
+
+// ReminderDue reports whether an agent may be reminded to sign in now:
+// none was in the last reminderEvery. One stat.
+func ReminderDue() bool {
+	fi, err := os.Stat(reminderStamp())
+	return err != nil || time.Since(fi.ModTime()) >= reminderEvery
+}
+
+// MarkReminded records a sign-in reminder just given.
+func MarkReminded() {
+	if err := os.WriteFile(reminderStamp(), nil, 0o600); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(reminderStamp(), now, now)
+	}
+}
 
 // NotSignedInNag returns NotSignedInLine when this machine has no
 // server but a shmem connector is listed in Claude Code, else "". It

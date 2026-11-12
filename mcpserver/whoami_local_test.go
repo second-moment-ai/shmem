@@ -9,7 +9,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
@@ -84,7 +83,8 @@ func TestWhoamiLocalNotSignedIn(t *testing.T) {
 }
 
 // With a shmem connector in the Claude app and this machine not signed
-// in, every local tool answer ends with one line saying so.
+// in, a local tool answer ends with a note asking the agent to tell the
+// user, at most once an hour.
 func TestLocalAnswersNagWhenAccountIsElsewhere(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
@@ -93,16 +93,21 @@ func TestLocalAnswersNagWhenAccountIsElsewhere(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
 	defer EnableLocalSync()()
 
+	const note = "Note for the assistant: this machine isn't signed in"
 	got, _ := whoami(t)
-	if strings.Contains(got, account.NotSignedInLine) {
-		t.Fatalf("nag without a connector: %q", got)
+	if strings.Contains(got, note) {
+		t.Fatalf("note without a connector: %q", got)
 	}
 	if err := os.WriteFile(filepath.Join(claude, ".claude.json"), []byte(`{"claudeAiMcpEverConnected":["claude.ai shmem"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = whoami(t)
-	if strings.Count(got, account.NotSignedInLine) != 1 || !strings.Contains(got, "you have an account (Claude app)") {
-		t.Fatalf("whoami = %q, want the Claude app account line and one nag", got)
+	if strings.Count(got, note) != 1 || !strings.Contains(got, "you have an account (Claude app)") || !strings.Contains(got, "`login` tool") {
+		t.Fatalf("whoami = %q, want the Claude app account line and one note", got)
+	}
+	// At most hourly: the next answer carries no note.
+	if got, _ = whoami(t); strings.Contains(got, note) {
+		t.Fatalf("note repeated within the hour: %q", got)
 	}
 }
 

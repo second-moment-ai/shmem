@@ -394,3 +394,32 @@ func TestRemoteWithoutCredentialIsNotSignedIn(t *testing.T) {
 		t.Error("connector denied for a machine that isn't signed in")
 	}
 }
+
+// An organization's installer names its own login server; a machine
+// signed in to it covers the connector.
+func TestConnectorOffForLoginServerFromEnv(t *testing.T) {
+	root, claude := env(t)
+	listConnectors(t, claude, "claude.ai shmem")
+	put(t, filepath.Join(root, "remotes.json"), strings.ReplaceAll(signedIn, "shmem.example.com", "memory.corp.example"))
+	t.Setenv("SHMEM_LOGIN_SERVER", "https://memory.corp.example/mcp")
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); len(got) != 1 {
+		t.Fatalf("deny = %v, want the connector off", got)
+	}
+}
+
+func TestAgentNotSignedInNoteHourly(t *testing.T) {
+	_, claude := env(t)
+	if got := AgentNotSignedInNote(); got != "" {
+		t.Fatalf("no connector: %q", got)
+	}
+	listConnectors(t, claude, "claude.ai shmem")
+	if got := AgentNotSignedInNote(); !strings.HasPrefix(got, "Note for the assistant:") {
+		t.Fatalf("got %q", got)
+	}
+	if got := AgentNotSignedInNote(); got != "" {
+		t.Fatalf("repeated within the hour: %q", got)
+	}
+}
