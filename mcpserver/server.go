@@ -1706,7 +1706,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// at session_digest for milestone capture instead.
 	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
 	if hosted {
-		instructions = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). This session has no automatic capture, so at natural milestones call session_digest with the durable facts worth remembering (decisions, findings, outcomes, preferences, constraints, and what was tried and why); use add_memory for one-off writes."
+		instructions = hostedInstructions
 	}
 	server := mcp.NewServer(
 		&mcp.Implementation{

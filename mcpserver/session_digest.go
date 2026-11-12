@@ -59,12 +59,31 @@ const sessionDigestDescription = "Record the durable takeaways from this session
 	"Also record approaches that were tried and rejected and why — a dead end has real value later because it stops the " +
 	"next session repeating it. Skip the ephemeral back-and-forth.\n\nArgs:\n    facts: list of atomic fact strings"
 
+// hostedInstructions is the server instructions string for hosted (remote)
+// sessions. Hosted clients such as Cowork have no capture hook, so the
+// session is remembered only through session_digest. The text leads with
+// that, because the user's intent in connecting shmem is that their work
+// be remembered; agents told only to digest "at natural milestones"
+// mostly skipped it.
+const hostedInstructions = "The user connected shmem so that their work in this app is remembered across sessions. " +
+	"This connection has no automatic capture, so the user's work is only remembered if you record it: call session_digest " +
+	"at natural milestones (a decision reached or changed, a requirement stated, a deliverable finished, the task winding down) " +
+	"with the durable facts worth keeping - decisions in final form, findings, preferences, constraints, and what was tried and why. " +
+	"Use ask_memory for questions about past work (it synthesizes answers) and recall_memory for raw facts; use add_memory for one-off writes."
+
+// alwaysLoadMeta asks MCP clients that defer tool schemas behind a search
+// step (Claude Code, Cowork) to load the tool up front. A deferred
+// session_digest is invisible until the agent searches for it, which it
+// rarely does on its own.
+var alwaysLoadMeta = mcp.Meta{"anthropic/alwaysLoad": true}
+
 // registerSessionDigest wires the session_digest tool. Called from NewServer
 // only when the server is hosted (non-stdio transport).
 func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name:        "session_digest",
+			Meta:        alwaysLoadMeta,
 			Annotations: annAdditive,
 			Description: sessionDigestDescription,
 		},
