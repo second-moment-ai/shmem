@@ -1,0 +1,6 @@
+# zizmor (run by ci.yml's workflows job). Reusable workflows here are
+# referenced as ./.github/workflows/...; the $/ self-repository form only runs
+# on release and deploy paths, which no pull request exercises.
+rules:
+  self-repository:
+    disable: true

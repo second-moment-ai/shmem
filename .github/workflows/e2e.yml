@@ -82,8 +82,10 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
 
@@ -109,9 +111,13 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install via the documented one-liner
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
@@ -123,7 +129,7 @@ jobs:
           # unauthenticated API allows 60 requests/hour per IP and hosted
           # runners share addresses, so the canary could fail on a quota it
           # did not spend. Same reason install.sh avoids it.
-          TAG="${{ inputs.version }}"
+          TAG="$INPUT_VERSION"
           if [ -z "$TAG" ]; then
             FINAL=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
                     https://github.com/second-moment-ai/homebrew-tap/releases/latest)
@@ -156,16 +162,20 @@ jobs:
             asset: darwin_arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download and extract the published tarball
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           # Resolve via the releases/latest redirect, not the REST API: the
           # unauthenticated API allows 60 requests/hour per IP and hosted
           # runners share addresses, so the canary could fail on a quota it
           # did not spend. Same reason install.sh avoids it.
-          TAG="${{ inputs.version }}"
+          TAG="$INPUT_VERSION"
           if [ -z "$TAG" ]; then
             FINAL=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
                     https://github.com/second-moment-ai/homebrew-tap/releases/latest)
