@@ -184,7 +184,7 @@ func runInstall(opts installOpts) error {
 		imported = runInstallImports()
 	}
 	factsAfter, _ := cheapFactCount()
-	if imported == 0 && factsAfter == 0 {
+	if !opts.noImport && imported == 0 && factsAfter == 0 {
 		fmt.Println("  · no past sessions here. Used shmem elsewhere? shmem login")
 	}
 
@@ -291,6 +291,10 @@ func installProvider(explicit string) bool {
 			}
 		}
 		_ = os.Setenv("SHMEM_QA_PROVIDER", explicit)
+		if v := qasetup.KeyVar(explicit); v != "" && !llm.HasCredential(explicit) {
+			fmt.Printf("  ! answers via %s once %s is set: add it to %s\n", explicit, v, tildePath(envFile))
+			return false
+		}
 		fmt.Printf("  ✓ answers via %s\n", explicit)
 		printLocalModelNote(os.Stdout, explicit, envFile)
 		return true

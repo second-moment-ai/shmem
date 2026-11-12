@@ -6,8 +6,10 @@
 package qasetup
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/config"
@@ -46,31 +48,29 @@ func KeysProvider() string {
 // answer slowly and noticeably worse. The zero Choice means nothing was
 // found.
 func Detect() Choice {
-	keyVars := map[string]string{
-		"anthropic":  "ANTHROPIC_API_KEY",
-		"openai":     "OPENAI_API_KEY",
-		"gemini":     "GEMINI_API_KEY",
-		"openrouter": "OPENROUTER_API_KEY",
-	}
 	if p := KeysProvider(); p != "" {
-		return Choice{Provider: p, Via: fmt.Sprintf("%s (%s)", Label(p), keyVars[p])}
+		return Choice{Provider: p, Via: fmt.Sprintf("%s (%s)", Label(p), KeyVar(p))}
 	}
 
 	// Claude Code configured for a cloud provider is a strong, specific
 	// signal: the user already has working Claude access there.
-	if os.Getenv("CLAUDE_CODE_USE_BEDROCK") == "1" {
+	cc := claudeSettingsEnv()
+	if claudeEnv(cc, "CLAUDE_CODE_USE_BEDROCK") == "1" {
 		env := map[string]string{}
-		if r := firstNonEmptyEnv("AWS_REGION", "AWS_DEFAULT_REGION"); r != "" {
+		if r := claudeEnv(cc, "AWS_REGION", "AWS_DEFAULT_REGION"); r != "" {
 			env["SHMEM_AWS_REGION"] = r
+		}
+		if p := cc["AWS_PROFILE"]; p != "" && os.Getenv("AWS_PROFILE") == "" {
+			env["AWS_PROFILE"] = p
 		}
 		return Choice{Provider: "bedrock", Via: "Claude on Bedrock (from Claude Code's settings)", Env: env}
 	}
-	if os.Getenv("CLAUDE_CODE_USE_VERTEX") == "1" && os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID") != "" {
+	if claudeEnv(cc, "CLAUDE_CODE_USE_VERTEX") == "1" && claudeEnv(cc, "ANTHROPIC_VERTEX_PROJECT_ID") != "" {
 		env := map[string]string{
-			"SHMEM_VERTEX_PROJECT": os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID"),
+			"SHMEM_VERTEX_PROJECT": claudeEnv(cc, "ANTHROPIC_VERTEX_PROJECT_ID"),
 			"SHMEM_QA_MODEL":       "claude-haiku-4-5@20251001",
 		}
-		if r := os.Getenv("CLOUD_ML_REGION"); r != "" {
+		if r := claudeEnv(cc, "CLOUD_ML_REGION"); r != "" {
 			env["SHMEM_VERTEX_LOCATION"] = r
 		}
 		return Choice{Provider: "vertex", Via: "Claude on Vertex AI (from Claude Code's settings)", Env: env}
@@ -91,6 +91,60 @@ func Detect() Choice {
 		}
 	}
 	return Choice{}
+}
+
+// claudeSettingsEnv returns the env block of Claude Code's user settings.
+// Bedrock and Vertex setups usually live there rather than in the shell,
+// and Claude Code exports the block only to its own child processes, so
+// an install run from a plain terminal would otherwise miss them.
+func claudeSettingsEnv() map[string]string {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		dir = filepath.Join(home, ".claude")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		return nil
+	}
+	var s struct {
+		Env map[string]any `json:"env"`
+	}
+	if json.Unmarshal(data, &s) != nil {
+		return nil
+	}
+	out := make(map[string]string, len(s.Env))
+	for k, v := range s.Env {
+		out[k] = fmt.Sprint(v)
+	}
+	return out
+}
+
+// claudeEnv returns the first of names set in the process environment or,
+// failing that, in Claude Code's settings env block.
+func claudeEnv(settings map[string]string, names ...string) string {
+	for _, n := range names {
+		if v := os.Getenv(n); v != "" {
+			return v
+		}
+		if v := settings[n]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// KeyVar names the API-key variable a key-based provider reads, or "".
+func KeyVar(provider string) string {
+	return map[string]string{
+		"anthropic":  "ANTHROPIC_API_KEY",
+		"openai":     "OPENAI_API_KEY",
+		"gemini":     "GEMINI_API_KEY",
+		"openrouter": "OPENROUTER_API_KEY",
+	}[provider]
 }
 
 // WriteProvider records provider in the env file as the QA provider, and
@@ -173,13 +227,4 @@ func AgentCLICommand(provider string) string {
 		return "codex exec"
 	}
 	return "claude -p"
-}
-
-func firstNonEmptyEnv(names ...string) string {
-	for _, n := range names {
-		if v := os.Getenv(n); v != "" {
-			return v
-		}
-	}
-	return ""
 }
