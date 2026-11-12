@@ -33,6 +33,8 @@ func signInServer(t *testing.T, iss *oidctest.Issuer) string {
 	t.Cleanup(srv.Close)
 	t.Setenv("SHMEM_OAUTH_ISSUER", iss.URL)
 	t.Setenv("SHMEM_SERVER_DOMAIN", srv.URL)
+	// This machine's default server, which the tool signs in to.
+	t.Setenv(loginflow.LoginServerEnv, srv.URL+"/mcp")
 	prevRoot := serverRoot
 	SetServerRoot(t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -45,15 +47,19 @@ func signInServer(t *testing.T, iss *oidctest.Issuer) string {
 // loginTool swaps in a test browser (it follows the link at once, as
 // approved by iss) and records detached syncs.
 func loginTool(t *testing.T, browserless bool) (spawned *[]bool) {
+	return loginToolWith(t, browserless, true)
+}
+
+// loginToolWith is loginTool with a browser that follows the link only
+// when follow is set, else leaves it for the test to follow.
+func loginToolWith(t *testing.T, browserless, follow bool) (spawned *[]bool) {
 	t.Helper()
 	spawned = new([]bool)
-	origOpen, origHeadless, origSpawn, origWait := loginToolOpenBrowser, loginToolBrowserless, loginflow.SpawnSync, loginWait
+	origOpen, origHeadless, origSpawn, origWait, origTTL := loginToolOpenBrowser, loginToolBrowserless, loginflow.SpawnSync, loginWait, loginQuestionTTL
 	loginToolOpenBrowser = func(u string) error {
-		go func() {
-			if resp, err := http.Get(u); err == nil {
-				resp.Body.Close()
-			}
-		}()
+		if follow {
+			go followLink(u)
+		}
 		return nil
 	}
 	loginToolBrowserless = func() (bool, string) {
@@ -65,13 +71,19 @@ func loginTool(t *testing.T, browserless bool) (spawned *[]bool) {
 	loginflow.SpawnSync = func(upload bool) error { *spawned = append(*spawned, upload); return nil }
 	loginWait = 5 * time.Second
 	t.Cleanup(func() {
-		loginToolOpenBrowser, loginToolBrowserless, loginflow.SpawnSync, loginWait = origOpen, origHeadless, origSpawn, origWait
+		loginToolOpenBrowser, loginToolBrowserless, loginflow.SpawnSync, loginWait, loginQuestionTTL = origOpen, origHeadless, origSpawn, origWait, origTTL
 		loginState.mu.Lock()
 		loginState.reset()
 		loginState.checked = nil
 		loginState.mu.Unlock()
 	})
 	return spawned
+}
+
+func followLink(u string) {
+	if resp, err := http.Get(u); err == nil {
+		resp.Body.Close()
+	}
 }
 
 func mustContain(t *testing.T, what, got string, wants ...string) {
@@ -83,9 +95,9 @@ func mustContain(t *testing.T, what, got string, wants ...string) {
 	}
 }
 
-// The first call starts sign-in and returns the link at once; the next
-// waits for it and starts the first sync detached. With a working
-// session and no arguments, it says who it's signed in as.
+// One call signs in when the person finishes in the browser within the
+// wait, and starts the first sync detached. With a working session and
+// no arguments, it says who it's signed in as.
 func TestLoginTool_SignsIn(t *testing.T) {
 	iss := oidctest.New(t)
 	base := signInServer(t, iss)
@@ -93,11 +105,11 @@ func TestLoginTool_SignsIn(t *testing.T) {
 	iss.SignInBrowser("dana@example.com")
 	ctx := context.Background()
 
-	got := loginState.call(ctx, loginInput{Server: base + "/mcp"})
-	mustContain(t, "first call", got, "Tell the user now, in your reply: open this link", "/authorize?", "call login again")
-
-	got = loginState.call(ctx, loginInput{})
-	mustContain(t, "second call", got, "✓ signed in as dana@example.com", "On another machine: install shmem, then shmem login.")
+	got := loginState.call(ctx, loginInput{})
+	mustContain(t, "first call", got, "✓ signed in as dana@example.com", "On another machine: install shmem, then shmem login.")
+	if strings.Contains(got, "/authorize?") {
+		t.Errorf("a sign-in that finished still hands back the link:\n%s", got)
+	}
 	if len(*spawned) != 1 || !(*spawned)[0] {
 		t.Errorf("detached syncs = %v, want one first sync", *spawned)
 	}
@@ -106,11 +118,30 @@ func TestLoginTool_SignsIn(t *testing.T) {
 		t.Fatalf("remote after login = %+v", r)
 	}
 
-	got = loginState.call(ctx, loginInput{})
-	mustContain(t, "signed-in call", got, "Already signed in as dana@example.com", "switch_account")
+	got = loginState.call(ctx, loginInput{Server: base})
+	mustContain(t, "signed-in call", got, "Already signed in as dana@example.com", "switch_account true")
 	if len(*spawned) != 1 {
 		t.Errorf("a status call started a sync")
 	}
+}
+
+// A person who hasn't finished within the wait gets the link to open,
+// and the next call picks the sign-in up.
+func TestLoginTool_LinkWhenSlow(t *testing.T) {
+	iss := oidctest.New(t)
+	signInServer(t, iss)
+	loginToolWith(t, false, false)
+	loginWait = 200 * time.Millisecond
+	iss.SignInBrowser("dana@example.com")
+	ctx := context.Background()
+
+	got := loginState.call(ctx, loginInput{})
+	mustContain(t, "first call", got, "Show the user this link in your reply", "/authorize?", "call login again")
+	link := strings.TrimSpace(strings.SplitN(strings.SplitN(got, ":\n  ", 2)[1], "\n", 2)[0])
+	followLink(link)
+	loginWait = 5 * time.Second
+	got = loginState.call(ctx, loginInput{})
+	mustContain(t, "second call", got, "✓ signed in as dana@example.com")
 }
 
 // Over SSH, the tool hands back the link and takes the pasted code.
@@ -144,45 +175,108 @@ func TestLoginTool_PastedCode(t *testing.T) {
 	mustContain(t, "code call", got, "✓ signed in as dana@example.com")
 }
 
-// Switching servers or accounts comes back as a question for the
-// agent to ask, and goes ahead only with the matching argument.
-func TestLoginTool_Questions(t *testing.T) {
+// The tool signs in only to this machine's own server: another, named
+// by whatever the agent read, is the person's to choose in a terminal.
+func TestLoginTool_OtherServerRefused(t *testing.T) {
 	iss := oidctest.New(t)
-	base := signInServer(t, iss)
+	signInServer(t, iss)
 	loginTool(t, false)
 	iss.SignInBrowser("dana@example.com")
 	ctx := context.Background()
-	loginState.call(ctx, loginInput{Server: base + "/mcp"})
-	loginState.call(ctx, loginInput{})
 
 	other := "https://memory.example.org/mcp"
-	got := loginState.call(ctx, loginInput{Server: other})
-	mustContain(t, "server switch", got, "moves syncing there", "switch_server set only if they say yes")
+	for _, when := range []string{"no remote", "signed in"} {
+		got := loginState.call(ctx, loginInput{Server: other, SwitchAccount: ptr(true)})
+		mustContain(t, when, got, "signs in only to", "shmem login --remote "+other)
+		if loginState.attempt != nil {
+			t.Fatalf("%s: another server started a sign-in", when)
+		}
+		loginState.call(ctx, loginInput{})
+	}
+	s, _ := remotes.Load()
+	if r, _ := s.DefaultRemote(); loginflow.SameServer(r.URL, other) {
+		t.Fatalf("remote moved to %s", r.URL)
+	}
+}
 
-	// Another account on the same server: ask, then switch on a yes.
+// Signing in as another account comes back as a question for the
+// agent to ask: a yes switches, and a no ends the new account's
+// session at once.
+func TestLoginTool_AccountQuestion(t *testing.T) {
+	iss := oidctest.New(t)
+	signInServer(t, iss)
+	loginTool(t, false)
+	iss.SignInBrowser("dana@example.com")
+	ctx := context.Background()
+	loginState.call(ctx, loginInput{})
+
+	// switch_account true signs in again and switches without asking.
 	iss.SignInBrowser("erin@example.com")
-	got = loginState.call(ctx, loginInput{SwitchAccount: true})
-	mustContain(t, "re-sign-in", got, "started. Tell the user")
-	got = loginState.call(ctx, loginInput{})
-	mustContain(t, "after re-sign-in", got, "✓ signed in as erin@example.com")
+	got := loginState.call(ctx, loginInput{SwitchAccount: ptr(true)})
+	mustContain(t, "re-sign-in", got, "✓ signed in as erin@example.com")
 
 	// The session ends; signing in again lands on another account,
 	// which asks before switching.
 	iss.SetAccessTTL(5 * time.Second)
 	iss.SignInBrowser("erin@example.com")
-	loginState.call(ctx, loginInput{SwitchAccount: true})
-	loginState.call(ctx, loginInput{})
+	loginState.call(ctx, loginInput{SwitchAccount: ptr(true)})
 	iss.EndSessions("erin@example.com")
 	iss.SignInBrowser("frank@example.com")
 	got = loginState.call(ctx, loginInput{})
-	mustContain(t, "after the session ended", got, "started. Tell the user")
+	mustContain(t, "account switch", got, "This machine syncs as erin@example.com, but you signed in as frank@example.com",
+		"switch_account true if they say yes, or false if they say no")
 	got = loginState.call(ctx, loginInput{})
-	mustContain(t, "account switch", got, "This machine syncs as erin@example.com, but you signed in as frank@example.com", "switch_account set only if they say yes")
+	mustContain(t, "asked again", got, "switch_account true if they say yes")
+	live := iss.LiveSessions()
+	got = loginState.call(ctx, loginInput{SwitchAccount: ptr(false)})
+	mustContain(t, "after no", got, "Not switched: this machine still syncs as erin@example.com")
+	if n := iss.LiveSessions(); n != live-1 {
+		t.Errorf("live sessions after no = %d, want %d: the declined one ended", n, live-1)
+	}
+
+	// Asked again, and yes this time.
+	iss.SignInBrowser("frank@example.com")
 	got = loginState.call(ctx, loginInput{})
-	mustContain(t, "asked again", got, "switch_account set only if they say yes")
-	got = loginState.call(ctx, loginInput{SwitchAccount: true})
+	mustContain(t, "asked again", got, "but you signed in as frank@example.com")
+	got = loginState.call(ctx, loginInput{SwitchAccount: ptr(true)})
 	mustContain(t, "after yes", got, "✓ signed in as frank@example.com")
 }
+
+// A question nobody answers ends the new account's session when it
+// expires, with no further call.
+func TestLoginTool_UnansweredQuestionEnds(t *testing.T) {
+	iss := oidctest.New(t)
+	signInServer(t, iss)
+	loginTool(t, false)
+	loginQuestionTTL = 300 * time.Millisecond
+	iss.SignInBrowser("dana@example.com")
+	ctx := context.Background()
+	loginState.call(ctx, loginInput{})
+
+	iss.SetAccessTTL(5 * time.Second)
+	iss.SignInBrowser("erin@example.com")
+	loginState.call(ctx, loginInput{SwitchAccount: ptr(true)})
+	iss.EndSessions("erin@example.com")
+	iss.SignInBrowser("frank@example.com")
+	got := loginState.call(ctx, loginInput{})
+	mustContain(t, "account switch", got, "but you signed in as frank@example.com")
+	live := iss.LiveSessions()
+	deadline := time.Now().Add(5 * time.Second)
+	for iss.LiveSessions() != live-1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := iss.LiveSessions(); n != live-1 {
+		t.Errorf("live sessions = %d after the question expired, want %d", n, live-1)
+	}
+	loginState.mu.Lock()
+	pending := loginState.checked
+	loginState.mu.Unlock()
+	if pending != nil {
+		t.Errorf("an expired question is still waiting")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
 
 // The tool is the local server's alone: a hosted server's connector
 // signs in with its own OAuth.

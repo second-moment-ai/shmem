@@ -157,13 +157,16 @@ func LastSynced(remoteName string) time.Time {
 }
 
 // Question is something only the person can answer before login goes
-// on. The CLI asks it on the terminal; the MCP tool hands it to the
-// agent to ask, and the agent calls again with ToolArg set.
+// on. The CLI asks it on the terminal; the MCP tool hands one with a
+// ToolArg to the agent to ask, and the agent calls again with the
+// answer in ToolArg.
 type Question struct {
 	Text    string // what is at stake, a sentence or two
 	Prompt  string // the yes/no question
 	CLIFlag string // the flag that answers yes, e.g. --switch-server
-	ToolArg string // the login tool argument that answers yes
+	// ToolArg is the login tool argument that carries the answer; ""
+	// when the tool never asks it.
+	ToolArg string
 	// NoText is what to say when the answer is no.
 	NoText string
 }
@@ -186,7 +189,6 @@ func (t *Target) ServerSwitchQuestion() *Question {
 		Text:    fmt.Sprintf("This machine syncs with %s%s. Signing in to %s moves syncing there and %s.", from, as, to, what),
 		Prompt:  "Continue?",
 		CLIFlag: "--switch-server",
-		ToolArg: "switch_server",
 		NoText:  fmt.Sprintf("Not switched: this machine still syncs with %s. To move it anyway: shmem login --remote %s --switch-server", from, t.Server),
 	}
 }
