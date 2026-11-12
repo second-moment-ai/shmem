@@ -7,6 +7,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -1014,15 +1015,23 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
 	if afterSeq != nil {
+		// A store without an arrival record answers by timestamp, with
+		// no next_seq, which the client takes as "page by timestamp".
 		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter)
-		if err != nil {
+		if err == nil {
+			epoch, eerr := memDB.Store.ArrivalEpoch()
+			if eerr != nil {
+				return out, eerr
+			}
+			if facts == nil {
+				facts = []types.Fact{}
+			}
+			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
+			return out, nil
+		}
+		if !errors.Is(err, store.ErrNoArrivals) {
 			return out, err
 		}
-		if facts == nil {
-			facts = []types.Fact{}
-		}
-		out.Facts, out.HasMore, out.NextSeq = facts, more, &next
-		return out, nil
 	}
 	// Over-fetch by one to detect has_more cheaply.
 	facts, err := memDB.Store.FactsSince(cutoff, limit+1, projectFilter)
@@ -1773,6 +1782,10 @@ type ListFactsSinceOutput struct {
 	// NextSeq is the arrival cursor to pass as after_seq next; set only
 	// when the request paged by arrival.
 	NextSeq *int64 `json:"next_seq,omitempty"`
+	// SeqEpoch identifies the arrival sequence NextSeq belongs to. It
+	// changes only when the server's store is replaced, and a client
+	// whose saved cursor has another epoch starts its walk over.
+	SeqEpoch string `json:"seq_epoch,omitempty"`
 }
 
 // NewServer creates a configured MCP server with all shmem tools

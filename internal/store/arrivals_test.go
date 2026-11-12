@@ -1,6 +1,8 @@
 package store
 
 import (
+	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -167,5 +169,73 @@ func TestFactArrivals_BackfillExistingCorpus(t *testing.T) {
 	defer s2.Close()
 	if ids, _, _ := arrivedIDs(t, s2, 0, time.Time{}, 10); !sameIDs(ids, "first", "second") {
 		t.Fatalf("backfill = %v, want [first second]", ids)
+	}
+}
+
+// The arrival epoch is fixed for a store and differs between stores, so
+// a client can tell a replaced store from the one its cursor counts in.
+func TestArrivalEpoch_StablePerStore(t *testing.T) {
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ArrivalEpoch()
+	if err != nil || first == "" {
+		t.Fatalf("epoch = %q, %v; want one", first, err)
+	}
+	s.Close()
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if again, _ := s.ArrivalEpoch(); again != first {
+		t.Errorf("epoch changed on reopen: %q, then %q", first, again)
+	}
+
+	other, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if e, _ := other.ArrivalEpoch(); e == first {
+		t.Errorf("two stores share the epoch %q", e)
+	}
+}
+
+// A store too old to record arrivals, opened read-only, never runs the
+// migration: FactsArrivedAfter says so, and the caller pages by timestamp.
+func TestFactsArrivedAfter_ReadOnlyLegacyStore(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	dir := makeReadOnlyStore(t, func(st *FactStore) {
+		addFactAt(t, st, "a", "only fact", time.Now())
+		for _, stmt := range []string{
+			`DROP TRIGGER fact_arrivals_ai`, `DROP TRIGGER fact_arrivals_ad`,
+			`DROP TABLE fact_arrivals`, `DROP TABLE fact_arrivals_epoch`,
+		} {
+			if _, err := st.db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if !st.ReadOnly() {
+		t.Fatal("store should be read-only")
+	}
+	if _, _, _, err := st.FactsArrivedAfter(0, time.Time{}, 10, ""); !errors.Is(err, ErrNoArrivals) {
+		t.Errorf("FactsArrivedAfter = %v, want ErrNoArrivals", err)
+	}
+	if e, err := st.ArrivalEpoch(); e != "" || err != nil {
+		t.Errorf("ArrivalEpoch = %q, %v; want none", e, err)
+	}
+	if facts, err := st.FactsSince(time.Unix(0, 0), 10, ""); err != nil || len(facts) != 1 {
+		t.Errorf("FactsSince = %d facts, %v; want the fact", len(facts), err)
 	}
 }

@@ -2,7 +2,9 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -26,6 +28,11 @@ import (
 // delete trigger firing (a REPLACE conflict on facts): the reused rowid's
 // new fact gets a new seq. Idempotent; the backfill, in rowid order, runs
 // only when the table is first created.
+//
+// fact_arrivals_epoch holds one random id for the sequence, set when the
+// store first records arrivals. A seq means nothing outside the store that
+// assigned it, so a client keeps the epoch with its cursor and starts over
+// when the server answers with another one: the store was replaced.
 func migrateFactArrivals(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -50,6 +57,9 @@ func migrateFactArrivals(db *sql.DB) error {
 		`CREATE TRIGGER IF NOT EXISTS fact_arrivals_ad AFTER DELETE ON facts BEGIN
 			DELETE FROM fact_arrivals WHERE rid = old.rowid;
 		END`,
+		`CREATE TABLE IF NOT EXISTS fact_arrivals_epoch (epoch TEXT NOT NULL)`,
+		`INSERT INTO fact_arrivals_epoch(epoch) SELECT lower(hex(randomblob(16)))
+			WHERE NOT EXISTS (SELECT 1 FROM fact_arrivals_epoch)`,
 	}
 	if existed == 0 {
 		stmts = append(stmts, `INSERT INTO fact_arrivals(rid) SELECT rowid FROM facts ORDER BY rowid`)
@@ -65,6 +75,32 @@ func migrateFactArrivals(db *sql.DB) error {
 	return nil
 }
 
+// ErrNoArrivals is FactsArrivedAfter's answer on a store that has no
+// arrival record: an older store opened read-only, whose migrations never
+// ran. Page it by timestamp (FactsSince).
+var ErrNoArrivals = errors.New("store records no arrival order")
+
+// ArrivalEpoch returns the id of this store's arrival sequence (see
+// migrateFactArrivals): it changes only when the store is replaced, so a
+// cursor saved with another epoch is from a different store. "" when the
+// store records none.
+func (s *FactStore) ArrivalEpoch() (string, error) {
+	if s.noArrivals {
+		return "", nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var epoch string
+	err := s.db.QueryRow(`SELECT epoch FROM fact_arrivals_epoch LIMIT 1`).Scan(&epoch)
+	if err == sql.ErrNoRows || (err != nil && strings.Contains(err.Error(), "no such table")) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("arrival epoch: %w", err)
+	}
+	return epoch, nil
+}
+
 // FactsArrivedAfter pages through facts in the order this store received
 // them, starting after the arrival cursor seq (0 for the beginning). A
 // non-zero floor keeps only facts stamped in a later second than floor, the
@@ -78,6 +114,9 @@ func migrateFactArrivals(db *sql.DB) error {
 func (s *FactStore) FactsArrivedAfter(seq int64, floor time.Time, limit int, project string) (facts []types.Fact, next int64, more bool, err error) {
 	if limit <= 0 {
 		return nil, seq, false, fmt.Errorf("facts arrived after: limit must be positive")
+	}
+	if s.noArrivals {
+		return nil, seq, false, ErrNoArrivals
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
