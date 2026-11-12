@@ -151,9 +151,24 @@ The install script detects OS and architecture, downloads the latest release fro
 
 Stripped containers sometimes lack `curl`/`wget` or `tar`; install them first (`apt-get install -y curl`, `apk add curl`, `dnf install -y curl`).
 
-## After install: the next step
+## Signing in: only when the user asks
 
-Memory stays on this machine; there is no account. When the user wants this memory on their other machines, or shared with teammates, the next step is `shmem login`. Mention it; don't run it unprompted.
+Memory stays on this machine until the user signs in to a shmem account; then it syncs with the account, their other machines, and the Claude app. **Offer sign-in only when the user asks for it or agrees to it.** Install's output ends by mentioning `shmem login`; relay that, and don't run it unprompted. The exception is when install says the user already has an account (it saw a shmem connector in the Claude app): then ask whether to sign this machine in.
+
+**Use shmem's MCP `login` tool first.** Install registers shmem's local MCP server, and its `login` tool runs the sign-in:
+
+1. Call `login`. It starts sign-in, opens the browser where there is one, and returns at once with the link. Relay the link to the user and say they'll finish in the browser.
+2. Call `login` again to wait. Each call waits up to 45 seconds; on "still waiting", call again. When it returns the result lines (`✓ signed in as …`, what uploaded or arrived), relay them.
+3. **Over SSH or with no browser**, the first call says so. Ask the user to open the link on any computer and paste back the code the page shows, then call `login` with `code` set to it.
+4. If the tool returns a question (switching to another account or server), put it to the user, and call again with `switch_account` or `switch_server` only if they say yes.
+
+The upload and catch-up keep running in the background after the tool returns, so the agent session can end.
+
+**Shell fallback.** If the MCP tools aren't available yet (an install that just registered the server may need the agent session restarted before they appear), run `shmem login` in the background, or with the longest timeout your shell tool allows: it waits up to 10 minutes for the browser. Relay the link it prints right away, then relay its result lines when it finishes. Over SSH, `shmem login` reads the code from the terminal, which a backgrounded command can't do; ask the user to run `shmem login` in their own terminal, or restart the session so the `login` tool is available.
+
+**The new-machine recipe.** When the user says something like *"set up shmem, I already use it on my laptop"*: run the install one-liner, relay its output, then sign in with the `login` tool (or the fallback) as above. The user already asked, so don't ask again. Sign-in catches up on the last 30 days right away and downloads older memories in the background. Then verify with `ask_memory` (or `shmem ask "what was I working on last week?"`) and relay the answer: it should know what they did on the other machine.
+
+Other servers: `login` takes `server` (`shmem login --remote <url>`) for a self-hosted or company server. If the server has no sign-in, its operator issues a token: `shmem login --remote <url> --token <token>`, which the user runs themselves. Don't ask for tokens in chat.
 
 ## Troubleshooting
 
@@ -183,6 +198,6 @@ Check `~/.shmem/.env` for the config that's loaded and `shmem admin status` for 
 
 ## What this guide does NOT cover
 
-- **Hosted shmem server** (shared team memory). See [Hosted](../hosted/).
+- **Hosted accounts and the Claude app.** See [Hosted](../hosted/) and [The Claude app](../claude-app/).
 - **Per-repo projects.** `shmem init` inside a repo gives it its own project tag (it writes `.shmem/project` and nothing else); it isn't part of getting started. See [Projects](../projects/).
 - **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall.

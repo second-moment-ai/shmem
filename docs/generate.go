@@ -76,6 +76,7 @@ func buildNav(base string) []NavItem {
 		{Title: "Home", Href: base, Slug: "home"},
 		{Title: "Get Started", Href: base + "get-started/", Slug: "get-started"},
 		{Title: "Hosted", Href: base + "hosted/", Slug: "hosted"},
+		{Title: "Claude app", Href: base + "claude-app/", Slug: "claude-app"},
 		{Title: "Projects", Href: base + "projects/", Slug: "projects"},
 		{Title: "Sharing", Href: base + "sharing/", Slug: "sharing"},
 		{Title: "Reference", Href: base + "reference/", Slug: "reference"},

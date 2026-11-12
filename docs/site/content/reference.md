@@ -44,26 +44,45 @@ It changes nothing else in the repo; hooks, the memory note and the MCP server a
 
 ### shmem login / shmem logout
 
-Sign this machine in to a shmem server so its memory syncs with your account across machines.
+Sign this machine in to your shmem account, so its memory syncs with the account and every other machine signed in to it.
 
 ```bash
-shmem login                                      # the server this machine syncs with, else the hosted one
-shmem login --remote https://shmem.example.com/mcp
+shmem login                                       # the server this machine syncs with, else SHMEM_LOGIN_SERVER, else hosted
+shmem login --remote https://shmem.example.com    # another server
+shmem login --no-browser                          # print a link to open anywhere, then paste the code it shows
 shmem login --remote https://shmem.example.com/mcp --token sk-...   # operator-issued token, no browser
 shmem logout
 ```
 
-`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. On the first sign-in to a server, existing local memory is uploaded; every sign-in then pulls what your other machines wrote. Signing in again replaces this machine's session and ends the old one.
+| Flag | What it does |
+|------|--------------|
+| `--remote <url>` | Sign in to this server instead. A URL without `/mcp` resolves to the address the server publishes for itself. |
+| `--no-browser` | Don't open a browser: print a link to open on any computer, then read the sign-in code its page shows. Automatic over SSH (`SSH_CONNECTION` set) and on Linux with no display. |
+| `--port <n>` | Listen for the browser's return on this loopback port, so it can be forwarded (`ssh -L n:127.0.0.1:n`). |
+| `--switch-account` | Sign in as a different account than this machine's, without asking. |
+| `--switch-server` | Move this machine to a different server than the one it syncs with, without asking. |
+| `--token <token>` | Use a token from the server's operator (its `keys.json`) instead of signing in. |
+| `--verbose` | Show the sync statistics behind the result lines. |
 
-The machine stays signed in until `shmem logout`, or until the provider ends the session: it expires, it is revoked, or the account is deactivated. Then shmem reports the remote as signed out (in `shmem remote list`, in errors, and once an hour to your agent through the prompt hook); memory keeps saving locally and syncs after the next `shmem login`.
+`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. The output is a few result lines: who you're signed in as, how many memories uploaded from this machine (on the first sign-in to an account), what arrived from your other machines, and where else to use the account. Any line about access (such as an invite-only notice with a request-access link) or about the Claude app connector comes from the server, so another server shows its own or none. While a session works, running `shmem login` again prints the account, server and last sync instead of signing in again.
 
-Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. A URL typed without `/mcp` resolves to the address the server publishes for itself. Signing in as a different account on the same server starts that account's sync over, and this machine's local memory uploads to it. For a server without it, `--token` uses a token from its `keys.json`, like `shmem remote add`.
+**Which server.** With no `--remote`, login uses the server this machine already syncs with; on a machine that has never signed in, `SHMEM_LOGIN_SERVER` if set; otherwise hosted (`https://shmem.secondmoment.ai/mcp`). Signing in to a different server than the one this machine syncs with, or as a different account, asks first, since it moves syncing there and uploads this machine's memory to it; `--switch-server` and `--switch-account` answer yes.
 
-`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays. A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
+**New machines get everything.** The first sync catches up on the last 30 days, so answers work within seconds, then downloads the rest of the account's history in the background; `shmem status` shows `older memories: downloading` until it's done.
+
+**Without a browser on this machine** (SSH, headless), sign-in uses the server's callback page: open the printed link on any computer, sign in, and paste the code the page shows. The code works only on the machine that started the sign-in, once, within 10 minutes; the PKCE verifier never leaves the machine. Against a server without the callback page, paste the full `127.0.0.1` address the browser lands on instead, or pick a port with `--port` and forward it.
+
+**In Claude Code**, a signed-in machine turns off a claude.ai shmem connector (any connector whose name contains `shmem`) by adding a permissions deny rule for its tools, such as `mcp__claude_ai_shmem__*`, to `~/.claude/settings.json`: local shmem already covers the same account. `shmem logout` removes the rule. See [The Claude app](../claude-app/#on-a-computer-with-shmem-installed).
+
+The machine stays signed in until `shmem logout`, or until the provider ends the session: it expires, it is revoked, or the account is deactivated. Then shmem says `signed out of <server>` (in `shmem status`, after commands that would have synced, and once an hour to your agent through the prompt hook); memory keeps saving locally and syncs after the next `shmem login`. A server that refuses this machine's credentials is reported the same way.
+
+Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. For a server without it, `--token` uses a token from its `keys.json`.
+
+`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays and keeps saving; it no longer syncs, and logout says how many recent memories hadn't uploaded yet (they upload if you sign in again). A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
 
 ### `shmem remote add | list | remove | show | set-default | set-token`
 
-Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.
+Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). To connect a machine to a server, use `shmem login`; these commands are for inspecting remotes and for advanced setups with more than one. The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.
 
 ```bash
 shmem remote add origin https://shmem.example.com/mcp --token sk-...
@@ -742,7 +761,7 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 | `project` | string | no | Project name or cross-user reference like "alice/my-app". When omitted, uses the effective-project default (see below). |
 | `metadata` | object | no | Only include facts whose metadata matches, e.g. `{"branch": "dev", "thread": ["t1", "t2"]}` (see [Metadata filters](#metadata-filters)) |
 
-**Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely.
+**Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely. Any project scope, explicit or resolved, also includes your account-wide memory: your own memories with no project, such as what the Claude app saves (see [Projects](../projects/)). Reading another user's project never includes theirs.
 
 Uses multi-index retrieval (keyword BM25 + temporal recency, plus an opt-in dense-embedding index).
 
@@ -774,6 +793,8 @@ Facts can carry metadata: string key/value pairs set when they are written (the 
 The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow.
 
 Auto-broaden also applies: a question that returns zero facts under the auto-default project triggers a second pipeline run against all projects, with the broaden note prepended to the answer.
+
+On an authenticated server, an account that holds no memory at all gets, from `ask_memory` and `recall_memory`: "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (`<install URL>`) and sign in with this same email." The install URL is `SHMEM_INSTALL_URL`, or `/install` on the server's public host (`SHMEM_SERVER_DOMAIN`).
 
 ### add_memory
 
@@ -815,6 +836,19 @@ Available projects with fact counts, descriptions, and a marker for the current 
 ### current_project
 
 The active project name and path for this session. No parameters.
+
+### login
+
+Signs this machine in to a shmem account: the agent's way to run `shmem login`. **Local (stdio) server only**; the hosted server doesn't list it, since a connector signs in through its own OAuth. Call it only when the user asks to sign in or agrees to it.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `server` | string | no | Another server's URL, like `shmem login --remote` |
+| `code` | string | no | The sign-in code the user pasted back, when signing in without a browser on this machine (SSH) |
+| `switch_account` | bool | no | Set only after the user said yes to switching accounts |
+| `switch_server` | bool | no | Set only after the user said yes to moving this machine to another server |
+
+The first call starts sign-in and returns at once with the link (and opens the browser where there is one): relay it to the user. Each later call waits up to 45 seconds and returns the result lines, or "still waiting, call again". Over SSH the first call says so; ask the user for the code the page shows and call again with `code`. A question the user must answer (switching account or server) comes back as text to ask, never as a default yes. With no arguments on a machine already signed in, it says who you're signed in as. The first upload and catch-up run in the background, so they finish even if the agent session ends.
 
 ### whoami
 
@@ -1068,6 +1102,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports, every caller getting `SHMEM_CALLER_USER`'s identity. Use a one-entry `keys.json` | — |
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
+| `SHMEM_INSTALL_URL` | Where the server's empty-account answer tells people to install shmem | `https://<SHMEM_SERVER_DOMAIN>/install` |
+| `SHMEM_AUTH_ACCESS_NOTE` | One line of plain text `shmem login` shows under the sign-in link and in place of an identity-provider error, such as how to get access to this server. Unset shows nothing | — |
+| `SHMEM_LOGIN_SERVER` | Client side: the server `shmem login` signs in to on a machine that has never signed in, for installers that point a company's machines at its own server | hosted |
 | `SHMEM_OAUTH_ALLOWED_DOMAINS` | Comma-separated email domains allowed to sign in over OIDC; unset or `*` allows any verified email the issuer vouches for | — |
 
 ### Incognito mode

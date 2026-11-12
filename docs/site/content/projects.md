@@ -51,6 +51,8 @@ For *reads*, the default is "no scope" — every project's facts are searched to
 
 These compose: `shmem ask --here --mine --private "what was I thinking?"` is the cwd's project, only your facts, only private.
 
+**Memory with no project is account-wide.** Your own memories in `default` (sessions captured outside any project, and what the [Claude app](../claude-app/) saves through the connector, which arrives on your machines with no project) belong to no one project, so every project scope includes them: `--here`, `--project NAME`, the implicit cwd scope, and the MCP tools' project scope alike. `--project default` still lists only them. Two things never come in this way: another person's memories, and, for a teammate reading a project you shared, your account-wide memory. `shmem query --ids`, whose output feeds `shmem delete --stdin`, keeps to the project alone.
+
 `shmem admin status` prints the resolved write tag, the unified DB path, and a hint if legacy per-project DBs are detected on disk.
 
 ## Why a unified DB?

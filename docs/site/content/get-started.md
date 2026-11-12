@@ -1,6 +1,6 @@
 # Get Started
 
-shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` puts the same memory on your other machines and shares it with teammates. (Already have a bearer token for a hosted server? Jump to [Hosted](#hosted).)
+shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` signs you in to an account, which puts the same memory on your other machines and in the Claude app, and lets you share it with teammates. (Already have an account? Jump to [Hosted](#hosted).)
 
 ## Install
 
@@ -115,23 +115,19 @@ Installing locally gives you the "it already knows my work" moment immediately �
 
 New sessions in every wired agent are captured from here on. When you want this memory on another machine, or shared with teammates, the next step is `shmem login`.
 
-### Go hosted when you need to
+### Sign in when you need to
 
-You've got shmem working locally. Reach for [hosted](../hosted/) when you want to:
+You've got shmem working locally. Sign in to a [hosted](../hosted/) account when you want to:
 
-1. **Share memory with your team** — teammates' agents draw on the same context.
-2. **Use one memory across machines** — laptop, desktop, cloud dev box, all in sync.
-3. **Run where you can't install a binary** — sandboxed agents, hosted IDEs, CI.
-
-[Request access](../signup/) — you'll get an MCP URL and bearer token by email. Then point your agent at it (Claude Code shown):
+1. **Use one memory across machines** — laptop, desktop, cloud dev box, all in sync.
+2. **Use it in the Claude app** — the [shmem connector](../claude-app/) answers from the same account.
+3. **Share memory with your team** — teammates' agents draw on the same context.
 
 ```bash
-claude mcp add --transport http shmem \
-  https://shmem.secondmoment.ai/mcp \
-  --header "Authorization: Bearer <your-token>"
+shmem login
 ```
 
-No binary, no config file, no API key of your own — we run the server and cover the LLM synthesis cost. Works in any MCP-capable agent, including sandboxed environments. See [Hosted shmem](../hosted/) for the full picture.
+It opens your browser to sign in and uploads this machine's memory to your account. Hosted access is invite-only for now: [request access](../signup/), then sign in with that email. See [Hosted](#hosted) below for new machines, SSH, and other servers.
 
 ### Optional: per-repo projects with `shmem init`
 
@@ -146,7 +142,7 @@ shmem init my-app       # or name it
 
 It writes `.shmem/project` and nothing else: no hooks, agent docs or MCP config in the repo, since `shmem install` already set those up for your user. Commit the file and teammates' sessions in the repo land in the same project. On a machine where shmem isn't set up yet, `init` runs `shmem install` first.
 
-**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined and what teammates wrote into projects you've shared; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
+**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined, what teammates wrote into projects you've shared, and memory saved with no project, such as what the Claude app saves; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
 
 ### Verify
 
@@ -325,94 +321,125 @@ shmem searches across team members' conversations and surfaces your teammate's d
 
 ## Hosted
 
-Connect to a remote shmem server — no local API key needed. The host provides QA synthesis, and your memory is shared across all your AI clients (Claude Code, Gemini CLI, Claude Desktop, ChatGPT).
+Signing in connects this machine to your shmem account. Memory stays on the machine, where it's still what answers; the account keeps a private copy, and every machine signed in to it stays in sync. With no LLM on the machine, `shmem ask` answers through the server's QA.
 
-### Quickstart
+### Sign in
+
+```bash
+shmem login
+```
+
+```
+Opening your browser to sign in to shmem.secondmoment.ai.
+If it didn't open: https://shmem.secondmoment.ai/auth/…
+No account yet? shmem.secondmoment.ai is invite-only
+for now. Request access: https://secondmoment.ai/shmem
+
+Waiting for you to finish in the browser…
+
+  ✓ signed in as you@example.com
+  ✓ uploaded 9,412 memories from this machine
+    (Mar 3 – today)
+  · no other machines on this account yet
+
+Your memory now lives in your account as well
+as on this laptop. It's private to you, and it
+stays in sync from here on.
+
+On another machine: install shmem, then shmem login.
+In the Claude app: add the connector
+  https://shmem.secondmoment.ai/mcp
+```
+
+The lines about access and the Claude app come from the server, so a self-hosted server shows its own (or none). Check where you stand any time with `shmem status`:
+
+```
+Account:  you@example.com on shmem.secondmoment.ai
+          synced 2 min ago · 2 machines
+```
+
+Running `shmem login` again while signed in just says so; `shmem login --switch-account` signs in as someone else.
+
+Agents sign in the same way, through the `login` tool on shmem's local MCP server: ask yours to *"sign me in to shmem"*, and it relays the link and waits for you to finish.
+
+### A new machine
+
+Install shmem, then sign in with the same email:
 
 ```bash
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
-shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-...
+shmem login
 ```
 
-`shmem remote add` registers the server in `~/.shmem/remotes.json` (file mode 0600). Once a default remote is configured, all subsequent writes and reads automatically sync against it — local SQLite stays canonical, writes push async, and reads pull first (CLI reads, a local `shmem-mcp`'s read tools, plus a background pull on each prompt). With no local LLM, `shmem ask` answers through the server's QA. Verify:
+```
+  ✓ signed in as you@example.com
+  ✓ caught up on the last 30 days: 2,140 memories
+    from your-laptop
+  · older memories are downloading in the
+    background. shmem status shows when it's done
+
+Ready: shmem ask "what was I working on last week?"
+```
+
+The last 30 days arrive first, so `shmem ask` works within seconds; the rest of the account's history then downloads in the background, and `shmem status` shows `older memories: downloading` until it finishes. Or tell the new machine's agent: *"set up shmem, I already use it on my laptop"*.
+
+### Signing in over SSH, or with no browser
+
+Over SSH (or with `--no-browser`, or on Linux with no display), shmem doesn't open a browser. It prints a link to open on any computer; after you sign in there, the page shows a sign-in code with a Copy button. Paste it back into the terminal:
+
+```
+$ shmem login
+(SSH session detected, so no browser is opened)
+
+Open this link in a browser on any computer:
+  https://shmem.secondmoment.ai/auth/…
+
+Then paste the sign-in code it shows you.
+
+Code: SHM-7Q4K-PX2N-…
+
+  ✓ signed in as you@example.com
+```
+
+The code works only on the machine that started the sign-in, once, for 10 minutes. An agent asks you for the code and passes it to the `login` tool.
+
+A server without that page (an older or minimal self-hosted one) falls back to pasting the address: after signing in, the browser lands on a `127.0.0.1` page that won't load. That's expected; copy the full address from the address bar and paste it into the terminal. Or forward the port and let the loopback finish on its own: pick one with `--port`, and forward it from your laptop when you connect:
 
 ```bash
-shmem admin status
-shmem ask "what was the last thing we discussed?"
+ssh -L 53412:127.0.0.1:53412 devbox      # on your laptop
+shmem login --no-browser --port 53412    # on devbox; open the link on your laptop
 ```
 
-Already have data on this machine you want on the server? Push it:
+### Other servers
+
+`shmem login` signs in to the server this machine already syncs with; on a machine that has never signed in, it uses `SHMEM_LOGIN_SERVER` if set (for installers that point a company's machines at its own server), and the hosted server otherwise. `--remote` picks any other:
 
 ```bash
-shmem push --all
+shmem login --remote https://memory.example.com
 ```
 
-It's idempotent (server dedups by `dedup_key`) so re-running after a crash continues where the previous run left off.
+Moving a machine that already syncs with one server to another asks first, since it uploads this machine's memory there; `--switch-server` answers yes. A server without sign-in needs a token from its operator: `shmem login --remote https://memory.example.com/mcp --token sk-...` (see [Reference](../reference/#shmem-login--shmem-logout)).
 
-### How it works
+### Signing out, and deletes
 
-A hosted `shmem-mcp` server runs on a remote machine. Each user authenticates with a bearer token, which maps to an isolated database. The host provides QA synthesis (typically Claude Sonnet or Haiku) — users don't need their own API keys.
+`shmem logout` signs this machine out. Its memory stays here and keeps saving; it just stops syncing, and anything not yet uploaded uploads if you sign in again. If the server ends the session (it expired, or your access was removed), shmem says `signed out of <server>` and keeps answering from this machine until you run `shmem login` again.
 
-```
-Your machine                          Server
-┌──────────────┐                    ┌───────────────────┐
-│ Claude Code  │──── Bearer ────────│                   │
-│ Gemini CLI   │──── Token  ────────│   shmem-mcp       │
-│ Claude Desk  │──── Auth   ────────│   (streamable-http│
-│ ChatGPT      │────────────────────│    + keys.json)   │
-└──────────────┘                    └───────────────────┘
-```
+Deleting a memory (`shmem delete`, or an agent's `delete_memory`) removes it from your account, and your other signed-in machines drop their copies on their next sync.
 
-### Per-client setup
+### Clients
 
-If you prefer to configure things by hand, or are using a client other than Claude Code:
+Every machine with shmem installed uses local shmem, signed in with `shmem login`: capture hooks save every turn, and the agents' shmem MCP server is the local one. Surfaces without a local install reach the account directly:
 
-#### Claude Code
+| Client | How it reaches your account | Capture |
+|--------|------------------------------|---------|
+| Claude Code, Codex, Gemini CLI, OpenCode (shmem installed) | Local shmem, signed in with `shmem login` | Guaranteed (every message, by hooks) |
+| Claude app (web, desktop, mobile), Cowork | The [shmem connector](../claude-app/) | Model-dependent: what the model saves |
+| Claude Code without shmem installed | `claude mcp add --transport http shmem https://shmem.secondmoment.ai/mcp` (OAuth) | Model-dependent |
+| ChatGPT | Developer Mode → add an MCP server with the URL | Model-dependent |
 
-Full hook support — conversations captured automatically.
+On a machine where shmem is installed and signed in, a claude.ai shmem connector is turned off in Claude Code automatically, since local shmem covers the same account. See [The Claude app](../claude-app/#on-a-computer-with-shmem-installed).
 
-`.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "shmem": {
-      "type": "streamable-http",
-      "url": "https://shmem.example.com/mcp",
-      "headers": {
-        "Authorization": "Bearer sk-your-token"
-      }
-    }
-  }
-}
-```
-
-`.claude/settings.json` needs hook entries for `UserPromptSubmit` and `Stop` that call `shmem hook user-message` and `shmem hook response` respectively. `shmem install` writes these at the user level for you (and the hooks automatically push to your configured remote, if any).
-
-#### Gemini CLI
-
-`~/.gemini/settings.json`:
-
-```json
-{
-  "mcpServers": {
-    "shmem": {
-      "httpUrl": "https://shmem.example.com/mcp",
-      "headers": { "Authorization": "Bearer sk-your-token" }
-    }
-  },
-  "hooks": {
-    "BeforeAgent": [{ "command": "shmem hook user-message" }],
-    "AfterAgent":  [{ "command": "shmem hook gemini-response" }]
-  }
-}
-```
-
-#### Claude Desktop
-
-Supports remote MCP servers natively via streamable-http. Go to **Settings → Connectors** and add a remote MCP server with your server URL and bearer token. (Remote servers must be added through the Settings UI, not `claude_desktop_config.json`.)
-
-Claude Desktop has no hooks, so capture relies on the model following a system-prompt instruction:
+Without hooks, capture relies on the model saving what matters. The hosted server's instructions ask it to; for a client that ignores server instructions, add something like this to its system prompt:
 
 ```
 When the user shares important decisions, preferences, or context that would be
@@ -421,24 +448,11 @@ call, never several packed into one paragraph. Use ask_memory at the start of
 conversations to check for relevant context.
 ```
 
-#### ChatGPT
-
-Supports MCP servers in Developer Mode (Pro, Plus, Team plans). Settings → Developer Mode → add an MCP server with the remote URL and bearer token. Like Claude Desktop: no hooks, capture relies on the model.
-
-### Client comparison
-
-| Client | MCP transport | Hooks | Capture |
-|--------|---------------|-------|---------|
-| Claude Code | streamable-http | UserPromptSubmit + Stop | Guaranteed (every message) |
-| Gemini CLI | streamable-http | BeforeAgent + AfterAgent | Guaranteed (every message) |
-| Claude Desktop | streamable-http (via Connectors) | None | Model-dependent (prompt) |
-| ChatGPT | streamable-http | None | Model-dependent (prompt) |
-
 ---
 
 ## Team setup (self-hosted)
 
-For teams that want to run their own shmem server. Each developer gets a bearer token, the server stamps every memory with the authenticated caller.
+For teams that want to run their own shmem server. Each developer signs in to it, and the server stamps every memory with the authenticated caller. With an identity provider configured (`SHMEM_OAUTH_ISSUER`, see [Reference](../reference/)), developers sign in with `shmem login --remote`, like the hosted server; without one, the operator issues each developer a token from `keys.json`.
 
 ### 1. Deploy the server
 
@@ -454,9 +468,9 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export SHMEM_PROJECT=team-backend
 ```
 
-### 2. Create API keys
+### 2. Create API keys (servers without sign-in)
 
-`keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`):
+With an identity provider configured, skip this step. Otherwise, `keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`):
 
 ```json
 {
@@ -470,23 +484,16 @@ export SHMEM_PROJECT=team-backend
 
 Each key maps to a user identity. The server extracts identity from the auth token — callers cannot impersonate each other. Same user can have multiple tokens (one per client), all pointing to the same root. Different users get fully isolated databases.
 
-### 3. Configure each developer's client
+### 3. Sign in each developer's machine
 
-Each developer points their MCP client at the shared server. In `.mcp.json`:
+Each developer installs shmem and signs in to the shared server:
 
-```json
-{
-  "mcpServers": {
-    "shmem": {
-      "type": "streamable-http",
-      "url": "http://your-server:8705/mcp",
-      "headers": { "Authorization": "Bearer sk-alice-abc123" }
-    }
-  }
-}
+```bash
+shmem login --remote https://shmem.example.com/mcp                     # with sign-in
+shmem login --remote https://shmem.example.com/mcp --token sk-alice-abc123   # with a keys.json token
 ```
 
-Hooks still run locally and save to the remote server via the MCP connection. Each developer's conversations are stamped with their identity.
+Hooks still run locally, and what they save syncs to the server. Each developer's conversations are stamped with their identity. To point every machine at the server without typing `--remote`, set `SHMEM_LOGIN_SERVER` in the environment your installer provides.
 
 ### 4. Query across the team
 

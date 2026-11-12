@@ -1,8 +1,8 @@
 # Request hosted access
 
-> **New to shmem? [Start local first.](../get-started/)** A local install sets up capture and imports your existing history, so your agent remembers your work right away — that's the fastest way to see what shmem does. Go hosted once you want to share memory with a team, use it across machines, or run somewhere you can't install a binary. ([Why?](../hosted/))
+> **New to shmem? [Start local first.](../get-started/)** A local install sets up capture and imports your existing history, so your agent remembers your work right away — that's the fastest way to see what shmem does. Sign in to an account once you want your memory on other machines, in the Claude app, or shared with a team. ([Why?](../hosted/))
 
-Hosted shmem gives your agent long-term memory through a single MCP URL — no binary, no API key, nothing to run. We run the server and cover the LLM cost. Access is approved manually while the service is in its early period, so requests go through a short form.
+Hosted shmem gives your memory an account: sign in from each machine with `shmem login`, and from the Claude app with the shmem connector, and they all share the same memory. We run the server and cover the LLM cost of answers it synthesizes. Access is invite-only while the service is in its early period, so requests go through a short form.
 
 [**Open the access request form →**](https://tally.so/r/1AgOvb)
 
@@ -10,16 +10,15 @@ Hosted shmem gives your agent long-term memory through a single MCP URL — no b
 
 1. **You submit the form** — a couple of sentences on your use case and team size.
 2. **We review and approve** — usually within a day. Access is manual for now so we can keep the experience tight while the service is young.
-3. **You get an email** with your MCP URL and a bearer token, plus a one-paragraph getting-started note.
-4. **You paste one line into your agent** and it can remember across sessions:
+3. **You sign in with the email you requested access with.** There's no token to copy: on each machine with shmem installed, run
 
    ```bash
-   claude mcp add --transport http shmem \
-     https://shmem.secondmoment.ai/mcp \
-     --header "Authorization: Bearer <your-token>"
+   shmem login
    ```
 
-No binary install, no API key of your own, no config file. See [Hosted shmem](../hosted/) for what the service does, what it stores, and how team sharing works.
+   and finish in the browser. In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` under **Settings → Connectors** ([details](../claude-app/)).
+
+See [Hosted shmem](../hosted/) for what the service does, what it stores, and how team sharing works.
 
 ## Want to keep everything on your own machine?
 
