@@ -53,5 +53,8 @@ var SpawnSync = func(upload bool) error {
 	if err := c.Start(); err != nil {
 		return err
 	}
-	return c.Process.Release()
+	// Reap it when it exits, so a long-lived MCP server doesn't collect
+	// finished syncs as zombies.
+	go func() { _ = c.Wait() }()
+	return nil
 }
