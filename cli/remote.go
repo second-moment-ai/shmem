@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // `shmem remote` subcommands manage ~/.shmem/remotes.json — the list
@@ -92,15 +94,18 @@ Example:
 }
 
 func newRemoteSetTokenCmd() *cobra.Command {
-	return &cobra.Command{
+	var switchAccount bool
+	cmd := &cobra.Command{
 		Use:   "set-token <name> [token]",
 		Short: "Replace a remote's bearer token",
 		Long: `Replace the bearer token of an existing remote, keeping its URL and
 whether it is the default. Pass the token as an argument, or omit it (or
 pass -) to read it from stdin, which keeps it out of the process list.
 
-A remote signed in with ` + "`shmem login`" + ` ends that session and uses the
-new token from then on.
+The server checks the new token first: one it rejects changes nothing, and
+one for a different account than this store syncs as is refused unless
+--switch-account says to move the store to that account. A remote signed in
+with ` + "`shmem login`" + ` ends that session and uses the new token from then on.
 
 Apps that give each session a short-lived key install every new key this
 way:
@@ -108,7 +113,6 @@ way:
   echo "$SESSION_KEY" | shmem remote set-token origin`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
 			token := "-"
 			if len(args) == 2 {
 				token = args[1]
@@ -120,15 +124,61 @@ way:
 				}
 				token = t
 			}
-			prev, err := remotes.SetToken(name, token)
-			if err != nil {
-				return err
-			}
-			endSession(cmd.Context(), prev)
-			fmt.Fprintf(cmd.OutOrStdout(), "Updated the token for remote %q.\n", name)
-			return nil
+			return runSetToken(cmd.Context(), cmd.OutOrStdout(), args[0], token, switchAccount)
 		},
 	}
+	cmd.Flags().BoolVar(&switchAccount, "switch-account", false, "Accept a token for a different account than this store syncs as")
+	return cmd
+}
+
+// runSetToken checks token against the remote's server, then installs
+// it. Like login, it won't silently move a store to another account:
+// that would upload the old account's pending writes to the new one and
+// resume pulls at the old account's cursors.
+func runSetToken(ctx context.Context, out io.Writer, name, token string, switchAccount bool) error {
+	if token == "" {
+		return fmt.Errorf("%w: token is required", remotes.ErrInvalidToken)
+	}
+	store, err := remotes.Load()
+	if err != nil {
+		return err
+	}
+	current, ok := store.Get(name)
+	if !ok {
+		return fmt.Errorf("%w: %q", remotes.ErrNotFound, name)
+	}
+	prevAccount := shsync.CachedAccount(name)
+	account, err := callToolOn(ctx, remotes.Remote{Name: name, URL: current.URL, Token: token}, "whoami", map[string]any{})
+	switch {
+	case err != nil && isUnknownToolErr(err):
+		account = ""
+	case err != nil:
+		return fmt.Errorf("%s rejected the new token: %v\nNothing changed", current.URL, err)
+	}
+	account = strings.TrimSpace(account)
+	switching := prevAccount != "" && account != "" && account != prevAccount
+	if switching && !switchAccount {
+		return fmt.Errorf("not switched: the new token is for %s, but this store syncs as %s.\nTo move this store to %s anyway: shmem remote set-token %s --switch-account", account, prevAccount, account, name)
+	}
+
+	prev, err := remotes.SetToken(name, token)
+	if err != nil {
+		return err
+	}
+	endSession(ctx, prev)
+	if switching {
+		fmt.Fprintf(os.Stderr, "note: this store synced as %s; it now syncs as %s.\n", prevAccount, account)
+		if err := shsync.ResetAccountState(name, account); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: resetting sync state: %v\n", err)
+		}
+	}
+	if name == store.Default {
+		// Hooks stamp owner_user from the cached account of the default
+		// remote.
+		cacheAccountIdentity(account)
+	}
+	fmt.Fprintf(out, "Updated the token for remote %q.\n", name)
+	return nil
 }
 
 // readToken reads a bearer token from stdin.

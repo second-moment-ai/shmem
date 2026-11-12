@@ -42,8 +42,9 @@ type Options struct {
 	BearerProvider bearerauth.Provider
 	// Routes adds HTTP endpoints beside MCP (pattern → handler), each
 	// enforcing its own auth. It is called once at startup with the
-	// account database, or nil when neither OIDC nor a bearer provider
-	// is configured.
+	// account database, which is nil when neither OIDC nor a bearer
+	// provider is configured, or when auth.db failed to open (the server
+	// logs why). Routes must handle nil, by answering 503, say.
 	Routes func(accounts *accountdb.DB) map[string]http.Handler
 }
 

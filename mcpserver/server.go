@@ -208,7 +208,8 @@ var extraRoutes func(accounts *accountdb.DB) map[string]http.Handler
 
 // SetExtraRoutes adds endpoints beside MCP (pattern → handler), each
 // enforcing its own auth. fn is called once, with the account database
-// when one is open (OIDC or a bearer provider is configured), else nil.
+// when one is open (OIDC or a bearer provider is configured and auth.db
+// opened), else nil, which fn must handle.
 // Call before NewHTTPHandler.
 func SetExtraRoutes(fn func(accounts *accountdb.DB) map[string]http.Handler) {
 	extraRoutes = fn
