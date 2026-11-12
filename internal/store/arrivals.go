@@ -58,8 +58,26 @@ func migrateFactArrivals(db *sql.DB) error {
 			DELETE FROM fact_arrivals WHERE rid = old.rowid;
 		END`,
 		`CREATE TABLE IF NOT EXISTS fact_arrivals_epoch (epoch TEXT NOT NULL)`,
-		`INSERT INTO fact_arrivals_epoch(epoch) SELECT lower(hex(randomblob(16)))
-			WHERE NOT EXISTS (SELECT 1 FROM fact_arrivals_epoch)`,
+	}
+	// An INSERT takes the write lock even when it adds no row, and a
+	// deferred transaction that upgrades from a read lock gets SQLITE_BUSY
+	// at once, without waiting out busy_timeout, when another process is
+	// opening the same store. So write the epoch only when it is missing:
+	// every open after the first then stays read-only here.
+	var hasEpoch int
+	if err := tx.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals_epoch'`,
+	).Scan(&hasEpoch); err != nil {
+		return fmt.Errorf("migrate fact_arrivals: probe epoch: %w", err)
+	}
+	if hasEpoch == 1 {
+		if err := tx.QueryRow(`SELECT count(*) FROM fact_arrivals_epoch`).Scan(&hasEpoch); err != nil {
+			return fmt.Errorf("migrate fact_arrivals: probe epoch: %w", err)
+		}
+	}
+	if hasEpoch == 0 {
+		stmts = append(stmts, `INSERT INTO fact_arrivals_epoch(epoch) SELECT lower(hex(randomblob(16)))
+			WHERE NOT EXISTS (SELECT 1 FROM fact_arrivals_epoch)`)
 	}
 	if existed == 0 {
 		stmts = append(stmts, `INSERT INTO fact_arrivals(rid) SELECT rowid FROM facts ORDER BY rowid`)
