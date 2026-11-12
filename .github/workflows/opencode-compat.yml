@@ -19,7 +19,15 @@ on:
     paths:
       - 'packages/shmem-opencode/**'
       - 'scripts/opencode-compat/**'
+      # How install finds and wires OpenCode, and the hook it runs.
       - 'cli/init_opencode.go'
+      - 'cli/agent_dirs.go'
+      - 'cli/install.go'
+      - 'cli/install_run.go'
+      - 'cli/install_mcp.go'
+      - 'cli/custom_root.go'
+      - 'cli/hook.go'
+      - 'cmd/shmem/main.go'
       - '.github/workflows/opencode-compat.yml'
   workflow_dispatch:
 

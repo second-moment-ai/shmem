@@ -42,15 +42,21 @@ echo "OpenCode $("$OPENCODE" --version), shmem $(shmem --version | awk '{print $
 
 SHMEM_ROOT="$ROOT" shmem install --no-import --for opencode >/dev/null
 
-# Load the plugin from this checkout instead of npm, and add the fake model.
+# Serve the plugin from this checkout instead of npm: repoint the entry
+# install wrote at a copy of the package, as npm would publish it, so OpenCode
+# still loads the plugin through that entry. Then add the fake model.
 CFG="$XDG_CONFIG_HOME/opencode"
-mkdir -p "$CFG/plugin"
-cp "$REPO/packages/shmem-opencode/index.ts" "$CFG/plugin/shmem-opencode.ts"
-python3 - "$CFG/opencode.json" "$PORT" <<'PY'
+PKG="$W/shmem-opencode"
+mkdir -p "$PKG"
+cp "$REPO/packages/shmem-opencode/package.json" "$REPO/packages/shmem-opencode/index.ts" "$PKG/"
+python3 - "$CFG/opencode.json" "$PORT" "$PKG" <<'PY'
 import json, sys
-path, port = sys.argv[1], sys.argv[2]
+path, port, pkg = sys.argv[1:]
 cfg = json.load(open(path))
-cfg["plugin"] = [p for p in cfg.get("plugin", []) if p != "shmem-opencode"]
+plugins = cfg.get("plugin", [])
+if "shmem-opencode" not in plugins:
+    sys.exit(f"FAIL: shmem install didn't add the shmem-opencode plugin entry: {plugins}")
+cfg["plugin"] = [f"file://{pkg}" if p == "shmem-opencode" else p for p in plugins]
 cfg["provider"] = {"fake": {
     "npm": "@ai-sdk/openai-compatible",
     "name": "Fake",
