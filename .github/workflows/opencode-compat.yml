@@ -51,6 +51,10 @@ jobs:
           node-version: '22'
           package-manager-cache: false
 
+      # cmd/shmem embeds the generated docs site.
+      - name: Generate docs
+        run: go run docs/generate.go
+
       - name: Build shmem
         run: |
           go build -o bin/shmem ./cmd/shmem
