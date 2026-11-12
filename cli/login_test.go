@@ -614,3 +614,15 @@ func TestLogout_ServerEndsSession(t *testing.T) {
 		t.Errorf("%d live sessions; the CLI revoked the token although the server ended the session", n)
 	}
 }
+
+// login takes the global -v.
+func TestLogin_VerboseShorthand(t *testing.T) {
+	root := NewRootCmd("test")
+	cmd, _, err := root.Find([]string{"login"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.ParseFlags([]string{"-v"}); err != nil {
+		t.Fatalf("login -v: %v", err)
+	}
+}

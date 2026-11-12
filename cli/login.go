@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -40,8 +41,37 @@ var loginBrowserless = defaultBrowserless
 
 func defaultBrowserless() (bool, string) { return login.Browserless(os.Getenv, runtime.GOOS) }
 
-// loginInput is where a pasted sign-in code is read from.
+// loginInput is where a pasted sign-in code, and a yes or no typed at
+// a question, are read from.
 var loginInput io.Reader = os.Stdin
+
+// inputLines is login's one reader of loginInput. The pasted code and a
+// yes/no answer read the same lines, so a reader left waiting for a
+// code after the browser finished can't swallow the answer. The
+// channel closes when input ends.
+func inputLines() <-chan string {
+	inputReader.mu.Lock()
+	defer inputReader.mu.Unlock()
+	if inputReader.ch == nil || inputReader.r != loginInput {
+		r, ch := loginInput, make(chan string)
+		go func() {
+			defer close(ch)
+			sc := bufio.NewScanner(r)
+			sc.Buffer(make([]byte, 0, 4096), 64*1024)
+			for sc.Scan() {
+				ch <- sc.Text()
+			}
+		}()
+		inputReader.r, inputReader.ch = r, ch
+	}
+	return inputReader.ch
+}
+
+var inputReader struct {
+	mu sync.Mutex
+	r  io.Reader
+	ch chan string
+}
 
 // loginLinkPrinted hears the sign-in link printed for a browser on
 // another machine; tests play that browser.
@@ -103,6 +133,9 @@ the local port, e.g. for an SSH tunnel.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
+			// The global --verbose (-v) shows the upload and download
+			// statistics.
+			o.Verbose = globalFlags.Verbose
 			return runLogin(ctx, o)
 		},
 	}
@@ -112,7 +145,6 @@ the local port, e.g. for an SSH tunnel.`,
 	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
 	cmd.Flags().BoolVar(&o.NoBrowser, "no-browser", false, "Don't open a browser: print the link, and paste back the code it shows")
 	cmd.Flags().IntVar(&o.Port, "port", 0, "Local port for the browser's sign-in redirect (default: any free port)")
-	cmd.Flags().BoolVar(&o.Verbose, "verbose", false, "Show upload and download statistics")
 	return cmd
 }
 
@@ -225,7 +257,9 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 				"That's expected: copy the full address from the address bar and paste it here.\n", a.RedirectHost())
 		}
 		loginLinkPrinted(a.URL)
-		go readPasted(a, a.Mode == login.ModeCode)
+		stop := make(chan struct{})
+		defer close(stop)
+		go readPasted(a, a.Mode == login.ModeCode, stop)
 	}
 	g, err := a.Wait(ctx)
 	var denied *login.DeniedError
@@ -236,28 +270,32 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 }
 
 // readPasted reads pasted codes or addresses into a until one is
-// accepted, input ends, or a finishes. With only a code to wait for,
-// input ending abandons the sign-in.
-func readPasted(a *login.Attempt, codeOnly bool) {
+// accepted, input ends, or stop closes (the sign-in finished another
+// way), leaving later lines to whatever asks next. With only a code to
+// wait for, input ending abandons the sign-in.
+func readPasted(a *login.Attempt, codeOnly bool, stop <-chan struct{}) {
 	prompt := "Address: "
 	if codeOnly {
 		prompt = "Code: "
 	}
-	sc := bufio.NewScanner(loginInput)
-	sc.Buffer(make([]byte, 0, 4096), 64*1024)
+	lines := inputLines()
 	for {
 		fmt.Print(prompt)
-		if !sc.Scan() {
+		var text string
+		var ok bool
+		select {
+		case <-stop:
+			return
+		case text, ok = <-lines:
+		}
+		if !ok {
 			if codeOnly && !a.Done() {
 				fmt.Println()
 				a.Close()
 			}
 			return
 		}
-		if a.Done() {
-			return
-		}
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(text)
 		if line == "" {
 			continue
 		}
@@ -462,16 +500,11 @@ func confirmOnTerminal(ctx context.Context, q *loginflow.Question) bool {
 		return false
 	}
 	fmt.Printf("\n%s\n%s [y/N]: ", q.Text, q.Prompt)
-	answer := make(chan string, 1)
-	go func() {
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		answer <- line
-	}()
 	select {
 	case <-ctx.Done():
 		fmt.Println()
 		return false
-	case line := <-answer:
+	case line := <-inputLines():
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
 	}
 }
