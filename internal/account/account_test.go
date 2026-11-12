@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/login"
 )
 
 // env points shmem and Claude Code at fresh temp dirs and returns
@@ -19,6 +21,9 @@ func env(t *testing.T) (string, string) {
 	t.Setenv("SHMEM_ROOT", root)
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
 	t.Setenv("HOME", t.TempDir())
+	prev := login.DefaultServer
+	login.DefaultServer = "https://shmem.example.com/mcp"
+	t.Cleanup(func() { login.DefaultServer = prev })
 	return root, claude
 }
 
@@ -119,7 +124,8 @@ func TestShmemConnectorsCachesAndNotices(t *testing.T) {
 }
 
 func TestDisableAndRestoreKeepOtherSettings(t *testing.T) {
-	_, claude := env(t)
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
 	listConnectors(t, claude, "claude.ai shmem", "claude.ai Slack")
 	settingsPath := filepath.Join(claude, "settings.json")
 	put(t, settingsPath, `{
@@ -160,7 +166,8 @@ func TestDisableAndRestoreKeepOtherSettings(t *testing.T) {
 }
 
 func TestRestoreLeavesUserWrittenRule(t *testing.T) {
-	_, claude := env(t)
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
 	listConnectors(t, claude, "claude.ai shmem")
 	// The user denied the connector themselves before shmem ever did.
 	put(t, filepath.Join(claude, "settings.json"), `{"permissions":{"deny":["mcp__claude_ai_shmem__*"]}}`)
@@ -176,7 +183,8 @@ func TestRestoreLeavesUserWrittenRule(t *testing.T) {
 }
 
 func TestDisableRespectsUserRemoval(t *testing.T) {
-	_, claude := env(t)
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
 	listConnectors(t, claude, "claude.ai shmem")
 	if err := DisableConnectors(); err != nil {
 		t.Fatal(err)
@@ -192,7 +200,8 @@ func TestDisableRespectsUserRemoval(t *testing.T) {
 }
 
 func TestDisableRefusesUnparseableSettings(t *testing.T) {
-	_, claude := env(t)
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
 	listConnectors(t, claude, "claude.ai shmem")
 	path := filepath.Join(claude, "settings.json")
 	put(t, path, `{not json`)
@@ -205,7 +214,8 @@ func TestDisableRefusesUnparseableSettings(t *testing.T) {
 }
 
 func TestDisableFollowsSymlinkedSettings(t *testing.T) {
-	_, claude := env(t)
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
 	listConnectors(t, claude, "claude.ai shmem")
 	target := filepath.Join(t.TempDir(), "settings.json")
 	put(t, target, `{}`)
@@ -252,6 +262,30 @@ func TestSyncConnectorsFollowsSignIn(t *testing.T) {
 	}
 	if got := denyOf(t, claude); len(got) != 0 {
 		t.Fatalf("not signed in: deny = %v", got)
+	}
+}
+
+// A machine signed in to another server leaves the connector on: it
+// reaches a different account.
+func TestConnectorStaysOnForAnotherServer(t *testing.T) {
+	root, claude := env(t)
+	listConnectors(t, claude, "claude.ai shmem")
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(root, "remotes.json"), strings.ReplaceAll(signedIn, "shmem.example.com", "memory.corp.example"))
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); len(got) != 0 {
+		t.Fatalf("connector denied for another server: %v", got)
+	}
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); len(got) != 0 {
+		t.Fatalf("DisableConnectors denied it for another server: %v", got)
 	}
 }
 

@@ -153,16 +153,21 @@ const signInReminderEvery = time.Hour
 // signInReminderEvery: this machine's sign-in has ended, or it was
 // never signed in while the user has an account through the Claude app.
 func signInReminder(cwd, agent string) string {
-	signIn := signInHow(agent, cwd)
-	msg := signedOutNotice(signIn)
-	if msg == "" {
-		msg = claudeAppNotice(signIn)
-	}
-	if msg == "" {
-		return ""
-	}
+	// The stamp first: on most prompts nothing is due, and working out
+	// how the agent can sign in reads agent config.
 	stamp := filepath.Join(projects.GetShmemRoot(), ".signed-out-notice")
 	if fi, err := os.Stat(stamp); err == nil && time.Since(fi.ModTime()) < signInReminderEvery {
+		return ""
+	}
+	notice := signedOutNotice
+	if signedOutNotice("") == "" {
+		if account.NotSignedInNag() == "" {
+			return ""
+		}
+		notice = claudeAppNotice
+	}
+	msg := notice(signInHow(agent, cwd))
+	if msg == "" {
 		return ""
 	}
 	_ = os.WriteFile(stamp, nil, 0o600)

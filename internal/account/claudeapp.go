@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 )
@@ -160,6 +161,9 @@ func loadAppState() addedRules {
 // before and the user has since removed stays removed: they turned the
 // connector back on. It changes nothing when no connector is listed.
 func DisableConnectors() error {
+	if !coversConnector() {
+		return nil
+	}
 	names := ShmemConnectors()
 	if len(names) == 0 {
 		return nil
@@ -183,6 +187,7 @@ func DisableConnectors() error {
 		return err
 	}
 	deny := denyList(settings)
+	recorded := len(added.Rules)
 	changed := false
 	for _, name := range names {
 		rule := DenyRule(name)
@@ -204,7 +209,14 @@ func DisableConnectors() error {
 	if err := writeJSON(addedRulesPath(), added); err != nil {
 		return err
 	}
-	return writeSettings(path, settings)
+	if err := writeSettings(path, settings); err != nil {
+		// Unrecord the rules just added, or they would read as removed
+		// by the user and never be written again.
+		added.Rules = added.Rules[:recorded]
+		_ = writeJSON(addedRulesPath(), added)
+		return err
+	}
+	return nil
 }
 
 // RestoreConnectors removes the deny rules DisableConnectors wrote,
@@ -244,12 +256,26 @@ func SyncConnectors() error {
 	}
 	r, ok := store.DefaultRemote()
 	switch {
-	case !ok:
-		return RestoreConnectors()
-	case r.SignedOut():
+	case ok && r.SignedOut():
 		return nil
+	case !coversConnector():
+		return RestoreConnectors()
 	}
 	return DisableConnectors()
+}
+
+// coversConnector reports whether this machine is signed in to the
+// server a claude.ai shmem connector reaches, so local shmem covers it.
+// Claude Code doesn't say where a connector points, so that is taken to
+// be the hosted server; a machine signed in anywhere else leaves the
+// connector on, since it reaches a different account.
+func coversConnector() bool {
+	store, err := remotes.Load()
+	if err != nil {
+		return false
+	}
+	r, ok := store.DefaultRemote()
+	return ok && !r.SignedOut() && strings.EqualFold(remotes.Host(r.URL), remotes.Host(login.DefaultServer))
 }
 
 // connectorCheckEvery spaces out the capture hook's connector check.

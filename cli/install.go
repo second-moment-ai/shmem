@@ -52,7 +52,8 @@ func newInstallCmd() *cobra.Command {
 
 It is safe to re-run, and asks only one thing: when you already use
 shmem in the Claude app and this machine isn't signed in, it offers to
-sign it in to the same account (on a terminal; otherwise it says how).
+sign it in to the same account (on a terminal and without --yes;
+otherwise it says how).
 On a signed-in machine it turns Claude Code's claude.ai shmem connector
 off, since local shmem covers the same account. Claude Code's config directory
 honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
@@ -63,11 +64,10 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
   shmem install --provider anthropic  # skip LLM detection`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
-			_ = yes
 			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
 				return fmt.Errorf("unknown provider %q. Choose one of: auto, %s", provider, strings.Join(llm.KnownProviders(), ", "))
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport})
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes})
 		},
 	}
 
@@ -76,8 +76,7 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().StringVar(&hostFlag, "for", "",
 		"Wire only this agent: "+strings.Join(autoInstallableHosts, " | ")+
 			" (cursor, cowork, nanoclaw and openclaw need manual wiring — see the install docs)")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Accepted for compatibility")
-	_ = cmd.Flags().MarkHidden("yes")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Never ask; print the sign-in suggestion instead")
 	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
 	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
 	return cmd

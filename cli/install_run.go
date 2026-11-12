@@ -26,6 +26,7 @@ type installOpts struct {
 	host     string // "" = every detected agent
 	provider string // "" or "auto" = detect
 	noImport bool
+	noPrompt bool // --yes: print the sign-in suggestion rather than ask
 }
 
 // installHost is one agent `shmem install` knows how to wire.
@@ -249,7 +250,7 @@ func runInstall(opts installOpts) error {
 		fmt.Println("  " + cyan("shmem login"))
 		fmt.Println(dim("      to sign in again, so this memory syncs with your account"))
 	case acct.Kind == account.NotSignedIn && acct.ClaudeApp:
-		offerClaudeAppSignIn()
+		offerClaudeAppSignIn(opts.noPrompt)
 	case acct.Kind == account.NotSignedIn:
 		fmt.Println("  " + cyan("shmem login"))
 		fmt.Println(dim("      to use this memory on your other machines or share it with teammates"))
@@ -269,11 +270,11 @@ var installLogin = func(ctx context.Context) error { return runLogin(ctx, "", ""
 // offerClaudeAppSignIn ends install for someone who already uses shmem
 // in the Claude app: this machine's memory belongs in that account, so
 // install asks to sign in right away, or says how when it can't ask.
-func offerClaudeAppSignIn() {
+func offerClaudeAppSignIn(noPrompt bool) {
 	fmt.Println()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if !installConfirmSignIn(ctx) {
+	if noPrompt || !installConfirmSignIn(ctx) {
 		fmt.Println("You use shmem in the Claude app. To sign this machine in to the same account:")
 		fmt.Println("  " + cyan("shmem login"))
 		return

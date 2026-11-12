@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/account"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -26,6 +27,9 @@ func accountSandbox(t *testing.T) string {
 	claude := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
 	t.Setenv("SHMEM_QUIET", "")
+	prev := login.DefaultServer
+	login.DefaultServer = "https://shmem.example.com/mcp"
+	t.Cleanup(func() { login.DefaultServer = prev })
 	return claude
 }
 
@@ -198,6 +202,7 @@ func TestLogin_TurnsConnectorOff(t *testing.T) {
 	realConnectors(t)
 	useClaudeApp(t, claude)
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	login.DefaultServer = base + "/mcp" // the connector reaches this server
 	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false, false); err != nil {
 		t.Fatal(err)
 	}
