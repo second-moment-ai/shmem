@@ -52,10 +52,7 @@ func mergeGeminiHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent
 		hooks = make(map[string]any)
 	}
 
-	agentSuffix := ""
-	if callerAgent != "" {
-		agentSuffix = " --caller-agent " + callerAgent
-	}
+	agentSuffix := hookFlags(callerAgent)
 
 	// Gemini's `timeout` field is in MILLISECONDS (Claude Code and Codex use
 	// seconds — easy to miss). 10000 = 10s, matching Claude's 10s budget.
