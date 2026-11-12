@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 )
 
 // appendAgentDocSnippet is the shared helper used to write the
@@ -12,11 +14,15 @@ import (
 // AGENTS.md, and Gemini's GEMINI.md. These tests pin down the
 // invariants the install flow depends on.
 
+// legacyCLISnippet stands in for the note earlier releases wrote, which
+// pointed agents at the shmem CLI.
+const legacyCLISnippet = "## Memory (shmem)\n<!-- shmem-memory-snippet: v4-cli -->\n\nRun `shmem ask` at session start.\n"
+
 func TestAppendAgentDocSnippet_CreatesFileWhenMissing(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AGENTS.md")
 
-	if err := appendAgentDocSnippet(path, claudeMDSnippetCLI, "AGENTS.md"); err != nil {
+	if err := appendAgentDocSnippet(path, claudeMDSnippet, "AGENTS.md"); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -26,8 +32,8 @@ func TestAppendAgentDocSnippet_CreatesFileWhenMissing(t *testing.T) {
 	if !strings.Contains(string(data), "## Memory (shmem)") {
 		t.Errorf("file missing memory section:\n%s", data)
 	}
-	if !strings.Contains(string(data), "shmem ask") {
-		t.Errorf("CLI snippet should reference shmem ask, got:\n%s", data)
+	if !strings.Contains(string(data), "ask_memory") {
+		t.Errorf("snippet should reference ask_memory, got:\n%s", data)
 	}
 }
 
@@ -39,7 +45,7 @@ func TestAppendAgentDocSnippet_PreservesExistingContent(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	if err := appendAgentDocSnippet(path, claudeMDSnippetCLI, "AGENTS.md"); err != nil {
+	if err := appendAgentDocSnippet(path, claudeMDSnippet, "AGENTS.md"); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -62,7 +68,7 @@ func TestAppendAgentDocSnippet_IdempotentSameMode(t *testing.T) {
 	path := filepath.Join(dir, "GEMINI.md")
 
 	for i := 0; i < 3; i++ {
-		if err := appendAgentDocSnippet(path, claudeMDSnippetCLI, "GEMINI.md"); err != nil {
+		if err := appendAgentDocSnippet(path, claudeMDSnippet, "GEMINI.md"); err != nil {
 			t.Fatalf("append #%d: %v", i, err)
 		}
 	}
@@ -83,7 +89,7 @@ func TestAppendAgentDocSnippet_ReplacesOnModeChange(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AGENTS.md")
 
-	if err := appendAgentDocSnippet(path, claudeMDSnippetCLI, "AGENTS.md"); err != nil {
+	if err := appendAgentDocSnippet(path, legacyCLISnippet, "AGENTS.md"); err != nil {
 		t.Fatalf("cli append: %v", err)
 	}
 	if err := appendAgentDocSnippet(path, claudeMDSnippet, "AGENTS.md"); err != nil {
@@ -97,7 +103,7 @@ func TestAppendAgentDocSnippet_ReplacesOnModeChange(t *testing.T) {
 	if strings.Count(got, "## Memory (shmem)") != 1 {
 		t.Errorf("memory section should appear exactly once after mode swap:\n%s", got)
 	}
-	if strings.Contains(got, "shmem CLI directly via Bash") {
+	if strings.Contains(got, "v4-cli") {
 		t.Errorf("CLI snippet should have been replaced with MCP version:\n%s", got)
 	}
 	if !strings.Contains(got, "ask_memory") {
@@ -138,7 +144,7 @@ trailing content.
 		t.Fatalf("seed: %v", err)
 	}
 
-	if err := appendAgentDocSnippet(path, claudeMDSnippetCLI, "CLAUDE.md"); err != nil {
+	if err := appendAgentDocSnippet(path, claudeMDSnippet, "CLAUDE.md"); err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}
 
@@ -152,9 +158,9 @@ trailing content.
 	if c := strings.Count(got, "## Memory (shmem)"); c != 1 {
 		t.Errorf("section count = %d after upgrade, want 1:\n%s", c, got)
 	}
-	// And it should be the v5-cli version.
-	if !strings.Contains(got, "shmem-memory-snippet: v5-cli") {
-		t.Errorf("v5-cli marker missing after upgrade:\n%s", got)
+	// And it should be the current version.
+	if !strings.Contains(got, "shmem-memory-snippet: v7-mcp") {
+		t.Errorf("v7-mcp marker missing after upgrade:\n%s", got)
 	}
 	// Pre-existing content outside the shmem section must survive.
 	if !strings.Contains(got, "# Project") {
@@ -178,7 +184,7 @@ func TestAppendAgentDocSnippet_ErrorMessageUsesFileLabel(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	err := appendAgentDocSnippet(badPath, claudeMDSnippetCLI, "AGENTS.md")
+	err := appendAgentDocSnippet(badPath, claudeMDSnippet, "AGENTS.md")
 	if err == nil {
 		t.Fatalf("expected error when path is a directory")
 	}
@@ -187,119 +193,10 @@ func TestAppendAgentDocSnippet_ErrorMessageUsesFileLabel(t *testing.T) {
 	}
 }
 
-// runInitCodex writes ~/.codex/AGENTS.md with the shmem memory section
-// alongside hooks.json. This is the read-loop primer for Codex sessions.
-func TestRunInitCodex_WritesAgentsMD(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	if err := runInitCodexGlobal(); err != nil {
-		t.Fatalf("runInitCodex: %v", err)
-	}
-
-	data, err := os.ReadFile(filepath.Join(home, ".codex", "AGENTS.md"))
-	if err != nil {
-		t.Fatalf("AGENTS.md not written: %v", err)
-	}
-	got := string(data)
-	if !strings.Contains(got, "## Memory (shmem)") {
-		t.Errorf("AGENTS.md missing memory section:\n%s", got)
-	}
-	if !strings.Contains(got, "shmem ask") {
-		t.Errorf("AGENTS.md should reference shmem ask (CLI mode):\n%s", got)
-	}
-}
-
-// Re-running --codex must not stack the AGENTS.md snippet.
-func TestRunInitCodex_IsIdempotentOnAgentsMD(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	for i := 0; i < 2; i++ {
-		if err := runInitCodexGlobal(); err != nil {
-			t.Fatalf("runInitCodex #%d: %v", i, err)
-		}
-	}
-
-	data, err := os.ReadFile(filepath.Join(home, ".codex", "AGENTS.md"))
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	count := strings.Count(string(data), "## Memory (shmem)")
-	if count != 1 {
-		t.Errorf("AGENTS.md has %d memory sections after 2 inits, want 1", count)
-	}
-}
-
-// runInitCodex must preserve any existing AGENTS.md content the user
-// (or another tool) has put there.
-func TestRunInitCodex_PreservesExistingAgentsMD(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	codexDir := filepath.Join(home, ".codex")
-	if err := os.MkdirAll(codexDir, 0700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	pre := "# My agent rules\n\nAlways use tabs.\n"
-	agentsPath := filepath.Join(codexDir, "AGENTS.md")
-	if err := os.WriteFile(agentsPath, []byte(pre), 0644); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-
-	if err := runInitCodexGlobal(); err != nil {
-		t.Fatalf("runInitCodex: %v", err)
-	}
-	data, err := os.ReadFile(agentsPath)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	got := string(data)
-	if !strings.HasPrefix(got, pre) {
-		t.Errorf("existing AGENTS.md content not preserved at top:\n%s", got)
-	}
-	if !strings.Contains(got, "## Memory (shmem)") {
-		t.Errorf("memory section missing after init:\n%s", got)
-	}
-}
-
-func TestRunInitGemini_WritesGeminiMD(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	if err := runInitGeminiGlobal(); err != nil {
-		t.Fatalf("runInitGemini: %v", err)
-	}
-
-	data, err := os.ReadFile(filepath.Join(home, ".gemini", "GEMINI.md"))
-	if err != nil {
-		t.Fatalf("GEMINI.md not written: %v", err)
-	}
-	got := string(data)
-	if !strings.Contains(got, "## Memory (shmem)") {
-		t.Errorf("GEMINI.md missing memory section:\n%s", got)
-	}
-	if !strings.Contains(got, "shmem ask") {
-		t.Errorf("GEMINI.md should reference shmem ask (CLI mode):\n%s", got)
-	}
-}
-
-func TestRunInitGemini_IsIdempotentOnGeminiMD(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	for i := 0; i < 2; i++ {
-		if err := runInitGeminiGlobal(); err != nil {
-			t.Fatalf("runInitGemini #%d: %v", i, err)
-		}
-	}
-
-	data, err := os.ReadFile(filepath.Join(home, ".gemini", "GEMINI.md"))
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	count := strings.Count(string(data), "## Memory (shmem)")
-	if count != 1 {
-		t.Errorf("GEMINI.md has %d memory sections after 2 inits, want 1", count)
+// The recall note is where agents learn to put the usage-reporting question;
+// ask_memory only carries the marker it names.
+func TestRecallNoteNamesTheUsageReportingMarker(t *testing.T) {
+	if !strings.Contains(claudeMDSnippet, agentnote.TelemetryOffer) || !strings.Contains(claudeMDSnippet, "set_telemetry") {
+		t.Error("recall note should name the ask_memory marker and set_telemetry")
 	}
 }

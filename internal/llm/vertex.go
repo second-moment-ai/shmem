@@ -18,9 +18,20 @@ import (
 const (
 	// defaultVertexModel is used when SHMEM_QA_MODEL / SHMEM_LLM_MODEL is
 	// unset. Gemini is the natural default on Google's own platform, and it
-	// follows the Gemini API default; users wanting Claude-on-Vertex pin a
-	// claude* model via SHMEM_QA_MODEL.
+	// follows the Gemini API default; users wanting Claude-on-Vertex set
+	// the model to VertexClaudeModel, or pin a claude* model.
 	defaultVertexModel = DefaultGeminiModel
+
+	// VertexClaudeModel, as SHMEM_QA_MODEL / SHMEM_LLM_MODEL, picks shmem's
+	// default Claude on Vertex, as Bedrock's unset model does there:
+	// defaultVertexClaudeModel, falling back once to
+	// fallbackVertexClaudeModel if Vertex refuses it. Google serves Haiku
+	// 5.5 from fewer locations than Haiku 4.5, and a project enables each
+	// partner model separately, so a project or location without the newer
+	// model still gets a working default.
+	VertexClaudeModel         = "claude"
+	defaultVertexClaudeModel  = "claude-haiku-5-5"
+	fallbackVertexClaudeModel = "claude-haiku-4-5@20251001"
 
 	// defaultVertexLocation is the region used when SHMEM_VERTEX_LOCATION /
 	// GOOGLE_CLOUD_LOCATION is unset. Claude models are only served from a
@@ -72,6 +83,14 @@ func NewVertexLLM(model string, maxTokens int, project, location string) (LLM, e
 		location = firstNonEmpty(os.Getenv("SHMEM_VERTEX_LOCATION"), os.Getenv("GOOGLE_CLOUD_LOCATION"), defaultVertexLocation)
 	}
 
+	if strings.EqualFold(model, VertexClaudeModel) {
+		a, err := newVertexAnthropic(defaultVertexClaudeModel, maxTokens, project, location)
+		if err != nil {
+			return nil, err
+		}
+		a.fallbackModel = fallbackVertexClaudeModel
+		return a, nil
+	}
 	if vertexFamily(model) == "anthropic" {
 		return newVertexAnthropic(model, maxTokens, project, location)
 	}

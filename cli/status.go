@@ -104,14 +104,15 @@ func runStatus(version string, probe bool) error {
 		lastFact := getLastFactTime(memDB)
 		if !lastFact.IsZero() {
 			ago := time.Since(lastFact)
-			fmt.Printf("Last:    %s (%s ago)\n", lastFact.Format("2006-01-02 15:04"), formatDuration(ago))
+			fmt.Printf("Last:    %s (%s ago)\n", lastFact.Local().Format("2006-01-02 15:04"), formatDuration(ago))
 		}
 	}
 
-	// WAW metrics
+	// Weekly use (WAW): weeks in which memory was read, by ask or search.
+	// Capture and imports don't count, so a fresh install reads none.
 	activeWeeks, err := memDB.Store.ActiveWeeks(4)
 	if err == nil {
-		fmt.Printf("WAW:     %d/4 active weeks (last 28 days)\n", activeWeeks)
+		fmt.Printf("Used:    %s\n", usageLine(activeWeeks))
 	}
 
 	// QA LLM provider + model.
@@ -261,7 +262,7 @@ func checkQAProvider(provider string) string {
 		if os.Getenv("SHMEM_ANTHROPIC_KEY") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
 			return "API key configured"
 		}
-		return "NO API KEY — run 'shmem init' or add ANTHROPIC_API_KEY to ~/.shmem/.env"
+		return "NO API KEY — run 'shmem install' or add ANTHROPIC_API_KEY to ~/.shmem/.env"
 	case "openai":
 		if os.Getenv("SHMEM_OPENAI_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
 			return "API key configured"
@@ -404,6 +405,17 @@ func hasClaudeJSONShmemMCP(cwd string) bool {
 		}
 	}
 	return false
+}
+
+// usageLine describes how many of the last 4 weeks had an ask or search.
+// ActiveWeeks counts calendar weeks over 28 days, which can touch 5 of
+// them, so 4 is the most it reports.
+func usageLine(activeWeeks int) string {
+	activeWeeks = min(activeWeeks, 4)
+	if activeWeeks == 0 {
+		return "no asks or searches in the last 4 weeks"
+	}
+	return fmt.Sprintf("asked or searched in %d of the last 4 weeks", activeWeeks)
 }
 
 func getLastFactTime(memDB *db.MemoryDB) time.Time {

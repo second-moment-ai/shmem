@@ -26,27 +26,21 @@ shmem install
 
 LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`); and only when none of those exists and no hosted remote is configured, a running Ollama with a model pulled, with a warning that local answers are slower and weaker. The choice is written to `~/.shmem/.env`. With none, install prints how to add one and exits 0 — capture works without an LLM.
 
+Agent-CLI providers inherit the parent command's network restrictions. When `CODEX_SANDBOX_NETWORK_DISABLED=1`, install warns that they may not answer in that Codex command sandbox. Calls still run, because Codex also sets the marker for allowlisted sandboxes that do reach the network, and a failure that looks like a cut-off network gets this explanation. Run `shmem ask` from a regular terminal outside the session, or configure an API provider in an environment with network access; adding a key does not bypass the sandbox. Merely running inside an agent session does not imply that networking is disabled.
+
 Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Codex), `GEMINI_CLI_HOME` (Gemini CLI), and `XDG_CONFIG_HOME` (OpenCode); the data root honors `SHMEM_ROOT`.
 
 ### shmem init
 
-Per-repo setup: give the current directory its own project tag and project-level agent config. Not needed to get started — `shmem install` already captures every session.
+Make the current directory a project: writes `.shmem/project`, so memories captured anywhere under it are tagged with that project and `shmem ask --here` scopes to it. Not needed to get started — `shmem install` already captures every session.
 
 ```bash
 cd your-project
-shmem init
+shmem init              # project named after the directory
+shmem init my-app       # or name it
 ```
 
-By default writes hooks and memory rules without an MCP server (CLI mode). Flags:
-
-| Flag | What it does |
-|------|--------------|
-| `--mcp` | Also write `.mcp.json` that spawns a local `shmem-mcp` over stdio. For clients without shell access (Claude Desktop, Cursor). |
-| `--global` | Install hooks at `~/.claude/settings.json` instead of the current project. For multi-directory agents (Cowork). Does not write a `.shmem/project` marker; routing is decided per-directory at hook-call time. Mutually exclusive with `--mcp`. |
-| `--gemini` | Install hooks at `~/.gemini/settings.json` for Gemini CLI. Captures `BeforeAgent` (user prompt) and `AfterAgent` (model response). User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--codex` / `--mcp`. |
-| `--codex` | Install hooks at `~/.codex/hooks.json` for OpenAI Codex CLI and set `[features] hooks = true` in `~/.codex/config.toml`. Captures `UserPromptSubmit`, `PostToolUse`, and `Stop`. User-level install; routing is per-directory via the `.shmem/project` walkup. Mutually exclusive with `--global` / `--gemini` / `--mcp`. |
-
-To wire this client to a remote shmem server, run `shmem remote add origin <url> --token <token>` — the hosted-sync layer activates automatically when a default remote is configured.
+It changes nothing else in the repo; hooks, the memory note and the MCP server are per-user, from `shmem install`, which `init` runs first on a machine where shmem isn't set up. Commit `.shmem/project` so teammates' sessions in the repo share the project.
 
 ### shmem login / shmem logout
 
@@ -575,7 +569,7 @@ Path:    /Users/you/.shmem/projects/my-project
 Facts:   247
 Sources: llm=98, user=142, tool=7
 Last:    2026-02-28 14:30 (5h ago)
-WAW:     3/4 active weeks (last 28 days)
+Used:    asked or searched in 3 of the last 4 weeks
 QA LLM:  anthropic/claude-haiku-5-5 (OK — provider serves this model)
 Config:  /Users/you/.shmem/.env
 
@@ -836,6 +830,7 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
 | `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
 | `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `scan_shares` and the rest) work on your account's sharing workspace on the server; with it off, `share_status`, `share_log`, `share_show`, `discard_nomination` and `unshare_facts` still do, so what was shared can be reviewed and pulled back. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
+| `set_telemetry` | Local server only. Record your answer to whether shmem may send anonymous usage statistics from this machine; your agent asks you once, after an `ask_memory` answer, and calls it only with your explicit answer. See [Telemetry](#telemetry) |
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.
 
@@ -1019,7 +1014,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_LLM_PROVIDER` | Routing/summarization provider: `ollama`, `anthropic`, `bedrock`, `vertex`, `openai`, `gemini`, `openrouter`, `claude-cli`, `codex-cli`, or `mock` | `ollama` |
 | `SHMEM_LLM_MODEL` | Routing model | `qwen2.5:1.5b` (ollama), `claude-haiku-5-5` (anthropic), `gpt-5.6-luna` (openai), `gemini-3.8-flash` (gemini) |
 | `SHMEM_QA_PROVIDER` | Provider for `ask_memory` synthesis. `claude-cli` / `codex-cli` answer through a signed-in Claude Code (`claude -p`, Haiku unless `SHMEM_QA_MODEL` says otherwise) or Codex (`codex exec`) — no API key, but each answer uses the agent plan. If unset, falls back to `SHMEM_LLM_PROVIDER`, then auto-detects from available API keys (anthropic > openai > gemini > openrouter). With none, `ask` adopts what `shmem install` would pick (an agent CLI sign-in, then a configured remote's QA, then a running Ollama) or fails with setup instructions. `shmem install` writes this so the resolved value is visible at the `.env` layer rather than only at runtime. | auto-detect |
-| `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-5-5`, or the `eu.`/`jp.`/`au.`/`global.` prefix) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 5.5 profile for your region; if your AWS account has no access to Haiku 5.5, shmem says so once and uses the Haiku 4.5 profile instead. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
+| `SHMEM_QA_MODEL` | Override model for `ask_memory` synthesis. For `bedrock`, use a **cross-region inference-profile ID** (e.g. `us.anthropic.claude-haiku-5-5`, or the `eu.`/`jp.`/`au.`/`global.` prefix) — current Anthropic models on Bedrock reject their bare foundation-model ID on invoke. Leave unset to default to the Haiku 5.5 profile for your region; if your AWS account has no access to Haiku 5.5, shmem says so once and uses the Haiku 4.5 profile instead. For `vertex`, unset means Gemini (`gemini-3.8-flash`); set it to `claude` for shmem's default Claude, Haiku 5.5, which falls back the same way to Haiku 4.5 when your project or location doesn't serve it. `shmem install` writes `claude` when it finds Claude Code set up for Vertex. Falls back to `SHMEM_LLM_MODEL`, then to the provider's QA default — which for `openai` is `gpt-5.6-terra`, a tier above the `gpt-5.6-luna` routing default (synthesis reasons over up to 150K tokens of context; classification runs short structured prompts). | provider QA default |
 | `SHMEM_SCAN_PROVIDER` | Provider for share scans and distillation (the share-rules evaluation behind nominations, and on a server the background scans it runs for every account with sharing on). If unset, the QA provider. | QA provider |
 | `SHMEM_SCAN_MODEL` | Model for share scans and distillation, e.g. a cheaper model for a server's background scans. If unset, the QA model; when `SHMEM_SCAN_PROVIDER` names a different provider than QA, that provider's default instead. | QA model |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
@@ -1070,6 +1065,8 @@ When set, `shmem hook` subcommands return immediately without writing. `shmem as
 
 **shmem sends no usage data unless you turn it on.** It is off by default, and nothing below happens until you opt in.
 
+shmem asks once. The first `shmem ask` you run in a terminal that answers ends with the question (default no), and your agent asks too: once per machine, after an `ask_memory` answer, it is told to put the question to you and record your explicit answer with the `set_telemetry` tool. Whichever answer comes first is kept, and a no is remembered, so you aren't asked again. Nothing asks during install.
+
 ```bash
 shmem admin telemetry        # show what's on
 shmem admin telemetry on     # opt in — persistent, writes ~/.shmem/telemetry
@@ -1089,6 +1086,7 @@ There are three states, not two, because the update check and the usage heartbea
 |---------|-----------------|--------------|
 | unset (default) | off | on |
 | `on` | on | on |
+| `declined` (a no to the question) | off | on |
 | `off` | off | off |
 
 Leaving it unset sends nothing about you or your store. Setting it to `off` additionally stops the [update check](#update-check), on the reading that someone who says "off" means no network calls at all.
@@ -1101,7 +1099,7 @@ Once on, two kinds of event are sent:
 
 **Heartbeat** (at most once per ~20h, from either `shmem` or `shmem-mcp` — whichever you run): a hashed anonymous machine ID, shmem version, OS/arch, fact count, rolling 7-day activity counts (recalls / asks / inserts, distinct callers), active weeks, the configured QA provider/model, and a hashed project name (for cardinality only). The last-sent timestamp lives at `~/.shmem/.last_heartbeat`.
 
-**Activation milestones** (at most once each, ever): a hashed anonymous machine ID, shmem version, OS/arch, and which milestone was reached — `installed` (first run of any command), `configured` (an agent was wired up via `shmem init` / `shmem install`), `imported` (an import first stored facts), and `first_read` (a successful `ask` or `query`). These record whether setup actually completed; the heartbeat alone cannot, because it only starts once `shmem-mcp` is running. Fired milestones are recorded in `~/.shmem/.activation`, which may be deleted safely.
+**Activation milestones** (at most once each, ever): a hashed anonymous machine ID, shmem version, OS/arch, and which milestone was reached — `installed` (first run of any command), `configured` (`shmem install` finished), `imported` (an import first stored facts), and `first_read` (a successful `ask` or `query`). These record whether setup actually completed; the heartbeat alone cannot, because it only starts once `shmem-mcp` is running. Fired milestones are recorded in `~/.shmem/.activation`, which may be deleted safely.
 
 **What is never sent**: fact content, queries, answers, project names in the clear, API keys, or any personal identity. Sends are best-effort with a 3-second timeout and never block a command.
 
