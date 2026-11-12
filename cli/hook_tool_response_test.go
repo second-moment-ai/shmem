@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 )
 
 func TestFormatToolUseFact_MCPToolResponse(t *testing.T) {
@@ -101,6 +103,25 @@ func TestFormatToolUseFact_MCPToolResponse(t *testing.T) {
 				t.Errorf("response body still contains a \\n escape: %q", body)
 			}
 		})
+	}
+}
+
+// The notes the MCP server appends to an ask_memory answer are for the
+// agent in that turn. Captured with the answer, they would come back in
+// later recalls and prompt the agent again.
+func TestFormatToolUseFact_AskMemoryDropsAgentNotes(t *testing.T) {
+	answer := "[single-session, 2 facts, retrieval=3ms, synthesis=40ms]\n\nThe limiter reset on deploy."
+	text := agentnote.Append(agentnote.Append(answer, agentnote.Local("answers come from a local model", "Add a key.")), agentnote.TelemetryOffer)
+	resp, _ := json.Marshal([]map[string]string{{"type": "text", "text": text}})
+	for _, tool := range []string{"mcp__shmem__ask_memory", "mcp__plugin_shmem_shmem__ask_memory"} {
+		got := formatToolUseFact(hookToolUseInput{
+			ToolName:     tool,
+			ToolInput:    json.RawMessage(`{"question":"what broke?"}`),
+			ToolResponse: resp,
+		})
+		if !strings.HasSuffix(got, "\n"+answer) {
+			t.Errorf("%s: fact = %q, want it to end with the answer and no notes", tool, got)
+		}
 	}
 }
 

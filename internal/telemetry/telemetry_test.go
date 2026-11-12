@@ -332,3 +332,69 @@ func TestSendToleratesSilentCollector(t *testing.T) {
 		t.Errorf("latest = %q, want empty", latest)
 	}
 }
+
+func TestDeclineStopsAskingButKeepsTheUpdateCheck(t *testing.T) {
+	scratchHome(t)
+	if Chosen() {
+		t.Fatal("Chosen() = true with no setting")
+	}
+	if err := Decline(); err != nil {
+		t.Fatal(err)
+	}
+	if !Chosen() || Enabled() || !VersionChecksAllowed() {
+		t.Fatalf("after Decline: Chosen=%v Enabled=%v VersionChecksAllowed=%v, want true false true",
+			Chosen(), Enabled(), VersionChecksAllowed())
+	}
+}
+
+func TestClaimAgentOfferOncePerMachine(t *testing.T) {
+	scratchHome(t)
+	if !ClaimAgentOffer() {
+		t.Fatal("first ClaimAgentOffer() = false, want true")
+	}
+	if ClaimAgentOffer() {
+		t.Fatal("second ClaimAgentOffer() = true, want false")
+	}
+}
+
+func TestClaimAgentOfferNotAfterAnAnswer(t *testing.T) {
+	scratchHome(t)
+	if err := Enable(); err != nil {
+		t.Fatal(err)
+	}
+	if ClaimAgentOffer() {
+		t.Fatal("ClaimAgentOffer() = true after the user answered")
+	}
+}
+
+func TestDeclineKeepsAnExplicitOff(t *testing.T) {
+	scratchHome(t)
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Decline(); err != nil {
+		t.Fatal(err)
+	}
+	if VersionChecksAllowed() {
+		t.Fatal("Decline after Disable turned the update check back on")
+	}
+}
+
+// An answer written by another process (a terminal `shmem ask`) reaches
+// a process that cached the unanswered state earlier, such as a
+// long-running MCP server.
+func TestClaimAgentOfferSeesAnAnswerFromAnotherProcess(t *testing.T) {
+	home := scratchHome(t)
+	if Chosen() {
+		t.Fatal("Chosen() = true with no setting")
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".shmem"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".shmem", "telemetry"), []byte("declined\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ClaimAgentOffer() {
+		t.Fatal("ClaimAgentOffer() = true after the user answered in another process")
+	}
+}

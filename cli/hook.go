@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
@@ -279,6 +280,11 @@ func formatToolUseFact(p hookToolUseInput) string {
 	var response string
 	if strings.HasPrefix(p.ToolName, "mcp__") {
 		response = formatMCPToolResponse(p.ToolResponse)
+		if strings.HasSuffix(p.ToolName, "ask_memory") {
+			// The notes on an answer are for the agent in this turn;
+			// stored, they would come back in later recalls.
+			response = agentnote.Strip(response)
+		}
 	} else {
 		response = formatBuiltinToolResponse(p.ToolName, p.ToolResponse)
 	}
