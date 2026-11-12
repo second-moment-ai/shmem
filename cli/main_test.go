@@ -27,5 +27,8 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	spawnBackgroundPull = func() error { return nil }
+	// A developer's own SHMEM_ROOT would change what install writes (a
+	// --root on hooks) and where tests read; tests that need a root set one.
+	os.Unsetenv("SHMEM_ROOT")
 	os.Exit(m.Run())
 }

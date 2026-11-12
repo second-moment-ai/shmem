@@ -580,16 +580,37 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	}
 
 	maxFactChars := int(float64(maxFactTokens) * 3.5) // reverse of EstimateTokens
+	others := othersLabel(scope)
 	for i, fact := range result.Facts {
 		ts := fact.Timestamp.Format("2006-01-02 15:04")
 		content := fact.Content
 		if len(content) > maxFactChars {
 			content = content[:maxFactChars] + " ...[truncated]"
 		}
-		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, fact.Source, content))
+		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, others(fact), content))
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+// othersLabel returns how recall labels a fact: its source, plus whose
+// memory it is when that isn't the caller's. A shared fact's "the user"
+// otherwise reads as the caller: a teammate's "User leads the launch"
+// recalled as the caller's own. With no caller identity known, nothing
+// can be told apart, and facts carry their source alone.
+func othersLabel(scope RequestScope) func(types.Fact) string {
+	self := make(map[string]bool)
+	for _, id := range askerIdentities(scope) {
+		if id != "" {
+			self[id] = true
+		}
+	}
+	return func(f types.Fact) string {
+		if p := f.Person(); len(self) > 0 && p != "" && !self[p] {
+			return fmt.Sprintf("%s, from %s", f.Source, p)
+		}
+		return string(f.Source)
+	}
 }
 
 // MaxFactSize is the maximum allowed size for a single fact (1MB).

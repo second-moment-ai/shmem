@@ -59,7 +59,7 @@ func claudeMCPEntry(shmemMCP string) map[string]any {
 		"type":    "stdio",
 		"command": shmemMCP,
 		"args":    []any{},
-		"env":     map[string]any{"SHMEM_CALLER_AGENT": "claude-code"},
+		"env":     withRootEnv(map[string]any{"SHMEM_CALLER_AGENT": "claude-code"}),
 	}
 }
 
@@ -134,7 +134,7 @@ func wireCodexMCP(shmemMCP string) error {
 	servers[mcpServerName] = map[string]any{
 		"command":  shmemMCP,
 		"env_vars": codexMCPEnvVars,
-		"env":      map[string]any{"SHMEM_CALLER_AGENT": "codex-cli"},
+		"env":      withRootEnv(map[string]any{"SHMEM_CALLER_AGENT": "codex-cli"}),
 	}
 	root["mcp_servers"] = servers
 	out, err := toml.Marshal(root)
@@ -163,7 +163,7 @@ func wireGeminiMCP(shmemMCP string) error {
 	}
 	servers[mcpServerName] = map[string]any{
 		"command": shmemMCP,
-		"env":     map[string]any{"SHMEM_CALLER_AGENT": "gemini-cli"},
+		"env":     withRootEnv(map[string]any{"SHMEM_CALLER_AGENT": "gemini-cli"}),
 	}
 	root["mcpServers"] = servers
 	return writeJSONObject(path, root)

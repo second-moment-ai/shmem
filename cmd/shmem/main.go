@@ -2,6 +2,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/second-moment-ai/shmem/cli"
 	"github.com/second-moment-ai/shmem/internal/config"
 )
@@ -13,6 +15,7 @@ var (
 )
 
 func main() {
+	cli.ApplyHookRoot(os.Args[1:])
 	config.LoadShmemEnv()
 	cli.Execute(version, commit)
 }

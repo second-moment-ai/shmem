@@ -306,10 +306,7 @@ func mergeHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent strin
 		hooks = make(map[string]any)
 	}
 
-	agentSuffix := ""
-	if callerAgent != "" {
-		agentSuffix = " --caller-agent " + callerAgent
-	}
+	agentSuffix := hookFlags(callerAgent)
 
 	shmemEntries := map[string]map[string]any{
 		"UserPromptSubmit": {
