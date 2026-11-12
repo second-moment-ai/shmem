@@ -18,6 +18,7 @@ workflows:
     '.github/workflows/model-freshness.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
+        - 'google-github-actions/auth@v3.0.0'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
@@ -59,6 +60,11 @@ dependencies:
         commit: 'sha1-9b3254085494b55a0f7c4c2b3d2d52cc712ce370'
         owner_id: 9919
         repo_id: 259445878
+    'google-github-actions/auth@v3.0.0':
+        ref: 'v3.0.0'
+        commit: 'sha1-7c6bc770dae815cd3e89ee6cdf493a5fab2cc093'
+        owner_id: 71461757
+        repo_id: 407242578
     'goreleaser/goreleaser-action@v7.3.0':
         ref: 'v7.3.0'
         commit: 'sha1-a4f02ab5355a589de60d917a659ce617ed19b3de'
