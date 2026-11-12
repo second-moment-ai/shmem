@@ -50,19 +50,21 @@ function shmemHook(subcommand: string, payload: Record<string, string>): void {
   }
 }
 
-function userMessage(text: string, cwd: string) {
-  if (text.length >= 10) shmemHook("user-message", { prompt: text, cwd })
+function userMessage(text: string, sessionID: string, cwd: string) {
+  if (text.length >= 10) shmemHook("user-message", { prompt: text, session_id: sessionID, cwd })
 }
 
-function response(text: string, cwd: string) {
-  if (text.length >= 20) shmemHook("response", { last_assistant_message: text, cwd })
+function response(text: string, sessionID: string, cwd: string) {
+  if (text.length >= 20) {
+    shmemHook("response", { last_assistant_message: text, session_id: sessionID, cwd })
+  }
 }
 
 // OpenCode 2.x.
 async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   const cwd = ctx.location.directory
   await ctx.mcp.transform((mcp) => rootFrom(mcp.get("shmem")))
-  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd))
+  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, input.sessionID, cwd))
 
   // A reply's text arrives whole in session.text.ended, the 2.x counterpart
   // of 1.x's experimental.text.complete.
@@ -75,7 +77,7 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
     while (!signal.aborted) {
       try {
         for await (const event of ctx.event.subscribe({ types: ["session.text.ended"], signal })) {
-          if (event.type === "session.text.ended") response(event.data.text, cwd)
+          if (event.type === "session.text.ended") response(event.data.text, event.data.sessionID, cwd)
         }
       } catch {
         // fall through to resubscribe
@@ -90,16 +92,16 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
 const server: V1Plugin = async ({ directory }) => ({
   config: async (config) => rootFrom(config.mcp?.shmem),
 
-  "chat.message": async (_input, output) => {
+  "chat.message": async (input, output) => {
     const text = output.parts
       .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
       .map((p) => p.text)
       .join("")
-    userMessage(text, directory)
+    userMessage(text, input.sessionID, directory)
   },
 
-  "experimental.text.complete": async (_input, output) => {
-    response(output.text, directory)
+  "experimental.text.complete": async (input, output) => {
+    response(output.text, input.sessionID, directory)
   },
 })
 
