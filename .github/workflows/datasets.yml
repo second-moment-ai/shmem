@@ -45,7 +45,9 @@ jobs:
   upstream:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Lint the fetch script
         run: shellcheck scripts/fetch-datasets.sh
