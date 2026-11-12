@@ -37,9 +37,10 @@ func newHookCmd() *cobra.Command {
 	// environment (for legacy installs and hand-edited configs).
 	cmd.PersistentFlags().String("caller-agent", "", "Caller agent label (overrides SHMEM_CALLER_AGENT)")
 	// --root is the data root install wrote into the hook command when
-	// SHMEM_ROOT was custom. ApplyHookRoot applies it before .env loads;
-	// it is declared here so cobra accepts it.
-	cmd.PersistentFlags().String("root", "", "Data root (overrides SHMEM_ROOT)")
+	// SHMEM_ROOT was custom. ApplyHookRoot applies it before .env loads,
+	// unless SHMEM_ROOT is already set; it is declared here so cobra
+	// accepts it.
+	cmd.PersistentFlags().String("root", "", "Data root, when SHMEM_ROOT is unset")
 
 	cmd.AddCommand(
 		newHookUserMessageCmd(),
