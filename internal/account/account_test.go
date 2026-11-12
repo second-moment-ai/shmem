@@ -371,3 +371,26 @@ func TestNotSignedInNag(t *testing.T) {
 		t.Fatalf("signed in: %q", got)
 	}
 }
+
+// A remote with no token and no session never authenticates: the
+// machine isn't signed in, wherever the standing is read.
+func TestRemoteWithoutCredentialIsNotSignedIn(t *testing.T) {
+	root, claude := env(t)
+	listConnectors(t, claude, "claude.ai shmem")
+	put(t, filepath.Join(root, "remotes.json"), `{"version":1,"default":"origin","remotes":{"origin":{"url":"https://shmem.example.com/mcp","token":""}}}`)
+	if st := Load(); st.Kind != NotSignedIn || st.Server != "" || !st.ClaudeApp {
+		t.Errorf("Load = %+v, want not signed in", st)
+	}
+	if got := NotSignedInNag(); got != NotSignedInLine {
+		t.Errorf("NotSignedInNag = %q", got)
+	}
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(claude, "settings.json")); !os.IsNotExist(err) {
+		t.Error("connector denied for a machine that isn't signed in")
+	}
+}

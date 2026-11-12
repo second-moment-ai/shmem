@@ -61,11 +61,7 @@ type Status struct {
 // Load reads this machine's account standing.
 func Load() Status {
 	st := Status{ClaudeApp: len(ShmemConnectors()) > 0}
-	store, err := remotes.Load()
-	if err != nil {
-		return st
-	}
-	r, ok := store.DefaultRemote()
+	r, ok := SignedInRemote()
 	if !ok {
 		return st
 	}
@@ -139,6 +135,22 @@ func Ago(d time.Duration) string {
 	return fmt.Sprintf("%d days ago", int(d.Hours()/24))
 }
 
+// SignedInRemote returns the default remote when this machine has
+// signed in to it: a session from shmem login, ended or not, or a token
+// from the server's operator. A remote with neither (added without
+// --token) never authenticates, so it counts as not signed in.
+func SignedInRemote() (remotes.Remote, bool) {
+	store, err := remotes.Load()
+	if err != nil {
+		return remotes.Remote{}, false
+	}
+	r, ok := store.DefaultRemote()
+	if !ok || (r.Token == "" && r.Session == nil) {
+		return remotes.Remote{}, false
+	}
+	return r, true
+}
+
 // NotSignedInLine is what every command and local MCP answer ends with
 // while the person has an account (through the Claude app) that this
 // machine isn't signed in to.
@@ -149,9 +161,7 @@ const NotSignedInLine = "! this machine isn't signed in: memory saved here isn't
 // costs a read of remotes.json and, only when that has no server, the
 // small connector cache.
 func NotSignedInNag() string {
-	if store, err := remotes.Load(); err != nil {
-		return ""
-	} else if _, ok := store.DefaultRemote(); ok {
+	if _, ok := SignedInRemote(); ok {
 		return ""
 	}
 	if len(ShmemConnectors()) == 0 {

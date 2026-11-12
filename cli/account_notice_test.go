@@ -259,3 +259,14 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+// Install with a remote that has no credential says there is no
+// account rather than claiming a sign-in.
+func TestInstall_RemoteWithoutCredentialIsNotSignedIn(t *testing.T) {
+	root, _, _ := installSandbox(t)
+	writeFile(t, filepath.Join(root, "remotes.json"), `{"version":1,"default":"origin","remotes":{"origin":{"url":"http://127.0.0.1:8715/mcp"}}}`)
+	out := runInstallCaptured(t, installOpts{noImport: true, provider: "mock"})
+	if strings.Contains(out, "signed in to") || !strings.Contains(out, "there is no account") {
+		t.Errorf("install:\n%s", out)
+	}
+}

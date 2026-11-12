@@ -250,11 +250,7 @@ func RestoreConnectors() error {
 // sign-in: denied while signed in, restored when not signed in. An
 // ended session changes nothing; it is usually signed in again soon.
 func SyncConnectors() error {
-	store, err := remotes.Load()
-	if err != nil {
-		return err
-	}
-	r, ok := store.DefaultRemote()
+	r, ok := SignedInRemote()
 	switch {
 	case ok && r.SignedOut():
 		return nil
@@ -270,11 +266,7 @@ func SyncConnectors() error {
 // be the hosted server; a machine signed in anywhere else leaves the
 // connector on, since it reaches a different account.
 func coversConnector() bool {
-	store, err := remotes.Load()
-	if err != nil {
-		return false
-	}
-	r, ok := store.DefaultRemote()
+	r, ok := SignedInRemote()
 	return ok && !r.SignedOut() && strings.EqualFold(remotes.Host(r.URL), remotes.Host(login.DefaultServer))
 }
 

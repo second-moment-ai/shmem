@@ -39,11 +39,7 @@ func printAccountNotice(cmd *cobra.Command) {
 	if os.Getenv("SHMEM_QUIET") != "" {
 		return
 	}
-	store, err := remotes.Load()
-	if err != nil {
-		return
-	}
-	if r, ok := store.DefaultRemote(); ok {
+	if r, ok := account.SignedInRemote(); ok {
 		if r.SignedOut() {
 			remotes.WarnSignedOut(r.URL, false)
 		}
