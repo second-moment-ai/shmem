@@ -32,7 +32,12 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 		mcp = make(map[string]any)
 	}
 
+	// The env file's value isn't in the environment on the run that
+	// first writes it, so fall back to the same identity it records.
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
+	if callerUser == "" {
+		callerUser = currentUser() + "@" + shortHostname()
+	}
 	env := map[string]any{
 		"SHMEM_CALLER_AGENT": "opencode",
 	}

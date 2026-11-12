@@ -205,6 +205,42 @@ func TestConnectNewAgents_RetriesFailedWiring(t *testing.T) {
 	}
 }
 
+// An agent install itself couldn't wire stays unseen, so the next run
+// retries it once the user fixes what blocked it.
+func TestInstall_FailedWiringIsRetriedLater(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	plantBin(t, binDir, "codex")
+	dir, err := codexHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(dir, "hooks.json")
+	if err := os.WriteFile(hooks, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if strings.Contains(out, "no supported agents found") {
+		t.Errorf("Codex was found, just not wired:\n%s", out)
+	}
+	if f, _ := loadAgentsSeen(); !f.Seen["codex-cli"].IsZero() {
+		t.Fatal("install must not record an agent it failed to wire")
+	}
+
+	if err := os.Remove(hooks); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	connectNewAgents(&buf)
+	if !strings.Contains(buf.String(), "connected Codex") || !codexHooksWired(t) {
+		t.Errorf("the next run should connect Codex; got %q", buf.String())
+	}
+}
+
 // Connecting an agent also looks for an LLM, as install does: with none set
 // up, a new Claude Code's sign-in is adopted for answers.
 func TestConnectNewAgents_AdoptsNewAgentForQA(t *testing.T) {
