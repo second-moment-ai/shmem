@@ -22,7 +22,6 @@ type installOpts struct {
 	host     string // "" = every detected agent
 	provider string // "" or "auto" = detect
 	noImport bool
-	noPrompt bool // skip the usage-reporting question
 }
 
 // installHost is one agent `shmem install` knows how to wire.
@@ -211,6 +210,8 @@ func runInstall(opts installOpts) error {
 	// 4. An LLM to answer with.
 	haveLLM := installProvider(opts.provider)
 
+	telemetry.Activation(telemetry.MilestoneConfigured)
+
 	var askNote string
 	switch {
 	case !haveLLM:
@@ -229,13 +230,6 @@ func runInstall(opts installOpts) error {
 	fmt.Println(dim("      " + askNote))
 	fmt.Println("  " + cyan("shmem login"))
 	fmt.Println(dim("      to use this memory on your other machines or share it with teammates"))
-
-	// Asked last, once setup has succeeded, and only on a terminal; the
-	// milestone fires after it so an opt-in here is counted.
-	if !opts.noPrompt {
-		maybeOfferTelemetry(os.Stdin, os.Stdout)
-	}
-	telemetry.Activation(telemetry.MilestoneConfigured)
 	return nil
 }
 
@@ -323,12 +317,14 @@ func installProvider(explicit string) bool {
 			return false
 		}
 		fmt.Printf("  %s answers via %s\n", markOK(), explicit)
+		printAgentCLISandboxNote(os.Stdout, explicit, envFile)
 		printLocalModelNote(os.Stdout, explicit, envFile)
 		return true
 	}
 
 	if p := os.Getenv("SHMEM_QA_PROVIDER"); p != "" {
 		fmt.Printf("  %s answers via %s (already configured)\n", markOK(), qasetup.Label(p))
+		printAgentCLISandboxNote(os.Stdout, p, envFile)
 		printLocalModelNote(os.Stdout, p, envFile)
 		return true
 	}
@@ -354,6 +350,9 @@ func installProvider(explicit string) bool {
 		return false
 	}
 	fmt.Printf("  %s answers via %s\n", markOK(), choice.Via)
+	if printAgentCLISandboxNote(os.Stdout, choice.Provider, envFile) {
+		return true
+	}
 	if llm.IsAgentCLIProvider(choice.Provider) {
 		label := llm.AgentCLILabel(choice.Provider)
 		fmt.Println(dim(fmt.Sprintf("    No API key found, so shmem asks %s headlessly. Each answer", label)))
@@ -362,6 +361,25 @@ func installProvider(explicit string) bool {
 		fmt.Printf("    %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini)."))
 	}
 	printLocalModelNote(os.Stdout, choice.Provider, envFile)
+	return true
+}
+
+// printAgentCLISandboxNote warns, under the "answers via" line, that an
+// agent CLI may not answer from inside a Codex command sandbox that marks
+// its network as off, and reports whether it did. The marker is only a
+// hint (see llm.AgentCLINetworkMarkedOff), so the note hedges. Its remedy
+// replaces the agent-CLI speed note, which would suggest an API key is
+// enough.
+func printAgentCLISandboxNote(w io.Writer, provider, envFile string) bool {
+	if !llm.AgentCLINetworkMarkedOff(provider) {
+		return false
+	}
+	fmt.Fprintf(w, "    %s %s\n", markWarn(), yellow(fmt.Sprintf("%s may not be able to answer inside this Codex sandbox,", llm.AgentCLILabel(provider))))
+	fmt.Fprintln(w, yellow("      which marks its network as off (CODEX_SANDBOX_NETWORK_DISABLED=1)."))
+	fmt.Fprintln(w, dim("      If an answer fails, run `shmem ask` from a regular terminal,"))
+	fmt.Fprintln(w, dim(fmt.Sprintf("      or add an API key to %s and run", tildePath(envFile))))
+	fmt.Fprintf(w, "      %s %s\n", cyan("shmem install --provider anthropic"), dim("(or openai, gemini, openrouter)"))
+	fmt.Fprintln(w, dim("      somewhere with network access."))
 	return true
 }
 

@@ -21,9 +21,13 @@ const mcpServerName = "shmem"
 
 // codexMCPEnvVars are the variables Codex forwards to shmem-mcp. Codex starts
 // MCP servers with a minimal environment, unlike Claude Code and Gemini CLI,
-// which pass their own; these are what shmem-mcp reads from it.
+// which pass their own; these are what shmem-mcp reads from it. The agent
+// CLIs' own config and sign-in variables are among them because shmem-mcp
+// may answer through `codex exec` or `claude -p`, which without them look
+// for a sign-in in the wrong place.
 var codexMCPEnvVars = []string{
 	"SHMEM_ROOT",
+	"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
 	"ANTHROPIC_API_KEY", "SHMEM_ANTHROPIC_KEY",
 	"OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY",
 	"GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY",

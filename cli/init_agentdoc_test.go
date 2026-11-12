@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 )
 
 // appendAgentDocSnippet is the shared helper used to write the
@@ -157,8 +159,8 @@ trailing content.
 		t.Errorf("section count = %d after upgrade, want 1:\n%s", c, got)
 	}
 	// And it should be the current version.
-	if !strings.Contains(got, "shmem-memory-snippet: v6-mcp") {
-		t.Errorf("v6-mcp marker missing after upgrade:\n%s", got)
+	if !strings.Contains(got, "shmem-memory-snippet: v7-mcp") {
+		t.Errorf("v7-mcp marker missing after upgrade:\n%s", got)
 	}
 	// Pre-existing content outside the shmem section must survive.
 	if !strings.Contains(got, "# Project") {
@@ -188,5 +190,13 @@ func TestAppendAgentDocSnippet_ErrorMessageUsesFileLabel(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "AGENTS.md") {
 		t.Errorf("error should reference AGENTS.md, got: %v", err)
+	}
+}
+
+// The recall note is where agents learn to put the usage-reporting question;
+// ask_memory only carries the marker it names.
+func TestRecallNoteNamesTheUsageReportingMarker(t *testing.T) {
+	if !strings.Contains(claudeMDSnippet, agentnote.TelemetryOffer) || !strings.Contains(claudeMDSnippet, "set_telemetry") {
+		t.Error("recall note should name the ask_memory marker and set_telemetry")
 	}
 }

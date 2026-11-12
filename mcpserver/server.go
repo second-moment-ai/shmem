@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
@@ -1291,8 +1292,13 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// Only a stdio server is one user's own session: an HTTP server's
 	// callers get the operator's model, which they can't change.
 	if stdioTransport.Load() && llm.IsLocal(qaLLM) && localQANoted.CompareAndSwap(false, true) {
-		body += fmt.Sprintf("\n\n(shmem note, shown once per session: %s. Tell the user once, briefly. %s)",
-			llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
+		body = agentnote.Append(body, agentnote.Local(llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath())))
+	}
+	// Once per machine, after an answer that drew on the user's facts:
+	// the agent is the only one who can put the usage-reporting question
+	// to someone who never opens a terminal.
+	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
+		body = agentnote.Append(body, agentnote.TelemetryOffer)
 	}
 	return fmt.Sprintf("%s\n\n%s", header, body), nil
 }
@@ -1727,6 +1733,8 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+	} else {
+		registerSetTelemetry(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)

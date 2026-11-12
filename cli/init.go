@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -18,7 +16,6 @@ import (
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
-	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
 // normalizeHost maps user-supplied --for values to canonical host names.
@@ -75,46 +72,6 @@ func resolveBinaryPaths() (shmemCmd, shmemMCP string) {
 		shmemMCP = absMCP
 	}
 	return
-}
-
-// maybeOfferTelemetry puts the opt-in question once, to a human, and
-// takes silence for no.
-//
-// Three rules it must not break. It only runs on a TTY: a prompt in an
-// agent-driven or scripted `shmem install` would hang, and a question
-// nobody sees is not consent. It only runs if the user has never
-// answered, in either direction. And the default is no — an opt-in
-// prompt whose empty answer means yes is an opt-out prompt wearing a
-// costume.
-func maybeOfferTelemetry(stdin io.Reader, stdout io.Writer) {
-	if telemetry.Chosen() {
-		return
-	}
-	f, ok := stdin.(*os.File)
-	if !ok || !isatty.IsTerminal(f.Fd()) {
-		return
-	}
-	fmt.Fprintln(stdout)
-	fmt.Fprintln(stdout, "One ask: shmem doesn't report any usage back to us unless you say so.")
-	fmt.Fprintln(stdout, "If you turn it on, once a day it sends how many facts you have, how")
-	fmt.Fprintln(stdout, "often you read them, and which model you use — never their content,")
-	fmt.Fprintln(stdout, "your queries, or anything identifying you.")
-	fmt.Fprintf(stdout, "  Details: %s\n", telemetryDocsURL)
-	fmt.Fprint(stdout, "\nTurn on anonymous usage reporting? [y/N]: ")
-
-	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil {
-		return
-	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y") {
-		fmt.Fprintln(stdout, "Left off. Change your mind any time: shmem admin telemetry on")
-		return
-	}
-	if err := telemetry.Enable(); err != nil {
-		fmt.Fprintf(stdout, "Couldn't save that setting (%v) — leaving it off.\n", err)
-		return
-	}
-	fmt.Fprintln(stdout, "Thank you. Turn it back off any time: shmem admin telemetry off")
 }
 
 // detectProviderFromKeys returns the provider implied by which API keys
@@ -365,6 +322,9 @@ func mergeHooksIntoSettings(existing map[string]any, shmemCmd, callerAgent strin
 			"type":    "command",
 			"command": shmemCmd + " hook tool-use" + agentSuffix,
 			"timeout": 10,
+			// Codex's hook review names each hook by its statusMessage,
+			// and lists one without as "Unnamed hook".
+			"statusMessage": "Saving tool use to memory...",
 		},
 		"Stop": {
 			"type":          "command",
@@ -466,7 +426,7 @@ func sanitizeProjectName(name string) string {
 // --- Embedded file contents ---
 
 const claudeMDSnippet = `## Memory (shmem)
-<!-- shmem-memory-snippet: v6-mcp -->
+<!-- shmem-memory-snippet: v7-mcp -->
 
 This project uses shmem for cross-session memory. Hooks save the conversation
 automatically — never call ` + "`" + `add_memory` + "`" + ` unless the user explicitly says "remember this".
@@ -503,6 +463,15 @@ retrieval rather than ` + "`" + `shmem ask` + "`" + ` via Bash: the CLI binary i
 sandboxed environments (Cowork, containers, hosted deployments). Only if the
 shmem MCP tools aren't loaded in this session, fall back to the shell:
 ` + "`" + `shmem ask "<the question>"` + "`" + ` for an answer, ` + "`" + `shmem query "<keywords>"` + "`" + ` for raw facts.
+
+### Usage reporting
+
+shmem's anonymous usage reporting is off unless the user turns it on. When an
+` + "`" + `ask_memory` + "`" + ` result ends with ` + "`" + `(usage reporting: not yet asked)` + "`" + `, end that reply
+to the user with one short question: would they like to turn it on to help
+improve shmem? It sends a daily count of facts and reads and the model used,
+never content or identity. Call ` + "`" + `set_telemetry` + "`" + ` with their answer; only an
+explicit yes turns it on. It is asked once.
 
 ### Sharing with a team (optional, off by default)
 

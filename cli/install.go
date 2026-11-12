@@ -18,10 +18,9 @@ import (
 
 // newInstallCmd is the one setup command, for humans and agents alike:
 // create the memory store, wire every agent it detects, import their past
-// sessions, and find an LLM to answer with. Its one question, whether to
-// turn on usage reporting, is asked only on a terminal and only once — so
-// the same run works in a terminal, under `curl | sh`, or from an agent
-// following llms.txt — and it is idempotent, so re-running it is how a user picks up
+// sessions, and find an LLM to answer with. It never prompts — the same
+// run works in a terminal, under `curl | sh`, or from an agent following
+// llms.txt — and it is idempotent, so re-running it is how a user picks up
 // a newly installed agent or a newly added API key.
 func newInstallCmd() *cobra.Command {
 	var (
@@ -50,9 +49,7 @@ func newInstallCmd() *cobra.Command {
     with a server, a local Ollama with a model pulled (with a warning
     that local answers are slower and weaker)
 
-It is safe to re-run. Run in a terminal, it ends by asking once whether to
-turn on anonymous usage reporting (default no; --yes skips the question);
-anywhere else it asks nothing. Claude Code's config directory
+It never prompts and is safe to re-run. Claude Code's config directory
 honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
 GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 
@@ -61,10 +58,11 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
   shmem install --provider anthropic  # skip LLM detection`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
+			_ = yes
 			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
 				return fmt.Errorf("unknown provider %q. Choose one of: auto, %s", provider, strings.Join(llm.KnownProviders(), ", "))
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes})
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport})
 		},
 	}
 
@@ -73,7 +71,7 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().StringVar(&hostFlag, "for", "",
 		"Wire only this agent: "+strings.Join(autoInstallableHosts, " | ")+
 			" (cursor, cowork, nanoclaw and openclaw need manual wiring — see the install docs)")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Don't ask about usage reporting")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Accepted for compatibility; install never prompts")
 	_ = cmd.Flags().MarkHidden("yes")
 	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
 	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
