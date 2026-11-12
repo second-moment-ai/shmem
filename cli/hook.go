@@ -98,10 +98,15 @@ func newHookUserMessageCmd() *cobra.Command {
 				return nil
 			}
 
-			// A signed-out warning and the scan delta (new nominations,
+			// A nudge to sign in and the scan delta (new nominations,
 			// auto-shares) ride into the conversation as
 			// additionalContext with this prompt.
-			deliverHookContext()
+			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
+
+			// Keep a claude.ai shmem connector off while this machine
+			// is signed in, for one listed since login. Once a day; a
+			// stat otherwise.
+			connectorsDaily()
 
 			// Keep the local copy of shared projects current between
 			// explicit reads, without blocking the prompt.

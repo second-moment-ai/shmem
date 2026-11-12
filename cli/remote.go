@@ -202,8 +202,8 @@ func newRemoteListCmd() *cobra.Command {
 			}
 			rs := s.List()
 			if len(rs) == 0 {
-				fmt.Println("No remotes configured.")
-				fmt.Println("Add one with: shmem remote add origin <url> --token <token>")
+				fmt.Println("This machine isn't signed in, so its memory stays here.")
+				fmt.Println("To sync it with your account: shmem login")
 				return nil
 			}
 			// Two columns: marker + name on the left, URL + token on the right.
@@ -267,7 +267,7 @@ care (will end up in shell history / scrollback).`,
 			r, ok := s.Get(name)
 			if !ok {
 				if name == "" {
-					return errors.New("no default remote configured (run `shmem remote add origin <url> --token <token>`)")
+					return errors.New("this machine isn't signed in to a shmem server. To sign in: shmem login")
 				}
 				return fmt.Errorf("remote %q not found", name)
 			}

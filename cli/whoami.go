@@ -30,7 +30,7 @@ the backfill that fixes it.`,
 
 			switch {
 			case !r.Hosted:
-				fmt.Println("account:       (local only — no remote configured)")
+				fmt.Println("account:       (not signed in; to sign in: shmem login)")
 			case r.Unsupported:
 				fmt.Println("account:       (unknown — remote predates `whoami`)")
 			case r.Err != nil:

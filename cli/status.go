@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -170,6 +172,9 @@ func runStatus(version string, probe bool) error {
 	// guess: an embedder that fails to load is swallowed at recall time,
 	// which then runs keyword-only, so status is the one place it shows.
 	fmt.Printf("Embeds:  %s\n", embedStatusLine(memDB.Store, stats.FactCount, probe))
+
+	// Where this machine stands with an account, from local state.
+	printAccountLines(os.Stdout, account.Load(), time.Now())
 
 	// Binary staleness. Agent-driven machines have sat five releases
 	// behind without anyone noticing (#389); status is the diagnostic
@@ -576,4 +581,16 @@ func updateStatusLine(currentVersion string, probe bool) string {
 		return fmt.Sprintf("%s installed, %s available — run 'shmem upgrade'", display, latest)
 	}
 	return fmt.Sprintf("%s (latest)", display)
+}
+
+// printAccountLines prints the Account: line, its details indented
+// under it.
+func printAccountLines(w io.Writer, st account.Status, now time.Time) {
+	for i, l := range st.Lines(now) {
+		label := "Account:"
+		if i > 0 {
+			label = ""
+		}
+		fmt.Fprintf(w, "%-9s%s\n", label, l)
+	}
 }

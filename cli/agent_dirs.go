@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/account"
 )
 
 // claudeConfigDir returns Claude Code's user config directory:
@@ -12,30 +14,12 @@ import (
 // the memory note in CLAUDE.md, session transcripts to import — goes
 // through this, so a relocated Claude Code config (or a test sandbox)
 // is wired and imported consistently.
-func claudeConfigDir() string {
-	if v := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".claude")
-}
+func claudeConfigDir() string { return account.ClaudeConfigDir() }
 
 // claudeJSONPath returns Claude Code's global state file (MCP servers,
 // per-project settings): ~/.claude.json by default, or .claude.json inside
 // $CLAUDE_CONFIG_DIR when that is set.
-func claudeJSONPath() string {
-	if v := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); v != "" {
-		return filepath.Join(v, ".claude.json")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".claude.json")
-}
+func claudeJSONPath() string { return account.ClaudeJSONPath() }
 
 // openCodeConfigDir returns OpenCode's global config directory,
 // $XDG_CONFIG_HOME/opencode (default ~/.config/opencode).

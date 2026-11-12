@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -49,7 +50,11 @@ func newInstallCmd() *cobra.Command {
     with a server, a local Ollama with a model pulled (with a warning
     that local answers are slower and weaker)
 
-It never prompts and is safe to re-run. Claude Code's config directory
+It is safe to re-run, and asks only one thing: when you already use
+shmem in the Claude app and this machine isn't signed in, it offers to
+sign it in to the same account (on a terminal; otherwise it says how).
+On a signed-in machine it turns Claude Code's claude.ai shmem connector
+off, since local shmem covers the same account. Claude Code's config directory
 honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
 GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 
@@ -71,7 +76,7 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().StringVar(&hostFlag, "for", "",
 		"Wire only this agent: "+strings.Join(autoInstallableHosts, " | ")+
 			" (cursor, cowork, nanoclaw and openclaw need manual wiring — see the install docs)")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Accepted for compatibility; install never prompts")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Accepted for compatibility")
 	_ = cmd.Flags().MarkHidden("yes")
 	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
 	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
@@ -165,6 +170,16 @@ type StatusJSON struct {
 	QAModel       string `json:"qa_model,omitempty"`
 	QAModelStatus string `json:"qa_model_status,omitempty"`
 	QAModelDetail string `json:"qa_model_detail,omitempty"`
+
+	// Account is where this machine stands with a shmem account, from
+	// local state: "signed_in", "signed_out" or "not_signed_in".
+	// AccountServer and AccountName are set once signed in, and
+	// ClaudeApp when a shmem connector is listed in Claude Code (the
+	// person has an account, whether or not this machine is in it).
+	Account       string `json:"account"`
+	AccountServer string `json:"account_server,omitempty"`
+	AccountName   string `json:"account_name,omitempty"`
+	ClaudeApp     bool   `json:"claude_app,omitempty"`
 }
 
 // emitStatusJSON gathers the lightweight install-state probe used by
@@ -203,6 +218,9 @@ func emitStatusJSON(version string, probe bool) error {
 	}
 
 	st.ConfiguredHosts = detectConfiguredHosts()
+
+	acct := account.Load()
+	st.Account, st.AccountServer, st.AccountName, st.ClaudeApp = acct.Kind.String(), acct.Server, acct.Account, acct.ClaudeApp
 
 	// Fact count is the cheap probe shmem status uses — open the unified
 	// DB read-only and ask. Failures here aren't fatal for the probe;

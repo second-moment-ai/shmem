@@ -44,6 +44,7 @@ func NewRootCmd(version string) *cobra.Command {
 	// setup/hook commands. See internal/update for the full gating
 	// matrix.
 	root.PersistentPostRun = func(cmd *cobra.Command, args []string) {
+		printAccountNotice(cmd)
 		update.MaybeNotify(version, os.Stderr, cmd.Name())
 	}
 

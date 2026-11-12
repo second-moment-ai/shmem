@@ -2,11 +2,14 @@ package mcpserver
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
@@ -28,13 +31,16 @@ func whoami(t *testing.T) (string, bool) {
 }
 
 // A local server answers whoami with the account this machine signed
-// in as, rather than complaining that the request has no token.
+// in as, on the first line, and the account line status shows, rather
+// than complaining that the request has no token.
 func TestWhoamiLocalSignedIn(t *testing.T) {
 	localInstall(t)
 	cacheAccount(t)
 	defer EnableLocalSync()()
-	if got, isErr := whoami(t); isErr || got != testAccount {
-		t.Errorf("whoami = %q (error %v), want %q", got, isErr, testAccount)
+	got, isErr := whoami(t)
+	first, rest, _ := strings.Cut(got, "\n")
+	if isErr || first != testAccount || !strings.HasPrefix(rest, "Account: "+testAccount+" on ") {
+		t.Errorf("whoami = %q (error %v), want %q then its account line", got, isErr, testAccount)
 	}
 }
 
@@ -42,8 +48,8 @@ func TestWhoamiLocalSignedIn(t *testing.T) {
 func TestWhoamiLocalAccountUnknown(t *testing.T) {
 	localInstall(t)
 	defer EnableLocalSync()()
-	if got, isErr := whoami(t); !isErr || !strings.Contains(got, "shmem whoami") {
-		t.Errorf("whoami = %q (error %v), want an error pointing at `shmem whoami`", got, isErr)
+	if got, isErr := whoami(t); isErr || !strings.Contains(got, "Account: signed in to ") || !strings.Contains(got, "shmem whoami") {
+		t.Errorf("whoami = %q (error %v), want the account line pointing at `shmem whoami`", got, isErr)
 	}
 }
 
@@ -61,8 +67,8 @@ func TestWhoamiLocalSignedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer EnableLocalSync()()
-	if got, isErr := whoami(t); !isErr || !strings.Contains(got, "shmem login") || strings.Contains(got, testAccount) {
-		t.Errorf("whoami = %q (error %v), want a signed-out error pointing at `shmem login`", got, isErr)
+	if got, isErr := whoami(t); isErr || !strings.HasPrefix(got, "Account: signed out of ") || !strings.Contains(got, "shmem login") || strings.Contains(got, testAccount) {
+		t.Errorf("whoami = %q (error %v), want a signed-out account line pointing at `shmem login`", got, isErr)
 	}
 }
 
@@ -72,8 +78,31 @@ func TestWhoamiLocalNotSignedIn(t *testing.T) {
 	t.Setenv("SHMEM_ROOT", root)
 	t.Setenv("HOME", root)
 	defer EnableLocalSync()()
-	if got, isErr := whoami(t); !isErr || !strings.Contains(got, "shmem login") {
-		t.Errorf("whoami = %q (error %v), want an error pointing at `shmem login`", got, isErr)
+	if got, isErr := whoami(t); isErr || !strings.HasPrefix(got, "Account: not signed in") || !strings.Contains(got, "shmem login") {
+		t.Errorf("whoami = %q (error %v), want the not-signed-in account line pointing at `shmem login`", got, isErr)
+	}
+}
+
+// With a shmem connector in the Claude app and this machine not signed
+// in, every local tool answer ends with one line saying so.
+func TestLocalAnswersNagWhenAccountIsElsewhere(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("HOME", root)
+	claude := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	defer EnableLocalSync()()
+
+	got, _ := whoami(t)
+	if strings.Contains(got, account.NotSignedInLine) {
+		t.Fatalf("nag without a connector: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(claude, ".claude.json"), []byte(`{"claudeAiMcpEverConnected":["claude.ai shmem"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = whoami(t)
+	if strings.Count(got, account.NotSignedInLine) != 1 || !strings.Contains(got, "you have an account (Claude app)") {
+		t.Fatalf("whoami = %q, want the Claude app account line and one nag", got)
 	}
 }
 
