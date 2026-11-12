@@ -123,3 +123,54 @@ func EnvFilePath() string {
 	}
 	return filepath.Join(root, ".env")
 }
+
+// SetEnvFileValue saves a KEY=value pair to the env file (EnvFilePath),
+// updating an existing key in place and preserving the rest of the file.
+func SetEnvFileValue(envVarName, value string) error {
+	envPath := EnvFilePath()
+	dir := filepath.Dir(envPath)
+
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+
+	// Read existing file (if any) and update in place
+	var lines []string
+	found := false
+
+	if data, err := os.ReadFile(envPath); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			raw := strings.TrimPrefix(trimmed, "export ")
+			if eq := strings.IndexByte(raw, '='); eq >= 0 {
+				key := strings.TrimSpace(raw[:eq])
+				if key == envVarName {
+					lines = append(lines, envVarName+"="+value)
+					found = true
+					continue
+				}
+			}
+			lines = append(lines, line)
+		}
+	}
+
+	// Drop trailing empty lines produced by a final newline in the source,
+	// so appending a new key doesn't introduce a spurious blank line.
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	if !found {
+		lines = append(lines, envVarName+"="+value)
+	}
+
+	content := strings.Join(lines, "\n")
+	if !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+
+	if err := os.WriteFile(envPath, []byte(content), 0600); err != nil {
+		return fmt.Errorf("write %s: %w", envPath, err)
+	}
+	return nil
+}

@@ -16,7 +16,7 @@ If none of those apply yet, stay local — there's no benefit to hosting until y
 
 | | Local (start here) | Hosted (the upgrade) |
 |---|---|---|
-| Setup | Install the binary, `shmem init` | Paste one MCP URL — no binary |
+| Setup | One-line install (runs `shmem install`) | Paste one MCP URL — no binary |
 | Where memory lives | Your machine (`~/.shmem`) | Our server, isolated per user |
 | LLM API key | Yours | Ours — we cover the synthesis cost |
 | Capture | Local hooks on your machine | Your agent writes through the MCP URL |

@@ -156,8 +156,8 @@ func hookSettingsLevels(cwd string) []string {
 		add(filepath.Join(root, ".claude", "settings.local.json"))
 		add(filepath.Join(root, ".claude", "settings.json"))
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		add(filepath.Join(home, ".claude", "settings.json"))
+	if dir := claudeConfigDir(); dir != "" {
+		add(filepath.Join(dir, "settings.json"))
 	}
 	return out
 }

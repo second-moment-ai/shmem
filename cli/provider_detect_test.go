@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,54 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/second-moment-ai/shmem/internal/llm"
 )
-
-// TestProviderRequiredBlock_DelimitersAreStable pins the literal
-// delimiter strings. AI agents pattern-match on these exactly; a
-// silent rename would break every downstream agent install.
-// Bumping the delimiter is intentionally a breaking change and must
-// be coordinated with docs/install.md.
-func TestProviderRequiredBlock_DelimitersAreStable(t *testing.T) {
-	if ProviderRequiredOpen != "=== shmem: PROVIDER_REQUIRED ===" {
-		t.Errorf("ProviderRequiredOpen drifted: got %q", ProviderRequiredOpen)
-	}
-	if ProviderRequiredClose != "=== END shmem: PROVIDER_REQUIRED ===" {
-		t.Errorf("ProviderRequiredClose drifted: got %q", ProviderRequiredClose)
-	}
-}
-
-// TestPrintProviderRequiredBlock_ContainsAllThreeOptions verifies the
-// rendered block contains the three documented onramps (Ollama,
-// Anthropic key, hosted) and is bracketed by the open/close delimiters.
-func TestPrintProviderRequiredBlock_ContainsAllThreeOptions(t *testing.T) {
-	var buf bytes.Buffer
-	printProviderRequiredBlock(&buf)
-	got := buf.String()
-
-	if !strings.HasPrefix(got, ProviderRequiredOpen+"\n") {
-		t.Errorf("block does not start with open delimiter; got:\n%s", got)
-	}
-	if !strings.Contains(got, "\n"+ProviderRequiredClose+"\n") {
-		t.Errorf("block does not contain close delimiter; got:\n%s", got)
-	}
-
-	for _, needle := range []string{
-		"brew install ollama",
-		"ollama pull qwen2.5:1.5b",
-		"ollama.com/install.sh",
-		"ANTHROPIC_API_KEY",
-		"console.anthropic.com",
-		"--token sk-shm-",
-		"hello@secondmoment.ai",
-		"shmem remote add origin",
-	} {
-		if !strings.Contains(got, needle) {
-			t.Errorf("rendered block missing required string %q\nfull block:\n%s", needle, got)
-		}
-	}
-}
 
 // TestDetectOllamaRunning_DaemonDown is the lock-on guarantee for the
 // fast-fail path: when ollama is on PATH but no daemon answers, the
@@ -116,6 +67,7 @@ func envSandbox(t *testing.T) string {
 
 	for _, k := range []string{
 		"SHMEM_QA_PROVIDER",
+		"SHMEM_LLM_PROVIDER",
 		"SHMEM_QA_MODEL",
 		"SHMEM_OPENAI_BASE_URL",
 		"SHMEM_ANTHROPIC_KEY",
@@ -127,10 +79,15 @@ func envSandbox(t *testing.T) string {
 		"SHMEM_OPENROUTER_API_KEY",
 		"OPENROUTER_API_KEY",
 		"SHMEM_OLLAMA_URL",
+		"CLAUDE_CODE_USE_BEDROCK",
+		"CLAUDE_CODE_USE_VERTEX",
 	} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
+	// No real agent CLI: a signed-in claude or codex on the developer's
+	// PATH would otherwise win detection.
+	t.Setenv("PATH", t.TempDir()+":/usr/bin:/bin")
 	return root
 }
 
@@ -144,189 +101,40 @@ func stubOllamaProbe(t *testing.T, urlGetter func() string) {
 	t.Cleanup(func() { ollamaURLOverride = prev })
 }
 
-// TestEnsureProvider_ExistingEnvVarSkips — Step 1 of the detection
-// chain. When SHMEM_QA_PROVIDER is already set, we no-op and return
-// it. Critical for re-running `shmem init` not clobbering config.
-func TestEnsureProvider_ExistingEnvVarSkips(t *testing.T) {
-	envSandbox(t)
-	t.Setenv("SHMEM_QA_PROVIDER", "anthropic")
-	t.Setenv("SHMEM_QA_MODEL", "claude-haiku-4-5-20251001")
-
-	var stdout, stderr bytes.Buffer
-	cfg, err := ensureProviderConfiguredWith(bufio.NewReader(strings.NewReader("")), &stdout, &stderr, false)
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if cfg.Provider != "anthropic" || cfg.Model != "claude-haiku-4-5-20251001" {
-		t.Errorf("cfg = %+v, want anthropic/haiku", cfg)
-	}
-	if !strings.Contains(stdout.String(), "already configured") {
-		t.Errorf("stdout missing 'already configured' marker:\n%s", stdout.String())
-	}
-}
-
-// TestEnsureProvider_KeyInEnvWritesProvider — Step 2. An API key in
-// env means the user already supplied a credential; we write the
-// matching provider to .env without prompting.
-func TestEnsureProvider_KeyInEnvWritesProvider(t *testing.T) {
-	root := envSandbox(t)
-	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
-
-	var stdout, stderr bytes.Buffer
-	cfg, err := ensureProviderConfiguredWith(bufio.NewReader(strings.NewReader("")), &stdout, &stderr, false)
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if cfg.Provider != "anthropic" {
-		t.Errorf("cfg.Provider = %q, want anthropic", cfg.Provider)
-	}
-
-	// .env file should contain the provider line.
-	data, _ := os.ReadFile(filepath.Join(root, ".env"))
-	if !strings.Contains(string(data), "SHMEM_QA_PROVIDER=anthropic") {
-		t.Errorf(".env missing SHMEM_QA_PROVIDER=anthropic; got:\n%s", string(data))
-	}
-}
-
-// TestEnsureProvider_OllamaRunningWritesProvider — Step 3. With no
-// API key but a running daemon, we silently pick ollama. The test
-// stands in for the real daemon via httptest.
-func TestEnsureProvider_OllamaRunningWritesProvider(t *testing.T) {
-	root := envSandbox(t)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, `{"models":[]}`)
-	}))
-	defer srv.Close()
-	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
-	stubOllamaProbe(t, func() string { return os.Getenv("SHMEM_OLLAMA_URL") })
-
-	// detectOllamaRunning also requires `ollama` on PATH. We can't
-	// guarantee that in CI, so this test exercises the "would write"
-	// branch by calling ensureProviderConfiguredWith only when the
-	// binary is present. When it's not, exercise the daemon-reachable
-	// branch directly via ollamaDaemonReachable (covered in another test)
-	// and skip the write-through assertion.
-	if _, err := lookPathOllama(); err != nil {
-		t.Skipf("ollama not on PATH; skipping write-through assertion: %v", err)
-	}
-
-	var stdout, stderr bytes.Buffer
-	cfg, err := ensureProviderConfiguredWith(bufio.NewReader(strings.NewReader("")), &stdout, &stderr, false)
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if cfg.Provider != "ollama" {
-		t.Errorf("cfg.Provider = %q, want ollama", cfg.Provider)
-	}
-	if cfg.Model != llm.DefaultOllamaModel {
-		t.Errorf("cfg.Model = %q, want %q", cfg.Model, llm.DefaultOllamaModel)
-	}
-	data, _ := os.ReadFile(filepath.Join(root, ".env"))
-	if !strings.Contains(string(data), "SHMEM_QA_PROVIDER=ollama") {
-		t.Errorf(".env missing SHMEM_QA_PROVIDER=ollama; got:\n%s", string(data))
-	}
-}
-
-// TestEnsureProvider_NonInteractive_NoProvider_EmitsBlock — Step 6.
-// Non-interactive (stdin is a bytes.Buffer), no keys, no Ollama: the
-// PROVIDER_REQUIRED block goes to stdout with the literal delimiters.
-// This is the agent-relayable contract.
-func TestEnsureProvider_NonInteractive_NoProvider_EmitsBlock(t *testing.T) {
-	envSandbox(t)
-	// Point Ollama probe at an unreachable port so detection fails fast.
-	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
-	stubOllamaProbe(t, func() string { return os.Getenv("SHMEM_OLLAMA_URL") })
-
-	var stdout, stderr bytes.Buffer
-	cfg, err := ensureProviderConfiguredWith(bufio.NewReader(strings.NewReader("")), &stdout, &stderr, false)
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if cfg.Provider != "" {
-		t.Errorf("cfg.Provider = %q, want \"\" (unconfigured)", cfg.Provider)
-	}
-	got := stdout.String()
-	if !strings.Contains(got, ProviderRequiredOpen) {
-		t.Errorf("stdout missing open delimiter %q; got:\n%s", ProviderRequiredOpen, got)
-	}
-	if !strings.Contains(got, ProviderRequiredClose) {
-		t.Errorf("stdout missing close delimiter %q; got:\n%s", ProviderRequiredClose, got)
-	}
-	// Stderr should also nudge.
-	if !strings.Contains(stderr.String(), "PROVIDER_REQUIRED block above") {
-		t.Errorf("stderr missing block reference; got:\n%s", stderr.String())
-	}
-}
-
-// TestEnsureProvider_NonInteractive_NoBlockWhenProviderSet —
-// regression: with a key in env, we must NOT print the
-// PROVIDER_REQUIRED block. Existing users must see no behavior change.
-func TestEnsureProvider_NonInteractive_NoBlockWhenProviderSet(t *testing.T) {
-	envSandbox(t)
-	t.Setenv("OPENAI_API_KEY", "sk-test")
-
-	var stdout, stderr bytes.Buffer
-	_, err := ensureProviderConfiguredWith(bufio.NewReader(strings.NewReader("")), &stdout, &stderr, false)
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if strings.Contains(stdout.String(), ProviderRequiredOpen) {
-		t.Errorf("PROVIDER_REQUIRED block leaked when a provider key was set; stdout:\n%s", stdout.String())
-	}
-}
-
-// TestEnsureProvider_Interactive_DeclineOllamaInstall — user types "n"
-// when prompted to install Ollama, falls through to the legacy prompt.
-// We feed a follow-on "5\n" (mock) so the prompt resolves cleanly.
-// Interactive with nothing configured goes straight to the provider chooser;
-// it must NOT lead with an Ollama install offer (Ollama is off the critical
-// path — a deliberate choice, not the default). Picking mock (choice 5) from
-// the chooser succeeds without ever touching Ollama.
-func TestEnsureProvider_Interactive_ChooserLeadsNoOllamaOffer(t *testing.T) {
-	root := envSandbox(t)
-	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1") // unreachable
-	stubOllamaProbe(t, func() string { return os.Getenv("SHMEM_OLLAMA_URL") })
-
-	stdin := strings.NewReader("5\n") // pick "mock" directly from the chooser
-	var stdout, stderr bytes.Buffer
-
-	cfg, err := ensureProviderConfiguredWith(bufio.NewReader(stdin), &stdout, &stderr, true)
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if cfg.Provider != "mock" {
-		t.Errorf("cfg.Provider = %q, want mock", cfg.Provider)
-	}
-	// The Ollama install offer writes to the passed stdout writer; its
-	// absence proves we no longer lead with it.
-	if strings.Contains(stdout.String(), "Install it now?") {
-		t.Errorf("should not lead with an Ollama install offer; got:\n%s", stdout.String())
-	}
-	data, _ := os.ReadFile(filepath.Join(root, ".env"))
-	if !strings.Contains(string(data), "SHMEM_QA_PROVIDER=mock") {
-		t.Errorf(".env missing SHMEM_QA_PROVIDER=mock; got:\n%s", string(data))
-	}
-}
-
-func TestDetectHost_ClaudeFilesystemFallback(t *testing.T) {
-	// No agent env vars set (mimics a user running `install --auto` from
-	// their own terminal, where CLAUDECODE etc. aren't exported).
-	for _, k := range []string{"CLAUDECODE", "CLAUDE_CODE", "GEMINI_CLI", "CODEX_HOME"} {
+func TestInstallHosts_ClaudeCodePresence(t *testing.T) {
+	// No agent env vars and no agent binaries on PATH (mimics a user
+	// running `shmem install` from their own terminal on a machine where
+	// Claude Code has only left its config directory behind).
+	for _, k := range []string{"CLAUDECODE", "CLAUDE_CONFIG_DIR"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
 
-	if got := detectHost(); got != "" {
-		t.Fatalf("empty home should detect no host, got %q", got)
+	claude := installHosts()[0]
+	if claude.name != "claude-code" {
+		t.Fatalf("first install host = %q, want claude-code", claude.name)
+	}
+	if claude.present() {
+		t.Fatal("empty home should not detect Claude Code")
 	}
 	if err := os.MkdirAll(home+"/.claude", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := detectHost(); got != "claude-code" {
-		t.Errorf("with ~/.claude present, detectHost = %q, want claude-code", got)
+	if !claude.present() {
+		t.Error("with ~/.claude present, Claude Code should be detected")
+	}
+
+	// CLAUDE_CONFIG_DIR relocates the config directory.
+	moved := filepath.Join(t.TempDir(), "claude-config")
+	if err := os.MkdirAll(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", moved)
+	if got := claudeConfigDir(); got != moved {
+		t.Errorf("claudeConfigDir() = %q, want %q", got, moved)
 	}
 }
 

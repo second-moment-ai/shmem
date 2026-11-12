@@ -1,6 +1,6 @@
 # Get Started
 
-shmem runs on your machine and stores memories locally by default — you bring your own LLM API key. Installing locally is the fastest way to feel what it does: setup wires in automatic capture *and* imports your existing history, so your agent can answer "what did we work on yesterday?" right away. Later, move to [hosted](../hosted/) when you want to share memory with a team, use it across machines, or run somewhere you can't install a binary. (Already have a bearer token for a hosted server? Jump to [Hosted](#hosted).)
+shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` puts the same memory on your other machines and shares it with teammates. (Already have a bearer token for a hosted server? Jump to [Hosted](#hosted).)
 
 ## Install
 
@@ -8,11 +8,43 @@ shmem runs on your machine and stores memories locally by default — you bring 
 
 > **Installed with Homebrew?** Homebrew is deprecated. Check `shmem --version`. On v0.2.25 or earlier, run `brew uninstall shmem` *before* the one-liner below, because those versions refuse to be replaced. On v0.2.26 or later, see [Migrating from Homebrew](#migrating-from-homebrew).
 
-**One-liner** (macOS, Linux, Windows/WSL; amd64 + arm64). Auto-detects OS + arch, fetches the latest release, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed):
+**One-liner** (macOS, Linux, Windows/WSL; amd64 + arm64):
 
 ```bash
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
+
+It detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed), then runs `shmem install`, which sets everything up without asking any questions:
+
+```
+Welcome to shmem, long-term memory for you and your agents.
+
+  ✓ memory created at ~/.shmem
+  ✓ Claude Code found: installed capture hooks, memory tools (MCP) and a recall note in CLAUDE.md
+  ✓ Codex found: installed capture hooks, memory tools (MCP) and a recall note in AGENTS.md
+    From now on, their sessions are saved to memory automatically.
+  · importing past sessions
+      Claude Code sessions (214) … 5210 memories (4s)
+      Codex CLI rollouts (12) … 380 memories
+  ✓ imported 226 past sessions
+  ✓ answers via Anthropic (ANTHROPIC_API_KEY)
+
+Setup is done. Everything is on this machine; there is no account.
+
+  shmem ask "what was I working on last week?"
+      it already remembers your imported sessions
+  shmem login
+      to use this memory on your other machines or share it with teammates
+```
+
+What `shmem install` does, in order:
+
+1. **Creates the memory store** at `~/.shmem` (or `$SHMEM_ROOT`).
+2. **Wires every agent it detects** — Claude Code, Codex, Gemini CLI, OpenCode — with capture hooks (OpenCode: a capture plugin), shmem's memory tools as a user-level MCP server, and a short note telling the agent how to recall. Config locations honor each agent's own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, and `XDG_CONFIG_HOME` (OpenCode).
+3. **Imports past sessions** from Claude Code, Codex, Cursor, Cline, and OpenCode. No LLM calls — it's parse-and-insert. A ChatGPT export or GitHub history it finds is pointed at, not imported (`shmem import --from chatgpt`, `shmem import --from github`).
+4. **Finds an LLM to answer questions** — see [LLM provider options](#llm-provider-options).
+
+You don't need to run it again after installing another agent. Claude Code, Codex, Gemini CLI or OpenCode installed afterwards is connected, and its past sessions imported (unless install ran with `--no-import`), the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An agent that was already present and left unwired (for example by `--for`) stays as you left it. If install found no LLM, one you set up later is picked up the next time you ask; to switch from one it did find, edit `SHMEM_QA_PROVIDER` in `~/.shmem/.env` or run `shmem install --provider <name>`. History from Cursor or Cline installed later isn't imported automatically: `shmem import --from cursor` (or `cline`). Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `gemini-cli`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing. To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
 
 **Manual tarball** (for version pinning or air-gapped installs). Tarballs are published to GitHub releases:
 
@@ -22,12 +54,14 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 curl -fsSL "https://github.com/second-moment-ai/homebrew-tap/releases/download/vX.Y.Z/shmem_X.Y.Z_OS_ARCH.tar.gz" \
   | tar xz -C /tmp
 sudo install -m 0755 /tmp/shmem /tmp/shmem-mcp /usr/local/bin/
+shmem install
 ```
 
 **Verify**:
 
 ```bash
 shmem --version
+shmem status --json     # installed, configured_hosts, qa_provider, fact_count
 ```
 
 ### Updating
@@ -60,7 +94,7 @@ brew uninstall shmem
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-> **AI agents:** if you landed here because a user asked you to install shmem, the [agent install guide at `/install/`](../install/) is structured specifically for you — probe, install, wire yourself in, import history, verify, in that order. The one-liner above also works.
+> **AI agents:** if you landed here because a user asked you to install shmem, the [agent install guide at `/install/`](../install/) is structured specifically for you: run the one-liner above, relay its output, then verify with `shmem ask`.
 
 ---
 
@@ -68,19 +102,18 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 
 ### Local (start here)
 
-Installing locally gives you the "it already knows my work" moment immediately — setup configures capture hooks *and* imports your existing agent history in one step.
+Installing locally gives you the "it already knows my work" moment immediately — setup configures capture *and* imports your existing agent history in one step.
 
-1. Install (the [one-liner above](#install)), then wire your agent and import history:
+1. Install and set up (the [one-liner above](#install)):
    ```bash
-   shmem install --auto     # auto-detects Claude Code / Codex / Gemini; configures hooks + provider
-   shmem import --auto      # ingest existing history — no LLM calls, just parse and insert
+   curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
    ```
-2. Ask from your project directory:
+2. Ask:
    ```bash
-   shmem ask "what was the last thing I worked on?"
+   shmem ask "what was I working on last week?"
    ```
 
-`shmem install --auto` detects which API keys are set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) and configures synthesis automatically. If no key is found it prints a `PROVIDER_REQUIRED` block with three onramp options. `shmem import --auto` finds and ingests Claude Code, Cursor, Codex, OpenCode, and ChatGPT export history in one shot. If it finds nothing on your machine, it'll tell you which sources it looked for and how to point at them.
+New sessions in every wired agent are captured from here on. When you want this memory on another machine, or shared with teammates, the next step is `shmem login`.
 
 ### Go hosted when you need to
 
@@ -100,62 +133,20 @@ claude mcp add --transport http shmem \
 
 No binary, no config file, no API key of your own — we run the server and cover the LLM synthesis cost. Works in any MCP-capable agent, including sandboxed environments. See [Hosted shmem](../hosted/) for the full picture.
 
-### Then: wire your agent in for ongoing capture
+### Optional: per-repo projects with `shmem init`
 
-Once you're convinced shmem knows your past, set it up to capture *new* conversations automatically. Run from any project directory:
+`shmem install` wires your agents at the user level, so every session is captured wherever it runs, and `shmem ask` searches all of your memory. Facts captured live are tagged with the `default` project; imported history is tagged with a project derived from where it happened (one per Claude Code project, Cursor workspace, or Codex working directory).
 
-```bash
-shmem install --auto                # auto-detects Claude Code / Codex CLI / Gemini CLI from env
-```
-
-`shmem install --auto` writes hooks at user-level so every session on this machine captures memory regardless of cwd. To explicitly pick a host:
+If you want a repo to have its own project tag — to scope `shmem ask --here`, or to share one repo's memory — run `shmem init` inside it:
 
 ```bash
-shmem init                          # Claude Code (default), project-scoped
-shmem init --for codex-cli          # Codex CLI, project-scoped
-shmem init --for gemini-cli         # Gemini CLI, project-scoped
-shmem init --for <host> --global    # user-level only, captures every session
+shmem init              # project named after the directory
+shmem init my-app       # or name it
 ```
 
-By default, `shmem init` inherits your existing default project so `shmem ask` from a new directory keeps querying your full history. Pass `--isolate` if you want this directory to have its own dedicated project (separate facts, no overlap with your default).
+It writes `.shmem/project` and nothing else: no hooks, agent docs or MCP config in the repo, since `shmem install` already set those up for your user. Commit the file and teammates' sessions in the repo land in the same project. On a machine where shmem isn't set up yet, `init` runs `shmem install` first.
 
-`shmem init` per-host details:
-
-- `--for claude-code` (default): writes `./CLAUDE.md` memory-rules snippet + `.claude/settings.json` hooks. Your agent calls `shmem ask` / `shmem query` via Bash; the hooks auto-save every turn.
-
-Pick a different host with `--for`:
-
-- `shmem init --for codex-cli` — project-scoped Codex CLI install: writes `./AGENTS.md` (the read-loop primer Codex picks up at session start), writes the `.shmem/project` marker, and idempotently wires user-level hooks at `~/.codex/hooks.json` (Codex only reads hooks from user-level — there is no project-level hook config). Enables `[features] hooks = true` in `~/.codex/config.toml` (required by Codex).
-- `shmem init --for gemini-cli` — project-scoped Gemini CLI install: writes `./GEMINI.md`, the `.shmem/project` marker, and idempotently wires user-level hooks at `~/.gemini/settings.json` (`BeforeAgent` and `AfterAgent`).
-- `shmem init --for <host> --global` — user-level install: writes the agent's user-level hooks and doc snippet (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or `~/.gemini/GEMINI.md`) so every session captures memory regardless of cwd. Useful for multi-directory harnesses like Cowork. Routing within those sessions is decided per-directory via the `.shmem/project` walkup.
-
-Claude Code transport variants (mutually exclusive with `--global`):
-
-- `shmem init --mcp` — writes a `.mcp.json` that runs `shmem-mcp` over stdio. Use for Claude Desktop, Cursor, or any MCP client without shell access.
-- `shmem remote add origin <url> --token <token>` — register a remote shmem server; subsequent `shmem init` runs auto-detect it and wire up hosted sync. See [Hosted](#hosted).
-
-Short aliases (`claude`, `codex`, `gemini`) are accepted everywhere a host name appears, but the canonical full forms are what get written to logs and `caller_agent` stamps.
-
-`shmem import --from claude-code` pulls conversation history from `~/.claude/projects/`. No LLM calls — it's a parse-and-insert, so it's fast even for thousands of sessions. Use `--dry-run` to preview or `--since 2026-01-01` to limit to recent history.
-
-Restart Claude Code (or your MCP client) after `init` so it picks up the new config.
-
-**First-run note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined and what teammates wrote into projects you've shared; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
-
-### What `shmem init` does
-
-Filenames depend on the host (Claude Code's `CLAUDE.md`/`.claude/settings.json`, Codex's `AGENTS.md`/`~/.codex/hooks.json`, Gemini's `GEMINI.md`/`~/.gemini/settings.json`). The Claude-Code default column is shown below; the same set is written for other hosts at the per-host paths.
-
-| What | Default (`--for claude-code`) | `--mcp` | hosted (with default remote) | `--global` (any host) |
-|------|-------------------|---------|------------|------------|
-| `~/.shmem/db/` (unified store) | ✓ (created on first write) | ✓ | ✓ (local canonical, syncs to remote) | ✓ |
-| `~/.shmem/.env` (caller identity + QA provider + API key) | ✓ | ✓ | ✓ | ✓ |
-| `./.shmem/project` (cwd marker — sets project tag for writes from this dir) | ✓ | ✓ | ✓ | — |
-| Project hooks (`./.claude/settings.json`) | ✓ | ✓ | ✓ | — |
-| User-level hooks (`~/.claude/settings.json`, `~/.codex/hooks.json`, or `~/.gemini/settings.json`) | — (for Claude Code) / ✓ idempotent (for Codex/Gemini, which only support user-level hooks) | — | — | ✓ |
-| Project doc (`./CLAUDE.md`, `./AGENTS.md`, or `./GEMINI.md`) | ✓ (memory rules) | ✓ | ✓ | — |
-| User-level doc (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or `~/.gemini/GEMINI.md`) | — | — | — | ✓ (memory rules) |
-| `./.mcp.json` | — | ✓ (stdio) | ✓ (streamable-http) | — |
+**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined and what teammates wrote into projects you've shared; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
 
 ### Verify
 
@@ -166,58 +157,63 @@ shmem ask "What have I been working on recently?"
 
 ---
 
-## Agents that span multiple directories
+## How captured memories are tagged
 
-If you're using Claude Code in a single repo at a time, the default `shmem init` is what you want — hooks live in that repo's `.claude/settings.json` and only fire when you're working there.
+`shmem install` puts hooks at the user level (`~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/settings.json`), so they fire for every session, regardless of which directory the agent is working in — including multi-directory agents like Cowork. Per-session routing works automatically:
 
-If you're using **Cowork** or any agent that works across many directories in one session, use `shmem init --for claude-code --global` instead. This installs hooks at `~/.claude/settings.json` so they fire for every session, regardless of which directory the agent is working in.
-
-Per-session routing works automatically:
-
-1. The agent starts a session in some directory. The hook subprocess receives Claude Code's JSON payload, which includes the session's `cwd`.
+1. The agent starts a session in some directory. The hook subprocess receives the agent's JSON payload, which includes the session's `cwd`.
 2. `shmem hook` walks up from that `cwd` looking for a `.shmem/project` marker file.
 3. If it finds one, memories are tagged with that project name. Otherwise memories are tagged with whatever `SHMEM_DEFAULT_PROJECT` resolves to, or `default` if unset. (All facts live in the same unified DB regardless — the project is just a tag for filtering, not a separate database.)
 
-So the usual onboarding pattern is:
+To give particular repos their own tags:
 
 ```bash
-shmem init --for claude-code --global            # one-time: install hooks globally
 cd ~/projects/myapp && shmem init                # opt myapp into its own project
 cd ~/projects/infra && shmem init                # opt infra into its own project
 # any directory without `shmem init` falls back to `default`
 ```
 
-The agent now auto-tags: work in `~/projects/myapp` is tagged `myapp`, work in `~/projects/infra` is tagged `infra`, everything else gets the default tag. All facts land in the unified DB; the tag is what `shmem ask --project NAME` (or `--here`) filters by.
+Work in `~/projects/myapp` is then tagged `myapp`, work in `~/projects/infra` is tagged `infra`, everything else gets the default tag. The tag is what `shmem ask --project NAME` (or `--here`) filters by.
 
 ---
 
 ## LLM provider options
 
-shmem needs an LLM for QA synthesis (generating grounded answers). `shmem init` asks which provider you want.
+shmem needs an LLM for QA synthesis (generating grounded answers). Capture works without one; only `shmem ask` needs it.
 
-### If you don't have an LLM provider yet
+### How `shmem install` picks one
 
-`shmem install --auto` auto-detects in this order: existing API key in your env (Anthropic, OpenAI, Gemini, OpenRouter) → running local Ollama daemon → nothing. If nothing is found and you're running non-interactively (an agent installing on your behalf), `shmem` prints a `=== shmem: PROVIDER_REQUIRED ===` block on **stdout** with three explicit next-step options that the agent will relay to you:
+It takes the first of these it finds, records it in `~/.shmem/.env`, and says which on its `✓ answers via …` line:
 
-- **A. Free local inference** — `brew install ollama && ollama pull qwen2.5:1.5b` (or `curl -fsSL https://ollama.com/install.sh | sh` on Linux). Re-run `shmem install --auto` after.
-- **B. Anthropic API key** (best quality) — get one at [console.anthropic.com](https://console.anthropic.com), then `echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.shmem/.env`.
-- **C. Hosted shmem** — email [hello@secondmoment.ai](mailto:hello@secondmoment.ai) for an access token, then `shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-shm-...`.
+1. an existing `SHMEM_QA_PROVIDER` setting
+2. an API key in your environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` (or their `SHMEM_`-prefixed forms)
+3. Claude Code's own cloud settings: `CLAUDE_CODE_USE_BEDROCK=1` → Bedrock, `CLAUDE_CODE_USE_VERTEX=1` with `ANTHROPIC_VERTEX_PROJECT_ID` → Claude on Vertex AI
+4. a signed-in Claude Code or Codex CLI, used headlessly — see `claude-cli` / `codex-cli` below
+5. only when none of the above exists and this machine doesn't sync with a hosted server: a running Ollama with a model pulled (shmem's default `qwen2.5:1.5b` if present, otherwise the first non-embedding model). Install warns that local answers are slower and weaker — see `ollama` below
 
-Capture (every conversation saved automatically) is still functional without a provider; only `shmem ask` requires one.
+If none is found, install prints a note instead, and `shmem ask` shows the same note until you add one. You don't need to run install again afterwards: when nothing is configured, `shmem ask` (and the `ask_memory` MCP tool) runs the same search and saves what it finds to `~/.shmem/.env`.
+
+```
+shmem needs an LLM to answer questions, and found none on this machine.
+Memories are saved either way; answers start working once you add one:
+
+  - an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY,
+    GEMINI_API_KEY, OPENROUTER_API_KEY) to ~/.shmem/.env
+  - or sign in to Claude Code or Codex, and shmem will answer through it
+  - or, to keep everything on this machine, a local model: install Ollama
+    and run `ollama pull qwen2.5:1.5b`. On most laptops its answers are slow
+    and noticeably worse than the options above.
+
+shmem picks it up the next time you ask.
+```
+
+With no API key or agent sign-in but a [hosted remote](#hosted) configured, `shmem ask` (and the `ask_memory` MCP tool) answers through the hosted server's QA instead of a local Ollama.
+
+To choose explicitly: `shmem install --provider <name>`, or set `SHMEM_QA_PROVIDER` in `~/.shmem/.env`.
 
 ### Provider details
 
-**mock** — Free, works offline, no setup. `recall_memory` still works for keyword search, but `ask_memory` will not synthesize answers. Good for getting started.
-
-**ollama** — Free, fully private, runs on your hardware. Requires [Ollama](https://ollama.ai) — install from [ollama.ai/download](https://ollama.ai/download) or `curl -fsSL https://ollama.com/install.sh | sh` on Linux:
-
-```bash
-ollama pull qwen2.5:1.5b
-```
-
-If the daemon is already running when you run `shmem install --auto`, shmem detects it and configures `SHMEM_QA_PROVIDER=ollama` automatically — no prompt.
-
-**anthropic** — Best answer quality (94% on LongMemEval with Sonnet 4). Requires an API key from [console.anthropic.com](https://console.anthropic.com). `shmem init` will prompt for your key and save it to `~/.shmem/.env`.
+**anthropic** — Best answer quality (94% on LongMemEval with Sonnet 4). Get a key at [console.anthropic.com](https://console.anthropic.com) and add `ANTHROPIC_API_KEY=sk-ant-...` to `~/.shmem/.env`.
 
 **openai** — OpenAI API, or any OpenAI-compatible service (Together AI, Groq, Fireworks). Set `SHMEM_OPENAI_BASE_URL` for non-OpenAI hosts:
 
@@ -231,6 +227,20 @@ SHMEM_QA_PROVIDER=openai SHMEM_OPENAI_BASE_URL=https://api.together.xyz/v1 \
 ```
 
 **gemini** — Google Gemini API. Requires an API key from [aistudio.google.com](https://aistudio.google.com).
+
+**claude-cli** / **codex-cli** — No API key needed: shmem asks your signed-in Claude Code (`claude -p`, Haiku by default) or Codex (`codex exec`) headlessly, with the agent's hooks, MCP servers and tools turned off so the question isn't itself captured. Each answer uses your agent plan and takes a few seconds; an API key is faster. `shmem install` picks one only when no API key is set, and says so.
+
+These providers need network access from the command running shmem. Inside a Codex command sandbox that marks its network as off (`CODEX_SANDBOX_NETWORK_DISABLED=1`), shmem still tries the agent, since an allowlisted sandbox can reach it; if the call fails the way a cut-off network does, `shmem ask` says so. Run the question from a regular terminal outside that session, or add an API key to `~/.shmem/.env` and run `shmem install --provider openai` (or `anthropic`, `gemini`, `openrouter`) in an environment with network access. An API key does not bypass sandbox network restrictions. Installation warns that answers may fail when it selects or keeps an agent-CLI provider in that sandbox.
+
+**ollama** — Free, fully private, runs on your hardware, at a cost in quality: the models a typical laptop can run answer slowly and noticeably worse than the cloud options above, so choose it when keeping everything on the machine matters more. A GPU with room for a larger model narrows the gap. Requires [Ollama](https://ollama.ai) — install from [ollama.ai/download](https://ollama.ai/download) or `curl -fsSL https://ollama.com/install.sh | sh` on Linux:
+
+```bash
+ollama pull qwen2.5:1.5b
+```
+
+With the daemon running, `shmem install --provider ollama` configures it (or plain `shmem install`, when nothing else is available).
+
+**mock** — No LLM at all. `recall_memory` / `shmem query` still work for keyword search, but `ask` will not synthesize answers.
 
 ---
 
@@ -322,11 +332,9 @@ Connect to a remote shmem server — no local API key needed. The host provides 
 ```bash
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-...
-cd your-project
-shmem init
 ```
 
-`shmem remote add` registers the server in `~/.shmem/remotes.json` (file mode 0600). Once a default remote is configured, `shmem init` (and all subsequent writes / reads) automatically sync against it — local SQLite stays canonical, writes push async, and reads pull first (CLI reads, a local `shmem-mcp`'s read tools, plus a background pull on each prompt). Verify:
+`shmem remote add` registers the server in `~/.shmem/remotes.json` (file mode 0600). Once a default remote is configured, all subsequent writes and reads automatically sync against it — local SQLite stays canonical, writes push async, and reads pull first (CLI reads, a local `shmem-mcp`'s read tools, plus a background pull on each prompt). With no local LLM, `shmem ask` answers through the server's QA. Verify:
 
 ```bash
 shmem admin status
@@ -379,7 +387,7 @@ Full hook support — conversations captured automatically.
 }
 ```
 
-`.claude/settings.json` needs hook entries for `UserPromptSubmit` and `Stop` that call `shmem hook user-message` and `shmem hook response` respectively. `shmem init` writes this for you (and the hooks automatically push to your configured remote, if any).
+`.claude/settings.json` needs hook entries for `UserPromptSubmit` and `Stop` that call `shmem hook user-message` and `shmem hook response` respectively. `shmem install` writes these at the user level for you (and the hooks automatically push to your configured remote, if any).
 
 #### Gemini CLI
 
@@ -533,7 +541,7 @@ Hooks capture entire conversations, which may include API keys, passwords, or ot
 
 Credentials are the most important use, but not the only one — `.shmemignore` is also how you keep repetitive noise out of the store in the first place. See [capture hygiene](#capture-hygiene) below.
 
-**Default rules ship on first install.** `shmem init` writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init.
+**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init.
 
 Regenerate or audit at any time:
 

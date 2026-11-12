@@ -33,9 +33,10 @@ type AnthropicLLM struct {
 	Role Role
 
 	// fallbackModel, when set, replaces Model once if the provider refuses
-	// Model itself (no access, unknown id). Only the Bedrock default sets
-	// it: AWS gates access to newer Claude models per account, and an
-	// account without it should still get a working default.
+	// Model itself (no access, unknown id). Only the Bedrock and Vertex
+	// defaults set it: both gate newer Claude models per account or
+	// project (and Vertex per location), and those without them should
+	// still get a working default.
 	fallbackModel string
 	mu            sync.Mutex
 }

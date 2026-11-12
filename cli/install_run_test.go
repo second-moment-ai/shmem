@@ -1,0 +1,322 @@
+package cli
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/remotes"
+)
+
+// installSandbox isolates everything `shmem install` reads or writes: the
+// shmem root, Claude Code and Codex config dirs, OpenCode's XDG config, and
+// HOME (Gemini). PATH holds only binDir, so no real agent CLI or Ollama is
+// detected unless a test plants one there.
+func installSandbox(t *testing.T) (root, claudeDir, binDir string) {
+	t.Helper()
+	root = envSandbox(t)
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	claudeDir = filepath.Join(base, "claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	t.Setenv("CODEX_HOME", filepath.Join(base, "codex"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg"))
+	binDir = filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+":/usr/bin:/bin")
+	for _, k := range []string{"CLAUDECODE", "CODEX_SANDBOX_NETWORK_DISABLED", "SHMEM_LLM_PROVIDER", "SHMEM_PROVIDER",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
+	return root, claudeDir, binDir
+}
+
+func TestInstall_AgentCLISandboxWarning(t *testing.T) {
+	for _, mode := range []string{"detected", "explicit", "configured", "api-key", "network-enabled"} {
+		t.Run(mode, func(t *testing.T) {
+			_, _, binDir := installSandbox(t)
+			fake := "#!/bin/sh\nif [ \"$1\" = login ]; then echo 'Logged in using ChatGPT'; fi\n"
+			if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "1")
+			opts := installOpts{noImport: true}
+			switch mode {
+			case "explicit":
+				opts.provider = "codex-cli"
+			case "configured":
+				t.Setenv("SHMEM_QA_PROVIDER", "codex-cli")
+			case "api-key":
+				t.Setenv("OPENAI_API_KEY", "test-key")
+			case "network-enabled":
+				t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "0")
+				t.Setenv("CODEX_THREAD_ID", "test-thread")
+			}
+			out := runInstallCaptured(t, opts)
+			wantWarning := mode != "api-key" && mode != "network-enabled"
+			if got := strings.Contains(out, "CODEX_SANDBOX_NETWORK_DISABLED=1"); got != wantWarning {
+				t.Errorf("sandbox warning present = %v, want %v:\n%s", got, wantWarning, out)
+			}
+			if wantWarning && (!strings.Contains(out, "regular terminal") || !strings.Contains(out, "network access")) {
+				t.Errorf("sandbox warning missing remediation:\n%s", out)
+			}
+			if wantWarning && strings.Contains(out, "No API key found") {
+				t.Errorf("the speed note's API-key advice contradicts the sandbox warning:\n%s", out)
+			}
+		})
+	}
+}
+
+func runInstallCaptured(t *testing.T, opts installOpts) string {
+	t.Helper()
+	var err error
+	out := captureStdout(t, func() { err = runInstall(opts) })
+	if err != nil {
+		t.Fatalf("runInstall: %v\n%s", err, out)
+	}
+	return out
+}
+
+func TestInstall_WiresClaudeConfigDirAndExplainsMissingLLM(t *testing.T) {
+	root, claudeDir, _ := installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{})
+
+	for _, want := range []string{
+		"memory created at",
+		"Claude Code found: installed capture hooks",
+		"no past sessions here",
+		"no LLM found",
+		"shmem login",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Errorf("output to a pipe must not carry color codes:\n%q", out)
+	}
+	if strings.Contains(out, "Codex found") {
+		t.Errorf("Codex has no config dir and no binary here; it shouldn't be wired:\n%s", out)
+	}
+
+	settings, err := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
+	if err != nil || !strings.Contains(string(settings), "shmem hook user-message") {
+		t.Errorf("hooks not written to $CLAUDE_CONFIG_DIR/settings.json: %v\n%s", err, settings)
+	}
+	if _, err := os.Stat(filepath.Join(claudeDir, "CLAUDE.md")); err != nil {
+		t.Errorf("recall note not written to $CLAUDE_CONFIG_DIR: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".claude")); err == nil {
+		t.Error("install wrote to ~/.claude despite CLAUDE_CONFIG_DIR")
+	}
+	if env, _ := os.ReadFile(filepath.Join(root, ".env")); strings.Contains(string(env), "SHMEM_QA_PROVIDER") {
+		t.Errorf("no provider was found, so none should be recorded:\n%s", env)
+	}
+
+	// Re-running is safe and reports the existing store.
+	again := runInstallCaptured(t, installOpts{})
+	if !strings.Contains(again, "memory at") || strings.Contains(again, "memory created") {
+		t.Errorf("second run should find the existing store:\n%s", again)
+	}
+}
+
+func TestInstall_PicksAPIKey(t *testing.T) {
+	root, _, _ := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+
+	if !strings.Contains(out, "answers via Anthropic (ANTHROPIC_API_KEY)") {
+		t.Errorf("expected the key to be picked up:\n%s", out)
+	}
+	env, _ := os.ReadFile(filepath.Join(root, ".env"))
+	if !strings.Contains(string(env), "SHMEM_QA_PROVIDER=anthropic") {
+		t.Errorf(".env missing provider:\n%s", env)
+	}
+	if strings.Contains(string(env), "sk-ant-test") {
+		t.Error("install must not copy the key itself into .env")
+	}
+}
+
+func TestInstall_FallsBackToSignedInClaudeCLI(t *testing.T) {
+	root, _, binDir := installSandbox(t)
+	fake := "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\": true}'; fi\n"
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+
+	if !strings.Contains(out, "answers via your Claude Code sign-in (claude -p)") {
+		t.Errorf("expected the signed-in Claude Code CLI to be used:\n%s", out)
+	}
+	// The user is told, since it spends their plan.
+	if !strings.Contains(out, "headlessly") || !strings.Contains(out, "API key") {
+		t.Errorf("expected a note about using the agent CLI:\n%s", out)
+	}
+	env, _ := os.ReadFile(filepath.Join(root, ".env"))
+	if !strings.Contains(string(env), "SHMEM_QA_PROVIDER=claude-cli") {
+		t.Errorf(".env missing claude-cli provider:\n%s", env)
+	}
+}
+
+func TestInstall_ForUnknownHost(t *testing.T) {
+	installSandbox(t)
+	if err := runInstall(installOpts{host: "cursor"}); err == nil || !strings.Contains(err.Error(), "manual wiring") {
+		t.Errorf("cursor should point at manual wiring steps; got %v", err)
+	}
+}
+
+// fakeOllamaTags serves an Ollama tag list with qwen2.5:1.5b pulled and
+// points SHMEM_OLLAMA_URL at it.
+func fakeOllamaTags(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5:1.5b"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
+}
+
+func TestInstall_OllamaAsTheOnlyOptionWarns(t *testing.T) {
+	installSandbox(t)
+	fakeOllamaTags(t)
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	for _, want := range []string{"answers via Ollama (qwen2.5:1.5b)", "Local models answer slowly"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestInstall_PrefersAgentSignInOverOllama(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	fakeOllamaTags(t)
+	claude := "#!/bin/sh\n[ \"$1\" = auth ] && echo '{\"loggedIn\":true}'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if !strings.Contains(out, "answers via your Claude Code sign-in") {
+		t.Errorf("a signed-in Claude Code should win over Ollama:\n%s", out)
+	}
+	if strings.Contains(out, "via Ollama") || strings.Contains(out, "Local models") {
+		t.Errorf("Ollama shouldn't be picked or mentioned:\n%s", out)
+	}
+}
+
+func TestInstall_RemoteBeatsOllama(t *testing.T) {
+	installSandbox(t)
+	fakeOllamaTags(t)
+	if err := remotes.Add("origin", "https://127.0.0.1:1/mcp", "tok"); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if !strings.Contains(out, "answers through your remote") {
+		t.Errorf("with a remote, ask should go through it, not a local Ollama:\n%s", out)
+	}
+	if strings.Contains(out, "via Ollama") || strings.Contains(out, "Local models") {
+		t.Errorf("Ollama shouldn't be picked or mentioned:\n%s", out)
+	}
+}
+
+func TestInstall_ExplicitOllamaWarns(t *testing.T) {
+	installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{provider: "ollama", noImport: true})
+	if !strings.Contains(out, "Local models answer slowly") {
+		t.Errorf("an explicit ollama choice should still get the note:\n%s", out)
+	}
+}
+
+// Bedrock set up only in Claude Code's settings.json env block, the usual
+// place, is found by an install run from a plain terminal.
+func TestInstall_FindsBedrockInClaudeSettings(t *testing.T) {
+	root, claudeDir, _ := installSandbox(t)
+	settings := `{"env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_REGION":"us-west-2","AWS_PROFILE":"work"}}`
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+
+	if !strings.Contains(out, "answers via Claude on Bedrock") {
+		t.Errorf("expected Bedrock from Claude Code's settings:\n%s", out)
+	}
+	env, _ := os.ReadFile(filepath.Join(root, ".env"))
+	for _, want := range []string{"SHMEM_QA_PROVIDER=bedrock", "SHMEM_AWS_REGION=us-west-2", "AWS_PROFILE=work"} {
+		if !strings.Contains(string(env), want) {
+			t.Errorf(".env missing %s:\n%s", want, env)
+		}
+	}
+}
+
+func TestInstall_ExplicitKeyProviderWithoutKey(t *testing.T) {
+	installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{provider: "openai", noImport: true})
+	if !strings.Contains(out, "answers via openai once OPENAI_API_KEY is set") || strings.Contains(out, "✓ answers via openai") {
+		t.Errorf("a key provider with no key should say what's missing, not succeed:\n%s", out)
+	}
+}
+
+func TestInstall_RejectsUnknownProvider(t *testing.T) {
+	root, _, _ := installSandbox(t)
+	cmd := newInstallCmd()
+	cmd.SetArgs([]string{"--provider", "bogus"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `unknown provider "bogus"`) {
+		t.Fatalf("want an unknown-provider error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".env")); err == nil {
+		t.Error("an unknown provider must be rejected before anything is written")
+	}
+}
+
+func TestInstall_NoImportDoesNotClaimNoHistory(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	proj := filepath.Join(claudeDir, "projects", "-src-app")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","sessionId":"s1","cwd":"/src/app","timestamp":"2026-10-01T10:00:00Z","message":{"role":"user","content":"Refactor the tokenizer so the lexer handles unicode identifiers."}}`
+	if err := os.WriteFile(filepath.Join(proj, "s1.jsonl"), []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if strings.Contains(out, "no past sessions here") {
+		t.Errorf("--no-import skipped the history; it shouldn't say there is none:\n%s", out)
+	}
+}
+
+// --for an agent that isn't installed yet wires it without claiming it
+// was found.
+func TestInstall_ForAbsentAgentDoesNotSayFound(t *testing.T) {
+	installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{host: "gemini-cli", noImport: true})
+	if strings.Contains(out, "Gemini CLI found") || !strings.Contains(out, "Gemini CLI: installed") {
+		t.Errorf("want the wiring reported without \"found\":\n%s", out)
+	}
+}

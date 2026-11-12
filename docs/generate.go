@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -93,7 +94,10 @@ var redirectRegexp = regexp.MustCompile(`(?m)^\s*<!--\s*redirect:\s*(\S+?)\s*-->
 func main() {
 	basePath := flag.String("base", "/", "URL base path (e.g. /docs/v0.3.9/ for a versioned build)")
 	versionFlag := flag.String("version", "", "Version string to display in navbar (e.g. v0.1.13)")
+	siteFlag := flag.String("site", defaultSite, "Site origin the generated pages, llms.txt and install script point at (a local origin builds a self-contained test site)")
+	outFlag := flag.String("out", "", "Output directory (default docs/dist, which `shmem docs` embeds)")
 	flag.Parse()
+	site := strings.TrimRight(*siteFlag, "/")
 
 	// Ensure base path has trailing slash
 	base := *basePath
@@ -105,6 +109,9 @@ func main() {
 
 	root := "docs"
 	distDir := filepath.Join(root, "dist")
+	if *outFlag != "" {
+		distDir = *outFlag
+	}
 
 	// Clean dist
 	os.RemoveAll(distDir)
@@ -284,7 +291,7 @@ func main() {
 		}
 		slug := strings.TrimSuffix(mdFile, ".md")
 		fullBuf.WriteString("---\n")
-		fullBuf.WriteString(fmt.Sprintf("# Source: https://shmem.dev/%s/\n", slug))
+		fullBuf.WriteString(fmt.Sprintf("# Source: %s/docs/latest/%s/\n", defaultSite, slug))
 		fullBuf.WriteString("---\n\n")
 		fullBuf.Write(mdContent)
 	}
@@ -294,7 +301,48 @@ func main() {
 	}
 	fmt.Printf("  generated llms-full.txt (%d files)\n", len(mdFiles))
 
+	if site != defaultSite {
+		if err := rewriteSite(distDir, site); err != nil {
+			fmt.Fprintf(os.Stderr, "rewrite site URLs: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("  pointed site URLs at %s\n", site)
+	}
+
 	fmt.Println("done")
+}
+
+// defaultSite is the public origin every page, llms.txt, and the install
+// script are written against.
+const defaultSite = "https://shmem.secondmoment.ai"
+
+// rewriteSite points every generated text file at another origin, so a
+// locally served build (an unreleased branch under test) sends readers
+// and agents to its own install script and pages rather than production.
+func rewriteSite(dir, site string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		switch filepath.Ext(path) {
+		case ".html", ".txt", ".md", ".sh", ".xml", ".json":
+		default:
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		out := strings.ReplaceAll(string(data), defaultSite, site)
+		if out == string(data) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte(out), info.Mode().Perm())
+	})
 }
 
 func renderTemplate(tmpl *template.Template, data Page, outPath string) error {

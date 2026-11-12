@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -132,5 +134,51 @@ func TestGeminiLLM_RequestIncludesRole(t *testing.T) {
 	}
 	if req.Contents[0].Role != "user" {
 		t.Errorf("contents[0].role = %q, want \"user\" (Vertex 400s without it)", req.Contents[0].Role)
+	}
+}
+
+// SHMEM_QA_MODEL=claude on Vertex picks shmem's default Claude with the
+// same once-only fallback the Bedrock default has.
+func TestNewVertexLLM_ClaudeDefaultHasFallback(t *testing.T) {
+	creds := filepath.Join(t.TempDir(), "adc.json")
+	if err := os.WriteFile(creds, []byte(`{"type":"authorized_user","client_id":"x","client_secret":"y","refresh_token":"z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", creds)
+
+	l, err := NewVertexLLM(VertexClaudeModel, 100, "proj", "global")
+	if err != nil {
+		t.Fatalf("NewVertexLLM: %v", err)
+	}
+	a, ok := l.(*AnthropicLLM)
+	if !ok {
+		t.Fatalf("NewVertexLLM(%q) = %T, want *AnthropicLLM", VertexClaudeModel, l)
+	}
+	if a.Model != defaultVertexClaudeModel || a.fallbackModel != fallbackVertexClaudeModel {
+		t.Errorf("model %q fallback %q, want %q then %q", a.Model, a.fallbackModel, defaultVertexClaudeModel, fallbackVertexClaudeModel)
+	}
+
+	// A claude* model the user named gets no fallback.
+	l, err = NewVertexLLM("claude-sonnet-5-5", 100, "proj", "global")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fb := l.(*AnthropicLLM).fallbackModel; fb != "" {
+		t.Errorf("a named model got fallback %q", fb)
+	}
+}
+
+// Vertex's refusal of a partner model it doesn't serve here is a missing
+// model, which is what triggers the fallback.
+func TestAnthropicLLM_FallsBackOnVertexMissingModel(t *testing.T) {
+	srv, seen := fakeMessages(t, map[string]bool{defaultVertexClaudeModel: true}, 404,
+		`{"error":{"code":404,"message":"Publisher Model `+"`projects/p/locations/us-east5/publishers/anthropic/models/claude-haiku-5-5`"+` not found.","status":"NOT_FOUND"}}`)
+	a := fakeAnthropicLLM(srv, defaultVertexClaudeModel, fallbackVertexClaudeModel)
+	a.Provider = "vertex"
+	if _, err := a.Generate("hi"); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if got := seen(); len(got) != 2 || got[1] != fallbackVertexClaudeModel {
+		t.Errorf("models requested = %v, want the default then %s", got, fallbackVertexClaudeModel)
 	}
 }

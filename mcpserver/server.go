@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
@@ -30,6 +31,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ping"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -66,7 +69,7 @@ func ValidateLLMConfig() {
 		if os.Getenv("SHMEM_ANTHROPIC_KEY") == "" && os.Getenv("ANTHROPIC_API_KEY") == "" {
 			log.Printf("WARNING: QA provider is anthropic but no API key found")
 			log.Printf("  ask_memory will not work until a key is configured")
-			log.Printf("  Run 'shmem init' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
+			log.Printf("  Run 'shmem install' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
 		}
 	case "openai":
 		if os.Getenv("SHMEM_OPENAI_API_KEY") == "" && os.Getenv("OPENAI_API_KEY") == "" {
@@ -1180,6 +1183,33 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		}
 	}()
 
+	// No local LLM: a local server answers through the default remote's
+	// QA when one is set up, and otherwise returns the setup note, so the
+	// calling agent always gets an answer or a reason, never raw facts.
+	// Authenticated (hosted) callers never take this path: the hosted
+	// server's own provider is the answer for them.
+	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() && !remotedb.HasDefaultRemote() {
+		// An LLM set up since install (a key, Ollama, a Claude Code or
+		// Codex sign-in) is found and saved here, so it works without
+		// rerunning install.
+		qasetup.Adopt()
+	}
+	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser})
+		if !ok {
+			status = "llm_unavailable"
+			return "", llm.NoQAProviderError(config.EnvFilePath())
+		}
+		if rerr != nil {
+			status = "llm_unavailable"
+			return "", rerr
+		}
+		status = "succeeded"
+		return answer, nil
+	}
+
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
@@ -1262,8 +1292,13 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// Only a stdio server is one user's own session: an HTTP server's
 	// callers get the operator's model, which they can't change.
 	if stdioTransport.Load() && llm.IsLocal(qaLLM) && localQANoted.CompareAndSwap(false, true) {
-		body += fmt.Sprintf("\n\n(shmem note, shown once per session: %s. Tell the user once, briefly. %s)",
-			llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
+		body = agentnote.Append(body, agentnote.Local(llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath())))
+	}
+	// Once per machine, after an answer that drew on the user's facts:
+	// the agent is the only one who can put the usage-reporting question
+	// to someone who never opens a terminal.
+	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
+		body = agentnote.Append(body, agentnote.TelemetryOffer)
 	}
 	return fmt.Sprintf("%s\n\n%s", header, body), nil
 }
@@ -1698,6 +1733,8 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+	} else {
+		registerSetTelemetry(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)

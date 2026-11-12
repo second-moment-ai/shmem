@@ -131,7 +131,8 @@ agent running the command (Claude Code, Codex) or "cli". This is roughly
 
 			var ts time.Time
 			if timestamp != "" {
-				// Try common formats
+				// Try common formats. A time with no zone is the user's
+				// wall clock, so it's read as local time.
 				for _, layout := range []string{
 					time.RFC3339,
 					"2006/01/02 15:04",
@@ -140,7 +141,7 @@ agent running the command (Claude Code, Codex) or "cli". This is roughly
 					"2006-01-02 15:04",
 					"2006-01-02",
 				} {
-					if parsed, err := time.Parse(layout, timestamp); err == nil {
+					if parsed, err := time.ParseInLocation(layout, timestamp, time.Local); err == nil {
 						ts = parsed
 						break
 					}
@@ -345,7 +346,7 @@ func runAddBatch(treePath, defaultSource string) error {
 
 func parseBatchTimestamp(s string) (time.Time, error) {
 	for _, layout := range batchTimestampLayouts {
-		if parsed, err := time.Parse(layout, s); err == nil {
+		if parsed, err := time.ParseInLocation(layout, s, time.Local); err == nil {
 			return parsed, nil
 		}
 	}
