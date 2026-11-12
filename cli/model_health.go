@@ -149,7 +149,7 @@ func credentialHint(provider string) string {
 	case "openrouter":
 		return "set OPENROUTER_API_KEY (or SHMEM_OPENROUTER_API_KEY) in ~/.shmem/.env"
 	default:
-		return "run 'shmem init'"
+		return "run 'shmem install'"
 	}
 }
 

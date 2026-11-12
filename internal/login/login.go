@@ -32,8 +32,11 @@ import (
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 )
 
-// DefaultServer is the hosted shmem server's MCP URL.
-const DefaultServer = "https://shmem.secondmoment.ai/mcp"
+// DefaultServer is the server `shmem login` signs in to when this machine
+// has no remote: the hosted server's MCP URL. It is a variable so a test
+// build can point sign-in elsewhere with
+// -ldflags "-X github.com/second-moment-ai/shmem/internal/login.DefaultServer=<url>".
+var DefaultServer = "https://shmem.secondmoment.ai/mcp"
 
 var (
 	// ErrNoSignIn means the server doesn't offer sign-in (no OAuth

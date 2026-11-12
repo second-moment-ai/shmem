@@ -33,13 +33,49 @@ func installSandbox(t *testing.T) (root, claudeDir, binDir string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+":/usr/bin:/bin")
-	for _, k := range []string{"CLAUDECODE", "SHMEM_LLM_PROVIDER", "SHMEM_PROVIDER",
+	for _, k := range []string{"CLAUDECODE", "CODEX_SANDBOX_NETWORK_DISABLED", "SHMEM_LLM_PROVIDER", "SHMEM_PROVIDER",
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
 	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
 	return root, claudeDir, binDir
+}
+
+func TestInstall_AgentCLISandboxWarning(t *testing.T) {
+	for _, mode := range []string{"detected", "explicit", "configured", "api-key", "network-enabled"} {
+		t.Run(mode, func(t *testing.T) {
+			_, _, binDir := installSandbox(t)
+			fake := "#!/bin/sh\nif [ \"$1\" = login ]; then echo 'Logged in using ChatGPT'; fi\n"
+			if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "1")
+			opts := installOpts{noImport: true}
+			switch mode {
+			case "explicit":
+				opts.provider = "codex-cli"
+			case "configured":
+				t.Setenv("SHMEM_QA_PROVIDER", "codex-cli")
+			case "api-key":
+				t.Setenv("OPENAI_API_KEY", "test-key")
+			case "network-enabled":
+				t.Setenv("CODEX_SANDBOX_NETWORK_DISABLED", "0")
+				t.Setenv("CODEX_THREAD_ID", "test-thread")
+			}
+			out := runInstallCaptured(t, opts)
+			wantWarning := mode != "api-key" && mode != "network-enabled"
+			if got := strings.Contains(out, "CODEX_SANDBOX_NETWORK_DISABLED=1"); got != wantWarning {
+				t.Errorf("sandbox warning present = %v, want %v:\n%s", got, wantWarning, out)
+			}
+			if wantWarning && (!strings.Contains(out, "regular terminal") || !strings.Contains(out, "network access")) {
+				t.Errorf("sandbox warning missing remediation:\n%s", out)
+			}
+			if wantWarning && strings.Contains(out, "No API key found") {
+				t.Errorf("the speed note's API-key advice contradicts the sandbox warning:\n%s", out)
+			}
+		})
+	}
 }
 
 func runInstallCaptured(t *testing.T, opts installOpts) string {
@@ -59,7 +95,7 @@ func TestInstall_WiresClaudeConfigDirAndExplainsMissingLLM(t *testing.T) {
 
 	for _, want := range []string{
 		"memory created at",
-		"Claude Code detected",
+		"Claude Code found: installed capture hooks",
 		"no past sessions here",
 		"no LLM found",
 		"shmem login",
@@ -68,7 +104,10 @@ func TestInstall_WiresClaudeConfigDirAndExplainsMissingLLM(t *testing.T) {
 			t.Errorf("install output missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "Codex detected") {
+	if strings.Contains(out, "\x1b[") {
+		t.Errorf("output to a pipe must not carry color codes:\n%q", out)
+	}
+	if strings.Contains(out, "Codex found") {
 		t.Errorf("Codex has no config dir and no binary here; it shouldn't be wired:\n%s", out)
 	}
 
@@ -268,5 +307,16 @@ func TestInstall_NoImportDoesNotClaimNoHistory(t *testing.T) {
 	out := runInstallCaptured(t, installOpts{noImport: true})
 	if strings.Contains(out, "no past sessions here") {
 		t.Errorf("--no-import skipped the history; it shouldn't say there is none:\n%s", out)
+	}
+}
+
+// --for an agent that isn't installed yet wires it without claiming it
+// was found.
+func TestInstall_ForAbsentAgentDoesNotSayFound(t *testing.T) {
+	installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{host: "gemini-cli", noImport: true})
+	if strings.Contains(out, "Gemini CLI found") || !strings.Contains(out, "Gemini CLI: installed") {
+		t.Errorf("want the wiring reported without \"found\":\n%s", out)
 	}
 }
