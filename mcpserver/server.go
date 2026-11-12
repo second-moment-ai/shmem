@@ -1703,7 +1703,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	}
 	// Local stdio: hooks capture automatically, so steer add_memory to
 	// explicit "remember this". Hosted: no hook exists, so point the agent
-	// at session_digest for milestone capture instead.
+	// at session_digest (see hostedInstructions) instead.
 	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
 	if hosted {
 		instructions = hostedInstructions

@@ -21,8 +21,8 @@ import (
 // SessionDigestInput is the request schema for the session_digest tool. Facts
 // are plain strings — one atomic, self-contained statement each. Facts land in
 // the caller's own scoped/active project (the same default add_memory uses);
-// there is no per-call project override, since the tool fires autonomously at
-// milestones, not in response to a user naming a target.
+// there is no per-call project override, since the tool fires autonomously as
+// decisions settle, not in response to a user naming a target.
 type SessionDigestInput struct {
 	Facts []string `json:"facts" jsonschema:"The durable facts distilled from the session, one atomic statement each"`
 }
