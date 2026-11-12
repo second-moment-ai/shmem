@@ -1,6 +1,7 @@
 .PHONY: build test test-v clean install snapshot docs tidy dashboard fmt vet
 
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# Without the tag's leading v, as goreleaser sets it: output adds its own.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' | grep . || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 LDFLAGS  = -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
