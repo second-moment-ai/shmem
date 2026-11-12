@@ -1788,10 +1788,10 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		// that did exactly this SSE→JSON conversion; flipping the
 		// flag here makes the proxy unnecessary. Backward-compatible:
 		// the MCP spec mandates clients accept either content type.
-		handler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+		handler = legacyDiscover(mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
 			JSONResponse:               true,
 			DisableLocalhostProtection: authed,
-		})
+		}))
 	case "sse":
 		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: authed})
 	default:
