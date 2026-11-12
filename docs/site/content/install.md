@@ -157,10 +157,10 @@ Memory stays on this machine until the user signs in to a shmem account; then it
 
 **Use shmem's MCP `login` tool first.** Install registers shmem's local MCP server, and its `login` tool runs the sign-in:
 
-1. Call `login`. It starts sign-in, opens the browser where there is one, and returns at once with the link. Relay the link to the user and say they'll finish in the browser.
-2. Call `login` again to wait. Each call waits up to 45 seconds; on "still waiting", call again. When it returns the result lines (`✓ signed in as …`, what uploaded or arrived), relay them.
-3. **Over SSH or with no browser**, the first call says so. Ask the user to open the link on any computer and paste back the code the page shows, then call `login` with `code` set to it.
-4. If the tool returns a question (switching to another account or server), put it to the user, and call again with `switch_account` or `switch_server` only if they say yes.
+1. Call `login`. It starts sign-in, opens the browser where there is one, and waits up to 45 seconds. Usually the user finishes in time and it returns the result lines (`✓ signed in as …`, what uploaded or arrived): relay them.
+2. If it returns the link instead (the user hasn't finished, or no browser opened), show the user the link, then call `login` again to keep waiting.
+3. **Over SSH or with no browser**, the first call returns the link at once. Ask the user to open it on any computer and paste back the code the page shows, then call `login` with `code` set to it.
+4. If the tool returns a question (switching to another account), put it to the user and call again with `switch_account` set to their answer: `true` for yes, `false` for no.
 
 The upload and catch-up keep running in the background after the tool returns, so the agent session can end.
 
@@ -168,7 +168,7 @@ The upload and catch-up keep running in the background after the tool returns, s
 
 **The new-machine recipe.** When the user says something like *"set up shmem, I already use it on my laptop"*: run the install one-liner, relay its output, then sign in with the `login` tool (or the fallback) as above. The user already asked, so don't ask again. Sign-in catches up on the last 30 days right away and downloads older memories in the background. Then verify with `ask_memory` (or `shmem ask "what was I working on last week?"`) and relay the answer: it should know what they did on the other machine.
 
-Other servers: `login` takes `server` (`shmem login --remote <url>`) for a self-hosted or company server. If the server has no sign-in, its operator issues a token: `shmem login --remote <url> --token <token>`, which the user runs themselves. Don't ask for tokens in chat.
+Other servers: the `login` tool signs in only to this machine's own server. For a self-hosted or company server, ask the user to run `shmem login --remote <url>` in their own terminal. If the server has no sign-in, its operator issues a token: `shmem login --remote <url> --token <token>`, which the user runs themselves. Don't ask for tokens in chat.
 
 ## Troubleshooting
 

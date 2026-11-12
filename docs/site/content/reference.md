@@ -843,12 +843,11 @@ Signs this machine in to a shmem account: the agent's way to run `shmem login`. 
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `server` | string | no | Another server's URL, like `shmem login --remote` |
+| `server` | string | no | This machine's server; any other server needs `shmem login --remote <url>` typed by the user |
 | `code` | string | no | The sign-in code the user pasted back, when signing in without a browser on this machine (SSH) |
-| `switch_account` | bool | no | Set only after the user said yes to switching accounts |
-| `switch_server` | bool | no | Set only after the user said yes to moving this machine to another server |
+| `switch_account` | bool | no | The user's answer to switching accounts: `true` to switch, `false` to stay (ends the new sign-in) |
 
-The first call starts sign-in and returns at once with the link (and opens the browser where there is one): relay it to the user. Each later call waits up to 45 seconds and returns the result lines, or "still waiting, call again". Over SSH the first call says so; ask the user for the code the page shows and call again with `code`. A question the user must answer (switching account or server) comes back as text to ask, never as a default yes. With no arguments on a machine already signed in, it says who you're signed in as. The first upload and catch-up run in the background, so they finish even if the agent session ends.
+The first call starts sign-in, opens the browser where there is one, and waits up to 45 seconds: it returns the result lines, or the link to show the user before calling again. Over SSH it returns the link at once; ask the user for the code the page shows and call again with `code`. A question the user must answer (switching account) comes back as text to ask, never as a default yes. With no arguments on a machine already signed in, it says who you're signed in as. The first upload and catch-up run in the background, so they finish even if the agent session ends.
 
 ### whoami
 
