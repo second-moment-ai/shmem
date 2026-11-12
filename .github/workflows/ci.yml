@@ -24,9 +24,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
 
@@ -59,11 +61,16 @@ jobs:
   cross-build:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7.0.0  # zizmor: ignore[cache-poisoning] -- cache is off on tags, see below
         with:
           go-version-file: go.mod
+          # release.yml calls this workflow on the tag, so skip the cache
+          # there, as release.yml's own build does.
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       - name: Generate docs
         run: go run docs/generate.go
@@ -72,7 +79,7 @@ jobs:
         run: echo "ZIG=$(bash scripts/install-zig.sh "$RUNNER_TEMP/zig")/zig" >> "$GITHUB_ENV"
 
       - name: Build every release target
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@v7.3.0
         with:
           version: '~> v2'
           args: build --snapshot --clean --skip=before
@@ -86,7 +93,7 @@ jobs:
             file "$f" | grep -q 'static' || { echo "::error::$f is not statically linked"; exit 1; }
           done
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: shmem-windows-amd64
           path: dist/shmem_windows_amd64_v1/shmem.exe
@@ -97,7 +104,7 @@ jobs:
     runs-on: windows-latest
     needs: cross-build
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: shmem-windows-amd64
 
@@ -120,9 +127,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
 
@@ -140,7 +149,9 @@ jobs:
   plugin-manifest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Validate marketplace JSON
         run: |
@@ -191,9 +202,11 @@ jobs:
     # real snapshot, so what we publish is what this tested.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
 
@@ -226,7 +239,9 @@ jobs:
   release-config:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify release targets public repo
         run: |
@@ -248,9 +263,11 @@ jobs:
   licenses:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
 
@@ -265,13 +282,47 @@ jobs:
       - name: Verify dependency licenses
         run: scripts/license-check.sh --check
 
+  # The workflows themselves: every action resolves through
+  # .github/workflows/actions.lock, so the lockfile must match the
+  # workflows, and zizmor audits them for GitHub Actions security pitfalls.
+  # Skipped on tags: release.yml calls this workflow, and main's workflows
+  # were already audited, so a new zizmor rule can't block a release.
+  workflows:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tool that enforces the lockfile is checked by digest, not
+      # fetched by a tag that could be moved.
+      - name: actions.lock matches the workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GAL_VERSION: v0.4.1
+          GAL_SHA256: 39deb2fe714dbf74b073d8245fc7f3d50cd0eee18d5c0900e9e849ae933ae17e  # linux-amd64
+        run: |
+          set -euo pipefail
+          gh release download "$GAL_VERSION" --repo github/gh-actions-lock \
+            --pattern linux-amd64 --dir "$RUNNER_TEMP"
+          echo "$GAL_SHA256  $RUNNER_TEMP/linux-amd64" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/linux-amd64"
+          "$RUNNER_TEMP/linux-amd64" --verify
+
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@v0.8.1
+        with:
+          version: 1.32.0
+          advanced-security: false
+
   # A red main is an expected occasional event once merges no longer
   # require being up to date with main, so make it loud: post to
   # #eng-notifs (via the SLACK_WEBHOOK_URL incoming-webhook secret,
   # which determines the channel) whenever CI fails on a push to main.
   notify-failure:
     runs-on: ubuntu-latest
-    needs: [test, cross-build, windows-smoke, e2e, plugin-manifest, public-snapshot, release-config, licenses]
+    needs: [test, cross-build, windows-smoke, e2e, plugin-manifest, public-snapshot, release-config, licenses, workflows]
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - name: Post failure to Slack
