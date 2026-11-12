@@ -194,6 +194,27 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 	return err
 }
 
+// drainQueue sends what this machine queued for the named remote, such
+// as memory saved while it was signed out, quietly. It returns how many
+// memories it sent.
+func drainQueue(remoteName string, timeout time.Duration) (int, error) {
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		return 0, fmt.Errorf("open local DB: %w", err)
+	}
+	defer memDB.Close()
+	synced, closer := openHostedSyncFor(memDB, remoteName)
+	if synced == nil {
+		return 0, noRemoteError(remoteName)
+	}
+	defer closer()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, _ = synced.RefreshAccount(ctx)
+	res, err := synced.FlushPending(ctx)
+	return res.Sent, err
+}
+
 // strandedMode is `push --stranded [--yes]`.
 type strandedMode struct{ on, yes bool }
 

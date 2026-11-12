@@ -157,11 +157,12 @@ func (s *loginSession) started() string {
 	}
 	switch a.Mode {
 	case login.ModeBrowser:
-		opened := "Opened the browser to sign in to " + plan.Host()
+		maybe := " (it may already be open in their browser)"
 		if err := loginToolOpenBrowser(a.URL); err != nil {
-			opened = "Couldn't open a browser here; the user opens this link to sign in to " + plan.Host()
+			maybe = ""
 		}
-		fmt.Fprintf(&b, "Sign-in started. %s:\n  %s%s\n\nRelay this link to the user, then call login again to wait for them to finish.", opened, a.URL, note)
+		fmt.Fprintf(&b, "Sign-in to %s started. Tell the user now, in your reply: open this link to sign in%s:\n  %s%s\n\n"+
+			"Only after that reply, call login again to wait for them to finish.", plan.Host(), maybe, a.URL, note)
 	case login.ModeCode:
 		fmt.Fprintf(&b, "Sign-in started. No browser here%s.\nLink: %s%s\n\n"+
 			"Ask the user to open it on any computer and paste back the sign-in code the page shows. Then call login with code.", whyText(s.why), a.URL, note)

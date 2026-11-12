@@ -324,6 +324,25 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		}
 	}
 
+	// Memory saved while signed out waits in the push queue; send it
+	// now rather than at some later write. A first sync's full upload
+	// already covered it, so only drain quietly then.
+	if sent, err := drainQueue(res.Name, loginPullTimeout); err != nil {
+		warnf("warning: uploading memory saved while signed out didn't finish: %v\nRun `shmem push` to retry.\n", err)
+	} else if sent > 0 && !res.FirstSync {
+		say(loginflow.SavedWhileSignedOutLine(sent))
+		uploaded = true
+	}
+
+	// Say the catch-up is under way, so whoever reads this (often an
+	// agent reading a backgrounded login) doesn't take "signed in" as
+	// done.
+	if res.FirstSync {
+		say(loginflow.CatchingUpFirstLine)
+	} else {
+		say(loginflow.CatchingUpAgainLine)
+	}
+
 	me := loginflow.ThisMachine()
 	var machines []string
 	seen := map[string]bool{}

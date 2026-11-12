@@ -94,7 +94,7 @@ func TestLoginTool_SignsIn(t *testing.T) {
 	ctx := context.Background()
 
 	got := loginState.call(ctx, loginInput{Server: base + "/mcp"})
-	mustContain(t, "first call", got, "Sign-in started. Opened the browser", "/authorize?", "call login again")
+	mustContain(t, "first call", got, "Tell the user now, in your reply: open this link", "/authorize?", "call login again")
 
 	got = loginState.call(ctx, loginInput{})
 	mustContain(t, "second call", got, "✓ signed in as dana@example.com", "On another machine: install shmem, then shmem login.")
@@ -162,7 +162,7 @@ func TestLoginTool_Questions(t *testing.T) {
 	// Another account on the same server: ask, then switch on a yes.
 	iss.SignInBrowser("erin@example.com")
 	got = loginState.call(ctx, loginInput{SwitchAccount: true})
-	mustContain(t, "re-sign-in", got, "Sign-in started")
+	mustContain(t, "re-sign-in", got, "started. Tell the user")
 	got = loginState.call(ctx, loginInput{})
 	mustContain(t, "after re-sign-in", got, "✓ signed in as erin@example.com")
 
@@ -175,7 +175,7 @@ func TestLoginTool_Questions(t *testing.T) {
 	iss.EndSessions("erin@example.com")
 	iss.SignInBrowser("frank@example.com")
 	got = loginState.call(ctx, loginInput{})
-	mustContain(t, "after the session ended", got, "Sign-in started")
+	mustContain(t, "after the session ended", got, "started. Tell the user")
 	got = loginState.call(ctx, loginInput{})
 	mustContain(t, "account switch", got, "This machine syncs as erin@example.com, but you signed in as frank@example.com", "switch_account set only if they say yes")
 	got = loginState.call(ctx, loginInput{})

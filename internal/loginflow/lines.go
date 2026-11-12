@@ -169,3 +169,16 @@ const OlderDownloadingLine = "  · older memories are downloading in the\n    ba
 // CatchingUpLine is the MCP tool's first-sync line for a machine with
 // nothing to upload.
 const CatchingUpLine = "  ✓ catching up on the last 30 days from your account, in the background"
+
+// SavedWhileSignedOutLine is for memory that waited in the push queue
+// while this machine was signed out, and went up at sign-in.
+func SavedWhileSignedOutLine(n int) string {
+	return fmt.Sprintf("  ✓ uploaded %s saved while signed out", Count(n, "memory", "memories"))
+}
+
+// The line a login prints before its catch-up, which can take a while:
+// login isn't done until the result lines that follow.
+const (
+	CatchingUpFirstLine = "  · catching up on the last 30 days…"
+	CatchingUpAgainLine = "  · catching up…"
+)

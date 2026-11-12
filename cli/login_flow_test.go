@@ -429,3 +429,50 @@ func TestResolve_LoginServerEnv(t *testing.T) {
 		t.Errorf("--remote lost to the env var: %s", tg.Server)
 	}
 }
+
+// Memory saved while signed out uploads at the next sign-in, and login
+// says so; the catch-up announces itself before it runs.
+func TestLogin_UploadsWhatWasSavedWhileSignedOut(t *testing.T) {
+	iss := oidctest.New(t)
+	iss.SetAccessTTL(5 * time.Second)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 1)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	iss.EndSessions("dana@example.com")
+
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synced, closer := openHostedSync(memDB)
+	if synced == nil {
+		t.Fatal("no synced db")
+	}
+	if _, err := synced.Insert("saved while signed out", types.SourceUser, time.Now(), map[string]string{"caller_user": "dana@laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	closer()
+	memDB.Close()
+	if n := queueLen(t); n != 1 {
+		t.Fatalf("%d queued while signed out, want 1", n)
+	}
+
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{}); err != nil {
+			t.Error(err)
+		}
+	})
+	mustSay := []string{"✓ signed in as dana@example.com", "✓ uploaded 1 memory saved while signed out", "· catching up…"}
+	for _, w := range mustSay {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+	if n := queueLen(t); n != 0 {
+		t.Errorf("%d still queued after sign-in", n)
+	}
+}
