@@ -60,8 +60,12 @@ func withRootEnv(env map[string]any) map[string]any {
 // ApplyHookRoot sets SHMEM_ROOT from a `shmem hook ... --root DIR` command
 // line. It runs before cobra parses flags, because ~/.shmem/.env is loaded
 // from the root before then; the flag itself is declared on the hook command.
+//
+// A SHMEM_ROOT already in the environment wins: --root is the root install
+// saw, while the variable is set on purpose for this session (a dev sandbox,
+// say), so redirecting a session still works with the flag pinned.
 func ApplyHookRoot(args []string) {
-	if len(args) == 0 || args[0] != "hook" {
+	if len(args) == 0 || args[0] != "hook" || os.Getenv("SHMEM_ROOT") != "" {
 		return
 	}
 	for i, a := range args {

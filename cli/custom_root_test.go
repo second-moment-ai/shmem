@@ -71,18 +71,21 @@ func TestCustomRoot(t *testing.T) {
 
 func TestApplyHookRoot(t *testing.T) {
 	for _, c := range []struct {
+		env  string
 		args []string
 		want string
 	}{
-		{[]string{"hook", "user-message", "--caller-agent", "x", "--root", "/a b"}, "/a b"},
-		{[]string{"hook", "tool-use", "--root=/c"}, "/c"},
-		{[]string{"hook", "response"}, "unchanged"},
-		{[]string{"ask", "--root", "/d"}, "unchanged"},
+		{"", []string{"hook", "user-message", "--caller-agent", "x", "--root", "/a b"}, "/a b"},
+		{"", []string{"hook", "tool-use", "--root=/c"}, "/c"},
+		{"", []string{"hook", "response"}, ""},
+		{"", []string{"ask", "--root", "/d"}, ""},
+		// A root set for this session (a dev sandbox) beats the pinned one.
+		{"/session", []string{"hook", "user-message", "--root", "/pinned"}, "/session"},
 	} {
-		t.Setenv("SHMEM_ROOT", "unchanged")
+		t.Setenv("SHMEM_ROOT", c.env)
 		ApplyHookRoot(c.args)
 		if got := os.Getenv("SHMEM_ROOT"); got != c.want {
-			t.Errorf("%v: SHMEM_ROOT = %q, want %q", c.args, got, c.want)
+			t.Errorf("SHMEM_ROOT=%q %v: SHMEM_ROOT = %q, want %q", c.env, c.args, got, c.want)
 		}
 	}
 }
@@ -96,5 +99,24 @@ func TestShellQuote(t *testing.T) {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+func TestShellFields(t *testing.T) {
+	for in, want := range map[string][]string{
+		"shmem hook user-message":                   {"shmem", "hook", "user-message"},
+		"shmem hook tool-use --root '/a b/.shmem'":  {"shmem", "hook", "tool-use", "--root", "/a b/.shmem"},
+		`shmem hook response --root '/tmp/it'\''s'`: {"shmem", "hook", "response", "--root", "/tmp/it's"},
+		`shmem  hook x --root "/q \"r\"" --y a\ b`:  {"shmem", "hook", "x", "--root", `/q "r"`, "--y", "a b"},
+	} {
+		if got := shellFields(in); strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("shellFields(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// What install writes for a root that needs quoting splits back to it.
+	root := "/Users/a b/it's/.shmem"
+	got := shellFields("shmem hook user-message" + " --root " + shellQuote(root))
+	if len(got) != 5 || got[4] != root {
+		t.Errorf("round trip of %q: %q", root, got)
 	}
 }

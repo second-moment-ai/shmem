@@ -220,3 +220,23 @@ func TestShouldSkipHookEventDisableEnv(t *testing.T) {
 		t.Error("dedup disabled: must not skip on repeat")
 	}
 }
+
+// A --root that needed quoting compares by its shell-split value, so the
+// global registration still defers to a more specific one.
+func TestDeferToMoreSpecificHook_QuotedRoot(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_PROJECT_DIR", proj)
+	root := "/Users/a b/.shmem"
+	writeHookSettings(t, filepath.Join(home, ".claude", "settings.json"), map[string]string{
+		"PostToolUse": "shmem hook tool-use --caller-agent claude-code --root " + shellQuote(root),
+	})
+	writeHookSettings(t, filepath.Join(proj, ".claude", "settings.json"), map[string]string{
+		"PostToolUse": "shmem hook tool-use",
+	})
+	setArgs(t, "shmem", "hook", "tool-use", "--caller-agent", "claude-code", "--root", root)
+	if !deferToMoreSpecificHook("PostToolUse", proj) {
+		t.Error("global invocation with a quoted --root should defer to the project registration")
+	}
+}
