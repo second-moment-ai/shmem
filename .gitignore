@@ -88,3 +88,6 @@ benchmarks/.shards/
 
 # zig, installed by scripts/install-zig.sh for make snapshot
 .zig/
+
+# shmem-opencode dev dependencies (typecheck only)
+packages/shmem-opencode/node_modules/

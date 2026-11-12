@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Checks that an OpenCode release still loads shmem's capture plugin and that
+# a session is captured into a custom SHMEM_ROOT.
+#
+#   scripts/opencode-compat/check.sh BIN_DIR [OPENCODE]
+#
+# BIN_DIR holds built shmem and shmem-mcp binaries; OPENCODE is the opencode
+# executable to test (default: opencode on PATH). The plugin is loaded from
+# packages/shmem-opencode in this checkout, not from npm, and the model is a
+# local fake (fake_openai.py), so no API key is needed. Everything lives in a
+# throwaway HOME; the real ~/.shmem and OpenCode config are never touched.
+set -euo pipefail
+
+BIN=$(cd "$1" && pwd)
+OPENCODE=$(command -v "${2:-opencode}")
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+
+W=$(mktemp -d)
+FAKE_PID=""
+cleanup() {
+  [ -n "$FAKE_PID" ] && { kill "$FAKE_PID" 2>/dev/null; wait "$FAKE_PID" 2>/dev/null || true; }
+  rm -rf "$W"
+}
+trap cleanup EXIT
+
+export HOME="$W/home" XDG_CONFIG_HOME="$W/xdg-config" XDG_DATA_HOME="$W/xdg-data" \
+  XDG_CACHE_HOME="$W/xdg-cache" XDG_STATE_HOME="$W/xdg-state"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/opencode" "$W/work"
+export PATH="$BIN:$PATH" SHMEM_TELEMETRY=off SHMEM_QA_PROVIDER=mock SHMEM_LLM_PROVIDER=mock \
+  SHMEM_OLLAMA_URL=http://127.0.0.1:1
+ROOT="$W/custom root/.shmem" # a space, to exercise quoting
+TOKEN="opencodecompat$RANDOM$RANDOM"
+REPLY="Noted: the check token is $TOKEN."
+
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" &
+FAKE_PID=$!
+for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
+
+echo "OpenCode $("$OPENCODE" --version), shmem $(shmem --version | awk '{print $3}')"
+
+SHMEM_ROOT="$ROOT" shmem install --no-import --for opencode >/dev/null
+
+# Load the plugin from this checkout instead of npm, and add the fake model.
+CFG="$XDG_CONFIG_HOME/opencode"
+mkdir -p "$CFG/plugin"
+cp "$REPO/packages/shmem-opencode/index.ts" "$CFG/plugin/shmem-opencode.ts"
+python3 - "$CFG/opencode.json" "$PORT" <<'PY'
+import json, sys
+path, port = sys.argv[1], sys.argv[2]
+cfg = json.load(open(path))
+cfg["plugin"] = [p for p in cfg.get("plugin", []) if p != "shmem-opencode"]
+cfg["provider"] = {"fake": {
+    "npm": "@ai-sdk/openai-compatible",
+    "name": "Fake",
+    "options": {"baseURL": f"http://127.0.0.1:{port}/v1", "apiKey": "unused"},
+    "models": {"fake": {"name": "Fake"}},
+}}
+cfg["model"] = cfg["small_model"] = "fake/fake"
+json.dump(cfg, open(path, "w"), indent=2)
+PY
+
+# The agent's own environment lacks SHMEM_ROOT, as when OpenCode starts from
+# a plain shell: the plugin must find the root in shmem's MCP entry. stdin is
+# /dev/null because `opencode run` reads a non-terminal stdin as more prompt.
+(cd "$W/work" && env -u SHMEM_ROOT perl -e 'alarm 180; exec @ARGV' \
+  "$OPENCODE" run -m fake/fake "Please note the check token $TOKEN for later.") </dev/null >"$W/run.log" 2>&1 || {
+  echo "opencode run failed:"; cat "$W/run.log"; exit 1; }
+
+fail=0
+logs=$(cat "$XDG_DATA_HOME"/opencode/log/*.log 2>/dev/null || true)
+if grep -qi "failed to load plugin" <<<"$logs"; then
+  echo "FAIL: OpenCode did not load the plugin:"; grep -i "failed to load plugin" <<<"$logs" | head -3
+  fail=1
+fi
+sleep 1
+facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" 2>/dev/null | grep "$TOKEN" || true)
+grep -q "(user," <<<"$facts" || { echo "FAIL: the prompt was not saved to the custom root"; fail=1; }
+grep -q "(llm," <<<"$facts" || { echo "FAIL: the reply was not saved to the custom root"; fail=1; }
+if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of the custom root"; fail=1; fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "--- opencode run output"; cat "$W/run.log"
+  echo "--- saved facts"; echo "${facts:-(none)}"
+  exit 1
+fi
+echo "ok: plugin loaded; prompt and reply captured into the custom root"

@@ -1,0 +1,92 @@
+# Does each current OpenCode release still load shmem's capture plugin?
+#
+# OpenCode 2.x changed its plugin API, and for a while it refused to load
+# packages/shmem-opencode without anyone noticing: sessions simply stopped being
+# captured, and the error went only to OpenCode's own log (#189). This job
+# installs the newest OpenCode of each line, runs one session against a local
+# fake model (no API key), and fails unless the plugin loaded and the prompt and
+# reply were captured into a custom SHMEM_ROOT. See scripts/opencode-compat/.
+#
+# Weekly catches a breaking release within days; pull requests run it when the
+# plugin or its wiring changes. A scheduled failure posts to Slack.
+name: OpenCode compatibility
+
+on:
+  schedule:
+    # Mondays, 07:00 UTC.
+    - cron: '0 7 * * 1'
+  pull_request:
+    paths:
+      - 'packages/shmem-opencode/**'
+      - 'scripts/opencode-compat/**'
+      - 'cli/init_opencode.go'
+      - '.github/workflows/opencode-compat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -tags=sqlite_fts5
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # OpenCode 2.x is published as @opencode/cli; 1.x stays on opencode-ai.
+        opencode: ['@opencode/cli@latest', 'opencode-ai@latest']
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Build shmem
+        run: |
+          go build -o bin/shmem ./cmd/shmem
+          go build -o bin/shmem-mcp ./cmd/shmem-mcp
+
+      # Unpinned on purpose: the newest release is what this job tests. The job
+      # holds no secrets and only reads the repo.
+      - name: Install ${{ matrix.opencode }}
+        env:
+          PACKAGE: ${{ matrix.opencode }}
+        run: npm install --prefix "$RUNNER_TEMP/opencode" --no-audit --no-fund "$PACKAGE"  # zizmor: ignore[adhoc-packages]
+
+      - name: Plugin loads and captures
+        run: scripts/opencode-compat/check.sh bin "$RUNNER_TEMP/opencode/node_modules/.bin/opencode"
+
+  notify-failure:
+    runs-on: ubuntu-latest
+    needs: [check]
+    if: failure() && github.event_name == 'schedule'
+    steps:
+      - name: Post failure to Slack
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "::warning::SLACK_WEBHOOK_URL secret not set; skipping Slack notification"
+            exit 0
+          fi
+          python3 - <<'PY' > "$RUNNER_TEMP/payload.json"
+          import json, os
+          print(json.dumps({"text": (
+              ":rotating_light: *OpenCode compatibility check failed*: a current OpenCode release "
+              "no longer loads shmem's capture plugin or captures sessions.\n"
+              f"<{os.environ['RUN_URL']}|View run>"
+          )}))
+          PY
+          curl -sf -X POST -H 'Content-type: application/json' \
+            --data @"$RUNNER_TEMP/payload.json" "$SLACK_WEBHOOK_URL"
