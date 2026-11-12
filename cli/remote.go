@@ -53,12 +53,22 @@ After registering, any existing local facts are uploaded to the new remote
 so it starts fully in sync. Pass --no-push to skip the initial upload (e.g.,
 when setting up a fresh client that will pull, not push).
 
+--token - reads the token from stdin, which keeps it out of the process
+list.
+
 Example:
   shmem remote add origin https://shmem.example.com/mcp --token sk-...`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			url := args[1]
+			if token == "-" {
+				t, err := readToken(cmd)
+				if err != nil {
+					return err
+				}
+				token = t
+			}
 			if err := remotes.Add(name, url, token); err != nil {
 				return err
 			}
@@ -75,7 +85,7 @@ Example:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&token, "token", "", "Bearer token for the remote (required)")
+	cmd.Flags().StringVar(&token, "token", "", "Bearer token for the remote (required; - reads it from stdin)")
 	_ = cmd.MarkFlagRequired("token")
 	cmd.Flags().BoolVar(&noPush, "no-push", false, "Skip uploading existing local facts to the new remote")
 	return cmd
@@ -104,11 +114,11 @@ way:
 				token = args[1]
 			}
 			if token == "-" {
-				b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+				t, err := readToken(cmd)
 				if err != nil {
-					return fmt.Errorf("read token from stdin: %w", err)
+					return err
 				}
-				token = strings.TrimSpace(string(b))
+				token = t
 			}
 			prev, err := remotes.SetToken(name, token)
 			if err != nil {
@@ -119,6 +129,15 @@ way:
 			return nil
 		},
 	}
+}
+
+// readToken reads a bearer token from stdin.
+func readToken(cmd *cobra.Command) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+	if err != nil {
+		return "", fmt.Errorf("read token from stdin: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
 }
 
 func newRemoteListCmd() *cobra.Command {

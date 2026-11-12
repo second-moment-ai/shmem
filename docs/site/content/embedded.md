@@ -75,7 +75,7 @@ You can run shmem in either of two ways. The same session key works in both.
 ```bash
 export SHMEM_ROOT=/var/lib/myapp/shmem/u_8271
 # The first session on this host:
-shmem remote add origin https://acme.shmem.secondmoment.ai/mcp --token "$SESSION_KEY" --no-push
+echo "$SESSION_KEY" | shmem remote add origin https://acme.shmem.secondmoment.ai/mcp --token - --no-push
 # Every later session: install the fresh key in place.
 echo "$SESSION_KEY" | shmem remote set-token origin
 # Then run the MCP server for the agent:
