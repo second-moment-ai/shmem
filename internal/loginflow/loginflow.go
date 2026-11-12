@@ -536,20 +536,26 @@ func NoSignInError(server string) error {
 	return fmt.Errorf("%s doesn't offer sign-in. If its operator gave you a token:\n  shmem login --remote %s --token <token>", login.HostOf(server), server)
 }
 
-// DeniedText is what a sign-in the identity provider refused says: the
-// server's access note in place of the provider's error code, and that
-// nothing changed.
+// DeniedText is what a sign-in the identity provider ended with an
+// error says, and that nothing changed. A refusal (access_denied) shows
+// the server's access note, when it has one, in place of the
+// provider's code; any other error (an outage, a misconfiguration)
+// shows the provider's code and description.
 func DeniedText(plan *login.Plan, d *login.DeniedError) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s didn't let you in.", plan.Host())
-	if plan.AccessNote != "" {
-		b.WriteString("\n" + plan.AccessNote)
-	} else if d.Code != "" {
-		why := d.Code
-		if d.Description != "" {
-			why += ": " + d.Description
-		}
-		fmt.Fprintf(&b, " (%s)", why)
+	why := d.Code
+	if d.Description != "" {
+		why += ": " + d.Description
+	}
+	switch {
+	case d.Code != "" && d.Code != "access_denied":
+		fmt.Fprintf(&b, "Sign-in to %s failed at its identity provider (%s).", plan.Host(), why)
+	case plan.AccessNote != "":
+		fmt.Fprintf(&b, "%s didn't let you in.\n%s", plan.Host(), plan.AccessNote)
+	case d.Code != "":
+		fmt.Fprintf(&b, "%s didn't let you in. (%s)", plan.Host(), why)
+	default:
+		fmt.Fprintf(&b, "%s didn't let you in.", plan.Host())
 	}
 	b.WriteString("\nNothing changed on this machine.")
 	return b.String()

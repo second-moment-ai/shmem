@@ -89,6 +89,12 @@ func TestDeniedText(t *testing.T) {
 	if got != "mem.example.org didn't let you in. (access_denied: not a member)\nNothing changed on this machine." {
 		t.Errorf("without a note: %q", got)
 	}
+	// Anything but a refusal keeps the provider's error, note or not.
+	d = &login.DeniedError{Code: "temporarily_unavailable", Description: "try later"}
+	got = DeniedText(&login.Plan{Origin: "https://shmem.example.com", AccessNote: "Invite-only."}, d)
+	if got != "Sign-in to shmem.example.com failed at its identity provider (temporarily_unavailable: try later).\nNothing changed on this machine." {
+		t.Errorf("an outage: %q", got)
+	}
 }
 
 func TestSameServer(t *testing.T) {
