@@ -20,6 +20,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	factstore "github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -246,6 +247,34 @@ func snippet(content string, n int) string {
 // session sidesteps SDK-internal CallTool serialization; on a 14k
 // corpus four workers cut the upload from ~30 minutes to ~90 seconds.
 func runPushAll(remoteName string, batchSize, workers int) error {
+	_, err := pushAll(remoteName, batchSize, workers, pushAllOutput{verbose: true})
+	return err
+}
+
+// pushAllOutput says what a full push prints. verbose is `shmem push
+// --all`'s stats; otherwise nothing, and progress, when set, hears how
+// far along it is.
+type pushAllOutput struct {
+	verbose  bool
+	progress func(done, total int)
+}
+
+// pushAllStats is what a full push did.
+type pushAllStats struct {
+	Total   int // own facts it tried to upload
+	Stored  int // newly stored on the server
+	Deduped int // the server already had
+	Skipped int
+	Failed  int
+}
+
+func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (pushAllStats, error) {
+	var st pushAllStats
+	printf := func(format string, a ...any) {
+		if out.verbose {
+			fmt.Printf(format, a...)
+		}
+	}
 	if batchSize < 1 {
 		batchSize = 1
 	}
@@ -255,22 +284,22 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 
 	store, err := remotes.Load()
 	if err != nil {
-		return fmt.Errorf("load remotes: %w", err)
+		return st, fmt.Errorf("load remotes: %w", err)
 	}
 	r, ok := store.Get(remoteName)
 	if !ok {
-		return noRemoteError(remoteName)
+		return st, noRemoteError(remoteName)
 	}
 
 	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
 	if err != nil {
-		return fmt.Errorf("open local DB: %w", err)
+		return st, fmt.Errorf("open local DB: %w", err)
 	}
 	defer memDB.Close()
 
 	facts, err := memDB.Store.All()
 	if err != nil {
-		return fmt.Errorf("read local facts: %w", err)
+		return st, fmt.Errorf("read local facts: %w", err)
 	}
 	// Only facts this root wrote: a replica uploaded here would be
 	// filed under the pusher's account. Refresh the account first, as
@@ -295,18 +324,20 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 	facts = own
 	total := len(facts)
 
-	fmt.Printf("Local facts: %d", total)
+	st.Total = total
+
+	printf("Local facts: %d", total)
 	if notOwn > 0 {
-		fmt.Printf(" (%d replicas and other users' facts left out)", notOwn)
+		printf(" (%d replicas and other users' facts left out)", notOwn)
 	}
-	fmt.Println()
-	fmt.Printf("Remote:      %s (%s)\n", r.Name, r.URL)
-	fmt.Printf("Workers:     %d × batch %d\n", workers, batchSize)
-	fmt.Println()
+	printf("\n")
+	printf("Remote:      %s (%s)\n", r.Name, r.URL)
+	printf("Workers:     %d × batch %d\n", workers, batchSize)
+	printf("\n")
 
 	if total == 0 {
-		fmt.Println("Nothing to push.")
-		return nil
+		printf("Nothing to push.\n")
+		return st, nil
 	}
 
 	// One MCP session per worker. Independent sessions sidestep any
@@ -321,9 +352,9 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 				_ = rs[j].Close()
 			}
 			if sync.IsRefusal(cerr) {
-				return remoteRefusedError(remoteName, cerr)
+				return st, remoteRefusedError(remoteName, cerr)
 			}
-			return fmt.Errorf("connect to remote (worker %d): %w", i, cerr)
+			return st, fmt.Errorf("connect to remote (worker %d): %w", i, cerr)
 		}
 		rs[i] = conn
 	}
@@ -338,6 +369,17 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 	for i := range facts {
 		if facts[i].DedupKey == "" {
 			facts[i].DedupKey = sync.ComputeDedupKey(facts[i].Content, facts[i].CallerUser, facts[i].Timestamp)
+		}
+		// The server files each fact under the account; the device
+		// stamp rides along as provenance, as a queued push sends it,
+		// so other machines can say which machine wrote it.
+		if f := &facts[i]; f.CallerUser != "" && f.CallerUser != account && f.Metadata[factstore.AuthorStampKey] == "" {
+			m := make(map[string]string, len(f.Metadata)+1)
+			for k, v := range f.Metadata {
+				m[k] = v
+			}
+			m[factstore.AuthorStampKey] = f.CallerUser
+			f.Metadata = m
 		}
 	}
 	batches := make([][]types.Fact, 0, (total+batchSize-1)/batchSize)
@@ -362,7 +404,11 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 	progDone := make(chan struct{})
 	go func() {
 		defer close(progDone)
-		t := time.NewTicker(2 * time.Second)
+		every := 2 * time.Second
+		if out.progress != nil {
+			every = 250 * time.Millisecond
+		}
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
@@ -370,6 +416,12 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 				return
 			case <-t.C:
 				processed := stored.Load() + deduped.Load() + skipped.Load() + failedFacts.Load()
+				if out.progress != nil {
+					out.progress(int(processed), total)
+				}
+				if !out.verbose {
+					continue
+				}
 				elapsed := time.Since(start).Round(time.Second)
 				pct := int(processed) * 100 / total
 				fmt.Printf("  [%3d%%] %d/%d facts (stored=%d deduped=%d skipped=%d failed=%d, %s elapsed)\n",
@@ -390,7 +442,7 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 				if ierr != nil {
 					failedFacts.Add(int64(len(j.batch)))
 					n := doneBatches.Add(1)
-					if n <= 5 {
+					if n <= 5 && out.verbose {
 						fmt.Fprintf(os.Stderr, "  batch %d failed (%d facts): %v\n", j.idx, len(j.batch), ierr)
 					}
 					continue
@@ -416,14 +468,19 @@ func runPushAll(remoteName string, batchSize, workers int) error {
 	close(progStop)
 	<-progDone
 
-	elapsed := time.Since(start).Round(time.Second)
-	fmt.Println()
-	fmt.Printf("Done. stored=%d deduped=%d skipped=%d failed=%d duration=%s\n",
-		stored.Load(), deduped.Load(), skipped.Load(), failedFacts.Load(), elapsed)
-	if failedFacts.Load() > 0 {
-		return fmt.Errorf("%d facts failed to upload — re-run to retry (idempotent)", failedFacts.Load())
+	st.Stored, st.Deduped = int(stored.Load()), int(deduped.Load())
+	st.Skipped, st.Failed = int(skipped.Load()), int(failedFacts.Load())
+	if out.progress != nil {
+		out.progress(st.Stored+st.Deduped+st.Skipped+st.Failed, total)
 	}
-	return nil
+	elapsed := time.Since(start).Round(time.Second)
+	printf("\n")
+	printf("Done. stored=%d deduped=%d skipped=%d failed=%d duration=%s\n",
+		st.Stored, st.Deduped, st.Skipped, st.Failed, elapsed)
+	if st.Failed > 0 {
+		return st, fmt.Errorf("%d facts failed to upload — re-run to retry (idempotent)", st.Failed)
+	}
+	return st, nil
 }
 
 // noRemoteError is the standard error when push/pull can't find a

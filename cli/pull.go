@@ -115,15 +115,28 @@ duplicate.`,
 // or the caller's context expires; cursor persistence is per-page so
 // partial pulls are resumable.
 func runPullSinceCursor(remoteName string, timeout time.Duration) error {
+	_, err := pullSinceCursor(remoteName, timeout, true, nil)
+	return err
+}
+
+// pullSinceCursor is runPullSinceCursor printing its per-page stats
+// only when verbose, calling onImport with each fact it adds, and
+// returning how many it added.
+func pullSinceCursor(remoteName string, timeout time.Duration, verbose bool, onImport func(types.Fact)) (int, error) {
+	printf := func(format string, a ...any) {
+		if verbose {
+			fmt.Printf(format, a...)
+		}
+	}
 	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
 	if err != nil {
-		return fmt.Errorf("open local DB: %w", err)
+		return 0, fmt.Errorf("open local DB: %w", err)
 	}
 	defer memDB.Close()
 
 	synced, closer := openHostedSyncFor(memDB, remoteName)
 	if synced == nil {
-		return noRemoteError(remoteName)
+		return 0, noRemoteError(remoteName)
 	}
 	defer closer()
 
@@ -139,14 +152,15 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 	totalFetched := 0
 	pages := 0
 	err = synced.PullThenRead(ctx, sync.PullOptions{
-		Wait:   true,
-		OnWait: func() { fmt.Println("Waiting for another sync to finish...") },
+		Wait:     true,
+		OnWait:   func() { printf("Waiting for another sync to finish...\n") },
+		OnImport: onImport,
 		OnPage: func(s sync.PullPageStats) {
 			pages = s.Page
 			totalFetched += s.Fetched
 			totalImported += s.Imported
 			totalDeduped += s.Deduped
-			fmt.Printf("  page %d: fetched=%d imported=%d deduped=%d cursor=%s\n",
+			printf("  page %d: fetched=%d imported=%d deduped=%d cursor=%s\n",
 				s.Page, s.Fetched, s.Imported, s.Deduped, s.Cursor.Format(time.RFC3339))
 		},
 	})
@@ -154,20 +168,20 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 		// Even on partial failure, surface what landed — cursor was
 		// persisted page-by-page so the imports are durable.
 		if pages > 0 {
-			fmt.Printf("Partial pull before error: %d facts across %d pages, %d deduped.\n",
+			printf("Partial pull before error: %d facts across %d pages, %d deduped.\n",
 				totalImported, pages, totalDeduped)
 		}
 		if sync.IsRefusal(err) {
-			return remoteRefusedError(remoteName, err)
+			return totalImported, remoteRefusedError(remoteName, err)
 		}
-		return fmt.Errorf("pull: %w", err)
+		return totalImported, fmt.Errorf("pull: %w", err)
 	}
 	if pages == 0 {
-		fmt.Println("Pulled: cursor already current.")
+		printf("Pulled: cursor already current.\n")
 	} else {
-		fmt.Printf("Pulled: %d facts across %d pages (%d deduped).\n", totalImported, pages, totalDeduped)
+		printf("Pulled: %d facts across %d pages (%d deduped).\n", totalImported, pages, totalDeduped)
 	}
-	return nil
+	return totalImported, nil
 }
 
 // backgroundPullTimeout bounds a hook-spawned background pull. Long

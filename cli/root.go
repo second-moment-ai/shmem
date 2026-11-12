@@ -71,6 +71,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newUnshareCmd(),
 		newWhoamiCmd(),
 		newLoginCmd(),
+		newSyncCmd(),
 		newLogoutCmd(),
 	)
 

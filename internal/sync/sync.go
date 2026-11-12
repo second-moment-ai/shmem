@@ -343,6 +343,9 @@ type PullOptions struct {
 	Wait bool
 	// OnWait, when set, is called once if the pull has to wait.
 	OnWait func()
+	// OnImport, when set, is called with each fact the pull adds to
+	// the local store.
+	OnImport func(types.Fact)
 }
 
 // PullThenRead pulls remote facts that this client doesn't have yet
@@ -451,6 +454,9 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 				continue
 			}
 			imported++
+			if opt.OnImport != nil {
+				opt.OnImport(f)
+			}
 		}
 
 		// Persist the cursor *after every page*, before checking
@@ -490,6 +496,11 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 			return fmt.Errorf("sync: pull: %w", err)
 		}
 	}
+
+	s.mu.Lock()
+	s.state.PulledAt = time.Now()
+	_ = s.state.Save()
+	s.mu.Unlock()
 
 	// Memberships sync on their own timeline: a share of an old fact
 	// is a new membership row that the fact-time pull above never sees.
@@ -704,6 +715,11 @@ type State struct {
 	LastSync  time.Time `json:"last_sync"`
 	RemoteURL string    `json:"remote_url,omitempty"`
 
+	// PulledAt is when a pull from this remote last finished, by this
+	// machine's clock. LastSync is a cursor in fact time; this is what
+	// "synced 2 min ago" reports.
+	PulledAt time.Time `json:"pulled_at,omitempty"`
+
 	// Account caches the account identity the remote authenticates this
 	// client as (learned via whoami). URL-keyed like the cursor: a
 	// remote change drops it. Lets write paths stamp owner_user without
@@ -807,6 +823,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 		return st, nil // different server, fresh cursor
 	}
 	st.LastSync = on.LastSync
+	st.PulledAt = on.PulledAt
 	st.Account = on.Account
 	st.MembershipCursor = on.MembershipCursor
 	st.LastSharedSweep = on.LastSharedSweep
@@ -822,6 +839,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 type disk struct {
 	LastSync             time.Time            `json:"last_sync"`
 	RemoteURL            string               `json:"remote_url,omitempty"`
+	PulledAt             time.Time            `json:"pulled_at,omitempty"`
 	Account              string               `json:"account,omitempty"`
 	MembershipCursor     time.Time            `json:"membership_cursor,omitempty"`
 	LastSharedSweep      time.Time            `json:"last_shared_sweep,omitempty"`
@@ -840,6 +858,7 @@ func (s *State) Save() error {
 	data, err := json.MarshalIndent(disk{
 		LastSync:             s.LastSync,
 		RemoteURL:            s.RemoteURL,
+		PulledAt:             s.PulledAt,
 		Account:              s.Account,
 		MembershipCursor:     s.MembershipCursor,
 		LastSharedSweep:      s.LastSharedSweep,

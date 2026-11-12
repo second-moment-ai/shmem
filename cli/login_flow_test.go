@@ -1,0 +1,330 @@
+package cli
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/mcpserver"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
+)
+
+// seedMachine gives the client a local store holding n memories this
+// machine wrote before signing in, as stamp.
+func seedMachine(t *testing.T, stamp string, n int) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("SHMEM_TREE_PATH", dir)
+	t.Setenv("SHMEM_CALLER_USER", stamp)
+	memDB, err := db.Open(dir, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	for i := 0; i < n; i++ {
+		ts := time.Now().Add(-time.Duration(i) * 30 * time.Hour)
+		if _, err := memDB.Insert("memory "+string(rune('a'+i)), types.SourceUser, ts,
+			map[string]string{"caller_user": stamp, "caller_agent": "claude-code"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := projects.GetActiveDBPath(); got != dir {
+		t.Fatalf("active db = %s, want %s", got, dir)
+	}
+}
+
+// A first login on a machine with memory reports it in memories, with
+// a date span, makes it the account's, and offers the server's
+// connector and access note.
+func TestLogin_FirstLoginOutput(t *testing.T) {
+	t.Setenv("SHMEM_AUTH_ACCESS_NOTE", "Invite-only for now.")
+	t.Setenv("SHMEM_AUTH_CONNECTOR_URL", "https://memory.example.com/mcp")
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 3)
+	approveWhenAsked(t, iss, "dana@example.com")
+
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	for _, want := range []string{
+		"Opening your browser to sign in to ",
+		"Invite-only for now.",
+		"✓ signed in as dana@example.com",
+		"✓ uploaded 3 memories from this machine",
+		"– today)",
+		"· no other machines on this account yet",
+		"Your memory now lives in your account",
+		"In the Claude app: add the connector\n  https://memory.example.com/mcp",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	for _, plumbing := range []string{"facts", "stored=", "cursor", "Workers", "Pulled"} {
+		if strings.Contains(out, plumbing) {
+			t.Errorf("output shows sync plumbing %q:\n%s", plumbing, out)
+		}
+	}
+
+	// whoami is clean afterwards: the memories written before sign-in
+	// are the account's (shmem#179).
+	counts, _, err := ownerCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["dana@laptop"] != 0 || counts["dana@example.com"] != 3 {
+		t.Errorf("owners after login = %v; want all 3 owned by the account", counts)
+	}
+}
+
+// A second machine on the account says where its memory came from.
+func TestLogin_NewMachineCatchesUp(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 2)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The desktop: its own root and store, nothing written yet.
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	seedMachine(t, "dana@desktop", 0)
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if !strings.Contains(out, "✓ caught up on the last 30 days: 2 memories\n    from laptop") {
+		t.Errorf("output:\n%s", out)
+	}
+	if strings.Contains(out, "uploaded") {
+		t.Errorf("a machine with nothing to upload says it uploaded:\n%s", out)
+	}
+}
+
+// While the session works, login says so and opens no browser;
+// --switch-account still signs in again.
+func TestLogin_AlreadySignedIn(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	opened := 0
+	browser := loginOpenBrowser
+	loginOpenBrowser = func(u string) error { opened++; return browser(u) }
+
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if opened != 0 || !strings.Contains(out, "Already signed in as dana@example.com on 127.0.0.1:") ||
+		!strings.Contains(out, "last synced just now") || !strings.Contains(out, "shmem login --switch-account") {
+		t.Errorf("browser opened %d times; output:\n%s", opened, out)
+	}
+
+	if err := runLogin(context.Background(), loginOptions{SwitchAccount: true}); err != nil {
+		t.Fatal(err)
+	}
+	if opened != 1 {
+		t.Errorf("--switch-account opened the browser %d times, want 1", opened)
+	}
+
+	// An ended session goes back to the browser.
+	iss.SetAccessTTL(5 * time.Second)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{SwitchAccount: true}); err != nil {
+		t.Fatal(err)
+	}
+	iss.EndSessions("dana@example.com")
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if opened != 3 {
+		t.Errorf("after the session ended: browser opened %d times, want 3", opened)
+	}
+}
+
+// Signing in to another server asks first; with nobody to ask, nothing
+// changes and the error names --switch-server.
+func TestLogin_SwitchServerAsks(t *testing.T) {
+	iss := oidctest.New(t)
+	a := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: a + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	before := defaultRemote(t)
+
+	b := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	var asked *loginflow.Question
+	orig := loginConfirm
+	loginConfirm = func(_ context.Context, q *loginflow.Question) bool { asked = q; return false }
+	t.Cleanup(func() { loginConfirm = orig })
+
+	err := runLogin(context.Background(), loginOptions{Server: b + "/mcp", Token: "sk-carol"})
+	if err == nil || !strings.Contains(err.Error(), "--switch-server") {
+		t.Fatalf("declined server switch: err = %v", err)
+	}
+	if asked == nil || !strings.Contains(asked.Text, "moves syncing there") || !strings.Contains(asked.Text, "as dana@example.com") {
+		t.Errorf("question = %+v", asked)
+	}
+	if after := defaultRemote(t); after.URL != before.URL || after.Session == nil {
+		t.Errorf("remote changed after a declined switch: %+v", after)
+	}
+
+	if err := runLogin(context.Background(), loginOptions{Server: b + "/mcp", Token: "sk-carol", SwitchServer: true}); err != nil {
+		t.Fatalf("--switch-server: %v", err)
+	}
+	if r := defaultRemote(t); r.URL != b+"/mcp" {
+		t.Errorf("remote after --switch-server = %s", r.URL)
+	}
+}
+
+// pasteBack plays a person signing in on another computer: it opens
+// the printed link there, and types what the browser ends on into this
+// machine's terminal, as typed(finalURL) says to.
+func pasteBack(t *testing.T, typed func(final *url.URL) string) {
+	t.Helper()
+	r, w := io.Pipe()
+	origIn, origLink := loginInput, loginLinkPrinted
+	loginInput = r
+	t.Cleanup(func() { loginInput, loginLinkPrinted = origIn, origLink; w.Close() })
+	loginLinkPrinted = func(link string) {
+		go func() {
+			// The other computer can't reach this one's loopback port.
+			hc := &http.Client{CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+				if strings.HasPrefix(req.URL.Host, "127.0.0.1") && req.URL.Path == "/callback" {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			}}
+			resp, err := hc.Get(link)
+			if err != nil {
+				t.Errorf("browser: %v", err)
+				return
+			}
+			resp.Body.Close()
+			final := resp.Request.URL
+			if loc, err := resp.Location(); err == nil {
+				final = loc
+			}
+			io.WriteString(w, "not a code\n"+typed(final)+"\n")
+		}()
+	}
+}
+
+// Over SSH, sign-in redirects to the server's callback page, and the
+// code it shows signs this machine in.
+func TestLogin_Browserless_CallbackPage(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	loginBrowserless = func() (bool, string) { return true, "SSH session detected" }
+	loginOpenBrowser = func(string) error { t.Error("a browser was opened over SSH"); return nil }
+	pasteBack(t, func(final *url.URL) string {
+		if final.Path != oidcauth.CallbackPath {
+			t.Errorf("browser ended on %s, want the callback page", final)
+		}
+		q := final.Query()
+		return oidcauth.CallbackCodePrefix + q.Get("state") + "." + q.Get("code")
+	})
+	approveWhenAsked(t, iss, "dana@example.com")
+
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if req := iss.LastAuthorizeRequest(); req == nil || req.RedirectURI != base+oidcauth.CallbackPath {
+		t.Errorf("authorize request = %+v", req)
+	}
+	for _, want := range []string{"(SSH session detected, so no browser is opened)", "Then paste the sign-in code", "Try again.", "✓ signed in as dana@example.com"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// cliAppProvider signs the CLI in as a client registered at the
+// provider, so the server announces no callback page.
+type cliAppProvider struct{ oidcauth.Standard }
+
+func (cliAppProvider) CLIClientID() string { return "cli-app" }
+
+// A server without the callback page still signs in a browserless
+// machine: the person pastes the address the browser landed on.
+func TestLogin_Browserless_PasteAddress(t *testing.T) {
+	iss := oidctest.New(t)
+	mcpserver.SetOIDCProvider(cliAppProvider{})
+	t.Cleanup(func() { mcpserver.SetOIDCProvider(nil) })
+	base := loginServer(t, iss, nil)
+	pasteBack(t, func(final *url.URL) string { return final.String() })
+	approveWhenAsked(t, iss, "dana@example.com")
+
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", NoBrowser: true, Port: freePort(t)}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if !strings.Contains(out, "a page that won't load (127.0.0.1:") || !strings.Contains(out, "✓ signed in as dana@example.com") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// A sign-in the provider refuses shows the server's access note, not
+// the provider's error code, and changes nothing.
+func TestLogin_DeniedShowsAccessNote(t *testing.T) {
+	t.Setenv("SHMEM_AUTH_ACCESS_NOTE", "Invite-only for now. Request access: https://example.com/access")
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	iss.DenyBrowser("access_denied")
+	approveWhenAsked(t, iss, "stranger@example.com")
+	err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"})
+	if err == nil {
+		t.Fatal("denied sign-in succeeded")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "didn't let you in") || !strings.Contains(msg, "Request access: https://example.com/access") ||
+		!strings.Contains(msg, "Nothing changed") || strings.Contains(msg, "access_denied") {
+		t.Errorf("err = %q", msg)
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// The detached first sync the MCP tool starts is a real command.
+func TestSyncCommand_Parses(t *testing.T) {
+	cmd := newSyncCmd()
+	args := append([]string{}, loginflow.SyncCommand[1:]...)
+	if err := cmd.ParseFlags(append(args, loginflow.UploadFlag)); err != nil || cmd.Use != loginflow.SyncCommand[0] || !cmd.Hidden {
+		t.Errorf("sync command: %v (use %q)", err, cmd.Use)
+	}
+}

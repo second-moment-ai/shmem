@@ -1,0 +1,57 @@
+package loginflow
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+)
+
+// SyncCommand is the hidden `shmem` command that runs a login's first
+// upload and catch-up on its own, for a sign-in that didn't come from a
+// terminal (the MCP login tool). UploadFlag adds the upload of this
+// machine's memory.
+var SyncCommand = []string{"sync", "--background"}
+
+// UploadFlag makes SyncCommand upload this machine's memory first.
+const UploadFlag = "--upload"
+
+// shmemBinary finds the shmem CLI: beside this executable (shmem-mcp
+// is installed next to it), else on PATH.
+func shmemBinary() (string, error) {
+	name := "shmem"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		if filepath.Base(exe) == name {
+			return exe, nil
+		}
+		sib := filepath.Join(filepath.Dir(exe), name)
+		if fi, err := os.Stat(sib); err == nil && !fi.IsDir() {
+			return sib, nil
+		}
+	}
+	return exec.LookPath(name)
+}
+
+// SpawnSync starts SyncCommand detached from this process and its
+// session, so it finishes even when the agent session that signed in
+// ends first. A variable so tests can observe it.
+var SpawnSync = func(upload bool) error {
+	bin, err := shmemBinary()
+	if err != nil {
+		return err
+	}
+	args := append([]string{}, SyncCommand...)
+	if upload {
+		args = append(args, UploadFlag)
+	}
+	c := exec.Command(bin, args...)
+	c.Stdin, c.Stdout, c.Stderr = nil, nil, nil
+	detach(c)
+	if err := c.Start(); err != nil {
+		return err
+	}
+	return c.Process.Release()
+}
