@@ -311,3 +311,29 @@ func TestMaybeReplaceSkipsSettingsRestartWhenBinaryIsGone(t *testing.T) {
 		settingsChanged: func() []string { return []string{"/home/user/.shmem/telemetry"} }}
 	r.maybeReplace([]byte("{}\n")) // stubExec fails the test if this execs
 }
+
+// idleProbe records whether the session was idle when each write reached
+// the client.
+type idleProbe struct {
+	session *stdioSession
+	idle    []bool
+}
+
+func (p *idleProbe) Write(b []byte) (int, error) {
+	p.idle = append(p.idle, p.session.idle())
+	return len(b), nil
+}
+
+// A response is accounted for before the client can see it: a client that
+// reads it and sends its next request at once must find the session idle,
+// or that request is served by a server that should have been swapped.
+func TestObservingWriterRecordsBeforeSending(t *testing.T) {
+	session := newStdioSession()
+	probe := &idleProbe{session: session}
+	w := &observingWriter{w: probe, session: session}
+	session.observeIncoming([]byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}` + "\n"))
+	w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{}}` + "\n"))
+	if len(probe.idle) != 1 || !probe.idle[0] {
+		t.Fatalf("the client saw the response before the session was idle: %v", probe.idle)
+	}
+}
