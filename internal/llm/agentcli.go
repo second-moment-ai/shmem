@@ -39,6 +39,12 @@ const (
 	// fits comfortably, and a wedged CLI still fails instead of hanging.
 	agentCLITimeout = 3 * time.Minute
 
+	// agentCLIStatusTimeout bounds the sign-in status check. It costs no
+	// model call, but a cold start of the CLI on a busy machine can take
+	// several seconds, and a timeout reads as signed out: ask would then
+	// report no LLM and status would call a working setup dead.
+	agentCLIStatusTimeout = 20 * time.Second
+
 	agentCLISystemPrompt = "You are a text-completion backend for a memory tool. Follow the instructions in the user message exactly and reply with only the requested text. Do not use tools."
 )
 
@@ -191,7 +197,7 @@ func AgentCLISignedIn(provider string) bool {
 	if _, err := exec.LookPath(bin); err != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), agentCLIStatusTimeout)
 	defer cancel()
 	switch provider {
 	case ProviderClaudeCLI:
