@@ -7,6 +7,7 @@ import { execFileSync } from "child_process"
 // only, so neither is needed at runtime.
 
 const ID = "shmem-opencode"
+const RESUBSCRIBE_MS = 1_000
 
 // shmemRoot is the data root `shmem install` wrote into shmem's MCP entry
 // when it was a custom one. OpenCode runs this plugin with its own
@@ -50,14 +51,21 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
 
   // A reply's text arrives whole in session.text.ended, the 2.x counterpart
   // of 1.x's experimental.text.complete.
+  // The stream can error or end while OpenCode keeps running; subscribe again
+  // after a pause, so replies don't stop being captured until a restart.
+  // Only cleanup (the abort) ends it. Errors never reach OpenCode.
   const controller = new AbortController()
+  const { signal } = controller
   void (async () => {
-    try {
-      for await (const event of ctx.event.subscribe({ types: ["session.text.ended"], signal: controller.signal })) {
-        if (event.type === "session.text.ended") response(event.data.text, cwd)
+    while (!signal.aborted) {
+      try {
+        for await (const event of ctx.event.subscribe({ types: ["session.text.ended"], signal })) {
+          if (event.type === "session.text.ended") response(event.data.text, cwd)
+        }
+      } catch {
+        // fall through to resubscribe
       }
-    } catch {
-      // the stream ends with the plugin; capture must never break OpenCode
+      if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, RESUBSCRIBE_MS))
     }
   })()
   return () => controller.abort()
