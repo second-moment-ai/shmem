@@ -90,9 +90,12 @@ func lockAgentsSeen() func() {
 	return tryLockAgents(agentsSeenPath() + ".lock")
 }
 
-// recordPresentAgents marks every agent on this machine as seen. Install
-// calls it after wiring, so later runs only act on agents installed since.
-func recordPresentAgents(noImport bool) {
+// recordPresentAgents marks every agent on this machine as seen, except
+// those in failed, whose wiring install couldn't finish: leaving them
+// unseen lets a later run retry once the user fixes what blocked it.
+// Install calls it after wiring, so later runs only act on agents
+// installed since.
+func recordPresentAgents(noImport bool, failed map[string]bool) {
 	unlock := lockAgentsSeen()
 	if unlock == nil {
 		return
@@ -101,6 +104,10 @@ func recordPresentAgents(noImport bool) {
 	f, _ := loadAgentsSeen()
 	now := time.Now().UTC()
 	for _, h := range installHosts() {
+		if failed[h.name] {
+			delete(f.Seen, h.name)
+			continue
+		}
 		if _, ok := f.Seen[h.name]; !ok && h.present() {
 			f.Seen[h.name] = now
 		}

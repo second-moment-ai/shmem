@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -204,5 +205,71 @@ func TestInstall_ExplicitOllamaWarns(t *testing.T) {
 	out := runInstallCaptured(t, installOpts{provider: "ollama", noImport: true})
 	if !strings.Contains(out, "Local models answer slowly") {
 		t.Errorf("an explicit ollama choice should still get the note:\n%s", out)
+	}
+}
+
+// Bedrock set up only in Claude Code's settings.json env block, the usual
+// place, is found by an install run from a plain terminal.
+func TestInstall_FindsBedrockInClaudeSettings(t *testing.T) {
+	root, claudeDir, _ := installSandbox(t)
+	settings := `{"env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_REGION":"us-west-2","AWS_PROFILE":"work"}}`
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+
+	if !strings.Contains(out, "answers via Claude on Bedrock") {
+		t.Errorf("expected Bedrock from Claude Code's settings:\n%s", out)
+	}
+	env, _ := os.ReadFile(filepath.Join(root, ".env"))
+	for _, want := range []string{"SHMEM_QA_PROVIDER=bedrock", "SHMEM_AWS_REGION=us-west-2", "AWS_PROFILE=work"} {
+		if !strings.Contains(string(env), want) {
+			t.Errorf(".env missing %s:\n%s", want, env)
+		}
+	}
+}
+
+func TestInstall_ExplicitKeyProviderWithoutKey(t *testing.T) {
+	installSandbox(t)
+
+	out := runInstallCaptured(t, installOpts{provider: "openai", noImport: true})
+	if !strings.Contains(out, "answers via openai once OPENAI_API_KEY is set") || strings.Contains(out, "✓ answers via openai") {
+		t.Errorf("a key provider with no key should say what's missing, not succeed:\n%s", out)
+	}
+}
+
+func TestInstall_RejectsUnknownProvider(t *testing.T) {
+	root, _, _ := installSandbox(t)
+	cmd := newInstallCmd()
+	cmd.SetArgs([]string{"--provider", "bogus"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `unknown provider "bogus"`) {
+		t.Fatalf("want an unknown-provider error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".env")); err == nil {
+		t.Error("an unknown provider must be rejected before anything is written")
+	}
+}
+
+func TestInstall_NoImportDoesNotClaimNoHistory(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	proj := filepath.Join(claudeDir, "projects", "-src-app")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","sessionId":"s1","cwd":"/src/app","timestamp":"2026-10-01T10:00:00Z","message":{"role":"user","content":"Refactor the tokenizer so the lexer handles unicode identifiers."}}`
+	if err := os.WriteFile(filepath.Join(proj, "s1.jsonl"), []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if strings.Contains(out, "no past sessions here") {
+		t.Errorf("--no-import skipped the history; it shouldn't say there is none:\n%s", out)
 	}
 }
