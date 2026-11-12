@@ -1280,7 +1280,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	var out []LogEntry
 	for _, f := range facts {
-		if f.Metadata["kind"] != "share-event" {
+		// A delete event is bookkeeping for the account's own machines,
+		// not sharing history, and names facts that were never shared.
+		if f.Metadata["kind"] != "share-event" || sync.IsDeleteEvent(f) {
 			continue
 		}
 		if project != "" && f.Project != project {

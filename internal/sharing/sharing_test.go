@@ -461,6 +461,11 @@ func TestDeleteLocalOnlyRecordsDeleteEvent(t *testing.T) {
 	if strings.Contains(events[0].Content, "burst clamp") {
 		t.Errorf("delete event carries content: %q", events[0].Content)
 	}
+	// The share log is sharing history; a delete of an unshared fact
+	// has no place in it.
+	if rows, err := p.ShareLog("", time.Time{}, false); err != nil || len(rows) != 0 {
+		t.Errorf("share log = %+v, %v; want no rows", rows, err)
+	}
 }
 
 func TestShareLogSinceAndPerson(t *testing.T) {
