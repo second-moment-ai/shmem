@@ -193,6 +193,7 @@ func runLogin(ctx context.Context, server, token string, switchAccount, noBrowse
 	if err := runPullSinceCursor(name, loginPullTimeout); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: catching up from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
 	}
+	startHistoryDownload(name)
 	fmt.Printf("\nThis machine now syncs with %s. On another machine: install shmem, then shmem login.\n", next.URL)
 	return nil
 }

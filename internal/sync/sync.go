@@ -330,6 +330,9 @@ type PullPageStats struct {
 	Deduped  int       // facts skipped because dedup_key matched an existing row
 	Cursor   time.Time // sync cursor after this page (latest fact timestamp seen)
 	HasMore  bool      // server indicated more pages remain
+	// Machines names the machines the page's facts were written on
+	// (see MachineOf), in first-seen order.
+	Machines []string
 }
 
 // PullOptions parameterizes PullThenRead. Variadic + optional so the
@@ -473,6 +476,7 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 				Deduped:  deduped,
 				Cursor:   since,
 				HasMore:  hasMore,
+				Machines: machinesOf(facts),
 			})
 		}
 

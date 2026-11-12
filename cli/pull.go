@@ -32,7 +32,7 @@ import (
 //               is swept exactly as the background sweep would.
 
 func newPullCmd() *cobra.Command {
-	var all, background bool
+	var all, background, history bool
 	var project string
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -89,6 +89,12 @@ duplicate.`,
 			if all {
 				return runPullAll(remoteName, timeout, "")
 			}
+			if history {
+				if !cmd.Flags().Changed("timeout") {
+					timeout = historyDownloadTimeout
+				}
+				return runHistoryDownload(remoteName, timeout)
+			}
 			if background {
 				if !cmd.Flags().Changed("timeout") {
 					timeout = backgroundPullTimeout
@@ -105,6 +111,10 @@ duplicate.`,
 	// and a no-op when another sync is already running.
 	cmd.Flags().BoolVar(&background, "background", false, "Quiet pull that skips if another sync is running (used by hooks)")
 	_ = cmd.Flags().MarkHidden("background")
+	// --history is the detached download of the account's older history
+	// that login starts (see startHistoryDownload).
+	cmd.Flags().BoolVar(&history, "history", false, "Download the account's history older than the first catch-up (used by login)")
+	_ = cmd.Flags().MarkHidden("history")
 	return cmd
 }
 
@@ -167,6 +177,8 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 	} else {
 		fmt.Printf("Pulled: %d facts across %d pages (%d deduped).\n", totalImported, pages, totalDeduped)
 	}
+	// An older-history download that stopped picks up again here.
+	resumeHistoryDownload(remoteName, false)
 	return nil
 }
 
@@ -193,6 +205,7 @@ func runBackgroundPull(remoteName string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	_ = synced.PullThenRead(ctx)
+	resumeHistoryDownload(remoteName, true)
 	return nil
 }
 

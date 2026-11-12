@@ -71,6 +71,9 @@ func runStatus(version string, probe bool) error {
 	}
 
 	fmt.Printf("Facts:   %d\n", stats.FactCount)
+	if line := sync.HistoryStatusLine(""); line != "" {
+		fmt.Printf("         %s\n", line)
+	}
 
 	// Legacy-state notice — see legacyDirsNotice for why neither branch
 	// tells the user the old directories are safe to remove.
