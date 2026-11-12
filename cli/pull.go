@@ -367,7 +367,7 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 			ferr    error
 		)
 		if byArrival {
-			facts, seq, hasMore, ferr = conn.ListFactsArrivedAfter(pctx, seq, time.Time{}, pageSize, project)
+			facts, seq, _, hasMore, ferr = conn.ListFactsArrivedAfter(pctx, seq, time.Time{}, pageSize, project)
 			if errors.Is(ferr, remotedb.ErrNoArrivalCursor) {
 				byArrival = false
 			}

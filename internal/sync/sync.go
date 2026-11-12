@@ -396,7 +396,7 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 	s.mu.Lock()
 	since := s.state.LastSync
 	newest := since
-	seq, floor := s.state.PullSeq, s.state.PullFloor
+	seq, floor, epoch := s.state.PullSeq, s.state.PullFloor, s.state.PullEpoch
 	s.mu.Unlock()
 	if since.IsZero() {
 		// First sync: 30d catch-up window. Going further back risks
@@ -412,7 +412,7 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 	if seq != nil {
 		cursor = *seq
 	} else {
-		floor = since.Add(-time.Second)
+		floor = walkFloor(since)
 	}
 	byArrival := true
 
@@ -422,24 +422,27 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		// in a 2-second internal deadline that made even single-page
 		// pulls fail on Cloudflare Tunnel / WARP routes (~3-5s RTT).
 		var (
-			facts   []types.Fact
-			hasMore bool
-			next    int64
-			err     error
+			facts    []types.Fact
+			hasMore  bool
+			next     int64
+			gotEpoch string
+			err      error
 		)
 		if byArrival {
-			facts, next, hasMore, err = s.remote.ListFactsArrivedAfter(ctx, cursor, floor, pageSize, "")
+			facts, next, gotEpoch, hasMore, err = s.remote.ListFactsArrivedAfter(ctx, cursor, floor, pageSize, "")
 			if errors.Is(err, remotedb.ErrNoArrivalCursor) {
 				// A server that predates the arrival cursor: page by
 				// fact timestamp, as it can.
 				byArrival = false
 				facts, hasMore, err = s.remote.ListFactsSince(ctx, since, pageSize, "")
-			} else if err == nil && next < cursor {
+			} else if err == nil && cursor > 0 && ((epoch != "" && gotEpoch != "" && gotEpoch != epoch) || next < cursor) {
 				// The cursor is from a store the server has since
-				// replaced: walk the new one from the start, floored at
+				// replaced: its arrival sequence has another epoch, or
+				// (from a server that names none) ends before the
+				// cursor. Walk the new one from the start, floored at
 				// the newest fact this machine has seen.
-				cursor, floor = 0, since.Add(-time.Second)
-				facts, next, hasMore, err = s.remote.ListFactsArrivedAfter(ctx, cursor, floor, pageSize, "")
+				cursor, floor = 0, walkFloor(since)
+				facts, next, gotEpoch, hasMore, err = s.remote.ListFactsArrivedAfter(ctx, cursor, floor, pageSize, "")
 			}
 		} else {
 			facts, hasMore, err = s.remote.ListFactsSince(ctx, since, pageSize, "")
@@ -520,8 +523,10 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 				}
 			}
 			saved := cursor
+			epoch = gotEpoch
 			s.mu.Lock()
 			s.state.PullSeq = &saved
+			s.state.PullEpoch = epoch
 			s.state.PullFloor = floor
 			s.state.LastSync = newest
 			_ = s.state.Save() // best-effort; lost state means longer next pull
@@ -565,6 +570,18 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 	// simply present when you look. Debounced inside.
 	s.sweepSharedProjects(ctx)
 	return nil
+}
+
+// walkFloor is the timestamp floor for an arrival walk that starts from
+// the beginning of the server's store: facts stamped in the second of
+// the newest fact this machine has seen, or later. It is capped at this
+// machine's clock, since a fact dated in the future by a fast clock
+// would otherwise put every correctly dated fact below the floor.
+func walkFloor(since time.Time) time.Time {
+	if now := time.Now(); since.After(now) {
+		since = now
+	}
+	return since.Add(-time.Second)
 }
 
 // pullOwnMemberships pages the own-root membership stream from its
@@ -776,6 +793,11 @@ type State struct {
 	// (list_facts_since after_seq), immune to the writing machines'
 	// clocks. Nil until the first pull from a server that supports it.
 	PullSeq *int64 `json:"pull_seq,omitempty"`
+	// PullEpoch identifies the server store PullSeq counts arrivals in
+	// (list_facts_since seq_epoch); a different epoch means the store
+	// was replaced and the walk starts over. "" when the server does
+	// not say.
+	PullEpoch string `json:"pull_epoch,omitempty"`
 	// PullFloor, while set, limits the arrival walk to facts stamped
 	// after it: a fresh machine's catch-up window, or the timestamp
 	// cursor a machine had before PullSeq, so switching cursors does
@@ -887,6 +909,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 	}
 	st.LastSync = on.LastSync
 	st.PullSeq = on.PullSeq
+	st.PullEpoch = on.PullEpoch
 	st.PullFloor = on.PullFloor
 	st.Account = on.Account
 	st.MembershipCursor = on.MembershipCursor
@@ -903,6 +926,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 type disk struct {
 	LastSync             time.Time            `json:"last_sync"`
 	PullSeq              *int64               `json:"pull_seq,omitempty"`
+	PullEpoch            string               `json:"pull_epoch,omitempty"`
 	PullFloor            time.Time            `json:"pull_floor,omitzero"`
 	RemoteURL            string               `json:"remote_url,omitempty"`
 	Account              string               `json:"account,omitempty"`
@@ -923,6 +947,7 @@ func (s *State) Save() error {
 	data, err := json.MarshalIndent(disk{
 		LastSync:             s.LastSync,
 		PullSeq:              s.PullSeq,
+		PullEpoch:            s.PullEpoch,
 		PullFloor:            s.PullFloor,
 		RemoteURL:            s.RemoteURL,
 		Account:              s.Account,

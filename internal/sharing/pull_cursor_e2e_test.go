@@ -152,3 +152,33 @@ func TestPull_TimestampCursorMigrates(t *testing.T) {
 		t.Errorf("a late-arriving old fact was skipped")
 	}
 }
+
+// A cursor saved against a store the server has since replaced counts
+// arrivals in another sequence; the pull starts the walk over instead
+// of resuming mid-store, even when the new store has passed the cursor.
+func TestPull_ReplacedStoreRestartsWalk(t *testing.T) {
+	w := newE2EWorld(t, permissions.PermRead)
+	laptop := w.alice
+	desktop := newDesktop(t, w)
+
+	laptop.capture(t, "first note")
+	laptop.capture(t, "second note")
+	desktop.pull(t)
+
+	// The desktop's cursor is as far along as the server's sequence, so
+	// only the epoch tells it the sequence is another store's.
+	st := desktop.syncState(t)
+	if st["pull_epoch"] == nil || st["pull_epoch"] == "" {
+		t.Fatalf("no store epoch saved with the cursor: %v", st)
+	}
+	st["pull_epoch"] = "from-a-replaced-store"
+	st["last_sync"] = time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
+	desktop.writeSyncState(t, st)
+
+	if got := desktop.fetched(t); got < 2 {
+		t.Errorf("pull after a store replacement fetched %d facts, want the walk restarted", got)
+	}
+	if st = desktop.syncState(t); st["pull_epoch"] == "from-a-replaced-store" {
+		t.Errorf("the replaced store's epoch was kept")
+	}
+}
