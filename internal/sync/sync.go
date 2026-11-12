@@ -814,6 +814,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 	st.SharedReconciled = on.SharedReconciled
 	st.SharedReconcileTried = on.SharedReconcileTried
 	st.LostSpaces = on.LostSpaces
+	st.People = on.People
 	return st, nil
 }
 
@@ -828,6 +829,7 @@ type disk struct {
 	SharedReconciled     map[string]time.Time `json:"shared_reconciled,omitempty"`
 	SharedReconcileTried map[string]time.Time `json:"shared_reconcile_tried,omitempty"`
 	LostSpaces           []LostSpace          `json:"lost_spaces,omitempty"`
+	People               map[string]string    `json:"people,omitempty"`
 }
 
 // Save persists state to disk. Best-effort — hot path ignores errors.
@@ -845,6 +847,7 @@ func (s *State) Save() error {
 		SharedReconciled:     s.SharedReconciled,
 		SharedReconcileTried: s.SharedReconcileTried,
 		LostSpaces:           s.LostSpaces,
+		People:               s.People,
 	}, "", "  ")
 	if err != nil {
 		return err
