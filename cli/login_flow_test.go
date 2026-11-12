@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
@@ -326,5 +328,104 @@ func TestSyncCommand_Parses(t *testing.T) {
 	args := append([]string{}, loginflow.SyncCommand[1:]...)
 	if err := cmd.ParseFlags(append(args, loginflow.UploadFlag)); err != nil || cmd.Use != loginflow.SyncCommand[0] || !cmd.Hidden {
 		t.Errorf("sync command: %v (use %q)", err, cmd.Use)
+	}
+}
+
+// Imported history carries no owner or author; a first sign-in makes it
+// the account's along with the stamp's, so whoami has nothing to flag.
+func TestLogin_ClaimsUnownedMemories(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 2)
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := memDB.Insert("imported "+string(rune('a'+i)), types.SourceUser, time.Now().Add(-time.Duration(i)*time.Hour), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	if counts, _, _ := ownerCounts(); counts[""] != 3 {
+		t.Fatalf("seeded owners = %v, want 3 unowned", counts)
+	}
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	counts, _, err := ownerCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["dana@example.com"] != 5 || len(counts) != 1 {
+		t.Errorf("owners after login = %v; want all 5 owned by the account", counts)
+	}
+}
+
+// The history download starts only when the account holds memory from
+// elsewhere, not for the first machine on an empty account.
+func TestLogin_HistoryDownloadOnlyWithOtherMemory(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	started := 0
+	orig := startHistoryDownload
+	startHistoryDownload = func(string) bool { started++; return true }
+	t.Cleanup(func() { startHistoryDownload = orig })
+
+	seedMachine(t, "dana@laptop", 2)
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Error(err)
+		}
+	})
+	if started != 0 || strings.Contains(out, "older memories") {
+		t.Errorf("first machine: %d downloads started; output:\n%s", started, out)
+	}
+
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	seedMachine(t, "dana@desktop", 0)
+	approveWhenAsked(t, iss, "dana@example.com")
+	out = captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Error(err)
+		}
+	})
+	if started != 1 || !strings.Contains(out, "older memories are downloading") {
+		t.Errorf("second machine: %d downloads started; output:\n%s", started, out)
+	}
+}
+
+// Moving off a remote that had no token says nothing about a token
+// still working.
+func TestLogin_NoTokenNoteWithoutToken(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	// A remote with no token, as an older setup could leave behind.
+	if err := os.WriteFile(remotes.Path(), []byte(`{"version":1,"default":"origin","remotes":{"origin":{"url":"http://127.0.0.1:1/mcp","token":""}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	approveWhenAsked(t, iss, "dana@example.com")
+	stderr := captureStderr(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", SwitchServer: true}); err != nil {
+			t.Error(err)
+		}
+	})
+	if strings.Contains(stderr, "token this machine used before") {
+		t.Errorf("stderr: %s", stderr)
+	}
+}
+
+// SHMEM_LOGIN_SERVER picks the server for a machine with no remote.
+func TestResolve_LoginServerEnv(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	t.Setenv("SHMEM_LOGIN_SERVER", "https://memory.example.com/mcp")
+	tg, err := loginflow.Resolve("")
+	if err != nil || tg.Server != "https://memory.example.com/mcp" {
+		t.Errorf("Resolve = %+v, %v", tg, err)
+	}
+	if tg, _ := loginflow.Resolve("https://other.example.com/mcp"); tg.Server != "https://other.example.com/mcp" {
+		t.Errorf("--remote lost to the env var: %s", tg.Server)
 	}
 }

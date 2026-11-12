@@ -82,7 +82,8 @@ When it ends, memory keeps saving here and syncs after the next login.
 While the session works, login says who you're signed in as and stops.
 
 With no flags, signs in to the server this machine already syncs with,
-or to the hosted server (` + login.DefaultServer + `). --remote picks
+or to $` + loginflow.LoginServerEnv + ` when set, else the hosted server
+(` + login.DefaultServer + `). --remote picks
 another server, e.g. a self-hosted one. --token skips the browser and
 uses a token the server's operator gave you.
 
@@ -105,7 +106,7 @@ the local port, e.g. for an SSH tunnel.`,
 			return runLogin(ctx, o)
 		},
 	}
-	cmd.Flags().StringVar(&o.Server, "remote", "", "Server MCP URL (default: this machine's server, else "+login.DefaultServer+")")
+	cmd.Flags().StringVar(&o.Server, "remote", "", "Server MCP URL (default: this machine's server, else $"+loginflow.LoginServerEnv+", else "+login.DefaultServer+")")
 	cmd.Flags().StringVar(&o.Token, "token", "", "Use a token from the server's operator instead of signing in")
 	cmd.Flags().BoolVar(&o.SwitchAccount, "switch-account", false, "Sign in again, and switch this machine to the account you sign in as without asking")
 	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
@@ -346,7 +347,10 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 	case res.FirstSync:
 		say(loginflow.EmptyAccountLine)
 	}
-	if res.FirstSync && startHistoryDownload(res.Name) {
+	// Older history is worth downloading only when the account holds
+	// memory from elsewhere: on an account with nothing but what this
+	// machine just uploaded, there is none.
+	if res.FirstSync && imported > 0 && startHistoryDownload(res.Name) {
 		say(loginflow.OlderDownloadingLine)
 	}
 	return uploaded

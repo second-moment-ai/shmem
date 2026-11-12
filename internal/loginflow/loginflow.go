@@ -37,8 +37,21 @@ type Target struct {
 	Server    string // the server URL to sign in to
 }
 
+// LoginServerEnv names the server a machine with no remote signs in to
+// by default, for installers that set up machines for one server.
+const LoginServerEnv = "SHMEM_LOGIN_SERVER"
+
+// DefaultServer is the server a machine with no remote signs in to:
+// $SHMEM_LOGIN_SERVER, else the hosted server.
+func DefaultServer() string {
+	if s := strings.TrimSpace(os.Getenv(LoginServerEnv)); s != "" {
+		return s
+	}
+	return login.DefaultServer
+}
+
 // Resolve picks the server: the one given, else the one this machine
-// already syncs with, else the hosted server.
+// already syncs with, else DefaultServer.
 func Resolve(server string) (*Target, error) {
 	store, err := remotes.Load()
 	if err != nil {
@@ -50,7 +63,7 @@ func Resolve(server string) (*Target, error) {
 		t.Name = t.Current.Name
 	}
 	if t.Server == "" {
-		t.Server = login.DefaultServer
+		t.Server = DefaultServer()
 		if t.HasRemote {
 			t.Server = t.Current.URL
 		}
@@ -274,7 +287,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 		switch {
 		case prev.Session != nil:
 			EndSession(ctx, prev, warn)
-		case next.Session != nil:
+		case next.Session != nil && prev.Token != "":
 			fmt.Fprintf(warn, "note: the token this machine used before still works on %s until its operator removes it.\n", login.HostOf(prev.URL))
 		}
 	}
@@ -299,7 +312,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 		}
 		res.FirstSync = true
 	}
-	if n, err := ReconcileOwner(c.Account); err != nil {
+	if n, err := ReconcileOwner(c.Account, res.FirstSync); err != nil {
 		fmt.Fprintf(warn, "warning: making this machine's memory your account's: %v\n", err)
 	} else {
 		res.Moved = n
@@ -337,9 +350,20 @@ func openStore() (*store.FactStore, error) {
 // keeps the stamp as provenance, replicas are untouched, and only this
 // stamp's facts move, never another's; see FactStore.RenameOwner. A
 // later login finds nothing to move.
-func ReconcileOwner(account string) (int, error) {
+//
+// With claimUnowned (a first sign-in), memories with no owner at all
+// move too: imported history carries neither owner nor author, and a
+// local, non-replica fact with no owner can only be this machine's.
+func ReconcileOwner(account string, claimUnowned bool) (int, error) {
 	stamp := os.Getenv("SHMEM_CALLER_USER")
-	if account == "" || stamp == "" || stamp == account {
+	var from []string
+	if stamp != "" && stamp != account {
+		from = append(from, stamp)
+	}
+	if claimUnowned {
+		from = append(from, "")
+	}
+	if account == "" || len(from) == 0 {
 		return 0, nil
 	}
 	s, err := openStore()
@@ -350,7 +374,15 @@ func ReconcileOwner(account string) (int, error) {
 		return 0, err
 	}
 	defer s.Close()
-	return s.RenameOwner(stamp, account)
+	moved := 0
+	for _, f := range from {
+		n, err := s.RenameOwner(f, account)
+		if err != nil {
+			return moved, err
+		}
+		moved += n
+	}
+	return moved, nil
 }
 
 // LocalMemories counts this machine's own memories (the ones a first
