@@ -41,6 +41,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -68,13 +69,15 @@ type openCodeV2MessageData struct {
 	Content []openCodePartData `json:"content"`
 }
 
-// openCodeSession is a row from the session (1.x) or session_v2 (2.x) table.
+// openCodeSession is a row from the session (1.x) or session_v2 (2.x)
+// table, or both when a database holds the session in each layout.
 type openCodeSession struct {
 	ID          string
 	Title       string
 	Directory   string // absolute cwd when the session was started
 	TimeCreated int64  // unix ms
-	V2          bool   // read from session_v2
+	V1          bool   // in session; implied when V2 is false
+	V2          bool   // in session_v2
 }
 
 // openCodeTables reports which session tables conn's database has.
@@ -96,12 +99,16 @@ func openCodeTables(conn *sql.DB) (v1, v2 bool, err error) {
 }
 
 // openCodeSessionCount counts the sessions in conn's database across both
-// layouts. It fails when the database has neither, so a layout this
-// importer doesn't know is reported rather than read as empty.
+// layouts. It fails when the database has tables but neither session
+// table, so a layout this importer doesn't know is reported rather than
+// read as empty.
 func openCodeSessionCount(conn *sql.DB) (int, error) {
 	v1, v2, err := openCodeTables(conn)
 	if err != nil {
 		return 0, err
+	}
+	if !v1 && !v2 {
+		return 0, openCodeNoSessionTables(conn)
 	}
 	var q string
 	switch {
@@ -109,14 +116,27 @@ func openCodeSessionCount(conn *sql.DB) (int, error) {
 		q = "SELECT COUNT(*) FROM (SELECT id FROM session_v2 UNION SELECT id FROM session)"
 	case v2:
 		q = "SELECT COUNT(*) FROM session_v2"
-	case v1:
-		q = "SELECT COUNT(*) FROM session"
 	default:
-		return 0, errUnknownOpenCodeLayout
+		q = "SELECT COUNT(*) FROM session"
 	}
 	var n int
 	err = conn.QueryRow(q).Scan(&n)
 	return n, err
+}
+
+// openCodeNoSessionTables explains a database with neither session
+// table: nil when it has no tables at all (a new database, or one whose
+// schema is still only in its WAL, which a read-only immutable open
+// doesn't see), errUnknownOpenCodeLayout otherwise.
+func openCodeNoSessionTables(conn *sql.DB) error {
+	var n int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	return errUnknownOpenCodeLayout
 }
 
 var errUnknownOpenCodeLayout = errors.New("no session or session_v2 table: an OpenCode database layout this version of shmem can't read")
@@ -255,11 +275,11 @@ func discoverOpenCodeSessions(dbPath string, since time.Time) ([]openCodeSession
 		return nil, fmt.Errorf("read tables: %w", err)
 	}
 	if !v1 && !v2 {
-		return nil, errUnknownOpenCodeLayout
+		return nil, openCodeNoSessionTables(conn)
 	}
 
 	var out []openCodeSession
-	seen := make(map[string]bool)
+	seen := make(map[string]int) // ID → index in out
 	read := func(table string, isV2 bool) error {
 		rows, err := conn.Query("SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_created,0) FROM " + table + " ORDER BY time_created ASC")
 		if err != nil {
@@ -267,11 +287,12 @@ func discoverOpenCodeSessions(dbPath string, since time.Time) ([]openCodeSession
 		}
 		defer rows.Close()
 		for rows.Next() {
-			s := openCodeSession{V2: isV2}
+			s := openCodeSession{V1: !isV2, V2: isV2}
 			if err := rows.Scan(&s.ID, &s.Title, &s.Directory, &s.TimeCreated); err != nil {
 				continue
 			}
-			if seen[s.ID] {
+			if i, ok := seen[s.ID]; ok {
+				out[i].V1 = true // in both layouts: keep the 2.x row, read both
 				continue
 			}
 			if !since.IsZero() {
@@ -280,7 +301,7 @@ func discoverOpenCodeSessions(dbPath string, since time.Time) ([]openCodeSession
 					continue
 				}
 			}
-			seen[s.ID] = true
+			seen[s.ID] = len(out)
 			out = append(out, s)
 		}
 		return rows.Err()
@@ -317,13 +338,20 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 		baseMeta["session_title"] = sess.Title
 	}
 
-	read := readOpenCodeV1Messages
-	if sess.V2 {
-		read = readOpenCodeV2Messages
+	var msgs []*openCodeMessage
+	if sess.V1 || !sess.V2 {
+		m, err := readOpenCodeV1Messages(conn, sess.ID)
+		if err != nil {
+			return nil, err
+		}
+		msgs = m
 	}
-	msgs, err := read(conn, sess.ID)
-	if err != nil {
-		return nil, err
+	if sess.V2 {
+		m, err := readOpenCodeV2Messages(conn, sess.ID)
+		if err != nil {
+			return nil, err
+		}
+		msgs = mergeOpenCodeMessages(msgs, m)
 	}
 
 	var facts []types.Fact
@@ -475,6 +503,30 @@ ORDER BY seq ASC`, sessionID)
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// mergeOpenCodeMessages merges a session's 1.x and 2.x messages in time
+// order, dropping a 2.x message that repeats a 1.x one, as a migrated copy
+// would.
+func mergeOpenCodeMessages(v1, v2 []*openCodeMessage) []*openCodeMessage {
+	if len(v1) == 0 {
+		return v2
+	}
+	key := func(m *openCodeMessage) string {
+		return m.role + "\x00" + strings.Join(m.texts, "\n")
+	}
+	have := make(map[string]bool, len(v1))
+	for _, m := range v1 {
+		have[key(m)] = true
+	}
+	out := v1
+	for _, m := range v2 {
+		if !have[key(m)] {
+			out = append(out, m)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].timeCreated < out[j].timeCreated })
+	return out
 }
 
 // openCodeMillisToTime converts a millisecond epoch value to time.Time.

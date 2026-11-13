@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -603,9 +604,15 @@ func TestDiscoverOpenCodeSessions_BothLayouts(t *testing.T) {
 	f := newOpenCodeFixture(t)
 	defer f.close()
 	mustExecDB(t, f.dbConn, `CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)`)
+	mustExecDB(t, f.dbConn, `CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)`)
 	f.addSession(t, "ses_old", "only in 1.x", 1000)
 	f.addSession(t, "ses_both", "1.x copy", 2000)
 	f.addV2Session(t, "ses_both", "2.x copy", "", 2000)
+	// ses_both's 1.x turn is in message/part, plus a 2.x copy of it and a
+	// later 2.x-only turn in session_message.
+	f.addMessage(t, "ses_both", textMessage("user", 2100, "What did we decide about retries?"))
+	f.addV2Message(t, "ses_both", "user", 1, 2100, `{"text":"What did we decide about retries?"}`)
+	f.addV2Message(t, "ses_both", "user", 2, 3000, `{"text":"And about the backoff ceiling?"}`)
 
 	sessions, err := discoverOpenCodeSessions(f.dbPath, time.Time{})
 	if err != nil {
@@ -618,11 +625,24 @@ func TestDiscoverOpenCodeSessions_BothLayouts(t *testing.T) {
 	if len(sessions) != 2 {
 		t.Fatalf("got %d sessions, want 2: %+v", len(sessions), sessions)
 	}
-	if s := got["ses_both"]; !s.V2 || s.Title != "2.x copy" {
-		t.Errorf("ses_both = %+v, want it read once, from session_v2", s)
+	if s := got["ses_both"]; !s.V1 || !s.V2 || s.Title != "2.x copy" {
+		t.Errorf("ses_both = %+v, want one session_v2 row marked as in both layouts", s)
 	}
 	if s := got["ses_old"]; s.V2 {
 		t.Errorf("ses_old = %+v, want it read from session", s)
+	}
+
+	facts, err := parseOpenCodeSession(f.dbPath, got["ses_both"], time.Time{}, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var contents []string
+	for _, fact := range facts {
+		contents = append(contents, fact.Content)
+	}
+	want := []string{"What did we decide about retries?", "And about the backoff ceiling?"}
+	if !reflect.DeepEqual(contents, want) {
+		t.Errorf("ses_both facts = %q, want both layouts' turns once each, in order: %q", contents, want)
 	}
 
 	conn, _ := sql.Open("sqlite", f.dbPath)
@@ -643,6 +663,23 @@ func TestDiscoverOpenCodeSessions_UnknownLayout(t *testing.T) {
 
 	if _, err := discoverOpenCodeSessions(dbPath, time.Time{}); !errors.Is(err, errUnknownOpenCodeLayout) {
 		t.Errorf("err = %v, want errUnknownOpenCodeLayout", err)
+	}
+}
+
+// A database with no tables yet (new, or its schema still only in the
+// WAL) has no sessions; it isn't an unknown layout.
+func TestDiscoverOpenCodeSessions_NoTables(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "opencode.db")
+	if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := discoverOpenCodeSessions(dbPath, time.Time{}); err != nil || len(s) != 0 {
+		t.Errorf("discover = %+v, %v; want no sessions and no error", s, err)
+	}
+	conn, _ := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&immutable=1")
+	defer conn.Close()
+	if n, err := openCodeSessionCount(conn); err != nil || n != 0 {
+		t.Errorf("openCodeSessionCount = %d, %v; want 0, nil", n, err)
 	}
 }
 
