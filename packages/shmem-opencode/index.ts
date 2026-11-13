@@ -1,5 +1,13 @@
-import type { Plugin, PluginModule } from "@opencode-ai/plugin"
+import type { Plugin as V1Plugin } from "@opencode-ai/plugin"
+import type { Plugin as V2 } from "@opencode/plugin"
 import { execFileSync } from "child_process"
+
+// One module serves both plugin APIs. OpenCode 2.x loads `id` and `setup`;
+// OpenCode 1.x calls `server`. The plugin packages are imported for types
+// only, so neither is needed at runtime.
+
+const ID = "shmem-opencode"
+const RESUBSCRIBE_MS = 1_000
 
 // shmemRoot is the data root `shmem install` wrote into shmem's MCP entry
 // when it was a custom one. OpenCode runs this plugin with its own
@@ -7,6 +15,12 @@ import { execFileSync } from "child_process"
 // take the root from the config instead. It is passed as an environment
 // variable rather than `--root`, which older shmem binaries reject.
 let shmemRoot: string | undefined
+
+function rootFrom(entry: { type?: string; environment?: Record<string, string> } | undefined) {
+  if (entry?.type === "local") {
+    shmemRoot = entry.environment?.SHMEM_ROOT || undefined
+  }
+}
 
 function shmemHook(subcommand: string, payload: Record<string, string>): void {
   try {
@@ -21,31 +35,61 @@ function shmemHook(subcommand: string, payload: Record<string, string>): void {
   }
 }
 
-const plugin: Plugin = async ({ directory }) => ({
-  config: async (config) => {
-    const entry = config.mcp?.shmem
-    if (entry?.type === "local") {
-      shmemRoot = entry.environment?.SHMEM_ROOT || undefined
+function userMessage(text: string, cwd: string) {
+  if (text.length >= 10) shmemHook("user-message", { prompt: text, cwd })
+}
+
+function response(text: string, cwd: string) {
+  if (text.length >= 20) shmemHook("response", { last_assistant_message: text, cwd })
+}
+
+// OpenCode 2.x.
+async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
+  const cwd = ctx.location.directory
+  await ctx.mcp.transform((mcp) => rootFrom(mcp.get("shmem")))
+  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd))
+
+  // A reply's text arrives whole in session.text.ended, the 2.x counterpart
+  // of 1.x's experimental.text.complete.
+  // The stream can error or end while OpenCode keeps running; subscribe again
+  // after a pause, so replies don't stop being captured until a restart.
+  // Only cleanup (the abort) ends it. Errors never reach OpenCode.
+  const controller = new AbortController()
+  const { signal } = controller
+  void (async () => {
+    while (!signal.aborted) {
+      try {
+        for await (const event of ctx.event.subscribe({ types: ["session.text.ended"], signal })) {
+          if (event.type === "session.text.ended") response(event.data.text, cwd)
+        }
+      } catch {
+        // fall through to resubscribe
+      }
+      if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, RESUBSCRIBE_MS))
     }
-  },
+  })()
+  return () => controller.abort()
+}
+
+// OpenCode 1.x.
+const server: V1Plugin = async ({ directory }) => ({
+  config: async (config) => rootFrom(config.mcp?.shmem),
 
   "chat.message": async (_input, output) => {
     const text = output.parts
       .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
       .map((p) => p.text)
       .join("")
-    if (text.length >= 10) {
-      shmemHook("user-message", { prompt: text, cwd: directory })
-    }
+    userMessage(text, directory)
   },
 
   "experimental.text.complete": async (_input, output) => {
-    if (output.text.length >= 20) {
-      shmemHook("response", { last_assistant_message: output.text, cwd: directory })
-    }
+    response(output.text, directory)
   },
 })
 
 export default {
-  server: plugin,
-} satisfies PluginModule
+  id: ID,
+  setup,
+  server,
+} satisfies V2.Plugin & { server: V1Plugin }

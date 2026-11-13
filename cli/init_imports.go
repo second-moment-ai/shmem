@@ -184,8 +184,16 @@ func probeOpenCode(home string) *importProbe {
 		}
 	}
 	defer conn.Close()
-	var count int
-	if err := conn.QueryRow("SELECT COUNT(*) FROM session").Scan(&count); err != nil || count == 0 {
+	count, err := openCodeSessionCount(conn)
+	if err != nil {
+		// A layout the importer can't read: offer the import anyway, so it
+		// runs and says why instead of the history looking absent.
+		return &importProbe{
+			label: "OpenCode sessions",
+			hint:  "shmem import --from opencode",
+		}
+	}
+	if count == 0 {
 		return nil
 	}
 	return &importProbe{

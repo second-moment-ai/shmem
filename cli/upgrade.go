@@ -184,6 +184,13 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	if replacedMCP && runtime.GOOS != "windows" {
 		fmt.Println("Running agents switch to it at their next shmem call; no restart needed.")
 	}
+	// OpenCode's plugin comes from npm, not this binary: repin it so OpenCode
+	// fetches the matching version rather than reusing its cached copy.
+	if path, changed, err := refreshOpenCodePlugin(target); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: couldn't update the OpenCode plugin entry: %v\n", err)
+	} else if changed {
+		fmt.Printf("Updated the shmem plugin in %s; restart OpenCode to load it.\n", path)
+	}
 	return nil
 }
 

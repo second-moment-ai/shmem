@@ -3,8 +3,13 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
 )
 
 // writeOpenCodeMCPConfig reads any existing opencode.json at path, merges in
@@ -61,19 +66,7 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 		}
 	}
 
-	// Add "shmem-opencode" to the plugin array if not already present.
-	plugins := openCodePluginsList(config)
-	found := false
-	for _, p := range plugins {
-		if p == "shmem-opencode" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		plugins = append(plugins, "shmem-opencode")
-	}
-	config["plugin"] = plugins
+	setOpenCodePlugin(config, openCodePluginSpec(config, trimVersion(binaryVersion)))
 
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
@@ -86,24 +79,140 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 	return nil
 }
 
-// openCodePluginsList extracts the plugin array from an opencode config map.
-// Returns an empty slice if the key is absent or has an incompatible type.
-func openCodePluginsList(config map[string]any) []string {
-	raw, ok := config["plugin"]
-	if !ok {
-		return nil
+// openCodePluginName is the npm package of shmem's OpenCode capture plugin.
+const openCodePluginName = "shmem-opencode"
+
+var releaseVersionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// openCodePluginSpec returns the plugin entry for shmem version v in
+// config. A release pins its own plugin version, so OpenCode installs that
+// version instead of reusing whatever it cached for an unversioned entry:
+// it never re-fetches those on its own. When npm can't confirm the version
+// (a dev build, an unpublished release, or no network), a pinned entry
+// already in config is kept, and otherwise the entry is the bare name.
+func openCodePluginSpec(config map[string]any, v string) string {
+	if releaseVersionRE.MatchString(v) && openCodePluginPublished(v) {
+		return openCodePluginName + "@" + v
 	}
-	switch v := raw.(type) {
-	case []string:
-		return v
+	for _, p := range openCodePlugins(config) {
+		if s, ok := p.(string); ok && isShmemOpenCodePlugin(s) &&
+			releaseVersionRE.MatchString(strings.TrimPrefix(s, openCodePluginName+"@")) {
+			return s
+		}
+	}
+	return openCodePluginName
+}
+
+// openCodePlugins returns config's plugin list.
+func openCodePlugins(config map[string]any) []any {
+	switch v := config["plugin"].(type) {
 	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			}
+		return v
+	case []string:
+		out := make([]any, len(v))
+		for i, s := range v {
+			out[i] = s
 		}
 		return out
 	}
 	return nil
+}
+
+// openCodePluginPublished reports whether npm has version v of the plugin.
+// A var so tests can stub out the network.
+var openCodePluginPublished = func(v string) bool {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Head("https://registry.npmjs.org/" + openCodePluginName + "/" + v)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// isShmemOpenCodePlugin reports whether a plugin entry is shmem's, bare or
+// with any version or tag.
+func isShmemOpenCodePlugin(entry any) bool {
+	s, ok := entry.(string)
+	return ok && (s == openCodePluginName || strings.HasPrefix(s, openCodePluginName+"@"))
+}
+
+// setOpenCodePlugin makes spec the config's only shmem plugin entry, in the
+// place of the first existing one, and keeps every other entry as it is.
+func setOpenCodePlugin(config map[string]any, spec string) {
+	plugins := openCodePlugins(config)
+	out := make([]any, 0, len(plugins)+1)
+	placed := false
+	for _, p := range plugins {
+		if !isShmemOpenCodePlugin(p) {
+			out = append(out, p)
+		} else if !placed {
+			out = append(out, spec)
+			placed = true
+		}
+	}
+	if !placed {
+		out = append(out, spec)
+	}
+	config["plugin"] = out
+}
+
+// refreshOpenCodePlugin repins the shmem plugin entry in OpenCode's global
+// config to version v, after an upgrade. It leaves a config without a shmem
+// entry alone, and reports whether it changed the file. A config it can't
+// parse as plain JSON (opencode.jsonc, or comments) is not rewritten: the
+// error says which entry to set by hand.
+func refreshOpenCodePlugin(v string) (string, bool, error) {
+	dir := openCodeConfigDir()
+	if dir == "" {
+		return "", false, nil
+	}
+	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
+		path := filepath.Join(dir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return path, false, err
+		}
+		return refreshOpenCodePluginFile(path, data, v)
+	}
+	return "", false, nil
+}
+
+func refreshOpenCodePluginFile(path string, data []byte, v string) (string, bool, error) {
+	var config map[string]any
+	if err := json.Unmarshal(data, &config); err != nil {
+		if !strings.Contains(string(data), openCodePluginName) {
+			return path, false, nil
+		}
+		hint := openCodePluginName
+		if releaseVersionRE.MatchString(v) {
+			hint += "@" + v
+		}
+		return path, false, fmt.Errorf("%s isn't plain JSON, so shmem won't rewrite it; set its shmem plugin entry to %q by hand", path, hint)
+	}
+	n := 0
+	for _, p := range openCodePlugins(config) {
+		if isShmemOpenCodePlugin(p) {
+			n++
+		}
+	}
+	if n == 0 {
+		return path, false, nil
+	}
+	spec := openCodePluginSpec(config, v)
+	if n == 1 && slices.Contains(openCodePlugins(config), any(spec)) {
+		return path, false, nil
+	}
+	setOpenCodePlugin(config, spec)
+	out, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return path, false, fmt.Errorf("marshal config: %w", err)
+	}
+	if err := os.WriteFile(path, append(out, '\n'), 0600); err != nil {
+		return path, false, fmt.Errorf("write %s: %w", path, err)
+	}
+	return path, true, nil
 }
