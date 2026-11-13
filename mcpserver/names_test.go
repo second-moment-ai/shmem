@@ -2,7 +2,9 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -50,5 +52,24 @@ func TestPeopleToolNamesGroupmatesOnly(t *testing.T) {
 	}
 	if len(got) != 1 || got["c@app.example"] != "Cy Wu" {
 		t.Errorf("c's people = %v, want only themselves", got)
+	}
+
+	call(t, a, "invite_to_group", map[string]any{"group": "a@app.example/crew", "user": "c@app.example"})
+
+	// members_of_group keeps its text listing unless asked for names.
+	if text := call(t, b, "members_of_group", map[string]any{"group": "a@app.example/crew"}); strings.Contains(text, "Ann Lee") {
+		t.Errorf("default listing has names, which breaks clients parsing it:\n%s", text)
+	}
+	var roster struct {
+		Group            string
+		Members, Pending []Person
+	}
+	if err := json.Unmarshal([]byte(call(t, b, "members_of_group", map[string]any{"group": "a@app.example/crew", "names": true})), &roster); err != nil {
+		t.Fatal(err)
+	}
+	want := []Person{{"a@app.example", "Ann Lee"}, {"b@app.example", "Bo Ito"}}
+	if roster.Group != "a@app.example/crew" || len(roster.Members) != 2 || roster.Members[0] != want[0] || roster.Members[1] != want[1] ||
+		len(roster.Pending) != 1 || roster.Pending[0] != (Person{"c@app.example", "Cy Wu"}) {
+		t.Errorf("named roster = %+v", roster)
 	}
 }

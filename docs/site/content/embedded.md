@@ -115,7 +115,7 @@ Every endpoint answers errors as JSON, `{"error": "…"}`:
 
 ## Sharing between your users
 
-Each user's memory is private until they share it. Your users can share memories with each other through shmem's sharing tools, by groups and invitations, and their agents see what was shared with them. See [Sharing](../sharing/). An invitation names its recipient by their account, the `account` that provisioning returned, so tell your agent the names and accounts of the teammates its user works with. The `people` tool lists the names of everyone in the user's groups. Only your users have accounts on your server, so nothing can be shared outside your app.
+Each user's memory is private until they share it. Your users can share memories with each other through shmem's sharing tools, by groups and invitations, and their agents see what was shared with them. See [Sharing](../sharing/). An invitation names its recipient by their account, the `account` that provisioning returned, so tell your agent the names and accounts of the teammates its user works with. The `people` tool lists the names of everyone in the user's groups, and `members_of_group` with `names: true` names a group's members. Only your users have accounts on your server, so nothing can be shared outside your app.
 
 Within your app, though, your agent shares on its user's behalf when the model asks it to. A prompt injection, such as text in a document the agent reads, could ask it to invite another of your users or share memories with one. If that matters for your product, keep the sharing tools behind confirmation in your harness or filter them out of the tool list your agent sees.
 

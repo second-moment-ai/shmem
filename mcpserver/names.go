@@ -82,6 +82,38 @@ func peopleVisibleTo(user string) ([]string, error) {
 	return out, nil
 }
 
+// people pairs each account with its display name, when one is known.
+func people(names func(string) string, accounts []string) []Person {
+	out := make([]Person, 0, len(accounts))
+	for _, a := range accounts {
+		p := Person{Account: a}
+		if names != nil {
+			p.Name = names(a)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// jsonResult is a tool result holding v as JSON text.
+func jsonResult(v any) (*mcp.CallToolResult, any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
+}
+
+// namedRoster is members_of_group's answer when asked for names.
+func namedRoster(scope RequestScope, group string, members, pending []string) (*mcp.CallToolResult, any, error) {
+	names := namesFor(scope)
+	return jsonResult(struct {
+		Group   string   `json:"group"`
+		Members []Person `json:"members"`
+		Pending []Person `json:"pending"`
+	}{group, people(names, members), people(names, pending)})
+}
+
 // registerPeopleTool adds people, which a local server's sync uses to
 // learn the display names it renders with.
 func registerPeopleTool(server *mcp.Server) {
@@ -100,22 +132,9 @@ func registerPeopleTool(server *mcp.Server) {
 			if err != nil {
 				return nil, nil, err
 			}
-			names := namesFor(scope)
-			out := struct {
+			return jsonResult(struct {
 				People []Person `json:"people"`
-			}{People: make([]Person, 0, len(accounts))}
-			for _, a := range accounts {
-				p := Person{Account: a}
-				if names != nil {
-					p.Name = names(a)
-				}
-				out.People = append(out.People, p)
-			}
-			b, err := json.Marshal(out)
-			if err != nil {
-				return nil, nil, err
-			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
+			}{people(namesFor(scope), accounts)})
 		},
 	)
 }
