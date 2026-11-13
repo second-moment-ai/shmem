@@ -88,6 +88,33 @@ func skipLegacyCallerAgent(key, val string) bool {
 	return false
 }
 
+// ApplyRootFlag sets SHMEM_ROOT from a --root DIR (or --root=DIR) in
+// args, which install writes into the hook commands and MCP server entries
+// it wires when the root is custom. A SHMEM_ROOT already in the
+// environment wins: --root is the root install saw, while the variable is
+// set on purpose for a session (a dev sandbox, say), and hooks and the MCP
+// server must follow the same one, or captures land in one store while
+// recall reads another. Callers run it before LoadShmemEnv, which reads
+// .env from the root.
+func ApplyRootFlag(args []string) {
+	if os.Getenv("SHMEM_ROOT") != "" {
+		return
+	}
+	for i, a := range args {
+		if a == "--" {
+			return
+		}
+		if v, ok := strings.CutPrefix(a, "--root="); ok {
+			os.Setenv("SHMEM_ROOT", v)
+			return
+		}
+		if a == "--root" && i+1 < len(args) {
+			os.Setenv("SHMEM_ROOT", args[i+1])
+			return
+		}
+	}
+}
+
 // LoadShmemEnv loads ~/.shmem/.env (or $SHMEM_ROOT/.env).
 // Safe to call multiple times; only loads once. No-op if file is missing.
 func LoadShmemEnv() {

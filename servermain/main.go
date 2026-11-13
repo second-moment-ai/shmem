@@ -71,6 +71,7 @@ func Main(o Options) {
 	// The deprecation that applies to the `shmem` CLI does not apply here.
 	projects.SuppressShmemProjectWarning = true
 
+	config.ApplyRootFlag(os.Args[1:])
 	config.LoadShmemEnv()
 
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
@@ -85,6 +86,7 @@ func Main(o Options) {
 	host := flag.String("host", "127.0.0.1", "Bind address for HTTP transports")
 	port := flag.Int("port", 8705, "Bind port for HTTP transports")
 	showVersion := flag.Bool("version", false, "Print version and exit")
+	flag.String("root", "", "Root directory when SHMEM_ROOT is unset (install pins a custom root here)")
 	selfReplaceCheck := flag.Bool(mcpserver.SelfReplaceCheckFlag, false, "Print the session handoff protocol this build can resume, and exit")
 	flag.Parse()
 

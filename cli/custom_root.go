@@ -4,12 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/config"
 )
 
 // Agents start shmem's hooks and MCP server with their own environment, which
 // lacks a SHMEM_ROOT set only in the shell that ran install. So a custom root
-// is written into what install wires: a --root flag on each hook command, and
-// SHMEM_ROOT in each MCP server entry's env. The default root is left implicit.
+// is written into what install wires as a --root flag, on each hook command
+// and in each MCP server entry's args. Both apply it the same way
+// (config.ApplyRootFlag): a SHMEM_ROOT set for the session wins over it. The
+// default root is left implicit.
 
 // customRoot returns SHMEM_ROOT as an absolute path when it names a root other
 // than ~/.shmem, else "".
@@ -48,37 +52,22 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// withRootEnv adds SHMEM_ROOT to an MCP server entry's env when the root is
-// custom.
-func withRootEnv(env map[string]any) map[string]any {
+// mcpRootArgs are the args install gives shmem-mcp: --root when the root is
+// custom, else none. Not SHMEM_ROOT in the entry's env, which agents apply
+// over the session's own and would split it from the hooks.
+func mcpRootArgs() []string {
 	if root := customRoot(); root != "" {
-		env["SHMEM_ROOT"] = root
+		return []string{"--root", root}
 	}
-	return env
+	return []string{}
 }
 
 // ApplyHookRoot sets SHMEM_ROOT from a `shmem hook ... --root DIR` command
-// line. It runs before cobra parses flags, because ~/.shmem/.env is loaded
-// from the root before then; the flag itself is declared on the hook command.
-//
-// A SHMEM_ROOT already in the environment wins: --root is the root install
-// saw, while the variable is set on purpose for this session (a dev sandbox,
-// say), so redirecting a session still works with the flag pinned.
+// line, by config.ApplyRootFlag's rule. It runs before cobra parses flags,
+// because .env is loaded from the root before then; the flag itself is
+// declared on the hook command.
 func ApplyHookRoot(args []string) {
-	if len(args) == 0 || args[0] != "hook" || os.Getenv("SHMEM_ROOT") != "" {
-		return
-	}
-	for i, a := range args {
-		if a == "--" {
-			return
-		}
-		if v, ok := strings.CutPrefix(a, "--root="); ok {
-			os.Setenv("SHMEM_ROOT", v)
-			return
-		}
-		if a == "--root" && i+1 < len(args) {
-			os.Setenv("SHMEM_ROOT", args[i+1])
-			return
-		}
+	if len(args) > 0 && args[0] == "hook" {
+		config.ApplyRootFlag(args[1:])
 	}
 }
