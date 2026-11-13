@@ -88,8 +88,8 @@ func skipLegacyCallerAgent(key, val string) bool {
 	return false
 }
 
-// ApplyRootFlag sets SHMEM_ROOT from a --root DIR (or --root=DIR) in
-// args, which install writes into the hook commands and MCP server entries
+// ApplyRootFlag sets SHMEM_ROOT from a --root DIR (or --root=DIR, or the
+// single-dash forms Go's flag package also accepts) in args, which install writes into the hook commands and MCP server entries
 // it wires when the root is custom. A SHMEM_ROOT already in the
 // environment wins: --root is the root install saw, while the variable is
 // set on purpose for a session (a dev sandbox, say), and hooks and the MCP
@@ -104,11 +104,15 @@ func ApplyRootFlag(args []string) {
 		if a == "--" {
 			return
 		}
-		if v, ok := strings.CutPrefix(a, "--root="); ok {
-			os.Setenv("SHMEM_ROOT", v)
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
+		if !strings.HasPrefix(a, "-") || name != "root" {
+			continue
+		}
+		if hasValue {
+			os.Setenv("SHMEM_ROOT", value)
 			return
 		}
-		if a == "--root" && i+1 < len(args) {
+		if i+1 < len(args) {
 			os.Setenv("SHMEM_ROOT", args[i+1])
 			return
 		}

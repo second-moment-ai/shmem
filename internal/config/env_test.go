@@ -127,6 +127,9 @@ func TestApplyRootFlag(t *testing.T) {
 	}{
 		{"", []string{"--caller-agent", "x", "--root", "/a b"}, "/a b"},
 		{"", []string{"--root=/c"}, "/c"},
+		{"", []string{"-root", "/e"}, "/e"},
+		{"", []string{"-root=/f"}, "/f"},
+		{"", []string{"--rooted", "/g"}, ""},
 		{"", []string{"--transport", "stdio"}, ""},
 		{"", []string{"--", "--root", "/d"}, ""},
 		{"/session", []string{"--root", "/pinned"}, "/session"},

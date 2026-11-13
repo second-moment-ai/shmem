@@ -10,16 +10,31 @@ const ID = "shmem-opencode"
 const RESUBSCRIBE_MS = 1_000
 
 // shmemRoot is the data root `shmem install` wrote into shmem's MCP entry
-// when it was a custom one. OpenCode runs this plugin with its own
-// environment, which lacks a SHMEM_ROOT set only for install, so the hooks
-// take the root from the config instead. It is passed as an environment
-// variable rather than `--root`, which older shmem binaries reject.
+// when it was a custom one: `--root DIR` in its command, or, from older
+// installs, SHMEM_ROOT in its environment. OpenCode runs this plugin with
+// its own environment, which lacks a SHMEM_ROOT set only for install, so
+// the hooks take the root from the config instead. It is passed as an
+// environment variable rather than `--root`, which older shmem binaries
+// reject.
 let shmemRoot: string | undefined
 
-function rootFrom(entry: { type?: string; environment?: Record<string, string> } | undefined) {
+type MCPEntry = { type?: string; command?: string[]; environment?: Record<string, string> }
+
+function rootFrom(entry: MCPEntry | undefined) {
   if (entry?.type === "local") {
-    shmemRoot = entry.environment?.SHMEM_ROOT || undefined
+    shmemRoot = rootArg(entry.command ?? []) || entry.environment?.SHMEM_ROOT || undefined
   }
+}
+
+// rootArg is the value of --root (or --root=) in an MCP command line.
+function rootArg(command: string[]): string | undefined {
+  for (let i = 1; i < command.length; i++) {
+    const a = command[i]
+    if (a === "--") return undefined
+    if (a.startsWith("--root=")) return a.slice("--root=".length)
+    if (a === "--root" && i + 1 < command.length) return command[i + 1]
+  }
+  return undefined
 }
 
 function shmemHook(subcommand: string, payload: Record<string, string>): void {
