@@ -54,9 +54,11 @@ import json, sys
 path, port, pkg = sys.argv[1:]
 cfg = json.load(open(path))
 plugins = cfg.get("plugin", [])
-if "shmem-opencode" not in plugins:
+def ours(p):
+    return isinstance(p, str) and (p == "shmem-opencode" or p.startswith("shmem-opencode@"))
+if not any(ours(p) for p in plugins):
     sys.exit(f"FAIL: shmem install didn't add the shmem-opencode plugin entry: {plugins}")
-cfg["plugin"] = [f"file://{pkg}" if p == "shmem-opencode" else p for p in plugins]
+cfg["plugin"] = [f"file://{pkg}" if ours(p) else p for p in plugins]
 cfg["provider"] = {"fake": {
     "npm": "@ai-sdk/openai-compatible",
     "name": "Fake",

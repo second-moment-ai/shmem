@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -195,5 +196,157 @@ func TestWriteOpenCodeMCPConfig_RefusesToOverwriteMalformed(t *testing.T) {
 	err := writeOpenCodeMCPConfig(path, "shmem-mcp", false)
 	if err == nil {
 		t.Fatal("expected error on malformed config, got nil")
+	}
+}
+
+// openCodePluginsList returns the config's string plugin entries.
+func openCodePluginsList(config map[string]any) []string {
+	raw, ok := config["plugin"]
+	if !ok {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// stubPluginPublished makes openCodePluginSpec see the given versions on npm
+// and nothing else, and restores the network check and binaryVersion after.
+func stubPluginPublished(t *testing.T, binary string, published ...string) {
+	t.Helper()
+	oldCheck, oldVersion := openCodePluginPublished, binaryVersion
+	t.Cleanup(func() { openCodePluginPublished, binaryVersion = oldCheck, oldVersion })
+	openCodePluginPublished = func(v string) bool {
+		for _, p := range published {
+			if p == v {
+				return true
+			}
+		}
+		return false
+	}
+	binaryVersion = binary
+}
+
+func TestOpenCodePluginSpec(t *testing.T) {
+	stubPluginPublished(t, "", "0.3.29")
+	for v, want := range map[string]string{
+		"0.3.29":            "shmem-opencode@0.3.29",
+		"0.3.30":            "shmem-opencode", // not on npm yet
+		"dev":               "shmem-opencode",
+		"":                  "shmem-opencode",
+		"0.3.29-4-gabc1234": "shmem-opencode",
+		"0.3.29-dirty":      "shmem-opencode",
+		"0.3.29-rc.1":       "shmem-opencode",
+	} {
+		if got := openCodePluginSpec(v); got != want {
+			t.Errorf("openCodePluginSpec(%q) = %q, want %q", v, got, want)
+		}
+	}
+}
+
+func TestSetOpenCodePlugin(t *testing.T) {
+	tuple := []any{"other-with-options", map[string]any{"x": 1.0}}
+	for name, tc := range map[string]struct{ in, want []any }{
+		"absent":     {nil, []any{"shmem-opencode@0.3.29"}},
+		"bare":       {[]any{"a", "shmem-opencode", "b"}, []any{"a", "shmem-opencode@0.3.29", "b"}},
+		"latest":     {[]any{"shmem-opencode@latest"}, []any{"shmem-opencode@0.3.29"}},
+		"older":      {[]any{"shmem-opencode@0.3.27", "b"}, []any{"shmem-opencode@0.3.29", "b"}},
+		"duplicates": {[]any{"shmem-opencode", "a", "shmem-opencode@0.3.28"}, []any{"shmem-opencode@0.3.29", "a"}},
+		"lookalike":  {[]any{"shmem-opencode-extra"}, []any{"shmem-opencode-extra", "shmem-opencode@0.3.29"}},
+		"tuple":      {[]any{tuple, "shmem-opencode"}, []any{tuple, "shmem-opencode@0.3.29"}},
+	} {
+		config := map[string]any{}
+		if tc.in != nil {
+			config["plugin"] = tc.in
+		}
+		setOpenCodePlugin(config, "shmem-opencode@0.3.29")
+		if !reflect.DeepEqual(config["plugin"], tc.want) {
+			t.Errorf("%s: plugin = %v, want %v", name, config["plugin"], tc.want)
+		}
+	}
+}
+
+// A release build pins the plugin to its own version, replacing the bare
+// entry earlier versions wrote.
+func TestWriteOpenCodeMCPConfig_PinsReleaseVersion(t *testing.T) {
+	stubPluginPublished(t, "v0.3.29 (abc1234)", "0.3.29")
+	path := filepath.Join(t.TempDir(), "opencode.json")
+	os.WriteFile(path, []byte(`{"plugin": ["shmem-opencode", "other"]}`), 0600)
+
+	if err := writeOpenCodeMCPConfig(path, "shmem-mcp", true); err != nil {
+		t.Fatalf("writeOpenCodeMCPConfig: %v", err)
+	}
+	data, _ := os.ReadFile(path)
+	var cfg map[string]any
+	json.Unmarshal(data, &cfg)
+	if got, want := openCodePluginsList(cfg), []string{"shmem-opencode@0.3.29", "other"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("plugin = %v, want %v", got, want)
+	}
+}
+
+func TestRefreshOpenCodePlugin(t *testing.T) {
+	stubPluginPublished(t, "", "0.3.29")
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	path := filepath.Join(xdg, "opencode", "opencode.json")
+
+	// No config: nothing to do.
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Fatalf("no config: changed=%v err=%v", changed, err)
+	}
+
+	os.MkdirAll(filepath.Dir(path), 0700)
+	write := func(s string) { os.WriteFile(path, []byte(s), 0600) }
+	plugins := func() []string {
+		data, _ := os.ReadFile(path)
+		var cfg map[string]any
+		json.Unmarshal(data, &cfg)
+		return openCodePluginsList(cfg)
+	}
+
+	// A config without shmem's plugin is left alone.
+	write(`{"plugin": ["other"]}`)
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Fatalf("no shmem entry: changed=%v err=%v", changed, err)
+	}
+
+	// A bare entry from an older install is pinned.
+	write(`{"plugin": ["shmem-opencode", "other"], "theme": "x"}`)
+	got, changed, err := refreshOpenCodePlugin("0.3.29")
+	if err != nil || !changed || got != path {
+		t.Fatalf("bare entry: path=%q changed=%v err=%v", got, changed, err)
+	}
+	if want := []string{"shmem-opencode@0.3.29", "other"}; !reflect.DeepEqual(plugins(), want) {
+		t.Errorf("plugin = %v, want %v", plugins(), want)
+	}
+
+	// Already current: the file isn't rewritten.
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Fatalf("current: changed=%v err=%v", changed, err)
+	}
+
+	// A version whose plugin isn't on npm falls back to the bare name rather
+	// than pinning OpenCode to a package it can't install.
+	if _, changed, err := refreshOpenCodePlugin("0.3.30"); err != nil || !changed {
+		t.Fatalf("unpublished: changed=%v err=%v", changed, err)
+	}
+	if want := []string{"shmem-opencode", "other"}; !reflect.DeepEqual(plugins(), want) {
+		t.Errorf("plugin = %v, want %v", plugins(), want)
+	}
+
+	// A config that can't be parsed is reported, not overwritten.
+	write(`{not json`)
+	if _, _, err := refreshOpenCodePlugin("0.3.29"); err == nil {
+		t.Error("malformed config: want error")
 	}
 }
