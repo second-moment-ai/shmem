@@ -821,7 +821,8 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `invite_to_group` | Invite a user to a group you own |
 | `accept_invitation` | Accept a pending invitation |
 | `list_groups` | List groups you own, belong to, and pending invitations |
-| `members_of_group` | List members of a group you own or belong to |
+| `members_of_group` | List members of a group you own or belong to; `names: true` returns JSON with display names |
+| `people` | Display names of you and the people in your groups (JSON) |
 | `share_project` | Grant a group `r` or `rw` access to one of your projects |
 | `unshare_project` | Revoke group access from a project; its readers drop their copies on their next sync |
 | `list_shared_projects` | List projects others have shared with you |

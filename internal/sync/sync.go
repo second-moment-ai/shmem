@@ -710,6 +710,12 @@ type State struct {
 	// a per-process network call.
 	Account string `json:"account,omitempty"`
 
+	// People caches display names by account for the people this
+	// account can see in its groups, from the remote's people tool.
+	// Local surfaces name people with it; it is refreshed with each
+	// shared-space sweep.
+	People map[string]string `json:"people,omitempty"`
+
 	// MembershipCursor tracks the own-root membership pull. Shares of
 	// OLD facts create NEW membership rows, so fact-time cursors miss
 	// them — memberships sync on their own timeline.
@@ -808,6 +814,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 	st.SharedReconciled = on.SharedReconciled
 	st.SharedReconcileTried = on.SharedReconcileTried
 	st.LostSpaces = on.LostSpaces
+	st.People = on.People
 	return st, nil
 }
 
@@ -822,6 +829,7 @@ type disk struct {
 	SharedReconciled     map[string]time.Time `json:"shared_reconciled,omitempty"`
 	SharedReconcileTried map[string]time.Time `json:"shared_reconcile_tried,omitempty"`
 	LostSpaces           []LostSpace          `json:"lost_spaces,omitempty"`
+	People               map[string]string    `json:"people,omitempty"`
 }
 
 // Save persists state to disk. Best-effort — hot path ignores errors.
@@ -839,6 +847,7 @@ func (s *State) Save() error {
 		SharedReconciled:     s.SharedReconciled,
 		SharedReconcileTried: s.SharedReconcileTried,
 		LostSpaces:           s.LostSpaces,
+		People:               s.People,
 	}, "", "  ")
 	if err != nil {
 		return err

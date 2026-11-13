@@ -429,3 +429,55 @@ func TestParseDomains(t *testing.T) {
 		t.Error("ParseDomains(\"\") is non-nil, which would restrict sign-in to no domain")
 	}
 }
+
+// namingAccounts is fakeAccounts that also keeps display names.
+type namingAccounts struct {
+	fakeAccounts
+	names map[string]string
+}
+
+func (n *namingAccounts) SetName(user, name string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.names[user] = name
+	return nil
+}
+
+func TestVerify_SetsDisplayName(t *testing.T) {
+	idp := oidctest.New(t)
+	accts := &namingAccounts{names: map[string]string{}}
+	v := newVerifier(t, idp, accts)
+	ctx := context.Background()
+
+	if _, err := v.Verify(ctx, idp.Token(t, map[string]any{
+		"sub": "user_1", "aud": testAud, "email": "alice@example.com", "email_verified": true, "name": "Alice Ng",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	idp.SetUserinfo(map[string]any{"sub": "user_2", "email": "bob@example.com", "email_verified": true,
+		"given_name": "Bob", "family_name": "Ito"})
+	if _, err := v.Verify(ctx, idp.Token(t, map[string]any{"sub": "user_2", "aud": testAud})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(ctx, idp.Token(t, map[string]any{
+		"sub": "user_3", "aud": testAud, "email": "cy@example.com", "email_verified": true,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// A profile claim of another shape is ignored, never a refusal.
+	if _, err := v.Verify(ctx, idp.Token(t, map[string]any{
+		"sub": "user_4", "aud": testAud, "email": "di@example.com", "email_verified": true,
+		"name": map[string]any{"formatted": "Di"}, "given_name": []string{"Di"},
+	})); err != nil {
+		t.Fatalf("non-string name claims refused sign-in: %v", err)
+	}
+	want := map[string]string{"acct:alice@example.com": "Alice Ng", "acct:bob@example.com": "Bob Ito"}
+	if len(accts.names) != len(want) {
+		t.Errorf("names = %v, want %v (no name claim sets nothing)", accts.names, want)
+	}
+	for u, n := range want {
+		if accts.names[u] != n {
+			t.Errorf("name of %s = %q, want %q", u, accts.names[u], n)
+		}
+	}
+}

@@ -26,16 +26,18 @@ your backend ──app key──► PUT  /v1/embedded/users/{id}        (first u
 ```bash
 curl -X PUT https://acme.shmem.secondmoment.ai/v1/embedded/users/u_8271 \
   -H "Authorization: Bearer $SHMEM_APP_KEY" \
-  -d '{"email": "dana@customer.example"}'
+  -d '{"name": "Dana Ruiz"}'
 ```
 
 ```json
-{"app_user_id": "u_8271", "account": "dana@customer.example", "created": true}
+{"app_user_id": "u_8271", "account": "u_8271@acme.embedded.secondmoment.ai", "name": "Dana Ruiz", "created": true}
 ```
 
 `{id}` is your own ID for the user: 1–64 characters of letters, digits, `.`, `_` and `-`. The call is idempotent. It answers `201` when it creates the user and `200` when the user already exists, so you can make it at the start of every session if that's simpler than tracking who you've provisioned.
 
-The email is optional. With one, it becomes the user's account name, and teammates see it when they share with each other. Without one, the account is named `<id>@<your domain>` on a domain chosen when we set you up. The email only names the account: nobody can sign in with it, and shmem never sends it mail. It is fixed at the first call, and a later one with a different email doesn't change it.
+The account is `<id>@<your account domain>`, on a domain we assign when we set you up. It is the user's identity: invitations address it, and it never changes. A user ID that isn't lowercase letters, digits, `.`, `_` and `-` gets a hashed local part instead, so keep IDs lowercase if you want readable accounts. Nobody can sign in with an account, and shmem never sends it mail.
+
+The name is optional and is how people are shown: agents see "Dana Ruiz" when they recall a teammate's memories or answer questions about them, rather than the account. It can change: send a new one on any later call. Without a name, people are shown by account.
 
 ### 2. Start a session: mint a session key
 
@@ -108,12 +110,12 @@ Every endpoint answers errors as JSON, `{"error": "…"}`:
 | `400` | A malformed user ID or body |
 | `401` | A missing or invalid app key. On `/mcp`, a missing, expired or revoked session key: mint a new one. |
 | `404` | No such user (minting before provisioning), or no such key for that user |
-| `409` | The email belongs to another user, or a key was minted for a user whose access was removed |
+| `409` | A key was minted for a user whose access was removed |
 | `503` | Authentication is temporarily unavailable. Retry after the `Retry-After` interval; it isn't a reason to mint a new key. |
 
 ## Sharing between your users
 
-Each user's memory is private until they share it. Your users can share memories with each other through shmem's sharing tools, by groups and invitations, and their agents see what was shared with them. See [Sharing](../sharing/). An invitation names its recipient by their account, the `account` that provisioning returned, so tell your agent the accounts of the teammates its user works with. Only your users have accounts on your server, so nothing can be shared outside your app.
+Each user's memory is private until they share it. Your users can share memories with each other through shmem's sharing tools, by groups and invitations, and their agents see what was shared with them. See [Sharing](../sharing/). An invitation names its recipient by their account, the `account` that provisioning returned, so tell your agent the names and accounts of the teammates its user works with. The `people` tool lists the names of everyone in the user's groups, and `members_of_group` with `names: true` names a group's members. Only your users have accounts on your server, so nothing can be shared outside your app.
 
 Within your app, though, your agent shares on its user's behalf when the model asks it to. A prompt injection, such as text in a document the agent reads, could ask it to invite another of your users or share memories with one. If that matters for your product, keep the sharing tools behind confirmation in your harness or filter them out of the tool list your agent sees.
 

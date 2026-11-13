@@ -202,3 +202,31 @@ func TestFormatContextFor_AskerUnderTwoSpellingsIsUnchanged(t *testing.T) {
 		t.Errorf("solo asker treated as several people:\n%s", got)
 	}
 }
+
+// With display names, people are labeled by name; two people who share a
+// name keep their accounts beside it so they never read as one person.
+func TestFormatContextNamed_UsesDisplayNames(t *testing.T) {
+	names := map[string]string{
+		"u_1@acme.example": "Dana Ruiz",
+		"u_2@acme.example": "Evan Ito",
+		"u_3@acme.example": "Evan Ito",
+	}
+	facts := []types.Fact{
+		personFact(t, "2026/09/01 10:00", "u_1@acme.example", "", "shipping the wiki"),
+		personFact(t, "2026/09/01 14:00", "u_2@acme.example", "", "chose WorkOS"),
+		personFact(t, "2026/09/02 14:00", "u_3@acme.example", "", "free to 1M MAU"),
+		personFact(t, "2026/09/03 14:00", "carol@example.com", "", "unnamed"),
+	}
+	got := FormatContextNamed(facts, 0, []string{"u_1@acme.example"}, func(a string) string { return names[a] })
+	for _, want := range []string{
+		"(from Dana Ruiz, the asker)",
+		"] Dana Ruiz: shipping the wiki",
+		"(from Evan Ito <u_2@acme.example>)",
+		"(from Evan Ito <u_3@acme.example>)",
+		"(from carol@example.com)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
