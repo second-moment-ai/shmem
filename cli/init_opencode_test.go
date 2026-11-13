@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -248,8 +249,28 @@ func TestOpenCodePluginSpec(t *testing.T) {
 		"0.3.29-dirty":      "shmem-opencode",
 		"0.3.29-rc.1":       "shmem-opencode",
 	} {
-		if got := openCodePluginSpec(v); got != want {
+		if got := openCodePluginSpec(nil, v); got != want {
 			t.Errorf("openCodePluginSpec(%q) = %q, want %q", v, got, want)
+		}
+	}
+}
+
+// When npm can't confirm a version, an existing pin is kept rather than
+// swapped for the bare name, which would bring back OpenCode's stale cache.
+func TestOpenCodePluginSpec_KeepsPinWhenUnconfirmed(t *testing.T) {
+	stubPluginPublished(t, "")
+	for _, tc := range []struct {
+		plugins []any
+		want    string
+	}{
+		{[]any{"other", "shmem-opencode@0.3.28"}, "shmem-opencode@0.3.28"},
+		{[]any{"shmem-opencode@latest"}, "shmem-opencode"},
+		{[]any{"shmem-opencode"}, "shmem-opencode"},
+		{nil, "shmem-opencode"},
+	} {
+		config := map[string]any{"plugin": tc.plugins}
+		if got := openCodePluginSpec(config, "0.3.29"); got != tc.want {
+			t.Errorf("plugins %v: spec = %q, want %q", tc.plugins, got, tc.want)
 		}
 	}
 }
@@ -314,11 +335,15 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 		return openCodePluginsList(cfg)
 	}
 
-	// A config without shmem's plugin is left alone.
+	// A config without shmem's plugin is left alone, without asking npm.
 	write(`{"plugin": ["other"]}`)
-	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
-		t.Fatalf("no shmem entry: changed=%v err=%v", changed, err)
+	asked := false
+	check := openCodePluginPublished
+	openCodePluginPublished = func(v string) bool { asked = true; return check(v) }
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed || asked {
+		t.Fatalf("no shmem entry: changed=%v err=%v asked npm=%v", changed, err, asked)
 	}
+	openCodePluginPublished = check
 
 	// A bare entry from an older install is pinned.
 	write(`{"plugin": ["shmem-opencode", "other"], "theme": "x"}`)
@@ -335,18 +360,35 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 		t.Fatalf("current: changed=%v err=%v", changed, err)
 	}
 
-	// A version whose plugin isn't on npm falls back to the bare name rather
-	// than pinning OpenCode to a package it can't install.
-	if _, changed, err := refreshOpenCodePlugin("0.3.30"); err != nil || !changed {
+	// A version whose plugin isn't on npm keeps the existing pin rather than
+	// pinning OpenCode to a package it can't install.
+	if _, changed, err := refreshOpenCodePlugin("0.3.30"); err != nil || changed {
 		t.Fatalf("unpublished: changed=%v err=%v", changed, err)
 	}
-	if want := []string{"shmem-opencode", "other"}; !reflect.DeepEqual(plugins(), want) {
+	if want := []string{"shmem-opencode@0.3.29", "other"}; !reflect.DeepEqual(plugins(), want) {
 		t.Errorf("plugin = %v, want %v", plugins(), want)
 	}
 
-	// A config that can't be parsed is reported, not overwritten.
+	// A config that can't be parsed is reported with the entry to set by
+	// hand, not overwritten; one that doesn't mention shmem is ignored.
+	write(`{"plugin": ["shmem-opencode"], // mine
+}`)
+	if _, _, err := refreshOpenCodePlugin("0.3.29"); err == nil || !strings.Contains(err.Error(), `"shmem-opencode@0.3.29"`) {
+		t.Errorf("commented config: err = %v, want a hint naming the pinned entry", err)
+	}
 	write(`{not json`)
-	if _, _, err := refreshOpenCodePlugin("0.3.29"); err == nil {
-		t.Error("malformed config: want error")
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Errorf("unparseable config without shmem: changed=%v err=%v", changed, err)
+	}
+
+	// opencode.jsonc is checked too.
+	os.Remove(path)
+	jsonc := filepath.Join(xdg, "opencode", "opencode.jsonc")
+	os.WriteFile(jsonc, []byte(`{
+  // plugins
+  "plugin": ["shmem-opencode"],
+}`), 0600)
+	if got, _, err := refreshOpenCodePlugin("0.3.29"); got != jsonc || err == nil {
+		t.Errorf("jsonc: path=%q err=%v, want a hint for %s", got, err, jsonc)
 	}
 }
