@@ -1,0 +1,84 @@
+package types
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// MetaFilter restricts a read to facts whose metadata matches: for every key,
+// the fact's value must equal one of the listed values. Keys are ANDed, values
+// within a key are ORed. A nil or empty filter matches every fact.
+//
+// Matching is exact string equality on the stored metadata value, so a fact
+// without the key never matches.
+type MetaFilter map[string][]string
+
+// IsZero reports whether the filter has no keys.
+func (m MetaFilter) IsZero() bool { return len(m) == 0 }
+
+// Validate rejects filters that can't be expressed: an empty key, a key that
+// can't be quoted in a SQLite JSON path, or a key with no values.
+func (m MetaFilter) Validate() error {
+	for k, vs := range m {
+		if k == "" {
+			return fmt.Errorf("metadata filter: empty key")
+		}
+		if strings.ContainsAny(k, "\"\\") {
+			return fmt.Errorf("metadata filter: key %q may not contain quotes or backslashes", k)
+		}
+		if len(vs) == 0 {
+			return fmt.Errorf("metadata filter: key %q has no values", k)
+		}
+	}
+	return nil
+}
+
+// Matches reports whether meta satisfies the filter.
+func (m MetaFilter) Matches(meta map[string]string) bool {
+	for k, vs := range m {
+		got, ok := meta[k]
+		if !ok {
+			return false
+		}
+		found := false
+		for _, v := range vs {
+			if v == got {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// SQL returns a WHERE-clause fragment over the JSON column col, with its bind
+// arguments, that holds exactly when Matches would. Keys come out sorted so
+// the statement text is stable. Call Validate first: the key is placed in a
+// quoted JSON path, which a quote or backslash would break.
+//
+// The column is guarded with json_valid: json_extract raises an error on
+// malformed JSON (an empty string included), which would fail the whole
+// statement, so such rows simply don't match.
+func (m MetaFilter) SQL(col string) (string, []any) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	var args []any
+	for _, k := range keys {
+		vs := m[k]
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(vs)), ",")
+		parts = append(parts, fmt.Sprintf("json_extract(CASE WHEN json_valid(%s) THEN %s END, ?) IN (%s)", col, col, ph))
+		args = append(args, `$."`+k+`"`)
+		for _, v := range vs {
+			args = append(args, v)
+		}
+	}
+	return strings.Join(parts, " AND "), args
+}

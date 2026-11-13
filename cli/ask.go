@@ -30,6 +30,7 @@ func newAskCmd() *cobra.Command {
 	var sinceFlag string
 	var project string
 	var here, global, mine, sharedOnly, privateOnly bool
+	var metaFlags []string
 
 	cmd := &cobra.Command{
 		Use:   "ask <question>",
@@ -72,6 +73,11 @@ otherwise fails with setup instructions.`,
 			if err := scope.validate(); err != nil {
 				return err
 			}
+			meta, err := parseMetaFlags(metaFlags)
+			if err != nil {
+				return err
+			}
+			scope.Meta = meta
 
 			// Resolve path. Unified-memory model: reads target the unified DB
 			// at ~/.shmem/db by default; --tree (or SHMEM_DB_PATH) override
@@ -239,6 +245,7 @@ otherwise fails with setup instructions.`,
 			askOpts := []qa.AskOptions{{
 				MaxFactsExplicit: cmd.Flags().Changed("max-facts"),
 				Asker:            []string{scope.CallerUser, scope.Account},
+				Meta:             scope.Meta,
 			}}
 			if nowOverride != "" {
 				parsedNow := time.Time{}
@@ -329,6 +336,7 @@ otherwise fails with setup instructions.`,
 	cmd.Flags().BoolVar(&mine, "mine", false, "Restrict to facts the calling user authored (uses SHMEM_CALLER_USER)")
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
 	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
+	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, metaFlagHelp)
 
 	return cmd
 }
@@ -390,7 +398,7 @@ func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlag
 		}
 		return "", llm.NoQAProviderError(config.EnvFilePath())
 	}
-	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject()})
+	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta})
 	if !ok {
 		return "", llm.NoQAProviderError(config.EnvFilePath())
 	}

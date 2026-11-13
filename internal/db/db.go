@@ -461,6 +461,11 @@ type RecallOptions struct {
 	Since  time.Time // only include facts after this time (zero = no lower bound)
 	Before time.Time // only include facts before this time (zero = no upper bound)
 
+	// Meta restricts recall to facts whose metadata matches it (nil = no
+	// restriction). Like the time window it is applied inside each index,
+	// before its top-N cut, and again exactly on the final list.
+	Meta types.MetaFilter
+
 	// Downweight, when non-nil, is a read-time relevance multiplier applied to
 	// each candidate fact's combined score before ranking/truncation. It
 	// returns a factor (1.0 = neutral, <1 = demote). This is where query-aware
@@ -541,7 +546,8 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// and filtering after would leave low-IDF queries (terms in nearly
 	// every fact, tie-broken by fact ID) with no in-window candidates at
 	// all. The exact filter further down still runs as the final word.
-	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before}
+	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before, Meta: recallOpts.Meta}
+	filtered := !window.IsZero() || !window.Meta.IsZero()
 
 	indexLimit := maxFacts * 2
 	// A read-time down-weighter needs a wider candidate pool than the final
@@ -563,7 +569,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// store so the ranking covers everything; above the threshold each index
 	// contributes a bounded candidate pool.
 	perIndexLimit := indexLimit
-	if !window.IsZero() && perIndexLimit < windowCandidatePool {
+	if filtered && perIndexLimit < windowCandidatePool {
 		perIndexLimit = windowCandidatePool
 	}
 	if fullScan {
@@ -627,7 +633,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	if db.embeddingIndex != nil {
-		embResults := db.embeddingIndex.QueryWindow(query, perIndexLimit, window.Since, window.Before)
+		embResults := db.embeddingIndex.QueryFiltered(query, perIndexLimit, window.Since, window.Before, window.Meta)
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
 			order := make([]types.FactID, 0, len(embResults))
@@ -706,9 +712,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 	}
 
-	// Fallback: if no results but store has facts, try keyword scoring
+	// Fallback: if no results but store has facts, try keyword scoring.
+	// With a metadata filter only the matching facts are candidates, so
+	// score just those: scoring the whole store in Go costs seconds at tens
+	// of thousands of facts, and the exact filter below would discard all
+	// but the matching ones anyway.
 	if len(allResults) == 0 && storeLen > 0 {
-		allFacts, err := db.Store.All()
+		allFacts, err := db.Store.AllMatchingMeta(window.Meta)
 		if err == nil {
 			for _, f := range allFacts {
 				score := llm.ScoreRelevanceSimple(query, f.Content)
@@ -815,13 +825,34 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
-		filtered := rankedList[:0]
+		kept := rankedList[:0]
 		for _, r := range rankedList {
 			if in[r.factID] {
-				filtered = append(filtered, r)
+				kept = append(kept, r)
 			}
 		}
-		rankedList = filtered
+		rankedList = kept
+	}
+
+	// Exact metadata filter, for the same reasons: temporal expansion, the
+	// full-scan floor, the no-match fallback and in-memory vectors all add
+	// facts no index filtered.
+	if !window.Meta.IsZero() {
+		ids := make([]types.FactID, len(rankedList))
+		for i, r := range rankedList {
+			ids[i] = r.factID
+		}
+		match, err := db.Store.MatchingMeta(ids, window.Meta)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+		kept := rankedList[:0]
+		for _, r := range rankedList {
+			if match[r.factID] {
+				kept = append(kept, r)
+			}
+		}
+		rankedList = kept
 	}
 
 	// Select facts by token budget or max_facts

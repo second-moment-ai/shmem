@@ -7,6 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // Ask answers question with the remote server's own QA pipeline, via its
@@ -19,6 +20,9 @@ func (r *RemoteMemoryDB) Ask(ctx context.Context, question string, opts AskOptio
 	}
 	if opts.CallerUser != "" {
 		args["caller_user"] = opts.CallerUser
+	}
+	if !opts.Metadata.IsZero() {
+		args["metadata"] = map[string][]string(opts.Metadata)
 	}
 	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "ask_memory",
@@ -38,6 +42,7 @@ func (r *RemoteMemoryDB) Ask(ctx context.Context, question string, opts AskOptio
 type AskOptions struct {
 	Project    string
 	CallerUser string
+	Metadata   types.MetaFilter
 }
 
 // AskDefaultRemote asks the default remote, when one is configured. ok is

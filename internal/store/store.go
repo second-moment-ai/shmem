@@ -572,13 +572,29 @@ func migrateFactTimes(db *sql.DB) error {
 
 // TimeWindow bounds facts by timestamp, inclusive at both ends. A zero
 // bound is open.
+//
+// Meta, when set, further restricts the searches that take a window to facts
+// whose metadata matches it. It rides along with the window because it is
+// applied at the same points, inside each search before its limit, but it is
+// independent of the bounds: IsZero, Contains and InWindow concern time only.
 type TimeWindow struct {
 	Since  time.Time
 	Before time.Time
+	Meta   types.MetaFilter
 }
 
-// IsZero reports whether the window has no bounds.
+// IsZero reports whether the window has no time bounds. It ignores Meta.
 func (w TimeWindow) IsZero() bool { return w.Since.IsZero() && w.Before.IsZero() }
+
+// metaRowIDs returns a subquery selecting the rowids of facts that match
+// w.Meta, with its arguments, or "" when there is no metadata filter.
+func (w TimeWindow) metaRowIDs() (string, []any) {
+	if w.Meta.IsZero() {
+		return "", nil
+	}
+	cond, args := w.Meta.SQL("metadata")
+	return "SELECT rowid FROM facts WHERE " + cond, args
+}
 
 // Contains reports whether ts falls inside the window.
 func (w TimeWindow) Contains(ts time.Time) bool {
@@ -615,9 +631,15 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		if err != nil {
 			return nil, err
 		}
+		var match map[types.FactID]bool
+		if !w.Meta.IsZero() {
+			if match, err = s.metaIDSet(w.Meta); err != nil {
+				return nil, err
+			}
+		}
 		var out []types.FactID
 		for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
-			if w.Contains(all[i].ts) {
+			if w.Contains(all[i].ts) && (match == nil || match[all[i].id]) {
 				out = append(out, all[i].id)
 			}
 		}
@@ -630,11 +652,18 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		limit = -1
 	}
 	lo, hi := w.msBounds()
+	args := []any{lo, hi}
+	meta := ""
+	if sub, metaArgs := w.metaRowIDs(); sub != "" {
+		meta = "AND rid IN (" + sub + ")"
+		args = append(args, metaArgs...)
+	}
+	args = append(args, limit)
 	rows, err := s.db.Query(`
 		SELECT f.id FROM (
-			SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?
+			SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ? `+meta+`
 			ORDER BY ts_ms DESC, rid DESC LIMIT ?
-		) t JOIN facts f ON f.rowid = t.rid`, lo, hi, limit)
+		) t JOIN facts f ON f.rowid = t.rid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("recent ids: %w", err)
 	}
@@ -689,6 +718,57 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 		return nil, fmt.Errorf("neighbors: %w", err)
 	}
 	return scanIDs(rows)
+}
+
+// metaIDSet returns the ids of every fact whose metadata matches m.
+func (s *FactStore) metaIDSet(m types.MetaFilter) (map[types.FactID]bool, error) {
+	cond, args := m.SQL("metadata")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT id FROM facts WHERE `+cond, args...)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	ids, err := scanIDs(rows)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	out := make(map[types.FactID]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// MatchingMeta returns which of ids are facts whose metadata matches m.
+func (s *FactStore) MatchingMeta(ids []types.FactID, m types.MetaFilter) (map[types.FactID]bool, error) {
+	out := make(map[types.FactID]bool, len(ids))
+	cond, condArgs := m.SQL("metadata")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := 0; i < len(ids); i += 500 {
+		batch := ids[i:min(i+500, len(ids))]
+		placeholders := make([]string, len(batch))
+		args := make([]any, 0, len(batch)+len(condArgs))
+		for j, id := range batch {
+			placeholders[j] = "?"
+			args = append(args, string(id))
+		}
+		args = append(args, condArgs...)
+		rows, err := s.db.Query(fmt.Sprintf(`SELECT id FROM facts WHERE id IN (%s) AND %s`,
+			joinStrings(placeholders, ","), cond), args...)
+		if err != nil {
+			return nil, fmt.Errorf("matching meta: %w", err)
+		}
+		got, err := scanIDs(rows)
+		if err != nil {
+			return nil, fmt.Errorf("matching meta: %w", err)
+		}
+		for _, id := range got {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 // InWindow returns which of ids are facts timestamped within w, exactly.
@@ -937,7 +1017,8 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 	if !w.IsZero() && s.noFactTimes {
 		// No fact_times to filter by: search unwindowed and as wide as the
 		// default allows, and let the caller's exact filter apply the window.
-		w, limit = TimeWindow{}, 0
+		// The metadata filter doesn't need fact_times, so it stays.
+		w, limit = TimeWindow{Meta: w.Meta}, 0
 	}
 	if limit <= 0 {
 		limit = 1000
@@ -968,8 +1049,10 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 		lo, hi := w.msBounds()
 		args = append(args, lo, hi)
 	}
+	metaSub, metaArgs := w.metaRowIDs()
+	args = append(args, metaArgs...)
 	args = append(args, limit)
-	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero()), args...)
+	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero(), metaSub), args...)
 	if err != nil {
 		return nil, fmt.Errorf("keyword search: %w", err)
 	}
@@ -994,10 +1077,16 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 // it SQLite hands the IN list to FTS5 as a rowid constraint, and FTS5 runs the
 // whole MATCH once per in-window rowid. Measured at 600k facts with a 7-day
 // window (~10k rowids): over 120s, against 0.2s with the plus.
-func keywordSearchSQL(windowed bool) string {
+//
+// metaSub, when non-empty, is a subquery of matching fact rowids (see
+// TimeWindow.metaRowIDs), applied the same way and with the same plus.
+func keywordSearchSQL(windowed bool, metaSub string) string {
 	window := ""
 	if windowed {
 		window = `AND +rowid IN (SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?)`
+	}
+	if metaSub != "" {
+		window += ` AND +rowid IN (` + metaSub + `)`
 	}
 	return `
 		SELECT f.id, f.content, f.source, ranked.score
@@ -1794,6 +1883,28 @@ func (s *FactStore) All() ([]types.Fact, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query all facts: %w", err)
+	}
+	defer rows.Close()
+
+	return scanFacts(rows)
+}
+
+// AllMatchingMeta returns the facts whose metadata matches m, in the same
+// order as All. It is All for a filtered read: the cost is the size of the
+// matching set, not the store.
+func (s *FactStore) AllMatchingMeta(m types.MetaFilter) ([]types.Fact, error) {
+	if m.IsZero() {
+		return s.All()
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	cond, args := m.SQL("metadata")
+	rows, err := s.db.Query(
+		`SELECT `+factColumns+` FROM facts WHERE `+cond+` ORDER BY created_at, timestamp`, args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query facts matching metadata: %w", err)
 	}
 	defer rows.Close()
 

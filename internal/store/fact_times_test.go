@@ -162,7 +162,7 @@ func TestKeywordSearchIn_WindowIsNotARowidConstraint(t *testing.T) {
 	}
 	defer s.Close()
 
-	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+keywordSearchSQL(true), `"x"`, int64(0), int64(1), 10)
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+keywordSearchSQL(true, ""), `"x"`, int64(0), int64(1), 10)
 	if err != nil {
 		t.Fatal(err)
 	}

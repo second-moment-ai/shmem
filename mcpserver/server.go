@@ -145,6 +145,9 @@ type RequestScope struct {
 	// writers race.
 	CrossUser bool
 	Owner     string // owner of the resolved root (= User when not cross-user)
+	// Meta is the per-request metadata filter (from the tool's metadata
+	// param): reads see only facts whose metadata matches it.
+	Meta types.MetaFilter
 }
 
 // scopeFromRequest builds a RequestScope from an MCP request's auth token.
@@ -487,8 +490,8 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		status = "failed"
 		return "", err
 	}
-	if !sinceTime.IsZero() || !beforeTime.IsZero() {
-		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime})
+	if !sinceTime.IsZero() || !beforeTime.IsZero() || !scope.Meta.IsZero() {
+		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})
 	}
 
 	result, err := memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
@@ -1257,7 +1260,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser})
+		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta})
 		if !ok {
 			status = "llm_unavailable"
 			return "", llm.NoQAProviderError(config.EnvFilePath())
@@ -1298,7 +1301,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		}
 	}
 
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope)}}
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta}}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {
@@ -1665,15 +1668,16 @@ const (
 
 // RecallInput is the input schema for recall_memory.
 type RecallInput struct {
-	Query         string `json:"query" jsonschema:"Natural language search query"`
-	MaxFacts      int    `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
-	TokenBudget   int    `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
-	MaxFactTokens int    `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
-	Since         string `json:"since,omitempty" jsonschema:"Only include facts after this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
-	Before        string `json:"before,omitempty" jsonschema:"Only include facts before this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
-	CallerUser    string `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
-	CallerAgent   string `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
-	Project       string `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Query         string         `json:"query" jsonschema:"Natural language search query"`
+	MaxFacts      int            `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
+	TokenBudget   int            `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
+	MaxFactTokens int            `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
+	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
+	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
+	CallerUser    string         `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
+	CallerAgent   string         `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
+	Project       string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Metadata      map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // AddInput is the input schema for add_memory.
@@ -1715,11 +1719,12 @@ type DeleteInput struct {
 
 // AskInput is the input schema for ask_memory.
 type AskInput struct {
-	Question    string `json:"question" jsonschema:"Natural language question about past conversations"`
-	Now         string `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning (RFC3339 or YYYY/MM/DD). Useful for debugging."`
-	CallerUser  string `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
-	CallerAgent string `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
-	Project     string `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Question    string         `json:"question" jsonschema:"Natural language question about past conversations"`
+	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning (RFC3339 or YYYY/MM/DD). Useful for debugging."`
+	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
+	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
+	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Metadata    map[string]any `json:"metadata,omitempty" jsonschema:"Only draw the answer from facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // ListFactsSinceInput is the input schema for list_facts_since. Used by

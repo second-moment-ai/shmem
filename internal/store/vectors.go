@@ -780,7 +780,11 @@ func (s *FactStore) rowTimesLocked(ids []types.FactID) (map[types.FactID]rowTime
 // since/before is open; the bounds are applied at millisecond resolution,
 // a millisecond wide (callers needing the exact window recheck). Facts
 // with no positive similarity are left out.
-func (s *FactStore) NearestVectors(model string, q []float32, k int, since, before time.Time) ([]types.ScoredFact, error) {
+//
+// A non-empty meta restricts the search to facts whose metadata matches it.
+// sqlite-vec's KNN query can only constrain its own columns, so a metadata
+// filter always takes the scan form, which scores just the matching rows.
+func (s *FactStore) NearestVectors(model string, q []float32, k int, since, before time.Time, meta types.MetaFilter) ([]types.ScoredFact, error) {
 	if k <= 0 {
 		return nil, nil
 	}
@@ -802,7 +806,7 @@ func (s *FactStore) NearestVectors(model string, q []float32, k int, since, befo
 
 	var query string
 	var args []any
-	if k <= vecMaxK {
+	if k <= vecMaxK && meta.IsZero() {
 		query = fmt.Sprintf(`SELECT fact_id, distance FROM %s WHERE embedding MATCH ? AND k = ?`, t.name)
 		args = []any{qb, k}
 		if !since.IsZero() {
@@ -815,9 +819,16 @@ func (s *FactStore) NearestVectors(model string, q []float32, k int, since, befo
 		}
 		query += ` ORDER BY distance`
 	} else {
-		// More than a KNN query can return: score every row in the window.
-		query = fmt.Sprintf(`SELECT fact_id, vec_distance_l2(embedding, ?) AS distance FROM %s WHERE ts_ms BETWEEN ? AND ? ORDER BY distance LIMIT ?`, t.name)
-		args = []any{qb, lo, hi, k}
+		// More than a KNN query can return, or a metadata filter: score
+		// every row in the window that passes the filter.
+		where := `ts_ms BETWEEN ? AND ?`
+		args = []any{qb, lo, hi}
+		if sub, metaArgs := (TimeWindow{Meta: meta}).metaRowIDs(); sub != "" {
+			where += ` AND rid IN (` + sub + `)`
+			args = append(args, metaArgs...)
+		}
+		query = fmt.Sprintf(`SELECT fact_id, vec_distance_l2(embedding, ?) AS distance FROM %s WHERE %s ORDER BY distance LIMIT ?`, t.name, where)
+		args = append(args, k)
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
