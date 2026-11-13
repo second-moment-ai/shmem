@@ -296,6 +296,11 @@ type AskOptions struct {
 	// callers list the account after the stamp.
 	Asker []string
 
+	// Names gives a person's display name by account ("" when unknown),
+	// so answers credit "Dana Ruiz" rather than an account string. Nil
+	// means none are known.
+	Names func(account string) string
+
 	// Meta restricts the facts the answer is drawn from to those whose
 	// metadata matches it (nil = no restriction). Unlike a FactFilter it is
 	// applied inside retrieval, so a narrow filter still gets a full set of
@@ -322,8 +327,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	now := time.Now()
 	explicitMaxFacts := false
 	var asker []string
+	var names func(string) string
 	var meta types.MetaFilter
 	if len(opts) > 0 {
+		names = opts[0].Names
 		if !opts[0].Now.IsZero() {
 			now = opts[0].Now
 		}
@@ -482,7 +489,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	// Format context
-	context := FormatContextFor(recallResult.Facts, 0, asker)
+	context := FormatContextNamed(recallResult.Facts, 0, asker, names)
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve

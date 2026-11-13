@@ -20,6 +20,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
+	"github.com/second-moment-ai/shmem/serverauth/accountdb"
+	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 )
 
@@ -34,6 +36,16 @@ type Options struct {
 	// OIDCProvider adapts per-user sign-in to a specific identity
 	// provider (see oidcauth.Provider). Nil follows the standards.
 	OIDCProvider oidcauth.Provider
+	// BearerProvider has the HTTP transports accept an identity
+	// provider's opaque bearer tokens, such as API keys, each mapped to
+	// an account in auth.db (see bearerauth.Provider). Nil accepts none.
+	BearerProvider bearerauth.Provider
+	// Routes adds HTTP endpoints beside MCP (pattern → handler), each
+	// enforcing its own auth. It is called once at startup with the
+	// account database, which is nil when neither OIDC nor a bearer
+	// provider is configured, or when auth.db failed to open (the server
+	// logs why). Routes must handle nil, by answering 503, say.
+	Routes func(accounts *accountdb.DB) map[string]http.Handler
 }
 
 // Main runs shmem-mcp: the MCP server over stdio or HTTP, or the
@@ -46,6 +58,12 @@ func Main(o Options) {
 	}
 	if o.Build != "" {
 		mcpserver.SetBuild(o.Build)
+	}
+	if o.BearerProvider != nil {
+		mcpserver.SetBearerProvider(o.BearerProvider)
+	}
+	if o.Routes != nil {
+		mcpserver.SetExtraRoutes(o.Routes)
 	}
 
 	// SHMEM_PROJECT is the canonical config mechanism for MCP server
@@ -142,10 +160,10 @@ func Main(o Options) {
 
 	// Pre-set the shmem root for multi-user servers, so cross-user
 	// resolution works as soon as the auth providers populate
-	// userRegistry, and so OIDC can place auth.db and new users' data
-	// roots. The keys.json read and userRegistry rebuild happen inside
-	// NewHTTPHandler, so nothing is loaded twice here.
-	if _, oidcOn := oidcauth.ConfigFromEnv(); keysFile != "" || oidcOn {
+	// userRegistry, and so OIDC and API keys can place auth.db and new
+	// users' data roots. The keys.json read and userRegistry rebuild
+	// happen inside NewHTTPHandler, so nothing is loaded twice here.
+	if _, oidcOn := oidcauth.ConfigFromEnv(); keysFile != "" || oidcOn || o.BearerProvider != nil {
 		mcpserver.SetServerRoot(root)
 	}
 

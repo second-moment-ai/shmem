@@ -41,6 +41,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/update"
 	"github.com/second-moment-ai/shmem/serverauth"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
+	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 )
@@ -194,6 +195,28 @@ var oidcProvider oidcauth.Provider
 // Builds of shmem-mcp for a specific identity provider set it from
 // their main; the default follows the standards.
 func SetOIDCProvider(p oidcauth.Provider) { oidcProvider = p }
+
+// bearerProvider accepts an identity provider's opaque bearer tokens
+// (API keys); nil means none. See SetBearerProvider.
+var bearerProvider bearerauth.Provider
+
+// SetBearerProvider has the HTTP transports accept p's tokens, each
+// resolved to an account in auth.db as an OIDC sign-in is. Call before
+// NewHTTPHandler.
+func SetBearerProvider(p bearerauth.Provider) { bearerProvider = p }
+
+// extraRoutes adds a build's own endpoints beside MCP. See
+// SetExtraRoutes.
+var extraRoutes func(accounts *accountdb.DB) map[string]http.Handler
+
+// SetExtraRoutes adds endpoints beside MCP (pattern → handler), each
+// enforcing its own auth. fn is called once, with the account database
+// when one is open (OIDC or a bearer provider is configured and auth.db
+// opened), else nil, which fn must handle.
+// Call before NewHTTPHandler.
+func SetExtraRoutes(fn func(accounts *accountdb.DB) map[string]http.Handler) {
+	extraRoutes = fn
+}
 
 func SetServerRoot(root string) {
 	serverRoot = root
@@ -560,16 +583,53 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	}
 
 	maxFactChars := int(float64(maxFactTokens) * 3.5) // reverse of EstimateTokens
+	others := othersLabel(scope, namesFor(scope), result.Facts)
 	for i, fact := range result.Facts {
 		ts := fact.Timestamp.Format("2006-01-02 15:04")
 		content := fact.Content
 		if len(content) > maxFactChars {
 			content = content[:maxFactChars] + " ...[truncated]"
 		}
-		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, fact.Source, content))
+		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, others(fact), content))
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+// othersLabel returns how recall labels a fact: its source, plus whose
+// memory it is when that isn't the caller's. A shared fact's "the user"
+// otherwise reads as the caller: a teammate's "User leads the launch"
+// recalled as the caller's own. With no caller identity known, nothing
+// can be told apart, and facts carry their source alone. Names are
+// shown as qa.ShownNames shows them across the caller and everyone in
+// facts, so two people sharing a name, or one named like the caller,
+// stay apart.
+func othersLabel(scope RequestScope, names func(string) string, facts []types.Fact) func(types.Fact) string {
+	self := make(map[string]bool)
+	var people []string
+	for _, id := range askerIdentities(scope) {
+		if id != "" && !self[id] {
+			self[id] = true
+			people = append(people, id)
+		}
+	}
+	seen := make(map[string]bool)
+	for _, f := range facts {
+		if p := f.Person(); p != "" && !self[p] && !seen[p] {
+			seen[p] = true
+			people = append(people, p)
+		}
+	}
+	shown := qa.ShownNames(people, names)
+	return func(f types.Fact) string {
+		if p := f.Person(); len(self) > 0 && p != "" && !self[p] {
+			if n := shown[p]; n != "" {
+				p = n
+			}
+			return fmt.Sprintf("%s, from %s", f.Source, p)
+		}
+		return string(f.Source)
+	}
 }
 
 // MaxFactSize is the maximum allowed size for a single fact (1MB).
@@ -1241,7 +1301,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		}
 	}
 
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Meta: scope.Meta}}
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta}}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {
@@ -1747,6 +1807,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 
 	// --- Group & sharing tools ---
 	addGroupTools(server, l)
+	registerPeopleTool(server)
 	addProjectAdminTools(server, l)
 
 	return server
@@ -1831,15 +1892,20 @@ var rejectAll = serverauth.VerifierFunc(func(context.Context, string) (serveraut
 //  1. Static bearer tokens: the keys.json registry (hot-reloaded) or,
 //     without one, the single shared SHMEM_API_KEY. Cheap and local,
 //     so they go first; they cover CLI and service callers.
-//  2. OIDC access tokens, when SHMEM_OAUTH_ISSUER is set: per-user
-//     login through an external authorization server, with accounts
-//     provisioned on first login into auth.db.
+//  2. An identity provider's opaque bearer tokens (API keys), when a
+//     build sets a bearer provider (SetBearerProvider). It skips tokens
+//     without its shape before any network call.
+//  3. OIDC access tokens, when SHMEM_OAUTH_ISSUER is set: per-user
+//     login through an external authorization server.
+//
+// Providers 2 and 3 share auth.db, where an account is provisioned the
+// first time its email is seen.
 //
 // A request is authenticated if any provider accepts it. The returned
-// routes maps the auth endpoints beside MCP (pattern → handler), each
-// enforcing its own auth: the public OAuth documents (discovery, the
-// CLI's client metadata and sign-in config) and the logout endpoint.
-// It is nil without OIDC. configured reports whether any provider was asked for,
+// routes maps the endpoints beside MCP (pattern → handler), each
+// enforcing its own auth: with OIDC, the public OAuth documents
+// (discovery, the CLI's client metadata and sign-in config) and the
+// logout endpoint; and any a build adds (SetExtraRoutes). configured reports whether any provider was asked for,
 // so the caller can fail closed when none came up.
 func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verifier, opts *auth.RequireBearerTokenOptions, routes map[string]http.Handler, configured bool) {
 	var verifiers []serverauth.Verifier
@@ -1868,21 +1934,40 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		log.Printf("Bearer token auth enabled. DEPRECATED: SHMEM_API_KEY will be removed; put the key in keys.json under the server root instead, with the identity it should map to")
 	}
 
-	if cfg, ok := oidcauth.ConfigFromEnv(); ok {
-		cfg.Provider = oidcProvider
+	// One account database serves every provider that maps a subject
+	// to an account: OIDC sign-in and bearer API keys.
+	cfg, oidcOn := oidcauth.ConfigFromEnv()
+	var accounts *accountdb.DB
+	if oidcOn || bearerProvider != nil {
 		configured = true
-		ov, accounts, err := setupOIDC(ctx, cfg)
+		db, err := openAccounts(ctx)
 		if err != nil {
-			log.Printf("WARNING: OIDC auth disabled (issuer %s): %v", cfg.Issuer, err)
+			log.Printf("WARNING: account database unavailable; sign-in and API keys disabled: %v", err)
 		} else {
+			accounts = db
+			accountNames.Store(db)
 			// A first sign-in whose email is already a keys.json account
 			// id keeps that account's data root.
 			if len(dirs) > 0 {
 				accounts.AdoptExisting(serverauth.MergeDirectories(dirs...))
 			}
-			verifiers = append(verifiers, ov)
 			dirs = append(dirs, accounts)
 			onChange = append(onChange, func(fn func()) { accounts.OnProvision(fn) })
+		}
+	}
+
+	if accounts != nil && bearerProvider != nil {
+		verifiers = append(verifiers, bearerauth.New(bearerProvider, accounts))
+		log.Printf("API-key auth enabled")
+	}
+
+	if oidcOn && accounts != nil {
+		cfg.Provider = oidcProvider
+		ov, err := oidcauth.New(ctx, cfg, accounts)
+		if err != nil {
+			log.Printf("WARNING: OIDC auth disabled (issuer %s): %v", cfg.Issuer, err)
+		} else {
+			verifiers = append(verifiers, ov)
 			opts = ov.BearerOptions()
 			routes = map[string]http.Handler{
 				"GET " + oidcauth.ClientMetadataPath: ov.ClientMetadataHandler(),
@@ -1900,6 +1985,15 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		}
 	}
 
+	if extraRoutes != nil {
+		for pattern, h := range extraRoutes(accounts) {
+			if routes == nil {
+				routes = map[string]http.Handler{}
+			}
+			routes[pattern] = h
+		}
+	}
+
 	if len(verifiers) == 0 {
 		return nil, opts, routes, configured
 	}
@@ -1912,27 +2006,22 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	return serverauth.Chain(verifiers...), opts, routes, configured
 }
 
-// setupOIDC opens the account database and performs OIDC discovery.
-// The database is <server root>/auth.db, and new accounts' data roots
-// go under <server root>/users.
-func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *accountdb.DB, error) {
+// openAccounts opens the account database, <server root>/auth.db, with
+// new accounts' data roots under <server root>/users. It closes when ctx
+// ends.
+func openAccounts(ctx context.Context) (*accountdb.DB, error) {
 	if serverRoot == "" {
-		return nil, nil, fmt.Errorf("server root not set; cannot place auth.db or user data")
+		return nil, fmt.Errorf("server root not set; cannot place auth.db or user data")
 	}
 	accounts, err := accountdb.Open(filepath.Join(serverRoot, "auth.db"), filepath.Join(serverRoot, "users"))
 	if err != nil {
-		return nil, nil, err
-	}
-	v, err := oidcauth.New(ctx, cfg, accounts)
-	if err != nil {
-		accounts.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	go func() {
 		<-ctx.Done()
 		accounts.Close()
 	}()
-	return v, accounts, nil
+	return accounts, nil
 }
 
 // pingLatest is the release lookup /v1/ping answers with, or nil when
