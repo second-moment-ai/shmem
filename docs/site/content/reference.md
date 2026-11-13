@@ -68,7 +68,7 @@ shmem logout
 
 **Which server.** With no `--remote`, login uses the server this machine already syncs with; on a machine that has never signed in, `SHMEM_LOGIN_SERVER` if set; otherwise hosted (`https://shmem.secondmoment.ai/mcp`). Signing in to a different server than the one this machine syncs with, or as a different account, asks first, since it moves syncing there and uploads this machine's memory to it; `--switch-server` and `--switch-account` answer yes.
 
-**New machines get everything.** The first sync catches up on the last 30 days, so answers work within seconds, then downloads the rest of the account's history in the background; `shmem status` shows `older memories: downloading` until it's done.
+**New machines get everything.** The first sync downloads the last 30 days, so answers work within seconds, then the rest of the account's history in the background; `shmem status` shows `older memories: downloading` until it's done.
 
 **Without a browser on this machine** (SSH, headless), sign-in uses the server's callback page: open the printed link on any computer, sign in, and paste the code the page shows. The code works only on the machine that started the sign-in, once, within 10 minutes; the PKCE verifier never leaves the machine. Against a server without the callback page, paste the full `127.0.0.1` address the browser lands on instead, or pick a port with `--port` and forward it.
 

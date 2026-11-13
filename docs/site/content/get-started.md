@@ -373,10 +373,8 @@ shmem login
 
 ```
   ✓ signed in as you@example.com
-  ✓ caught up on the last 30 days: 2,140 memories
-    from your-laptop
-  · older memories are downloading in the
-    background. shmem status shows when it's done
+  ✓ downloaded 2,140 memories from the last 30 days, from your-laptop
+  · downloading older memories in the background; shmem status shows when it's done
 
 Ready: shmem ask "what was I working on last week?"
 ```
