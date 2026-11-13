@@ -38,17 +38,25 @@ func TestSpan(t *testing.T) {
 func TestResultLines(t *testing.T) {
 	now := time.Date(2026, 11, 12, 15, 0, 0, 0, time.Local)
 	first := time.Date(2026, 3, 3, 9, 0, 0, 0, time.Local)
-	if got := UploadLine(9412, first, now, false, now); got != "  ✓ uploaded 9,412 memories from this machine\n    (Mar 3 – today)" {
+	if got := UploadLine(9412, first, now, false, now); got != "  ✓ uploaded 9,412 memories from this machine (Mar 3 – today)" {
 		t.Errorf("UploadLine = %q", got)
 	}
 	if got := UploadLine(9412, first, now, true, now); !strings.HasSuffix(got, "(Mar 3 – today), in the background") {
 		t.Errorf("background UploadLine = %q", got)
 	}
-	if got := CaughtUpLine(2140, []string{"laptop"}); got != "  ✓ caught up on the last 30 days: 2,140 memories\n    from laptop" {
-		t.Errorf("CaughtUpLine = %q", got)
-	}
-	if got := CaughtUpLine(5, []string{"a", "b", "c"}); !strings.HasSuffix(got, "from a and 2 other machines") {
-		t.Errorf("CaughtUpLine, three machines = %q", got)
+	for _, tc := range []struct {
+		got, want string
+	}{
+		{DownloadedLine(2140, []string{"laptop"}), "  ✓ downloaded 2,140 memories from the last 30 days, from laptop"},
+		{DownloadedLine(1, nil), "  ✓ downloaded 1 memory from the last 30 days"},
+		{DownloadedLine(5, []string{"a", "b"}), "  ✓ downloaded 5 memories from the last 30 days, from a and b"},
+		{DownloadedLine(5, []string{"a", "b", "c"}), "  ✓ downloaded 5 memories from the last 30 days, from a and 2 other machines"},
+		{DownloadedSinceLine(3, []string{"laptop"}), "  ✓ downloaded 3 new memories, from laptop"},
+		{AlreadyUploadedLine(12), "  ✓ uploaded nothing new: your account already had this machine's 12 memories"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("got %q, want %q", tc.got, tc.want)
+		}
 	}
 	s := &SignedIn{Account: "dana@example.com", Host: "shmem.example.com", LastSynced: now.Add(-2 * time.Minute)}
 	if got := s.Text(now, "shmem login --switch-account"); got != "Already signed in as dana@example.com on shmem.example.com, last synced 2 min ago.\nTo use a different account: shmem login --switch-account" {

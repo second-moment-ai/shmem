@@ -69,7 +69,7 @@ func TestLogin_FirstLoginOutput(t *testing.T) {
 		"✓ signed in as dana@example.com",
 		"✓ uploaded 3 memories from this machine",
 		"– today)",
-		"· no other machines on this account yet",
+		"· nothing to download: no other machines on this account yet",
 		"Your memory now lives in your account",
 		"In the Claude app: add the connector\n  https://memory.example.com/mcp",
 	} {
@@ -113,7 +113,7 @@ func TestLogin_NewMachineCatchesUp(t *testing.T) {
 			t.Errorf("login: %v", err)
 		}
 	})
-	if !strings.Contains(out, "✓ caught up on the last 30 days: 2 memories\n    from laptop") {
+	if !strings.Contains(out, "✓ downloaded 2 memories from the last 30 days, from laptop") {
 		t.Errorf("output:\n%s", out)
 	}
 	if strings.Contains(out, "uploaded") {
@@ -421,7 +421,7 @@ func TestLogin_HistoryDownloadOnlyWithOtherMemory(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if started != 1 || !strings.Contains(out, "older memories are downloading") {
+	if started != 1 || !strings.Contains(out, "downloading older memories in the background") {
 		t.Errorf("second machine: %d downloads started; output:\n%s", started, out)
 	}
 }
@@ -495,7 +495,7 @@ func TestLogin_UploadsWhatWasSavedWhileSignedOut(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	mustSay := []string{"✓ signed in as dana@example.com", "✓ uploaded 1 memory saved while signed out", "· catching up…"}
+	mustSay := []string{"✓ signed in as dana@example.com", "✓ uploaded 1 memory saved while signed out", "· downloading from your account…"}
 	for _, w := range mustSay {
 		if !strings.Contains(out, w) {
 			t.Errorf("output lacks %q:\n%s", w, out)

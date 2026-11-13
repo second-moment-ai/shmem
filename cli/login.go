@@ -372,35 +372,44 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		uploaded = true
 	}
 
-	// Say the catch-up is under way, so whoever reads this (often an
+	// Say the download is under way, so whoever reads this (often an
 	// agent reading a backgrounded login) doesn't take "signed in" as
-	// done.
-	if res.FirstSync {
-		say(loginflow.CatchingUpFirstLine)
-	} else {
-		say(loginflow.CatchingUpAgainLine)
+	// done. A terminal gets a progress line instead, cleared before the
+	// result line.
+	if !out.progress {
+		say(loginflow.DownloadingLine)
 	}
 
 	me := loginflow.ThisMachine()
 	var machines []string
 	seen := map[string]bool{}
+	got := 0
+	if out.progress {
+		fmt.Print("\r\033[K" + loginflow.DownloadProgress(0, res.FirstSync))
+	}
 	imported, err := pullSinceCursor(res.Name, loginPullTimeout, out.verbose, func(f types.Fact) {
 		if m := loginflow.Machine(f); m != "" && m != me && !seen[m] {
 			seen[m] = true
 			machines = append(machines, m)
 		}
+		if got++; out.progress && got%50 == 0 {
+			fmt.Print("\r\033[K" + loginflow.DownloadProgress(got, res.FirstSync))
+		}
 	})
+	if out.progress {
+		fmt.Print("\r\033[K")
+	}
 	if err != nil {
-		warnf("warning: catching up from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
+		warnf("warning: downloading from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
 		return uploaded
 	}
 	switch {
 	case imported > 0 && res.FirstSync:
-		say(loginflow.CaughtUpLine(imported, machines))
+		say(loginflow.DownloadedLine(imported, machines))
 	case imported > 0:
-		say(loginflow.CaughtUpSinceLine(imported, machines))
+		say(loginflow.DownloadedSinceLine(imported, machines))
 	case uploaded:
-		say(loginflow.NoOtherMachinesLine)
+		say(loginflow.NothingToDownloadLine)
 	case res.FirstSync:
 		say(loginflow.EmptyAccountLine)
 	}

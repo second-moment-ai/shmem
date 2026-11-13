@@ -96,8 +96,12 @@ func SignedInLine(account string) string {
 	return "  ✓ signed in as " + account
 }
 
+// Login reports both directions of its first sync with parallel
+// words: "uploaded" for this machine's memory going up, "downloaded"
+// for what other machines put in the account coming down.
+
 // UploadLine says what this machine uploaded (or, background, is
-// uploading) to the account.
+// uploading) to the account: all of its memory, over the given span.
 func UploadLine(n int, first, last time.Time, background bool, now time.Time) string {
 	verb := "uploaded"
 	if background {
@@ -105,7 +109,7 @@ func UploadLine(n int, first, last time.Time, background bool, now time.Time) st
 	}
 	line := fmt.Sprintf("  ✓ %s %s from this machine", verb, Count(n, "memory", "memories"))
 	if s := Span(first, last, now); s != "" {
-		line += "\n    (" + s + ")"
+		line += " (" + s + ")"
 	}
 	if background {
 		line += ", in the background"
@@ -115,28 +119,38 @@ func UploadLine(n int, first, last time.Time, background bool, now time.Time) st
 
 // AlreadyUploadedLine is for memories the account already had.
 func AlreadyUploadedLine(n int) string {
-	return fmt.Sprintf("  ✓ your account already had this machine's %s", Count(n, "memory", "memories"))
+	return fmt.Sprintf("  ✓ uploaded nothing new: your account already had this machine's %s", Count(n, "memory", "memories"))
 }
 
-// CaughtUpLine says what came down from the account in the first
-// catch-up (the last 30 days), and from which machines.
-func CaughtUpLine(n int, machines []string) string {
-	line := "  ✓ caught up on the last 30 days: " + Count(n, "memory", "memories")
+// DownloadedLine says what came down from the account in the first
+// download (the last 30 days), and from which machines.
+func DownloadedLine(n int, machines []string) string {
+	return "  ✓ downloaded " + Count(n, "memory", "memories") + " from the last 30 days" + fromMachines(machines)
+}
+
+// DownloadedSinceLine says what came down from the account since this
+// machine last synced.
+func DownloadedSinceLine(n int, machines []string) string {
+	return "  ✓ downloaded " + Count(n, "new memory", "new memories") + fromMachines(machines)
+}
+
+// fromMachines names at most two machines.
+func fromMachines(machines []string) string {
 	switch len(machines) {
 	case 0:
+		return ""
 	case 1:
-		line += "\n    from " + machines[0]
+		return ", from " + machines[0]
 	case 2:
-		line += "\n    from " + machines[0] + " and " + machines[1]
+		return ", from " + machines[0] + " and " + machines[1]
 	default:
-		line += fmt.Sprintf("\n    from %s and %d other machines", machines[0], len(machines)-1)
+		return fmt.Sprintf(", from %s and %d other machines", machines[0], len(machines)-1)
 	}
-	return line
 }
 
-// NoOtherMachinesLine is for an account no other machine has written
+// NothingToDownloadLine is for an account no other machine has written
 // to recently.
-const NoOtherMachinesLine = "  · no other machines on this account yet"
+const NothingToDownloadLine = "  · nothing to download: no other machines on this account yet"
 
 // EmptyAccountLine is for a sign-in with nothing to upload or download.
 const EmptyAccountLine = "  · nothing to sync yet: memory saved here from now on goes to your account"
@@ -156,19 +170,13 @@ func Closing(r *Result, uploaded bool) string {
 	return b.String()
 }
 
-// CaughtUpSinceLine says what came down from the account since this
-// machine last synced.
-func CaughtUpSinceLine(n int, machines []string) string {
-	return strings.Replace(CaughtUpLine(n, machines), "caught up on the last 30 days: ", "caught up: ", 1)
-}
-
-// OlderDownloadingLine follows a first catch-up whose older memories
+// OlderDownloadingLine follows a first download whose older memories
 // download in the background.
-const OlderDownloadingLine = "  · older memories are downloading in the\n    background. shmem status shows when it's done"
+const OlderDownloadingLine = "  · downloading older memories in the background; shmem status shows when it's done"
 
-// CatchingUpLine is the MCP tool's first-sync line for a machine with
-// nothing to upload.
-const CatchingUpLine = "  ✓ catching up on the last 30 days from your account, in the background"
+// DownloadingInBackgroundLine is the MCP tool's first-sync line: the
+// sync it starts runs detached.
+const DownloadingInBackgroundLine = "  ✓ downloading the last 30 days from your account, in the background"
 
 // SavedWhileSignedOutLine is for memory that waited in the push queue
 // while this machine was signed out, and went up at sign-in.
@@ -176,9 +184,16 @@ func SavedWhileSignedOutLine(n int) string {
 	return fmt.Sprintf("  ✓ uploaded %s saved while signed out", Count(n, "memory", "memories"))
 }
 
-// The line a login prints before its catch-up, which can take a while:
-// login isn't done until the result lines that follow.
-const (
-	CatchingUpFirstLine = "  · catching up on the last 30 days…"
-	CatchingUpAgainLine = "  · catching up…"
-)
+// DownloadingLine is what a login prints before its download, which
+// can take a while, when its output isn't a terminal (often an agent
+// reading a backgrounded login): it says login isn't done until the
+// result lines that follow. On a terminal a progress line stands in.
+const DownloadingLine = "  · downloading from your account…"
+
+// DownloadProgress is the terminal's progress line for a download.
+func DownloadProgress(n int, first bool) string {
+	if first {
+		return "  downloading the last 30 days… " + Thousands(n)
+	}
+	return "  downloading… " + Thousands(n)
+}

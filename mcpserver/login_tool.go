@@ -285,9 +285,8 @@ func (s *loginSession) commit(ctx context.Context, c *loginflow.Checked) string 
 		if n, first, last, err := loginflow.LocalMemories(res.Account); err == nil && n > 0 {
 			lines = append(lines, loginflow.UploadLine(n, first, last, true, time.Now()))
 			uploading = true
-		} else {
-			lines = append(lines, loginflow.CatchingUpLine)
 		}
+		lines = append(lines, loginflow.DownloadingInBackgroundLine)
 	}
 	if err := loginflow.SpawnSync(res.FirstSync); err != nil {
 		lines = append(lines, "  ! couldn't start syncing in the background ("+err.Error()+"); run shmem pull, and shmem push --all if this machine has memory to upload")

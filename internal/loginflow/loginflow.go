@@ -4,7 +4,7 @@
 // works, ask before switching servers or accounts, check the new
 // credential, swap it in, and make this machine's memory the account's.
 //
-// The OAuth itself is package login; uploading and catching up are the
+// The OAuth itself is package login; uploading and downloading are the
 // CLI's (the MCP tool runs them in a detached `shmem` process).
 package loginflow
 
