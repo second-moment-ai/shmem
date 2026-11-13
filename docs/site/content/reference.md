@@ -141,7 +141,7 @@ Ask a question and get a grounded answer from memory. Runs the full question-ans
 shmem ask "What auth approach did we choose?"
 ```
 
-Needs an LLM (see `shmem install`). With none configured locally, `ask` answers through the default remote's QA when one is configured (honoring `--project`; `--mine`, `--shared` and `--private` need a local LLM), and otherwise fails with a note on how to add one.
+Needs an LLM (see `shmem install`). With none configured locally, `ask` answers through the default remote's QA when one is configured (honoring `--project` and `--meta`; `--mine`, `--shared` and `--private` need a local LLM), and otherwise fails with a note on how to add one.
 
 ```
 [temporal | 8 facts | 0.6s]
@@ -170,6 +170,7 @@ Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=AL
 | `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
 | `--mine` | Restrict to facts the calling user authored (uses `SHMEM_CALLER_USER`) | `false` |
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
+| `--meta KEY=VALUE` | Only consider facts whose metadata matches (see [Metadata filters](#metadata-filters)) | — |
 
 Requires an LLM provider for answer synthesis. Set `SHMEM_PROVIDER` (covers both roles), or `SHMEM_QA_PROVIDER` for synthesis alone.
 
@@ -182,6 +183,7 @@ shmem query auth jwt                              # auto-scopes to current proje
 shmem query --global auth jwt                     # search every project explicitly
 shmem query -s user -p my-project database
 shmem query --since 7d "deployment"
+shmem query --meta branch=dev --meta thread=t1 --meta thread=t2 "deployment"
 shmem query --ids secret | shmem delete --stdin
 ```
 
@@ -196,6 +198,7 @@ shmem query --ids secret | shmem delete --stdin
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
 | `--since` | Only include facts after this time (RFC3339 or relative: `1h`, `30m`, `7d`, `2w`) | — |
 | `--before` | Only include facts before this time | — |
+| `--meta KEY=VALUE` | Only include facts whose metadata matches (see [Metadata filters](#metadata-filters)) | — |
 | `--full` | Show full fact content | Truncated |
 | `--ids` | Output only fact IDs, one per line | `false` |
 
@@ -734,6 +737,7 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 | `caller_user` | string | no | Filter by user (e.g. "alice@macbook") |
 | `caller_agent` | string | no | Filter by agent (e.g. "claude-code") |
 | `project` | string | no | Project name or cross-user reference like "alice/my-app". When omitted, uses the effective-project default (see below). |
+| `metadata` | object | no | Only include facts whose metadata matches, e.g. `{"branch": "dev", "thread": ["t1", "t2"]}` (see [Metadata filters](#metadata-filters)) |
 
 **Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely.
 
@@ -750,10 +754,21 @@ Use when the user asks about past work, decisions, or conversations. Retrieves r
 | `caller_user` | string | no | Filter context by user |
 | `caller_agent` | string | no | Filter context by agent |
 | `project` | string | no | Project name or cross-user reference. When omitted, uses the effective-project default — same shape as `recall_memory`. |
+| `metadata` | object | no | Only draw the answer from facts whose metadata matches — same shape as `recall_memory`. |
 
 The pipeline classifies the question type, extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs a type-specific prompt, and returns a clean answer.
 
 With no LLM configured on a local server, `ask_memory` answers through the default remote's QA when one is configured, and otherwise returns an error with setup instructions — never unsynthesized facts.
+
+### Metadata filters
+
+Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. `recall_memory`, `ask_memory`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
+
+- Each key's value is one string, or a list of strings of which any may match. On the command line, repeat `--meta` with the same key for "any of".
+- Different keys must all match. A fact that lacks a key does not match it.
+- Keys you leave out don't constrain anything, so `{"branch": "dev"}` reads every thread on that branch.
+
+The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow.
 
 Auto-broaden also applies: a question that returns zero facts under the auto-default project triggers a second pipeline run against all projects, with the broaden note prepended to the answer.
 

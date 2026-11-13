@@ -34,11 +34,16 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		&mcp.Tool{
 			Name:        "recall_memory",
 			Annotations: annReadOnly,
-			Description: "Use when you need raw facts from past conversations — e.g., scanning recent entries, finding specific decisions, or building context for a task. Returns timestamped facts ranked by relevance.\n\nArgs:\n    query: Natural language search query\n    max_facts: Maximum facts to return (default: all matching)\n    token_budget: Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)\n    max_fact_tokens: Maximum tokens per individual fact before truncation (default: 500). Increase if you need full content of long entries.\n    caller_user: Filter results to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter results to facts stored by this agent (e.g. \"claude-code\")",
+			Description: "Use when you need raw facts from past conversations — e.g., scanning recent entries, finding specific decisions, or building context for a task. Returns timestamped facts ranked by relevance.\n\nArgs:\n    query: Natural language search query\n    max_facts: Maximum facts to return (default: all matching)\n    token_budget: Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)\n    max_fact_tokens: Maximum tokens per individual fact before truncation (default: 500). Increase if you need full content of long entries.\n    caller_user: Filter results to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter results to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only include facts whose metadata matches, e.g. {\"branch\": \"dev\"} or {\"thread\": [\"t1\", \"t2\"]}",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input RecallInput) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			scope.Project = input.Project
+			meta, err := ParseMetaFilter(input.Metadata)
+			if err != nil {
+				return nil, nil, err
+			}
+			scope.Meta = meta
 			if err := checkPermission(&scope, permissions.PermRead); err != nil {
 				return nil, nil, err
 			}
@@ -131,11 +136,16 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		&mcp.Tool{
 			Name:        "ask_memory",
 			Annotations: annReadOnly,
-			Description: "Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over recall_memory for most questions.\n\nArgs:\n    question: Natural language question about past conversations or stored information\n    caller_user: Filter context to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter context to facts stored by this agent (e.g. \"claude-code\")",
+			Description: "Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over recall_memory for most questions.\n\nArgs:\n    question: Natural language question about past conversations or stored information\n    caller_user: Filter context to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter context to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only draw the answer from facts whose metadata matches, e.g. {\"branch\": \"dev\"}",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input AskInput) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			scope.Project = input.Project
+			meta, err := ParseMetaFilter(input.Metadata)
+			if err != nil {
+				return nil, nil, err
+			}
+			scope.Meta = meta
 			if err := checkPermission(&scope, permissions.PermRead); err != nil {
 				return nil, nil, err
 			}

@@ -295,6 +295,12 @@ type AskOptions struct {
 	// The last non-empty entry is the name the asker is shown under, so
 	// callers list the account after the stamp.
 	Asker []string
+
+	// Meta restricts the facts the answer is drawn from to those whose
+	// metadata matches it (nil = no restriction). Unlike a FactFilter it is
+	// applied inside retrieval, so a narrow filter still gets a full set of
+	// matching candidates rather than whatever survives of the global top-N.
+	Meta types.MetaFilter
 }
 
 // Ask answers a question grounded in memory.
@@ -316,12 +322,14 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	now := time.Now()
 	explicitMaxFacts := false
 	var asker []string
+	var meta types.MetaFilter
 	if len(opts) > 0 {
 		if !opts[0].Now.IsZero() {
 			now = opts[0].Now
 		}
 		explicitMaxFacts = opts[0].MaxFactsExplicit
 		asker = opts[0].Asker
+		meta = opts[0].Meta
 	}
 
 	questionType := ClassifyQuestion(question)
@@ -344,6 +352,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// so substantive facts rank into the top-N. nil when the kill switch is
 	// set; benchmark callers (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = buildDownweight(questionType)
+	timeFilter.Meta = meta
 
 	t0 := time.Now()
 	var recallResult types.RecallResult
@@ -357,7 +366,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	if len(recallResult.Facts) == 0 {
 		var err2 error
-		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight})
+		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta})
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
 			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
@@ -379,6 +388,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	normPrompt := normalizeForPromptMatch(question)
 	keep := func(f types.Fact) bool {
 		if filter != nil && !filter(f) {
+			return false
+		}
+		// Recall already applied meta; this covers the self-question
+		// sample, which is drawn by author rather than through Recall.
+		if !meta.IsZero() && !meta.Matches(f.Metadata) {
 			return false
 		}
 		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
