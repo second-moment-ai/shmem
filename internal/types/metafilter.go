@@ -59,6 +59,10 @@ func (m MetaFilter) Matches(meta map[string]string) bool {
 // arguments, that holds exactly when Matches would. Keys come out sorted so
 // the statement text is stable. Call Validate first: the key is placed in a
 // quoted JSON path, which a quote or backslash would break.
+//
+// The column is guarded with json_valid: json_extract raises an error on
+// malformed JSON (an empty string included), which would fail the whole
+// statement, so such rows simply don't match.
 func (m MetaFilter) SQL(col string) (string, []any) {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -70,7 +74,7 @@ func (m MetaFilter) SQL(col string) (string, []any) {
 	for _, k := range keys {
 		vs := m[k]
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(vs)), ",")
-		parts = append(parts, fmt.Sprintf("json_extract(%s, ?) IN (%s)", col, ph))
+		parts = append(parts, fmt.Sprintf("json_extract(CASE WHEN json_valid(%s) THEN %s END, ?) IN (%s)", col, col, ph))
 		args = append(args, `$."`+k+`"`)
 		for _, v := range vs {
 			args = append(args, v)

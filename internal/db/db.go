@@ -712,9 +712,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 	}
 
-	// Fallback: if no results but store has facts, try keyword scoring
+	// Fallback: if no results but store has facts, try keyword scoring.
+	// With a metadata filter only the matching facts are candidates, so
+	// score just those: scoring the whole store in Go costs seconds at tens
+	// of thousands of facts, and the exact filter below would discard all
+	// but the matching ones anyway.
 	if len(allResults) == 0 && storeLen > 0 {
-		allFacts, err := db.Store.All()
+		allFacts, err := db.Store.AllMatchingMeta(window.Meta)
 		if err == nil {
 			for _, f := range allFacts {
 				score := llm.ScoreRelevanceSimple(query, f.Content)

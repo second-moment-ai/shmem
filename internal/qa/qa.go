@@ -390,8 +390,8 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		if filter != nil && !filter(f) {
 			return false
 		}
-		// Recall already applied meta; this covers the self-question
-		// sample, which is drawn by author rather than through Recall.
+		// Recall and the self-question author sample both apply meta
+		// before their cuts; this is the exact recheck.
 		if !meta.IsZero() && !meta.Matches(f.Metadata) {
 			return false
 		}
@@ -562,6 +562,7 @@ func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions
 		Since:   opts.Since,
 		Before:  opts.Before,
 		N:       n * askerOversample,
+		Meta:    opts.Meta,
 	}
 	candidates, err := s.SampleByAuthor(q)
 	if err == nil && len(candidates) == 0 && (!q.Since.IsZero() || !q.Before.IsZero()) {

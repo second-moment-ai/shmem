@@ -152,3 +152,61 @@ func TestNearestVectors_MetaFilter(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+// A row whose metadata isn't valid JSON (an empty string, say) must not fail
+// a filtered read: json_extract raises on it, so the filter guards it.
+func TestMetaFilter_MalformedMetadataRowsDontMatch(t *testing.T) {
+	s, _ := seedMetaStore(t)
+	for i, raw := range []string{"", "not json"} {
+		if _, err := s.db.Exec(`INSERT INTO facts (id, content, source, timestamp, metadata) VALUES (?, 'deploy broken row', 'llm', '2026-03-01T00:00:00Z', ?)`,
+			fmt.Sprintf("bad-%d", i), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := TimeWindow{Meta: types.MetaFilter{"branch": {"dev"}}}
+	hits, err := s.KeywordSearchIn(`"deploy"`, 5, w)
+	if err != nil {
+		t.Fatalf("KeywordSearchIn: %v", err)
+	}
+	if len(hits) != 2 {
+		t.Errorf("got %d hits, want the 2 dev facts", len(hits))
+	}
+	if _, err := s.RecentIDs(w, 5); err != nil {
+		t.Errorf("RecentIDs: %v", err)
+	}
+	if _, err := s.MatchingMeta([]types.FactID{"bad-0", "bad-1", "dev-t1"}, w.Meta); err != nil {
+		t.Errorf("MatchingMeta: %v", err)
+	}
+}
+
+// The author sample applies the filter before spreading, so a thread of a
+// few facts inside a long history still fills the sample.
+func TestSampleByAuthor_MetaFilter(t *testing.T) {
+	s := openTestStore(t)
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 400; i++ {
+		if err := s.Add(types.Fact{ID: types.FactID(fmt.Sprintf("f-%03d", i)), Content: "note", Source: types.SourceUser,
+			Timestamp: base.Add(time.Duration(i) * time.Minute), CallerUser: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		if err := s.Add(types.Fact{ID: types.FactID(fmt.Sprintf("t-%d", i)), Content: "thread note", Source: types.SourceUser,
+			Timestamp: base.Add(time.Duration(i*100+50) * time.Minute), CallerUser: "alice",
+			Metadata: map[string]string{"thread": "t1"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.SampleByAuthor(AuthorSample{Users: []string{"alice"}, N: 10, Meta: types.MetaFilter{"thread": {"t1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d facts, want the 3 in thread t1", len(got))
+	}
+	for _, f := range got {
+		if f.Metadata["thread"] != "t1" {
+			t.Errorf("sampled %s outside the thread", f.ID)
+		}
+	}
+}

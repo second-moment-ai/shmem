@@ -631,9 +631,15 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		if err != nil {
 			return nil, err
 		}
+		var match map[types.FactID]bool
+		if !w.Meta.IsZero() {
+			if match, err = s.metaIDSet(w.Meta); err != nil {
+				return nil, err
+			}
+		}
 		var out []types.FactID
 		for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
-			if w.Contains(all[i].ts) {
+			if w.Contains(all[i].ts) && (match == nil || match[all[i].id]) {
 				out = append(out, all[i].id)
 			}
 		}
@@ -712,6 +718,26 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 		return nil, fmt.Errorf("neighbors: %w", err)
 	}
 	return scanIDs(rows)
+}
+
+// metaIDSet returns the ids of every fact whose metadata matches m.
+func (s *FactStore) metaIDSet(m types.MetaFilter) (map[types.FactID]bool, error) {
+	cond, args := m.SQL("metadata")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT id FROM facts WHERE `+cond, args...)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	ids, err := scanIDs(rows)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	out := make(map[types.FactID]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
 }
 
 // MatchingMeta returns which of ids are facts whose metadata matches m.
@@ -1857,6 +1883,28 @@ func (s *FactStore) All() ([]types.Fact, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query all facts: %w", err)
+	}
+	defer rows.Close()
+
+	return scanFacts(rows)
+}
+
+// AllMatchingMeta returns the facts whose metadata matches m, in the same
+// order as All. It is All for a filtered read: the cost is the size of the
+// matching set, not the store.
+func (s *FactStore) AllMatchingMeta(m types.MetaFilter) ([]types.Fact, error) {
+	if m.IsZero() {
+		return s.All()
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	cond, args := m.SQL("metadata")
+	rows, err := s.db.Query(
+		`SELECT `+factColumns+` FROM facts WHERE `+cond+` ORDER BY created_at, timestamp`, args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query facts matching metadata: %w", err)
 	}
 	defer rows.Close()
 
