@@ -284,7 +284,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "members_of_group",
 			Annotations: annReadOnly,
-			Description: "Use on multi-user servers to see who else is in a group you own or belong to.\n\nArgs:\n    group: Full group name (owner/name)\n    names: Return JSON with each person's display name: {\"group\", \"members\": [{\"account\", \"name\"}], \"pending\": [...]}; name is omitted when unknown",
+			Description: "Use on multi-user servers to see who else is in a group you own or belong to.\n\nArgs:\n    group: Full group name (owner/name)\n    names: Return JSON with each person's display name: {\"group\", \"members\": [{\"account\", \"name\"}], \"pending\": [{\"account\"}]}; name is omitted when unknown, and invitees who have not joined are never named",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Group string `json:"group" jsonschema:"Full group name (owner/name)"`

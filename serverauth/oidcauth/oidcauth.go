@@ -365,18 +365,31 @@ type emailClaims struct {
 	Email         string    `json:"email"`
 	EmailVerified *flexBool `json:"email_verified"`
 	// The standard profile claims, for the account's display name.
-	Name       string `json:"name"`
-	GivenName  string `json:"given_name"`
-	FamilyName string `json:"family_name"`
+	Name       looseString `json:"name"`
+	GivenName  looseString `json:"given_name"`
+	FamilyName looseString `json:"family_name"`
+}
+
+// looseString decodes a JSON string and ignores any other shape: a
+// provider that sends a profile claim as an object or array must not
+// fail the claim set, since a name is never required to sign in.
+type looseString string
+
+func (s *looseString) UnmarshalJSON(data []byte) error {
+	var v string
+	if json.Unmarshal(data, &v) == nil {
+		*s = looseString(v)
+	}
+	return nil
 }
 
 // displayName is the person's name from the profile claims: name, else
 // given and family names joined. Empty when the provider sent none.
 func (c emailClaims) displayName() string {
-	if n := strings.TrimSpace(c.Name); n != "" {
+	if n := strings.TrimSpace(string(c.Name)); n != "" {
 		return n
 	}
-	return strings.TrimSpace(strings.TrimSpace(c.GivenName) + " " + strings.TrimSpace(c.FamilyName))
+	return strings.TrimSpace(strings.TrimSpace(string(c.GivenName)) + " " + strings.TrimSpace(string(c.FamilyName)))
 }
 
 // flexBool decodes a JSON boolean, or a string "true"/"false": some

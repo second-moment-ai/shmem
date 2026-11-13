@@ -279,23 +279,40 @@ func shownNames(seen, isAsker map[string]bool, askerName string, names func(stri
 		}
 		accounts[p] = true
 	}
-	byName := make(map[string][]string)
+	list := make([]string, 0, len(accounts))
 	for a := range accounts {
+		list = append(list, a)
+	}
+	return ShownNames(list, names)
+}
+
+// ShownNames is how each of accounts is named alongside the others: by
+// display name, with the account added as "name <account>" whenever the
+// name could be mistaken for someone else's, because another of accounts
+// shows the same name or has it as its account. An account with no name
+// is shown as itself. Names are chosen by their owners, so this is what
+// stops one person passing as another.
+func ShownNames(accounts []string, names func(string) string) map[string]string {
+	if names == nil {
+		return nil
+	}
+	byShown := make(map[string][]string)
+	named := make(map[string]string)
+	for _, a := range accounts {
+		shown := a
 		if n := names(a); n != "" {
-			byName[n] = append(byName[n], a)
+			named[a], shown = n, n
 		}
+		byShown[shown] = append(byShown[shown], a)
 	}
-	shown := make(map[string]string)
-	for n, as := range byName {
-		for _, a := range as {
-			if len(as) > 1 {
-				shown[a] = n + " <" + a + ">"
-			} else {
-				shown[a] = n
-			}
+	out := make(map[string]string, len(named))
+	for a, n := range named {
+		if len(byShown[n]) > 1 {
+			n += " <" + a + ">"
 		}
+		out[a] = n
 	}
-	return shown
+	return out
 }
 
 // name is how a person's own lines are prefixed.

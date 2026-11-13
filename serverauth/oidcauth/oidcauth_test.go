@@ -464,6 +464,13 @@ func TestVerify_SetsDisplayName(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
+	// A profile claim of another shape is ignored, never a refusal.
+	if _, err := v.Verify(ctx, idp.Token(t, map[string]any{
+		"sub": "user_4", "aud": testAud, "email": "di@example.com", "email_verified": true,
+		"name": map[string]any{"formatted": "Di"}, "given_name": []string{"Di"},
+	})); err != nil {
+		t.Fatalf("non-string name claims refused sign-in: %v", err)
+	}
 	want := map[string]string{"acct:alice@example.com": "Alice Ng", "acct:bob@example.com": "Bob Ito"}
 	if len(accts.names) != len(want) {
 		t.Errorf("names = %v, want %v (no name claim sets nothing)", accts.names, want)

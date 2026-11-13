@@ -97,7 +97,7 @@ var SelfTools = map[string]bool{
 	"project_info": true, "list_projects": true, "list_shared_projects": true,
 	"create_project": true, "rename_project": true, "delete_project": true,
 	"create_group": true, "delete_group": true, "list_groups": true,
-	"invite_to_group": true, "accept_invitation": true, "members_of_group": true,
+	"invite_to_group": true, "accept_invitation": true, "members_of_group": true, "people": true,
 	"share_project": true, "unshare_project": true,
 }
 

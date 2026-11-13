@@ -39,17 +39,6 @@ func namesFor(scope RequestScope) func(account string) string {
 	return func(account string) string { return people[account] }
 }
 
-// shownName is how a person is named in tool output: their display name
-// when one is known, else their account.
-func shownName(names func(string) string, account string) string {
-	if names != nil {
-		if n := names(account); n != "" {
-			return n
-		}
-	}
-	return account
-}
-
 // Person is one entry of the people tool's answer.
 type Person struct {
 	Account string `json:"account"`
@@ -58,36 +47,43 @@ type Person struct {
 
 // peopleVisibleTo lists the accounts user can already see through
 // members_of_group: themselves, and the members and pending invitees of
-// every group they own or belong to. It discloses nobody else.
-func peopleVisibleTo(user string) ([]string, error) {
+// every group they own or belong to. It discloses nobody else. confirmed
+// reports which of them have joined a group with user, or are user: only
+// those are named, because an owner can invite any account, and an
+// invitation must not reveal the name of someone who never accepted.
+func peopleVisibleTo(user string) (accounts []string, confirmed map[string]bool, err error) {
 	owned, member, _, err := permissions.ListGroupsForUser(serverRoot, user)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	confirmed = map[string]bool{user: true}
 	seen := map[string]bool{user: true}
 	for _, g := range append(owned, member...) {
 		members, pending, err := permissions.GetGroupMembers(serverRoot, user, g)
 		if err != nil {
 			continue // left or deleted between the two reads
 		}
-		for _, a := range append(members, pending...) {
+		for _, a := range members {
+			confirmed[a], seen[a] = true, true
+		}
+		for _, a := range pending {
 			seen[a] = true
 		}
 	}
-	out := make([]string, 0, len(seen))
 	for a := range seen {
-		out = append(out, a)
+		accounts = append(accounts, a)
 	}
-	sort.Strings(out)
-	return out, nil
+	sort.Strings(accounts)
+	return accounts, confirmed, nil
 }
 
-// people pairs each account with its display name, when one is known.
-func people(names func(string) string, accounts []string) []Person {
+// people pairs each account with its display name, when one is known
+// and named(account) allows it.
+func people(names func(string) string, accounts []string, named func(string) bool) []Person {
 	out := make([]Person, 0, len(accounts))
 	for _, a := range accounts {
 		p := Person{Account: a}
-		if names != nil {
+		if names != nil && named(a) {
 			p.Name = names(a)
 		}
 		out = append(out, p)
@@ -105,13 +101,16 @@ func jsonResult(v any) (*mcp.CallToolResult, any, error) {
 }
 
 // namedRoster is members_of_group's answer when asked for names.
+// Pending invitees are listed without names: see peopleVisibleTo.
 func namedRoster(scope RequestScope, group string, members, pending []string) (*mcp.CallToolResult, any, error) {
 	names := namesFor(scope)
+	always := func(string) bool { return true }
+	never := func(string) bool { return false }
 	return jsonResult(struct {
 		Group   string   `json:"group"`
 		Members []Person `json:"members"`
 		Pending []Person `json:"pending"`
-	}{group, people(names, members), people(names, pending)})
+	}{group, people(names, members, always), people(names, pending, never)})
 }
 
 // registerPeopleTool adds people, which a local server's sync uses to
@@ -121,20 +120,20 @@ func registerPeopleTool(server *mcp.Server) {
 		&mcp.Tool{
 			Name:        "people",
 			Annotations: annReadOnly,
-			Description: "Use on multi-user servers to look up the display names of you and the people in your groups. Returns JSON: {\"people\": [{\"account\", \"name\"}]}; name is omitted when unknown.",
+			Description: "Use on multi-user servers to look up the display names of you and the people in your groups. Returns JSON: {\"people\": [{\"account\", \"name\"}]}; name is omitted when unknown, and for invitees who have not joined.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("requires authenticated access")
 			}
-			accounts, err := peopleVisibleTo(scope.User)
+			accounts, confirmed, err := peopleVisibleTo(scope.User)
 			if err != nil {
 				return nil, nil, err
 			}
 			return jsonResult(struct {
 				People []Person `json:"people"`
-			}{people(namesFor(scope), accounts)})
+			}{people(namesFor(scope), accounts, func(a string) bool { return confirmed[a] })})
 		},
 	)
 }

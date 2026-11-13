@@ -69,7 +69,16 @@ func TestPeopleToolNamesGroupmatesOnly(t *testing.T) {
 	}
 	want := []Person{{"a@app.example", "Ann Lee"}, {"b@app.example", "Bo Ito"}}
 	if roster.Group != "a@app.example/crew" || len(roster.Members) != 2 || roster.Members[0] != want[0] || roster.Members[1] != want[1] ||
-		len(roster.Pending) != 1 || roster.Pending[0] != (Person{"c@app.example", "Cy Wu"}) {
-		t.Errorf("named roster = %+v", roster)
+		len(roster.Pending) != 1 || roster.Pending[0] != (Person{Account: "c@app.example"}) {
+		t.Errorf("named roster = %+v (an invitee who hasn't joined is never named)", roster)
+	}
+
+	// Inviting an account doesn't reveal its name to the owner.
+	got, err = a.People(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, listed := got["c@app.example"]; listed || got["b@app.example"] != "Bo Ito" {
+		t.Errorf("a's people = %v, want Bo named and the invitee c unnamed", got)
 	}
 }
