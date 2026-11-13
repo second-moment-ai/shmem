@@ -438,22 +438,7 @@ func span(first, last, t time.Time) (time.Time, time.Time) {
 
 // Machine is the machine a pulled memory was written on, from the
 // author stamp it carries (user@host), or "" when it doesn't say.
-func Machine(f types.Fact) string {
-	stamp := f.Metadata[store.AuthorStampKey]
-	if stamp == "" {
-		stamp = f.CallerUser
-	}
-	i := strings.LastIndexByte(stamp, '@')
-	if i < 0 || i == len(stamp)-1 {
-		return ""
-	}
-	host := stamp[i+1:]
-	// An email's domain is not a machine.
-	if strings.Contains(host, ".") {
-		return ""
-	}
-	return host
-}
+func Machine(f types.Fact) string { return f.Machine() }
 
 // ThisMachine is this machine's name as its author stamp gives it.
 func ThisMachine() string {
