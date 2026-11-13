@@ -35,7 +35,7 @@ curl -X PUT https://acme.shmem.secondmoment.ai/v1/embedded/users/u_8271 \
 
 `{id}` is your own ID for the user: 1–64 characters of letters, digits, `.`, `_` and `-`. The call is idempotent. It answers `201` when it creates the user and `200` when the user already exists, so you can make it at the start of every session if that's simpler than tracking who you've provisioned.
 
-The account is `<id>@<your domain>`, on a domain chosen when we set you up (your own, if you ask for one). It is the user's identity: invitations address it, and it never changes. A user ID that isn't lowercase letters, digits, `.`, `_` and `-` gets a hashed local part instead, so keep IDs lowercase if you want readable accounts. Nobody can sign in with an account, and shmem never sends it mail.
+The account is `<id>@<your account domain>`, on a domain we assign when we set you up. It is the user's identity: invitations address it, and it never changes. A user ID that isn't lowercase letters, digits, `.`, `_` and `-` gets a hashed local part instead, so keep IDs lowercase if you want readable accounts. Nobody can sign in with an account, and shmem never sends it mail.
 
 The name is optional and is how people are shown: agents see "Dana Ruiz" when they recall a teammate's memories or answer questions about them, rather than the account. It can change: send a new one on any later call. Without a name, people are shown by account.
 
