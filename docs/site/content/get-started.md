@@ -541,7 +541,7 @@ Hooks capture entire conversations, which may include API keys, passwords, or ot
 
 Credentials are the most important use, but not the only one — `.shmemignore` is also how you keep repetitive noise out of the store in the first place. See [capture hygiene](#capture-hygiene) below.
 
-**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init.
+**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init. The same credential rules are also built into shmem and run after your own rules on every capture and every share, so a missing, older, or edited file never loses them, and new patterns arrive with upgrades.
 
 Regenerate or audit at any time:
 
@@ -556,10 +556,11 @@ shmem ignore defaults > ~/.shmem/projects/my-project/.shmemignore
 shmem ignore install --force
 ```
 
-**Locations** (both loaded and merged, per-tag rules first):
+**Locations** (loaded and merged in this order):
 
 - Per-project: `~/.shmem/projects/<tag>/.shmemignore`
 - Global: `~/.shmem/.shmemignore`
+- The built-in credential rules, always
 
 **Format** — three rule types, inspired by sed:
 
