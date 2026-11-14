@@ -541,19 +541,16 @@ Hooks capture entire conversations, which may include API keys, passwords, or ot
 
 Credentials are the most important use, but not the only one — `.shmemignore` is also how you keep repetitive noise out of the store in the first place. See [capture hygiene](#capture-hygiene) below.
 
-**Default rules ship on first install.** `shmem install` (and `shmem init`) writes a `~/.shmem/.shmemignore` with substitution patterns for common credential shapes: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. Edit the file freely — shmem won't overwrite your customizations on re-init. The same credential rules are also built into shmem and run after your own rules on every capture and every share, so a missing, older, or edited file never loses them, and new patterns arrive with upgrades.
+**Credential filters are built in.** shmem redacts common credential shapes on every capture and every share, whatever your files say: Anthropic, OpenAI (modern + classic), OpenRouter, Google/Gemini, AWS access key IDs (long-term and temporary), GitHub tokens (classic and fine-grained), Slack tokens, private key blocks (PEM, OpenSSH, PGP), shmem bearer tokens, and a fallback for other providers' `sk-<label>-<token>` keys. New patterns arrive with upgrades. `~/.shmem/.shmemignore` is for rules of your own; `shmem install` writes it empty, ready to edit, and replaces an untouched copy of the defaults older versions wrote.
 
-Regenerate or audit at any time:
+**Signed in, your rules belong to your account.** Each sync uploads your `.shmemignore` files when you've edited them and downloads edits made on your other machines, so a rule added anywhere filters what you share, what your connectors save, and what every machine captures. Edit the files directly. If two machines change a file between syncs, shmem keeps the rules from both and says so.
 
 ```bash
-# Print the default rules to stdout (for review or piping)
+# Sync, then show the rules that apply and where they come from
+shmem ignore
+
+# Print the built-in credential rules
 shmem ignore defaults
-
-# Seed a per-project ignore (these merge with the global rules)
-shmem ignore defaults > ~/.shmem/projects/my-project/.shmemignore
-
-# Restore the global ignore to factory defaults (refuses without --force)
-shmem ignore install --force
 ```
 
 **Locations** (loaded and merged in this order):

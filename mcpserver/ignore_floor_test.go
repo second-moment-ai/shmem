@@ -113,3 +113,31 @@ func TestServerWriteUsesAccountRulesAndBuiltin(t *testing.T) {
 		}
 	}
 }
+
+// Rule files set on the account through the tools filter its shares.
+func TestAccountIgnoreRulesFilterShares(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	scope := RequestScope{Root: alice.Root(), User: "alice"}
+	if _, err := SetIgnoreRules(scope, "", "s/CODENAME-[A-Z]+/[CODENAME]/g\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := GetIgnoreRules(scope)
+	if err != nil || len(doc.Files) != 1 || doc.Files[0].Tag != "" {
+		t.Fatalf("get: %+v %v", doc, err)
+	}
+	if _, err := SetIgnoreRules(scope, "", "OTHER\n", ""); err == nil {
+		t.Error("a write with a stale version should fail")
+	}
+	if _, err := SetIgnoreRules(RequestScope{}, "", "X\n", ""); err == nil {
+		t.Error("a write without an account should fail")
+	}
+
+	id := insertRaw(t, alice, "launch CODENAME-FALCON next week", "")
+	res, err := alice.Pub.Share([]string{string(id)}, "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sharedContent(t, alice, res.FactIDs); strings.Contains(got, "FALCON") {
+		t.Errorf("account rule didn't filter the share: %q", got)
+	}
+}

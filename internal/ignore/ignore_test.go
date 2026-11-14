@@ -399,8 +399,8 @@ func TestEnsureGlobalDefault_CreatesWhenMissing(t *testing.T) {
 		t.Errorf("path = %q, want %s/.shmemignore", path, root)
 	}
 	body, _ := os.ReadFile(path)
-	if !strings.Contains(string(body), "REDACTED-ANTHROPIC") {
-		t.Error("default body should mention REDACTED-ANTHROPIC marker")
+	if string(body) != StubRules {
+		t.Errorf("a fresh file should be the stub, got %q", body)
 	}
 	info, _ := os.Stat(path)
 	if perm := info.Mode().Perm(); perm != 0600 {
@@ -570,5 +570,68 @@ func TestDefaultGlobalRules_PrivateKeyDropRuleOrder(t *testing.T) {
 	}
 	if out, err := below.Apply(key); err != nil || out != "[REDACTED-PRIVATE-KEY]" {
 		t.Errorf("below the defaults the key is redacted, not dropped: out=%q err=%v", out, err)
+	}
+}
+
+// An untouched copy of a shipped default holds nothing of the user's, so
+// it's replaced with the stub; the built-in rules cover it.
+func TestEnsureGlobalDefault_ReplacesShippedDefault(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	if err := os.WriteFile(root+"/.shmemignore", []byte(DefaultGlobalRules), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := EnsureGlobalDefault(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(root + "/.shmemignore")
+	if string(got) != StubRules {
+		t.Errorf("shipped default should become the stub, got %q", got)
+	}
+}
+
+func TestShippedDefaultsIncludesCurrent(t *testing.T) {
+	if !IsShippedDefault(DefaultGlobalRules) {
+		t.Fatal("DefaultGlobalRules changed: add sha256(Effective(DefaultGlobalRules)) to shippedDefaults so untouched copies are still recognized")
+	}
+	if IsShippedDefault(DefaultGlobalRules + "\nMY_RULE\n") {
+		t.Error("a default plus a rule of the user's is not a shipped default")
+	}
+}
+
+func TestWriteRuleFileVersionsAndConflicts(t *testing.T) {
+	root := t.TempDir()
+	v1, err := WriteRuleFile(root, "billing", "CLIENT-[0-9]+\n", "")
+	if err != nil || v1 == "" {
+		t.Fatalf("create: %q %v", v1, err)
+	}
+	if _, err := WriteRuleFile(root, "billing", "OTHER\n", ""); !errors.Is(err, ErrRuleFileConflict) {
+		t.Errorf("stale version should conflict, got %v", err)
+	}
+	if _, err := WriteRuleFile(root, "billing", "s/broken(/x/g\n", v1); err == nil {
+		t.Error("a rule that doesn't parse should be rejected")
+	}
+	if _, err := WriteRuleFile(root, "../escape", "X\n", ""); err == nil {
+		t.Error("a path-like tag should be rejected")
+	}
+	files, err := ReadRuleFiles(root)
+	if err != nil || len(files) != 1 || files[0].Tag != "billing" || files[0].Version != v1 {
+		t.Fatalf("read: %+v %v", files, err)
+	}
+	if v, err := WriteRuleFile(root, "billing", "", v1); err != nil || v != "" {
+		t.Fatalf("blank content should remove the file: %q %v", v, err)
+	}
+	if files, _ := ReadRuleFiles(root); len(files) != 0 {
+		t.Errorf("file should be gone, got %+v", files)
+	}
+}
+
+func TestMergeRuleFilesKeepsBothSides(t *testing.T) {
+	got := MergeRuleFiles("# mine\nA\nB\n", "B\nC\n")
+	if Effective(got) != "A\nB\nC" {
+		t.Errorf("merge = %q", got)
+	}
+	if MergeRuleFiles("A\n", DefaultGlobalRules) != "A\n" {
+		t.Error("an untouched default on the other side adds nothing")
 	}
 }
