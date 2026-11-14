@@ -7,9 +7,11 @@ import (
 	"testing"
 )
 
-// A custom SHMEM_ROOT set only for install reaches every agent: hooks carry
-// --root and MCP entries carry SHMEM_ROOT, so captures and the memory tools
-// use the root install set up rather than ~/.shmem.
+// A custom SHMEM_ROOT set only for install reaches every agent: hooks and
+// MCP entries both carry --root, so captures and the memory tools use the
+// root install set up rather than ~/.shmem. No MCP entry sets SHMEM_ROOT in
+// its env, which agents apply over a session's own root while hooks defer
+// to it.
 func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 	root, claudeDir, _ := installSandbox(t)
 	codexDir, _ := codexHomeDir()
@@ -45,8 +47,14 @@ func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 		filepath.Join(geminiConfigDir(), "settings.json"),
 		filepath.Join(openCodeConfigDir(), "opencode.json"),
 	} {
-		if s := read(path); !strings.Contains(s, "SHMEM_ROOT") || !strings.Contains(s, root) {
-			t.Errorf("%s: MCP entry should set SHMEM_ROOT=%s:\n%s", path, root, s)
+		s := read(path)
+		if !strings.Contains(s, "--root") || !strings.Contains(s, root) {
+			t.Errorf("%s: MCP entry should pass --root %s:\n%s", path, root, s)
+		}
+		// Codex's env_vars may name SHMEM_ROOT: that forwards the session's
+		// own value, which is what's wanted. Setting it to a value is not.
+		if strings.Contains(s, `"SHMEM_ROOT":`) || strings.Contains(s, "SHMEM_ROOT =") {
+			t.Errorf("%s: MCP entry sets SHMEM_ROOT, which overrides a session's root:\n%s", path, s)
 		}
 	}
 }

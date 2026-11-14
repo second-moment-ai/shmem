@@ -43,16 +43,16 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 	if callerUser == "" {
 		callerUser = currentUser() + "@" + shortHostname()
 	}
-	env := withRootEnv(map[string]any{
+	env := map[string]any{
 		"SHMEM_CALLER_AGENT": "opencode",
-	})
+	}
 	if callerUser != "" {
 		env["SHMEM_CALLER_USER"] = callerUser
 	}
 
 	mcp["shmem"] = map[string]any{
 		"type":        "local",
-		"command":     []string{shmemMCP},
+		"command":     append([]string{shmemMCP}, mcpRootArgs()...),
 		"enabled":     true,
 		"environment": env,
 	}

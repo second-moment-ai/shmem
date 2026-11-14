@@ -116,3 +116,28 @@ func TestLoadEnvFile_MalformedLine(t *testing.T) {
 		t.Error("expected error for malformed line")
 	}
 }
+
+// --root is install's default; a SHMEM_ROOT set for the session wins.
+// Hooks and shmem-mcp both go through this, so they never split.
+func TestApplyRootFlag(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		args []string
+		want string
+	}{
+		{"", []string{"--caller-agent", "x", "--root", "/a b"}, "/a b"},
+		{"", []string{"--root=/c"}, "/c"},
+		{"", []string{"-root", "/e"}, "/e"},
+		{"", []string{"-root=/f"}, "/f"},
+		{"", []string{"--rooted", "/g"}, ""},
+		{"", []string{"--transport", "stdio"}, ""},
+		{"", []string{"--", "--root", "/d"}, ""},
+		{"/session", []string{"--root", "/pinned"}, "/session"},
+	} {
+		t.Setenv("SHMEM_ROOT", c.env)
+		ApplyRootFlag(c.args)
+		if got := os.Getenv("SHMEM_ROOT"); got != c.want {
+			t.Errorf("SHMEM_ROOT=%q %v: SHMEM_ROOT = %q, want %q", c.env, c.args, got, c.want)
+		}
+	}
+}
