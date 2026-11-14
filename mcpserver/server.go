@@ -853,7 +853,15 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 	}
 
 	projectTag := ResolveProjectTagScoped(scope)
-	matcher := captureFilters(scope, projectTag)
+	matchers := map[string]*ignore.Matcher{}
+	filtersFor := func(project string) *ignore.Matcher {
+		m, ok := matchers[project]
+		if !ok {
+			m = captureFilters(scope, project)
+			matchers[project] = m
+		}
+		return m
+	}
 
 	var queued bool
 	err := withWriteLockScoped(scope, func() error {
@@ -878,14 +886,12 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 				out.Skipped++
 				continue
 			}
-			if matcher != nil {
-				filtered, fErr := matcher.Apply(content)
-				if fErr != nil || strings.TrimSpace(filtered) == "" {
-					out.Skipped++
-					continue
-				}
-				content = filtered
+			filtered, fErr := filtersFor(firstNonEmpty(in.Project, projectTag)).Apply(content)
+			if fErr != nil || strings.TrimSpace(filtered) == "" {
+				out.Skipped++
+				continue
 			}
+			content = filtered
 
 			// Idempotency: existing dedup_key wins. The whole point
 			// of the migration retry story rides on this branch.

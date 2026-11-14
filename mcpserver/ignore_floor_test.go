@@ -114,6 +114,24 @@ func TestServerWriteUsesAccountRulesAndBuiltin(t *testing.T) {
 	}
 }
 
+// A batch write filters each fact by the rules of the project it lands
+// in, not only the scope's.
+func TestServerBatchFiltersPerDestinationProject(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	mkTestProject(t, alice.Root(), "billing")
+	if err := os.WriteFile(filepath.Join(alice.Root(), "projects", "billing", ".shmemignore"), []byte("s/CLIENT-[0-9]+/[CLIENT]/g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scope := RequestScope{Root: alice.Root(), User: "alice"}
+	if _, err := AddMemoryBatch(newTestLLM(), scope, []BatchAddFact{{Content: "CLIENT-9 renewal", Project: "billing"}}, types.CallerIdentity{User: "alice@laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := openRoot(t, alice).Store.All()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("want one fact: %d %v", len(all), err)
+	}
+	if strings.Contains(all[0].Content, "CLIENT-9") {
+		t.Errorf("billing's rule didn't apply: %q", all[0].Content)
 // Rule files set on the account through the tools filter its shares.
 func TestAccountIgnoreRulesFilterShares(t *testing.T) {
 	alice, _ := sharingAccounts(t)
