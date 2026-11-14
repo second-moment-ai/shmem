@@ -219,7 +219,7 @@ func runImportCodex(since time.Time, dryRun bool, targetProject string) error {
 		// Per-project tag .shmemignore.
 		matcher, err := ignore.LoadForProjectTag(shmemProject)
 		if err != nil {
-			matcher = &ignore.Matcher{}
+			matcher = ignore.Builtin() // a broken file still gets the built-in rules
 		}
 
 		var facts []types.Fact
