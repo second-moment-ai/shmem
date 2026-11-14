@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // Signed in, this machine's .shmemignore files are the account's: each
@@ -107,7 +109,21 @@ func syncIgnoreRules(ctx context.Context, force bool) (ignoreSyncReport, error) 
 	if !ok {
 		return ignoreSyncReport{Skipped: true}, nil
 	}
-	return syncIgnoreRulesWith(ctx, projects.GetShmemRoot(), r.URL, remoteIgnoreServer{}, force)
+	// The state belongs to one account on one server: signing in as
+	// another account starts over rather than reading the old account's
+	// files as edits.
+	server := r.URL
+	if account := shsync.CachedAccount(""); account != "" {
+		server += " " + account
+	}
+	return syncIgnoreRulesWith(ctx, projects.GetShmemRoot(), server, remoteIgnoreServer{}, force)
+}
+
+// ignoreUnsupported reports a server that can't keep this account's rule
+// files: an older release without the tools, or an account without a
+// root of its own.
+func ignoreUnsupported(err error) bool {
+	return isUnknownToolErr(err) || strings.Contains(err.Error(), "doesn't keep .shmemignore rules")
 }
 
 func syncIgnoreRulesWith(ctx context.Context, root, server string, srv ignoreServer, force bool) (ignoreSyncReport, error) {
@@ -134,7 +150,7 @@ func syncIgnoreRulesWith(ctx context.Context, root, server string, srv ignoreSer
 
 	remote, err := srv.Files(ctx)
 	if err != nil {
-		if isUnknownToolErr(err) {
+		if ignoreUnsupported(err) {
 			st.Unsupported, st.LocalSig, st.CheckedAt = true, sig, time.Now()
 			rep.Unsupported = true
 			return rep, saveIgnoreSyncState(root, st)

@@ -132,6 +132,9 @@ func TestServerBatchFiltersPerDestinationProject(t *testing.T) {
 	}
 	if strings.Contains(all[0].Content, "CLIENT-9") {
 		t.Errorf("billing's rule didn't apply: %q", all[0].Content)
+	}
+}
+
 // Rule files set on the account through the tools filter its shares.
 func TestAccountIgnoreRulesFilterShares(t *testing.T) {
 	alice, _ := sharingAccounts(t)
@@ -148,6 +151,9 @@ func TestAccountIgnoreRulesFilterShares(t *testing.T) {
 	}
 	if _, err := SetIgnoreRules(RequestScope{}, "", "X\n", ""); err == nil {
 		t.Error("a write without an account should fail")
+	}
+	if _, err := SetIgnoreRules(RequestScope{User: "carol"}, "", "X\n", ""); err == nil {
+		t.Error("an account without its own root shares the server's, and mustn't write its rules")
 	}
 
 	id := insertRaw(t, alice, "launch CODENAME-FALCON next week", "")

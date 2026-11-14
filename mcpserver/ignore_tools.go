@@ -16,7 +16,11 @@ import (
 // edit on any machine applies to the whole account. They aren't gated on
 // sharing: the rules also filter what the account's connectors save.
 
-var errIgnoreNeedsAccount = errors.New("the account's .shmemignore rules need a signed-in caller")
+// errIgnoreUnsupported answers callers without a root of their own: a
+// keys.json entry with no root shares the server's root with the
+// operator and every other such key, so a rule file there isn't theirs
+// to sync. Clients treat it like a server without the tools.
+var errIgnoreUnsupported = errors.New("this server doesn't keep .shmemignore rules for this account")
 
 // IgnoreRulesDoc is get_ignore_rules' result.
 type IgnoreRulesDoc struct {
@@ -25,10 +29,10 @@ type IgnoreRulesDoc struct {
 
 // GetIgnoreRules returns the account's rule files.
 func GetIgnoreRules(scope RequestScope) (IgnoreRulesDoc, error) {
-	if scope.User == "" {
-		return IgnoreRulesDoc{}, errIgnoreNeedsAccount
+	if scope.User == "" || scope.Root == "" {
+		return IgnoreRulesDoc{}, errIgnoreUnsupported
 	}
-	files, err := ignore.ReadRuleFiles(accountRoot(scope))
+	files, err := ignore.ReadRuleFiles(scope.Root)
 	if err != nil {
 		return IgnoreRulesDoc{}, err
 	}
@@ -41,14 +45,10 @@ func GetIgnoreRules(scope RequestScope) (IgnoreRulesDoc, error) {
 // SetIgnoreRules replaces one of the account's rule files; see
 // ignore.WriteRuleFile.
 func SetIgnoreRules(scope RequestScope, tag, content, version string) (string, error) {
-	if scope.User == "" {
-		return "", errIgnoreNeedsAccount
+	if scope.User == "" || scope.Root == "" {
+		return "", errIgnoreUnsupported
 	}
-	root := accountRoot(scope)
-	if root == "" {
-		return "", errIgnoreNeedsAccount
-	}
-	return ignore.WriteRuleFile(root, tag, content, version)
+	return ignore.WriteRuleFile(scope.Root, tag, content, version)
 }
 
 // registerIgnoreRulesTools wires get_ignore_rules and set_ignore_rules.

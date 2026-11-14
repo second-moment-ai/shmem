@@ -847,8 +847,8 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `project_info` | Show fact count and sharing info for one of your projects |
 | `get_share_rules` | Read your share rules as text, with a version for editing |
 | `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
-| `get_ignore_rules` | Read your account's `.shmemignore` files (global and per project), each with a version. Hosted servers only |
-| `set_ignore_rules` | Replace one of your account's `.shmemignore` files; refused if it changed since the version you read. Hosted servers only |
+| `get_ignore_rules` | Read your account's `.shmemignore` files (global and per project), each with a version. Hosted servers, for accounts with their own data root |
+| `set_ignore_rules` | Replace one of your account's `.shmemignore` files; refused if it changed since the version you read. Hosted servers, for accounts with their own data root |
 | `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
 | `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `scan_shares` and the rest) work on your account's sharing workspace on the server; with it off, `share_status`, `share_log`, `share_show`, `discard_nomination` and `unshare_facts` still do, so what was shared can be reviewed and pulled back. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
 | `set_telemetry` | Local server only. Record your answer to whether shmem may send anonymous usage statistics from this machine; your agent asks you once, after an `ask_memory` answer, and calls it only with your explicit answer. See [Telemetry](#telemetry) |

@@ -182,3 +182,40 @@ func TestIgnoreSyncSkipsServerWhenIdle(t *testing.T) {
 		t.Errorf("a local edit should sync right away, got %+v", rep)
 	}
 }
+
+// A new account on the same server starts over: this machine's rules are
+// uploaded to it, not wiped as stale.
+func TestIgnoreSyncNewAccountKeepsLocalRules(t *testing.T) {
+	a := t.TempDir()
+	writeRules(t, a, "", "MINE\n")
+	first := &fakeIgnoreServer{root: t.TempDir()}
+	if _, err := syncIgnoreRulesWith(context.Background(), a, testServer+" alice", first, true); err != nil {
+		t.Fatal(err)
+	}
+	second := &fakeIgnoreServer{root: t.TempDir()}
+	rep, err := syncIgnoreRulesWith(context.Background(), a, testServer+" bob", second, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ignore.Effective(readRules(t, a, "")); got != "MINE" || len(rep.Uploaded) != 1 {
+		t.Errorf("local rules = %q, report %+v; want them kept and uploaded", got, rep)
+	}
+}
+
+func TestIgnoreSyncAccountWithoutRoot(t *testing.T) {
+	a := t.TempDir()
+	writeRules(t, a, "", "MINE\n")
+	rep, err := syncIgnoreRulesWith(context.Background(), a, testServer, rootlessServer{}, true)
+	if err != nil || !rep.Unsupported {
+		t.Errorf("want unsupported and no error, got %+v %v", rep, err)
+	}
+}
+
+type rootlessServer struct{}
+
+func (rootlessServer) Files(context.Context) ([]ignore.RuleFile, error) {
+	return nil, errors.New("remotedb: get_ignore_rules returned error: this server doesn't keep .shmemignore rules for this account")
+}
+func (rootlessServer) Set(context.Context, string, string, string) (string, error) {
+	return "", errors.New("unexpected")
+}
