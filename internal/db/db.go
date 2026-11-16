@@ -485,6 +485,10 @@ type RecallOptions struct {
 	// nil, so the default retrieval path — and the benchmark/LongMemEval
 	// floor — is byte-for-byte unchanged.
 	CandidatePool int
+
+	// Trace, when non-nil, is filled with a record of what this recall did
+	// (see RecallTrace). It does not change the result.
+	Trace *RecallTrace
 }
 
 // defaultDownweightPool is the candidate pool queried from the keyword index
@@ -541,6 +545,24 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	if len(opts) > 0 {
 		recallOpts = opts[0]
 	}
+	tr := recallOpts.Trace
+	var topK int
+	if tr != nil {
+		tr.reset()
+		topK = tr.topK()
+		tr.Query = query
+		tr.MaxFacts = maxFacts
+		tr.TokenBudget = tokenBudget
+		tr.StoreLen = storeLen
+		tr.FullScanThreshold = db.config.FullScanThreshold
+		tr.Since = recallOpts.Since
+		tr.Before = recallOpts.Before
+		tr.MetaFilter = !recallOpts.Meta.IsZero()
+		tr.DownweightSet = recallOpts.Downweight != nil
+		tr.CandidatePool = recallOpts.CandidatePool
+		tr.TemporalHint = classifyTemporalRegex(query)
+		tr.TemporalPatternIndex, tr.TemporalPattern = temporalPatternMatch(query)
+	}
 	// A time window is applied inside each index, before its top-N cut, so
 	// every index contributes its best in-window candidates. Cutting first
 	// and filtering after would leave low-IDF queries (terms in nearly
@@ -575,6 +597,12 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	if fullScan {
 		perIndexLimit = storeLen
 	}
+	if tr != nil {
+		tr.FullScan = fullScan
+		tr.IndexLimit = indexLimit
+		tr.PerIndexLimit = perIndexLimit
+		tr.Filtered = filtered
+	}
 
 	// Every enabled index is consulted in BOTH modes. It used to be only the
 	// keyword index below FullScanThreshold, which silently made the opt-in
@@ -582,7 +610,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// almost every real store, and for every question in the benchmark.
 	var fallbackScored bool
 	if db.keywordIndex != nil {
-		kwResults := db.keywordIndex.Query(query, perIndexLimit, window)
+		var kwResults []types.ScoredFact
+		if tq, ok := db.keywordIndex.(tracedKeywordQuerier); ok && tr != nil {
+			tr.Keyword = &KeywordTrace{}
+			kwResults = tq.queryTraced(query, perIndexLimit, window, tr.Keyword, topK)
+		} else {
+			kwResults = db.keywordIndex.Query(query, perIndexLimit, window)
+		}
 		if len(kwResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(kwResults))
 			order := make([]types.FactID, 0, len(kwResults))
@@ -608,6 +642,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			allResults[f.ID] = score
 		}
 		fallbackScored = true
+		if tr != nil {
+			tr.FallbackScored = true
+			tr.FallbackScoredCount = len(allFacts)
+		}
 	}
 
 	// Recency contributes candidates only above the full-scan threshold, as
@@ -629,6 +667,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			}
 			indexContributions["temporal"] = contrib
 			indexRankings["temporal"] = recent
+			if tr != nil {
+				tr.Recency = traceRankedIDs(recent, contrib, topK)
+			}
 		}
 	}
 
@@ -643,6 +684,11 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			}
 			indexContributions["embedding"] = contrib
 			indexRankings["embedding"] = order
+			if tr != nil {
+				tr.Embedding = traceRankedIDs(order, contrib, topK)
+			}
+		} else if tr != nil {
+			tr.Embedding = &IndexTrace{}
 		}
 	}
 
@@ -658,10 +704,16 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// 0..1 scores, and rank terms (at most ~1/61) added on top would leave
 	// the embedding ranking nearly inert, so that path stays on max.
 	combination := scoreCombination(db.config.ScoreCombination, len(indexRankings["embedding"]) > 0 && !fallbackScored)
+	if tr != nil {
+		tr.Combination = combination
+	}
 	if combination == "rrf" {
 		rrfK := db.config.RRFK
 		if rrfK <= 0 {
 			rrfK = defaultRRFK
+		}
+		if tr != nil {
+			tr.RRFK = rrfK
 		}
 		for indexName, order := range indexRankings {
 			weight := db.indexWeight(indexName)
@@ -708,7 +760,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		for _, fid := range db.keywordIndex.AllFactIDs() {
 			if _, exists := allResults[fid]; !exists {
 				allResults[fid] = floor
+				if tr != nil {
+					tr.FloorPadded++
+				}
 			}
+		}
+		if tr != nil {
+			tr.Floor = floor
 		}
 	}
 
@@ -727,6 +785,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				}
 			}
 		}
+		if tr != nil {
+			tr.NoMatchFallback = true
+			tr.NoMatchFallbackCount = len(allResults)
+		}
 	}
 
 	// Read-time query-aware down-weighting: multiply each candidate's combined
@@ -739,12 +801,31 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		for fid := range allResults {
 			ids = append(ids, fid)
 		}
-		if cands, err := db.Store.GetMany(ids); err == nil {
+		var dt *DownweightTrace
+		if tr != nil {
+			dt = &DownweightTrace{PoolSize: len(ids)}
+			tr.Downweight = dt
+		}
+		cands, err := db.Store.GetMany(ids)
+		if err == nil {
 			for i := range cands {
 				w := recallOpts.Downweight(cands[i])
 				if w != 1.0 {
+					if dt != nil {
+						before := allResults[cands[i].ID]
+						dt.Changed = append(dt.Changed, DownweightedFact{ID: cands[i].ID, Weight: w, Before: before, After: before * w})
+					}
 					allResults[cands[i].ID] *= w
 				}
+			}
+		} else if dt != nil {
+			dt.Error = err.Error()
+		}
+		if dt != nil {
+			sort.Slice(dt.Changed, func(i, j int) bool { return dt.Changed[i].ID < dt.Changed[j].ID })
+			dt.ChangedTotal = len(dt.Changed)
+			if len(dt.Changed) > topK {
+				dt.Changed = dt.Changed[:topK]
 			}
 		}
 	}
@@ -755,6 +836,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		rankedList = append(rankedList, ranked{fid, score})
 	}
 	sortRanked(rankedList)
+	if tr != nil {
+		tr.PreExpansion = traceRanked(rankedList, topK)
+	}
 
 	// Temporal expansion
 	temporalHint := classifyTemporalRegex(query)
@@ -770,6 +854,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		if len(anchors) > 0 {
 			// Each neighbour remembers the best anchor that pulled it in.
 			expandedIDs := make(map[types.FactID]float64)
+			var et *ExpansionTrace
+			var expandedBy map[types.FactID]types.FactID
+			if tr != nil {
+				et = &ExpansionTrace{Anchors: traceRanked(rankedList[:len(anchors)], len(anchors)).Items}
+				tr.Expansion = et
+				expandedBy = make(map[types.FactID]types.FactID)
+			}
 			for i, anchorID := range anchors {
 				contextIDs, err := db.Store.Neighbors(anchorID, 5)
 				if err != nil {
@@ -778,6 +869,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				for _, cid := range contextIDs {
 					if rankedList[i].score > expandedIDs[cid] {
 						expandedIDs[cid] = rankedList[i].score
+						if expandedBy != nil {
+							expandedBy[cid] = anchorID
+						}
 					}
 				}
 			}
@@ -787,11 +881,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			for _, r := range rankedList {
 				originalScores[r.factID] = r.score
 			}
+			var neighbours []Neighbour
 			for fid, anchorScore := range expandedIDs {
-				if _, exists := originalScores[fid]; !exists {
+				if existing, exists := originalScores[fid]; !exists {
 					fact, err := db.Store.Get(fid)
 					if err == nil && fact != nil {
 						relevance := llm.ScoreRelevanceSimple(query, fact.Content)
+						raw := relevance
 						if combination == "rrf" {
 							// Fused scores top out near 1/61, so a raw 0..1
 							// relevance would put loosely related neighbours
@@ -800,8 +896,23 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 							relevance = anchorScore * 0.99 * (0.5 + 0.5*relevance)
 						}
 						originalScores[fid] = relevance
+						if et != nil {
+							neighbours = append(neighbours, Neighbour{ID: fid, Anchor: expandedBy[fid], Relevance: raw, Score: relevance})
+						}
+					} else if et != nil {
+						neighbours = append(neighbours, Neighbour{ID: fid, Anchor: expandedBy[fid], Missing: true})
 					}
+				} else if et != nil {
+					neighbours = append(neighbours, Neighbour{ID: fid, Anchor: expandedBy[fid], AlreadyRanked: true, Score: existing})
 				}
+			}
+			if et != nil {
+				sort.Slice(neighbours, func(i, j int) bool { return neighbours[i].ID < neighbours[j].ID })
+				et.NeighboursTotal = len(neighbours)
+				if len(neighbours) > topK {
+					neighbours = neighbours[:topK]
+				}
+				et.Neighbours = neighbours
 			}
 
 			// Re-rank
@@ -832,6 +943,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			}
 		}
 		rankedList = kept
+		if tr != nil {
+			tr.DroppedByWindow = traceDropped(ids, rankedList, topK)
+		}
 	}
 
 	// Exact metadata filter, for the same reasons: temporal expansion, the
@@ -853,6 +967,14 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			}
 		}
 		rankedList = kept
+		if tr != nil {
+			tr.DroppedByMeta = traceDropped(ids, rankedList, topK)
+		}
+	}
+
+	if tr != nil {
+		tr.Final = traceRanked(rankedList, topK)
+		tr.Cut = maxFacts
 	}
 
 	// Select facts by token budget or max_facts
@@ -914,6 +1036,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 		for _, f := range facts {
 			tokensUsed += f.TokenCount()
+		}
+	}
+
+	if tr != nil {
+		tr.Returned = make([]types.FactID, len(facts))
+		for i, f := range facts {
+			tr.Returned[i] = f.ID
 		}
 	}
 

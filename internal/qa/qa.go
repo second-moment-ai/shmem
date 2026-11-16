@@ -304,6 +304,38 @@ func extractTimeFilter(question string, now time.Time) db.RecallOptions {
 	return db.RecallOptions{}
 }
 
+// TimeFilterTrace says which relative-time pattern extractTimeFilter
+// matched (PatternIndex -1 when none did), the text it matched, and the
+// window it produced.
+type TimeFilterTrace struct {
+	PatternIndex int       `json:"pattern_index"`
+	Pattern      string    `json:"pattern,omitempty"`
+	Matched      string    `json:"matched,omitempty"`
+	Since        time.Time `json:"since,omitzero"`
+	Before       time.Time `json:"before,omitzero"`
+}
+
+// explainTimeFilter mirrors extractTimeFilter and reports which pattern
+// decided. Its Since and Before always equal extractTimeFilter's (a test
+// holds them together).
+func explainTimeFilter(question string, now time.Time) TimeFilterTrace {
+	for i, p := range relTimePatterns {
+		m := p.re.FindStringSubmatch(question)
+		if m != nil {
+			tf := TimeFilterTrace{PatternIndex: i, Pattern: p.re.String(), Matched: m[0]}
+			sinceDur, beforeDur := p.duration(m)
+			if sinceDur > 0 {
+				tf.Since = now.Add(-sinceDur)
+			}
+			if beforeDur > 0 {
+				tf.Before = now.Add(-beforeDur)
+			}
+			return tf
+		}
+	}
+	return TimeFilterTrace{PatternIndex: -1}
+}
+
 // AskOptions holds optional parameters for Pipeline.Ask.
 type AskOptions struct {
 	// Now overrides the current time for temporal reasoning and time filters.
@@ -344,6 +376,10 @@ type AskOptions struct {
 	// to fit the context budget. For callers that print the answer to the
 	// same terminal: the answer already ends with Result.TrimNote.
 	SkipTrimWarning bool
+
+	// Trace, when non-nil, is filled with a record of how the question was
+	// routed and retrieved (see AskTrace). It does not change the result.
+	Trace *AskTrace
 }
 
 // Ask answers a question grounded in memory.
@@ -368,6 +404,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	var names func(string) string
 	var meta types.MetaFilter
 	skipTrimWarning := false
+	var trace *AskTrace
 	if len(opts) > 0 {
 		names = opts[0].Names
 		if !opts[0].Now.IsZero() {
@@ -377,9 +414,25 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		asker = opts[0].Asker
 		meta = opts[0].Meta
 		skipTrimWarning = opts[0].SkipTrimWarning
+		trace = opts[0].Trace
 	}
 
 	questionType := ClassifyQuestion(question)
+	if trace != nil {
+		*trace = AskTrace{
+			TopK:           trace.TopK,
+			Question:       question,
+			Now:            now,
+			QuestionType:   questionType,
+			Classify:       explainClassify(question),
+			CallerMaxFacts: maxFacts,
+			Explicit:       explicitMaxFacts,
+			TimeFilter:     explainTimeFilter(question, now),
+			MetaFilter:     !meta.IsZero(),
+			FactIDs:        []string{},
+		}
+		trace.BudgetSource, trace.EnvOverride = budgetSource(maxFacts, explicitMaxFacts)
+	}
 
 	// Retrieval budget: an operator override, an explicitly-supplied
 	// caller value, or the question's answer shape. Local and
@@ -400,20 +453,54 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// set; benchmark callers (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = buildDownweight(questionType)
 	timeFilter.Meta = meta
+	if trace != nil {
+		trace.ResolvedBudget = resolvedMaxFacts
+		trace.DownweightEnabled = timeFilter.Downweight != nil
+	}
 
 	t0 := time.Now()
 	var recallResult types.RecallResult
 
+	fallbackReason := "no window"
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
-		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, timeFilter)
+		windowed := timeFilter
+		var rec *AskRecall
+		if trace != nil {
+			trace.Recalls = append(trace.Recalls, AskRecall{Label: "windowed", Trace: &db.RecallTrace{TopK: trace.TopK}})
+			rec = &trace.Recalls[len(trace.Recalls)-1]
+			windowed.Trace = rec.Trace
+		}
+		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, windowed)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
+		}
+		if rec != nil {
+			rec.Facts = len(filtered.Facts)
+			switch {
+			case err != nil:
+				rec.Error = err.Error()
+				fallbackReason = "windowed error"
+			case len(filtered.Facts) == 0:
+				fallbackReason = "windowed returned 0"
+			}
 		}
 	}
 
 	if len(recallResult.Facts) == 0 {
+		var unfilteredTrace *db.RecallTrace
+		if trace != nil {
+			unfilteredTrace = &db.RecallTrace{TopK: trace.TopK}
+			trace.FallbackReason = fallbackReason
+		}
 		var err2 error
-		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta})
+		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace})
+		if trace != nil {
+			rec := AskRecall{Label: "unfiltered", Facts: len(recallResult.Facts), Trace: unfilteredTrace}
+			if err2 != nil {
+				rec.Error = err2.Error()
+			}
+			trace.Recalls = append(trace.Recalls, rec)
+		}
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
 			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
@@ -433,18 +520,36 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// mode (71/199 comparisons). Excluding those rows the win rate goes
 	// from 40.5% → 46.9% — ~+6pp expected on the headline once this lands.
 	normPrompt := normalizeForPromptMatch(question)
-	keep := func(f types.Fact) bool {
+	// dropReason returns why keep rejects f, or "" when it keeps it.
+	dropReason := func(f types.Fact) string {
 		if filter != nil && !filter(f) {
-			return false
+			return "caller filter"
 		}
 		// Recall and the self-question author sample both apply meta
 		// before their cuts; this is the exact recheck.
 		if !meta.IsZero() && !meta.Matches(f.Metadata) {
-			return false
+			return "meta"
 		}
-		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
+		if normPrompt != "" && normalizeForPromptMatch(f.Content) == normPrompt {
+			return "prompt echo"
+		}
+		return ""
 	}
-	recallResult.Facts = keepFacts(recallResult.Facts, keep)
+	keep := func(f types.Fact) bool { return dropReason(f) == "" }
+	// tracedKeep is keep, recording each rejection under stage.
+	tracedKeep := func(stage string) func(types.Fact) bool {
+		if trace == nil {
+			return keep
+		}
+		return func(f types.Fact) bool {
+			why := dropReason(f)
+			if why != "" {
+				trace.Drops = append(trace.Drops, FactDrop{ID: f.ID, Stage: stage, Reason: why})
+			}
+			return why == ""
+		}
+	}
+	recallResult.Facts = keepFacts(recallResult.Facts, tracedKeep("recall"))
 
 	// A self-question ("what do you know about me?") shares no keywords
 	// with the asker's own facts, so keyword recall surfaces little of
@@ -452,9 +557,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// keyword-ranked set, which backfills.
 	if questionType == QuestionSelf && len(asker) > 0 {
 		t := time.Now()
-		mine, err := askerFacts(p.DB.Store, asker, resolvedMaxFacts, timeFilter, keep)
+		mine, fellBack, err := askerFacts(p.DB.Store, asker, resolvedMaxFacts, timeFilter, tracedKeep("self sample"))
 		if err != nil {
 			warn.Warnf("retrieval", "sampling the asker's own facts failed; answering from keyword recall alone: %v", err)
+		}
+		if trace != nil {
+			trace.Self = &SelfTrace{SampleIDs: idsOf(mine), WindowFellBack: fellBack}
+			if err != nil {
+				trace.Self.Error = err.Error()
+			}
 		}
 		recallResult.Facts = mergeAskerFirst(mine, recallResult.Facts, resolvedMaxFacts)
 		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
@@ -483,8 +594,22 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	var factsDropped, factsExcerpted int
 	if len(recallResult.Facts) > 0 {
 		originalCount := len(recallResult.Facts)
+		beforeFit := recallResult.Facts
 		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget)
 		factsDropped = originalCount - len(recallResult.Facts)
+		if trace != nil {
+			trace.ContextBudget = contextTokenBudget
+			// fitContextBudget keeps a prefix, so the dropped facts are the
+			// tail, and an excerpted fact is a kept one whose content changed.
+			for i, f := range recallResult.Facts {
+				if f.Content != beforeFit[i].Content {
+					trace.ContextExcerpted = append(trace.ContextExcerpted, f.ID)
+				}
+			}
+			for _, f := range beforeFit[len(recallResult.Facts):] {
+				trace.ContextDropped = append(trace.ContextDropped, f.ID)
+			}
+		}
 		// The answer carries a note about the trim (Result.TrimNote); this
 		// warning adds advice for whoever reads the process's stderr.
 		if factsDropped > 0 && !skipTrimWarning {
@@ -515,6 +640,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	factIDs := make([]string, 0, len(recallResult.Facts))
 	for _, f := range recallResult.Facts {
 		factIDs = append(factIDs, string(f.ID))
+	}
+	if trace != nil {
+		trace.FactIDs = append(trace.FactIDs, factIDs...)
 	}
 
 	if err != nil {
@@ -614,7 +742,10 @@ const askerOversample = 4
 // last hour, not the person. The question's time window, the caller's
 // filter (keep), and the read-time down-weighting all apply, as they do to
 // keyword recall.
-func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions, keep func(types.Fact) bool) ([]types.Fact, error) {
+//
+// fellBack reports that the window held none of the asker's facts and the
+// sample was drawn without it.
+func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions, keep func(types.Fact) bool) (facts []types.Fact, fellBack bool, err error) {
 	q := store.AuthorSample{
 		Users:   asker,
 		Sources: []types.Source{types.SourceUser, types.SourceLLM},
@@ -629,9 +760,10 @@ func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions
 		// was likely narrative, not a wallclock filter.
 		q.Since, q.Before = time.Time{}, time.Time{}
 		candidates, err = s.SampleByAuthor(q)
+		fellBack = true
 	}
 	if err != nil {
-		return nil, err
+		return nil, fellBack, err
 	}
 	candidates = keepFacts(candidates, func(f types.Fact) bool {
 		// Down-weighting demotes self-answer echoes and harness
@@ -641,7 +773,7 @@ func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions
 		}
 		return keep(f)
 	})
-	return spread(candidates, n), nil
+	return spread(candidates, n), fellBack, nil
 }
 
 // spread returns n facts from facts spaced evenly through it, preserving
