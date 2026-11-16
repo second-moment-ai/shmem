@@ -1,4 +1,4 @@
-import type { Plugin as V1Plugin } from "@opencode-ai/plugin"
+import type { Hooks as V1Hooks, Plugin as V1Plugin } from "@opencode-ai/plugin"
 import type { Plugin as V2 } from "@opencode/plugin"
 import { spawn, spawnSync } from "child_process"
 import { appendFileSync, mkdirSync, renameSync, statSync } from "fs"
@@ -113,23 +113,66 @@ function checkHook(what: string, error: Error | undefined, status: number | null
   }
 }
 
-// shmemHook runs `shmem hook <subcommand>` and waits for it. It blocks
-// OpenCode's one JS thread, so it is kept for the prompt, whose hook must
-// finish before the turn goes on.
-function shmemHook(subcommand: string, payload: Record<string, unknown>): void {
+// shmemHook runs `shmem hook <subcommand>`, waits for it, and returns what
+// it printed. It blocks OpenCode's one JS thread, so it is kept for the
+// prompt, whose hook must finish (and hand back its context) before the
+// turn goes on.
+function shmemHook(subcommand: string, payload: Record<string, unknown>): string {
   const what = `shmem hook ${subcommand}`
   try {
     const run = spawnSync("shmem", ["hook", subcommand], {
       input: JSON.stringify(payload),
       timeout: HOOK_TIMEOUT_MS,
-      stdio: ["pipe", "ignore", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       encoding: "utf8",
       env: hookEnv(),
     })
     checkHook(what, run.error, run.status, run.signal, run.stderr ?? "")
+    // stdout even on failure: the hook hands out its context before it
+    // saves, so a failed save can still have printed context that shmem
+    // won't hand out again. hookContext ignores anything that isn't it.
+    return run.stdout ?? ""
   } catch (err) {
     report(`${what} failed: ${err instanceof Error ? err.message : String(err)}`)
+    return ""
   }
+}
+
+// hookContext is the additionalContext in `shmem hook user-message`'s
+// output: the signed-out reminder and share updates, which Claude Code adds
+// to the turn. shmem hands each one out once, so whatever comes back here
+// must reach the model or it is lost.
+function hookContext(stdout: string): string {
+  if (!stdout.trim()) return ""
+  try {
+    const ctx = JSON.parse(stdout)?.hookSpecificOutput?.additionalContext
+    return typeof ctx === "string" ? ctx : ""
+  } catch {
+    return ""
+  }
+}
+
+// turnContext holds each session's hook context for its current turn. Every
+// model request of the turn gets it, not just the first, since a turn that
+// starts with a tool call answers the user in a later request. The next
+// prompt replaces it once a request has carried it; until then, as when
+// prompts are queued behind a running turn, the next prompt's context is
+// added to it.
+const turnContext = new Map<string, { text: string; delivered: boolean }>()
+
+function contextFor(sessionID: string | undefined): string {
+  const ctx = sessionID ? turnContext.get(sessionID) : undefined
+  if (!ctx) return ""
+  ctx.delivered = true
+  return ctx.text
+}
+
+function setTurnContext(sessionID: string, text: string) {
+  const prev = turnContext.get(sessionID)
+  const waiting = prev && !prev.delivered ? prev.text : ""
+  const joined = [waiting, text].filter(Boolean).join("\n\n")
+  if (joined) turnContext.set(sessionID, { text: joined, delivered: false })
+  else turnContext.delete(sessionID)
 }
 
 // shmemHookAsync runs `shmem hook <subcommand>` without waiting, for
@@ -166,12 +209,14 @@ function shmemHookAsync(subcommand: string, payload: Record<string, unknown>): v
   }
 }
 
-function userMessage(text: string, cwd: string) {
-  if (text.length >= 10) shmemHook("user-message", { prompt: text, cwd })
+// What counts as too short to keep is `shmem hook`'s call, as it is for
+// every other agent: the plugin passes everything through.
+function userMessage(text: string, cwd: string, sessionID: string) {
+  setTurnContext(sessionID, text.trim() ? hookContext(shmemHook("user-message", { prompt: text, cwd })) : "")
 }
 
 function response(text: string, cwd: string) {
-  if (text.length >= 20) shmemHookAsync("response", { last_assistant_message: text, cwd })
+  if (text.trim()) shmemHookAsync("response", { last_assistant_message: text, cwd })
 }
 
 // TOOLS maps OpenCode's tool names (1.x and 2.x) onto the Claude Code names
@@ -236,10 +281,14 @@ function toolUse(
 async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   const cwd = ctx.location.directory
   await ctx.mcp.transform((mcp) => rootFrom(mcp.get("shmem")))
-  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd))
+  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd, input.sessionID))
+  await ctx.session.hook("context", (input) => {
+    const extra = contextFor(input.sessionID)
+    if (extra) input.system.push({ type: "text", text: extra })
+  })
 
   // A reply's text arrives whole in session.text.ended, the 2.x counterpart
-  // of 1.x's experimental.text.complete. A tool call arrives in three
+  // of the finished text parts 1.x captures from its event stream. A tool call arrives in three
   // events with one id: its name, then its input, then its result.
   // The stream can error or end while OpenCode keeps running; subscribe again
   // after a pause, so replies don't stop being captured until a restart.
@@ -323,19 +372,54 @@ const server: V1Plugin = async ({ directory, client }) => {
   return hooksV1(directory)
 }
 
+// A 1.x reply is captured from the stable event stream: a text part whose
+// time.end is set has finished, and message.updated says which messages
+// are the assistant's. Parts are sent once each, since part.updated can
+// repeat for a finished part.
+type V1Event = Parameters<NonNullable<V1Hooks["event"]>>[0]["event"]
+
+// replyEvents only counts replies being generated: a message first seen already
+// completed is a copy (a forked session re-emits every earlier message under
+// new ids), and was captured when it was written. A message's state is
+// dropped when it completes, so a long-running OpenCode keeps none per reply.
+function replyEvents(directory: string) {
+  const live = new Map<string, Set<string>>() // message id -> text parts sent
+  return async ({ event }: { event: V1Event }) => {
+    if (event.type === "message.updated") {
+      const info = event.properties.info
+      if (info.role !== "assistant") return
+      if (info.time.completed !== undefined) live.delete(info.id)
+      else if (!live.has(info.id)) live.set(info.id, new Set())
+      return
+    }
+    if (event.type !== "message.part.updated") return
+    const part = event.properties.part
+    if (part.type !== "text" || part.synthetic || part.time?.end === undefined) return
+    const sent = live.get(part.messageID)
+    if (!sent || sent.has(part.id)) return
+    sent.add(part.id)
+    response(part.text, directory)
+  }
+}
+
 const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
+  event: replyEvents(directory),
+
   config: async (config) => rootFrom(config.mcp?.shmem),
 
-  "chat.message": async (_input, output) => {
+  "chat.message": async (input, output) => {
     const text = output.parts
       .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
       .map((p) => p.text)
       .join("")
-    userMessage(text, directory)
+    userMessage(text, directory, input.sessionID)
   },
 
-  "experimental.text.complete": async (_input, output) => {
-    response(output.text, directory)
+  // The 1.x counterpart of 2.x's context hook: the only place a plugin can
+  // add to the model's instructions for a request.
+  "experimental.chat.system.transform": async (input, output) => {
+    const extra = contextFor(input.sessionID)
+    if (extra) output.system.push(extra)
   },
 
   "tool.execute.after": async (input, output) => {
