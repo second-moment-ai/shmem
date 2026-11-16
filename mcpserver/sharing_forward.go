@@ -100,6 +100,10 @@ func mirrorLocally(tool string, args map[string]any) {
 	case "set_sharing":
 		enabled, _ := args["enabled"].(bool)
 		shareclient.SetCachedSharing(enabled) // the hooks fetch updates from now on
+	case "create_project":
+		// the local config dir is what list_projects and per-tag
+		// .shmemignore rules read
+		_, _ = projects.CreateProject(str("name"), str("description"))
 	case "share_project":
 		// the grant mirror is what status, scoping and retraction read
 		projects.MirrorGrant(project, str("group"), str("permission"), os.Getenv("SHMEM_CALLER_USER"))
