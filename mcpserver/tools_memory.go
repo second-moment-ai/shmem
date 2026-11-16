@@ -224,11 +224,16 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		&mcp.Tool{
 			Name:        "list_facts_since",
 			Annotations: annReadOnly,
-			Description: "Internal sync endpoint: returns facts written after a given timestamp. Used by hosted-mode shmem clients to pull other-machine writes. Agents should not call this directly; use ask_memory / recall_memory instead.",
+			Description: "Feed endpoint for client code: returns facts written after a given timestamp, oldest first, paged by limit and next_since. Hosted-mode shmem clients pull other-machine writes with it. Optional project and metadata filters (same metadata shape as recall_memory) narrow the feed. Agents answering a question should use ask_memory / recall_memory instead.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input ListFactsSinceInput) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			scope.Project = input.Project
+			meta, err := ParseMetaFilter(input.Metadata)
+			if err != nil {
+				return nil, nil, err
+			}
+			scope.Meta = meta
 			if err := checkPermission(&scope, permissions.PermRead); err != nil {
 				return nil, nil, err
 			}

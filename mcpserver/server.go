@@ -1029,15 +1029,18 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 	// hosted-mode sync want their whole dataset, not just whatever
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
-	// Over-fetch by one to detect has_more cheaply.
-	facts, err := memDB.Store.FactsSince(cutoff, limit+1, projectFilter)
+	// Request exactly `limit` and keep the store's full page: it
+	// tie-extends past the limit to include every fact sharing the
+	// boundary timestamp, so truncating here would cut into that group
+	// and drop facts whose timestamp equals next_since (the next call's
+	// strict > excludes them forever). has_more is conservative: a full
+	// page means there may be more, and the worst case is one extra
+	// empty call, never a lost fact.
+	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
 	if err != nil {
 		return out, err
 	}
-	if len(facts) > limit {
-		out.HasMore = true
-		facts = facts[:limit]
-	}
+	out.HasMore = len(facts) >= limit
 	out.Facts = facts
 	if len(facts) > 0 {
 		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
@@ -1759,6 +1762,8 @@ type ListFactsSinceInput struct {
 	Since   string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
 	Project string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	// Metadata has the same shape and semantics as RecallInput.Metadata.
+	Metadata map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Applied before limit, so pages and next_since cover matching facts only. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // ListFactsSinceOutput is the StructuredContent shape returned by
