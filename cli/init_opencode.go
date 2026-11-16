@@ -131,6 +131,13 @@ const openCodePluginName = "shmem-opencode"
 
 var releaseVersionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
+// In a config shmem can't parse: a local plugin entry
+// (isLocalShmemOpenCodePlugin), and an npm one.
+var (
+	localOpenCodePluginRE = regexp.MustCompile(`"file://[^"]*/` + openCodePluginName + `(/index\.ts)?/?"`)
+	npmOpenCodePluginRE   = regexp.MustCompile(`"` + openCodePluginName + `(@[^"]*)?"`)
+)
+
 // openCodePluginSpec returns the plugin entry for shmem version v in
 // config. A release pins its own plugin version, so OpenCode installs that
 // version instead of reusing whatever it cached for an unversioned entry:
@@ -253,6 +260,14 @@ func refreshOpenCodePluginFile(path string, data []byte, v string) (string, bool
 	var config map[string]any
 	if err := json.Unmarshal(data, &config); err != nil {
 		if !strings.Contains(string(data), openCodePluginName) {
+			return path, false, nil
+		}
+		// A local plugin entry needs no npm pin; one beside it would load
+		// the plugin twice.
+		if localOpenCodePluginRE.Match(data) {
+			if npmOpenCodePluginRE.Match(data) {
+				return path, false, fmt.Errorf("%s isn't plain JSON, so shmem won't rewrite it; it loads shmem's plugin both from a local path and from npm, so remove the npm %q entry by hand", path, openCodePluginName)
+			}
 			return path, false, nil
 		}
 		hint := openCodePluginName

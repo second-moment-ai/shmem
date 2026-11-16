@@ -402,6 +402,18 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
 		t.Errorf("unparseable config without shmem: changed=%v err=%v", changed, err)
 	}
+	// One that loads the plugin from a local checkout needs nothing; one
+	// that also has the npm entry is told to drop that, not to pin it.
+	write(`{"plugin": ["file:///src/shmem-opencode"], // mine
+}`)
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Errorf("commented config, local entry: changed=%v err=%v", changed, err)
+	}
+	write(`{"plugin": ["file:///src/shmem-opencode/index.ts", "shmem-opencode@0.3.28"], // mine
+}`)
+	if _, _, err := refreshOpenCodePlugin("0.3.29"); err == nil || !strings.Contains(err.Error(), "remove the npm") {
+		t.Errorf("commented config, local and npm: err = %v, want a hint to remove the npm entry", err)
+	}
 
 	// opencode.jsonc is checked too.
 	os.Remove(path)
