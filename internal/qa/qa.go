@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -143,7 +144,8 @@ type Result struct {
 }
 
 // TrimNote is appended to an answer whose evidence was cut to fit the
-// context budget, or "" when none was.
+// context budget, or "" when none was. It opens with agentnote.TrimPrefix
+// so a capture hook strips it before saving the answer as a fact.
 func (r Result) TrimNote() string {
 	var parts []string
 	if r.FactsDropped > 0 {
@@ -162,7 +164,7 @@ func (r Result) TrimNote() string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "\n\n[partial evidence: " + strings.Join(parts, " and ") +
+	return "\n\n" + agentnote.TrimPrefix + strings.Join(parts, " and ") +
 		" to fit the context budget. Ask a narrower question if the missing facts matter.]"
 }
 

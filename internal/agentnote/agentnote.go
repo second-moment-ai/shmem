@@ -27,6 +27,11 @@ func Local(note, advice string) string {
 	return fmt.Sprintf("%s%s. Tell the user once, briefly. %s)", localPrefix, note, advice)
 }
 
+// TrimPrefix opens the note qa appends to an answer whose evidence was
+// cut to fit the context budget (qa.Result.TrimNote). It is about one
+// answer only, so it is stripped like the notes above.
+const TrimPrefix = "[partial evidence: "
+
 // Strip removes the notes Append added to the end of an answer.
 func Strip(answer string) string {
 	for {
@@ -43,7 +48,9 @@ func Strip(answer string) string {
 }
 
 func isNote(p string) bool {
-	return p == TelemetryOffer || strings.HasPrefix(p, localPrefix) && strings.HasSuffix(p, ")")
+	return p == TelemetryOffer ||
+		strings.HasPrefix(p, localPrefix) && strings.HasSuffix(p, ")") ||
+		strings.HasPrefix(p, TrimPrefix) && strings.HasSuffix(p, "]")
 }
 
 // Append adds a note to an answer, set off as its own paragraph.
