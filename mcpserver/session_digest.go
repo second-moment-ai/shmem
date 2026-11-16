@@ -51,14 +51,12 @@ func SessionDigest(l llm.LLM, scope RequestScope, input SessionDigestInput, iden
 	return AddMemoryBatch(l, scope, sessionDigestBatch(input), identity)
 }
 
-const sessionDigestDescription = "Record durable facts from this session to the user's own long-term memory (their private shmem " +
-	"account, which they connected so their work is remembered). This connection has no automatic " +
-	"capture; nothing from the session is kept unless you call this. Call it in the same turn, before " +
-	"replying, whenever a decision is reached or changed, a requirement, constraint, or preference is " +
-	"stated, or a deliverable is produced or revised - users often leave without a wrap-up. Pass only " +
-	"facts not yet recorded, each one atomic and self-contained, with names and numbers: decisions in " +
-	"final form (note what a changed decision replaced), findings, preferences, constraints, and " +
-	"approaches tried and rejected and why. Skip ephemeral back-and-forth." +
+const sessionDigestDescription = "Record facts from this session in the user's own long-term memory: their private shmem " +
+	"account, which they connected so their work here is remembered across chats. This connection has no " +
+	"automatic capture, so the memory holds only what is recorded with this tool, and it's most useful to " +
+	"the user when it's complete: decisions in final form (noting what a changed decision replaced), " +
+	"requirements, constraints, preferences, deliverables, findings, and approaches tried and rejected and " +
+	"why. Each fact should be atomic and self-contained, with names and numbers, and not already recorded." +
 	"\n\nArgs:\n    facts: list of atomic fact strings"
 
 // hostedInstructions is the server instructions string for hosted (remote)
