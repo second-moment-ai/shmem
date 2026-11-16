@@ -91,7 +91,7 @@ let report = (message: string): void => {
 // given (cli/hook.go).
 const SKIPPED = "shmem: warning [hook]:"
 
-function shmemHook(subcommand: string, payload: Record<string, string>): void {
+function shmemHook(subcommand: string, payload: Record<string, unknown>): void {
   const what = `shmem hook ${subcommand}`
   try {
     const run = spawnSync("shmem", ["hook", subcommand], {
@@ -125,6 +125,51 @@ function response(text: string, cwd: string) {
   if (text.length >= 20) shmemHook("response", { last_assistant_message: text, cwd })
 }
 
+// TOOLS maps OpenCode's tool names (1.x and 2.x) onto the Claude Code names
+// `shmem hook tool-use` formats, so a tool fact reads the same from any
+// agent, and its input keys onto Claude Code's.
+const TOOLS: Record<string, string> = {
+  read: "Read",
+  edit: "Edit",
+  write: "Write",
+  bash: "Bash",
+  shell: "Bash",
+  grep: "Grep",
+  glob: "Glob",
+  webfetch: "WebFetch",
+  websearch: "WebSearch",
+  task: "Agent",
+  subagent: "Agent",
+}
+
+function toolInput(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...args }
+  const path = args.filePath ?? args.path
+  if (path !== undefined) out.file_path = path
+  return out
+}
+
+// toolUse captures one finished tool call. shmem's own MCP tools are left
+// out, as `shmem hook` leaves out shmem's own CLI calls.
+function toolUse(
+  tool: string,
+  args: Record<string, unknown> | undefined,
+  output: string,
+  callID: string,
+  sessionID: string,
+  cwd: string,
+) {
+  if (/shmem/i.test(tool)) return
+  shmemHook("tool-use", {
+    tool_name: TOOLS[tool] ?? tool,
+    tool_input: toolInput(args ?? {}),
+    tool_response: output,
+    tool_use_id: callID,
+    session_id: sessionID,
+    cwd,
+  })
+}
+
 // OpenCode 2.x.
 async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   const cwd = ctx.location.directory
@@ -132,17 +177,50 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd))
 
   // A reply's text arrives whole in session.text.ended, the 2.x counterpart
-  // of 1.x's experimental.text.complete.
+  // of 1.x's experimental.text.complete. A tool call arrives in three
+  // events with one id: its name, then its input, then its result.
   // The stream can error or end while OpenCode keeps running; subscribe again
   // after a pause, so replies don't stop being captured until a restart.
   // Only cleanup (the abort) ends it. Errors never reach OpenCode.
   const controller = new AbortController()
   const { signal } = controller
+  const calls = new Map<string, { name?: string; input?: Record<string, unknown> }>()
+  const types = [
+    "session.text.ended",
+    "session.tool.input.started",
+    "session.tool.called",
+    "session.tool.success",
+    "session.tool.failed",
+  ] as const
   void (async () => {
     while (!signal.aborted) {
       try {
-        for await (const event of ctx.event.subscribe({ types: ["session.text.ended"], signal })) {
-          if (event.type === "session.text.ended") response(event.data.text, cwd)
+        for await (const event of ctx.event.subscribe({ types: [...types], signal })) {
+          switch (event.type) {
+            case "session.text.ended":
+              response(event.data.text, cwd)
+              break
+            case "session.tool.input.started":
+              calls.set(event.data.id, { name: event.data.name })
+              break
+            case "session.tool.called":
+              calls.set(event.data.id, { ...calls.get(event.data.id), input: { ...event.data.input } })
+              break
+            case "session.tool.success": {
+              const call = calls.get(event.data.id)
+              calls.delete(event.data.id)
+              if (!call?.name) break
+              const output = event.data.content
+                .map((c) => (c.type === "text" ? c.text : `[${c.type}: ${c.name ?? c.uri}]`))
+                .join("\n")
+              toolUse(call.name, call.input, output, event.data.id, event.data.sessionID, cwd)
+              break
+            }
+            case "session.tool.failed":
+              // Claude Code's PostToolUse fires on success only.
+              calls.delete(event.data.id)
+              break
+          }
         }
       } catch {
         // fall through to resubscribe
@@ -184,6 +262,10 @@ const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
 
   "experimental.text.complete": async (_input, output) => {
     response(output.text, directory)
+  },
+
+  "tool.execute.after": async (input, output) => {
+    toolUse(input.tool, input.args, output.output, input.callID, input.sessionID, directory)
   },
 })
 
