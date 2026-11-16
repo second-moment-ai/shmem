@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks that an OpenCode release still loads shmem's capture plugin and that
-# a session is captured into a custom SHMEM_ROOT.
+# Checks that an OpenCode release still loads shmem's capture plugin, that a
+# session is captured into a custom SHMEM_ROOT, and that the memory primer
+# install wrote reaches the model.
 #
 #   scripts/opencode-compat/check.sh BIN_DIR [OPENCODE]
 #
@@ -34,7 +35,7 @@ TOKEN="opencodecompat$RANDOM$RANDOM"
 REPLY="Noted: the check token is $TOKEN."
 
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" &
+python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" "$W/requests.log" &
 FAKE_PID=$!
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
 
@@ -86,6 +87,8 @@ sleep 1
 facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" 2>/dev/null | grep "$TOKEN" || true)
 grep -q "(user," <<<"$facts" || { echo "FAIL: the prompt was not saved to the custom root"; fail=1; }
 grep -q "(llm," <<<"$facts" || { echo "FAIL: the reply was not saved to the custom root"; fail=1; }
+grep -q "shmem-memory-snippet" "$W/requests.log" 2>/dev/null ||
+  { echo "FAIL: the memory primer (instructions entry) did not reach the model"; fail=1; }
 if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of the custom root"; fail=1; fi
 
 if [ "$fail" -ne 0 ]; then
@@ -93,4 +96,4 @@ if [ "$fail" -ne 0 ]; then
   echo "--- saved facts"; echo "${facts:-(none)}"
   exit 1
 fi
-echo "ok: plugin loaded; prompt and reply captured into the custom root"
+echo "ok: plugin loaded; prompt and reply captured into the custom root; primer reached the model"

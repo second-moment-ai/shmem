@@ -13,8 +13,9 @@ import (
 )
 
 // writeOpenCodeMCPConfig reads any existing opencode.json at path, merges in
-// the shmem MCP server entry and the "shmem-opencode" plugin, then writes it
-// back. Idempotent: re-running overwrites only the shmem-specific keys.
+// the shmem MCP server entry, the "shmem-opencode" plugin and the memory
+// primer, then writes it back. Idempotent: re-running overwrites only the
+// shmem-specific keys.
 func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -68,6 +69,12 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 
 	setOpenCodePlugin(config, openCodePluginSpec(config, trimVersion(binaryVersion)))
 
+	primer, err := writeOpenCodePrimer(dir)
+	if err != nil {
+		return err
+	}
+	addOpenCodeInstruction(config, primer)
+
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
@@ -77,6 +84,46 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 	}
 	fmt.Printf("  wrote %s\n", path)
 	return nil
+}
+
+// openCodePrimerFile is the memory primer shmem owns in OpenCode's config
+// directory, the counterpart of the section install adds to CLAUDE.md,
+// AGENTS.md and GEMINI.md for the other agents.
+const openCodePrimerFile = "shmem.md"
+
+// writeOpenCodePrimer writes the memory primer into dir and returns its
+// path. The file is shmem's alone, so it is rewritten whole on every run.
+//
+// It is listed under "instructions" rather than added to a global
+// AGENTS.md because instructions files are additive. OpenCode 1.x reads
+// ~/.claude/CLAUDE.md only while no global AGENTS.md exists, so creating
+// one would hide a Claude Code user's own instructions from OpenCode.
+func writeOpenCodePrimer(dir string) (string, error) {
+	path := filepath.Join(dir, openCodePrimerFile)
+	if err := os.WriteFile(path, []byte(claudeMDSnippet), 0644); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	fmt.Printf("  wrote %s\n", path)
+	return path, nil
+}
+
+// addOpenCodeInstruction appends path to config's "instructions" list
+// unless it is already there, keeping every other entry.
+func addOpenCodeInstruction(config map[string]any, path string) {
+	var out []any
+	switch v := config["instructions"].(type) {
+	case []any:
+		out = v
+	case string:
+		out = []any{v}
+	}
+	for _, p := range out {
+		if p == path {
+			config["instructions"] = out
+			return
+		}
+	}
+	config["instructions"] = append(out, path)
 }
 
 // openCodePluginName is the npm package of shmem's OpenCode capture plugin.
