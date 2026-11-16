@@ -37,6 +37,13 @@ func newFTSKeywordIndex(s *store.FactStore, userBoost float64) *ftsKeywordIndex 
 	return &ftsKeywordIndex{store: s, userBoost: userBoost}
 }
 
+// tracedKeywordQuerier is implemented by keyword indexes that can record a
+// query into a KeywordTrace. It is discovered by type assertion so a test
+// double need only implement keywordIndexer.
+type tracedKeywordQuerier interface {
+	queryTraced(query string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact
+}
+
 // Query builds an FTS5 MATCH from the query's non-stopword tokens, runs it,
 // and maps BM25 to a (0,1]-ish relevance score comparable to the temporal and
 // embedding indexes so max-combination in Recall behaves. Mirrors the in-memory
@@ -45,7 +52,17 @@ func newFTSKeywordIndex(s *store.FactStore, userBoost float64) *ftsKeywordIndex 
 // A non-zero window restricts the search to facts in it before the limit
 // applies.
 func (f *ftsKeywordIndex) Query(query string, limit int, w store.TimeWindow) []types.ScoredFact {
+	return f.queryTraced(query, limit, w, nil, 0)
+}
+
+// queryTraced is Query, also recording into kt when it is non-nil (at most
+// topK hits).
+func (f *ftsKeywordIndex) queryTraced(query string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact {
 	tokens := llm.FilterQueryTokens(query)
+	if kt != nil {
+		kt.Tokens = tokens
+		kt.Limit = limit
+	}
 	if len(tokens) == 0 {
 		return nil
 	}
@@ -56,8 +73,17 @@ func (f *ftsKeywordIndex) Query(query string, limit int, w store.TimeWindow) []t
 		quoted[i] = `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
 	}
 	match := strings.Join(quoted, " OR ")
+	if kt != nil {
+		kt.Match = match
+	}
 
 	hits, err := f.store.KeywordSearchIn(match, limit, w)
+	if kt != nil {
+		if err != nil {
+			kt.Error = err.Error()
+		}
+		kt.Total = len(hits)
+	}
 	if err != nil || len(hits) == 0 {
 		return nil
 	}
@@ -72,13 +98,22 @@ func (f *ftsKeywordIndex) Query(query string, limit int, w store.TimeWindow) []t
 	out := make([]types.ScoredFact, 0, len(hits))
 	for _, h := range hits {
 		score := (-h.BM25) / bestRel
+		normalized, clamped := score, false
 		if score < 0.002 { // stay above the full-scan floor (0.001)
 			score = 0.002
+			clamped = true
 		}
-		if f.isUser(h) {
+		boosted := f.isUser(h)
+		if boosted {
 			score *= f.userBoost
 		}
 		out = append(out, types.ScoredFact{FactID: h.ID, Score: score})
+		if kt != nil && len(kt.Hits) < topK {
+			kt.Hits = append(kt.Hits, KeywordTraceHit{
+				ID: h.ID, BM25: h.BM25, Normalized: normalized,
+				Clamped: clamped, UserBoosted: boosted, Score: score,
+			})
+		}
 	}
 	return out
 }
