@@ -315,8 +315,70 @@ func TestLoadForProjectTag_MissingPerTagFileIsNoOp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing per-tag file should not error: %v", err)
 	}
-	if matcher == nil || len(matcher.Rules) != 0 {
-		t.Errorf("expected empty matcher, got %v rules", len(matcher.Rules))
+	if matcher == nil || len(matcher.Rules) != len(Builtin().Rules) {
+		t.Errorf("expected only the built-in rules, got %v rules", len(matcher.Rules))
+	}
+}
+
+// A root with no .shmemignore at all (a server account root, a store
+// whose file was deleted) still gets the built-in credential rules.
+func TestLoadForProjectTagIn_NoFilesStillAppliesBuiltin(t *testing.T) {
+	root := t.TempDir()
+	m, err := LoadForProjectTagIn(root, "billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Apply("deploy key AKIAIOSFODNN7EXAMPLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("built-in rules didn't apply: %q", got)
+	}
+}
+
+// A stale or hand-written global file doesn't lose patterns added to the
+// defaults later: user rules run first, then the built-in set.
+func TestLoadForProjectTagIn_UserRulesThenBuiltin(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".shmemignore"), []byte("s/INTERNAL-[0-9]+/[HOST]/g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := LoadForProjectTagIn(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Rules[0].Raw != "s/INTERNAL-[0-9]+/[HOST]/g" {
+		t.Errorf("user rule should come first, got %q", m.Rules[0].Raw)
+	}
+	pat := "github_pat_" + strings.Repeat("A1b2", 16)
+	got, _ := m.Apply("INTERNAL-42 uses " + pat)
+	if strings.Contains(got, "INTERNAL-42") || strings.Contains(got, pat) {
+		t.Errorf("want both user and built-in rules applied, got %q", got)
+	}
+}
+
+func TestLoadForTagsIn_MergesEveryTag(t *testing.T) {
+	root := t.TempDir()
+	for tag, rule := range map[string]string{"billing": "BILLING_[0-9]+", "team": "TEAM_[0-9]+"} {
+		dir := filepath.Join(root, "projects", tag)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".shmemignore"), []byte(rule+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := LoadForTagsIn(root, "billing", "", "team", "billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 2 + len(Builtin().Rules); len(m.Rules) != want {
+		t.Fatalf("got %d rules, want %d", len(m.Rules), want)
+	}
+	got, _ := m.Apply("BILLING_1 TEAM_2")
+	if got != " " {
+		t.Errorf("got %q", got)
 	}
 }
 

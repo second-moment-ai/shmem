@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // ErrFactDropped indicates the entire fact should be rejected.
@@ -179,14 +180,16 @@ func shmemRootDir() string {
 // — different projects (work vs personal, prod vs sandbox) have different
 // sensitive-content rules, and that boundary stays load-bearing.
 //
-// Lookup order (rules concatenated in this order; first match wins inside
-// matcher.Apply):
+// Lookup order (rules concatenated in this order and applied in order by
+// matcher.Apply; a drop rule short-circuits):
 //
 //  1. ~/.shmem/projects/<tag>/.shmemignore   — per-tag rules
 //  2. ~/.shmem/.shmemignore                   — global rules
+//  3. the built-in credential rules (Builtin) — always
 //
-// Empty tag → only global rules apply. Missing files at either layer are
-// silently treated as no-rules (not an error).
+// Empty tag → global and built-in rules apply. Missing files at either
+// layer are silently treated as no-rules (not an error); the built-in
+// rules still apply, so a store without a file is never unfiltered.
 //
 // The legacy LoadForProject(dbPath) entry point continues to work for
 // backward compatibility but is deprecated; new callers should resolve
@@ -198,33 +201,57 @@ func LoadForProjectTag(tag string) (*Matcher, error) {
 // LoadForProjectTagIn is LoadForProjectTag for the shmem root at root,
 // for a process serving more than one root (the server: one per account).
 func LoadForProjectTagIn(root, tag string) (*Matcher, error) {
+	return LoadForTagsIn(root, tag)
+}
 
-	var perTagRules []Rule
-	if tag != "" && root != "" {
-		perTagFile := filepath.Join(root, "projects", tag, ".shmemignore")
-		m, err := Load(perTagFile)
+// LoadForTagsIn merges the per-tag rules of every listed tag (in order,
+// duplicates and empty tags skipped), then root's global rules, then the
+// built-in rules. Sharing uses it to apply both the rules of the project
+// a fact came from and the rules of the project it is shared into.
+func LoadForTagsIn(root string, tags ...string) (*Matcher, error) {
+	merged := &Matcher{}
+	seen := map[string]bool{}
+	for _, tag := range tags {
+		if tag == "" || seen[tag] || root == "" {
+			continue
+		}
+		seen[tag] = true
+		m, err := Load(filepath.Join(root, "projects", tag, ".shmemignore"))
 		if err != nil {
 			return nil, fmt.Errorf("project .shmemignore (%s): %w", tag, err)
 		}
-		perTagRules = m.Rules
+		merged.Rules = append(merged.Rules, m.Rules...)
 	}
-
-	var globalRules []Rule
 	if root != "" {
-		globalFile := filepath.Join(root, ".shmemignore")
-		m, err := Load(globalFile)
+		m, err := Load(filepath.Join(root, ".shmemignore"))
 		if err != nil {
 			return nil, fmt.Errorf("global .shmemignore: %w", err)
 		}
-		globalRules = m.Rules
+		merged.Rules = append(merged.Rules, m.Rules...)
 	}
-
-	merged := &Matcher{
-		Rules: make([]Rule, 0, len(perTagRules)+len(globalRules)),
-	}
-	merged.Rules = append(merged.Rules, perTagRules...)
-	merged.Rules = append(merged.Rules, globalRules...)
+	merged.Rules = append(merged.Rules, Builtin().Rules...)
 	return merged, nil
+}
+
+var (
+	builtinOnce sync.Once
+	builtin     *Matcher
+)
+
+// Builtin returns the credential rules compiled into shmem
+// (DefaultGlobalRules). The tag loaders append them after the user's
+// rules, so a store whose file is missing, stale, or edited still gets
+// the current set. Callers that can't load a user's files fall back to
+// these alone.
+func Builtin() *Matcher {
+	builtinOnce.Do(func() {
+		m, err := Parse(strings.Split(DefaultGlobalRules, "\n"))
+		if err != nil {
+			panic(fmt.Sprintf("built-in .shmemignore rules don't parse: %v", err))
+		}
+		builtin = m
+	})
+	return builtin
 }
 
 // LoadForProject loads and merges .shmemignore files from a project
@@ -284,11 +311,11 @@ func (m *Matcher) Apply(content string) (string, error) {
 	return content, nil
 }
 
-// DefaultGlobalRules is the canonical body for a freshly-created
-// ~/.shmem/.shmemignore. Substitutions are scoped to credential shapes
-// shmem has actually seen leak in real use (issue #118). Substituting
-// rather than dropping keeps surrounding context useful — recall still
-// works on tokens around the redacted value.
+// DefaultGlobalRules is shmem's built-in credential rule set (see
+// Builtin) and the body `shmem ignore install` writes. Substitutions
+// are scoped to credential shapes shmem has actually seen leak in real
+// use. Substituting rather than dropping keeps surrounding context
+// useful — recall still works on tokens around the redacted value.
 const DefaultGlobalRules = `# shmem default credential filters (issue #118).
 # Substitutes rather than drops so surrounding context stays searchable.
 # Edit / add to this file freely — shmem won't overwrite it on re-init.

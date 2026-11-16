@@ -801,11 +801,12 @@ func (p Publisher) unshareRemote(target string, ids []string, eventFact types.Fa
 // picture.
 func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []types.Fact, dropped []string, err error) {
 	_, projectName, _ := permissions.ParseProjectRef(target)
-	matcher, err := p.shareFilters(projectName)
-	if err != nil {
-		return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
-	}
+	filters := p.shareFilterSet(projectName)
 	for _, f := range facts {
+		matcher, err := filters(f)
+		if err != nil {
+			return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
+		}
 		filtered, ferr := matcher.Apply(f.Content)
 		if ferr != nil {
 			dropped = append(dropped, string(f.ID))
@@ -824,12 +825,13 @@ func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []typ
 // does a failure to LOAD the rules: unreadable filters must never mean
 // unfiltered sharing.
 func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) ([]string, error) {
-	matcher, err := p.shareFilters(projectName)
-	if err != nil {
-		return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
-	}
+	filters := p.shareFilterSet(projectName)
 	out := make([]string, len(srcFacts))
 	for i, f := range srcFacts {
+		matcher, err := filters(f)
+		if err != nil {
+			return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
+		}
 		filtered, ferr := matcher.Apply(f.Content)
 		if ferr != nil {
 			return nil, fmt.Errorf("share blocked by a drop rule (%v) on %s — nothing was shared", ferr, f.ID)
@@ -839,13 +841,33 @@ func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) (
 	return out, nil
 }
 
-// shareFilters loads the .shmemignore rules for facts shared into an
-// own project of the Publisher's root.
-func (p Publisher) shareFilters(projectName string) (*ignore.Matcher, error) {
-	if p.Root == "" {
-		return ignore.LoadForProjectTag(projectName)
+// shareFilterSet returns the .shmemignore rules for each fact shared
+// into projectName: the rules of the project the fact came from (its
+// primary membership), then the target project's, then the root's
+// global rules and the built-in credential rules. Rules added to the
+// source project after a fact was captured still apply when it is
+// shared. Matchers are cached per source project for one share.
+func (p Publisher) shareFilterSet(projectName string) func(types.Fact) (*ignore.Matcher, error) {
+	root := p.Root
+	if root == "" {
+		root = projects.GetShmemRoot()
 	}
-	return ignore.LoadForProjectTagIn(p.Root, projectName)
+	cache := map[string]*ignore.Matcher{}
+	return func(f types.Fact) (*ignore.Matcher, error) {
+		src := f.Project
+		if src == "default" || strings.Contains(src, "/") {
+			src = ""
+		}
+		if m, ok := cache[src]; ok {
+			return m, nil
+		}
+		m, err := ignore.LoadForTagsIn(root, src, projectName)
+		if err != nil {
+			return nil, err
+		}
+		cache[src] = m
+		return m, nil
+	}
 }
 
 // mintFiltered mints a NEW private fact for every source whose content

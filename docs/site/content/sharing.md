@@ -196,7 +196,9 @@ still hold the fact, and `--everywhere` retracts from all of them.
    single-fact share deliberately bypasses this screening — you named
    the fact; the system doesn't second-guess you.
 2. **Deterministic share filters** (`.shmemignore`: redact / substitute /
-   drop) run at the boundary on every share, fail closed. A
+   drop) run at the boundary on every share, fail closed: the rules of
+   the project each fact came from, then the project it's shared into,
+   then your global rules and shmem's built-in credential rules. A
    redact/substitute hit mints the cleaned content as a new private fact
    and ships that — every shared fact is byte-identical to a fact in
    your store. A drop hit blocks the share loudly.

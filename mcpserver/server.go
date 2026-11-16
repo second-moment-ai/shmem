@@ -360,6 +360,25 @@ func GetDBPathScoped(scope RequestScope) (string, error) {
 // param) wins; otherwise falls back to the env-resolved tag (marker
 // walk-up → SHMEM_DEFAULT_PROJECT → SHMEM_PROJECT, which is the
 // canonical config mechanism for MCP server instances).
+// captureFilters is the .shmemignore matcher for a write in scope: the
+// writing account's own per-tag and global rules, then the built-in
+// credential rules. It reads the account's root, not the process's, so
+// on a multi-account server each account's rules apply to its own
+// writes. Rules that fail to load fall back to the built-in set alone,
+// so a broken file never means an unfiltered write.
+func captureFilters(scope RequestScope, projectTag string) *ignore.Matcher {
+	tag := projectTag
+	if scope.CrossUser {
+		tag = "" // the target project's name belongs to its owner
+	}
+	m, err := ignore.LoadForProjectTagIn(accountRoot(scope), tag)
+	if err != nil {
+		log.Printf("shmem: .shmemignore unavailable, applying built-in rules only: %v", err)
+		return ignore.Builtin()
+	}
+	return m
+}
+
 func ResolveProjectTagScoped(scope RequestScope) string {
 	if scope.Project != "" {
 		return scope.Project
@@ -697,18 +716,16 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 
 	projectTag := ResolveProjectTagScoped(scope)
 
-	// Apply .shmemignore filtering — per-project tag rules
-	// (~/.shmem/projects/<tag>/.shmemignore) merged with global rules.
-	if matcher, mErr := ignore.LoadForProjectTag(projectTag); mErr == nil {
-		filtered, fErr := matcher.Apply(content)
-		if fErr != nil {
-			return "Fact rejected by .shmemignore rule.", nil
-		}
-		if strings.TrimSpace(filtered) == "" {
-			return "Fact empty after .shmemignore filtering.", nil
-		}
-		content = filtered
+	// Apply the writing account's .shmemignore rules plus the built-in
+	// credential rules.
+	filtered, fErr := captureFilters(scope, projectTag).Apply(content)
+	if fErr != nil {
+		return "Fact rejected by .shmemignore rule.", nil
 	}
+	if strings.TrimSpace(filtered) == "" {
+		return "Fact empty after .shmemignore filtering.", nil
+	}
+	content = filtered
 
 	var result string
 	var queued bool
@@ -836,7 +853,15 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 	}
 
 	projectTag := ResolveProjectTagScoped(scope)
-	matcher, _ := ignore.LoadForProjectTag(projectTag)
+	matchers := map[string]*ignore.Matcher{}
+	filtersFor := func(project string) *ignore.Matcher {
+		m, ok := matchers[project]
+		if !ok {
+			m = captureFilters(scope, project)
+			matchers[project] = m
+		}
+		return m
+	}
 
 	var queued bool
 	err := withWriteLockScoped(scope, func() error {
@@ -861,14 +886,12 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 				out.Skipped++
 				continue
 			}
-			if matcher != nil {
-				filtered, fErr := matcher.Apply(content)
-				if fErr != nil || strings.TrimSpace(filtered) == "" {
-					out.Skipped++
-					continue
-				}
-				content = filtered
+			filtered, fErr := filtersFor(firstNonEmpty(in.Project, projectTag)).Apply(content)
+			if fErr != nil || strings.TrimSpace(filtered) == "" {
+				out.Skipped++
+				continue
 			}
+			content = filtered
 
 			// Idempotency: existing dedup_key wins. The whole point
 			// of the migration retry story rides on this branch.
