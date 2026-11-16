@@ -37,13 +37,25 @@ function rootArg(command: string[]): string | undefined {
   return undefined
 }
 
+// AGENT labels what this plugin captures. Claude Code and Codex hooks pass
+// --caller-agent; it is set in the environment here instead, which every
+// shmem binary reads, and which OpenCode's own environment would otherwise
+// leave to detection: "cli" from a shell, "claude-code" inside Claude Code.
+const AGENT = "opencode"
+
+function hookEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, SHMEM_CALLER_AGENT: AGENT }
+  if (shmemRoot && !process.env.SHMEM_ROOT) env.SHMEM_ROOT = shmemRoot
+  return env
+}
+
 function shmemHook(subcommand: string, payload: Record<string, string>): void {
   try {
     execFileSync("shmem", ["hook", subcommand], {
       input: JSON.stringify(payload),
       timeout: 10_000,
       stdio: ["pipe", "ignore", "ignore"],
-      env: shmemRoot && !process.env.SHMEM_ROOT ? { ...process.env, SHMEM_ROOT: shmemRoot } : undefined,
+      env: hookEnv(),
     })
   } catch {
     // hook failures must not surface to the user
