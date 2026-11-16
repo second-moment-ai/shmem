@@ -46,8 +46,13 @@ function rootArg(command: string[]): string | undefined {
 // leave to detection: "cli" from a shell, "claude-code" inside Claude Code.
 const AGENT = "opencode"
 
+// SHMEM_HOOK_DEDUP=off: shmem hook's dedup matches its argv against Claude
+// Code's settings files to skip a duplicate Claude registration. The plugin
+// is not one, and a bare `shmem hook <event>` registered at an older Claude
+// level would match it and skip the capture silently. OpenCode has one
+// registration, the plugin, so there is nothing to dedup.
 function hookEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, SHMEM_CALLER_AGENT: AGENT }
+  const env: NodeJS.ProcessEnv = { ...process.env, SHMEM_CALLER_AGENT: AGENT, SHMEM_HOOK_DEDUP: "off" }
   if (shmemRoot && !process.env.SHMEM_ROOT) env.SHMEM_ROOT = shmemRoot
   return env
 }

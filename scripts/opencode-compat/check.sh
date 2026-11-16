@@ -91,7 +91,9 @@ if grep -qi "failed to load plugin" <<<"$logs"; then
   fail=1
 fi
 sleep 1
-facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" 2>/dev/null | grep "$TOKEN" || true)
+# --full: without it query cuts each fact to 97 characters, which on macOS
+# cuts the tool fact's resolved temp path before the token.
+facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --full 2>/dev/null | grep "$TOKEN" || true)
 grep -q "(user," <<<"$facts" || { echo "FAIL: the prompt was not saved to the custom root"; fail=1; }
 grep -q "(llm," <<<"$facts" || { echo "FAIL: the reply was not saved to the custom root"; fail=1; }
 grep -q "(tool," <<<"$facts" && grep -q "\[Read\] .*notes-$TOKEN.txt" <<<"$facts" ||
