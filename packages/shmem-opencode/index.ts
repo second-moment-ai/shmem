@@ -1,6 +1,6 @@
 import type { Plugin as V1Plugin } from "@opencode-ai/plugin"
 import type { Plugin as V2 } from "@opencode/plugin"
-import { spawnSync } from "child_process"
+import { spawn, spawnSync } from "child_process"
 import { appendFileSync, mkdirSync, renameSync, statSync } from "fs"
 import { homedir } from "os"
 import { join } from "path"
@@ -46,8 +46,13 @@ function rootArg(command: string[]): string | undefined {
 // leave to detection: "cli" from a shell, "claude-code" inside Claude Code.
 const AGENT = "opencode"
 
+// SHMEM_HOOK_DEDUP=off: shmem hook's dedup matches its argv against Claude
+// Code's settings files to skip a duplicate Claude registration. The plugin
+// is not one, and a bare `shmem hook <event>` registered at an older Claude
+// level would match it and skip the capture silently. OpenCode has one
+// registration, the plugin, so there is nothing to dedup.
 function hookEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, SHMEM_CALLER_AGENT: AGENT }
+  const env: NodeJS.ProcessEnv = { ...process.env, SHMEM_CALLER_AGENT: AGENT, SHMEM_HOOK_DEDUP: "off" }
   if (shmemRoot && !process.env.SHMEM_ROOT) env.SHMEM_ROOT = shmemRoot
   return env
 }
@@ -91,27 +96,71 @@ let report = (message: string): void => {
 // given (cli/hook.go).
 const SKIPPED = "shmem: warning [hook]:"
 
-function shmemHook(subcommand: string, payload: Record<string, string>): void {
+const HOOK_TIMEOUT_MS = 10_000
+
+// checkHook reports a hook run that failed: a spawn error, a non-zero
+// exit, or shmem hook's own skip line. shmem hook exits 0 even when it
+// skips a capture, and says why on stderr; other stderr on success is
+// ordinary notices (a new release, a first-run message), not failures.
+function checkHook(what: string, error: Error | undefined, status: number | null, signal: string | null, stderr: string) {
+  stderr = stderr.trim()
+  if (error) report(`${what} failed: ${error.message}`)
+  else if (status !== 0) report(`${what} exited ${status ?? signal}${stderr ? `: ${stderr}` : ""}`)
+  else {
+    for (const line of stderr.split("\n")) {
+      if (line.startsWith(SKIPPED)) report(`${what}: ${line}`)
+    }
+  }
+}
+
+// shmemHook runs `shmem hook <subcommand>` and waits for it. It blocks
+// OpenCode's one JS thread, so it is kept for the prompt, whose hook must
+// finish before the turn goes on.
+function shmemHook(subcommand: string, payload: Record<string, unknown>): void {
   const what = `shmem hook ${subcommand}`
   try {
     const run = spawnSync("shmem", ["hook", subcommand], {
       input: JSON.stringify(payload),
-      timeout: 10_000,
+      timeout: HOOK_TIMEOUT_MS,
       stdio: ["pipe", "ignore", "pipe"],
       encoding: "utf8",
       env: hookEnv(),
     })
-    const stderr = (run.stderr ?? "").trim()
-    if (run.error) report(`${what} failed: ${run.error.message}`)
-    else if (run.status !== 0) report(`${what} exited ${run.status ?? run.signal}${stderr ? `: ${stderr}` : ""}`)
-    else {
-      // shmem hook exits 0 even when it skips a capture, and says why on
-      // stderr. Other stderr on success is ordinary notices (a new release,
-      // a first-run message), not failures.
-      for (const line of stderr.split("\n")) {
-        if (line.startsWith(SKIPPED)) report(`${what}: ${line}`)
-      }
-    }
+    checkHook(what, run.error, run.status, run.signal, run.stderr ?? "")
+  } catch (err) {
+    report(`${what} failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+// shmemHookAsync runs `shmem hook <subcommand>` without waiting, for
+// replies and tool calls: an agent turn can make dozens of tool calls, and
+// waiting on each would stall OpenCode's streaming and UI every time.
+function shmemHookAsync(subcommand: string, payload: Record<string, unknown>): void {
+  const what = `shmem hook ${subcommand}`
+  try {
+    // Detached, so the capture finishes when OpenCode exits right after the
+    // turn (as `opencode run` does): OpenCode 2.x kills its plugins'
+    // children on shutdown.
+    const child = spawn("shmem", ["hook", subcommand], {
+      stdio: ["pipe", "ignore", "pipe"],
+      env: hookEnv(),
+      detached: true,
+    })
+    child.unref()
+    let stderr = ""
+    let failed: Error | undefined
+    const timer = setTimeout(() => {
+      failed = new Error(`timed out after ${HOOK_TIMEOUT_MS / 1000}s`)
+      child.kill()
+    }, HOOK_TIMEOUT_MS)
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+    child.on("error", (err) => (failed = err))
+    child.on("close", (status, signal) => {
+      clearTimeout(timer)
+      checkHook(what, failed, failed ? null : status, signal, stderr)
+    })
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(JSON.stringify(payload))
   } catch (err) {
     report(`${what} failed: ${err instanceof Error ? err.message : String(err)}`)
   }
@@ -122,7 +171,65 @@ function userMessage(text: string, cwd: string) {
 }
 
 function response(text: string, cwd: string) {
-  if (text.length >= 20) shmemHook("response", { last_assistant_message: text, cwd })
+  if (text.length >= 20) shmemHookAsync("response", { last_assistant_message: text, cwd })
+}
+
+// TOOLS maps OpenCode's tool names (1.x and 2.x) onto the Claude Code names
+// `shmem hook tool-use` formats, so a tool fact reads the same from any
+// agent, and its input keys onto Claude Code's.
+const TOOLS: Record<string, string> = {
+  read: "Read",
+  edit: "Edit",
+  write: "Write",
+  bash: "Bash",
+  shell: "Bash",
+  grep: "Grep",
+  glob: "Glob",
+  webfetch: "WebFetch",
+  websearch: "WebSearch",
+  task: "Agent",
+  subagent: "Agent",
+}
+
+function toolInput(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...args }
+  const path = args.filePath ?? args.path
+  if (path !== undefined) out.file_path = path
+  return out
+}
+
+// toolResponse is what `shmem hook` renders as the fact's body. OpenCode's
+// edit and write tools answer with a status line ("Edit applied
+// successfully."); the change itself is in their input. They get the object
+// shape Claude Code's Edit and Write results have, which the hook renders
+// as the old and new text, or the content written.
+function toolResponse(tool: string, args: Record<string, unknown>, output: string): unknown {
+  const filePath = args.filePath ?? args.path
+  if (tool === "edit" && typeof args.oldString === "string" && typeof args.newString === "string")
+    return { filePath, oldString: args.oldString, newString: args.newString }
+  if (tool === "write" && typeof args.content === "string") return { filePath, content: args.content }
+  return output
+}
+
+// toolUse captures one finished tool call. shmem's own MCP tools are left
+// out, as `shmem hook` leaves out shmem's own CLI calls.
+function toolUse(
+  tool: string,
+  args: Record<string, unknown> | undefined,
+  output: string,
+  callID: string,
+  sessionID: string,
+  cwd: string,
+) {
+  if (/shmem/i.test(tool)) return
+  shmemHookAsync("tool-use", {
+    tool_name: TOOLS[tool] ?? tool,
+    tool_input: toolInput(args ?? {}),
+    tool_response: toolResponse(tool, args ?? {}, output),
+    tool_use_id: callID,
+    session_id: sessionID,
+    cwd,
+  })
 }
 
 // OpenCode 2.x.
@@ -132,17 +239,47 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd))
 
   // A reply's text arrives whole in session.text.ended, the 2.x counterpart
-  // of 1.x's experimental.text.complete.
+  // of 1.x's experimental.text.complete. A tool call arrives in three
+  // events with one id: its name, then its input, then its result.
   // The stream can error or end while OpenCode keeps running; subscribe again
   // after a pause, so replies don't stop being captured until a restart.
   // Only cleanup (the abort) ends it. Errors never reach OpenCode.
   const controller = new AbortController()
   const { signal } = controller
+  const calls = new Map<string, { name?: string; input?: Record<string, unknown> }>()
+  const types = [
+    "session.text.ended",
+    "session.tool.input.started",
+    "session.tool.called",
+    "session.tool.success",
+    "session.tool.failed",
+  ] as const
   void (async () => {
     while (!signal.aborted) {
       try {
-        for await (const event of ctx.event.subscribe({ types: ["session.text.ended"], signal })) {
-          if (event.type === "session.text.ended") response(event.data.text, cwd)
+        for await (const event of ctx.event.subscribe({ types: [...types], signal })) {
+          switch (event.type) {
+            case "session.text.ended":
+              response(event.data.text, cwd)
+              break
+            case "session.tool.input.started":
+              calls.set(event.data.id, { name: event.data.name })
+              break
+            case "session.tool.called":
+              calls.set(event.data.id, { ...calls.get(event.data.id), input: { ...event.data.input } })
+              break
+            case "session.tool.success": {
+              const call = calls.get(event.data.id)
+              calls.delete(event.data.id)
+              if (!call?.name) break
+              toolUse(call.name, call.input, contentText(event.data.content), event.data.id, event.data.sessionID, cwd)
+              break
+            }
+            case "session.tool.failed":
+              // Claude Code's PostToolUse fires on success only.
+              calls.delete(event.data.id)
+              break
+          }
         }
       } catch {
         // fall through to resubscribe
@@ -151,6 +288,21 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
     }
   })()
   return () => controller.abort()
+}
+
+// contentText renders MCP-style content blocks: text joined, anything else
+// as a placeholder naming it.
+function contentText(content: ReadonlyArray<{ type: string; text?: string; name?: string; uri?: string }>): string {
+  return content.map((c) => (c.type === "text" ? (c.text ?? "") : `[${c.type}: ${c.name ?? c.uri ?? ""}]`)).join("\n")
+}
+
+// toolOutputV1 is a 1.x tool's result. Built-in tools give a string
+// `output`; an MCP tool can hand back its content blocks instead.
+function toolOutputV1(output: unknown): string {
+  const o = output as { output?: unknown; content?: unknown }
+  if (typeof o?.output === "string") return o.output
+  if (Array.isArray(o?.content)) return contentText(o.content)
+  return output === undefined ? "" : JSON.stringify(output)
 }
 
 // OpenCode 1.x.
@@ -184,6 +336,10 @@ const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
 
   "experimental.text.complete": async (_input, output) => {
     response(output.text, directory)
+  },
+
+  "tool.execute.after": async (input, output) => {
+    toolUse(input.tool, input.args, toolOutputV1(output), input.callID, input.sessionID, directory)
   },
 })
 

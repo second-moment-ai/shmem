@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks that an OpenCode release still loads shmem's capture plugin, that a
 # session is captured into a custom SHMEM_ROOT, and that the memory primer
-# install wrote reaches the model. Captured facts must be labeled opencode, and
+# install wrote reaches the model. The fake model makes one read call, which must
+# be captured as a tool fact. Captured facts must be labeled opencode, and
 # a failed capture must be recorded where shmem admin status reports it.
 #
 #   scripts/opencode-compat/check.sh BIN_DIR [OPENCODE]
@@ -36,7 +37,12 @@ TOKEN="opencodecompat$RANDOM$RANDOM"
 REPLY="Noted: the check token is $TOKEN."
 
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" "$W/requests.log" &
+# Resolved, so OpenCode doesn't take a symlinked TMPDIR (macOS) for a path
+# outside the project and refuse the read.
+mkdir -p "$W/work"
+NOTES="$(cd "$W/work" && pwd -P)/notes-$TOKEN.txt"
+echo "notes for $TOKEN" >"$NOTES"
+python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" "$W/requests.log" "$NOTES" &
 FAKE_PID=$!
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
 
@@ -85,9 +91,13 @@ if grep -qi "failed to load plugin" <<<"$logs"; then
   fail=1
 fi
 sleep 1
-facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" 2>/dev/null | grep "$TOKEN" || true)
+# --full: without it query cuts each fact to 97 characters, which on macOS
+# cuts the tool fact's resolved temp path before the token.
+facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --full 2>/dev/null | grep "$TOKEN" || true)
 grep -q "(user," <<<"$facts" || { echo "FAIL: the prompt was not saved to the custom root"; fail=1; }
 grep -q "(llm," <<<"$facts" || { echo "FAIL: the reply was not saved to the custom root"; fail=1; }
+grep -q "(tool," <<<"$facts" && grep -q "\[Read\] .*notes-$TOKEN.txt" <<<"$facts" ||
+  { echo "FAIL: the model's read tool call was not saved as a tool fact"; fail=1; }
 labels=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --json 2>/dev/null | grep "$TOKEN" | grep -o '"caller_agent":"[^"]*"' | sort -u || true)
 [ "$labels" = '"caller_agent":"opencode"' ] ||
   { echo "FAIL: captured facts are not labeled opencode: ${labels:-(none)}"; fail=1; }
@@ -120,4 +130,4 @@ if [ "$fail" -ne 0 ]; then
   echo "--- saved facts"; echo "${facts:-(none)}"
   exit 1
 fi
-echo "ok: plugin loaded; prompt and reply captured into the custom root; primer reached the model; facts labeled opencode; failed capture reported"
+echo "ok: plugin loaded; prompt, reply, and tool call captured into the custom root; primer reached the model; facts labeled opencode; failed capture reported"
