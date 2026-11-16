@@ -29,6 +29,11 @@ package benchmarks
 //	                  matches; it is never rebuilt in place.
 //	REPLAY_OUTPUT     default replay-pool-<mode>.jsonl in the OS temp dir.
 //
+// The experimental arms (REPLAY_TIME_FILTER, REPLAY_WINDOW_MIN_FACTS,
+// REPLAY_NEIGHBOURS, REPLAY_NEIGHBOUR_TOP, REPLAY_NEIGHBOUR_SPAN) and
+// SHMEM_QA_MAX_FACTS apply as in TestRetrievalReplay, and every record
+// carries the same "arm" object.
+//
 // Store contents. LongMemEval: every haystack session of the corpus once,
 // in corpus order, keyed by session id (a session listed by several
 // questions, or twice by one, is stored once, from its first listing).
@@ -36,7 +41,9 @@ package benchmarks
 // has the content, timestamp and metadata it has in the per-store replay,
 // except that a BEAM session_id ("batch-<n>", repeated in every
 // conversation) becomes "<conversation_id>/batch-<n>", with the original in
-// orig_session_id. LoCoMo facts carry no session_id.
+// orig_session_id. LoCoMo facts carry session_id "c<conversation>-s<session>"
+// as in the per-store replay. A session_id belongs to one benchmark
+// conversation; the build fails if two share one.
 //
 // Fact ids: LoCoMo and BEAM facts have the same name-based id as in the
 // per-store replay; LongMemEval facts use the empty scope, since a session
@@ -238,6 +245,8 @@ func TestRetrievalReplayPooled(t *testing.T) {
 
 	sel := newReplaySelector(t)
 	run := &replayRun{sel: sel, traceMode: replayTraceMode(t)}
+	run.exp, run.arm = replayExperiment(t)
+	t.Logf("arm %+v", run.arm)
 	var recs []replayRecord
 	var prs []pooledRecord
 	for _, g := range groups {
@@ -275,7 +284,8 @@ func pooledAsk(t *testing.T, run *replayRun, s *pooledStore, pr *pooledRecord, s
 	if err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	opts := replayAskOptions(now, run.traceMode)
+	opts := replayAskOptions(now, run.traceMode, run.exp)
+	rec.Arm = run.arm
 	askStart := time.Now()
 	res, err := p.Ask(rec.Question, 0, nil, opts)
 	askMs := float64(time.Since(askStart).Microseconds()) / 1000.0
@@ -481,6 +491,7 @@ func openPooledStore(t *testing.T, poolDir, mode string, group []*pooledBench) *
 	var names []string
 	inputs := map[string]string{}
 	dups := 0
+	sessionOwner := map[string]string{} // session_id -> bench+"\x00"+scope
 	for _, pb := range group {
 		names = append(names, pb.name)
 		inputs[pb.name] = pb.digest
@@ -499,6 +510,12 @@ func openPooledStore(t *testing.T, poolDir, mode string, group []*pooledBench) *
 				t.Fatalf("fact id clash for %s", o.global())
 			}
 			s.origin[string(pb.facts[i].ID)] = o
+			if sid := pb.facts[i].Metadata["session_id"]; sid != "" {
+				if prev, ok := sessionOwner[sid]; ok && prev != sk {
+					t.Fatalf("session_id %q is used by %q and %q", sid, prev, sk)
+				}
+				sessionOwner[sid] = sk
+			}
 			if s.turns[sk] == nil {
 				s.turns[sk] = map[string]bool{}
 			}
@@ -812,6 +829,7 @@ func pooledLoCoMo(t *testing.T) *pooledBench {
 		scope := fmt.Sprintf("c%d", ci)
 		captioned := locomoCaptionedTurns(conv.Conversation)
 		facts := loadLocomoFacts(conv.Conversation, ci)
+		setLocomoSessionIDs(facts, ci)
 		var latest time.Time
 		for _, f := range facts {
 			if f.Timestamp.After(latest) {

@@ -596,6 +596,15 @@ func replayLongMemEval(t *testing.T, run *replayRun) {
 
 // --- LoCoMo ---
 
+// setLocomoSessionIDs gives conversation ci's facts a session_id like
+// LongMemEval's and BEAM's, "c<ci>-s<session_idx>", for session neighbours.
+// Metadata only, so ranking is unchanged.
+func setLocomoSessionIDs(facts []types.Fact, ci int) {
+	for i := range facts {
+		facts[i].Metadata["session_id"] = fmt.Sprintf("c%d-s%s", ci, facts[i].Metadata["session_idx"])
+	}
+}
+
 var locomoCategoryNames = map[int]string{
 	1: "single_hop", 2: "temporal", 3: "multi_hop", 4: "open_domain", 5: "adversarial",
 }
@@ -664,11 +673,7 @@ func replayLoCoMo(t *testing.T, run *replayRun) {
 		}
 		captioned := locomoCaptionedTurns(conv.Conversation)
 		facts := loadLocomoFacts(conv.Conversation, ci)
-		// A session_id like LongMemEval's and BEAM's, for session
-		// neighbours; metadata only, so ranking is unchanged.
-		for i := range facts {
-			facts[i].Metadata["session_id"] = fmt.Sprintf("c%d-s%s", ci, facts[i].Metadata["session_idx"])
-		}
+		setLocomoSessionIDs(facts, ci)
 		var latest time.Time
 		for _, f := range facts {
 			if f.Timestamp.After(latest) {
