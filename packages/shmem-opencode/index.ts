@@ -1,4 +1,4 @@
-import type { Plugin as V1Plugin } from "@opencode-ai/plugin"
+import type { Hooks as V1Hooks, Plugin as V1Plugin } from "@opencode-ai/plugin"
 import type { Plugin as V2 } from "@opencode/plugin"
 import { spawn, spawnSync } from "child_process"
 import { appendFileSync, mkdirSync, renameSync, statSync } from "fs"
@@ -276,7 +276,7 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   })
 
   // A reply's text arrives whole in session.text.ended, the 2.x counterpart
-  // of 1.x's experimental.text.complete. A tool call arrives in three
+  // of the finished text parts 1.x captures from its event stream. A tool call arrives in three
   // events with one id: its name, then its input, then its result.
   // The stream can error or end while OpenCode keeps running; subscribe again
   // after a pause, so replies don't stop being captured until a restart.
@@ -360,7 +360,32 @@ const server: V1Plugin = async ({ directory, client }) => {
   return hooksV1(directory)
 }
 
+// A 1.x reply is captured from the stable event stream: a text part whose
+// time.end is set has finished, and message.updated says which messages
+// are the assistant's. Parts are sent once each, since part.updated can
+// repeat for a finished part.
+type V1Event = Parameters<NonNullable<V1Hooks["event"]>>[0]["event"]
+
+function replyEvents(directory: string) {
+  const assistant = new Set<string>()
+  const sent = new Set<string>()
+  return async ({ event }: { event: V1Event }) => {
+    if (event.type === "message.updated") {
+      if (event.properties.info.role === "assistant") assistant.add(event.properties.info.id)
+      return
+    }
+    if (event.type !== "message.part.updated") return
+    const part = event.properties.part
+    if (part.type !== "text" || part.synthetic || part.time?.end === undefined) return
+    if (!assistant.has(part.messageID) || sent.has(part.id)) return
+    sent.add(part.id)
+    response(part.text, directory)
+  }
+}
+
 const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
+  event: replyEvents(directory),
+
   config: async (config) => rootFrom(config.mcp?.shmem),
 
   "chat.message": async (input, output) => {
@@ -376,10 +401,6 @@ const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
   "experimental.chat.system.transform": async (input, output) => {
     const extra = contextFor(input.sessionID)
     if (extra) output.system.push(extra)
-  },
-
-  "experimental.text.complete": async (_input, output) => {
-    response(output.text, directory)
   },
 
   "tool.execute.after": async (input, output) => {
