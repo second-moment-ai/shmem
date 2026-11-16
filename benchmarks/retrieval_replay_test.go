@@ -1,0 +1,665 @@
+package benchmarks
+
+// No-model retrieval replay: which gold evidence turns reach the reader.
+//
+// For every benchmark question this loads the conversation into a shmem
+// store, one fact per turn, and runs qa.Pipeline.Ask with a reader that
+// returns a fixed string, so no model is called. That exercises the whole
+// retrieval half of Ask as shipped: question-type regex, per-type fact
+// budget, time filter, downweighting, the keep-filter and the context-budget
+// trim. Each question becomes one JSON line saying which of its gold
+// evidence turns are among the facts the reader would have seen
+// (Result.FactIDs).
+//
+//	REPLAY_BENCH=lme|locomo|beam [REPLAY_OUTPUT=out.jsonl] [REPLAY_LIMIT=N] [REPLAY_IDS=ids.txt] \
+//	  [LONGMEMEVAL_PATH=...] [LOCOMO_PATH=...] [BEAM_PATH=...] [SHMEM_QA_MAX_FACTS=N] \
+//	  go test -tags sqlite_fts5 -run '^TestRetrievalReplay$' -v -timeout 0 ./benchmarks/
+//
+// Environment:
+//
+//	REPLAY_BENCH      lme, locomo or beam. Unset skips the test.
+//	REPLAY_OUTPUT     JSONL output path. Default: replay-<bench>.jsonl in the
+//	                  OS temp dir. Never point it at a committed path.
+//	REPLAY_LIMIT      keep only the first N questions (after REPLAY_IDS).
+//	REPLAY_IDS        file of question ids to keep, one per line, # comments.
+//	LONGMEMEVAL_PATH  LongMemEval corpus; default the first of
+//	                  corpusCandidates found (longmemeval_s_cleaned first).
+//	LOCOMO_PATH       locomo10.json (required for locomo).
+//	BEAM_PATH         one BEAM bucket file exported by scripts/export-beam.py
+//	                  with evidence labels (required for beam).
+//	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
+//	SHMEM_BENCH_NO_TEMPORAL and SHMEM_EMBED_MODEL pass through as in the
+//	other harnesses. Leave SHMEM_EMBED_MODEL unset for a no-model run.
+//
+// Question ids: LongMemEval question_id; LoCoMo "c<conversation index>-q<index
+// into its qa list>"; BEAM "<conversation_id>-q<index into its questions>".
+//
+// Turn keys: LongMemEval "<session_id>:<turn_idx>" (gold = has_answer
+// turns); LoCoMo the dia_id, normalised to "D<session>:<turn>" (gold = the
+// question's evidence); BEAM the turn's chat id (gold =
+// source_chat_ids_flat).
+//
+// Stores: one per question on LongMemEval, one per conversation on LoCoMo
+// and BEAM. Fact ids are name-based UUIDs of (benchmark, conversation or
+// question, turn key), so two builds of a store are identical and ranking
+// ties, which break by fact id, break the same way on every run.
+//
+// "now": LongMemEval the question_date; LoCoMo the latest fact timestamp in
+// the conversation; BEAM the latest batch anchor plus one day, as the BEAM
+// harness asks.
+//
+// Scored set: every question with at least one resolvable gold turn, less
+// LongMemEval and BEAM abstention questions and LoCoMo category 5
+// (adversarial). Excluded questions are still replayed and emitted, with
+// scored=false and the reason in flags.excluded.
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// replayRecord is one question's replay.
+type replayRecord struct {
+	Benchmark      string `json:"benchmark"`
+	QuestionID     string `json:"question_id"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	Question       string `json:"question"`
+	// QuestionType is the benchmark's own type or category name.
+	QuestionType string `json:"question_type"`
+	Now          string `json:"now"`
+
+	// RegexType is Ask's classification (Result.QuestionType).
+	RegexType      string `json:"regex_type"`
+	FactsConsulted int    `json:"facts_consulted"`
+	FactsDropped   int    `json:"facts_dropped"`
+	FactsExcerpted int    `json:"facts_excerpted"`
+	// FactIDs and ReturnedTurns are the facts that reach the reader, in
+	// prompt order.
+	FactIDs       []string `json:"fact_ids"`
+	ReturnedTurns []string `json:"returned_turns"`
+
+	EvidenceTurns []string `json:"evidence_turns"`
+	// EvidenceSessions is LongMemEval's answer_session_ids.
+	EvidenceSessions []string `json:"evidence_sessions,omitempty"`
+	// EvidenceRoles is BEAM's structured label (role -> chat ids, or a
+	// list of mentions), as exported.
+	EvidenceRoles     json.RawMessage `json:"evidence_roles,omitempty"`
+	RetrievedEvidence []string        `json:"retrieved_evidence"`
+	Scored            bool            `json:"scored"`
+
+	StoreFacts   int         `json:"store_facts"`
+	RetrievalMs  float64     `json:"retrieval_ms"`
+	StoreBuildMs float64     `json:"store_build_ms"`
+	Error        string      `json:"error,omitempty"`
+	Flags        replayFlags `json:"flags"`
+
+	// Trace is reserved for a per-question retrieval trace; see
+	// replayAttachTrace.
+	Trace any `json:"trace,omitempty"`
+}
+
+type replayFlags struct {
+	// Excluded names why a question is not scored: "abstention",
+	// "adversarial" or "no_evidence". Empty when scored.
+	Excluded    string `json:"excluded,omitempty"`
+	Abstention  bool   `json:"abstention,omitempty"`
+	Adversarial bool   `json:"adversarial,omitempty"`
+	NoEvidence  bool   `json:"no_evidence,omitempty"`
+	// UnresolvedEvidence lists gold labels that match no turn in the store;
+	// they are dropped from evidence_turns.
+	UnresolvedEvidence []string `json:"unresolved_evidence,omitempty"`
+	// DuplicateTurns counts store facts that repeat an earlier fact's turn
+	// key (LongMemEval haystacks that list a session twice).
+	DuplicateTurns int `json:"duplicate_turns,omitempty"`
+	// CaptionEvidence marks a LoCoMo question whose gold turns include an
+	// image caption the loader does not ingest (it stores text only).
+	CaptionEvidence bool `json:"caption_evidence,omitempty"`
+}
+
+// replayReader lets Ask run its retrieval; the answer is a constant.
+type replayReader struct{ *llm.MockLLM }
+
+func (replayReader) Generate(string) (string, error) { return "none", nil }
+func (replayReader) CanGenerate() bool               { return true }
+
+// replayAskOptions is the AskOptions every replayed question is asked with.
+// An opt-in retrieval trace, once Ask has one, is switched on here.
+func replayAskOptions(now time.Time) qa.AskOptions {
+	return qa.AskOptions{Now: now, SkipTrimWarning: true}
+}
+
+// replayAttachTrace copies a per-question retrieval trace from Ask's result
+// into the record. Ask has no trace yet, so this records nothing.
+func replayAttachTrace(rec *replayRecord, res qa.Result) {}
+
+// replayNamespace seeds the name-based fact ids.
+var replayNamespace = uuid.MustParse("5f0c3c1e-8a52-4d7e-9a43-2b7e6a1d0c55")
+
+// replayFactID is a stable fact id for one turn of one store.
+func replayFactID(bench, scope, turn string) types.FactID {
+	return types.FactID(uuid.NewSHA1(replayNamespace, []byte(bench+"\x00"+scope+"\x00"+turn)).String())
+}
+
+// replayStore is a built store plus the turn key of every fact in it.
+type replayStore struct {
+	db      *db.MemoryDB
+	dir     string
+	turnOf  map[string]string // fact id -> turn key
+	turns   map[string]bool   // every turn key in the store
+	facts   int
+	buildMs float64
+	// duplicates counts facts whose turn key repeats an earlier fact's.
+	duplicates int
+}
+
+func (s *replayStore) close() {
+	s.db.Close()
+	os.RemoveAll(s.dir)
+}
+
+// buildReplayStore assigns each fact its stable id and inserts the batch
+// into a fresh store. turnKey gives a fact's turn key.
+func buildReplayStore(t *testing.T, bench, scope string, facts []types.Fact, turnKey func(types.Fact) string) *replayStore {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "shmem-replay-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &replayStore{dir: dir, turnOf: map[string]string{}, turns: map[string]bool{}}
+	seen := map[string]int{}
+	for i := range facts {
+		key := turnKey(facts[i])
+		// A repeated key (a LongMemEval haystack that lists one session
+		// twice) is a second fact, as in the benchmark harness, so it
+		// gets its own id; both copies map back to the same turn.
+		idKey := key
+		if n := seen[key]; n > 0 {
+			idKey = fmt.Sprintf("%s#%d", key, n)
+			s.duplicates++
+		}
+		seen[key]++
+		facts[i].ID = replayFactID(bench, scope, idKey)
+		s.turns[key] = true
+		s.turnOf[string(facts[i].ID)] = key
+	}
+	start := time.Now()
+	s.db, err = db.NewMemoryDB(dir, llm.NewMockLLM(), benchMemoryConfig())
+	if err != nil {
+		t.Fatalf("create store %s: %v", scope, err)
+	}
+	if _, err := s.db.InsertBatch(facts); err != nil {
+		t.Fatalf("insert %s: %v", scope, err)
+	}
+	s.buildMs = float64(time.Since(start).Microseconds()) / 1000.0
+	s.facts, _ = s.db.Len()
+	return s
+}
+
+// replayAsk runs Ask's retrieval for one question and fills the record's
+// retrieval and scoring fields. rec.EvidenceTurns must already be set.
+func replayAsk(t *testing.T, s *replayStore, rec *replayRecord, now time.Time) {
+	t.Helper()
+	p, err := qa.NewPipeline(s.db, replayReader{llm.NewMockLLM()})
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	res, err := p.Ask(rec.Question, 0, nil, replayAskOptions(now))
+	if err != nil {
+		rec.Error = err.Error()
+	}
+	rec.Now = now.Format(time.RFC3339)
+	rec.RegexType = string(res.QuestionType)
+	rec.FactsConsulted = res.FactsConsulted
+	rec.FactsDropped = res.FactsDropped
+	rec.FactsExcerpted = res.FactsExcerpted
+	rec.RetrievalMs = res.RetrievalMs
+	rec.StoreFacts = s.facts
+	rec.StoreBuildMs = s.buildMs
+	rec.Flags.DuplicateTurns = s.duplicates
+	rec.FactIDs = append([]string{}, res.FactIDs...)
+	rec.ReturnedTurns = []string{}
+	got := map[string]bool{}
+	for _, id := range res.FactIDs {
+		key, ok := s.turnOf[id]
+		if !ok {
+			key = "?" + id
+		}
+		rec.ReturnedTurns = append(rec.ReturnedTurns, key)
+		got[key] = true
+	}
+	rec.RetrievedEvidence = []string{}
+	for _, e := range rec.EvidenceTurns {
+		if got[e] {
+			rec.RetrievedEvidence = append(rec.RetrievedEvidence, e)
+		}
+	}
+	replayAttachTrace(rec, res)
+
+	if rec.Flags.Excluded == "" && len(rec.EvidenceTurns) == 0 {
+		rec.Flags.NoEvidence = true
+		rec.Flags.Excluded = "no_evidence"
+	}
+	rec.Scored = rec.Flags.Excluded == ""
+}
+
+// replayRun carries one run's question selection, output, and store totals.
+type replayRun struct {
+	sel     *replaySelector
+	emit    func(replayRecord)
+	stores  int
+	buildMs float64
+}
+
+// build builds a store and adds it to the run's totals.
+func (r *replayRun) build(t *testing.T, bench, scope string, facts []types.Fact, turnKey func(types.Fact) string) *replayStore {
+	t.Helper()
+	s := buildReplayStore(t, bench, scope, facts, turnKey)
+	r.stores++
+	r.buildMs += s.buildMs
+	return s
+}
+
+// replaySelector applies REPLAY_IDS and REPLAY_LIMIT in dataset order.
+type replaySelector struct {
+	ids   map[string]bool
+	limit int
+	taken int
+}
+
+func newReplaySelector(t *testing.T) *replaySelector {
+	t.Helper()
+	sel := &replaySelector{}
+	if v := os.Getenv("REPLAY_LIMIT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			t.Fatalf("REPLAY_LIMIT=%q is not a positive integer", v)
+		}
+		sel.limit = n
+	}
+	if path := os.Getenv("REPLAY_IDS"); path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("REPLAY_IDS: %v", err)
+		}
+		defer f.Close()
+		sel.ids = map[string]bool{}
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			if s := strings.TrimSpace(sc.Text()); s != "" && !strings.HasPrefix(s, "#") {
+				sel.ids[s] = true
+			}
+		}
+		if err := sc.Err(); err != nil {
+			t.Fatalf("REPLAY_IDS: %v", err)
+		}
+	}
+	return sel
+}
+
+// want reports whether a question is selected and, if so, counts it.
+func (s *replaySelector) want(id string) bool {
+	if s.ids != nil && !s.ids[id] {
+		return false
+	}
+	if s.limit > 0 && s.taken >= s.limit {
+		return false
+	}
+	s.taken++
+	return true
+}
+
+func TestRetrievalReplay(t *testing.T) {
+	bench := os.Getenv("REPLAY_BENCH")
+	if bench == "" {
+		t.Skip("set REPLAY_BENCH=lme|locomo|beam to run the retrieval replay")
+	}
+	outPath := os.Getenv("REPLAY_OUTPUT")
+	if outPath == "" {
+		outPath = filepath.Join(os.TempDir(), "replay-"+bench+".jsonl")
+	}
+	out, err := os.Create(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	w := bufio.NewWriter(out)
+	enc := json.NewEncoder(w)
+
+	var recs []replayRecord
+	emit := func(rec replayRecord) {
+		if err := enc.Encode(rec); err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, rec)
+	}
+
+	start := time.Now()
+	run := &replayRun{sel: newReplaySelector(t), emit: emit}
+	switch bench {
+	case "lme":
+		replayLongMemEval(t, run)
+	case "locomo":
+		replayLoCoMo(t, run)
+	case "beam":
+		replayBEAM(t, run)
+	default:
+		t.Fatalf("REPLAY_BENCH=%q: want lme, locomo or beam", bench)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reportReplay(t, recs, run, time.Since(start))
+	t.Logf("wrote %d records to %s", len(recs), outPath)
+}
+
+// reportReplay logs counts and a first evidence-recall summary.
+func reportReplay(t *testing.T, recs []replayRecord, run *replayRun, wall time.Duration) {
+	excluded := map[string]int{}
+	var scored, allGold, errs, unresolved, caption int
+	var recall, retrievalMs float64
+	for _, r := range recs {
+		if r.Error != "" {
+			errs++
+		}
+		if len(r.Flags.UnresolvedEvidence) > 0 {
+			unresolved++
+		}
+		if r.Flags.CaptionEvidence {
+			caption++
+		}
+		retrievalMs += r.RetrievalMs
+		if !r.Scored {
+			excluded[r.Flags.Excluded]++
+			continue
+		}
+		scored++
+		recall += float64(len(r.RetrievedEvidence)) / float64(len(r.EvidenceTurns))
+		if len(r.RetrievedEvidence) == len(r.EvidenceTurns) {
+			allGold++
+		}
+	}
+	reasons := make([]string, 0, len(excluded))
+	for k, v := range excluded {
+		reasons = append(reasons, fmt.Sprintf("%s=%d", k, v))
+	}
+	sort.Strings(reasons)
+	t.Logf("questions emitted %d, scored %d, excluded [%s], ask errors %d", len(recs), scored, strings.Join(reasons, " "), errs)
+	t.Logf("questions with unresolved evidence labels %d, with caption evidence %d", unresolved, caption)
+	t.Logf("wall %.1fs, %d stores built in %.1fs, retrieval %.1fs",
+		wall.Seconds(), run.stores, run.buildMs/1000, retrievalMs/1000)
+	if scored > 0 {
+		t.Logf("scored: mean evidence recall %.4f, all gold retrieved %.4f (%d/%d)",
+			recall/float64(scored), float64(allGold)/float64(scored), allGold, scored)
+	}
+}
+
+// --- LongMemEval ---
+
+func replayLongMemEval(t *testing.T, run *replayRun) {
+	items := loadLongMemEval(t)
+	for _, item := range items {
+		if !run.sel.want(item.QuestionID) {
+			continue
+		}
+		facts := allFactsForItem(item)
+		s := run.build(t, "lme", item.QuestionID, facts, func(f types.Fact) string {
+			return f.Metadata["session_id"] + ":" + f.Metadata["turn_idx"]
+		})
+		rec := replayRecord{
+			Benchmark:        "lme",
+			QuestionID:       item.QuestionID,
+			Question:         item.Question,
+			QuestionType:     item.QuestionType,
+			EvidenceTurns:    []string{},
+			EvidenceSessions: item.AnswerSessionIDs,
+		}
+		for si, sess := range item.HaystackSessions {
+			if si >= len(item.HaystackSessionIDs) {
+				break
+			}
+			for ti, turn := range sess {
+				if !turn.HasAnswer {
+					continue
+				}
+				key := fmt.Sprintf("%s:%d", item.HaystackSessionIDs[si], ti)
+				if s.turns[key] {
+					rec.EvidenceTurns = append(rec.EvidenceTurns, key)
+				} else {
+					rec.Flags.UnresolvedEvidence = append(rec.Flags.UnresolvedEvidence, key)
+				}
+			}
+		}
+		if strings.HasSuffix(item.QuestionID, "_abs") {
+			rec.Flags.Abstention = true
+			rec.Flags.Excluded = "abstention"
+		}
+		replayAsk(t, s, &rec, parseLMEDate(item.QuestionDate))
+		s.close()
+		run.emit(rec)
+	}
+}
+
+// --- LoCoMo ---
+
+var locomoCategoryNames = map[int]string{
+	1: "single_hop", 2: "temporal", 3: "multi_hop", 4: "open_domain", 5: "adversarial",
+}
+
+// locomoDiaRe matches a dia_id, tolerating the malformed spellings in the
+// evidence labels ("D:11:26", "D30:05", several ids in one string).
+var locomoDiaRe = regexp.MustCompile(`D:?(\d+):(\d+)`)
+
+// normalizeLocomoEvidence splits evidence labels into normalised dia_ids
+// ("D<session>:<turn>", no leading zeros, de-duplicated, in order) and the
+// labels that contain no dia_id at all.
+func normalizeLocomoEvidence(labels []string) (ids, unparsed []string) {
+	seen := map[string]bool{}
+	for _, l := range labels {
+		ms := locomoDiaRe.FindAllStringSubmatch(l, -1)
+		if len(ms) == 0 {
+			unparsed = append(unparsed, l)
+			continue
+		}
+		for _, m := range ms {
+			sess, _ := strconv.Atoi(m[1])
+			turn, _ := strconv.Atoi(m[2])
+			id := fmt.Sprintf("D%d:%d", sess, turn)
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids, unparsed
+}
+
+// normalizeLocomoDiaID normalises one turn's dia_id, or returns it as is.
+func normalizeLocomoDiaID(dia string) string {
+	if ids, _ := normalizeLocomoEvidence([]string{dia}); len(ids) == 1 {
+		return ids[0]
+	}
+	return dia
+}
+
+func replayLoCoMo(t *testing.T, run *replayRun) {
+	path := os.Getenv("LOCOMO_PATH")
+	if path == "" {
+		t.Skip("set LOCOMO_PATH to locomo10.json")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read LoCoMo: %v", err)
+	}
+	var dataset locomoDataset
+	if err := json.Unmarshal(data, &dataset); err != nil {
+		t.Fatalf("parse LoCoMo: %v", err)
+	}
+	sum := sha256.Sum256(data)
+	t.Logf("LoCoMo: %s sha256 %s, %d conversations", filepath.Base(path), hex.EncodeToString(sum[:]), len(dataset))
+
+	for ci, conv := range dataset {
+		var want []int
+		for qi := range conv.QA {
+			if run.sel.want(fmt.Sprintf("c%d-q%d", ci, qi)) {
+				want = append(want, qi)
+			}
+		}
+		if len(want) == 0 {
+			continue
+		}
+		captioned := locomoCaptionedTurns(conv.Conversation)
+		facts := loadLocomoFacts(conv.Conversation, ci)
+		var latest time.Time
+		for _, f := range facts {
+			if f.Timestamp.After(latest) {
+				latest = f.Timestamp
+			}
+		}
+		scope := fmt.Sprintf("c%d", ci)
+		s := run.build(t, "locomo", scope, facts, func(f types.Fact) string {
+			return normalizeLocomoDiaID(f.Metadata["dia_id"])
+		})
+		for _, qi := range want {
+			q := conv.QA[qi]
+			rec := replayRecord{
+				Benchmark:      "locomo",
+				QuestionID:     fmt.Sprintf("c%d-q%d", ci, qi),
+				ConversationID: scope,
+				Question:       q.Question,
+				QuestionType:   locomoCategoryNames[q.Category],
+				EvidenceTurns:  []string{},
+			}
+			ids, unparsed := normalizeLocomoEvidence(q.Evidence)
+			rec.Flags.UnresolvedEvidence = append(rec.Flags.UnresolvedEvidence, unparsed...)
+			for _, id := range ids {
+				if !s.turns[id] {
+					rec.Flags.UnresolvedEvidence = append(rec.Flags.UnresolvedEvidence, id)
+					continue
+				}
+				rec.EvidenceTurns = append(rec.EvidenceTurns, id)
+				if captioned[id] {
+					rec.Flags.CaptionEvidence = true
+				}
+			}
+			if q.Category == 5 {
+				rec.Flags.Adversarial = true
+				rec.Flags.Excluded = "adversarial"
+			}
+			replayAsk(t, s, &rec, latest)
+			run.emit(rec)
+		}
+		s.close()
+	}
+}
+
+// locomoCaptionedTurns returns the normalised dia_ids of turns that carry
+// an image caption (blip_caption).
+func locomoCaptionedTurns(conv map[string]interface{}) map[string]bool {
+	out := map[string]bool{}
+	for key, v := range conv {
+		if !strings.HasPrefix(key, "session_") || strings.HasSuffix(key, "date_time") {
+			continue
+		}
+		turns, ok := v.([]interface{})
+		if !ok {
+			continue
+		}
+		for _, raw := range turns {
+			turn, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if c, _ := turn["blip_caption"].(string); c != "" {
+				dia, _ := turn["dia_id"].(string)
+				out[normalizeLocomoDiaID(dia)] = true
+			}
+		}
+	}
+	return out
+}
+
+// --- BEAM ---
+
+func replayBEAM(t *testing.T, run *replayRun) {
+	path := os.Getenv("BEAM_PATH")
+	if path == "" {
+		t.Skip("set BEAM_PATH to a BEAM bucket file exported with evidence labels (scripts/export-beam.py)")
+	}
+	convs, digest := loadBEAMFile(t, path)
+	t.Logf("BEAM: %s sha256 %s, %d conversations", filepath.Base(path), digest, len(convs))
+	labeled := 0
+	for _, c := range convs {
+		for _, q := range c.Questions {
+			if len(q.SourceChatIDsFlat) > 0 {
+				labeled++
+			}
+		}
+	}
+	if labeled == 0 {
+		t.Fatalf("%s has no source_chat_ids labels; re-export it with scripts/export-beam.py", path)
+	}
+
+	for _, conv := range convs {
+		var want []int
+		for qi := range conv.Questions {
+			if run.sel.want(fmt.Sprintf("%s-q%d", conv.ConversationID, qi)) {
+				want = append(want, qi)
+			}
+		}
+		if len(want) == 0 {
+			continue
+		}
+		facts, _, _ := beamFacts(conv, "beam")
+		s := run.build(t, "beam", conv.ConversationID, facts, func(f types.Fact) string {
+			return f.Metadata["chat_id"]
+		})
+		now := beamLastAnchor(conv)
+		for _, qi := range want {
+			q := conv.Questions[qi]
+			rec := replayRecord{
+				Benchmark:      "beam",
+				QuestionID:     fmt.Sprintf("%s-q%d", conv.ConversationID, qi),
+				ConversationID: conv.ConversationID,
+				Question:       q.Question,
+				QuestionType:   q.Type,
+				EvidenceTurns:  []string{},
+			}
+			if len(q.SourceChatIDs) > 0 && string(q.SourceChatIDs) != "null" {
+				rec.EvidenceRoles = q.SourceChatIDs
+			}
+			for _, id := range q.SourceChatIDsFlat {
+				key := strconv.Itoa(id)
+				if s.turns[key] {
+					rec.EvidenceTurns = append(rec.EvidenceTurns, key)
+				} else {
+					rec.Flags.UnresolvedEvidence = append(rec.Flags.UnresolvedEvidence, key)
+				}
+			}
+			if q.Type == "abstention" {
+				rec.Flags.Abstention = true
+				rec.Flags.Excluded = "abstention"
+			}
+			replayAsk(t, s, &rec, now)
+			run.emit(rec)
+		}
+		s.close()
+	}
+}
