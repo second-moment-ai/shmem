@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that an OpenCode release still loads shmem's capture plugin, that a
 # session is captured into a custom SHMEM_ROOT, and that the memory primer
-# install wrote reaches the model.
+# install wrote reaches the model. Captured facts must be labeled opencode.
 #
 #   scripts/opencode-compat/check.sh BIN_DIR [OPENCODE]
 #
@@ -87,6 +87,9 @@ sleep 1
 facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" 2>/dev/null | grep "$TOKEN" || true)
 grep -q "(user," <<<"$facts" || { echo "FAIL: the prompt was not saved to the custom root"; fail=1; }
 grep -q "(llm," <<<"$facts" || { echo "FAIL: the reply was not saved to the custom root"; fail=1; }
+labels=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --json 2>/dev/null | grep "$TOKEN" | grep -o '"caller_agent":"[^"]*"' | sort -u || true)
+[ "$labels" = '"caller_agent":"opencode"' ] ||
+  { echo "FAIL: captured facts are not labeled opencode: ${labels:-(none)}"; fail=1; }
 grep -q "shmem-memory-snippet" "$W/requests.log" 2>/dev/null ||
   { echo "FAIL: the memory primer (instructions entry) did not reach the model"; fail=1; }
 if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of the custom root"; fail=1; fi
@@ -96,4 +99,4 @@ if [ "$fail" -ne 0 ]; then
   echo "--- saved facts"; echo "${facts:-(none)}"
   exit 1
 fi
-echo "ok: plugin loaded; prompt and reply captured into the custom root; primer reached the model"
+echo "ok: plugin loaded; prompt and reply captured into the custom root; primer reached the model; facts labeled opencode"
