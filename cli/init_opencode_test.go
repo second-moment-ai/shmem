@@ -285,6 +285,12 @@ func TestSetOpenCodePlugin(t *testing.T) {
 		"duplicates": {[]any{"shmem-opencode", "a", "shmem-opencode@0.3.28"}, []any{"shmem-opencode@0.3.29", "a"}},
 		"lookalike":  {[]any{"shmem-opencode-extra"}, []any{"shmem-opencode-extra", "shmem-opencode@0.3.29"}},
 		"tuple":      {[]any{tuple, "shmem-opencode"}, []any{tuple, "shmem-opencode@0.3.29"}},
+		// A local checkout of the plugin is kept, and no npm copy is added
+		// beside it, which would load the plugin twice.
+		"local":           {[]any{"a", "file:///src/shmem/packages/shmem-opencode"}, []any{"a", "file:///src/shmem/packages/shmem-opencode"}},
+		"local index.ts":  {[]any{"file:///src/shmem-opencode/index.ts"}, []any{"file:///src/shmem-opencode/index.ts"}},
+		"local and npm":   {[]any{"shmem-opencode", "file:///src/shmem-opencode/", "b"}, []any{"file:///src/shmem-opencode/", "b"}},
+		"local lookalike": {[]any{"file:///src/shmem-opencode-extra"}, []any{"file:///src/shmem-opencode-extra", "shmem-opencode@0.3.29"}},
 	} {
 		config := map[string]any{}
 		if tc.in != nil {
@@ -367,6 +373,22 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 	}
 	if want := []string{"shmem-opencode@0.3.29", "other"}; !reflect.DeepEqual(plugins(), want) {
 		t.Errorf("plugin = %v, want %v", plugins(), want)
+	}
+
+	// A local checkout of the plugin stays; an npm entry beside it, as an
+	// upgrade or install could add, is dropped without asking npm.
+	write(`{"plugin": ["file:///src/shmem-opencode", "shmem-opencode", "other"]}`)
+	asked = false
+	openCodePluginPublished = func(v string) bool { asked = true; return check(v) }
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || !changed || asked {
+		t.Fatalf("local and npm: changed=%v err=%v asked npm=%v", changed, err, asked)
+	}
+	openCodePluginPublished = check
+	if want := []string{"file:///src/shmem-opencode", "other"}; !reflect.DeepEqual(plugins(), want) {
+		t.Errorf("plugin = %v, want %v", plugins(), want)
+	}
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Fatalf("local only: changed=%v err=%v", changed, err)
 	}
 
 	// A config that can't be parsed is reported with the entry to set by

@@ -184,12 +184,33 @@ func isShmemOpenCodePlugin(entry any) bool {
 	return ok && (s == openCodePluginName || strings.HasPrefix(s, openCodePluginName+"@"))
 }
 
+// isLocalShmemOpenCodePlugin reports whether a plugin entry loads shmem's
+// plugin from disk, as a developer points OpenCode at a checkout:
+// file://.../shmem-opencode, or that directory's index.ts.
+func isLocalShmemOpenCodePlugin(entry any) bool {
+	s, ok := entry.(string)
+	if !ok || !strings.HasPrefix(s, "file://") {
+		return false
+	}
+	p := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(s, "file://"), "/"), "/index.ts")
+	return p[strings.LastIndex(p, "/")+1:] == openCodePluginName
+}
+
+// hasLocalShmemOpenCodePlugin reports whether config loads shmem's plugin
+// from disk.
+func hasLocalShmemOpenCodePlugin(config map[string]any) bool {
+	return slices.ContainsFunc(openCodePlugins(config), isLocalShmemOpenCodePlugin)
+}
+
 // setOpenCodePlugin makes spec the config's only shmem plugin entry, in the
 // place of the first existing one, and keeps every other entry as it is.
+// A local entry (isLocalShmemOpenCodePlugin) is shmem's plugin already: it
+// is kept instead of spec, and npm entries beside it, which would load the
+// plugin twice, are dropped.
 func setOpenCodePlugin(config map[string]any, spec string) {
 	plugins := openCodePlugins(config)
 	out := make([]any, 0, len(plugins)+1)
-	placed := false
+	placed := hasLocalShmemOpenCodePlugin(config)
 	for _, p := range plugins {
 		if !isShmemOpenCodePlugin(p) {
 			out = append(out, p)
@@ -249,9 +270,13 @@ func refreshOpenCodePluginFile(path string, data []byte, v string) (string, bool
 	if n == 0 {
 		return path, false, nil
 	}
-	spec := openCodePluginSpec(config, v)
-	if n == 1 && slices.Contains(openCodePlugins(config), any(spec)) {
-		return path, false, nil
+	// Beside a local entry, the npm ones are only dropped: no spec is needed.
+	spec := ""
+	if !hasLocalShmemOpenCodePlugin(config) {
+		spec = openCodePluginSpec(config, v)
+		if n == 1 && slices.Contains(openCodePlugins(config), any(spec)) {
+			return path, false, nil
+		}
 	}
 	setOpenCodePlugin(config, spec)
 	out, err := json.MarshalIndent(config, "", "  ")
