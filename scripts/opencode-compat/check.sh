@@ -146,8 +146,13 @@ fi
 mkdir -p "$W/broken"
 printf '#!/bin/sh\necho "simulated capture failure" >&2\nexit 3\n' >"$W/broken/shmem"
 chmod +x "$W/broken/shmem"
-(cd "$W/work" && env -u SHMEM_ROOT PATH="$W/broken:$PATH" perl -e 'alarm 180; exec @ARGV' \
-  "$OPENCODE" run -m fake/fake "This capture is meant to fail.") </dev/null >"$W/run-broken.log" 2>&1 || true
+# Up to twice: OpenCode 2.x has crashed outright on this run now and then,
+# before any hook fired, which says nothing about the plugin.
+for _ in 1 2; do
+  (cd "$W/work" && env -u SHMEM_ROOT PATH="$W/broken:$PATH" perl -e 'alarm 180; exec @ARGV' \
+    "$OPENCODE" run -m fake/fake "This capture is meant to fail.") </dev/null >"$W/run-broken.log" 2>&1 || true
+  grep -q "simulated capture failure" "$ROOT/hook-errors.log" 2>/dev/null && break
+done
 perm=$(stat -c %a "$ROOT/hook-errors.log" 2>/dev/null || stat -f %Lp "$ROOT/hook-errors.log" 2>/dev/null)
 [ "$perm" = 600 ] || { echo "FAIL: hook-errors.log is mode ${perm:-missing}, want 600"; fail=1; }
 grep -q "opencode	shmem hook user-message exited 3: simulated capture failure" "$ROOT/hook-errors.log" 2>/dev/null ||
