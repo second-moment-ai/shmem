@@ -198,6 +198,19 @@ function toolInput(args: Record<string, unknown>): Record<string, unknown> {
   return out
 }
 
+// toolResponse is what `shmem hook` renders as the fact's body. OpenCode's
+// edit and write tools answer with a status line ("Edit applied
+// successfully."); the change itself is in their input. They get the object
+// shape Claude Code's Edit and Write results have, which the hook renders
+// as the old and new text, or the content written.
+function toolResponse(tool: string, args: Record<string, unknown>, output: string): unknown {
+  const filePath = args.filePath ?? args.path
+  if (tool === "edit" && typeof args.oldString === "string" && typeof args.newString === "string")
+    return { filePath, oldString: args.oldString, newString: args.newString }
+  if (tool === "write" && typeof args.content === "string") return { filePath, content: args.content }
+  return output
+}
+
 // toolUse captures one finished tool call. shmem's own MCP tools are left
 // out, as `shmem hook` leaves out shmem's own CLI calls.
 function toolUse(
@@ -212,7 +225,7 @@ function toolUse(
   shmemHookAsync("tool-use", {
     tool_name: TOOLS[tool] ?? tool,
     tool_input: toolInput(args ?? {}),
-    tool_response: output,
+    tool_response: toolResponse(tool, args ?? {}, output),
     tool_use_id: callID,
     session_id: sessionID,
     cwd,
