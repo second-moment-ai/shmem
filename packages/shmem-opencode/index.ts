@@ -66,13 +66,14 @@ function recordFailure(message: string): void {
     // hooks write to and status reads: the environment's, then install's.
     const root = process.env.SHMEM_ROOT || shmemRoot || join(homedir(), ".shmem")
     const path = join(root, ERRORS_FILE)
-    mkdirSync(root, { recursive: true })
+    // Private, as SECURITY.md has shmem's data: directories 0700, files 0600.
+    mkdirSync(root, { recursive: true, mode: 0o700 })
     try {
       if (statSync(path).size > ERRORS_MAX_BYTES) renameSync(path, `${path}.1`)
     } catch {
       // no file yet
     }
-    appendFileSync(path, `${new Date().toISOString()}\t${AGENT}\t${message.replace(/\s+/g, " ")}\n`)
+    appendFileSync(path, `${new Date().toISOString()}\t${AGENT}\t${message.replace(/\s+/g, " ")}\n`, { mode: 0o600 })
   } catch {
     // nowhere left to report to
   }
