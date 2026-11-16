@@ -95,6 +95,11 @@ grep -q "shmem-memory-snippet" "$W/requests.log" 2>/dev/null ||
   { echo "FAIL: the memory primer (instructions entry) did not reach the model"; fail=1; }
 if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of the custom root"; fail=1; fi
 
+# Successful captures, notices on stderr and all, must record no failure.
+if [ -s "$ROOT/hook-errors.log" ]; then
+  echo "FAIL: successful captures were recorded as failures:"; cat "$ROOT/hook-errors.log"; fail=1
+fi
+
 # A failing capture must reach OpenCode's log, not vanish: run once more with
 # a `shmem` that fails, ahead of the real one on PATH.
 mkdir -p "$W/broken"
