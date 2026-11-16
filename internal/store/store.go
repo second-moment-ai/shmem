@@ -1725,31 +1725,68 @@ func (s *FactStore) FactsSinceMatching(since time.Time, limit int, project strin
 	// mixed offsets ("…Z" from imports/seeds, "…-04:00" from live
 	// writes), and lexicographic comparison across offsets silently
 	// drops same-day facts (a scan cursor at 19:32Z excludes a fact
-	// written at 15:32-04:00). datetime() normalizes both sides.
-	query := `SELECT ` + factColumns + ` FROM facts WHERE datetime(timestamp) > datetime(?)`
-	args := []any{since.UTC().Format(time.RFC3339Nano)}
+	// written at 15:32-04:00). julianday() normalizes both sides and,
+	// unlike datetime(), keeps fractional seconds: datetime() truncates
+	// to the second, so a cursor inside a second skipped every later
+	// fact in it (see MembershipsSince for the same hazard).
+	var conds []string
+	var condArgs []any
 	if project != "" {
-		cond, condArgs := projectCondition(project)
-		query += ` AND ` + cond
-		args = append(args, condArgs...)
+		c, a := projectCondition(project)
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
 	}
 	if !meta.IsZero() {
-		cond, condArgs := meta.SQL("metadata")
-		query += ` AND ` + cond
-		args = append(args, condArgs...)
+		c, a := meta.SQL("metadata")
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
 	}
-	query += ` ORDER BY datetime(timestamp) ASC`
-	if limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, limit)
+	filter := ""
+	for _, c := range conds {
+		filter += ` AND ` + c
+	}
+	order := ` ORDER BY julianday(timestamp) ASC, rowid` // rowid: ties keep arrival order
+
+	query := func(q string, args ...any) ([]types.Fact, error) {
+		rows, err := s.db.Query(q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("facts since: %w", err)
+		}
+		defer rows.Close()
+		return scanFacts(rows)
 	}
 
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("facts since: %w", err)
+	q := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) > julianday(?)` + filter + order
+	args := append([]any{since.UTC().Format(time.RFC3339Nano)}, condArgs...)
+	if limit <= 0 {
+		return query(q, args...)
 	}
-	defer rows.Close()
-	return scanFacts(rows)
+	out, err := query(q+` LIMIT ?`, append(args, limit)...)
+	if err != nil || len(out) < limit {
+		return out, err
+	}
+
+	// Tie-safe pagination: callers cursor on the last fact's timestamp
+	// with a strict > comparison, so facts sharing that timestamp beyond
+	// the limit would be skipped forever. Extend the page with every
+	// fact tying the boundary (at julianday precision, matching the
+	// cursor comparison) that didn't fit, so a page can exceed limit.
+	boundary := out[len(out)-1].Timestamp.UTC().Format(time.RFC3339Nano)
+	tq := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) = julianday(?)` + filter + order
+	ties, err := query(tq, append([]any{boundary}, condArgs...)...)
+	if err != nil {
+		return out, err
+	}
+	seen := make(map[types.FactID]bool, len(out))
+	for _, f := range out {
+		seen[f.ID] = true
+	}
+	for _, f := range ties {
+		if !seen[f.ID] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // LastReceived is the arrival cursor past every fact the store holds

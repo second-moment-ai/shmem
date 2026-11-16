@@ -1029,15 +1029,18 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 	// hosted-mode sync want their whole dataset, not just whatever
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
-	// Over-fetch by one to detect has_more cheaply.
-	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit+1, projectFilter, scope.Meta)
+	// Request exactly `limit` and keep the store's full page: it
+	// tie-extends past the limit to include every fact sharing the
+	// boundary timestamp, so truncating here would cut into that group
+	// and drop facts whose timestamp equals next_since (the next call's
+	// strict > excludes them forever). has_more is conservative: a full
+	// page means there may be more, and the worst case is one extra
+	// empty call, never a lost fact.
+	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
 	if err != nil {
 		return out, err
 	}
-	if len(facts) > limit {
-		out.HasMore = true
-		facts = facts[:limit]
-	}
+	out.HasMore = len(facts) >= limit
 	out.Facts = facts
 	if len(facts) > 0 {
 		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)

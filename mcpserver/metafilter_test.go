@@ -110,8 +110,16 @@ func TestListFactsSince_MetaFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Facts) != 1 || out.Facts[0].Content != "second on thread one" || out.HasMore {
+	if len(out.Facts) != 1 || out.Facts[0].Content != "second on thread one" {
 		t.Fatalf("second page: %+v", out)
+	}
+	// A full page reports has_more conservatively; the next call is empty.
+	out, err = ListFactsSince(l, scope, out.NextSince, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Facts) != 0 || out.HasMore {
+		t.Fatalf("third page: %+v", out)
 	}
 
 	out, err = ListFactsSince(l, RequestScope{}, "2026-02-28T00:00:00Z", 10)
