@@ -42,7 +42,7 @@ func useClaudeApp(t *testing.T, claude string) {
 // realConnectors restores the connector wiring TestMain stubs out.
 func realConnectors(t *testing.T) {
 	t.Helper()
-	connectorsOnLogin, connectorsOnLogout = account.DisableConnectors, account.RestoreConnectors
+	connectorsOnLogin, connectorsOnLogout = account.DisableConnectors, account.SyncConnectors
 	connectorsSync, connectorsDaily = account.SyncConnectors, account.DailyConnectorCheck
 	t.Cleanup(stubClaudeAppConnectors)
 }

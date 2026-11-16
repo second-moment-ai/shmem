@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -421,5 +422,76 @@ func TestAgentNotSignedInNoteHourly(t *testing.T) {
 	}
 	if got := AgentNotSignedInNote(); got != "" {
 		t.Fatalf("repeated within the hour: %q", got)
+	}
+}
+
+// With shmem's hooks capturing Claude Code, a machine that isn't signed
+// in keeps the connector's read tools and loses its write tools; signing
+// in denies the whole connector, and signing out goes back.
+func TestConnectorWriteToolsOffWhileHooksCapture(t *testing.T) {
+	root, claude := env(t)
+	listConnectors(t, claude, "claude.ai shmem")
+	put(t, filepath.Join(claude, "settings.json"), `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "shmem hook claude-response"}]}]}}`)
+	writeOnly := []string{
+		"mcp__claude_ai_shmem__session_digest",
+		"mcp__claude_ai_shmem__add_memory",
+		"mcp__claude_ai_shmem__add_memory_batch",
+	}
+	remotesPath := filepath.Join(root, "remotes.json")
+
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); !reflect.DeepEqual(got, writeOnly) {
+		t.Fatalf("not signed in: deny = %v, want %v", got, writeOnly)
+	}
+
+	put(t, remotesPath, signedIn)
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{"mcp__claude_ai_shmem__*"}) {
+		t.Fatalf("signed in: deny = %v", got)
+	}
+
+	os.Remove(remotesPath)
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); !reflect.DeepEqual(got, writeOnly) {
+		t.Fatalf("signed out: deny = %v, want %v", got, writeOnly)
+	}
+}
+
+// Without shmem's hooks in Claude Code, nothing captures its sessions, so
+// a machine that isn't signed in leaves the connector whole.
+func TestConnectorWholeWithoutHooks(t *testing.T) {
+	_, claude := env(t)
+	listConnectors(t, claude, "claude.ai shmem")
+	put(t, filepath.Join(claude, "settings.json"), `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other-tool"}]}]}}`)
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); len(got) != 0 {
+		t.Fatalf("deny = %v, want none", got)
+	}
+}
+
+// A write-tool rule the user deleted stays deleted.
+func TestConnectorWriteRuleUserRemovalSticks(t *testing.T) {
+	_, claude := env(t)
+	listConnectors(t, claude, "claude.ai shmem")
+	settingsPath := filepath.Join(claude, "settings.json")
+	put(t, settingsPath, `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "shmem hook claude-response"}]}]}}`)
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	put(t, settingsPath, `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "shmem hook claude-response"}]}]},
+  "permissions": {"deny": ["mcp__claude_ai_shmem__add_memory", "mcp__claude_ai_shmem__add_memory_batch"]}}`)
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); slices.Contains(got, "mcp__claude_ai_shmem__session_digest") {
+		t.Fatalf("re-added a rule the user removed: %v", got)
 	}
 }
