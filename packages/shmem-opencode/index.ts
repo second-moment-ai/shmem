@@ -113,23 +113,50 @@ function checkHook(what: string, error: Error | undefined, status: number | null
   }
 }
 
-// shmemHook runs `shmem hook <subcommand>` and waits for it. It blocks
-// OpenCode's one JS thread, so it is kept for the prompt, whose hook must
-// finish before the turn goes on.
-function shmemHook(subcommand: string, payload: Record<string, unknown>): void {
+// shmemHook runs `shmem hook <subcommand>`, waits for it, and returns what
+// it printed. It blocks OpenCode's one JS thread, so it is kept for the
+// prompt, whose hook must finish (and hand back its context) before the
+// turn goes on.
+function shmemHook(subcommand: string, payload: Record<string, unknown>): string {
   const what = `shmem hook ${subcommand}`
   try {
     const run = spawnSync("shmem", ["hook", subcommand], {
       input: JSON.stringify(payload),
       timeout: HOOK_TIMEOUT_MS,
-      stdio: ["pipe", "ignore", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       encoding: "utf8",
       env: hookEnv(),
     })
     checkHook(what, run.error, run.status, run.signal, run.stderr ?? "")
+    return run.status === 0 ? (run.stdout ?? "") : ""
   } catch (err) {
     report(`${what} failed: ${err instanceof Error ? err.message : String(err)}`)
+    return ""
   }
+}
+
+// hookContext is the additionalContext in `shmem hook user-message`'s
+// output: the signed-out reminder and share updates, which Claude Code adds
+// to the turn. shmem hands each one out once, so whatever comes back here
+// must reach the model or it is lost.
+function hookContext(stdout: string): string {
+  if (!stdout.trim()) return ""
+  try {
+    const ctx = JSON.parse(stdout)?.hookSpecificOutput?.additionalContext
+    return typeof ctx === "string" ? ctx : ""
+  } catch {
+    return ""
+  }
+}
+
+// turnContext holds each session's hook context for its current turn. Every
+// model request of the turn gets it, not just the first, since a turn that
+// starts with a tool call answers the user in a later request; the next
+// prompt replaces it.
+const turnContext = new Map<string, string>()
+
+function contextFor(sessionID: string | undefined): string {
+  return sessionID ? (turnContext.get(sessionID) ?? "") : ""
 }
 
 // shmemHookAsync runs `shmem hook <subcommand>` without waiting, for
@@ -166,8 +193,14 @@ function shmemHookAsync(subcommand: string, payload: Record<string, unknown>): v
   }
 }
 
-function userMessage(text: string, cwd: string) {
-  if (text.length >= 10) shmemHook("user-message", { prompt: text, cwd })
+function userMessage(text: string, cwd: string, sessionID: string) {
+  if (text.length < 10) {
+    turnContext.delete(sessionID)
+    return
+  }
+  const ctx = hookContext(shmemHook("user-message", { prompt: text, cwd }))
+  if (ctx) turnContext.set(sessionID, ctx)
+  else turnContext.delete(sessionID)
 }
 
 function response(text: string, cwd: string) {
@@ -236,7 +269,11 @@ function toolUse(
 async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   const cwd = ctx.location.directory
   await ctx.mcp.transform((mcp) => rootFrom(mcp.get("shmem")))
-  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd))
+  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd, input.sessionID))
+  await ctx.session.hook("context", (input) => {
+    const extra = contextFor(input.sessionID)
+    if (extra) input.system.push({ type: "text", text: extra })
+  })
 
   // A reply's text arrives whole in session.text.ended, the 2.x counterpart
   // of 1.x's experimental.text.complete. A tool call arrives in three
@@ -326,12 +363,19 @@ const server: V1Plugin = async ({ directory, client }) => {
 const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
   config: async (config) => rootFrom(config.mcp?.shmem),
 
-  "chat.message": async (_input, output) => {
+  "chat.message": async (input, output) => {
     const text = output.parts
       .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
       .map((p) => p.text)
       .join("")
-    userMessage(text, directory)
+    userMessage(text, directory, input.sessionID)
+  },
+
+  // The 1.x counterpart of 2.x's context hook: the only place a plugin can
+  // add to the model's instructions for a request.
+  "experimental.chat.system.transform": async (input, output) => {
+    const extra = contextFor(input.sessionID)
+    if (extra) output.system.push(extra)
   },
 
   "experimental.text.complete": async (_input, output) => {
