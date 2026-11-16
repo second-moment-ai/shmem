@@ -63,6 +63,25 @@ type AskTrace struct {
 
 	// FactIDs are the facts in the prompt, in prompt order (Result.FactIDs).
 	FactIDs []string `json:"fact_ids"`
+
+	// Experiment is a copy of AskOptions.Experiment when one was given.
+	Experiment *Experiment `json:"experiment,omitempty"`
+	// WindowBackfill is set when Experiment.WindowMinFacts backfilled a
+	// short windowed recall from the unfiltered ranking (the "backfill"
+	// recall in Recalls).
+	WindowBackfill *WindowBackfillTrace `json:"window_backfill,omitempty"`
+	// NeighboursAdded counts the neighbours Experiment.Neighbours placed
+	// behind the top facts, before the cut back to the list's length; nil
+	// when the experiment is off.
+	NeighboursAdded *int `json:"neighbours_added,omitempty"`
+}
+
+// WindowBackfillTrace records a WindowMinFacts backfill: how many facts the
+// windowed recall kept (fewer than the minimum), and how many the merged
+// list held after the keep check and the cut to the budget.
+type WindowBackfillTrace struct {
+	WindowedKept int `json:"windowed_kept"`
+	Returned     int `json:"returned"`
 }
 
 // AskRecall is one db.Recall run by Ask.

@@ -239,10 +239,19 @@ func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, 
 // extractTimeFilter extracts relative time references from a question and
 // returns a RecallOptions with the inferred Since/Before bounds.
 // Examples: "in the last hour" → since=now-1h, "yesterday" → since=yesterday 00:00, before=today 00:00
-var relTimePatterns = []struct {
+type timePattern struct {
 	re       *regexp.Regexp
 	duration func([]string) (since, before time.Duration) // relative to now
-}{
+}
+
+// Patterns the experimental narrow table (relTimePatternsNarrow) refers to.
+var (
+	reToday    = regexp.MustCompile(`(?i)\btoday\b`)
+	reThisWeek = regexp.MustCompile(`(?i)\b(?:this|the past) week\b`)
+	reRecently = regexp.MustCompile(`(?i)\b(?:recently|just now|just)\b`)
+)
+
+var relTimePatterns = []timePattern{
 	{regexp.MustCompile(`(?i)\b(?:in the )?last (\d+)\s*minutes?\b`), func(m []string) (time.Duration, time.Duration) {
 		n, _ := strconv.Atoi(m[1])
 		return time.Duration(n) * time.Minute, 0
@@ -262,13 +271,13 @@ var relTimePatterns = []struct {
 	{regexp.MustCompile(`(?i)\b(?:in the )?(?:last|past) hour\b`), func(_ []string) (time.Duration, time.Duration) {
 		return time.Hour, 0
 	}},
-	{regexp.MustCompile(`(?i)\btoday\b`), func(_ []string) (time.Duration, time.Duration) {
+	{reToday, func(_ []string) (time.Duration, time.Duration) {
 		return 24 * time.Hour, 0
 	}},
 	{regexp.MustCompile(`(?i)\byesterday\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 48 * time.Hour, 24 * time.Hour
 	}},
-	{regexp.MustCompile(`(?i)\b(?:this|the past) week\b`), func(_ []string) (time.Duration, time.Duration) {
+	{reThisWeek, func(_ []string) (time.Duration, time.Duration) {
 		return 7 * 24 * time.Hour, 0
 	}},
 	{regexp.MustCompile(`(?i)\blast week\b`), func(_ []string) (time.Duration, time.Duration) {
@@ -277,7 +286,7 @@ var relTimePatterns = []struct {
 	{regexp.MustCompile(`(?i)\b(?:this|the past) month\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 30 * 24 * time.Hour, 0
 	}},
-	{regexp.MustCompile(`(?i)\b(?:recently|just now|just)\b`), func(_ []string) (time.Duration, time.Duration) {
+	{reRecently, func(_ []string) (time.Duration, time.Duration) {
 		return time.Hour, 0
 	}},
 	{regexp.MustCompile(`(?i)\b(\d+)\s*minutes? ago\b`), func(m []string) (time.Duration, time.Duration) {
@@ -287,7 +296,12 @@ var relTimePatterns = []struct {
 }
 
 func extractTimeFilter(question string, now time.Time) db.RecallOptions {
-	for _, p := range relTimePatterns {
+	return extractTimeFilterWith(relTimePatterns, question, now)
+}
+
+// extractTimeFilterWith is extractTimeFilter over a given pattern table.
+func extractTimeFilterWith(patterns []timePattern, question string, now time.Time) db.RecallOptions {
+	for _, p := range patterns {
 		m := p.re.FindStringSubmatch(question)
 		if m != nil {
 			sinceDur, beforeDur := p.duration(m)
@@ -319,7 +333,12 @@ type TimeFilterTrace struct {
 // decided. Its Since and Before always equal extractTimeFilter's (a test
 // holds them together).
 func explainTimeFilter(question string, now time.Time) TimeFilterTrace {
-	for i, p := range relTimePatterns {
+	return explainTimeFilterWith(relTimePatterns, question, now)
+}
+
+// explainTimeFilterWith is explainTimeFilter over a given pattern table.
+func explainTimeFilterWith(patterns []timePattern, question string, now time.Time) TimeFilterTrace {
+	for i, p := range patterns {
 		m := p.re.FindStringSubmatch(question)
 		if m != nil {
 			tf := TimeFilterTrace{PatternIndex: i, Pattern: p.re.String(), Matched: m[0]}
@@ -380,6 +399,10 @@ type AskOptions struct {
 	// Trace, when non-nil, is filled with a record of how the question was
 	// routed and retrieved (see AskTrace). It does not change the result.
 	Trace *AskTrace
+
+	// Experiment selects opt-in retrieval variants for measurement; nil (or
+	// a zero value) is production behaviour. See Experiment.
+	Experiment *Experiment
 }
 
 // Ask answers a question grounded in memory.
@@ -405,6 +428,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	var meta types.MetaFilter
 	skipTrimWarning := false
 	var trace *AskTrace
+	var exp *Experiment
 	if len(opts) > 0 {
 		names = opts[0].Names
 		if !opts[0].Now.IsZero() {
@@ -415,7 +439,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		meta = opts[0].Meta
 		skipTrimWarning = opts[0].SkipTrimWarning
 		trace = opts[0].Trace
+		exp = opts[0].Experiment
 	}
+	timePatterns := exp.timePatterns()
 
 	questionType := ClassifyQuestion(question)
 	if trace != nil {
@@ -427,11 +453,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			Classify:       explainClassify(question),
 			CallerMaxFacts: maxFacts,
 			Explicit:       explicitMaxFacts,
-			TimeFilter:     explainTimeFilter(question, now),
+			TimeFilter:     explainTimeFilterWith(timePatterns, question, now),
 			MetaFilter:     !meta.IsZero(),
 			FactIDs:        []string{},
 		}
 		trace.BudgetSource, trace.EnvOverride = budgetSource(maxFacts, explicitMaxFacts)
+		if exp != nil {
+			e := *exp
+			trace.Experiment = &e
+		}
 	}
 
 	// Retrieval budget: an operator override, an explicitly-supplied
@@ -445,7 +475,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Extract time filters from question and try filtered recall first.
 	// If the time window returns no results, fall back to unfiltered recall
 	// (the time reference was likely narrative, not a wallclock filter).
-	timeFilter := extractTimeFilter(question, now)
+	timeFilter := extractTimeFilterWith(timePatterns, question, now)
 
 	// Read-time query-aware relevance: demote low-signal facts (captured tool
 	// outputs, past-answer echoes, harness boilerplate) for this question type
@@ -462,6 +492,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	var recallResult types.RecallResult
 
 	fallbackReason := "no window"
+	// backfillWindow is set when the Experiment's WindowMinFacts asks for
+	// the unfiltered ranking behind a short windowed result.
+	backfillWindow := false
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
 		windowed := timeFilter
 		var rec *AskRecall
@@ -482,6 +515,32 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 				fallbackReason = "windowed error"
 			case len(filtered.Facts) == 0:
 				fallbackReason = "windowed returned 0"
+			}
+		}
+		if n := exp.windowMinFacts(); n > 0 && len(recallResult.Facts) > 0 {
+			normQ := normalizeForPromptMatch(question)
+			kept := len(keepFacts(recallResult.Facts, func(f types.Fact) bool {
+				return (filter == nil || filter(f)) && (meta.IsZero() || meta.Matches(f.Metadata)) &&
+					(normQ == "" || normalizeForPromptMatch(f.Content) != normQ)
+			}))
+			if kept < n {
+				backfillWindow = true
+				var bfTrace *db.RecallTrace
+				if trace != nil {
+					bfTrace = &db.RecallTrace{TopK: trace.TopK}
+					trace.WindowBackfill = &WindowBackfillTrace{WindowedKept: kept}
+				}
+				unfiltered, err := p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: bfTrace})
+				if trace != nil {
+					rec := AskRecall{Label: "backfill", Facts: len(unfiltered.Facts), Trace: bfTrace}
+					if err != nil {
+						rec.Error = err.Error()
+					}
+					trace.Recalls = append(trace.Recalls, rec)
+				}
+				if err == nil {
+					recallResult.Facts = mergeWindowFirst(recallResult.Facts, unfiltered.Facts)
+				}
 			}
 		}
 	}
@@ -550,6 +609,25 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 	}
 	recallResult.Facts = keepFacts(recallResult.Facts, tracedKeep("recall"))
+	if backfillWindow {
+		if len(recallResult.Facts) > resolvedMaxFacts {
+			recallResult.Facts = recallResult.Facts[:resolvedMaxFacts]
+		}
+		if trace != nil && trace.WindowBackfill != nil {
+			trace.WindowBackfill.Returned = len(recallResult.Facts)
+		}
+	}
+
+	// Experiment: the turns around the top facts, placed behind them.
+	if mode, top, span := exp.neighbours(); mode != "" && len(recallResult.Facts) > 0 {
+		t := time.Now()
+		var added int
+		recallResult.Facts, added = expandNeighbours(p.DB.Store, recallResult.Facts, mode, top, span, keep)
+		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
+		if trace != nil {
+			trace.NeighboursAdded = &added
+		}
+	}
 
 	// A self-question ("what do you know about me?") shares no keywords
 	// with the asker's own facts, so keyword recall surfaces little of

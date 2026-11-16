@@ -30,6 +30,19 @@ package benchmarks
 //	REPLAY_TRACE      off, summary (default) or full: how much of Ask's
 //	                  retrieval trace each record carries; see
 //	                  retrieval_replay_trace_test.go.
+//
+// Experimental retrieval arms (qa.Experiment; all unset = production):
+//
+//	REPLAY_TIME_FILTER       default, narrow or off: the relative-time
+//	                         pattern table (see qa.relTimePatternsNarrow).
+//	REPLAY_WINDOW_MIN_FACTS  N > 0: backfill a windowed recall that kept
+//	                         fewer than N facts from the unfiltered ranking.
+//	REPLAY_NEIGHBOURS        time or session: add the turns around the top
+//	                         facts after the budget cut.
+//	REPLAY_NEIGHBOUR_TOP     anchors (default 10).
+//	REPLAY_NEIGHBOUR_SPAN    turns before and after each anchor (default 1).
+//
+// Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
 //	SHMEM_BENCH_NO_TEMPORAL and SHMEM_EMBED_MODEL pass through as in the
 //	other harnesses. Leave SHMEM_EMBED_MODEL unset for a no-model run.
@@ -120,6 +133,75 @@ type replayRecord struct {
 
 	// Trace is the whole qa.AskTrace under REPLAY_TRACE=full.
 	Trace *qa.AskTrace `json:"trace,omitempty"`
+
+	// Arm is the run's retrieval settings.
+	Arm replayArm `json:"arm"`
+}
+
+// replayArm is a run's retrieval settings: the experiment arms (defaults
+// spelled out) and the raw SHMEM_QA_MAX_FACTS ("" when unset).
+type replayArm struct {
+	TimeFilter     string `json:"time_filter"`
+	WindowMinFacts int    `json:"window_min_facts"`
+	Neighbours     string `json:"neighbours"`
+	NeighbourTop   int    `json:"neighbour_top"`
+	NeighbourSpan  int    `json:"neighbour_span"`
+	MaxFacts       string `json:"max_facts"`
+}
+
+// replayExperiment reads the REPLAY_* arm variables. It returns a nil
+// Experiment when none is set, so a default run takes Ask's production
+// path untouched.
+func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
+	t.Helper()
+	arm := replayArm{TimeFilter: "default", Neighbours: "none", MaxFacts: os.Getenv("SHMEM_QA_MAX_FACTS")}
+	var e qa.Experiment
+	set := false
+	if v := os.Getenv("REPLAY_TIME_FILTER"); v != "" {
+		switch v {
+		case "default", "narrow", "off":
+		default:
+			t.Fatalf("REPLAY_TIME_FILTER=%q: want default, narrow or off", v)
+		}
+		e.TimeFilter, arm.TimeFilter, set = v, v, true
+	}
+	atoi := func(name string) int {
+		v := os.Getenv(name)
+		if v == "" {
+			return 0
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			t.Fatalf("%s=%q is not a non-negative integer", name, v)
+		}
+		set = true
+		return n
+	}
+	e.WindowMinFacts = atoi("REPLAY_WINDOW_MIN_FACTS")
+	arm.WindowMinFacts = e.WindowMinFacts
+	if v := os.Getenv("REPLAY_NEIGHBOURS"); v != "" {
+		switch v {
+		case "time", "session":
+		default:
+			t.Fatalf("REPLAY_NEIGHBOURS=%q: want time or session", v)
+		}
+		e.Neighbours, arm.Neighbours, set = v, v, true
+	}
+	e.NeighbourTop = atoi("REPLAY_NEIGHBOUR_TOP")
+	e.NeighbourSpan = atoi("REPLAY_NEIGHBOUR_SPAN")
+	if e.Neighbours != "" {
+		arm.NeighbourTop, arm.NeighbourSpan = 10, 1
+		if e.NeighbourTop > 0 {
+			arm.NeighbourTop = e.NeighbourTop
+		}
+		if e.NeighbourSpan > 0 {
+			arm.NeighbourSpan = e.NeighbourSpan
+		}
+	}
+	if !set {
+		return nil, arm
+	}
+	return &e, arm
 }
 
 type replayFlags struct {
@@ -148,8 +230,8 @@ func (replayReader) CanGenerate() bool               { return true }
 
 // replayAskOptions is the AskOptions every replayed question is asked with:
 // the question's "now" and, unless REPLAY_TRACE=off, a fresh trace.
-func replayAskOptions(now time.Time, mode string) qa.AskOptions {
-	return qa.AskOptions{Now: now, SkipTrimWarning: true, Trace: newReplayTrace(mode)}
+func replayAskOptions(now time.Time, mode string, exp *qa.Experiment) qa.AskOptions {
+	return qa.AskOptions{Now: now, SkipTrimWarning: true, Trace: newReplayTrace(mode), Experiment: exp}
 }
 
 // replayAttachTrace adds the trace to the record at the REPLAY_TRACE level:
@@ -236,7 +318,8 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 	if err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	opts := replayAskOptions(now, run.traceMode)
+	opts := replayAskOptions(now, run.traceMode, run.exp)
+	rec.Arm = run.arm
 	res, err := p.Ask(rec.Question, 0, nil, opts)
 	if err != nil {
 		rec.Error = err.Error()
@@ -280,6 +363,8 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 type replayRun struct {
 	sel       *replaySelector
 	traceMode string
+	exp       *qa.Experiment
+	arm       replayArm
 	emit      func(replayRecord)
 	stores    int
 	buildMs   float64
@@ -370,6 +455,8 @@ func TestRetrievalReplay(t *testing.T) {
 
 	start := time.Now()
 	run := &replayRun{sel: newReplaySelector(t), traceMode: replayTraceMode(t), emit: emit}
+	run.exp, run.arm = replayExperiment(t)
+	t.Logf("arm %+v", run.arm)
 	switch bench {
 	case "lme":
 		replayLongMemEval(t, run)
@@ -577,6 +664,11 @@ func replayLoCoMo(t *testing.T, run *replayRun) {
 		}
 		captioned := locomoCaptionedTurns(conv.Conversation)
 		facts := loadLocomoFacts(conv.Conversation, ci)
+		// A session_id like LongMemEval's and BEAM's, for session
+		// neighbours; metadata only, so ranking is unchanged.
+		for i := range facts {
+			facts[i].Metadata["session_id"] = fmt.Sprintf("c%d-s%s", ci, facts[i].Metadata["session_idx"])
+		}
 		var latest time.Time
 		for _, f := range facts {
 			if f.Timestamp.After(latest) {

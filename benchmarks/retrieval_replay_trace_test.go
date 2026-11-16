@@ -76,6 +76,11 @@ type replayTraceSummary struct {
 	// EvidenceRankInFinal places each gold evidence turn in the served
 	// recall's final ranking.
 	EvidenceRankInFinal []replayEvidenceRank `json:"evidence_rank_in_final"`
+
+	// Experiment arms: the neighbours added behind the top facts, and a
+	// window backfill (qa.AskTrace). Absent when the arm is off.
+	NeighboursAdded *int                    `json:"neighbours_added,omitempty"`
+	WindowBackfill  *qa.WindowBackfillTrace `json:"window_backfill,omitempty"`
 }
 
 type replayClassify struct {
@@ -175,6 +180,8 @@ func summarizeReplayTrace(tr *qa.AskTrace, turnOf map[string]string, returned []
 		ReturnedKind:        []string{},
 		ReturnedRankedTurns: []string{},
 		EvidenceRankInFinal: []replayEvidenceRank{},
+		NeighboursAdded:     tr.NeighboursAdded,
+		WindowBackfill:      tr.WindowBackfill,
 	}
 	if tf := tr.TimeFilter; tf.PatternIndex >= 0 {
 		s.TimeFilter = &replayTimeFilter{Pattern: tf.Pattern, Matched: tf.Matched}

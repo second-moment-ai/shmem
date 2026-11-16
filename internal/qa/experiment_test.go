@@ -1,0 +1,234 @@
+package qa
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// A nil Experiment, a zero one, and one that names every default give the
+// same facts in the same order as Ask without the option, on the full-scan
+// and indexed paths, with and without a trace.
+func TestExperimentDefaultIsProduction(t *testing.T) {
+	questions := append(append([]string{}, askTraceQuestions...), timeFilterTable...)
+	questions = append(questions,
+		"what did I fix today on parquet",
+		"parquet work in the last week",
+		"parquet work in the past week",
+		"I just rolled back parquet",
+	)
+	defaults := []*Experiment{nil, {}, {TimeFilter: "default"}}
+	for _, path := range []struct {
+		name      string
+		threshold int
+	}{{"full scan", 10000}, {"indexed", 2}} {
+		t.Run(path.name, func(t *testing.T) {
+			p, _ := newTracePipeline(t, path.threshold)
+			for _, q := range questions {
+				for _, budget := range []int{0, 3} {
+					base := AskOptions{Now: traceNow, MaxFactsExplicit: budget > 0, Asker: []string{"alice"}, SkipTrimWarning: true}
+					want, err := p.Ask(q, budget, nil, base)
+					if err != nil {
+						t.Fatalf("%q: %v", q, err)
+					}
+					for _, e := range defaults {
+						for _, traced := range []bool{false, true} {
+							opts := base
+							opts.Experiment = e
+							if traced {
+								opts.Trace = &AskTrace{}
+							}
+							got, err := p.Ask(q, budget, nil, opts)
+							if err != nil {
+								t.Fatalf("%q: %v", q, err)
+							}
+							if !slices.Equal(got.FactIDs, want.FactIDs) {
+								t.Fatalf("%q budget %d experiment %+v: facts differ\nwant %v\ngot  %v", q, budget, e, want.FactIDs, got.FactIDs)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestNarrowTimePatterns(t *testing.T) {
+	now := traceNow
+	day := 24 * time.Hour
+	cases := []struct {
+		q             string
+		since, before time.Duration // 0 = unbounded
+		none          bool
+	}{
+		{q: "what did I do today", none: true},
+		{q: "what did I do recently", none: true},
+		{q: "I just finished", none: true},
+		{q: "what was that just now", none: true},
+		{q: "what happened in the last week", since: 7 * day},
+		{q: "what happened in the past week", since: 7 * day},
+		{q: "what happened last week", since: 14 * day, before: 7 * day},
+		{q: "the past week", since: 7 * day},
+		{q: "this week's progress", since: 7 * day},
+		{q: "what happened yesterday", since: 2 * day, before: day},
+		{q: "yesterday and in the last week", since: 2 * day, before: day},
+		{q: "last 2 days of work", since: 2 * day},
+		{q: "what did I do in the past hour", since: time.Hour},
+		{q: "10 minutes ago", since: 15 * time.Minute, before: 5 * time.Minute},
+		{q: "this month", since: 30 * day},
+	}
+	for _, c := range cases {
+		got := extractTimeFilterWith(relTimePatternsNarrow, c.q, now)
+		var want db.RecallOptions
+		if !c.none {
+			want.Since = now.Add(-c.since)
+			if c.before > 0 {
+				want.Before = now.Add(-c.before)
+			}
+		}
+		if !got.Since.Equal(want.Since) || !got.Before.Equal(want.Before) {
+			t.Errorf("narrow %q = [%v, %v), want [%v, %v)", c.q, got.Since, got.Before, want.Since, want.Before)
+		}
+		tf := explainTimeFilterWith(relTimePatternsNarrow, c.q, now)
+		if !tf.Since.Equal(got.Since) || !tf.Before.Equal(got.Before) {
+			t.Errorf("narrow explain %q disagrees with extract", c.q)
+		}
+	}
+	// Every default pattern but today and recently is in the narrow table,
+	// in the same order.
+	var kept []string
+	for _, p := range relTimePatterns {
+		if p.re != reToday && p.re != reRecently {
+			kept = append(kept, p.re.String())
+		}
+	}
+	var narrow []string
+	for _, p := range relTimePatternsNarrow {
+		if p.re != reInTheLastWeek {
+			narrow = append(narrow, p.re.String())
+		}
+	}
+	if !slices.Equal(kept, narrow) {
+		t.Errorf("narrow table order:\n%v\nwant\n%v", narrow, kept)
+	}
+}
+
+// sessionPipeline holds two sessions of five turns each, interleaved in
+// time so the time order and the session order disagree.
+func sessionPipeline(t *testing.T) *Pipeline {
+	t.Helper()
+	cfg := db.DefaultMemoryConfig()
+	memDB, err := db.Open(t.TempDir(), llm.NewMockLLM(), &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = memDB.Close() })
+	base := traceNow.Add(-10 * 24 * time.Hour)
+	for ti := range 5 {
+		for si, s := range []string{"a", "b"} {
+			content := fmt.Sprintf("session %s turn %d filler", s, ti)
+			if s == "a" && ti == 2 {
+				content = "the shed paint colour we chose was green"
+			}
+			f := types.Fact{
+				ID:        types.FactID(fmt.Sprintf("%s%d", s, ti)),
+				Content:   content,
+				Source:    types.SourceUser,
+				Timestamp: base.Add(time.Duration(ti*2+si) * time.Minute),
+				Metadata:  map[string]string{"session_id": s, "turn_idx": fmt.Sprint(ti)},
+			}
+			if _, err := memDB.InsertFact(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	p, err := NewPipeline(memDB, newCaptureLLM("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestExperimentNeighbours(t *testing.T) {
+	p := sessionPipeline(t)
+	q := "what colour did we paint the shed"
+	ask := func(e *Experiment) []string {
+		r, err := p.Ask(q+"?", 4, nil, AskOptions{Now: traceNow, MaxFactsExplicit: true, Experiment: e})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.FactIDs
+	}
+	base := ask(nil)
+	// Only a2 matches; the floor pads the rest in fact-id order.
+	if !slices.Equal(base, []string{"a2", "a0", "a1", "a3"}) {
+		t.Fatalf("base = %v", base)
+	}
+	// Time order around a2 is b1, a2, b2: both go behind a2, and the cut
+	// back to 4 drops a1 and a3.
+	if got := ask(&Experiment{Neighbours: "time", NeighbourTop: 1}); !slices.Equal(got, []string{"a2", "b1", "b2", "a0"}) {
+		t.Errorf("time neighbours = %v", got)
+	}
+	// Session order around a2 is a1, a3, both already listed: nothing moves.
+	if got := ask(&Experiment{Neighbours: "session", NeighbourTop: 1}); !slices.Equal(got, base) {
+		t.Errorf("session neighbours = %v", got)
+	}
+	// Span 2 adds a4 (a0, a1, a3 are listed); with two anchors, a0's
+	// session neighbour a1 is listed and b-turns are not its session.
+	if got := ask(&Experiment{Neighbours: "session", NeighbourTop: 2, NeighbourSpan: 2}); !slices.Equal(got, []string{"a2", "a4", "a0", "a1"}) {
+		t.Errorf("session span 2 = %v", got)
+	}
+	if got := ask(&Experiment{Neighbours: "time", NeighbourTop: 2}); !slices.Equal(got, []string{"a2", "b1", "b2", "a0"}) {
+		t.Errorf("time top 2 = %v", got)
+	}
+}
+
+func TestExperimentWindowBackfill(t *testing.T) {
+	p, _ := newTracePipeline(t, 10000)
+	// "yesterday" holds two facts (y-1, y-2); the full-scan store pads the
+	// windowed recall with every in-window fact, so it returns two.
+	q := "what happened with parquet yesterday"
+	plain, err := p.Ask(q, 0, nil, AskOptions{Now: traceNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.FactIDs) != 2 {
+		t.Fatalf("windowed = %v, want 2 facts", plain.FactIDs)
+	}
+	tr := &AskTrace{}
+	got, err := p.Ask(q, 5, nil, AskOptions{Now: traceNow, MaxFactsExplicit: true, Trace: tr, Experiment: &Experiment{WindowMinFacts: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.FactIDs) != 5 || !slices.Equal(sortedCopy(got.FactIDs[:2]), sortedCopy(plain.FactIDs)) {
+		t.Errorf("backfilled = %v, want the 2 windowed first then 3 more", got.FactIDs)
+	}
+	if tr.WindowBackfill == nil || tr.WindowBackfill.WindowedKept != 2 || tr.WindowBackfill.Returned != 5 {
+		t.Errorf("trace backfill = %+v", tr.WindowBackfill)
+	}
+	if n := len(tr.Recalls); n != 2 || tr.Recalls[1].Label != "backfill" {
+		t.Errorf("recalls = %+v", tr.Recalls)
+	}
+	// At or above the minimum, nothing changes.
+	same, _ := p.Ask(q, 0, nil, AskOptions{Now: traceNow, Experiment: &Experiment{WindowMinFacts: 2}})
+	if !slices.Equal(same.FactIDs, plain.FactIDs) {
+		t.Errorf("min 2 changed the result: %v", same.FactIDs)
+	}
+	// Off drops the window.
+	off, _ := p.Ask(q, 0, nil, AskOptions{Now: traceNow, Experiment: &Experiment{TimeFilter: "off"}})
+	if len(off.FactIDs) <= 2 || !strings.Contains(strings.Join(off.FactIDs, ","), "old-") {
+		t.Errorf("time filter off = %v", off.FactIDs)
+	}
+}
+
+func sortedCopy(s []string) []string {
+	c := slices.Clone(s)
+	slices.Sort(c)
+	return c
+}
