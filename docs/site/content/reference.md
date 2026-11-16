@@ -765,7 +765,7 @@ With no LLM configured on a local server, `ask_memory` answers through the defau
 
 ### Metadata filters
 
-Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. `recall_memory`, `ask_memory`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
+Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
 
 - Each key's value is one string, or a list of strings of which any may match. On the command line, repeat `--meta` with the same key for "any of".
 - Different keys must all match. A fact that lacks a key does not match it.
@@ -774,6 +774,19 @@ Facts can carry metadata: string key/value pairs set when they are written (the 
 The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow.
 
 Auto-broaden also applies: a question that returns zero facts under the auto-default project triggers a second pipeline run against all projects, with the broaden note prepended to the answer.
+
+### list_facts_since
+
+Returns the facts written after a timestamp, oldest first, as structured content for client code: a time-ordered feed rather than a search. Hosted sync pulls other machines' writes with it. To answer a question, use `ask_memory` or `recall_memory`.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `since` | string | yes | RFC3339 timestamp; returns facts strictly after it |
+| `limit` | int | no | Maximum facts per page (default 1000, max 5000) |
+| `project` | string | no | Only facts in this project; empty means all of the caller's projects |
+| `metadata` | object | no | Only facts whose metadata matches — same shape as `recall_memory` (see [Metadata filters](#metadata-filters)) |
+
+The response holds `facts`, `has_more`, and `next_since`. Pass `next_since` as the next call's `since` to read the following page. Filters apply before `limit`, so each page and its cursor cover matching facts only.
 
 ### add_memory
 

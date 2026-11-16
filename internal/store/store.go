@@ -1709,6 +1709,15 @@ func (s *FactStore) MarkDedupKey(id types.FactID, key string) (bool, error) {
 // query against its FactStore and returns the result via the
 // list_facts_since MCP tool.
 func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]types.Fact, error) {
+	return s.FactsSinceMatching(since, limit, project, nil)
+}
+
+// FactsSinceMatching is FactsSince restricted to facts whose metadata matches
+// meta. The filter is applied before the limit, so a page holds up to limit
+// matching facts and a cursor taken from its last timestamp pages through the
+// matching set alone. A zero filter leaves the statement exactly as
+// FactsSince's. Call meta.Validate first (see types.MetaFilter.SQL).
+func (s *FactStore) FactsSinceMatching(since time.Time, limit int, project string, meta types.MetaFilter) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1721,6 +1730,11 @@ func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]ty
 	args := []any{since.UTC().Format(time.RFC3339Nano)}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
+		query += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	if !meta.IsZero() {
+		cond, condArgs := meta.SQL("metadata")
 		query += ` AND ` + cond
 		args = append(args, condArgs...)
 	}
