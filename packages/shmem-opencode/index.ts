@@ -62,7 +62,9 @@ const ERRORS_MAX_BYTES = 256 * 1024
 
 function recordFailure(message: string): void {
   try {
-    const root = shmemRoot || process.env.SHMEM_ROOT || join(homedir(), ".shmem")
+    // The same precedence as hookEnv, so the log lands in the root the
+    // hooks write to and status reads: the environment's, then install's.
+    const root = process.env.SHMEM_ROOT || shmemRoot || join(homedir(), ".shmem")
     const path = join(root, ERRORS_FILE)
     mkdirSync(root, { recursive: true })
     try {
@@ -84,6 +86,10 @@ let report = (message: string): void => {
   console.error(`${ID}: ${message}`)
 }
 
+// SKIPPED starts the line shmem hook prints when it drops a capture it was
+// given (cli/hook.go).
+const SKIPPED = "shmem: warning [hook]:"
+
 function shmemHook(subcommand: string, payload: Record<string, string>): void {
   const what = `shmem hook ${subcommand}`
   try {
@@ -97,8 +103,14 @@ function shmemHook(subcommand: string, payload: Record<string, string>): void {
     const stderr = (run.stderr ?? "").trim()
     if (run.error) report(`${what} failed: ${run.error.message}`)
     else if (run.status !== 0) report(`${what} exited ${run.status ?? run.signal}${stderr ? `: ${stderr}` : ""}`)
-    // shmem hook exits 0 even when it skips a capture, and says why on stderr.
-    else if (stderr) report(`${what}: ${stderr}`)
+    else {
+      // shmem hook exits 0 even when it skips a capture, and says why on
+      // stderr. Other stderr on success is ordinary notices (a new release,
+      // a first-run message), not failures.
+      for (const line of stderr.split("\n")) {
+        if (line.startsWith(SKIPPED)) report(`${what}: ${line}`)
+      }
+    }
   } catch (err) {
     report(`${what} failed: ${err instanceof Error ? err.message : String(err)}`)
   }
