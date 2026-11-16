@@ -1821,6 +1821,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+		registerIgnoreRulesTools(server)
 	} else {
 		registerSetTelemetry(server)
 	}

@@ -316,10 +316,11 @@ func (m *Matcher) Apply(content string) (string, error) {
 // are scoped to credential shapes shmem has actually seen leak in real
 // use. Substituting rather than dropping keeps surrounding context
 // useful — recall still works on tokens around the redacted value.
-const DefaultGlobalRules = `# shmem default credential filters (issue #118).
-# Substitutes rather than drops so surrounding context stays searchable.
-# Edit / add to this file freely — shmem won't overwrite it on re-init.
-# See https://shmem.secondmoment.ai/docs/latest/get-started/#filtering-secrets
+const DefaultGlobalRules = `# shmem's built-in credential filters. They apply after your own
+# .shmemignore rules on every capture and share; there's no need to copy
+# them into a file. Substitutes rather than drops so surrounding context
+# stays searchable.
+# See https://shmem.secondmoment.ai/docs/latest/get-started/#filtering-what-gets-captured-shmemignore
 
 # Anthropic API keys (sk-ant-api03-... and forward-compat variants)
 s/sk-ant-[a-z0-9]+-[A-Za-z0-9_-]{60,}/[REDACTED-ANTHROPIC]/g
@@ -369,29 +370,43 @@ func GlobalPath() string {
 	return filepath.Join(shmemRootDir(), ".shmemignore")
 }
 
-// EnsureGlobalDefault writes DefaultGlobalRules to ~/.shmem/.shmemignore
-// only if no file exists there yet. Returns (created, path, err) so
-// `shmem init` can tell the user "I wrote the default rules" vs "you
-// already had customizations, leaving them alone." Idempotent: re-running
-// after the file exists is a silent no-op.
+// EnsureGlobalDefault writes StubRules to ~/.shmem/.shmemignore if no
+// file exists there yet, and replaces an untouched copy of an older
+// shipped default with it (those rules are built in now). A file with
+// rules of the user's own is left alone. Returns (created, path, err).
 //
 // File is written 0600 since it can be customized to contain
 // project-specific secret patterns that themselves shouldn't leak.
 func EnsureGlobalDefault() (created bool, path string, err error) {
 	path = GlobalPath()
 	if _, statErr := os.Stat(path); statErr == nil {
-		return false, path, nil
+		_, err := ReplaceShippedDefault(path)
+		return false, path, err
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return false, path, fmt.Errorf("stat %s: %w", path, statErr)
 	}
-
-	dir := filepath.Dir(path)
-	if mkErr := os.MkdirAll(dir, 0700); mkErr != nil {
-		return false, path, fmt.Errorf("create %s: %w", dir, mkErr)
-	}
-
-	if wErr := os.WriteFile(path, []byte(DefaultGlobalRules), 0600); wErr != nil {
-		return false, path, fmt.Errorf("write %s: %w", path, wErr)
+	if err := writeFileAtomic(path, StubRules); err != nil {
+		return false, path, fmt.Errorf("write %s: %w", path, err)
 	}
 	return true, path, nil
+}
+
+// ReplaceShippedDefault rewrites the rule file at path as StubRules when
+// it is an untouched copy of a shipped default, and reports whether it
+// did.
+func ReplaceShippedDefault(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if Effective(string(data)) == "" || !IsShippedDefault(string(data)) {
+		return false, nil
+	}
+	if err := writeFileAtomic(path, StubRules); err != nil {
+		return false, err
+	}
+	return true, nil
 }

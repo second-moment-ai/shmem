@@ -107,17 +107,17 @@ shmem config show --json   # for monitoring / dashboards
 
 Every value line shows the source — `~/.shmem/.env`, `shell env`, `auto-detect from API key`, `default`, or `cwd .shmem/project walk-up`. Provenance is the load-bearing piece: knowing the QA provider is "anthropic" isn't enough — knowing it came from auto-detect vs explicit .env is what lets you reason about config drift between machines.
 
-### `shmem ignore defaults | install`
+### `shmem ignore [defaults | install]`
 
-Inspect or regenerate the default `~/.shmem/.shmemignore`. `shmem init` writes one with credential-redaction rules on first run; these subcommands let you regenerate it or seed per-project ignores:
+Show and manage your `.shmemignore` rules. With no subcommand, syncs them with your account (when signed in) and lists the files that apply, with rule counts and where they sync. shmem's credential filters are built in and always apply after your own rules.
 
 ```bash
-shmem ignore defaults                                              # print the default rules
-shmem ignore defaults > ~/.shmem/projects/myproj/.shmemignore      # seed per-project rules
-shmem ignore install --force                                       # restore the global ignore to factory defaults
+shmem ignore                  # sync, then show your rules and the built-in ones
+shmem ignore defaults         # print the built-in credential rules
+shmem ignore install --force  # replace the global file with an empty one, ready to edit
 ```
 
-See [Get Started — filtering secrets](../get-started/#filtering-secrets-shmemignore) for the file format.
+See [Get Started](../get-started/#filtering-what-gets-captured-shmemignore) for the file format.
 
 See [Get Started](../get-started/) for the full walkthrough and the "[Agents that span multiple directories](../get-started/#agents-that-span-multiple-directories)" section for the `--global` flow.
 
@@ -847,6 +847,8 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `project_info` | Show fact count and sharing info for one of your projects |
 | `get_share_rules` | Read your share rules as text, with a version for editing |
 | `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
+| `get_ignore_rules` | Read your account's `.shmemignore` files (global and per project), each with a version. Hosted servers, for accounts with their own data root |
+| `set_ignore_rules` | Replace one of your account's `.shmemignore` files; refused if it changed since the version you read. Hosted servers, for accounts with their own data root |
 | `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
 | `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `scan_shares` and the rest) work on your account's sharing workspace on the server; with it off, `share_status`, `share_log`, `share_show`, `discard_nomination` and `unshare_facts` still do, so what was shared can be reviewed and pulled back. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
 | `set_telemetry` | Local server only. Record your answer to whether shmem may send anonymous usage statistics from this machine; your agent asks you once, after an `ask_memory` answer, and calls it only with your explicit answer. See [Telemetry](#telemetry) |
