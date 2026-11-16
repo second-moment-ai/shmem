@@ -82,17 +82,14 @@ func newHookUserMessageCmd() *cobra.Command {
 				return nil
 			}
 
-			prompt := strings.TrimSpace(payload.Prompt)
+			raw := strings.TrimSpace(payload.Prompt)
 
-			// Skip empty, very short, or slash commands
-			if len(prompt) < 10 {
-				return nil
-			}
-			if strings.HasPrefix(prompt, "/") {
+			// Skip empty prompts and slash commands
+			if raw == "" || strings.HasPrefix(raw, "/") {
 				return nil
 			}
 			// Strip system-injected blocks (task notifications, system reminders)
-			prompt = stripXMLBlocks(prompt, "task-notification", "system-reminder")
+			prompt := stripXMLBlocks(raw, "task-notification", "system-reminder")
 
 			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
 				return nil
@@ -100,8 +97,15 @@ func newHookUserMessageCmd() *cobra.Command {
 
 			// A signed-out warning and the scan delta (new nominations,
 			// auto-shares) ride into the conversation as
-			// additionalContext with this prompt.
+			// additionalContext with this prompt. A short prompt ("ok go")
+			// carries them too: the floor below is about what is worth
+			// saving, not about what the agent should hear.
 			deliverHookContext()
+
+			// Very short prompts are not saved.
+			if len(raw) < 10 {
+				return nil
+			}
 
 			// Keep the local copy of shared projects current between
 			// explicit reads, without blocking the prompt.

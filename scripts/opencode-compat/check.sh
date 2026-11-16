@@ -109,7 +109,8 @@ if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of 
 # Context shmem hands the agent with a prompt (here, the signed-out
 # reminder) must reach the model, as Claude Code's additionalContext does,
 # in every request of the turn: the fake model's first answer is a tool
-# call, so the reply comes from a second request.
+# call, so the reply comes from a second request. The prompt is under the
+# 10-character floor: a prompt too short to save still carries the context.
 # A default remote whose session has no refresh token reads as signed out.
 cat >"$ROOT/remotes.json" <<'JSON'
 {"version": 1, "default": "compat", "remotes": {"compat": {"url": "http://127.0.0.1:1", "token": "",
@@ -118,7 +119,7 @@ cat >"$ROOT/remotes.json" <<'JSON'
 JSON
 : >"$W/requests.log"
 (cd "$W/work" && env -u SHMEM_ROOT perl -e 'alarm 180; exec @ARGV' \
-  "$OPENCODE" run -m fake/fake "Is memory syncing right now?") </dev/null >"$W/run-signed-out.log" 2>&1 || true
+  "$OPENCODE" run -m fake/fake "Syncing?") </dev/null >"$W/run-signed-out.log" 2>&1 || true
 rm -f "$ROOT/remotes.json"
 reminded=$(python3 - "$W/requests.log" <<'PY'
 import json, sys

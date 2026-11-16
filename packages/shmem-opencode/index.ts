@@ -128,7 +128,10 @@ function shmemHook(subcommand: string, payload: Record<string, unknown>): string
       env: hookEnv(),
     })
     checkHook(what, run.error, run.status, run.signal, run.stderr ?? "")
-    return run.status === 0 ? (run.stdout ?? "") : ""
+    // stdout even on failure: the hook hands out its context before it
+    // saves, so a failed save can still have printed context that shmem
+    // won't hand out again. hookContext ignores anything that isn't it.
+    return run.stdout ?? ""
   } catch (err) {
     report(`${what} failed: ${err instanceof Error ? err.message : String(err)}`)
     return ""
@@ -151,12 +154,25 @@ function hookContext(stdout: string): string {
 
 // turnContext holds each session's hook context for its current turn. Every
 // model request of the turn gets it, not just the first, since a turn that
-// starts with a tool call answers the user in a later request; the next
-// prompt replaces it.
-const turnContext = new Map<string, string>()
+// starts with a tool call answers the user in a later request. The next
+// prompt replaces it once a request has carried it; until then, as when
+// prompts are queued behind a running turn, the next prompt's context is
+// added to it.
+const turnContext = new Map<string, { text: string; delivered: boolean }>()
 
 function contextFor(sessionID: string | undefined): string {
-  return sessionID ? (turnContext.get(sessionID) ?? "") : ""
+  const ctx = sessionID ? turnContext.get(sessionID) : undefined
+  if (!ctx) return ""
+  ctx.delivered = true
+  return ctx.text
+}
+
+function setTurnContext(sessionID: string, text: string) {
+  const prev = turnContext.get(sessionID)
+  const waiting = prev && !prev.delivered ? prev.text : ""
+  const joined = [waiting, text].filter(Boolean).join("\n\n")
+  if (joined) turnContext.set(sessionID, { text: joined, delivered: false })
+  else turnContext.delete(sessionID)
 }
 
 // shmemHookAsync runs `shmem hook <subcommand>` without waiting, for
@@ -196,13 +212,7 @@ function shmemHookAsync(subcommand: string, payload: Record<string, unknown>): v
 // What counts as too short to keep is `shmem hook`'s call, as it is for
 // every other agent: the plugin passes everything through.
 function userMessage(text: string, cwd: string, sessionID: string) {
-  if (!text.trim()) {
-    turnContext.delete(sessionID)
-    return
-  }
-  const ctx = hookContext(shmemHook("user-message", { prompt: text, cwd }))
-  if (ctx) turnContext.set(sessionID, ctx)
-  else turnContext.delete(sessionID)
+  setTurnContext(sessionID, text.trim() ? hookContext(shmemHook("user-message", { prompt: text, cwd })) : "")
 }
 
 function response(text: string, cwd: string) {
@@ -368,18 +378,25 @@ const server: V1Plugin = async ({ directory, client }) => {
 // repeat for a finished part.
 type V1Event = Parameters<NonNullable<V1Hooks["event"]>>[0]["event"]
 
+// replyEvents only counts replies being generated: a message first seen already
+// completed is a copy (a forked session re-emits every earlier message under
+// new ids), and was captured when it was written. A message's state is
+// dropped when it completes, so a long-running OpenCode keeps none per reply.
 function replyEvents(directory: string) {
-  const assistant = new Set<string>()
-  const sent = new Set<string>()
+  const live = new Map<string, Set<string>>() // message id -> text parts sent
   return async ({ event }: { event: V1Event }) => {
     if (event.type === "message.updated") {
-      if (event.properties.info.role === "assistant") assistant.add(event.properties.info.id)
+      const info = event.properties.info
+      if (info.role !== "assistant") return
+      if (info.time.completed !== undefined) live.delete(info.id)
+      else if (!live.has(info.id)) live.set(info.id, new Set())
       return
     }
     if (event.type !== "message.part.updated") return
     const part = event.properties.part
     if (part.type !== "text" || part.synthetic || part.time?.end === undefined) return
-    if (!assistant.has(part.messageID) || sent.has(part.id)) return
+    const sent = live.get(part.messageID)
+    if (!sent || sent.has(part.id)) return
     sent.add(part.id)
     response(part.text, directory)
   }
