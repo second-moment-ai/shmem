@@ -129,3 +129,48 @@ func ClassifyQuestion(question string) QuestionType {
 
 	return QuestionDefault
 }
+
+// ClassifyTrace says why ClassifyQuestion chose a type: the pattern list
+// that decided it ("self", "aggregative", "temporal", "preference",
+// "knowledge-update"; "" for the default), the pattern's index in that list
+// and its source, and the text it matched. HowManyTime reports an
+// aggregative match turned temporal by the "how many days/weeks/..." rule.
+type ClassifyTrace struct {
+	Type         QuestionType `json:"type"`
+	List         string       `json:"list,omitempty"`
+	PatternIndex int          `json:"pattern_index"`
+	Pattern      string       `json:"pattern,omitempty"`
+	Matched      string       `json:"matched,omitempty"`
+	HowManyTime  bool         `json:"how_many_time,omitempty"`
+}
+
+// explainClassify mirrors ClassifyQuestion's priority order exactly and
+// reports which pattern decided. Its Type always equals ClassifyQuestion's
+// (a test holds them together).
+func explainClassify(question string) ClassifyTrace {
+	lists := []struct {
+		name     string
+		qt       QuestionType
+		patterns []*regexp.Regexp
+	}{
+		{"self", QuestionSelf, selfPatterns},
+		{"aggregative", QuestionAggregative, aggregativePatterns},
+		{"temporal", QuestionTemporal, temporalPatterns},
+		{"preference", QuestionPreference, preferencePatterns},
+		{"knowledge-update", QuestionKnowledgeUpdate, knowledgeUpdatePatterns},
+	}
+	for _, l := range lists {
+		for i, p := range l.patterns {
+			if !p.MatchString(question) {
+				continue
+			}
+			ct := ClassifyTrace{Type: l.qt, List: l.name, PatternIndex: i, Pattern: p.String(), Matched: p.FindString(question)}
+			if l.qt == QuestionAggregative && howManyTimeRe.MatchString(question) {
+				ct.Type = QuestionTemporal
+				ct.HowManyTime = true
+			}
+			return ct
+		}
+	}
+	return ClassifyTrace{Type: QuestionDefault, PatternIndex: -1}
+}
