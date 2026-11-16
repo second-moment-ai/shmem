@@ -188,8 +188,10 @@ function shmemHookAsync(subcommand: string, payload: Record<string, unknown>): v
   }
 }
 
+// What counts as too short to keep is `shmem hook`'s call, as it is for
+// every other agent: the plugin passes everything through.
 function userMessage(text: string, cwd: string, sessionID: string) {
-  if (text.length < 10) {
+  if (!text.trim()) {
     turnContext.delete(sessionID)
     return
   }
@@ -199,7 +201,7 @@ function userMessage(text: string, cwd: string, sessionID: string) {
 }
 
 function response(text: string, cwd: string) {
-  if (text.length >= 20) shmemHookAsync("response", { last_assistant_message: text, cwd })
+  if (text.trim()) shmemHookAsync("response", { last_assistant_message: text, cwd })
 }
 
 // TOOLS maps OpenCode's tool names (1.x and 2.x) onto the Claude Code names
