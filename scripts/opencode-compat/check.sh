@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks that an OpenCode release still loads shmem's capture plugin, that a
 # session is captured into a custom SHMEM_ROOT, and that the memory primer
-# install wrote reaches the model. Captured facts must be labeled opencode.
+# install wrote reaches the model. Captured facts must be labeled opencode, and
+# a failed capture must be recorded where shmem admin status reports it.
 #
 #   scripts/opencode-compat/check.sh BIN_DIR [OPENCODE]
 #
@@ -94,9 +95,29 @@ grep -q "shmem-memory-snippet" "$W/requests.log" 2>/dev/null ||
   { echo "FAIL: the memory primer (instructions entry) did not reach the model"; fail=1; }
 if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of the custom root"; fail=1; fi
 
+# Successful captures, notices on stderr and all, must record no failure.
+if [ -s "$ROOT/hook-errors.log" ]; then
+  echo "FAIL: successful captures were recorded as failures:"; cat "$ROOT/hook-errors.log"; fail=1
+fi
+
+# A failing capture must reach OpenCode's log, not vanish: run once more with
+# a `shmem` that fails, ahead of the real one on PATH.
+mkdir -p "$W/broken"
+printf '#!/bin/sh\necho "simulated capture failure" >&2\nexit 3\n' >"$W/broken/shmem"
+chmod +x "$W/broken/shmem"
+(cd "$W/work" && env -u SHMEM_ROOT PATH="$W/broken:$PATH" perl -e 'alarm 180; exec @ARGV' \
+  "$OPENCODE" run -m fake/fake "This capture is meant to fail.") </dev/null >"$W/run-broken.log" 2>&1 || true
+perm=$(stat -c %a "$ROOT/hook-errors.log" 2>/dev/null || stat -f %Lp "$ROOT/hook-errors.log" 2>/dev/null)
+[ "$perm" = 600 ] || { echo "FAIL: hook-errors.log is mode ${perm:-missing}, want 600"; fail=1; }
+grep -q "opencode	shmem hook user-message exited 3: simulated capture failure" "$ROOT/hook-errors.log" 2>/dev/null ||
+  { echo "FAIL: a failed capture was not recorded in hook-errors.log"; fail=1; }
+status=$(SHMEM_ROOT="$ROOT" shmem admin status 2>/dev/null || true)
+grep -q "^Capture: opencode capture failed" <<<"$status" ||
+  { echo "FAIL: shmem admin status did not report the failed capture"; fail=1; }
+
 if [ "$fail" -ne 0 ]; then
   echo "--- opencode run output"; cat "$W/run.log"
   echo "--- saved facts"; echo "${facts:-(none)}"
   exit 1
 fi
-echo "ok: plugin loaded; prompt and reply captured into the custom root; primer reached the model; facts labeled opencode"
+echo "ok: plugin loaded; prompt and reply captured into the custom root; primer reached the model; facts labeled opencode; failed capture reported"

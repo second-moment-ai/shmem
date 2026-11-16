@@ -1,6 +1,9 @@
 import type { Plugin as V1Plugin } from "@opencode-ai/plugin"
 import type { Plugin as V2 } from "@opencode/plugin"
-import { execFileSync } from "child_process"
+import { spawnSync } from "child_process"
+import { appendFileSync, mkdirSync, renameSync, statSync } from "fs"
+import { homedir } from "os"
+import { join } from "path"
 
 // One module serves both plugin APIs. OpenCode 2.x loads `id` and `setup`;
 // OpenCode 1.x calls `server`. The plugin packages are imported for types
@@ -49,16 +52,68 @@ function hookEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-function shmemHook(subcommand: string, payload: Record<string, string>): void {
+// recordFailure appends a capture failure to hook-errors.log in the shmem
+// root, which `shmem admin status` reports. It is the one channel both
+// plugin APIs have: OpenCode 2.x shows plugins' output nowhere and has no
+// log call, and a hook that throws blocks the prompt. Written with fs, not
+// shmem, so it works when the binary is what's missing.
+const ERRORS_FILE = "hook-errors.log"
+const ERRORS_MAX_BYTES = 256 * 1024
+
+function recordFailure(message: string): void {
   try {
-    execFileSync("shmem", ["hook", subcommand], {
+    // The same precedence as hookEnv, so the log lands in the root the
+    // hooks write to and status reads: the environment's, then install's.
+    const root = process.env.SHMEM_ROOT || shmemRoot || join(homedir(), ".shmem")
+    const path = join(root, ERRORS_FILE)
+    // Private, as SECURITY.md has shmem's data: directories 0700, files 0600.
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    try {
+      if (statSync(path).size > ERRORS_MAX_BYTES) renameSync(path, `${path}.1`)
+    } catch {
+      // no file yet
+    }
+    appendFileSync(path, `${new Date().toISOString()}\t${AGENT}\t${message.replace(/\s+/g, " ")}\n`, { mode: 0o600 })
+  } catch {
+    // nowhere left to report to
+  }
+}
+
+// report surfaces a capture failure. Failures never interrupt OpenCode, but
+// they must not vanish either: a capture that stops working otherwise looks
+// exactly like one that works. The 1.x server adds OpenCode's log and a toast.
+let report = (message: string): void => {
+  recordFailure(message)
+  console.error(`${ID}: ${message}`)
+}
+
+// SKIPPED starts the line shmem hook prints when it drops a capture it was
+// given (cli/hook.go).
+const SKIPPED = "shmem: warning [hook]:"
+
+function shmemHook(subcommand: string, payload: Record<string, string>): void {
+  const what = `shmem hook ${subcommand}`
+  try {
+    const run = spawnSync("shmem", ["hook", subcommand], {
       input: JSON.stringify(payload),
       timeout: 10_000,
-      stdio: ["pipe", "ignore", "ignore"],
+      stdio: ["pipe", "ignore", "pipe"],
+      encoding: "utf8",
       env: hookEnv(),
     })
-  } catch {
-    // hook failures must not surface to the user
+    const stderr = (run.stderr ?? "").trim()
+    if (run.error) report(`${what} failed: ${run.error.message}`)
+    else if (run.status !== 0) report(`${what} exited ${run.status ?? run.signal}${stderr ? `: ${stderr}` : ""}`)
+    else {
+      // shmem hook exits 0 even when it skips a capture, and says why on
+      // stderr. Other stderr on success is ordinary notices (a new release,
+      // a first-run message), not failures.
+      for (const line of stderr.split("\n")) {
+        if (line.startsWith(SKIPPED)) report(`${what}: ${line}`)
+      }
+    }
+  } catch (err) {
+    report(`${what} failed: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -99,7 +154,24 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
 }
 
 // OpenCode 1.x.
-const server: V1Plugin = async ({ directory }) => ({
+const server: V1Plugin = async ({ directory, client }) => {
+  let toasted = false
+  report = (message) => {
+    recordFailure(message)
+    console.error(`${ID}: ${message}`)
+    void client.app.log({ body: { service: ID, level: "warn", message } }).catch(() => {})
+    // One toast per OpenCode run: enough to be noticed, not one per turn.
+    if (!toasted) {
+      toasted = true
+      void client.tui
+        .showToast({ body: { title: "shmem", message: `Memory capture failed: ${message}`, variant: "warning" } })
+        .catch(() => {})
+    }
+  }
+  return hooksV1(directory)
+}
+
+const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
   config: async (config) => rootFrom(config.mcp?.shmem),
 
   "chat.message": async (_input, output) => {
