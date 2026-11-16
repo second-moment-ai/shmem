@@ -2,7 +2,8 @@
 # Checks that an OpenCode release still loads shmem's capture plugin, that a
 # session is captured into a custom SHMEM_ROOT, and that the memory primer
 # install wrote reaches the model. The fake model makes one read call, which must
-# be captured as a tool fact. Captured facts must be labeled opencode, and
+# be captured as a tool fact. Context shmem hands out with a prompt must reach
+# the model. Captured facts must be labeled opencode, and
 # a failed capture must be recorded where shmem admin status reports it.
 #
 #   scripts/opencode-compat/check.sh BIN_DIR [OPENCODE]
@@ -103,6 +104,36 @@ grep -q "shmem-memory-snippet" "$W/requests.log" 2>/dev/null ||
   { echo "FAIL: the memory primer (instructions entry) did not reach the model"; fail=1; }
 if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of the custom root"; fail=1; fi
 
+# Context shmem hands the agent with a prompt (here, the signed-out
+# reminder) must reach the model, as Claude Code's additionalContext does,
+# in every request of the turn: the fake model's first answer is a tool
+# call, so the reply comes from a second request.
+# A default remote whose session has no refresh token reads as signed out.
+cat >"$ROOT/remotes.json" <<'JSON'
+{"version": 1, "default": "compat", "remotes": {"compat": {"url": "http://127.0.0.1:1", "token": "",
+  "added_at": "2026-01-01T00:00:00Z", "session": {"token_url": "http://127.0.0.1:1/token",
+  "client_id": "compat", "resource": "http://127.0.0.1:1", "expiry": "2026-01-01T00:00:00Z"}}}}
+JSON
+: >"$W/requests.log"
+(cd "$W/work" && env -u SHMEM_ROOT perl -e 'alarm 180; exec @ARGV' \
+  "$OPENCODE" run -m fake/fake "Is memory syncing right now?") </dev/null >"$W/run-signed-out.log" 2>&1 || true
+rm -f "$ROOT/remotes.json"
+reminded=$(python3 - "$W/requests.log" <<'PY'
+import json, sys
+n = 0
+for line in open(sys.argv[1]):
+    try:
+        req = json.loads(line)
+    except ValueError:
+        continue
+    if req.get("tools") and any(m.get("role") == "tool" for m in req.get("messages", [])):
+        n += "shmem is signed out of http://127.0.0.1:1" in line
+print(n)
+PY
+)
+grep -q "shmem is signed out of http://127.0.0.1:1" "$W/requests.log" && [ "${reminded:-0}" -ge 1 ] ||
+  { echo "FAIL: the signed-out reminder from shmem hook did not reach every request of the turn"; fail=1; }
+
 # Successful captures, notices on stderr and all, must record no failure.
 if [ -s "$ROOT/hook-errors.log" ]; then
   echo "FAIL: successful captures were recorded as failures:"; cat "$ROOT/hook-errors.log"; fail=1
@@ -128,4 +159,4 @@ if [ "$fail" -ne 0 ]; then
   echo "--- saved facts"; echo "${facts:-(none)}"
   exit 1
 fi
-echo "ok: plugin loaded; prompt, reply, and tool call captured into the custom root; primer reached the model; facts labeled opencode; failed capture reported"
+echo "ok: plugin loaded; prompt, reply, and tool call captured into the custom root; primer reached the model; facts labeled opencode; hook context delivered; failed capture reported"
