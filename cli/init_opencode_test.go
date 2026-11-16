@@ -392,3 +392,49 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 		t.Errorf("jsonc: path=%q err=%v, want a hint for %s", got, err, jsonc)
 	}
 }
+
+// TestWriteOpenCodeMCPConfig_WritesPrimer verifies that install writes the
+// memory primer beside opencode.json and lists it under "instructions"
+// exactly once, keeping the user's own instructions entries.
+func TestWriteOpenCodeMCPConfig_WritesPrimer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "opencode.json")
+	if err := os.WriteFile(path, []byte(`{"instructions":["docs/rules.md"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := writeOpenCodeMCPConfig(path, "shmem-mcp", true); err != nil {
+			t.Fatalf("writeOpenCodeMCPConfig: %v", err)
+		}
+	}
+
+	primer := filepath.Join(dir, openCodePrimerFile)
+	got, err := os.ReadFile(primer)
+	if err != nil {
+		t.Fatalf("primer not written: %v", err)
+	}
+	if string(got) != claudeMDSnippet {
+		t.Errorf("primer content is not the MCP memory snippet")
+	}
+
+	data, _ := os.ReadFile(path)
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := []any{"docs/rules.md", primer}
+	if !reflect.DeepEqual(cfg["instructions"], want) {
+		t.Errorf("instructions = %v, want %v", cfg["instructions"], want)
+	}
+}
+
+// TestAddOpenCodeInstruction_StringValue keeps a single-string
+// "instructions" value and adds the primer beside it.
+func TestAddOpenCodeInstruction_StringValue(t *testing.T) {
+	cfg := map[string]any{"instructions": "rules.md"}
+	addOpenCodeInstruction(cfg, "/x/shmem.md")
+	want := []any{"rules.md", "/x/shmem.md"}
+	if !reflect.DeepEqual(cfg["instructions"], want) {
+		t.Errorf("instructions = %v, want %v", cfg["instructions"], want)
+	}
+}
