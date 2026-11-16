@@ -115,3 +115,25 @@ The multi-model leaderboard is a separate, longer run: see
 parallel `go test` processes and writes to `results/study_2026_09_refresh/`.
 The published page is regenerated from that output with
 `gen_benchmarks_tables.py` and `assemble_benchmarks_page.py`.
+
+### Retrieval replay (no model)
+
+`TestRetrievalReplay` answers "did the gold evidence reach the reader?"
+without calling a model. For each question it builds the conversation's store
+one fact per turn and runs `qa.Pipeline.Ask` with a reader that returns a
+constant, so every retrieval step Ask ships with runs as in production. It
+writes one JSON line per question: the turns the reader would see, in prompt
+order, the gold evidence turns, and their intersection. Runs are
+deterministic: fact ids are derived from the turn, so ranking ties break the
+same way every time.
+
+```bash
+REPLAY_BENCH=lme    REPLAY_OUTPUT=/tmp/replay-lme.jsonl    go test -tags sqlite_fts5 -run '^TestRetrievalReplay$' -v -timeout 0 ./benchmarks/
+REPLAY_BENCH=locomo LOCOMO_PATH=locomo10.json              go test -tags sqlite_fts5 -run '^TestRetrievalReplay$' -v -timeout 0 ./benchmarks/
+REPLAY_BENCH=beam   BEAM_PATH=data/beam/100K.labeled.jsonl go test -tags sqlite_fts5 -run '^TestRetrievalReplay$' -v -timeout 0 ./benchmarks/
+```
+
+BEAM needs a bucket exported with its evidence labels:
+`python3 -I scripts/export-beam.py data/beam --buckets 100K --suffix .labeled`.
+The other knobs (`REPLAY_LIMIT`, `REPLAY_IDS`, `SHMEM_QA_MAX_FACTS`) and the
+record format are documented at the top of `retrieval_replay_test.go`.
