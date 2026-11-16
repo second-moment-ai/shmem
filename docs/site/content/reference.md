@@ -827,7 +827,7 @@ authorized against. It is not necessarily the same string as your local
 
 ### Group & sharing tools (multi-user HTTP only)
 
-These tools are available on multi-user HTTP servers (authenticated via bearer tokens). They enable unix-style project sharing: create groups, invite collaborators, grant read or read-write access to projects. A local `shmem-mcp` relays the group and project-grant tools, `create_group` through `list_shared_projects`, to your remote, so they work from an agent's local server once you've run `shmem login`.
+These tools are available on multi-user HTTP servers (authenticated via bearer tokens). They enable unix-style project sharing: create groups, invite collaborators, grant read or read-write access to projects. A local `shmem-mcp` relays the group and project-grant tools, `create_group` through `list_shared_projects`, to your remote, so they work from an agent's local server once you've run `shmem login`. It relays `create_project` too, and keeps a local copy of the project; with no remote, `create_project` creates the project locally.
 
 | Tool | Purpose |
 |------|---------|
@@ -841,7 +841,7 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `share_project` | Grant a group `r` or `rw` access to one of your projects |
 | `unshare_project` | Revoke group access from a project; its readers drop their copies on their next sync |
 | `list_shared_projects` | List projects others have shared with you |
-| `create_project` | Register a project tag in your data root (config dir for per-tag `.shmemignore`) |
+| `create_project` | Register a project tag in your data root (config dir for per-tag `.shmemignore`), e.g. before sharing it |
 | `delete_project` | Permanently delete every fact tagged with the project from your data (irreversible). A deleted fact that is also in another of your shared projects is retracted from it first |
 | `rename_project` | Rename a project tag — UPDATEs every matching fact in your data |
 | `project_info` | Show fact count and sharing info for one of your projects |
