@@ -27,6 +27,9 @@ package benchmarks
 //	LOCOMO_PATH       locomo10.json (required for locomo).
 //	BEAM_PATH         one BEAM bucket file exported by scripts/export-beam.py
 //	                  with evidence labels (required for beam).
+//	REPLAY_TRACE      off, summary (default) or full: how much of Ask's
+//	                  retrieval trace each record carries; see
+//	                  retrieval_replay_trace_test.go.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
 //	SHMEM_BENCH_NO_TEMPORAL and SHMEM_EMBED_MODEL pass through as in the
 //	other harnesses. Leave SHMEM_EMBED_MODEL unset for a no-model run.
@@ -111,9 +114,12 @@ type replayRecord struct {
 	Error        string      `json:"error,omitempty"`
 	Flags        replayFlags `json:"flags"`
 
-	// Trace is reserved for a per-question retrieval trace; see
-	// replayAttachTrace.
-	Trace any `json:"trace,omitempty"`
+	// The trace summary (REPLAY_TRACE=summary or full), inlined; nil under
+	// REPLAY_TRACE=off. See retrieval_replay_trace_test.go.
+	*replayTraceSummary
+
+	// Trace is the whole qa.AskTrace under REPLAY_TRACE=full.
+	Trace *qa.AskTrace `json:"trace,omitempty"`
 }
 
 type replayFlags struct {
@@ -140,15 +146,24 @@ type replayReader struct{ *llm.MockLLM }
 func (replayReader) Generate(string) (string, error) { return "none", nil }
 func (replayReader) CanGenerate() bool               { return true }
 
-// replayAskOptions is the AskOptions every replayed question is asked with.
-// An opt-in retrieval trace, once Ask has one, is switched on here.
-func replayAskOptions(now time.Time) qa.AskOptions {
-	return qa.AskOptions{Now: now, SkipTrimWarning: true}
+// replayAskOptions is the AskOptions every replayed question is asked with:
+// the question's "now" and, unless REPLAY_TRACE=off, a fresh trace.
+func replayAskOptions(now time.Time, mode string) qa.AskOptions {
+	return qa.AskOptions{Now: now, SkipTrimWarning: true, Trace: newReplayTrace(mode)}
 }
 
-// replayAttachTrace copies a per-question retrieval trace from Ask's result
-// into the record. Ask has no trace yet, so this records nothing.
-func replayAttachTrace(rec *replayRecord, res qa.Result) {}
+// replayAttachTrace adds the trace to the record at the REPLAY_TRACE level:
+// the summary for summary and full, and the whole trace for full.
+// rec.FactIDs and rec.EvidenceTurns must already be set.
+func replayAttachTrace(rec *replayRecord, s *replayStore, tr *qa.AskTrace, mode string) {
+	if tr == nil || mode == "off" {
+		return
+	}
+	rec.replayTraceSummary = summarizeReplayTrace(tr, s.turnOf, rec.FactIDs, rec.EvidenceTurns)
+	if mode == "full" {
+		rec.Trace = tr
+	}
+}
 
 // replayNamespace seeds the name-based fact ids.
 var replayNamespace = uuid.MustParse("5f0c3c1e-8a52-4d7e-9a43-2b7e6a1d0c55")
@@ -215,13 +230,14 @@ func buildReplayStore(t *testing.T, bench, scope string, facts []types.Fact, tur
 
 // replayAsk runs Ask's retrieval for one question and fills the record's
 // retrieval and scoring fields. rec.EvidenceTurns must already be set.
-func replayAsk(t *testing.T, s *replayStore, rec *replayRecord, now time.Time) {
+func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, now time.Time) {
 	t.Helper()
 	p, err := qa.NewPipeline(s.db, replayReader{llm.NewMockLLM()})
 	if err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	res, err := p.Ask(rec.Question, 0, nil, replayAskOptions(now))
+	opts := replayAskOptions(now, run.traceMode)
+	res, err := p.Ask(rec.Question, 0, nil, opts)
 	if err != nil {
 		rec.Error = err.Error()
 	}
@@ -251,7 +267,7 @@ func replayAsk(t *testing.T, s *replayStore, rec *replayRecord, now time.Time) {
 			rec.RetrievedEvidence = append(rec.RetrievedEvidence, e)
 		}
 	}
-	replayAttachTrace(rec, res)
+	replayAttachTrace(rec, s, opts.Trace, run.traceMode)
 
 	if rec.Flags.Excluded == "" && len(rec.EvidenceTurns) == 0 {
 		rec.Flags.NoEvidence = true
@@ -262,10 +278,11 @@ func replayAsk(t *testing.T, s *replayStore, rec *replayRecord, now time.Time) {
 
 // replayRun carries one run's question selection, output, and store totals.
 type replayRun struct {
-	sel     *replaySelector
-	emit    func(replayRecord)
-	stores  int
-	buildMs float64
+	sel       *replaySelector
+	traceMode string
+	emit      func(replayRecord)
+	stores    int
+	buildMs   float64
 }
 
 // build builds a store and adds it to the run's totals.
@@ -352,7 +369,7 @@ func TestRetrievalReplay(t *testing.T) {
 	}
 
 	start := time.Now()
-	run := &replayRun{sel: newReplaySelector(t), emit: emit}
+	run := &replayRun{sel: newReplaySelector(t), traceMode: replayTraceMode(t), emit: emit}
 	switch bench {
 	case "lme":
 		replayLongMemEval(t, run)
@@ -409,6 +426,39 @@ func reportReplay(t *testing.T, recs []replayRecord, run *replayRun, wall time.D
 		t.Logf("scored: mean evidence recall %.4f, all gold retrieved %.4f (%d/%d)",
 			recall/float64(scored), float64(allGold)/float64(scored), allGold, scored)
 	}
+	reportReplayTrace(t, recs)
+}
+
+// reportReplayTrace checks that no traced final ranking was truncated, so
+// every evidence rank is exact, and logs the padded share of returned facts.
+func reportReplayTrace(t *testing.T, recs []replayRecord) {
+	var traced, recalls, truncated, maxStore, returned, padded int
+	for _, r := range recs {
+		if r.replayTraceSummary == nil {
+			continue
+		}
+		traced++
+		for _, rc := range r.Recalls {
+			recalls++
+			maxStore = max(maxStore, rc.StoreLen)
+			if rc.FinalListed < rc.FinalTotal {
+				truncated++
+			}
+		}
+		returned += len(r.ReturnedKind)
+		padded += r.ReturnedPadded
+	}
+	if traced == 0 {
+		return
+	}
+	t.Logf("trace: %d questions, %d recalls, largest store %d facts, trace top_k %d, truncated final rankings %d",
+		traced, recalls, maxStore, replayTraceTopK, truncated)
+	if truncated > 0 {
+		t.Errorf("%d final rankings were truncated by the trace's top_k %d; evidence ranks are incomplete", truncated, replayTraceTopK)
+	}
+	if returned > 0 {
+		t.Logf("trace: returned facts %d, padded %d (%.4f)", returned, padded, float64(padded)/float64(returned))
+	}
 }
 
 // --- LongMemEval ---
@@ -451,7 +501,7 @@ func replayLongMemEval(t *testing.T, run *replayRun) {
 			rec.Flags.Abstention = true
 			rec.Flags.Excluded = "abstention"
 		}
-		replayAsk(t, s, &rec, parseLMEDate(item.QuestionDate))
+		replayAsk(t, run, s, &rec, parseLMEDate(item.QuestionDate))
 		s.close()
 		run.emit(rec)
 	}
@@ -563,7 +613,7 @@ func replayLoCoMo(t *testing.T, run *replayRun) {
 				rec.Flags.Adversarial = true
 				rec.Flags.Excluded = "adversarial"
 			}
-			replayAsk(t, s, &rec, latest)
+			replayAsk(t, run, s, &rec, latest)
 			run.emit(rec)
 		}
 		s.close()
@@ -657,7 +707,7 @@ func replayBEAM(t *testing.T, run *replayRun) {
 				rec.Flags.Abstention = true
 				rec.Flags.Excluded = "abstention"
 			}
-			replayAsk(t, s, &rec, now)
+			replayAsk(t, run, s, &rec, now)
 			run.emit(rec)
 		}
 		s.close()

@@ -137,3 +137,13 @@ BEAM needs a bucket exported with its evidence labels:
 `python3 -I scripts/export-beam.py data/beam --buckets 100K --suffix .labeled`.
 The other knobs (`REPLAY_LIMIT`, `REPLAY_IDS`, `SHMEM_QA_MAX_FACTS`) and the
 record format are documented at the top of `retrieval_replay_test.go`.
+
+`REPLAY_TRACE` sets how much of Ask's retrieval trace (`qa.AskTrace`) each
+record carries: `summary` (the default) adds compact fields derived from it,
+such as the resolved budget, the time filter, a summary of each recall, and
+whether each returned fact was ranked by an index or only padded in by the
+full-scan floor (`returned_kind`, `returned_ranked_turns`), and where each
+gold turn sits in the served recall's final ranking
+(`evidence_rank_in_final`); `full` also embeds the whole trace under `trace`;
+`off` leaves it out. The trace does not change what is retrieved. The fields
+are documented in `retrieval_replay_trace_test.go`.
