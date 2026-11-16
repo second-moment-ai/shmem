@@ -32,7 +32,11 @@ package benchmarks
 // The experimental arms (REPLAY_TIME_FILTER, REPLAY_WINDOW_MIN_FACTS,
 // REPLAY_NEIGHBOURS, REPLAY_NEIGHBOUR_TOP, REPLAY_NEIGHBOUR_SPAN) and
 // SHMEM_QA_MAX_FACTS apply as in TestRetrievalReplay, and every record
-// carries the same "arm" object.
+// carries the same "arm" object. Session neighbours look up
+// (session_id, turn_idx) in a map built from the pooled facts at load
+// (qa.Experiment.SessionTurns) rather than scanning the store's metadata
+// per anchor; REPLAY_SESSION_SCAN=1 keeps the scan. Both give the same
+// facts in the same order.
 //
 // Store contents. LongMemEval: every haystack session of the corpus once,
 // in corpus order, keyed by session id (a session listed by several
@@ -139,6 +143,15 @@ type pooledStore struct {
 	cached    bool
 	origin    map[string]poolTurn        // fact id -> origin
 	turns     map[string]map[string]bool // bench+"\x00"+scope -> turn keys
+	// sessionTurns is session_id+"\x00"+turn_idx -> fact ids, in insert
+	// order, for qa.Experiment.SessionTurns.
+	sessionTurns map[string][]types.FactID
+}
+
+// lookupSessionTurn answers qa.Experiment.SessionTurns from the map built
+// at load.
+func (s *pooledStore) lookupSessionTurn(sid string, turn int) []types.FactID {
+	return s.sessionTurns[sid+"\x00"+strconv.Itoa(turn)]
 }
 
 func (s *pooledStore) hasTurn(bench, scope, key string) bool {
@@ -251,6 +264,15 @@ func TestRetrievalReplayPooled(t *testing.T) {
 	var prs []pooledRecord
 	for _, g := range groups {
 		s := openPooledStore(t, poolDir, mode, g)
+		// Session neighbours: answer the (session_id, turn_idx) lookup from
+		// the map built at load, not a metadata scan of the store per anchor
+		// (REPLAY_SESSION_SCAN=1 keeps the scan, for timing it).
+		exp := run.exp
+		if exp != nil && exp.Neighbours == "session" && os.Getenv("REPLAY_SESSION_SCAN") != "1" {
+			e := *exp
+			e.SessionTurns = s.lookupSessionTurn
+			exp = &e
+		}
 		run.stores++
 		run.buildMs += s.buildMs
 		for _, pb := range g {
@@ -260,7 +282,7 @@ func TestRetrievalReplayPooled(t *testing.T) {
 				}
 				pr := pooledRecord{replayRecord: q.rec, Pool: mode}
 				q.resolve(s, &pr.replayRecord)
-				pooledAsk(t, run, s, &pr, q.scope, q.now)
+				pooledAsk(t, run, exp, s, &pr, q.scope, q.now)
 				if err := enc.Encode(pr); err != nil {
 					t.Fatal(err)
 				}
@@ -277,14 +299,14 @@ func TestRetrievalReplayPooled(t *testing.T) {
 
 // pooledAsk runs Ask's retrieval for one question against the pooled store.
 // It mirrors replayAsk, with turn keys seen from the question's own scope.
-func pooledAsk(t *testing.T, run *replayRun, s *pooledStore, pr *pooledRecord, scope string, now time.Time) {
+func pooledAsk(t *testing.T, run *replayRun, exp *qa.Experiment, s *pooledStore, pr *pooledRecord, scope string, now time.Time) {
 	t.Helper()
 	rec := &pr.replayRecord
 	p, err := qa.NewPipeline(s.db, replayReader{llm.NewMockLLM()})
 	if err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	opts := replayAskOptions(now, run.traceMode, run.exp)
+	opts := replayAskOptions(now, run.traceMode, exp)
 	rec.Arm = run.arm
 	askStart := time.Now()
 	res, err := p.Ask(rec.Question, 0, nil, opts)
@@ -486,7 +508,7 @@ type pooledManifest struct {
 // for these facts or builds it.
 func openPooledStore(t *testing.T, poolDir, mode string, group []*pooledBench) *pooledStore {
 	t.Helper()
-	s := &pooledStore{origin: map[string]poolTurn{}, turns: map[string]map[string]bool{}}
+	s := &pooledStore{origin: map[string]poolTurn{}, turns: map[string]map[string]bool{}, sessionTurns: map[string][]types.FactID{}}
 	var facts []types.Fact
 	var names []string
 	inputs := map[string]string{}
@@ -515,6 +537,10 @@ func openPooledStore(t *testing.T, poolDir, mode string, group []*pooledBench) *
 					t.Fatalf("session_id %q is used by %q and %q", sid, prev, sk)
 				}
 				sessionOwner[sid] = sk
+				if ti := pb.facts[i].Metadata["turn_idx"]; ti != "" {
+					k := sid + "\x00" + ti
+					s.sessionTurns[k] = append(s.sessionTurns[k], pb.facts[i].ID)
+				}
 			}
 			if s.turns[sk] == nil {
 				s.turns[sk] = map[string]bool{}

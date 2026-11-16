@@ -3,6 +3,7 @@ package qa
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +187,37 @@ func TestExperimentNeighbours(t *testing.T) {
 	}
 	if got := ask(&Experiment{Neighbours: "time", NeighbourTop: 2}); !slices.Equal(got, []string{"a2", "b1", "b2", "a0"}) {
 		t.Errorf("time top 2 = %v", got)
+	}
+
+	// SessionTurns, a map built from the store's facts, gives what the
+	// metadata scan gives.
+	all, err := p.DB.Store.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTurn := map[string][]types.FactID{}
+	for _, f := range all {
+		k := f.Metadata["session_id"] + "/" + f.Metadata["turn_idx"]
+		byTurn[k] = append(byTurn[k], f.ID)
+	}
+	lookups := 0
+	lookup := func(sid string, turn int) []types.FactID {
+		lookups++
+		return byTurn[sid+"/"+strconv.Itoa(turn)]
+	}
+	for _, e := range []Experiment{
+		{Neighbours: "session", NeighbourTop: 1},
+		{Neighbours: "session", NeighbourTop: 2, NeighbourSpan: 2},
+		{Neighbours: "session", NeighbourTop: 4, NeighbourSpan: 3},
+	} {
+		scan := ask(&e)
+		e.SessionTurns = lookup
+		if got := ask(&e); !slices.Equal(got, scan) {
+			t.Errorf("%+v: lookup %v, scan %v", e, got, scan)
+		}
+	}
+	if lookups == 0 {
+		t.Error("SessionTurns was never called")
 	}
 }
 

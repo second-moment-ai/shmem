@@ -622,7 +622,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if mode, top, span := exp.neighbours(); mode != "" && len(recallResult.Facts) > 0 {
 		t := time.Now()
 		var added int
-		recallResult.Facts, added = expandNeighbours(p.DB.Store, recallResult.Facts, mode, top, span, keep)
+		recallResult.Facts, added = expandNeighbours(p.DB.Store, recallResult.Facts, mode, top, span, keep, exp.sessionTurns())
 		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
 		if trace != nil {
 			trace.NeighboursAdded = &added

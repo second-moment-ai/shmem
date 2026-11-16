@@ -43,6 +43,14 @@ type Experiment struct {
 	// NeighbourSpan is how many facts before and after each anchor are
 	// added (0 = 1).
 	NeighbourSpan int `json:"neighbour_span,omitempty"`
+
+	// SessionTurns, when set, replaces the "session" mode's metadata scan
+	// of the store: it returns the ids of the facts with this session_id
+	// and turn_idx, in store order. The scan has no index to use and costs
+	// about 100 ms per anchor on a 200k-fact store; a caller that inserted
+	// the facts itself (the replay) can build this map once instead. It
+	// must agree with the store's metadata; nothing checks that.
+	SessionTurns func(sessionID string, turnIdx int) []types.FactID `json:"-"`
 }
 
 const (
@@ -71,6 +79,13 @@ func (e *Experiment) windowMinFacts() int {
 		return 0
 	}
 	return e.WindowMinFacts
+}
+
+func (e *Experiment) sessionTurns() func(string, int) []types.FactID {
+	if e == nil {
+		return nil
+	}
+	return e.SessionTurns
 }
 
 func (e *Experiment) neighbours() (mode string, top, span int) {
@@ -145,12 +160,13 @@ var reInTheLastWeek = regexp.MustCompile(`(?i)\bin the (?:last|past) week\b`)
 // session check. mode "session" takes the facts with the anchor's
 // session_id whose turn_idx is within span of the anchor's (excluding the
 // anchor's own turn_idx), ordered by turn_idx; an anchor without both
-// metadata keys gets none. That lookup is a metadata scan of the whole
-// store per anchor (no index on session_id), fine for an experiment on
-// small stores and slow on large ones.
+// metadata keys gets none. Without lookup, that is a metadata scan of the
+// whole store per anchor (no index on session_id), fine for an experiment
+// on small stores and slow on large ones; lookup (Experiment.SessionTurns)
+// answers it from a map instead.
 //
 // Returns the new list and how many neighbours it added (before the cut).
-func expandNeighbours(s *store.FactStore, facts []types.Fact, mode string, top, span int, keep func(types.Fact) bool) ([]types.Fact, int) {
+func expandNeighbours(s *store.FactStore, facts []types.Fact, mode string, top, span int, keep func(types.Fact) bool, lookup func(string, int) []types.FactID) ([]types.Fact, int) {
 	if len(facts) == 0 || top <= 0 || span <= 0 {
 		return facts, 0
 	}
@@ -170,7 +186,7 @@ func expandNeighbours(s *store.FactStore, facts []types.Fact, mode string, top, 
 		case "time":
 			got = timeNeighbours(s, f, span, present)
 		case "session":
-			got = sessionNeighbours(s, f, span)
+			got = sessionNeighbours(s, f, span, lookup)
 		}
 		for _, n := range got {
 			if present[n.ID] || (keep != nil && !keep(n)) {
@@ -212,22 +228,31 @@ func timeNeighbours(s *store.FactStore, f types.Fact, span int, present map[type
 
 // sessionNeighbours returns the facts of f's session whose turn_idx is
 // within span of f's, other than f's own turn, ordered by turn_idx.
-func sessionNeighbours(s *store.FactStore, f types.Fact, span int) []types.Fact {
+func sessionNeighbours(s *store.FactStore, f types.Fact, span int, lookup func(string, int) []types.FactID) []types.Fact {
 	sid := f.Metadata["session_id"]
 	ti, err := strconv.Atoi(f.Metadata["turn_idx"])
 	if sid == "" || err != nil {
 		return nil
 	}
 	var turns []string
+	var ids []types.FactID
 	for d := -span; d <= span; d++ {
 		if d != 0 && ti+d >= 0 {
 			turns = append(turns, strconv.Itoa(ti+d))
+			if lookup != nil {
+				ids = append(ids, lookup(sid, ti+d)...)
+			}
 		}
 	}
 	if len(turns) == 0 {
 		return nil
 	}
-	got, err := s.AllMatchingMeta(types.MetaFilter{"session_id": {sid}, "turn_idx": turns})
+	var got []types.Fact
+	if lookup != nil {
+		got, err = s.GetMany(ids)
+	} else {
+		got, err = s.AllMatchingMeta(types.MetaFilter{"session_id": {sid}, "turn_idx": turns})
+	}
 	if err != nil {
 		return nil
 	}
