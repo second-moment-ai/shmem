@@ -107,6 +107,8 @@ printf '#!/bin/sh\necho "simulated capture failure" >&2\nexit 3\n' >"$W/broken/s
 chmod +x "$W/broken/shmem"
 (cd "$W/work" && env -u SHMEM_ROOT PATH="$W/broken:$PATH" perl -e 'alarm 180; exec @ARGV' \
   "$OPENCODE" run -m fake/fake "This capture is meant to fail.") </dev/null >"$W/run-broken.log" 2>&1 || true
+perm=$(stat -c %a "$ROOT/hook-errors.log" 2>/dev/null || stat -f %Lp "$ROOT/hook-errors.log" 2>/dev/null)
+[ "$perm" = 600 ] || { echo "FAIL: hook-errors.log is mode ${perm:-missing}, want 600"; fail=1; }
 grep -q "opencode	shmem hook user-message exited 3: simulated capture failure" "$ROOT/hook-errors.log" 2>/dev/null ||
   { echo "FAIL: a failed capture was not recorded in hook-errors.log"; fail=1; }
 status=$(SHMEM_ROOT="$ROOT" shmem admin status 2>/dev/null || true)
