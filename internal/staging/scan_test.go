@@ -12,6 +12,9 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
+// cleanCheck is a share check that finds nothing wrong.
+const cleanCheck = `{"rule": "", "leaks": [], "confidence": 0.9, "reason": "fine"}`
+
 // scanLLM answers the evaluator with a scripted nomination and the
 // distiller with a canned body.
 type scanLLM struct{ nomination string }
@@ -22,6 +25,9 @@ func (s scanLLM) FindRelevant(string, []string) ([]int, error)   { return nil, n
 func (s scanLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
 func (s scanLLM) CanGenerate() bool                              { return true }
 func (s scanLLM) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		return cleanCheck, nil
+	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
@@ -218,6 +224,9 @@ func (s failDistillLLM) FindRelevant(string, []string) ([]int, error)   { return
 func (s failDistillLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
 func (s failDistillLLM) CanGenerate() bool                              { return true }
 func (s failDistillLLM) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		return cleanCheck, nil
+	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
@@ -412,6 +421,9 @@ func (s titledLLM) FindRelevant(string, []string) ([]int, error)   { return nil,
 func (s titledLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
 func (s titledLLM) CanGenerate() bool                              { return true }
 func (s titledLLM) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		return cleanCheck, nil
+	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
