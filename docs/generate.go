@@ -63,6 +63,11 @@ type Page struct {
 	Active  string
 	Base    string // URL base path, e.g. "/" or "/shmem/"
 	Version string // Version string, e.g. "v0.1.13" (empty for latest)
+	Prev    *NavItem
+	Next    *NavItem
+	// Moved maps heading anchors that used to be on this page to where they
+	// are now (a path relative to Base), from site/moved-anchors.txt.
+	Moved map[string]string
 }
 
 type NavItem struct {
@@ -71,18 +76,84 @@ type NavItem struct {
 	Slug  string
 }
 
+type SidebarGroup struct {
+	Title string
+	Links []NavItem
+}
+
+// buildNav is the site-wide top navigation, the same four items as the
+// website. Home, Quick Start and Blog live on the website (a separate repo);
+// everything under Docs is this site.
 func buildNav(base string) []NavItem {
 	return []NavItem{
-		{Title: "Home", Href: base, Slug: "home"},
-		{Title: "Get Started", Href: base + "get-started/", Slug: "get-started"},
-		{Title: "Hosted", Href: base + "hosted/", Slug: "hosted"},
-		{Title: "Projects", Href: base + "projects/", Slug: "projects"},
-		{Title: "Sharing", Href: base + "sharing/", Slug: "sharing"},
-		{Title: "Reference", Href: base + "reference/", Slug: "reference"},
-		{Title: "Compatibility", Href: base + "compatibility/", Slug: "compatibility"},
-		{Title: "How it Works", Href: base + "how-it-works/", Slug: "how-it-works"},
-		{Title: "Benchmarks", Href: base + "benchmarks/", Slug: "benchmarks"},
+		{Title: "Home", Href: defaultSite + "/", Slug: "home"},
+		{Title: "Quick Start", Href: defaultSite + "/quick-start/", Slug: "quick-start"},
+		{Title: "Docs", Href: base, Slug: "docs"},
+		{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
 	}
+}
+
+var sidebarLink = regexp.MustCompile(`^\s*-\s*\[(.+?)\]\((.*?)\)\s*$`)
+
+// loadSidebar reads site/sidebar.md: "## Group" lines and "- [Title](slug/)"
+// links. It is the docs table of contents, and its order drives the
+// previous/next links.
+func loadSidebar(path, base string) ([]SidebarGroup, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var groups []SidebarGroup
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			groups = append(groups, SidebarGroup{Title: strings.TrimSpace(line[3:])})
+			continue
+		}
+		m := sidebarLink.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if len(groups) == 0 {
+			return nil, fmt.Errorf("%s: link %q before any ## group", path, m[1])
+		}
+		slug := strings.Trim(m[2], "./")
+		href := base
+		if slug == "" {
+			slug = "index"
+		} else {
+			href = base + slug + "/"
+		}
+		g := &groups[len(groups)-1]
+		g.Links = append(g.Links, NavItem{Title: m[1], Href: href, Slug: slug})
+	}
+	return groups, nil
+}
+
+// loadMoved reads site/moved-anchors.txt: lines of "old-slug#anchor new-path".
+func loadMoved(path string) (map[string]map[string]string, error) {
+	moved := map[string]map[string]string{}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return moved, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || strings.HasPrefix(line, "#") {
+			continue
+		}
+		slug, anchor, ok := strings.Cut(f[0], "#")
+		if !ok {
+			return nil, fmt.Errorf("%s: want slug#anchor, got %q", path, f[0])
+		}
+		if moved[slug] == nil {
+			moved[slug] = map[string]string{}
+		}
+		moved[slug][anchor] = f[1]
+	}
+	return moved, nil
 }
 
 // redirectRegexp matches an HTML comment like `<!-- redirect: /new-path/ -->`
@@ -122,8 +193,25 @@ func main() {
 	// Load templates
 	tmplDir := filepath.Join(root, "site", "templates")
 	version := *versionFlag
+	sidebar, err := loadSidebar(filepath.Join(root, "site", "sidebar.md"), base)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sidebar: %v\n", err)
+		os.Exit(1)
+	}
+	// Flatten the sidebar for previous/next links and to check it against
+	// the content directory below.
+	var ordered []NavItem
+	for _, g := range sidebar {
+		ordered = append(ordered, g.Links...)
+	}
+	moved, err := loadMoved(filepath.Join(root, "site", "moved-anchors.txt"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "moved anchors: %v\n", err)
+		os.Exit(1)
+	}
 	funcMap := template.FuncMap{
 		"nav":     func() []NavItem { return nav },
+		"sidebar": func() []SidebarGroup { return sidebar },
 		"base":    func() string { return base },
 		"version": func() string { return version },
 	}
@@ -132,23 +220,6 @@ func main() {
 		filepath.Join(tmplDir, "layout.html"),
 		filepath.Join(tmplDir, "page.html"),
 	))
-
-	landingTmpl := template.Must(template.New("").Funcs(funcMap).ParseFiles(
-		filepath.Join(tmplDir, "layout.html"),
-		filepath.Join(tmplDir, "landing.html"),
-	))
-
-	// Generate landing page
-	if err := renderTemplate(landingTmpl, Page{
-		Title:   "shmem — Memory that understands.",
-		Slug:    "home",
-		Active:  "home",
-		Base:    base,
-		Version: version,
-	}, filepath.Join(distDir, "index.html")); err != nil {
-		fmt.Fprintf(os.Stderr, "landing page: %v\n", err)
-		os.Exit(1)
-	}
 
 	// Generate content pages
 	contentDir := filepath.Join(root, "site", "content")
@@ -160,6 +231,7 @@ func main() {
 
 	// Collect .md filenames for llms-full.txt generation
 	var mdFiles []string
+	rendered := map[string]bool{}
 
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".md") {
@@ -226,21 +298,49 @@ func main() {
 			os.Exit(1)
 		}
 
+		// index.md is the docs home page, at the site root.
 		outDir := filepath.Join(distDir, slug)
+		if slug == "index" {
+			outDir = distDir
+		} else {
+			title += " — shmem docs"
+		}
 		os.MkdirAll(outDir, 0755)
 
-		if err := renderTemplate(layoutTmpl, Page{
-			Title:   title + " — shmem",
+		page := Page{
+			Title:   title,
 			Slug:    slug,
 			Content: template.HTML(buf.String()),
 			Active:  slug,
 			Base:    base,
 			Version: version,
-		}, filepath.Join(outDir, "index.html")); err != nil {
+			Moved:   moved[slug],
+		}
+		for i := range ordered {
+			if ordered[i].Slug != slug {
+				continue
+			}
+			if i > 0 {
+				page.Prev = &ordered[i-1]
+			}
+			if i+1 < len(ordered) {
+				page.Next = &ordered[i+1]
+			}
+		}
+		if err := renderTemplate(layoutTmpl, page, filepath.Join(outDir, "index.html")); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", slug, err)
 			os.Exit(1)
 		}
-		fmt.Printf("  generated %s/index.html\n", slug)
+		rendered[slug] = true
+		fmt.Printf("  generated %s\n", filepath.Join(outDir, "index.html"))
+	}
+
+	// A sidebar entry with no page behind it is a broken link on every page.
+	for _, l := range ordered {
+		if !rendered[l.Slug] {
+			fmt.Fprintf(os.Stderr, "sidebar.md links to %q, but there is no content/%s.md\n", l.Title, l.Slug)
+			os.Exit(1)
+		}
 	}
 
 	// NOTE: CHANGELOG.md is deliberately NOT published. It is an internal
@@ -289,9 +389,12 @@ func main() {
 		if i > 0 {
 			fullBuf.WriteString("\n\n")
 		}
-		slug := strings.TrimSuffix(mdFile, ".md")
+		slug := strings.TrimSuffix(mdFile, ".md") + "/"
+		if slug == "index/" {
+			slug = ""
+		}
 		fullBuf.WriteString("---\n")
-		fullBuf.WriteString(fmt.Sprintf("# Source: %s/docs/latest/%s/\n", defaultSite, slug))
+		fullBuf.WriteString(fmt.Sprintf("# Source: %s/docs/latest/%s\n", defaultSite, slug))
 		fullBuf.WriteString("---\n\n")
 		fullBuf.Write(mdContent)
 	}
