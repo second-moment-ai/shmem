@@ -300,11 +300,12 @@
       const hUser = (d.user / maxDay) * 100;
       const hLLM = (d.llm / maxDay) * 100;
       const hTool = (d.tool / maxDay) * 100;
-      html += `<div class="growth-col" title="${d.date}: ${d.user} user, ${d.llm} llm, ${d.tool} tool (${total} total)">
-        <div class="growth-seg seg-tool" style="height:${hTool}%"></div>
-        <div class="growth-seg seg-llm" style="height:${hLLM}%"></div>
-        <div class="growth-seg seg-user" style="height:${hUser}%"></div>
-      </div>`;
+      // Only non-empty segments, so the column gap falls between two of them.
+      const segs = [['tool', d.tool, hTool], ['llm', d.llm, hLLM], ['user', d.user, hUser]]
+        .filter(([, n]) => n > 0)
+        .map(([src, , h]) => `<div class="growth-seg seg-${src}" style="height:${h}%"></div>`)
+        .join('');
+      html += `<div class="growth-col" title="${d.date}: ${d.user} user, ${d.llm} llm, ${d.tool} tool (${total} total)">${segs}</div>`;
     });
     html += '</div>';
 

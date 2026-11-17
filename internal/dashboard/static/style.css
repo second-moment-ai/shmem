@@ -635,12 +635,11 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  gap: 2px; /* surface gap between stacked segments; only non-empty ones are rendered */
   min-width: 2px;
   height: 100%;
 }
-.growth-seg { min-height: 0; }
-/* 2px surface gap between stacked segments; an empty segment shows none */
-.growth-seg + .growth-seg { box-shadow: inset 0 2px 0 var(--bg-raised); }
+.growth-seg { min-height: 1px; } /* a 1-fact day stays visible */
 .growth-col > .growth-seg:first-child { border-radius: 2px 2px 0 0; }
 .growth-x-axis {
   position: relative;
@@ -650,6 +649,7 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .growth-x-axis span {
   position: absolute;
   transform: translateX(-50%);
+  white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
 }
