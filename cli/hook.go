@@ -97,13 +97,14 @@ func newHookUserMessageCmd() *cobra.Command {
 
 			// A signed-out warning and the scan delta (new nominations,
 			// auto-shares) ride into the conversation as
-			// additionalContext with this prompt. A short prompt ("ok go")
-			// carries them too: the floor below is about what is worth
-			// saving, not about what the agent should hear.
+			// additionalContext with this prompt, even one that leaves
+			// nothing to save once system blocks are stripped.
 			deliverHookContext()
 
-			// Very short prompts are not saved.
-			if len(raw) < 10 {
+			// No length floor: a short prompt ("no", "ship it", "use B")
+			// is often the decision the session turns on. Only a prompt
+			// that was nothing but injected blocks has nothing to save.
+			if strings.TrimSpace(prompt) == "" {
 				return nil
 			}
 
