@@ -238,7 +238,10 @@ func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, 
 
 // extractTimeFilter extracts relative time references from a question and
 // returns a RecallOptions with the inferred Since/Before bounds.
-// Examples: "in the last hour" → since=now-1h, "yesterday" → since=yesterday 00:00, before=today 00:00
+// Examples: "in the last hour" → since=now-1h, "yesterday" → since=now-48h, before=now-24h.
+// The first matching entry wins. "recently", "just", and "today" set no
+// window on purpose: they usually mean a span far wider than an hour or a
+// day, and a window that holds any fact skips the unfiltered fallback.
 var relTimePatterns = []struct {
 	re       *regexp.Regexp
 	duration func([]string) (since, before time.Duration) // relative to now
@@ -262,11 +265,13 @@ var relTimePatterns = []struct {
 	{regexp.MustCompile(`(?i)\b(?:in the )?(?:last|past) hour\b`), func(_ []string) (time.Duration, time.Duration) {
 		return time.Hour, 0
 	}},
-	{regexp.MustCompile(`(?i)\btoday\b`), func(_ []string) (time.Duration, time.Duration) {
-		return 24 * time.Hour, 0
-	}},
 	{regexp.MustCompile(`(?i)\byesterday\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 48 * time.Hour, 24 * time.Hour
+	}},
+	// Before "last week", which would otherwise read "in the last week"
+	// as the week before this one.
+	{regexp.MustCompile(`(?i)\bin the (?:last|past) week\b`), func(_ []string) (time.Duration, time.Duration) {
+		return 7 * 24 * time.Hour, 0
 	}},
 	{regexp.MustCompile(`(?i)\b(?:this|the past) week\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 7 * 24 * time.Hour, 0
@@ -276,9 +281,6 @@ var relTimePatterns = []struct {
 	}},
 	{regexp.MustCompile(`(?i)\b(?:this|the past) month\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 30 * 24 * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(?:recently|just now|just)\b`), func(_ []string) (time.Duration, time.Duration) {
-		return time.Hour, 0
 	}},
 	{regexp.MustCompile(`(?i)\b(\d+)\s*minutes? ago\b`), func(m []string) (time.Duration, time.Duration) {
 		n, _ := strconv.Atoi(m[1])
