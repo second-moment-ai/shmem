@@ -97,58 +97,73 @@ func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule, target string,
 	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}
 }
 
-// neverOmissions renders target's never-rules as distillation
-// omissions. A never-rule named "<rule>-only" (e.g. "team-only" on a
-// public target) means "anything that rule covers", which says nothing
-// to the drafter on its own, so that rule's criteria are spelled out.
-func neverOmissions(cfg RulesConfig, target string) []string {
+// expandedNever is target's never-rules with each "<rule>-only" rule
+// (e.g. "team-only" on a public target, meaning "anything that rule
+// covers") given that rule's criteria, so the drafter and the check
+// both see what it actually covers.
+func expandedNever(cfg RulesConfig, target string) []Rule {
 	rules := cfg.allRules()
-	var out []string
+	var out []Rule
 	for _, n := range cfg.NeverFor(target) {
-		o := strings.TrimSpace(n.Criteria)
+		n.Criteria = strings.TrimSpace(n.Criteria)
 		if name, ok := strings.CutSuffix(n.Title, "-only"); ok {
 			for _, r := range rules {
 				if r.Title == name {
-					o += " That covers: " + strings.TrimSpace(r.Criteria)
+					n.Criteria += " That covers: " + strings.TrimSpace(r.Criteria)
 					break
 				}
 			}
 		}
-		out = append(out, o)
+		out = append(out, n)
+	}
+	return out
+}
+
+// neverOmissions renders target's never-rules as distillation omissions.
+func neverOmissions(cfg RulesConfig, target string) []string {
+	var out []string
+	for _, n := range expandedNever(cfg, target) {
+		out = append(out, n.Criteria)
 	}
 	return out
 }
 
 var emptyDraftRe = regexp.MustCompile(`(?i)(no shareable|nothing shareable|not shareable|nothing to share|no content to share|withheld|content restricted|results restricted|not included in this note|not appropriate to share|outside what('s| is| can be) (appropriate|shared|shareable))`)
 
-// emptyDraft reports a draft that says, in effect, "nothing to share":
-// the drafter held everything back. It passes any leak check, so it
-// never counts as clean.
+// emptyDraftMax bounds a refusal: a drafter that held everything back
+// writes a few sentences saying so, not a full note.
+const emptyDraftMax = 700
+
+// emptyDraft reports a distilled draft that is, in effect, "nothing to
+// share": blank, or short and phrased as a refusal. It passes any leak
+// check, so it never counts as clean. Only a drafter's output is tested;
+// a raw span's text is the author's own.
 func emptyDraft(title, body string) bool {
-	head := body
-	if len(head) > 400 {
-		head = head[:400]
+	b := strings.TrimSpace(body)
+	if b == "" {
+		return true
 	}
-	return strings.TrimSpace(body) == "" || emptyDraftRe.MatchString(title) || emptyDraftRe.MatchString(head)
+	return len(b) < emptyDraftMax && (emptyDraftRe.MatchString(title) || emptyDraftRe.MatchString(b))
 }
 
 // checkAutoShare runs the share check on a fresh nomination a share
 // rule is about to ship. It returns the item to share (possibly
-// redrafted) and, when the nomination must be held for review instead,
-// a note saying why.
-func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (Item, string) {
+// redrafted), the id of a rejected draft the caller deletes once the
+// item points at the redraft, and, when the nomination must be held
+// for review instead, a note saying why.
+func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (checked Item, rejected, note string) {
 	facts, err := loadFacts(dbPath, it.SourceIDs)
 	if err != nil || len(facts) == 0 {
-		return it, "auto-share held: could not load the facts to check"
+		return it, "", "auto-share held: could not load the facts to check"
 	}
 	rules := cfg.aimedRulesFor(it.Project)
-	never := cfg.NeverFor(target)
+	never := expandedNever(cfg, target)
 
-	title, body := it.Title, ""
-	if it.DistilledID != "" {
+	title, body, drafted := it.Title, "", it.DistilledID != ""
+	if drafted {
 		minted, err := loadFacts(dbPath, []string{it.DistilledID})
 		if err != nil || len(minted) == 0 {
-			return it, "auto-share held: could not load the draft to check"
+			return it, "", "auto-share held: could not load the draft to check"
 		}
 		title, body = splitMinted(minted[0].Content, it.Title)
 	} else {
@@ -160,11 +175,11 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		body = b.String()
 	}
 	sig := CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
-	if sig.Clean() && !emptyDraft(title, body) {
-		return it, ""
+	if sig.Clean() && !(drafted && emptyDraft(title, body)) {
+		return it, "", ""
 	}
 	if !sig.Judged {
-		return it, "auto-share held: " + sig.Reason
+		return it, "", "auto-share held: " + sig.Reason
 	}
 
 	// One redraft, told what the check objected to.
@@ -175,24 +190,22 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	}
 	nt, nb, err := distill.Distill(l, facts, nom.Summary, omissions)
 	if err != nil {
-		return it, "auto-share held: redraft failed: " + err.Error()
+		return it, "", "auto-share held: redraft failed: " + err.Error()
 	}
 	second := CheckDraft(l, facts, nt, nb, it.Rule, target, rules, never)
 
 	meta := map[string]string{"distilled_from": strings.Join(it.SourceIDs, ",")}
 	minted, err := pub.MintFact("# "+nt+"\n\n"+nb, it.Project, meta)
 	if err != nil {
-		return it, "auto-share held: " + err.Error()
+		return it, "", "auto-share held: " + err.Error()
 	}
-	if it.DistilledID != "" {
-		_, _ = pub.Delete([]string{it.DistilledID}) // the rejected draft never shipped
-	}
+	rejected = it.DistilledID
 	it.DistilledID, it.Title = string(minted), nt
 
 	if second.Clean() && !emptyDraft(nt, nb) {
-		return it, ""
+		return it, rejected, ""
 	}
-	return it, heldNote(cfg, it, target, second, nt, nb)
+	return it, rejected, heldNote(cfg, it, target, second, nt, nb)
 }
 
 // heldNote says why a nomination was held, and where the check would

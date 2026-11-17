@@ -8,6 +8,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // checkLLM answers the evaluator with a scripted nomination, each share
@@ -20,10 +21,11 @@ type checkLLM struct {
 	checks     *[]string
 	drafts     *[]string
 	prompts    *[]string
+	checked    *[]string
 }
 
 func newCheckLLM(nomination string, checks, drafts []string) checkLLM {
-	return checkLLM{nomination: nomination, mu: &sync.Mutex{}, checks: &checks, drafts: &drafts, prompts: &[]string{}}
+	return checkLLM{nomination: nomination, mu: &sync.Mutex{}, checks: &checks, drafts: &drafts, prompts: &[]string{}, checked: &[]string{}}
 }
 
 func (c checkLLM) Generate(prompt string) (string, error) {
@@ -41,6 +43,7 @@ func (c checkLLM) Generate(prompt string) (string, error) {
 	case strings.Contains(prompt, "ACTIVITY LOG"):
 		return c.nomination, nil
 	case strings.Contains(prompt, checkPrompt):
+		*c.checked = append(*c.checked, prompt)
 		return pop(c.checks), nil
 	default:
 		*c.prompts = append(*c.prompts, prompt)
@@ -182,5 +185,54 @@ func TestNeverOmissionsSpellOutBucketScope(t *testing.T) {
 	got := strings.Join(neverOmissions(cfg, "public-notes"), "\n")
 	if !strings.Contains(got, "Anything the team bucket covers. That covers: unpublished results and hosted ops") {
 		t.Errorf("team-only not spelled out: %q", got)
+	}
+}
+
+func TestShareCheckSeesSpelledOutScope(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, checkRules)
+	l := newCheckLLM(publicNom, []string{cleanCheck}, []string{"TITLE: Fix\n\n## Outcome\nFixed the bug."})
+
+	res, _ := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if len(res.AutoShared) != 1 {
+		t.Fatalf("want shared: %+v", res)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(*l.checked) != 1 || !strings.Contains((*l.checked)[0], "That covers: unpublished results and hosted ops") {
+		t.Errorf("the check must judge against the same spelled-out scope as the drafter: %q", *l.checked)
+	}
+}
+
+// Refusal wording in a real note, or in a raw span nobody drafted, is
+// not an empty draft.
+func TestShareCheckIgnoresRefusalWordsInRealText(t *testing.T) {
+	long := "TITLE: Fix\n\n## Outcome\nThe error message withheld the path, so users could not tell which file failed. " +
+		strings.Repeat("Now it names the file and the setting to change. ", 20)
+	for name, tc := range map[string]struct{ nom, draft string }{
+		"distilled": {publicNom, long},
+		"raw span":  {`[{"title": "Fix", "summary": "a fix", "rule": "public", "fact_indices": [0, 1], "distill": false}]`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dbPath := scanEnv(t)
+			memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+			for _, c := range []string{"the old message withheld the path", "not shareable as-is, said the linter"} {
+				_, _ = memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: c, Source: types.SourceUser,
+					Timestamp: time.Now().Add(-time.Hour), Project: "proj"})
+			}
+			memDB.Save()
+			memDB.Close()
+			writeRules(t, root, checkRules)
+			l := newCheckLLM(tc.nom, []string{cleanCheck}, []string{tc.draft})
+
+			res, _ := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+			if len(res.AutoShared) != 1 || len(res.Blocked) != 0 {
+				t.Fatalf("a clean note must ship: %+v", res)
+			}
+			if ps := distillPrompts(l); len(ps) > 1 || (tc.draft == "" && len(ps) != 0) {
+				t.Errorf("no redraft expected, got %d distillations", len(ps))
+			}
+		})
 	}
 }

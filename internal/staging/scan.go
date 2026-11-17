@@ -283,12 +283,19 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			// The share check: what ships is read against the target's
 			// never-rules first. A flagged draft gets one redraft; one
 			// still flagged is held for review with the reason.
-			checked, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
+			checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
 			if checked.DistilledID != it.DistilledID {
+				// Point the item at the redraft before dropping the
+				// rejected draft; if that fails, drop the redraft and
+				// keep what the item points at.
 				if err := ib.UpdateSpanDistilled(it.ID, it.SourceIDs, checked.DistilledID, checked.Title); err == nil {
 					it = checked
 					pending[len(pending)-1] = it
-				} else if held == "" {
+					if rejected != "" {
+						_, _ = pub.Delete([]string{rejected})
+					}
+				} else {
+					_, _ = pub.Delete([]string{checked.DistilledID})
 					held = "auto-share held: " + err.Error()
 				}
 			}
