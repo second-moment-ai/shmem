@@ -1,0 +1,624 @@
+package benchmarks
+
+// Shared pieces of the three end-to-end ask harnesses (TestLongMemEvalStudy
+// with SHMEM_TEST_STUDY_ASK=1, TestLoCoMoBenchmark with LOCOMO_ARM=ask,
+// TestBEAM with BEAM_ARM=ask): the retrieval arm, a question-id filter,
+// turn-keyed fact ids, and a token meter.
+//
+//	SHMEM_TEST_RETRIEVAL_ARM  baseline (default), narrow or narrow+session:
+//	                          the qa.Experiment every Ask call gets (see
+//	                          retrievalArmExperiment). baseline is a nil
+//	                          Experiment, production retrieval exactly.
+//	SHMEM_TEST_QUESTION_IDS   file of question ids to run, one per line, #
+//	                          comments; the ids are the retrieval replay's
+//	                          (LongMemEval question_id, LoCoMo
+//	                          "c<conversation>-q<index>", BEAM
+//	                          "<conversation_id>-q<index>"). Unset runs all.
+//	SHMEM_TEST_USAGE_OUT      JSONL file; each run appends the input and
+//	                          output tokens the Anthropic API reported, per
+//	                          model. Unset meters nothing.
+//
+// Stores are built with the replay's fact ids (assignTurnIDs): a stable id
+// per turn, so two builds of a store are identical, ranking ties break the
+// same way on every arm and every run, and a baseline answer's fact ids can
+// be checked against the replay's (TestE2EBaselineMatchesReplay).
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+const (
+	retrievalArmEnv = "SHMEM_TEST_RETRIEVAL_ARM"
+	questionIDsEnv  = "SHMEM_TEST_QUESTION_IDS"
+	usageOutEnv     = "SHMEM_TEST_USAGE_OUT"
+)
+
+// retrievalArmExperiment maps an arm name to the Experiment Ask gets.
+//
+//	baseline        nil: production retrieval.
+//	narrow          the narrow relative-time table (qa.relTimePatternsNarrow:
+//	                no window for "recently", "just now", "just" or
+//	                "today"; "in the last week" is the last seven days).
+//	narrow+session  narrow, plus the turns of the same session within one
+//	                turn of each of the top 10 facts, placed behind them
+//	                after the budget cut.
+func retrievalArmExperiment(name string) (*qa.Experiment, error) {
+	switch name {
+	case "", "baseline":
+		return nil, nil
+	case "narrow":
+		return &qa.Experiment{TimeFilter: "narrow"}, nil
+	case "narrow+session":
+		return &qa.Experiment{TimeFilter: "narrow", Neighbours: "session", NeighbourTop: 10, NeighbourSpan: 1}, nil
+	}
+	return nil, fmt.Errorf("%s=%q: want baseline, narrow or narrow+session", retrievalArmEnv, name)
+}
+
+// retrievalArm reads the arm from the environment. The older
+// SHMEM_TEST_STUDY_NO_TIME_FILTER switch is the time filter "off" and only
+// combines with the baseline arm.
+func retrievalArm() (string, *qa.Experiment, error) {
+	name := os.Getenv(retrievalArmEnv)
+	if name == "" {
+		name = "baseline"
+	}
+	exp, err := retrievalArmExperiment(name)
+	if err != nil {
+		return name, nil, err
+	}
+	if noTimeFilterMode() {
+		if exp != nil {
+			return name, nil, fmt.Errorf("SHMEM_TEST_STUDY_NO_TIME_FILTER and %s=%s both choose the time filter; set one", retrievalArmEnv, name)
+		}
+		return "no_time_filter", &qa.Experiment{TimeFilter: "off"}, nil
+	}
+	return name, exp, nil
+}
+
+// requireRetrievalArm fails the test on a bad arm and logs the arm.
+func requireRetrievalArm(t *testing.T) string {
+	t.Helper()
+	name, exp, err := retrievalArm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp == nil {
+		t.Logf("Retrieval arm: %s (production retrieval, Experiment nil)", name)
+	} else {
+		data, _ := json.Marshal(exp)
+		t.Logf("Retrieval arm: %s %s", name, data)
+	}
+	return name
+}
+
+// askRun is one question answered through qa.Pipeline.Ask on the selected
+// arm.
+type askRun struct {
+	Res qa.Result
+	// Answer and Raw are Res.Answer and Res.RawResponse without the notes
+	// Ask appends for a trimmed context or a truncated answer, so the judge
+	// sees the model's text only.
+	Answer, Raw  string
+	Prompt       string
+	Budget       int
+	TimeFiltered bool
+	Arm          string
+}
+
+// promptRecorder passes calls through to the reader and keeps the last
+// prompt, so the record shows what Ask sent. It is a Completer, so Ask
+// still sees whether the reader stopped at its output limit.
+type promptRecorder struct {
+	llm.LLM
+	mu     sync.Mutex
+	prompt string
+}
+
+func (r *promptRecorder) note(p string) {
+	r.mu.Lock()
+	r.prompt = p
+	r.mu.Unlock()
+}
+
+func (r *promptRecorder) Generate(p string) (string, error) {
+	r.note(p)
+	return r.LLM.Generate(p)
+}
+
+func (r *promptRecorder) Complete(p string) (llm.Completion, error) {
+	r.note(p)
+	return llm.CompleteOrGenerate(r.LLM, p)
+}
+
+// stripAskNotes removes the trim note and the truncation note Ask appends.
+func stripAskNotes(s string, res qa.Result) string {
+	if n := res.TrimNote(); n != "" {
+		s = strings.TrimSuffix(s, n)
+	}
+	if res.Truncated {
+		if i := strings.LastIndex(s, "\n\n[answer truncated:"); i >= 0 {
+			s = s[:i]
+		}
+	}
+	return s
+}
+
+// askProduction answers question over memDB the way `shmem ask` does, with
+// the question's "now", the per-type budget, and the arm's Experiment.
+func askProduction(memDB *db.MemoryDB, reader llm.LLM, question string, now time.Time) (askRun, error) {
+	name, exp, err := retrievalArm()
+	if err != nil {
+		return askRun{}, err
+	}
+	rec := &promptRecorder{LLM: reader}
+	p, err := qa.NewPipeline(memDB, rec)
+	if err != nil {
+		return askRun{}, fmt.Errorf("pipeline: %w", err)
+	}
+	tr := &qa.AskTrace{}
+	res, askErr := p.Ask(question, 0, nil, qa.AskOptions{Now: now, SkipTrimWarning: true, Trace: tr, Experiment: exp})
+	out := askRun{
+		Res:    res,
+		Answer: stripAskNotes(res.Answer, res),
+		Raw:    stripAskNotes(res.RawResponse, res),
+		Prompt: rec.prompt,
+		Budget: tr.ResolvedBudget,
+		Arm:    name,
+		TimeFiltered: len(tr.Recalls) > 0 && tr.Recalls[0].Label == "windowed" &&
+			tr.FallbackReason == "",
+	}
+	return out, askErr
+}
+
+// --- Question ids ---
+
+// questionIDFilter is SHMEM_TEST_QUESTION_IDS: nil when unset.
+type questionIDFilter struct {
+	path string
+	ids  map[string]bool
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func loadQuestionIDs(t *testing.T) *questionIDFilter {
+	t.Helper()
+	path := os.Getenv(questionIDsEnv)
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("%s: %v", questionIDsEnv, err)
+	}
+	defer f.Close()
+	q := &questionIDFilter{path: path, ids: map[string]bool{}, seen: map[string]bool{}}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if s := strings.TrimSpace(sc.Text()); s != "" && !strings.HasPrefix(s, "#") {
+			q.ids[s] = true
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("%s: %v", questionIDsEnv, err)
+	}
+	if len(q.ids) == 0 {
+		t.Fatalf("%s=%s lists no ids", questionIDsEnv, path)
+	}
+	t.Logf("Question ids: %d listed in %s", len(q.ids), path)
+	return q
+}
+
+// want reports whether id is selected (always, with no filter).
+func (q *questionIDFilter) want(id string) bool {
+	if q == nil {
+		return true
+	}
+	if !q.ids[id] {
+		return false
+	}
+	q.mu.Lock()
+	q.seen[id] = true
+	q.mu.Unlock()
+	return true
+}
+
+// requireSomeSelected fails a run whose id list matched nothing in this
+// benchmark, which is a wrong file rather than an empty result.
+func (q *questionIDFilter) requireSomeSelected(t *testing.T) {
+	t.Helper()
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	n := len(q.seen)
+	q.mu.Unlock()
+	if n == 0 {
+		t.Fatalf("%s=%s: none of its %d ids is a question of this benchmark", questionIDsEnv, q.path, len(q.ids))
+	}
+	t.Logf("Question ids: %d of %d listed ids selected", n, len(q.ids))
+}
+
+// --- Fact ids ---
+
+// assignTurnIDs gives every fact the replay's stable id for its turn:
+// replayFactID(bench, scope, turn key), with a repeated turn key (a
+// LongMemEval haystack that lists one session twice) numbered "#1", "#2"
+// in order. It returns fact id -> turn key, the set of turn keys, and how
+// many facts repeated a key.
+func assignTurnIDs(bench, scope string, facts []types.Fact, turnKey func(types.Fact) string) (map[string]string, map[string]bool, int) {
+	turnOf, turns := map[string]string{}, map[string]bool{}
+	seen := map[string]int{}
+	duplicates := 0
+	for i := range facts {
+		key := turnKey(facts[i])
+		idKey := key
+		if n := seen[key]; n > 0 {
+			idKey = fmt.Sprintf("%s#%d", key, n)
+			duplicates++
+		}
+		seen[key]++
+		facts[i].ID = replayFactID(bench, scope, idKey)
+		turns[key] = true
+		turnOf[string(facts[i].ID)] = key
+	}
+	return turnOf, turns, duplicates
+}
+
+// The turn keys of each benchmark, as the replay records them.
+func lmeTurnKey(f types.Fact) string { return f.Metadata["session_id"] + ":" + f.Metadata["turn_idx"] }
+
+func locomoTurnKey(f types.Fact) string { return normalizeLocomoDiaID(f.Metadata["dia_id"]) }
+
+func beamTurnKey(f types.Fact) string { return f.Metadata["chat_id"] }
+
+// --- Token meter ---
+
+// usageTotals is what the API reported for one model.
+type usageTotals struct {
+	Calls            int64 `json:"calls"`
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_input_tokens"`
+	CacheWriteTokens int64 `json:"cache_creation_input_tokens"`
+}
+
+// usageMeter wraps http.DefaultTransport and adds up the usage block of
+// every successful Messages API response, by the model that answered.
+type usageMeter struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	by   map[string]*usageTotals
+}
+
+func (m *usageMeter) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := m.base.RoundTrip(req)
+	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || req.URL.Path != "/v1/messages" {
+		return resp, err
+	}
+	body, rerr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if rerr != nil {
+		return resp, rerr
+	}
+	var msg struct {
+		Model string `json:"model"`
+		Usage struct {
+			InputTokens      int64 `json:"input_tokens"`
+			OutputTokens     int64 `json:"output_tokens"`
+			CacheReadTokens  int64 `json:"cache_read_input_tokens"`
+			CacheWriteTokens int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(body, &msg) == nil && msg.Model != "" {
+		m.mu.Lock()
+		u := m.by[msg.Model]
+		if u == nil {
+			u = &usageTotals{}
+			m.by[msg.Model] = u
+		}
+		u.Calls++
+		u.InputTokens += msg.Usage.InputTokens
+		u.OutputTokens += msg.Usage.OutputTokens
+		u.CacheReadTokens += msg.Usage.CacheReadTokens
+		u.CacheWriteTokens += msg.Usage.CacheWriteTokens
+		m.mu.Unlock()
+	}
+	return resp, nil
+}
+
+// installUsageMeter meters the run when SHMEM_TEST_USAGE_OUT is set. Call
+// it before any LLM client is made: the Anthropic client takes its
+// transport when it is built. It returns a function that appends the run's
+// totals, with label and the number of questions answered, to the file.
+func installUsageMeter(t *testing.T, label string) func(questions int) {
+	t.Helper()
+	path := os.Getenv(usageOutEnv)
+	if path == "" {
+		return func(int) {}
+	}
+	m := &usageMeter{base: http.DefaultTransport, by: map[string]*usageTotals{}}
+	http.DefaultTransport = m
+	t.Cleanup(func() { http.DefaultTransport = m.base })
+	started := time.Now().UTC()
+	return func(questions int) {
+		m.mu.Lock()
+		models := make([]string, 0, len(m.by))
+		for k := range m.by {
+			models = append(models, k)
+		}
+		sort.Strings(models)
+		by := make(map[string]usageTotals, len(m.by))
+		for _, k := range models {
+			by[k] = *m.by[k]
+		}
+		m.mu.Unlock()
+		arm, _, _ := retrievalArm()
+		rec := map[string]any{
+			"label":         label,
+			"retrieval_arm": arm,
+			"started":       started.Format(time.RFC3339),
+			"finished":      time.Now().UTC().Format(time.RFC3339),
+			"questions":     questions,
+			"by_model":      by,
+		}
+		data, _ := json.Marshal(rec)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Errorf("%s: %v", usageOutEnv, err)
+			return
+		}
+		defer f.Close()
+		fmt.Fprintf(f, "%s\n", data)
+		for _, k := range models {
+			u := by[k]
+			t.Logf("Usage %s: %d calls, %d input, %d output, %d cache read, %d cache write tokens",
+				k, u.Calls, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens)
+		}
+	}
+}
+
+// --- Tests ---
+
+func TestRetrievalArmExperiment(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want *qa.Experiment
+	}{
+		{"", nil},
+		{"baseline", nil},
+		{"narrow", &qa.Experiment{TimeFilter: "narrow"}},
+		{"narrow+session", &qa.Experiment{TimeFilter: "narrow", Neighbours: "session", NeighbourTop: 10, NeighbourSpan: 1}},
+	} {
+		got, err := retrievalArmExperiment(c.name)
+		if err != nil {
+			t.Fatalf("%q: %v", c.name, err)
+		}
+		gj, _ := json.Marshal(got)
+		wj, _ := json.Marshal(c.want)
+		if string(gj) != string(wj) {
+			t.Errorf("%q = %s, want %s", c.name, gj, wj)
+		}
+	}
+	if _, err := retrievalArmExperiment("session"); err == nil {
+		t.Error("unknown arm accepted")
+	}
+	t.Setenv(retrievalArmEnv, "narrow")
+	t.Setenv("SHMEM_TEST_STUDY_NO_TIME_FILTER", "1")
+	if _, _, err := retrievalArm(); err == nil {
+		t.Error("narrow with NO_TIME_FILTER accepted")
+	}
+}
+
+func TestStripAskNotes(t *testing.T) {
+	res := qa.Result{FactsConsulted: 3, FactsDropped: 2}
+	note := res.TrimNote()
+	if got := stripAskNotes("Paris"+note, res); got != "Paris" {
+		t.Errorf("trim note not stripped: %q", got)
+	}
+	res = qa.Result{Truncated: true}
+	if got := stripAskNotes("Par\n\n[answer truncated: reached the 4096-token output limit.]", res); got != "Par" {
+		t.Errorf("truncation note not stripped: %q", got)
+	}
+	if got := stripAskNotes("Paris", qa.Result{}); got != "Paris" {
+		t.Errorf("clean answer changed: %q", got)
+	}
+}
+
+func TestQuestionIDFilter(t *testing.T) {
+	path := t.TempDir() + "/ids.txt"
+	if err := os.WriteFile(path, []byte("# arm 2\nc0-q1\n\nc3-q7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(questionIDsEnv, path)
+	q := loadQuestionIDs(t)
+	if !q.want("c0-q1") || q.want("c0-q2") || !q.want("c3-q7") {
+		t.Errorf("filter: %+v", q.ids)
+	}
+	var none *questionIDFilter
+	if !none.want("anything") {
+		t.Error("nil filter refused an id")
+	}
+}
+
+// TestE2EAskMatchesReplay checks, without a model, that the end-to-end
+// harnesses retrieve exactly what the retrieval replay does: for each
+// selected question and each retrieval arm, the facts Ask hands the reader
+// over the harness's store (askProduction) equal those over the replay's
+// store (buildReplayStore, replayAskOptions with the same Experiment).
+//
+//	SHMEM_TEST_E2E_CHECK=1 [SHMEM_TEST_QUESTION_IDS=ids.txt] \
+//	  [LONGMEMEVAL_PATH=...] LOCOMO_PATH=locomo10.json BEAM_PATH=<dir with 100K.jsonl> \
+//	  go test -tags sqlite_fts5 -run '^TestE2EAskMatchesReplay$' -v -timeout 0 ./benchmarks/
+//
+// Without SHMEM_TEST_QUESTION_IDS it checks the first three questions of
+// each benchmark. A benchmark whose dataset variable is unset is skipped.
+func TestE2EAskMatchesReplay(t *testing.T) {
+	if os.Getenv("SHMEM_TEST_E2E_CHECK") != "1" {
+		t.Skip("set SHMEM_TEST_E2E_CHECK=1 to compare the ask harnesses' retrieval with the replay's")
+	}
+	ids := loadQuestionIDs(t)
+	arms := []string{"baseline", "narrow", "narrow+session"}
+	pick := func() func(string) bool {
+		n := 0
+		return func(id string) bool {
+			if ids != nil {
+				return ids.want(id)
+			}
+			n++
+			return n <= 3
+		}
+	}
+	reader := replayReader{llm.NewMockLLM()}
+	checked, differs := 0, map[string]int{}
+	compare := func(bench, id, question string, now time.Time, harness *db.MemoryDB, replay *replayStore) {
+		t.Helper()
+		var base []string
+		for _, arm := range arms {
+			t.Setenv(retrievalArmEnv, arm)
+			a, err := askProduction(harness, reader, question, now)
+			if err != nil {
+				t.Errorf("%s %s %s: harness ask: %v", bench, id, arm, err)
+				continue
+			}
+			exp, _ := retrievalArmExperiment(arm)
+			p, err := qa.NewPipeline(replay.db, reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := p.Ask(question, 0, nil, replayAskOptions(now, "off", exp))
+			if err != nil {
+				t.Errorf("%s %s %s: replay ask: %v", bench, id, arm, err)
+				continue
+			}
+			if strings.Join(a.Res.FactIDs, ",") != strings.Join(want.FactIDs, ",") {
+				t.Errorf("%s %s %s: harness and replay retrieved different facts (%d vs %d)",
+					bench, id, arm, len(a.Res.FactIDs), len(want.FactIDs))
+			}
+			if arm == "baseline" {
+				base = a.Res.FactIDs
+			} else if strings.Join(a.Res.FactIDs, ",") != strings.Join(base, ",") {
+				differs[arm]++
+			}
+		}
+		t.Setenv(retrievalArmEnv, "")
+		checked++
+	}
+
+	// LongMemEval: one store per question.
+	if os.Getenv("LONGMEMEVAL_PATH") != "" {
+		want := pick()
+		for _, item := range loadLongMemEval(t) {
+			if !want(item.QuestionID) {
+				continue
+			}
+			harness, _, _ := buildDBForItem(t, item, t.TempDir())
+			replay := buildReplayStore(t, "lme", item.QuestionID, allFactsForItem(item), lmeTurnKey)
+			compare("lme", item.QuestionID, item.Question, parseLMEDate(item.QuestionDate), harness, replay)
+			harness.Close()
+			replay.close()
+		}
+	}
+
+	// LoCoMo: one store per conversation.
+	if path := os.Getenv("LOCOMO_PATH"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dataset locomoDataset
+		if err := json.Unmarshal(data, &dataset); err != nil {
+			t.Fatal(err)
+		}
+		want := pick()
+		for ci, conv := range dataset {
+			var qis []int
+			for qi := range conv.QA {
+				if want(fmt.Sprintf("c%d-q%d", ci, qi)) {
+					qis = append(qis, qi)
+				}
+			}
+			if len(qis) == 0 {
+				continue
+			}
+			facts := locomoStoreFacts(conv.Conversation, ci, locomoProject())
+			harness, err := db.NewMemoryDB(t.TempDir(), llm.NewMockLLM(), benchMemoryConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := harness.InsertBatch(facts); err != nil {
+				t.Fatal(err)
+			}
+			var latest time.Time
+			for _, f := range facts {
+				if f.Timestamp.After(latest) {
+					latest = f.Timestamp
+				}
+			}
+			rfacts := loadLocomoFacts(conv.Conversation, ci, "")
+			setLocomoSessionIDs(rfacts, ci)
+			replay := buildReplayStore(t, "locomo", fmt.Sprintf("c%d", ci), rfacts, locomoTurnKey)
+			for _, qi := range qis {
+				compare("locomo", fmt.Sprintf("c%d-q%d", ci, qi), conv.QA[qi].Question, latest, harness, replay)
+			}
+			harness.Close()
+			replay.close()
+		}
+	}
+
+	// BEAM 100K: one store per conversation.
+	if path := os.Getenv("BEAM_PATH"); path != "" {
+		convs, _ := loadBEAM(t, path, "100K")
+		want := pick()
+		for _, conv := range convs {
+			var qis []int
+			for qi := range conv.Questions {
+				if want(fmt.Sprintf("%s-q%d", conv.ConversationID, qi)) {
+					qis = append(qis, qi)
+				}
+			}
+			if len(qis) == 0 {
+				continue
+			}
+			facts, _ := beamStoreFacts(conv, beamEnv("BEAM_PROJECT", "beam"))
+			dir, _, err := beamStore(t, conv, facts, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			harness, err := db.NewMemoryDB(dir, llm.NewMockLLM(), benchMemoryConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rfacts, _, _ := beamFacts(conv, "beam")
+			replay := buildReplayStore(t, "beam", conv.ConversationID, rfacts, beamTurnKey)
+			now := beamLastAnchor(conv)
+			for _, qi := range qis {
+				compare("beam", fmt.Sprintf("%s-q%d", conv.ConversationID, qi), conv.Questions[qi].Question, now, harness, replay)
+			}
+			harness.Close()
+			replay.close()
+		}
+	}
+
+	if checked == 0 {
+		t.Fatal("no question checked; set LONGMEMEVAL_PATH, LOCOMO_PATH or BEAM_PATH")
+	}
+	t.Logf("checked %d questions x %d arms; retrieval differs from baseline: narrow %d, narrow+session %d",
+		checked, len(arms), differs["narrow"], differs["narrow+session"])
+}

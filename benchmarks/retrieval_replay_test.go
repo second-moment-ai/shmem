@@ -331,23 +331,11 @@ func buildReplayStore(t *testing.T, bench, scope string, facts []types.Fact, tur
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &replayStore{dir: dir, turnOf: map[string]string{}, turns: map[string]bool{}}
-	seen := map[string]int{}
-	for i := range facts {
-		key := turnKey(facts[i])
-		// A repeated key (a LongMemEval haystack that lists one session
-		// twice) is a second fact, as in the benchmark harness, so it
-		// gets its own id; both copies map back to the same turn.
-		idKey := key
-		if n := seen[key]; n > 0 {
-			idKey = fmt.Sprintf("%s#%d", key, n)
-			s.duplicates++
-		}
-		seen[key]++
-		facts[i].ID = replayFactID(bench, scope, idKey)
-		s.turns[key] = true
-		s.turnOf[string(facts[i].ID)] = key
-	}
+	s := &replayStore{dir: dir}
+	// A repeated key (a LongMemEval haystack that lists one session twice)
+	// is a second fact, as in the benchmark harness, so it gets its own id;
+	// both copies map back to the same turn.
+	s.turnOf, s.turns, s.duplicates = assignTurnIDs(bench, scope, facts, turnKey)
 	start := time.Now()
 	s.db, err = db.NewMemoryDB(dir, llm.NewMockLLM(), benchMemoryConfig())
 	if err != nil {
@@ -608,9 +596,7 @@ func replayLongMemEval(t *testing.T, run *replayRun) {
 			continue
 		}
 		facts := allFactsForItem(item)
-		s := run.build(t, "lme", item.QuestionID, facts, func(f types.Fact) string {
-			return f.Metadata["session_id"] + ":" + f.Metadata["turn_idx"]
-		})
+		s := run.build(t, "lme", item.QuestionID, facts, lmeTurnKey)
 		rec := replayRecord{
 			Benchmark:        "lme",
 			QuestionID:       item.QuestionID,
@@ -723,7 +709,7 @@ func replayLoCoMo(t *testing.T, run *replayRun) {
 			continue
 		}
 		captioned := locomoCaptionedTurns(conv.Conversation)
-		facts := loadLocomoFacts(conv.Conversation, ci)
+		facts := loadLocomoFacts(conv.Conversation, ci, "")
 		setLocomoSessionIDs(facts, ci)
 		var latest time.Time
 		for _, f := range facts {
@@ -732,9 +718,7 @@ func replayLoCoMo(t *testing.T, run *replayRun) {
 			}
 		}
 		scope := fmt.Sprintf("c%d", ci)
-		s := run.build(t, "locomo", scope, facts, func(f types.Fact) string {
-			return normalizeLocomoDiaID(f.Metadata["dia_id"])
-		})
+		s := run.build(t, "locomo", scope, facts, locomoTurnKey)
 		for _, qi := range want {
 			q := conv.QA[qi]
 			rec := replayRecord{
@@ -826,9 +810,7 @@ func replayBEAM(t *testing.T, run *replayRun) {
 			continue
 		}
 		facts, _, _ := beamFacts(conv, "beam")
-		s := run.build(t, "beam", conv.ConversationID, facts, func(f types.Fact) string {
-			return f.Metadata["chat_id"]
-		})
+		s := run.build(t, "beam", conv.ConversationID, facts, beamTurnKey)
 		now := beamLastAnchor(conv)
 		for _, qi := range want {
 			q := conv.Questions[qi]

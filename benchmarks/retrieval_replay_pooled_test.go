@@ -909,7 +909,7 @@ func pooledLoCoMo(t *testing.T) *pooledBench {
 	for ci, conv := range dataset {
 		scope := fmt.Sprintf("c%d", ci)
 		captioned := locomoCaptionedTurns(conv.Conversation)
-		facts := loadLocomoFacts(conv.Conversation, ci)
+		facts := loadLocomoFacts(conv.Conversation, ci, "")
 		setLocomoSessionIDs(facts, ci)
 		var latest time.Time
 		for _, f := range facts {
