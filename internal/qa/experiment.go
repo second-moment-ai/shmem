@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -51,6 +52,43 @@ type Experiment struct {
 	// the facts itself (the replay) can build this map once instead. It
 	// must agree with the store's metadata; nothing checks that.
 	SessionTurns func(sessionID string, turnIdx int) []types.FactID `json:"-"`
+
+	// The fields below pass through to every Recall Ask makes, as a
+	// db.RecallExperiment (see there for the exact semantics).
+	//
+	// CandidateLimit (> 0) replaces the per-index candidate limit on the
+	// capped path. NoRecency turns off the recency candidates. CappedPath
+	// takes the capped path whatever the store's size (full-scan threshold
+	// 0). DropTimeWords removes the words of time phrases (the temporal
+	// hint patterns and this package's relative-time table) from the
+	// keyword query; DropCommonFraction (> 0) removes tokens matching more
+	// than that fraction of the store's facts.
+	CandidateLimit     int     `json:"candidate_limit,omitempty"`
+	NoRecency          bool    `json:"no_recency,omitempty"`
+	CappedPath         bool    `json:"capped_path,omitempty"`
+	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
+	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
+}
+
+// recall returns the db.RecallExperiment for e, or nil when none of its
+// recall fields is set.
+func (e *Experiment) recall() *db.RecallExperiment {
+	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0) {
+		return nil
+	}
+	rx := &db.RecallExperiment{
+		CandidateLimit:     e.CandidateLimit,
+		NoRecency:          e.NoRecency,
+		CappedPath:         e.CappedPath,
+		DropTimeWords:      e.DropTimeWords,
+		DropCommonFraction: e.DropCommonFraction,
+	}
+	if e.DropTimeWords {
+		for _, p := range relTimePatterns {
+			rx.TimeWordPatterns = append(rx.TimeWordPatterns, p.re)
+		}
+	}
+	return rx
 }
 
 const (

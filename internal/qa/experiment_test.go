@@ -264,3 +264,33 @@ func sortedCopy(s []string) []string {
 	slices.Sort(c)
 	return c
 }
+
+// The recall fields reach every Recall Ask makes.
+func TestExperimentRecallFields(t *testing.T) {
+	p, _ := newTracePipeline(t, 2)
+	q := "what did I fix yesterday on parquet since then"
+	ask := func(e *Experiment) *db.RecallTrace {
+		tr := &AskTrace{}
+		if _, err := p.Ask(q, 0, nil, AskOptions{Now: traceNow, SkipTrimWarning: true, Trace: tr, Experiment: e}); err != nil {
+			t.Fatal(err)
+		}
+		if len(tr.Recalls) == 0 {
+			t.Fatal("no recall")
+		}
+		return tr.Recalls[len(tr.Recalls)-1].Trace
+	}
+	if (&Experiment{TimeFilter: "narrow", NeighbourTop: 3}).recall() != nil {
+		t.Fatal("recall() should be nil without recall fields")
+	}
+	base := ask(nil)
+	if base.FullScan || base.Recency == nil {
+		t.Fatalf("baseline: full_scan %v recency %v", base.FullScan, base.Recency != nil)
+	}
+	got := ask(&Experiment{CandidateLimit: 777, NoRecency: true, DropTimeWords: true})
+	if got.PerIndexLimit < 777 || got.Recency != nil {
+		t.Fatalf("per_index %d recency %v", got.PerIndexLimit, got.Recency != nil)
+	}
+	if slices.Contains(got.Keyword.Tokens, "yesterday") || !slices.Contains(got.Keyword.DroppedTokens, "since") {
+		t.Fatalf("tokens %v dropped %v", got.Keyword.Tokens, got.Keyword.DroppedTokens)
+	}
+}

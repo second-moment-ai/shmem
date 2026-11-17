@@ -1070,6 +1070,19 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 	return hits, rows.Err()
 }
 
+// KeywordMatchCount returns how many facts match an FTS5 MATCH expression
+// (for a single quoted term, its document frequency after stemming).
+func (s *FactStore) KeywordMatchCount(match string) (int, error) {
+	if match == "" {
+		return 0, nil
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM facts_fts WHERE facts_fts MATCH ?`, match).Scan(&n); err != nil {
+		return 0, fmt.Errorf("keyword match count: %w", err)
+	}
+	return n, nil
+}
+
 // keywordSearchSQL is KeywordSearchIn's query; windowed adds the time window.
 //
 // The window filters on fact_times, whose ts_ms index covers its rowid, so

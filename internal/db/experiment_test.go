@@ -1,0 +1,123 @@
+package db
+
+import (
+	"regexp"
+	"slices"
+	"testing"
+	"time"
+)
+
+// A zero RecallExperiment is production: same facts, same order, on every
+// path and option variant.
+func TestRecallExperimentZeroIsProduction(t *testing.T) {
+	for _, dc := range traceDBCases() {
+		t.Run(dc.name, func(t *testing.T) {
+			memDB := dc.open(t)
+			seedTraceStore(t, memDB)
+			for _, ov := range traceOptionVariants() {
+				for _, q := range traceQuestions {
+					want, err := memDB.Recall(q, 7, 0, ov.opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					opts := ov.opts
+					opts.Experiment = &RecallExperiment{}
+					got, err := memDB.Recall(q, 7, 0, opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(factIDs(got.Facts), factIDs(want.Facts)) {
+						t.Fatalf("%s %q: zero experiment changed the result", ov.name, q)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTimeWords(t *testing.T) {
+	extra := []*regexp.Regexp{regexp.MustCompile(`(?i)\b(?:recently|just now|just)\b`)}
+	cases := []struct {
+		q    string
+		want []string
+	}{
+		{"what did I fix yesterday on parquet", []string{"yesterday"}},
+		{"When was the first time I went to Paris?", []string{"first", "time"}},
+		{"my order arrived late", nil},
+		{"What order did I visit them in? I changed the order", []string{"what"}},
+		{"what have I read since March", []string{"since"}},
+		{"how long ago did I move", []string{"ago", "how", "long"}},
+		{"what did I buy recently", []string{"recently"}},
+	}
+	for _, c := range cases {
+		got := timeWords(c.q, append(append([]*regexp.Regexp{}, temporalPatterns...), extra...))
+		var words []string
+		for w := range got {
+			words = append(words, w)
+		}
+		slices.Sort(words)
+		if !slices.Equal(words, c.want) {
+			t.Errorf("timeWords(%q) = %v, want %v", c.q, words, c.want)
+		}
+	}
+}
+
+func TestExperimentTokens(t *testing.T) {
+	memDB := traceDBCases()[0].open(t)
+	seedTraceStore(t, memDB)
+	n, _ := memDB.Len()
+	cases := []struct {
+		q             string
+		x             RecallExperiment
+		kept, dropped []string
+	}{
+		// "parquet" is in 36 of 60 facts, "rollout" in 24, "lisbon" in 12.
+		{"parquet rollout yesterday", RecallExperiment{DropTimeWords: true}, []string{"parquet", "rollout"}, []string{"yesterday"}},
+		{"yesterday", RecallExperiment{DropTimeWords: true}, []string{"yesterday"}, nil},
+		{"parquet rollout lisbon", RecallExperiment{DropCommonFraction: 0.5}, []string{"rollout", "lisbon"}, []string{"parquet"}},
+		{"parquet rollout lisbon", RecallExperiment{DropCommonFraction: 0.3}, []string{"lisbon"}, []string{"parquet", "rollout"}},
+		{"parquet rollout", RecallExperiment{DropCommonFraction: 0.3}, []string{"rollout"}, []string{"parquet"}},
+		{"parquet since yesterday", RecallExperiment{DropTimeWords: true, DropCommonFraction: 0.3}, []string{"parquet"}, []string{"since", "yesterday"}},
+		{"lisbon since yesterday", RecallExperiment{DropTimeWords: true, DropCommonFraction: 0.3}, []string{"lisbon"}, []string{"since", "yesterday"}},
+	}
+	for _, c := range cases {
+		kept, dropped := memDB.experimentTokens(c.q, n, &c.x)
+		if !slices.Equal(kept, c.kept) || !slices.Equal(dropped, c.dropped) {
+			t.Errorf("%q %+v: kept %v dropped %v, want %v / %v", c.q, c.x, kept, dropped, c.kept, c.dropped)
+		}
+	}
+}
+
+// The path switches show up in the trace as asked.
+func TestRecallExperimentPath(t *testing.T) {
+	memDB := traceDBCases()[0].open(t) // full scan by size
+	seedTraceStore(t, memDB)
+	q := "what did I do recently with parquet since then"
+	run := func(x *RecallExperiment, opts RecallOptions) *RecallTrace {
+		tr := &RecallTrace{}
+		opts.Trace, opts.Experiment = tr, x
+		if _, err := memDB.Recall(q, 7, 0, opts); err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	if tr := run(nil, RecallOptions{}); !tr.FullScan {
+		t.Fatal("baseline should be full scan")
+	}
+	tr := run(&RecallExperiment{CappedPath: true}, RecallOptions{})
+	if tr.FullScan || tr.PerIndexLimit != 14 || tr.Recency == nil {
+		t.Fatalf("capped: full_scan %v per_index %d recency %v", tr.FullScan, tr.PerIndexLimit, tr.Recency != nil)
+	}
+	tr = run(&RecallExperiment{CappedPath: true, CandidateLimit: 30, NoRecency: true}, RecallOptions{})
+	if tr.FullScan || tr.PerIndexLimit != 30 || tr.Recency != nil {
+		t.Fatalf("capped+limit+no recency: full_scan %v per_index %d recency %v", tr.FullScan, tr.PerIndexLimit, tr.Recency != nil)
+	}
+	tr = run(&RecallExperiment{CappedPath: true, CandidateLimit: 30}, RecallOptions{Since: traceBase.Add(10 * time.Hour)})
+	if tr.PerIndexLimit != windowCandidatePool {
+		t.Fatalf("windowed limit %d, want %d", tr.PerIndexLimit, windowCandidatePool)
+	}
+	tr = run(&RecallExperiment{DropTimeWords: true}, RecallOptions{})
+	if !slices.Equal(tr.Keyword.Tokens, []string{"recently", "parquet"}) || !slices.Equal(tr.Keyword.DroppedTokens, []string{"since"}) {
+		t.Fatalf("tokens %v dropped %v", tr.Keyword.Tokens, tr.Keyword.DroppedTokens)
+	}
+}

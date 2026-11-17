@@ -483,6 +483,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// set; benchmark callers (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = buildDownweight(questionType)
 	timeFilter.Meta = meta
+	timeFilter.Experiment = exp.recall()
 	if trace != nil {
 		trace.ResolvedBudget = resolvedMaxFacts
 		trace.DownweightEnabled = timeFilter.Downweight != nil
@@ -530,7 +531,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 					bfTrace = &db.RecallTrace{TopK: trace.TopK}
 					trace.WindowBackfill = &WindowBackfillTrace{WindowedKept: kept}
 				}
-				unfiltered, err := p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: bfTrace})
+				unfiltered, err := p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: bfTrace, Experiment: timeFilter.Experiment})
 				if trace != nil {
 					rec := AskRecall{Label: "backfill", Facts: len(unfiltered.Facts), Trace: bfTrace}
 					if err != nil {
@@ -552,7 +553,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			trace.FallbackReason = fallbackReason
 		}
 		var err2 error
-		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace})
+		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace, Experiment: timeFilter.Experiment})
 		if trace != nil {
 			rec := AskRecall{Label: "unfiltered", Facts: len(recallResult.Facts), Trace: unfilteredTrace}
 			if err2 != nil {

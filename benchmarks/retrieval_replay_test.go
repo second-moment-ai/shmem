@@ -41,6 +41,14 @@ package benchmarks
 //	                         facts after the budget cut.
 //	REPLAY_NEIGHBOUR_TOP     anchors (default 10).
 //	REPLAY_NEIGHBOUR_SPAN    turns before and after each anchor (default 1).
+//	REPLAY_CANDIDATE_LIMIT   N > 0: per-index candidate limit on the capped
+//	                         path in place of max(2*budget, 400).
+//	REPLAY_NO_RECENCY        1: no recency (newest-fact) candidates.
+//	REPLAY_CAPPED_PATH       1: take the capped path on every store (as if
+//	                         the full-scan threshold were 0).
+//	REPLAY_DROP_TIME_WORDS   1: drop time-phrase words from the keyword query.
+//	REPLAY_DROP_COMMON       fraction in (0, 1): drop keyword tokens matching
+//	                         more than this fraction of the store's facts.
 //
 // Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
@@ -147,6 +155,12 @@ type replayArm struct {
 	NeighbourTop   int    `json:"neighbour_top"`
 	NeighbourSpan  int    `json:"neighbour_span"`
 	MaxFacts       string `json:"max_facts"`
+
+	CandidateLimit     int     `json:"candidate_limit,omitempty"`
+	NoRecency          bool    `json:"no_recency,omitempty"`
+	CappedPath         bool    `json:"capped_path,omitempty"`
+	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
+	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 }
 
 // replayExperiment reads the REPLAY_* arm variables. It returns a nil
@@ -197,6 +211,31 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		if e.NeighbourSpan > 0 {
 			arm.NeighbourSpan = e.NeighbourSpan
 		}
+	}
+	e.CandidateLimit = atoi("REPLAY_CANDIDATE_LIMIT")
+	arm.CandidateLimit = e.CandidateLimit
+	flag := func(name string) bool {
+		switch v := os.Getenv(name); v {
+		case "":
+			return false
+		case "1":
+			set = true
+			return true
+		default:
+			t.Fatalf("%s=%q: want 1 or unset", name, v)
+			return false
+		}
+	}
+	e.NoRecency = flag("REPLAY_NO_RECENCY")
+	e.CappedPath = flag("REPLAY_CAPPED_PATH")
+	e.DropTimeWords = flag("REPLAY_DROP_TIME_WORDS")
+	arm.NoRecency, arm.CappedPath, arm.DropTimeWords = e.NoRecency, e.CappedPath, e.DropTimeWords
+	if v := os.Getenv("REPLAY_DROP_COMMON"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 || f >= 1 {
+			t.Fatalf("REPLAY_DROP_COMMON=%q: want a fraction in (0, 1)", v)
+		}
+		e.DropCommonFraction, arm.DropCommonFraction, set = f, f, true
 	}
 	if !set {
 		return nil, arm

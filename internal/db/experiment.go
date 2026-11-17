@@ -1,0 +1,171 @@
+package db
+
+import (
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
+)
+
+// RecallExperiment selects opt-in variants of Recall for measurement (the
+// no-model retrieval replay). A nil *RecallExperiment, or a zero value, is
+// production behaviour exactly. Nothing here reads the environment.
+type RecallExperiment struct {
+	// CandidateLimit, when > 0, is the per-index candidate limit on the
+	// capped (non-full-scan) path, in place of max(2*maxFacts, the
+	// down-weight pool). A time window still raises it to
+	// windowCandidatePool when it is smaller. Ignored on the full-scan path.
+	CandidateLimit int `json:"candidate_limit,omitempty"`
+
+	// NoRecency turns off the recency index's candidates on the capped
+	// path. Temporal expansion is unchanged.
+	NoRecency bool `json:"no_recency,omitempty"`
+
+	// CappedPath makes Recall take the capped path whatever the store's
+	// size, as if FullScanThreshold were 0.
+	CappedPath bool `json:"capped_path,omitempty"`
+
+	// DropTimeWords removes time words from the keyword query: a token is a
+	// time word when every occurrence of it in the query lies inside a
+	// match of one of the temporal patterns (temporalPatterns, which set
+	// the temporal hint, plus TimeWordPatterns).
+	DropTimeWords bool `json:"drop_time_words,omitempty"`
+	// TimeWordPatterns are further patterns whose matches count as time
+	// phrases for DropTimeWords (the caller's time-window table).
+	TimeWordPatterns []*regexp.Regexp `json:"-"`
+
+	// DropCommonFraction, when > 0, removes from the keyword query every
+	// token that matches more than this fraction of the store's facts
+	// (document frequency through the FTS index, so after stemming).
+	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
+}
+
+func (x *RecallExperiment) filtersTokens() bool {
+	return x != nil && (x.DropTimeWords || x.DropCommonFraction > 0)
+}
+
+var queryWordRe = regexp.MustCompile(`[a-zA-Z0-9_]+`)
+
+// timeWords returns the lowercased words of query all of whose occurrences
+// lie inside a match of one of the patterns.
+func timeWords(query string, patterns []*regexp.Regexp) map[string]bool {
+	q := strings.ToLower(query)
+	var spans [][]int
+	for _, p := range patterns {
+		spans = append(spans, p.FindAllStringIndex(q, -1)...)
+	}
+	inside := func(lo, hi int) bool {
+		for _, s := range spans {
+			if lo >= s[0] && hi <= s[1] {
+				return true
+			}
+		}
+		return false
+	}
+	in := map[string]bool{}
+	out := map[string]bool{}
+	for _, m := range queryWordRe.FindAllStringIndex(q, -1) {
+		w := q[m[0]:m[1]]
+		if inside(m[0], m[1]) {
+			in[w] = true
+		} else {
+			out[w] = true
+		}
+	}
+	res := map[string]bool{}
+	for w := range in {
+		if !out[w] {
+			res[w] = true
+		}
+	}
+	return res
+}
+
+// docFreqCache memoizes keyword document frequencies per store size. It
+// assumes the store's contents do not change at a fixed size, which holds
+// for the replay's static stores.
+type docFreqCache struct {
+	mu sync.Mutex
+	n  int
+	df map[string]int
+}
+
+func (c *docFreqCache) get(db *MemoryDB, storeLen int, tok string) int {
+	c.mu.Lock()
+	if c.n != storeLen || c.df == nil {
+		c.n, c.df = storeLen, map[string]int{}
+	}
+	if v, ok := c.df[tok]; ok {
+		c.mu.Unlock()
+		return v
+	}
+	c.mu.Unlock()
+	n, err := db.Store.KeywordMatchCount(quoteFTSToken(tok))
+	if err != nil {
+		n = 0
+	}
+	c.mu.Lock()
+	c.df[tok] = n
+	c.mu.Unlock()
+	return n
+}
+
+// experimentTokens returns the keyword query tokens under x and the tokens
+// it dropped. It never drops every token: when the filters would leave
+// none, it keeps the tokens left by DropTimeWords (or all of them when that
+// leaves none too) and, if DropCommonFraction is set, only the one with
+// the lowest document frequency among those.
+func (db *MemoryDB) experimentTokens(query string, storeLen int, x *RecallExperiment) (kept, dropped []string) {
+	tokens := llm.FilterQueryTokens(query)
+	if len(tokens) == 0 {
+		return tokens, nil
+	}
+	afterTime := tokens
+	if x.DropTimeWords {
+		tw := timeWords(query, append(append([]*regexp.Regexp{}, temporalPatterns...), x.TimeWordPatterns...))
+		afterTime = nil
+		for _, t := range tokens {
+			if !tw[t] {
+				afterTime = append(afterTime, t)
+			}
+		}
+	}
+	final := afterTime
+	if x.DropCommonFraction > 0 && storeLen > 0 {
+		max := x.DropCommonFraction * float64(storeLen)
+		final = nil
+		for _, t := range afterTime {
+			if float64(db.dfCache.get(db, storeLen, t)) <= max {
+				final = append(final, t)
+			}
+		}
+	}
+	if len(final) == 0 {
+		pool := afterTime
+		if len(pool) == 0 {
+			pool = tokens
+		}
+		if x.DropCommonFraction > 0 && storeLen > 0 {
+			best, bestDF := pool[0], -1
+			for _, t := range pool {
+				if df := db.dfCache.get(db, storeLen, t); bestDF < 0 || df < bestDF {
+					best, bestDF = t, df
+				}
+			}
+			final = []string{best}
+		} else {
+			final = pool
+		}
+	}
+	keep := map[string]bool{}
+	for _, t := range final {
+		keep[t] = true
+	}
+	for _, t := range tokens {
+		if !keep[t] {
+			dropped = append(dropped, t)
+		}
+	}
+	return final, dropped
+}

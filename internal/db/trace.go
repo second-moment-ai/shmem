@@ -113,8 +113,11 @@ type KeywordTrace struct {
 	// the FTS5 MATCH expression built from them and sent to the store, and
 	// Limit the row limit it was sent with.
 	Tokens []string `json:"tokens"`
-	Match  string   `json:"match"`
-	Limit  int      `json:"limit"`
+	// DroppedTokens are the tokens a RecallExperiment's filters removed
+	// (Tokens are then what is left).
+	DroppedTokens []string `json:"dropped_tokens,omitempty"`
+	Match         string   `json:"match"`
+	Limit         int      `json:"limit"`
 	// Error is the store error, if any; the index then returns no hits.
 	Error string `json:"error,omitempty"`
 	// Total is the number of hits; Hits holds the first TopK, best first.

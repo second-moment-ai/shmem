@@ -178,8 +178,11 @@ type MemoryDB struct {
 	keywordIndex   keywordIndexer
 	embeddingIndex *index.EmbeddingIndex
 
-	mu    sync.RWMutex
-	stats struct {
+	mu sync.RWMutex
+	// dfCache memoizes keyword document frequencies for
+	// RecallExperiment.DropCommonFraction.
+	dfCache docFreqCache
+	stats   struct {
 		Inserts int `json:"inserts"`
 		Deletes int `json:"deletes"`
 		Recalls int `json:"recalls"`
@@ -489,6 +492,10 @@ type RecallOptions struct {
 	// Trace, when non-nil, is filled with a record of what this recall did
 	// (see RecallTrace). It does not change the result.
 	Trace *RecallTrace
+
+	// Experiment selects opt-in variants for measurement; nil is
+	// production behaviour. See RecallExperiment.
+	Experiment *RecallExperiment
 }
 
 // defaultDownweightPool is the candidate pool queried from the keyword index
@@ -585,12 +592,19 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 	}
 
+	rx := recallOpts.Experiment
 	fullScan := storeLen < db.config.FullScanThreshold
+	if rx != nil && rx.CappedPath {
+		fullScan = false
+	}
 
 	// Per-index candidate limit. Full scan asks each index for the whole
 	// store so the ranking covers everything; above the threshold each index
 	// contributes a bounded candidate pool.
 	perIndexLimit := indexLimit
+	if rx != nil && rx.CandidateLimit > 0 {
+		perIndexLimit = rx.CandidateLimit
+	}
 	if filtered && perIndexLimit < windowCandidatePool {
 		perIndexLimit = windowCandidatePool
 	}
@@ -611,7 +625,18 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	var fallbackScored bool
 	if db.keywordIndex != nil {
 		var kwResults []types.ScoredFact
-		if tq, ok := db.keywordIndex.(tracedKeywordQuerier); ok && tr != nil {
+		if tkq, ok := db.keywordIndex.(tokenKeywordQuerier); ok && rx.filtersTokens() {
+			tokens, dropped := db.experimentTokens(query, storeLen, rx)
+			var kt *KeywordTrace
+			if tr != nil {
+				kt = &KeywordTrace{}
+				tr.Keyword = kt
+			}
+			kwResults = tkq.queryTokens(tokens, perIndexLimit, window, kt, topK)
+			if kt != nil {
+				kt.DroppedTokens = dropped
+			}
+		} else if tq, ok := db.keywordIndex.(tracedKeywordQuerier); ok && tr != nil {
 			tr.Keyword = &KeywordTrace{}
 			kwResults = tq.queryTraced(query, perIndexLimit, window, tr.Keyword, topK)
 		} else {
@@ -654,7 +679,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// relevance here, and cost ~2 points of session recall@5 on LongMemEval.
 	// Below the threshold it still does its real job further down — temporal
 	// EXPANSION around the top anchors — which is a different mechanism.
-	if !fullScan && db.config.EnableTemporalIndex && classifyTemporalRegex(query) != "" {
+	if !fullScan && db.config.EnableTemporalIndex && classifyTemporalRegex(query) != "" && (rx == nil || !rx.NoRecency) {
 		recent, err := db.Store.RecentIDs(window, perIndexLimit)
 		if err != nil {
 			return types.RecallResult{Query: query}, err

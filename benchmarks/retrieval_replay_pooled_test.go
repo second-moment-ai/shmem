@@ -28,6 +28,9 @@ package benchmarks
 //	                  <os temp>/replay/pool). A store is reused when its key
 //	                  matches; it is never rebuilt in place.
 //	REPLAY_OUTPUT     default replay-pool-<mode>.jsonl in the OS temp dir.
+//	REPLAY_MISS_RANKS 1: each scored record also carries miss_ranks, where
+//	                  its missed gold turns sat among all keyword matches
+//	                  (see retrieval_replay_missrank_test.go). Trace only.
 //
 // The experimental arms (REPLAY_TIME_FILTER, REPLAY_WINDOW_MIN_FACTS,
 // REPLAY_NEIGHBOURS, REPLAY_NEIGHBOUR_TOP, REPLAY_NEIGHBOUR_SPAN) and
@@ -98,6 +101,9 @@ type pooledRecord struct {
 	replayRecord
 	Pool     string          `json:"pool"`
 	PoolPath *pooledPathInfo `json:"pool_path,omitempty"`
+	// MissRanks is set with REPLAY_MISS_RANKS=1: where each missed gold
+	// turn sat among all keyword matches (retrieval_replay_missrank_test.go).
+	MissRanks []missRank `json:"miss_ranks,omitempty"`
 }
 
 // pooledPathInfo describes the served recall on the large-store path.
@@ -177,6 +183,9 @@ type pooledQuestion struct {
 	now   time.Time
 	// resolve fills rec.EvidenceTurns and flags once the store is known.
 	resolve func(s *pooledStore, rec *replayRecord)
+	// own reports whether a pooled fact is from the question's own
+	// conversation (nil: same benchmark and scope).
+	own func(o poolTurn) bool
 }
 
 // pooledBench is one benchmark's facts and questions.
@@ -260,6 +269,10 @@ func TestRetrievalReplayPooled(t *testing.T) {
 	run := &replayRun{sel: sel, traceMode: replayTraceMode(t)}
 	run.exp, run.arm = replayExperiment(t)
 	t.Logf("arm %+v", run.arm)
+	wantMissRanks := os.Getenv("REPLAY_MISS_RANKS") == "1"
+	if wantMissRanks && run.traceMode == "off" {
+		t.Fatal("REPLAY_MISS_RANKS=1 needs REPLAY_TRACE=summary or full")
+	}
 	var recs []replayRecord
 	var prs []pooledRecord
 	for _, g := range groups {
@@ -273,6 +286,10 @@ func TestRetrievalReplayPooled(t *testing.T) {
 			e.SessionTurns = s.lookupSessionTurn
 			exp = &e
 		}
+		var ranker *missRanker
+		if wantMissRanks {
+			ranker = newMissRanker(t, s)
+		}
 		run.stores++
 		run.buildMs += s.buildMs
 		for _, pb := range g {
@@ -282,13 +299,24 @@ func TestRetrievalReplayPooled(t *testing.T) {
 				}
 				pr := pooledRecord{replayRecord: q.rec, Pool: mode}
 				q.resolve(s, &pr.replayRecord)
-				pooledAsk(t, run, exp, s, &pr, q.scope, q.now)
+				tr := pooledAsk(t, run, exp, s, &pr, q.scope, q.now)
+				if ranker != nil && pr.Scored {
+					own := q.own
+					if own == nil {
+						bench, scope := pr.Benchmark, q.scope
+						own = func(o poolTurn) bool { return o.bench == bench && o.scope == scope }
+					}
+					pr.MissRanks = ranker.ranks(t, &pr.replayRecord, q.scope, own, servedTrace(tr))
+				}
 				if err := enc.Encode(pr); err != nil {
 					t.Fatal(err)
 				}
 				recs = append(recs, pr.replayRecord)
 				prs = append(prs, pr)
 			}
+		}
+		if ranker != nil {
+			ranker.close()
 		}
 		s.db.Close()
 	}
@@ -299,7 +327,7 @@ func TestRetrievalReplayPooled(t *testing.T) {
 
 // pooledAsk runs Ask's retrieval for one question against the pooled store.
 // It mirrors replayAsk, with turn keys seen from the question's own scope.
-func pooledAsk(t *testing.T, run *replayRun, exp *qa.Experiment, s *pooledStore, pr *pooledRecord, scope string, now time.Time) {
+func pooledAsk(t *testing.T, run *replayRun, exp *qa.Experiment, s *pooledStore, pr *pooledRecord, scope string, now time.Time) *qa.AskTrace {
 	t.Helper()
 	rec := &pr.replayRecord
 	p, err := qa.NewPipeline(s.db, replayReader{llm.NewMockLLM()})
@@ -375,6 +403,7 @@ func pooledAsk(t *testing.T, run *replayRun, exp *qa.Experiment, s *pooledStore,
 		rec.Flags.Excluded = "no_evidence"
 	}
 	rec.Scored = rec.Flags.Excluded == ""
+	return opts.Trace
 }
 
 // pooledPathFromTrace fills the recency and expansion counts from the
@@ -765,6 +794,10 @@ func pooledLongMemEval(t *testing.T) *pooledBench {
 		for _, sid := range item.AnswerSessionIDs {
 			answer[sid] = true
 		}
+		haystack := map[string]bool{}
+		for _, sid := range item.HaystackSessionIDs {
+			haystack[sid] = true
+		}
 		// The per-store replay takes has_answer turns from every haystack
 		// session; count questions where that differs from answer sessions
 		// only.
@@ -788,6 +821,15 @@ func pooledLongMemEval(t *testing.T) *pooledBench {
 		pb.questions = append(pb.questions, pooledQuestion{
 			rec: rec,
 			now: parseLMEDate(item.QuestionDate),
+			// Own conversation: the question's haystack sessions. A fact's
+			// key is "<session_id>:<turn>"; split at the last colon.
+			own: func(o poolTurn) bool {
+				if o.bench != "lme" {
+					return false
+				}
+				i := strings.LastIndexByte(o.key, ':')
+				return i > 0 && haystack[o.key[:i]]
+			},
 			resolve: func(s *pooledStore, rec *replayRecord) {
 				seen := map[string]bool{}
 				for si, sess := range item.HaystackSessions {

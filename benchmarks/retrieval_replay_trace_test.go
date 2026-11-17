@@ -108,8 +108,16 @@ type replayRecall struct {
 	KeywordTokens []string `json:"keyword_tokens"`
 	KeywordMatch  string   `json:"keyword_match"`
 	KeywordTotal  int      `json:"keyword_total"`
-	Floor         float64  `json:"floor"`
-	FloorPadded   int      `json:"floor_padded"`
+	// KeywordDropped are the tokens an experiment's filters removed.
+	KeywordDropped []string `json:"keyword_dropped,omitempty"`
+	// RecencyTotal is how many recency candidates the recall took;
+	// Candidates is the size of the fused candidate pool before temporal
+	// expansion (every fact some index returned, or the whole store under
+	// full scan).
+	RecencyTotal int     `json:"recency_total"`
+	Candidates   int     `json:"candidates"`
+	Floor        float64 `json:"floor"`
+	FloorPadded  int     `json:"floor_padded"`
 	// ExpansionNew counts temporal-expansion neighbours that were not
 	// already in the ranking (and could be loaded).
 	ExpansionNeighboursTotal int `json:"expansion_neighbours_total"`
@@ -206,7 +214,12 @@ func summarizeReplayTrace(tr *qa.AskTrace, turnOf map[string]string, returned []
 				rs.KeywordTokens = append(rs.KeywordTokens, rt.Keyword.Tokens...)
 				rs.KeywordMatch = rt.Keyword.Match
 				rs.KeywordTotal = rt.Keyword.Total
+				rs.KeywordDropped = rt.Keyword.DroppedTokens
 			}
+			if rt.Recency != nil {
+				rs.RecencyTotal = rt.Recency.Total
+			}
+			rs.Candidates = rt.PreExpansion.Total
 			rs.Floor = rt.Floor
 			rs.FloorPadded = rt.FloorPadded
 			if e := rt.Expansion; e != nil {

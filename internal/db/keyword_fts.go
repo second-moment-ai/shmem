@@ -58,7 +58,23 @@ func (f *ftsKeywordIndex) Query(query string, limit int, w store.TimeWindow) []t
 // queryTraced is Query, also recording into kt when it is non-nil (at most
 // topK hits).
 func (f *ftsKeywordIndex) queryTraced(query string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact {
-	tokens := llm.FilterQueryTokens(query)
+	return f.queryTokens(llm.FilterQueryTokens(query), limit, w, kt, topK)
+}
+
+// tokenKeywordQuerier is implemented by keyword indexes that can run a
+// query from already-filtered tokens (RecallExperiment's token filters).
+type tokenKeywordQuerier interface {
+	queryTokens(tokens []string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact
+}
+
+// quoteFTSToken double-quotes a term so FTS5 treats it as a bare string
+// token, not a query-syntax keyword (AND/OR/NOT/NEAR) or operator char.
+func quoteFTSToken(tok string) string {
+	return `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
+}
+
+// queryTokens is queryTraced from the query's tokens.
+func (f *ftsKeywordIndex) queryTokens(tokens []string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact {
 	if kt != nil {
 		kt.Tokens = tokens
 		kt.Limit = limit
@@ -68,9 +84,7 @@ func (f *ftsKeywordIndex) queryTraced(query string, limit int, w store.TimeWindo
 	}
 	quoted := make([]string, len(tokens))
 	for i, tok := range tokens {
-		// Double-quote each term so FTS5 treats it as a bare string token,
-		// not a query-syntax keyword (AND/OR/NOT/NEAR) or operator char.
-		quoted[i] = `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
+		quoted[i] = quoteFTSToken(tok)
 	}
 	match := strings.Join(quoted, " OR ")
 	if kt != nil {
