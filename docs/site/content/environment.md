@@ -111,7 +111,7 @@ There are three states, not two, because the update check and the usage heartbea
 
 Leaving it unset sends nothing about you or your store. Setting it to `off` additionally stops the [update check](#update-check), on the reading that someone who says "off" means no network calls at all.
 
-Reports go to `shmem.secondmoment.ai`, the same host shmem already syncs with. There is no third-party analytics vendor in the path, and no key baked into the binary — a build from source behaves exactly like the released one, which you can verify by reading [`internal/telemetry`](https://github.com/second-moment-ai/shmem/blob/main/internal/telemetry/telemetry.go).
+Reports go to `shmem.secondmoment.ai`, the same host shmem already syncs with. There is no third-party analytics vendor in the path, and no key baked into the binary — a build from source behaves exactly like the released one, which you can verify by reading `internal/telemetry` in the source.
 
 Usage reporting is also suppressed when a CI environment is detected (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `TEAMCITY_VERSION`, or `JENKINS_URL` set to anything other than `false` or `0`). Ephemeral runners would otherwise register as new installs, since the anonymous ID derives from the machine's hostname.
 

@@ -119,7 +119,9 @@
     <div class="footer-inner">
       <div class="footer-links">
         {{range nav}}<a href="{{.Href}}">{{.Title}}</a>{{end}}
-        <a href="https://github.com/second-moment-ai/shmem">GitHub</a>
+        {{/* Interim: the repo is private until launch, so a GitHub link would 404
+             for readers. Restore when it is public:
+             <a href="https://github.com/second-moment-ai/shmem">GitHub</a> */}}
       </div>
       <div class="footer-links footer-legal">
         <a href="{{.Base}}privacy/">Privacy</a>
