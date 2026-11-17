@@ -121,3 +121,51 @@ func TestRecallExperimentPath(t *testing.T) {
 		t.Fatalf("tokens %v dropped %v", tr.Keyword.Tokens, tr.Keyword.DroppedTokens)
 	}
 }
+
+func TestRecallExperimentScoring(t *testing.T) {
+	memDB := traceDBCases()[0].open(t)
+	seedTraceStore(t, memDB)
+	q := "what did I do recently with parquet since then"
+	run := func(x *RecallExperiment) *RecallTrace {
+		tr := &RecallTrace{}
+		if _, err := memDB.Recall(q, 7, 0, RecallOptions{Trace: tr, Experiment: x}); err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	base := run(nil)
+	if base.Combination != "max" {
+		t.Fatalf("baseline combination %q", base.Combination)
+	}
+	off := run(&RecallExperiment{NoUserBoost: true})
+	if len(off.Keyword.Hits) != len(base.Keyword.Hits) {
+		t.Fatalf("hits %d vs %d", len(off.Keyword.Hits), len(base.Keyword.Hits))
+	}
+	boosted := 0
+	for i, h := range base.Keyword.Hits {
+		o := off.Keyword.Hits[i]
+		if o.ID != h.ID {
+			t.Fatalf("hit %d: order changed", i)
+		}
+		if o.UserBoosted != h.UserBoosted {
+			t.Fatalf("hit %d: user flag changed", i)
+		}
+		want := h.Score
+		if h.UserBoosted {
+			boosted++
+			want = h.Score / 2
+		}
+		if o.Score != want {
+			t.Fatalf("hit %d: score %v, want %v", i, o.Score, want)
+		}
+	}
+	if boosted == 0 {
+		t.Fatal("seed store has no user-boosted hit for the query")
+	}
+	if tr := run(&RecallExperiment{Fusion: "rrf"}); tr.Combination != "rrf" || tr.RRFK != defaultRRFK {
+		t.Fatalf("rrf: combination %q k %d", tr.Combination, tr.RRFK)
+	}
+	if tr := run(&RecallExperiment{Fusion: "rrf", CappedPath: true}); tr.Combination != "rrf" || tr.Recency == nil {
+		t.Fatalf("rrf capped: combination %q recency %v", tr.Combination, tr.Recency != nil)
+	}
+}

@@ -293,4 +293,10 @@ func TestExperimentRecallFields(t *testing.T) {
 	if slices.Contains(got.Keyword.Tokens, "yesterday") || !slices.Contains(got.Keyword.DroppedTokens, "since") {
 		t.Fatalf("tokens %v dropped %v", got.Keyword.Tokens, got.Keyword.DroppedTokens)
 	}
+	if got := ask(&Experiment{Fusion: "rrf"}); got.Combination != "rrf" {
+		t.Fatalf("fusion: combination %q", got.Combination)
+	}
+	if (&Experiment{NoUserBoost: true}).recall() == nil {
+		t.Fatal("recall() should carry NoUserBoost")
+	}
 }

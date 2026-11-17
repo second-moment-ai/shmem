@@ -28,6 +28,8 @@ package benchmarks
 //	                  <os temp>/replay/pool). A store is reused when its key
 //	                  matches; it is never rebuilt in place.
 //	REPLAY_OUTPUT     default replay-pool-<mode>.jsonl in the OS temp dir.
+//	REPLAY_PROVENANCE 1: each scored record also carries provenance (see
+//	                  retrieval_replay_provenance_test.go).
 //	REPLAY_MISS_RANKS 1: each scored record also carries miss_ranks, where
 //	                  its missed gold turns sat among all keyword matches
 //	                  (see retrieval_replay_missrank_test.go). Trace only.
@@ -104,6 +106,10 @@ type pooledRecord struct {
 	// MissRanks is set with REPLAY_MISS_RANKS=1: where each missed gold
 	// turn sat among all keyword matches (retrieval_replay_missrank_test.go).
 	MissRanks []missRank `json:"miss_ranks,omitempty"`
+	// Provenance is set with REPLAY_PROVENANCE=1: where each returned fact
+	// and each ranked gold fact got its place in the served recall
+	// (retrieval_replay_provenance_test.go).
+	Provenance []factProv `json:"provenance,omitempty"`
 }
 
 // pooledPathInfo describes the served recall on the large-store path.
@@ -273,6 +279,10 @@ func TestRetrievalReplayPooled(t *testing.T) {
 	if wantMissRanks && run.traceMode == "off" {
 		t.Fatal("REPLAY_MISS_RANKS=1 needs REPLAY_TRACE=summary or full")
 	}
+	wantProv := os.Getenv("REPLAY_PROVENANCE") == "1"
+	if wantProv && run.traceMode == "off" {
+		t.Fatal("REPLAY_PROVENANCE=1 needs REPLAY_TRACE=summary or full")
+	}
 	var recs []replayRecord
 	var prs []pooledRecord
 	for _, g := range groups {
@@ -307,6 +317,9 @@ func TestRetrievalReplayPooled(t *testing.T) {
 						own = func(o poolTurn) bool { return o.bench == bench && o.scope == scope }
 					}
 					pr.MissRanks = ranker.ranks(t, &pr.replayRecord, q.scope, own, servedTrace(tr))
+				}
+				if wantProv && pr.Scored {
+					pr.Provenance = provenance(s, servedTrace(tr), &pr.replayRecord, q.scope)
 				}
 				if err := enc.Encode(pr); err != nil {
 					t.Fatal(err)

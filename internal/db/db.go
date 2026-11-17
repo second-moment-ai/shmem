@@ -624,8 +624,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// almost every real store, and for every question in the benchmark.
 	var fallbackScored bool
 	if db.keywordIndex != nil {
+		kwIndex := rx.keywordIndex(db.keywordIndex)
 		var kwResults []types.ScoredFact
-		if tkq, ok := db.keywordIndex.(tokenKeywordQuerier); ok && rx.filtersTokens() {
+		if tkq, ok := kwIndex.(tokenKeywordQuerier); ok && rx.filtersTokens() {
 			tokens, dropped := db.experimentTokens(query, storeLen, rx)
 			var kt *KeywordTrace
 			if tr != nil {
@@ -636,11 +637,11 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			if kt != nil {
 				kt.DroppedTokens = dropped
 			}
-		} else if tq, ok := db.keywordIndex.(tracedKeywordQuerier); ok && tr != nil {
+		} else if tq, ok := kwIndex.(tracedKeywordQuerier); ok && tr != nil {
 			tr.Keyword = &KeywordTrace{}
 			kwResults = tq.queryTraced(query, perIndexLimit, window, tr.Keyword, topK)
 		} else {
-			kwResults = db.keywordIndex.Query(query, perIndexLimit, window)
+			kwResults = kwIndex.Query(query, perIndexLimit, window)
 		}
 		if len(kwResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(kwResults))
@@ -729,6 +730,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// 0..1 scores, and rank terms (at most ~1/61) added on top would leave
 	// the embedding ranking nearly inert, so that path stays on max.
 	combination := scoreCombination(db.config.ScoreCombination, len(indexRankings["embedding"]) > 0 && !fallbackScored)
+	combination = rx.combination(combination, fallbackScored)
 	if tr != nil {
 		tr.Combination = combination
 	}

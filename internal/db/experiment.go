@@ -39,6 +39,41 @@ type RecallExperiment struct {
 	// token that matches more than this fraction of the store's facts
 	// (document frequency through the FTS index, so after stemming).
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
+
+	// NoUserBoost scores user-written keyword hits like any other hit (a
+	// boost of 1 in place of the keyword index's userBoost). It changes
+	// keyword scores only, not the keyword index's order, so it has no
+	// effect under rank fusion.
+	NoUserBoost bool `json:"no_user_boost,omitempty"`
+
+	// Fusion, when "rrf", fuses the index rankings by reciprocal rank (the
+	// fusion Recall uses when the embedding index contributed) even when
+	// no embedding ranking is present. "" leaves the choice to
+	// scoreCombination. Ignored on the no-keyword-index fallback path.
+	Fusion string `json:"fusion,omitempty"`
+}
+
+// keywordIndex returns idx, or a copy of it without the user boost when x
+// asks for that.
+func (x *RecallExperiment) keywordIndex(idx keywordIndexer) keywordIndexer {
+	if x == nil || !x.NoUserBoost {
+		return idx
+	}
+	if f, ok := idx.(*ftsKeywordIndex); ok {
+		c := *f
+		c.userBoost = 1
+		return &c
+	}
+	return idx
+}
+
+// combination returns the fusion mode for one recall: x's Fusion when set
+// and the keyword path scored the candidates, else resolved.
+func (x *RecallExperiment) combination(resolved string, fallbackScored bool) string {
+	if x == nil || x.Fusion == "" || fallbackScored {
+		return resolved
+	}
+	return x.Fusion
 }
 
 func (x *RecallExperiment) filtersTokens() bool {

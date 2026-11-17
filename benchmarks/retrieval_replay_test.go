@@ -49,6 +49,9 @@ package benchmarks
 //	REPLAY_DROP_TIME_WORDS   1: drop time-phrase words from the keyword query.
 //	REPLAY_DROP_COMMON       fraction in (0, 1): drop keyword tokens matching
 //	                         more than this fraction of the store's facts.
+//	REPLAY_NO_USER_BOOST     1: no user boost on keyword hits.
+//	REPLAY_FUSION            rrf: reciprocal rank fusion of the index
+//	                         rankings even without an embedding index.
 //
 // Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
@@ -161,6 +164,8 @@ type replayArm struct {
 	CappedPath         bool    `json:"capped_path,omitempty"`
 	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
+	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
+	Fusion             string  `json:"fusion,omitempty"`
 }
 
 // replayExperiment reads the REPLAY_* arm variables. It returns a nil
@@ -229,7 +234,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	e.NoRecency = flag("REPLAY_NO_RECENCY")
 	e.CappedPath = flag("REPLAY_CAPPED_PATH")
 	e.DropTimeWords = flag("REPLAY_DROP_TIME_WORDS")
-	arm.NoRecency, arm.CappedPath, arm.DropTimeWords = e.NoRecency, e.CappedPath, e.DropTimeWords
+	e.NoUserBoost = flag("REPLAY_NO_USER_BOOST")
+	arm.NoRecency, arm.CappedPath, arm.DropTimeWords, arm.NoUserBoost = e.NoRecency, e.CappedPath, e.DropTimeWords, e.NoUserBoost
+	if v := os.Getenv("REPLAY_FUSION"); v != "" {
+		if v != "rrf" {
+			t.Fatalf("REPLAY_FUSION=%q: want rrf or unset", v)
+		}
+		e.Fusion, arm.Fusion, set = v, v, true
+	}
 	if v := os.Getenv("REPLAY_DROP_COMMON"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || f <= 0 || f >= 1 {

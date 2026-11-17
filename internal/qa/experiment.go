@@ -62,18 +62,23 @@ type Experiment struct {
 	// 0). DropTimeWords removes the words of time phrases (the temporal
 	// hint patterns and this package's relative-time table) from the
 	// keyword query; DropCommonFraction (> 0) removes tokens matching more
-	// than that fraction of the store's facts.
+	// than that fraction of the store's facts. NoUserBoost scores
+	// user-written keyword hits like any other; Fusion "rrf" fuses the
+	// index rankings by reciprocal rank even without an embedding index.
 	CandidateLimit     int     `json:"candidate_limit,omitempty"`
 	NoRecency          bool    `json:"no_recency,omitempty"`
 	CappedPath         bool    `json:"capped_path,omitempty"`
 	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
+	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
+	Fusion             string  `json:"fusion,omitempty"`
 }
 
 // recall returns the db.RecallExperiment for e, or nil when none of its
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
-	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0) {
+	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
+		!e.NoUserBoost && e.Fusion == "") {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -82,6 +87,8 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		CappedPath:         e.CappedPath,
 		DropTimeWords:      e.DropTimeWords,
 		DropCommonFraction: e.DropCommonFraction,
+		NoUserBoost:        e.NoUserBoost,
+		Fusion:             e.Fusion,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {
