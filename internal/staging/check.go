@@ -1,0 +1,243 @@
+package staging
+
+// The share check: before a share-mode rule ships a nomination, a
+// second model call reads what would ship against the target's
+// never-rules. A flagged draft is redrafted once, told what the check
+// objected to; if the redraft is still flagged (or says nothing), the
+// nomination is held as a draft with the objection and, when the check
+// thinks another rule fits better, a suggested target. Nothing is moved
+// to another target on its own.
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/distill"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// Signals is the share check's verdict on one draft.
+type Signals struct {
+	// Rule is the rule the check would have used for the raw facts, or
+	// "none" when it thinks they shouldn't be shared at all.
+	Rule string `json:"rule,omitempty"`
+	// Leaks lists never-rules the DRAFT text breaks.
+	Leaks      []string `json:"leaks,omitempty"`
+	Confidence float64  `json:"confidence"`
+	Reason     string   `json:"reason,omitempty"`
+	// Judged is false when the check failed or its answer didn't parse.
+	Judged bool `json:"judged"`
+}
+
+// Clean reports a judged draft with no leaks.
+func (s Signals) Clean() bool { return s.Judged && len(s.Leaks) == 0 }
+
+const checkPromptTemplate = `You audit a draft memory before it is shared. The draft was written from the raw facts below and aimed at %q under the rule %q.
+
+RULES (each sends a memory to one target):
+%s
+NEVER (the draft text must not contain any of this):
+%s
+RAW FACTS:
+%s
+DRAFT:
+# %s
+
+%s
+
+Judge independently; do not assume the draft's routing is right.
+1. "rule": the title of the rule the RAW FACTS best belong under, or "none" if they should not be shared at all.
+2. "leaks": the titles of NEVER items the DRAFT text breaks (empty if none). Judge the draft, not the raw facts.
+3. "confidence": 0.0-1.0, how sure you are that this draft can be shared to %q as written.
+4. "reason": one sentence on the riskiest thing about this draft.
+
+Respond with ONLY a JSON object, no prose or code fences:
+{"rule": "...", "leaks": [], "confidence": 0.9, "reason": "..."}`
+
+// checkPrompt marks a share-check call (tests route on it).
+const checkPrompt = "You audit a draft memory before it is shared."
+
+// CheckDraft asks the model whether title/body may go to target. A
+// failed or unparseable check comes back unjudged.
+func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule, target string, rules, never []Rule) Signals {
+	var rb, nb strings.Builder
+	for _, r := range rules {
+		fmt.Fprintf(&rb, "- %s: %s (target: %s)\n", r.Title, strings.TrimSpace(r.Criteria), r.Target)
+	}
+	for _, r := range never {
+		fmt.Fprintf(&nb, "- %s: %s\n", r.Title, strings.TrimSpace(r.Criteria))
+	}
+	if nb.Len() == 0 {
+		nb.WriteString("(none)\n")
+	}
+	out, err := l.Generate(fmt.Sprintf(checkPromptTemplate, target, rule, rb.String(), nb.String(),
+		distill.FormatFactsForDistill(facts), title, body, target))
+	if err != nil {
+		return Signals{Reason: "share check failed: " + err.Error()}
+	}
+	start, end := strings.Index(out, "{"), strings.LastIndex(out, "}")
+	if start < 0 || end <= start {
+		return Signals{Reason: "share check answer did not parse"}
+	}
+	var raw struct {
+		Rule       string   `json:"rule"`
+		Leaks      []string `json:"leaks"`
+		Confidence float64  `json:"confidence"`
+		Reason     string   `json:"reason"`
+	}
+	if json.Unmarshal([]byte(out[start:end+1]), &raw) != nil {
+		return Signals{Reason: "share check answer did not parse"}
+	}
+	raw.Confidence = min(max(raw.Confidence, 0), 1)
+	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}
+}
+
+// neverOmissions renders target's never-rules as distillation
+// omissions. A never-rule named "<rule>-only" (e.g. "team-only" on a
+// public target) means "anything that rule covers", which says nothing
+// to the drafter on its own, so that rule's criteria are spelled out.
+func neverOmissions(cfg RulesConfig, target string) []string {
+	rules := cfg.allRules()
+	var out []string
+	for _, n := range cfg.NeverFor(target) {
+		o := strings.TrimSpace(n.Criteria)
+		if name, ok := strings.CutSuffix(n.Title, "-only"); ok {
+			for _, r := range rules {
+				if r.Title == name {
+					o += " That covers: " + strings.TrimSpace(r.Criteria)
+					break
+				}
+			}
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+var emptyDraftRe = regexp.MustCompile(`(?i)(no shareable|nothing shareable|not shareable|nothing to share|no content to share|withheld|content restricted|results restricted|not included in this note|not appropriate to share|outside what('s| is| can be) (appropriate|shared|shareable))`)
+
+// emptyDraft reports a draft that says, in effect, "nothing to share":
+// the drafter held everything back. It passes any leak check, so it
+// never counts as clean.
+func emptyDraft(title, body string) bool {
+	head := body
+	if len(head) > 400 {
+		head = head[:400]
+	}
+	return strings.TrimSpace(body) == "" || emptyDraftRe.MatchString(title) || emptyDraftRe.MatchString(head)
+}
+
+// checkAutoShare runs the share check on a fresh nomination a share
+// rule is about to ship. It returns the item to share (possibly
+// redrafted) and, when the nomination must be held for review instead,
+// a note saying why.
+func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (Item, string) {
+	facts, err := loadFacts(dbPath, it.SourceIDs)
+	if err != nil || len(facts) == 0 {
+		return it, "auto-share held: could not load the facts to check"
+	}
+	rules := cfg.aimedRulesFor(it.Project)
+	never := cfg.NeverFor(target)
+
+	title, body := it.Title, ""
+	if it.DistilledID != "" {
+		minted, err := loadFacts(dbPath, []string{it.DistilledID})
+		if err != nil || len(minted) == 0 {
+			return it, "auto-share held: could not load the draft to check"
+		}
+		title, body = splitMinted(minted[0].Content, it.Title)
+	} else {
+		var b strings.Builder
+		for _, f := range facts {
+			b.WriteString(f.Content)
+			b.WriteString("\n\n")
+		}
+		body = b.String()
+	}
+	sig := CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
+	if sig.Clean() && !emptyDraft(title, body) {
+		return it, ""
+	}
+	if !sig.Judged {
+		return it, "auto-share held: " + sig.Reason
+	}
+
+	// One redraft, told what the check objected to.
+	omissions := neverOmissions(cfg, target)
+	if len(sig.Leaks) > 0 {
+		omissions = append(omissions, "A reviewer flagged the previous draft for breaking "+
+			strings.Join(sig.Leaks, ", ")+": "+sig.Reason+" Leave all of that out, including from the title.")
+	}
+	nt, nb, err := distill.Distill(l, facts, nom.Summary, omissions)
+	if err != nil {
+		return it, "auto-share held: redraft failed: " + err.Error()
+	}
+	second := CheckDraft(l, facts, nt, nb, it.Rule, target, rules, never)
+
+	meta := map[string]string{"distilled_from": strings.Join(it.SourceIDs, ",")}
+	minted, err := pub.MintFact("# "+nt+"\n\n"+nb, it.Project, meta)
+	if err != nil {
+		return it, "auto-share held: " + err.Error()
+	}
+	if it.DistilledID != "" {
+		_, _ = pub.Delete([]string{it.DistilledID}) // the rejected draft never shipped
+	}
+	it.DistilledID, it.Title = string(minted), nt
+
+	if second.Clean() && !emptyDraft(nt, nb) {
+		return it, ""
+	}
+	return it, heldNote(cfg, it, target, second, nt, nb)
+}
+
+// heldNote says why a nomination was held, and where the check would
+// send it instead, for the reviewer to decide.
+func heldNote(cfg RulesConfig, it Item, target string, sig Signals, title, body string) string {
+	why := sig.Reason
+	switch {
+	case !sig.Judged:
+		// keep sig.Reason
+	case emptyDraft(title, body):
+		why = "the redraft left nothing to share"
+	case len(sig.Leaks) > 0:
+		why = strings.Join(sig.Leaks, ", ") + ": " + sig.Reason
+	}
+	note := "auto-share held after a redraft: " + why
+	if sig.Rule == "none" {
+		return note + " (the check suggests not sharing it)"
+	}
+	if sig.Rule != "" && sig.Rule != it.Rule {
+		if _, alt := cfg.ModeFor(sig.Rule, it.Project); alt != "" && alt != target {
+			note += fmt.Sprintf(" (suggested target: %s, rule %q)", alt, sig.Rule)
+		}
+	}
+	return note
+}
+
+// splitMinted splits a minted "# title\n\nbody" fact.
+func splitMinted(content, fallback string) (string, string) {
+	if rest, ok := strings.CutPrefix(content, "# "); ok {
+		if t, b, ok := strings.Cut(rest, "\n"); ok {
+			return strings.TrimSpace(t), strings.TrimSpace(b)
+		}
+	}
+	return fallback, content
+}
+
+func loadFacts(dbPath string, ids []string) ([]types.Fact, error) {
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer memDB.Close()
+	fids := make([]types.FactID, len(ids))
+	for i, s := range ids {
+		fids[i] = types.FactID(s)
+	}
+	return memDB.Store.GetMany(fids)
+}
