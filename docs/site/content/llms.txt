@@ -12,12 +12,43 @@ Full agent guide: https://shmem.secondmoment.ai/docs/latest/install/
 
 ## Docs
 
-- [Get Started](https://shmem.secondmoment.ai/docs/latest/get-started/): Install, configure, and use shmem. Covers CLI mode (default), MCP mode, hosted mode, example workflows, team/self-hosted deployment, and `.shmemignore` secret filtering.
+Each page is short and covers one topic. Everything in one file: https://shmem.secondmoment.ai/docs/latest/llms-full.txt
+
+### Get started
+
+- [Install and quickstart](https://shmem.secondmoment.ai/docs/latest/get-started/): Install with one command, what `shmem install` does, first question, updating, per-repo projects with `shmem init`.
+- [Things to try](https://shmem.secondmoment.ai/docs/latest/try-it/): Example workflows — picking up where you left off, remembering decisions, multi-agent continuity, debug history.
+- [LLM providers](https://shmem.secondmoment.ai/docs/latest/llm-providers/): How `shmem install` picks an LLM for answers, and per-provider configuration (Anthropic, OpenAI, Gemini, OpenRouter, Ollama).
 - [Agent install guide](https://shmem.secondmoment.ai/docs/latest/install/): What `shmem install` does, per-agent wiring, LLM detection, and troubleshooting — written for an agent installing on a user's behalf.
-- [Hosted](https://shmem.secondmoment.ai/docs/latest/hosted/): Hosted mode — a shared shmem-mcp server your machines and teammates sync against, with bearer-token auth and per-user roots.
-- [Embedding shmem](https://shmem.secondmoment.ai/docs/latest/embedded/): For apps with their own agents — provision a private shmem account per end user, mint short-lived per-user session keys, and run shmem as remote MCP or bundled local.
+
+### Guides
+
 - [Projects](https://shmem.secondmoment.ai/docs/latest/projects/): The unified-memory model — one DB at `~/.shmem/db/`, project as a tag column, default queries span everything, explicit `--here` / `--project` / `--mine` flags to scope.
+- [Projects across repos](https://shmem.secondmoment.ai/docs/latest/cross-repo/): How captured memories are tagged with a project, and working across several repositories.
+- [Filtering captures](https://shmem.secondmoment.ai/docs/latest/shmemignore/): `.shmemignore` rules that redact, substitute or drop secrets and noise before anything is stored.
 - [Sharing](https://shmem.secondmoment.ai/docs/latest/sharing/): Sharing as memberships — projects are sets of facts, a share adds a membership row (one fact id everywhere, no copies), grants decide who reads, and share-rules.yml nominates/distills/auto-shares. Retraction leaves no residue.
-- [Reference](https://shmem.secondmoment.ai/docs/latest/reference/): Full reference for the `shmem` CLI, the `shmem-mcp` server and its 16 tools, transports (stdio/SSE/HTTP), and environment variables.
+- [Sharing rules](https://shmem.secondmoment.ai/docs/latest/sharing-rules/): The rules file — where it lives, fields, resolution order, defaults, and how to verify a setup.
+
+### Hosted and teams
+
+- [Hosted](https://shmem.secondmoment.ai/docs/latest/hosted/): Hosted mode — a shared shmem-mcp server your machines and teammates sync against, with bearer-token auth and per-user roots.
+- [Hosted setup](https://shmem.secondmoment.ai/docs/latest/hosted-setup/): Connecting Claude Code, Gemini CLI, Claude Desktop and ChatGPT to a hosted server.
+- [Team setup (self-hosted)](https://shmem.secondmoment.ai/docs/latest/team-setup/): Deploy the server, create API keys, configure each developer's client, query across the team.
+- [Embedding shmem](https://shmem.secondmoment.ai/docs/latest/embedded/): For apps with their own agents — provision a private shmem account per end user, mint short-lived per-user session keys, and run shmem as remote MCP or bundled local.
+
+### Reference
+
+- [Reference overview](https://shmem.secondmoment.ai/docs/latest/reference/): Index of the reference pages.
+- [CLI](https://shmem.secondmoment.ai/docs/latest/cli/): Every `shmem` command and flag.
+- [shmem import](https://shmem.secondmoment.ai/docs/latest/cli-import/): Importing history from agent transcripts, ChatGPT exports, GitHub and files.
+- [shmem gateway serve](https://shmem.secondmoment.ai/docs/latest/cli-gateway/): Capturing traffic from an LLM gateway.
+- [shmem admin](https://shmem.secondmoment.ai/docs/latest/cli-admin/): Status, models, projects, groups, telemetry.
+- [MCP server](https://shmem.secondmoment.ai/docs/latest/mcp-server/): The `shmem-mcp` tools and their arguments.
+- [Transports](https://shmem.secondmoment.ai/docs/latest/transports/): stdio, SSE and streamable HTTP, with auth.
+- [Environment variables](https://shmem.secondmoment.ai/docs/latest/environment/): Everything `shmem` and `shmem-mcp` read.
+- [Compatibility](https://shmem.secondmoment.ai/docs/latest/compatibility/): Which surfaces are stable, experimental, or unstable by design.
+
+### Under the hood
+
 - [How it Works](https://shmem.secondmoment.ai/docs/latest/how-it-works/): Architecture deep-dive — FactStore (SQLite), multi-index retrieval (keyword FTS5/BM25 + temporal + opt-in embeddings), and QA pipeline.
 - [Benchmarks](https://shmem.secondmoment.ai/docs/latest/benchmarks/): LongMemEval results across 14 models. Accuracy vs cost and latency frontiers. Methodology and per-category breakdowns.
