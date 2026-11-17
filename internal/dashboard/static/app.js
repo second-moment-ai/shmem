@@ -313,7 +313,7 @@
     const step = Math.max(1, Math.floor(growth.length / (labelCount - 1)));
     html += '<div class="growth-x-axis">';
     for (let i = 0; i < growth.length; i += step) {
-      const pct = growth.length > 1 ? (i / (growth.length - 1)) * 100 : 50;
+      const pct = ((i + 0.5) / growth.length) * 100; // centered under column i
       html += `<span style="left:${pct}%">${growth[i].date.slice(5)}</span>`;
     }
     html += '</div>';
