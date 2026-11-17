@@ -81,15 +81,22 @@ type SidebarGroup struct {
 	Links []NavItem
 }
 
-// buildNav is the site-wide top navigation, the same four items as the
-// website. Home, Quick Start and Blog live on the website (a separate repo);
-// everything under Docs is this site.
+// buildNav is the site-wide top navigation.
+//
+// Interim: the website (a separate repo) is not served in production yet, so
+// its paths hit the hosted API (401). Until it is, Home and Blog are left out
+// and Quick Start points at this site's Get Started page. This list also
+// drives the footer. When the website is live, restore the four items it
+// shares:
+//
+//	{Title: "Home", Href: defaultSite + "/", Slug: "home"},
+//	{Title: "Quick Start", Href: defaultSite + "/quick-start/", Slug: "quick-start"},
+//	{Title: "Docs", Href: base, Slug: "docs"},
+//	{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
 func buildNav(base string) []NavItem {
 	return []NavItem{
-		{Title: "Home", Href: defaultSite + "/", Slug: "home"},
-		{Title: "Quick Start", Href: defaultSite + "/quick-start/", Slug: "quick-start"},
+		{Title: "Quick Start", Href: base + "get-started/", Slug: "quick-start"},
 		{Title: "Docs", Href: base, Slug: "docs"},
-		{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
 	}
 }
 
