@@ -1,6 +1,7 @@
 /* shmem theme, shared by the shmem website and the shmem docs. Each keeps a
    copy of this file and of fonts/; change them together. Page-specific rules
-   live in site.css (website) and docs.css (docs).
+   live in site.css (website) and docs.css (docs). The local dashboard
+   (internal/dashboard/static/style.css) copies the tokens and fonts too.
    Identity: Ink, Teal, Depth, Paper. Space Grotesk + JetBrains Mono.
    Solid inks, square corners, no gradients. Fonts are self-hosted, so pages
    make no third-party font requests and the embedded docs work offline. */
