@@ -91,19 +91,18 @@ func isInteractive() bool {
 	return isatty.IsTerminal(os.Stdin.Fd())
 }
 
-// ensureGlobalShmemignore drops a default ~/.shmem/.shmemignore the
-// first time `shmem init` runs (issue #118). Subsequent inits noop —
-// user customizations stay put. Failure is non-fatal and only logs;
-// `shmem init` shouldn't fail just because we couldn't write a
-// best-effort credential filter.
+// ensureGlobalShmemignore writes a fresh ~/.shmem/.shmemignore for the
+// user's own rules the first time init runs, and replaces an untouched
+// copy of an older default (its rules are built in now). Failure is
+// non-fatal: the built-in credential rules apply without the file.
 func ensureGlobalShmemignore() {
 	created, path, err := ignore.EnsureGlobalDefault()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "  warning: couldn't write default .shmemignore (%v) — see https://shmem.secondmoment.ai/docs/latest/get-started/#filtering-secrets to add one manually\n", err)
+		fmt.Fprintf(os.Stderr, "  warning: couldn't write %s (%v); the built-in credential filters still apply\n", path, err)
 		return
 	}
 	if created {
-		fmt.Printf("  wrote default credential filters to %s\n", path)
+		fmt.Printf("  wrote %s for your own filter rules (credential filters are built in)\n", path)
 	}
 }
 

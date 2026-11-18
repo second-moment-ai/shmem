@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -140,6 +141,116 @@ func TestLocalGroupToolsRelayToTheRemote(t *testing.T) {
 	}
 	if g := localGrants(t, "plans"); len(g) != 0 {
 		t.Errorf("local grants after a relayed unshare = %+v; want none", g)
+	}
+}
+
+// An agent on a local store creates a project, writes to it, and shares
+// it: create_project goes to the remote, where share_project looks for
+// the project, and is mirrored locally.
+func TestLocalCreateProjectRelaysToTheRemote(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("HOME", t.TempDir()) // the local projects dir
+	aliceRoot := filepath.Join(t.TempDir(), "alice")
+	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{"alice-token": {User: "alice", Root: aliceRoot}})
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) {
+		return remotes.Remote{URL: srv.URL + "/mcp", Token: "alice-token"}, true
+	}
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+
+	if out, isErr := localCall(t, cs, "create_project", map[string]any{"name": "plans", "description": "roadmap"}); isErr {
+		t.Fatalf("create_project: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(aliceRoot, "projects", "plans")); err != nil {
+		t.Errorf("the relayed create_project should create plans in alice's root on the server: %v", err)
+	}
+	if out, _ := localCall(t, cs, "list_projects", nil); !strings.Contains(out, "plans") {
+		t.Errorf("list_projects = %q; want the locally mirrored plans", out)
+	}
+	if out, isErr := localCall(t, cs, "create_project", map[string]any{"name": "plans"}); !isErr || !strings.Contains(out, "already exists") {
+		t.Errorf("second create_project = %q (error=%v); want the server's already-exists error", out, isErr)
+	}
+
+	if out, isErr := localCall(t, cs, "add_memory", map[string]any{"content": "ship the roadmap in Q3", "project": "plans"}); isErr {
+		t.Fatalf("add_memory: %s", out)
+	}
+	if out, isErr := localCall(t, cs, "create_group", map[string]any{"name": "crew"}); isErr {
+		t.Fatalf("create_group: %s", out)
+	}
+	if out, isErr := localCall(t, cs, "share_project", map[string]any{"project": "plans", "group": "alice/crew", "permission": "r"}); isErr {
+		t.Fatalf("share_project after a relayed create_project: %s", out)
+	}
+	if g := localGrants(t, "plans"); len(g) != 1 || g[0].Group != "alice/crew" {
+		t.Errorf("local grants = %+v; want alice/crew", g)
+	}
+}
+
+// A project made before the store had a remote exists only here; once a
+// remote is added, sharing it creates it there first rather than failing
+// with the server's "not found".
+func TestLocalProjectFromBeforeTheRemoteCanBeShared(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("HOME", t.TempDir()) // the local projects dir
+	aliceRoot := filepath.Join(t.TempDir(), "alice")
+	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{"alice-token": {User: "alice", Root: aliceRoot}})
+	remote, hasRemote := remotes.Remote{}, false
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) { return remote, hasRemote }
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+
+	if out, isErr := localCall(t, cs, "create_project", map[string]any{"name": "plans", "description": "roadmap"}); isErr {
+		t.Fatalf("create_project with no remote: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(aliceRoot, "projects", "plans")); err == nil {
+		t.Fatal("with no remote, plans should exist only locally")
+	}
+
+	remote, hasRemote = remotes.Remote{URL: srv.URL + "/mcp", Token: "alice-token"}, true
+	if out, isErr := localCall(t, cs, "create_group", map[string]any{"name": "crew"}); isErr {
+		t.Fatalf("create_group: %s", out)
+	}
+	if out, isErr := localCall(t, cs, "share_project", map[string]any{"project": "plans", "group": "alice/crew", "permission": "r"}); isErr {
+		t.Fatalf("share_project of a project made before the remote: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(aliceRoot, "projects", "plans")); err != nil {
+		t.Errorf("sharing should have created plans on the server: %v", err)
+	}
+	if g := localGrants(t, "plans"); len(g) != 1 || g[0].Group != "alice/crew" {
+		t.Errorf("local grants = %+v; want alice/crew", g)
+	}
+	// A project that exists nowhere still gets the server's own error.
+	if out, isErr := localCall(t, cs, "share_project", map[string]any{"project": "ghost", "group": "alice/crew", "permission": "r"}); !isErr || !strings.Contains(out, "not found") {
+		t.Errorf("share_project of an unknown project = %q (error=%v); want not found", out, isErr)
+	}
+}
+
+// With no remote, a local create_project makes the project locally, as
+// the CLI does.
+func TestLocalCreateProjectWithNoRemote(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("HOME", t.TempDir()) // the local projects dir
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) { return remotes.Remote{}, false }
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+
+	if out, isErr := localCall(t, cs, "create_project", map[string]any{"name": "plans"}); isErr {
+		t.Fatalf("create_project: %s", out)
+	}
+	path, err := projects.GetProjectPath("plans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("create_project should make the local project dir: %v", err)
+	}
+	if out, isErr := localCall(t, cs, "create_project", map[string]any{"name": "../x"}); !isErr {
+		t.Errorf("create_project with an invalid name = %q; want an error", out)
 	}
 }
 
