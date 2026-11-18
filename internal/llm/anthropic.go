@@ -39,6 +39,11 @@ type AnthropicLLM struct {
 	// still get a working default.
 	fallbackModel string
 	mu            sync.Mutex
+
+	// Thinking, when set, overrides the model's default reasoning:
+	// "off" disables it, "low" asks for low effort. The live share path
+	// sets it; a classifier gains nothing from deliberating.
+	Thinking string
 }
 
 // model returns the model to call, which a fallback can change.
@@ -133,11 +138,34 @@ func (a *AnthropicLLM) call(prompt string, _ bool) (string, error) {
 
 // Complete is Generate plus whether the answer stopped at MaxTokens.
 func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
+	c, _, err := a.complete("", prompt, nil)
+	return c, err
+}
+
+// GeneratePrefixed is Generate for a prompt whose first part (prefix)
+// repeats across calls: the prefix is sent as a system block marked for
+// prompt caching, so a later call with the same prefix reads it from the
+// provider's cache instead of processing it again.
+func (a *AnthropicLLM) GeneratePrefixed(prefix, rest string) (string, Usage, error) {
+	c, u, err := a.complete(prefix, rest, nil)
+	return c.Text, u, err
+}
+
+// GenerateBlocks is GeneratePrefixed with the user turn split into
+// blocks: log, a growing append-only record (each block one turn), is
+// marked for caching at its end, so the next call, whose log extends
+// this one, reads all of it from the cache; tail follows uncached.
+func (a *AnthropicLLM) GenerateBlocks(prefix string, log []string, tail string) (string, Usage, error) {
+	c, u, err := a.complete(prefix, "", append(append([]string{}, log...), tail))
+	return c.Text, u, err
+}
+
+func (a *AnthropicLLM) complete(prefix, prompt string, blocks []string) (Completion, Usage, error) {
 	var lastErr error
 	for attempt := range a.MaxRetries {
 		model := a.model()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		msg, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
+		params := anthropic.MessageNewParams{
 			Model:     anthropic.Model(model),
 			MaxTokens: int64(a.MaxTokens),
 			// Some Anthropic models (opus-4-7 and presumably future
@@ -152,7 +180,38 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			// generation time, which rejects a non-streaming request whose
 			// max_tokens (a raised SHMEM_QA_MAX_TOKENS) it expects to run
 			// past 10 minutes.
-		}, option.WithRequestTimeout(5*time.Minute))
+		}
+		if len(blocks) > 0 {
+			var content []anthropic.ContentBlockParamUnion
+			for i, b := range blocks {
+				tb := anthropic.TextBlockParam{Text: b}
+				if i == len(blocks)-2 {
+					tb.CacheControl = anthropic.NewCacheControlEphemeralParam()
+				}
+				content = append(content, anthropic.ContentBlockParamUnion{OfText: &tb})
+			}
+			params.Messages = []anthropic.MessageParam{anthropic.NewUserMessage(content...)}
+		}
+		if prefix != "" {
+			params.System = []anthropic.TextBlockParam{{Text: prefix, CacheControl: anthropic.NewCacheControlEphemeralParam()}}
+		}
+		switch a.Thinking {
+		case "off":
+			switch {
+			case strings.HasPrefix(model, "claude-sonnet-5-5"):
+				// Sonnet 5.5 refuses "disabled"; between_tools is its off.
+				b := anthropic.NewThinkingConfigBetweenToolsParam()
+				params.Thinking = anthropic.ThinkingConfigParamUnion{OfBetweenTools: &b}
+			case strings.HasPrefix(model, "claude-opus-5"), strings.HasPrefix(model, "claude-fable"):
+				params.OutputConfig = anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortLow}
+			default:
+				d := anthropic.NewThinkingConfigDisabledParam()
+				params.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &d}
+			}
+		case "low":
+			params.OutputConfig = anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortLow}
+		}
+		msg, err := a.client.Messages.New(ctx, params, option.WithRequestTimeout(5*time.Minute))
 		cancel()
 
 		if err != nil {
@@ -173,18 +232,20 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			// means the caller gets the remediation attached.
 			if pe.Kind.Terminal() || !anthropicRetryable(err) {
 				if a.fallBack(model, pe) {
-					return a.Complete(prompt)
+					return a.complete(prefix, prompt, blocks)
 				}
-				return Completion{}, pe
+				return Completion{}, Usage{}, pe
 			}
 			lastErr = pe
 			if attempt < a.MaxRetries-1 {
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue
 			}
-			return Completion{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
+			return Completion{}, Usage{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
 		}
 
+		u := Usage{Input: msg.Usage.InputTokens, Output: msg.Usage.OutputTokens,
+			CacheRead: msg.Usage.CacheReadInputTokens, CacheWrite: msg.Usage.CacheCreationInputTokens}
 		return Completion{
 			Text: strings.TrimSpace(FirstTextBlock(msg.Content)),
 			// model_context_window_exceeded: input plus output reached
@@ -192,9 +253,9 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			Truncated: msg.StopReason == anthropic.StopReasonMaxTokens ||
 				msg.StopReason == anthropic.StopReasonModelContextWindowExceeded,
 			MaxTokens: a.MaxTokens,
-		}, nil
+		}, u, nil
 	}
-	return Completion{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
+	return Completion{}, Usage{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
 }
 
 // classify converts an SDK error into a ProviderError.
