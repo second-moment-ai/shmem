@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -34,63 +35,71 @@ import (
 // assigned it, so a client keeps the epoch with its cursor and starts over
 // when the server answers with another one: the store was replaced.
 func migrateFactArrivals(db *sql.DB) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("migrate fact_arrivals: begin: %w", err)
+	// Probe before taking any lock, so every open after the first only
+	// reads here.
+	need, err := factArrivalsMissing(db)
+	if err != nil || !need {
+		return err
 	}
-	defer tx.Rollback()
+	// BEGIN IMMEDIATE takes the write lock up front, so a process that
+	// opens the store at the same moment waits out busy_timeout. A
+	// deferred transaction would read first and then upgrade to a write,
+	// and in WAL mode that upgrade fails at once with SQLITE_BUSY when
+	// another connection has written since the read began.
+	return withImmediateTx(db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var existed int
+		if err := c.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`,
+		).Scan(&existed); err != nil {
+			return fmt.Errorf("migrate fact_arrivals: probe: %w", err)
+		}
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS fact_arrivals (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				rid INTEGER NOT NULL UNIQUE
+			)`,
+			`CREATE TRIGGER IF NOT EXISTS fact_arrivals_ai AFTER INSERT ON facts BEGIN
+				INSERT OR REPLACE INTO fact_arrivals(rid) VALUES (new.rowid);
+			END`,
+			`CREATE TRIGGER IF NOT EXISTS fact_arrivals_ad AFTER DELETE ON facts BEGIN
+				DELETE FROM fact_arrivals WHERE rid = old.rowid;
+			END`,
+			`CREATE TABLE IF NOT EXISTS fact_arrivals_epoch (epoch TEXT NOT NULL)`,
+			`INSERT INTO fact_arrivals_epoch(epoch) SELECT lower(hex(randomblob(16)))
+				WHERE NOT EXISTS (SELECT 1 FROM fact_arrivals_epoch)`,
+		}
+		// Another process may have created the table while this one waited
+		// for the lock; the backfill runs only with the table it creates.
+		if existed == 0 {
+			stmts = append(stmts, `INSERT INTO fact_arrivals(rid) SELECT rowid FROM facts ORDER BY rowid`)
+		}
+		for _, stmt := range stmts {
+			if _, err := c.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migrate fact_arrivals: %w", err)
+			}
+		}
+		return nil
+	})
+}
 
-	var existed int
-	if err := tx.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`,
-	).Scan(&existed); err != nil {
-		return fmt.Errorf("migrate fact_arrivals: probe: %w", err)
+// factArrivalsMissing reports whether the store lacks fact_arrivals or a
+// recorded epoch, reading only.
+func factArrivalsMissing(db *sql.DB) (bool, error) {
+	var tables int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('fact_arrivals', 'fact_arrivals_epoch')`,
+	).Scan(&tables); err != nil {
+		return false, fmt.Errorf("migrate fact_arrivals: probe: %w", err)
 	}
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS fact_arrivals (
-			seq INTEGER PRIMARY KEY AUTOINCREMENT,
-			rid INTEGER NOT NULL UNIQUE
-		)`,
-		`CREATE TRIGGER IF NOT EXISTS fact_arrivals_ai AFTER INSERT ON facts BEGIN
-			INSERT OR REPLACE INTO fact_arrivals(rid) VALUES (new.rowid);
-		END`,
-		`CREATE TRIGGER IF NOT EXISTS fact_arrivals_ad AFTER DELETE ON facts BEGIN
-			DELETE FROM fact_arrivals WHERE rid = old.rowid;
-		END`,
-		`CREATE TABLE IF NOT EXISTS fact_arrivals_epoch (epoch TEXT NOT NULL)`,
+	if tables < 2 {
+		return true, nil
 	}
-	// An INSERT takes the write lock even when it adds no row, and a
-	// deferred transaction that upgrades from a read lock gets SQLITE_BUSY
-	// at once, without waiting out busy_timeout, when another process is
-	// opening the same store. So write the epoch only when it is missing:
-	// every open after the first then stays read-only here.
-	var hasEpoch int
-	if err := tx.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals_epoch'`,
-	).Scan(&hasEpoch); err != nil {
-		return fmt.Errorf("migrate fact_arrivals: probe epoch: %w", err)
+	var epochs int
+	if err := db.QueryRow(`SELECT count(*) FROM fact_arrivals_epoch`).Scan(&epochs); err != nil {
+		return false, fmt.Errorf("migrate fact_arrivals: probe epoch: %w", err)
 	}
-	if hasEpoch == 1 {
-		if err := tx.QueryRow(`SELECT count(*) FROM fact_arrivals_epoch`).Scan(&hasEpoch); err != nil {
-			return fmt.Errorf("migrate fact_arrivals: probe epoch: %w", err)
-		}
-	}
-	if hasEpoch == 0 {
-		stmts = append(stmts, `INSERT INTO fact_arrivals_epoch(epoch) SELECT lower(hex(randomblob(16)))
-			WHERE NOT EXISTS (SELECT 1 FROM fact_arrivals_epoch)`)
-	}
-	if existed == 0 {
-		stmts = append(stmts, `INSERT INTO fact_arrivals(rid) SELECT rowid FROM facts ORDER BY rowid`)
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate fact_arrivals: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("migrate fact_arrivals: commit: %w", err)
-	}
-	return nil
+	return epochs == 0, nil
 }
 
 // ErrNoArrivals is FactsArrivedAfter's answer on a store that has no
