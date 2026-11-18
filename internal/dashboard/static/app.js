@@ -440,7 +440,7 @@
         } else {
           const cites = data.citations || [];
           resultDiv.innerHTML = `
-            <div class="answer-box">${renderMarkdown(data.answer)}</div>
+            <div class="answer-box">${renderMarkdown(data.answer_marked || data.answer)}</div>
             ${renderSources(cites)}
             <div class="answer-meta">
               ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
@@ -865,33 +865,34 @@
 
   // --- Citations ---
 
-  // Turn the answer's [n] markers into links to the cited facts. Walks
-  // text nodes so markers inside code spans stay literal.
+  // Turn the answer's ⟦n⟧ citations (answer_marked) into links to the
+  // cited facts, shown as [n]. Plain [n] in the text is left alone.
   function linkCitations(box, cites) {
-    if (!box || !cites.length) return;
+    if (!box) return;
     const byN = new Map(cites.map(c => [String(c.n), c]));
-    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, {
-      acceptNode: n => n.parentElement.closest('code') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
-    });
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     const nodes = [];
     while (walker.nextNode()) nodes.push(walker.currentNode);
     nodes.forEach(node => {
       const text = node.nodeValue;
-      const re = /\[(\d+)\]/g;
+      const re = /⟦(\d+)⟧/g;
       let m, last = 0, changed = false;
       const frag = document.createDocumentFragment();
       while ((m = re.exec(text))) {
         const c = byN.get(m[1]);
-        if (!c) continue;
         // Markers render as superscripts, which sit flush with the word.
         frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, '')));
-        const a = document.createElement('a');
-        a.href = '#';
-        a.className = 'cite';
-        a.dataset.cite = m[1];
-        a.textContent = m[1];
-        a.title = c.title || '';
-        frag.appendChild(a);
+        if (c) {
+          const a = document.createElement('a');
+          a.href = '#';
+          a.className = 'cite';
+          a.dataset.cite = m[1];
+          a.textContent = m[1];
+          a.title = c.title || '';
+          frag.appendChild(a);
+        } else {
+          frag.appendChild(document.createTextNode(` [${m[1]}]`));
+        }
         last = re.lastIndex;
         changed = true;
       }

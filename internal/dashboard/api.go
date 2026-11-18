@@ -434,6 +434,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, map[string]any{
 		"answer":           result.RawResponse,
+		"answer_marked":    result.MarkedResponse,
 		"answer_extracted": result.Answer,
 		"question_type":    string(result.QuestionType),
 		"facts_consulted":  result.FactsConsulted,

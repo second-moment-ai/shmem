@@ -18,7 +18,7 @@ type citingLLM struct{ *llm.MockLLM }
 
 func (citingLLM) CanGenerate() bool { return true }
 func (citingLLM) Generate(string) (string, error) {
-	return "The seed fact matched [1].", nil
+	return "The seed fact matched ⟦1⟧.", nil
 }
 
 func TestAskReturnsCitations(t *testing.T) {
@@ -33,6 +33,7 @@ func TestAskReturnsCitations(t *testing.T) {
 	}
 	var got struct {
 		Answer    string `json:"answer"`
+		Marked    string `json:"answer_marked"`
 		Citations []struct {
 			N       int    `json:"n"`
 			FactID  string `json:"fact_id"`
@@ -43,7 +44,7 @@ func TestAskReturnsCitations(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Answer != "The seed fact matched [1]." || len(got.Citations) != 1 {
+	if got.Answer != "The seed fact matched [1]." || got.Marked != "The seed fact matched ⟦1⟧." || len(got.Citations) != 1 {
 		t.Fatalf("response = %s", rec.Body.String())
 	}
 	c := got.Citations[0]

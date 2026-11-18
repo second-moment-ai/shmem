@@ -153,10 +153,10 @@ Sources
 The answer cites the facts it relies on with inline markers like `[1]` or `[2][3]`, numbered in order of first appearance, and the Sources block after it lists each one:
 
 - a short title: the fact's `title` metadata, else its first line, truncated;
-- when it was written, its project, and the repository it was captured in — or `from <name>` for a fact a teammate shared with you;
+- when it was written, its project, and the repository it was captured in — or `from <name>` for a teammate's fact (one that reached you through a shared space, or, on a server, any fact another account owns);
 - the first characters of its fact id.
 
-Parts a fact doesn't have are left out. No Sources block is printed when the answer cites nothing, as when it comes from general knowledge. `--json` prints the answer, question type, fact count and a `citations` array (`n`, `fact_id`, `title`, `created`, `project`, `repo`, `from`) instead. An answer from a remote server's QA prints as the server returns it.
+Parts a fact doesn't have are left out. No Sources block is printed when the answer cites nothing, as when it comes from general knowledge. `--json` prints the answer, question type, fact count and a `citations` array (`n`, `fact_id`, `title`, `created`, `project`, `repo`, `from`) instead. An answer from a remote server's QA reads the server's structured result, so it prints the same way; a server too old to return one has its text printed as it came.
 
 The dashboard's Ask page (`shmem dashboard`) shows the same answer with each marker as a link and a Sources list under it; clicking either opens the fact in full — content, time, source, project, author, and all of its metadata.
 

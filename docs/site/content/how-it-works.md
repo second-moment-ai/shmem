@@ -66,6 +66,8 @@ Stamps are ordinary metadata, so a [metadata filter](../mcp-server/#metadata-fil
 
 Stamps belong to the fact's owner. They sync to the owner's own server copy with the rest of the metadata, but are removed from every copy that reaches another account: a fact shared into someone else's space, a fact written directly into another user's project, and any fact a teammate reads from a shared space. A teammate can't filter a read of your project on `stamp_*` keys either.
 
+When you ask a question, the answering model sees your own facts' stamps as a short provenance line — `github.com/acme/billing (branch fix/retry-cap) · on laptop · app: Q4 pricing` — so it can say where work happened. A teammate's stamps are removed before the model sees anything, whether the answer runs on your machine or on a server, and their facts' citations show who they came from instead of a repository.
+
 Facts are immutable — insert or delete only, never modified. They're stored in SQLite with WAL mode for concurrent reads.
 
 Atomicity matters for retrieval, not just storage. The keyword index ranks whole facts, so each fact needs to carry the names and keywords it should be found by. One self-contained statement per fact keeps every entity at the surface; a paragraph that packs several facts together ("Batch of facts: (1)… (2)… (3)…") buries them — BM25 sees one long, diluted document, the write succeeds, and reads quietly miss. Writers (integrations especially) should split multi-fact content into separate writes rather than storing it as one blob.

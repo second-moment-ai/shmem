@@ -1,0 +1,124 @@
+package qa
+
+import (
+	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// ownership tells the asker's own facts from everyone else's. It decides
+// two things: whose name a citation carries, and whose capture provenance
+// (stamp_* metadata) a synthesis model may see — the asker's own only.
+type ownership struct {
+	isAsker map[string]bool
+	// trustOwner says a fact's OwnerUser is authoritative: on a server,
+	// where it is set from the writer's credentials. A local store copies
+	// it from the author stamp, which changes with the machine.
+	trustOwner bool
+}
+
+func newOwnership(asker []string, trustOwner bool) ownership {
+	set := make(map[string]bool, len(asker))
+	for _, a := range asker {
+		if a != "" {
+			set[a] = true
+		}
+	}
+	return ownership{isAsker: set, trustOwner: trustOwner}
+}
+
+// foreign reports whether f is someone other than the asker's.
+//
+// A replica of someone else's space — a share pushed in or a shared-space
+// sweep, per the store.ViaKey marker, which is local trust state a fact
+// can't spoof — is foreign unless the asker owns it. On a server, so is any
+// fact whose owner isn't the asker: a teammate's fact shared into the
+// asker's project gains a membership there, not a replica marker. Own-root
+// pulls and local writes are the asker's.
+func (o ownership) foreign(f types.Fact) bool {
+	switch f.Metadata[store.ViaKey] {
+	case store.ViaWire, store.ViaSweep:
+		p := f.Person()
+		return p == "" || !o.isAsker[p]
+	}
+	return o.trustOwner && f.OwnerUser != "" && !o.isAsker[f.OwnerUser]
+}
+
+// name is how a foreign fact's owner is shown: their display name when
+// known, else their account.
+func (o ownership) name(f types.Fact, names func(string) string) string {
+	p := f.Person()
+	if p != "" && names != nil {
+		if n := names(p); n != "" {
+			return n
+		}
+	}
+	return p
+}
+
+// stripForeignStamps returns facts with the provenance stamps removed from
+// every fact that isn't the asker's. A stamp records where its owner was
+// working — repository, branch, directory, machine — and a teammate's
+// answer is no place to repeat it. The slice is copied when anything
+// changes; the facts it shares with the input are not modified.
+func stripForeignStamps(facts []types.Fact, own ownership) []types.Fact {
+	var out []types.Fact
+	for i, f := range facts {
+		if !own.foreign(f) {
+			continue
+		}
+		stripped := types.WithoutStamps(f.Metadata)
+		if len(stripped) == len(f.Metadata) {
+			continue
+		}
+		if out == nil {
+			out = append([]types.Fact(nil), facts...)
+		}
+		out[i].Metadata = stripped
+	}
+	if out == nil {
+		return facts
+	}
+	return out
+}
+
+// stampLine renders an own fact's capture provenance for the synthesis
+// model, or "" when it has none:
+//
+//	github.com/acme/billing (branch fix/retry-cap) · on laptop · app: Q4 pricing
+//
+// The working directory stands in for the repository only when there is
+// none. How the project was chosen is left out: it explains the project
+// tag, which the model doesn't see.
+func stampLine(f types.Fact) string {
+	m := f.Metadata
+	var parts []string
+	where := m[types.StampRepo]
+	if where == "" {
+		where = m[types.StampDir]
+	}
+	if b := m[types.StampBranch]; b != "" {
+		if where != "" {
+			where += " (branch " + b + ")"
+		} else {
+			where = "branch " + b
+		}
+	}
+	if where != "" {
+		parts = append(parts, where)
+	}
+	host, cloud := m[types.StampHost], m[types.StampCloud]
+	switch {
+	case host != "" && cloud != "":
+		parts = append(parts, "on "+host+" ("+cloud+")")
+	case host != "":
+		parts = append(parts, "on "+host)
+	case cloud != "":
+		parts = append(parts, "on "+cloud)
+	}
+	if ap := m[types.StampAppProject]; ap != "" {
+		parts = append(parts, "app: "+ap)
+	}
+	return strings.Join(parts, " · ")
+}

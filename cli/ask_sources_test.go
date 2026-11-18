@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 )
 
 func TestPrintAskAnswerSources(t *testing.T) {
@@ -79,5 +80,40 @@ func TestWriteAskJSONIncludesCitations(t *testing.T) {
 	}
 	if !bytes.Contains(buf.Bytes(), []byte(`"citations": []`)) {
 		t.Errorf("no citations should encode as an empty list:\n%s", buf.String())
+	}
+}
+
+// A remote answer with the structured result prints like a local one; an
+// older server's text prints as it came.
+func TestPrintRemoteAnswer(t *testing.T) {
+	now := time.Date(2026, 9, 10, 0, 0, 0, 0, time.Local)
+	structured := remotedb.AskResult{
+		Text:       "[default, 1 facts]\n\nCapped at 3 [1].\n\nSources\n  [1] retry cap\n      f1-full-id",
+		Structured: true,
+		Answer:     "Capped at 3 [1].",
+		Citations:  []qa.Citation{{N: 1, FactID: "8f2c1a3b-0000-4000-8000-000000000001", Title: "retry cap", From: "priya"}},
+	}
+	var buf bytes.Buffer
+	if err := printRemoteAnswer(&buf, structured, false, now); err != nil {
+		t.Fatal(err)
+	}
+	want := "Capped at 3 [1].\n\nSources\n  [1] retry cap\n      from priya\n      8f2c1a3b…\n"
+	if buf.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", buf.String(), want)
+	}
+
+	buf.Reset()
+	if err := printRemoteAnswer(&buf, structured, true, now); err != nil {
+		t.Fatal(err)
+	}
+	var got askJSON
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil || got.Answer != "Capped at 3 [1]." || len(got.Citations) != 1 || got.Citations[0].From != "priya" {
+		t.Errorf("json = %s (%v)", buf.String(), err)
+	}
+
+	buf.Reset()
+	old := remotedb.AskResult{Text: "plain answer from an older server"}
+	if err := printRemoteAnswer(&buf, old, false, now); err != nil || buf.String() != old.Text+"\n" {
+		t.Errorf("text fallback = %q (%v)", buf.String(), err)
 	}
 }

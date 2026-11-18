@@ -170,11 +170,7 @@ otherwise fails with setup instructions.`,
 					return err
 				}
 				status = "succeeded"
-				if jsonOut {
-					return writeAskJSON(os.Stdout, askJSON{Answer: answer})
-				}
-				fmt.Println(answer)
-				return nil
+				return printRemoteAnswer(os.Stdout, answer, jsonOut, time.Now())
 			}
 
 			// Get QA LLM (may be different from routing LLM)
@@ -379,6 +375,24 @@ func printAskAnswer(w io.Writer, result qa.Result, now time.Time) {
 	}
 }
 
+// printRemoteAnswer prints an answer from the remote server's QA. A
+// server that returns the structured result gets the same output as a
+// local answer; an older one's text is printed as it came.
+func printRemoteAnswer(w io.Writer, res remotedb.AskResult, jsonOut bool, now time.Time) error {
+	if !res.Structured {
+		if jsonOut {
+			return writeAskJSON(w, askJSON{Answer: res.Text})
+		}
+		_, err := fmt.Fprintln(w, res.Text)
+		return err
+	}
+	if jsonOut {
+		return writeAskJSON(w, askJSON{Answer: res.Answer, Citations: res.Citations})
+	}
+	printAskAnswer(w, qa.Result{RawResponse: res.Answer, Citations: res.Citations}, now)
+	return nil
+}
+
 // askJSON is `shmem ask --json`'s output.
 type askJSON struct {
 	Answer         string        `json:"answer"`
@@ -442,7 +456,7 @@ func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 // configured, and otherwise returns the no-LLM setup note. The remote's
 // ask_memory can narrow by project but not by ownership or sharing, so
 // --mine/--shared/--private are refused here rather than silently dropped.
-func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (string, error) {
+func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (remotedb.AskResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -450,13 +464,13 @@ func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlag
 	defer cancel()
 	if scope.Mine || scope.Shared || scope.Private {
 		if remotedb.HasDefaultRemote() {
-			return "", fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
+			return remotedb.AskResult{}, fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
 		}
-		return "", llm.NoQAProviderError(config.EnvFilePath())
+		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
 	}
 	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta})
 	if !ok {
-		return "", llm.NoQAProviderError(config.EnvFilePath())
+		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
 	}
 	return answer, err
 }

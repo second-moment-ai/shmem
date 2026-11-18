@@ -18,67 +18,83 @@ func recordsN(n int) []types.Fact {
 	return out
 }
 
-func TestResolveCitationsRenumbersByFirstAppearance(t *testing.T) {
-	raw := "Retries were capped at 3 [4]. The cause was a retry storm [2][4]. Owner was Bob [2, 5]."
-	got, cited := resolveCitations(raw, recordsN(5))
-	want := "Retries were capped at 3 [1]. The cause was a retry storm [2][1]. Owner was Bob [2][3]."
-	if got != want {
-		t.Errorf("rewritten:\n got %q\nwant %q", got, want)
-	}
+func citedIDs(cited []types.Fact) string {
 	var ids []string
 	for _, f := range cited {
 		ids = append(ids, string(f.ID))
 	}
-	if strings.Join(ids, ",") != "d,b,e" {
-		t.Errorf("cited = %v, want d,b,e", ids)
+	return strings.Join(ids, ",")
+}
+
+func TestResolveCitationsRenumbersByFirstAppearance(t *testing.T) {
+	raw := "Retries were capped at 3 ⟦4⟧. The cause was a retry storm ⟦2⟧⟦4⟧. Owner was Bob ⟦2,5⟧."
+	marked, cited := resolveCitations(raw, recordsN(5))
+	if want := "Retries were capped at 3 ⟦1⟧. The cause was a retry storm ⟦2⟧⟦1⟧. Owner was Bob ⟦2⟧⟦3⟧."; marked != want {
+		t.Errorf("marked:\n got %q\nwant %q", marked, want)
+	}
+	if want := "Retries were capped at 3 [1]. The cause was a retry storm [2][1]. Owner was Bob [2][3]."; RenderCitations(marked) != want {
+		t.Errorf("rendered:\n got %q\nwant %q", RenderCitations(marked), want)
+	}
+	if got := citedIDs(cited); got != "d,b,e" {
+		t.Errorf("cited = %s, want d,b,e", got)
 	}
 }
 
-func TestResolveCitationsDropsInvalidMarkers(t *testing.T) {
-	raw := "First claim [9]. Second claim [0][2]. Third [3, 12]."
-	got, cited := resolveCitations(raw, recordsN(3))
-	want := "First claim. Second claim [1]. Third [2]."
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+// Variants models produce: spaces inside the brackets, ";" or ", "
+// between grouped numbers.
+func TestResolveCitationsToleratesVariants(t *testing.T) {
+	raw := "A ⟦ 2 ⟧, B ⟦1, 3⟧, C ⟦3;2⟧."
+	marked, cited := resolveCitations(raw, recordsN(3))
+	if got := RenderCitations(marked); got != "A [1], B [2][3], C [3][1]." {
+		t.Errorf("got %q", got)
 	}
-	if len(cited) != 2 || cited[0].ID != "b" || cited[1].ID != "c" {
-		t.Errorf("cited = %v", cited)
-	}
-}
-
-func TestResolveCitationsLeavesCodeAndIndexesAlone(t *testing.T) {
-	raw := "Use `xs[1]` and args[0] here [2].\n```\nys[2] = 1\n```\nSee [1](http://x)."
-	got, cited := resolveCitations(raw, recordsN(2))
-	want := "Use `xs[1]` and args[0] here [1].\n```\nys[2] = 1\n```\nSee [1](http://x)."
-	if got != want {
-		t.Errorf("got\n%q\nwant\n%q", got, want)
-	}
-	if len(cited) != 1 || cited[0].ID != "b" {
-		t.Errorf("cited = %v", cited)
+	if got := citedIDs(cited); got != "b,a,c" {
+		t.Errorf("cited = %s", got)
 	}
 }
 
-func TestResolveCitationsKeepsSpaceBeforeSurvivingMarker(t *testing.T) {
-	got, _ := resolveCitations("Kept [9][3] here, gone [8].", recordsN(3))
-	if want := "Kept [1] here, gone."; got != want {
-		t.Errorf("got %q, want %q", got, want)
+func TestResolveCitationsDropsInvalidReferences(t *testing.T) {
+	raw := "First claim ⟦9⟧. Second claim ⟦0⟧⟦2⟧. Third ⟦3,12⟧."
+	marked, cited := resolveCitations(raw, recordsN(3))
+	if got := RenderCitations(marked); got != "First claim. Second claim [1]. Third [2]." {
+		t.Errorf("got %q", got)
+	}
+	if got := citedIDs(cited); got != "b,c" {
+		t.Errorf("cited = %s", got)
+	}
+}
+
+// Plain bracketed numbers in the reply are text, not citations: only the
+// ⟦n⟧ form is parsed.
+func TestResolveCitationsIgnoresSquareBrackets(t *testing.T) {
+	raw := "Use xs[1] and see [2] in `ys[2]` ⟦2⟧."
+	marked, cited := resolveCitations(raw, recordsN(2))
+	if got := RenderCitations(marked); got != "Use xs[1] and see [2] in `ys[2]` [1]." {
+		t.Errorf("got %q", got)
+	}
+	if got := citedIDs(cited); got != "b" {
+		t.Errorf("cited = %s", got)
+	}
+}
+
+func TestResolveCitationsKeepsSpaceBeforeSurvivingReference(t *testing.T) {
+	marked, _ := resolveCitations("Kept ⟦9⟧⟦3⟧ here, gone ⟦8⟧.", recordsN(3))
+	if got := RenderCitations(marked); got != "Kept [1] here, gone." {
+		t.Errorf("got %q", got)
 	}
 }
 
 func TestResolveCitationsCollapsesRepeats(t *testing.T) {
-	got, _ := resolveCitations("A [1][1] and B [1, 1].", recordsN(1))
-	if want := "A [1] and B [1]."; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	marked, _ := resolveCitations("A ⟦1⟧⟦1⟧ and B ⟦1,1⟧.", recordsN(1))
+	if got := RenderCitations(marked); got != "A [1] and B [1]." {
+		t.Errorf("got %q", got)
 	}
 }
 
-// The extracted answer keeps its markers and gets the same numbering as
-// the raw reply it came from.
+// The extracted answer keeps the rendered markers.
 func TestCitationMarkersSurviveExtractAnswer(t *testing.T) {
-	raw := "Step 1: found it [3].\nAnswer: **42** [3][1]"
-	rewritten, _ := resolveCitations(raw, recordsN(3))
-	got := ExtractAnswer(rewritten, QuestionTemporal)
-	if got != "42 [1][2]" {
+	marked, _ := resolveCitations("Step 1: found it ⟦3⟧.\nAnswer: **42** ⟦3⟧⟦1⟧", recordsN(3))
+	if got := ExtractAnswer(RenderCitations(marked), QuestionTemporal); got != "42 [1][2]" {
 		t.Errorf("extracted = %q, want %q", got, "42 [1][2]")
 	}
 	if d := ExtractAnswer("Paris [2].", QuestionDefault); d != "Paris [2]." {
@@ -88,11 +104,12 @@ func TestCitationMarkersSurviveExtractAnswer(t *testing.T) {
 
 func TestStripCitations(t *testing.T) {
 	cases := map[string]string{
-		"Paris [1].":                       "Paris.",
-		"Paris [1][3], then Rome [2, 4].":  "Paris, then Rome.",
-		"Answer: 42 [12]":                  "Answer: 42",
-		"no markers here":                  "no markers here",
-		"code `a[1]` and args[0] stay [1]": "code `a[1]` and args[0] stay",
+		"Paris [1].":                      "Paris.",
+		"Paris [1][3], then Rome [2][4].": "Paris, then Rome.",
+		"Answer: 42 [12]":                 "Answer: 42",
+		"Stray ⟦7⟧ and ⟦2, 9⟧ refs.":      "Stray and refs.",
+		"no markers here":                 "no markers here",
+		"args[0] stays [1]":               "args[0] stays",
 	}
 	for in, want := range cases {
 		if got := StripCitations(in); got != want {
@@ -101,25 +118,25 @@ func TestStripCitations(t *testing.T) {
 	}
 }
 
-func TestFormatContextNumberedNumbersInRenderedOrder(t *testing.T) {
+func TestFormatContextNumberedLabelsInRenderedOrder(t *testing.T) {
 	base := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
 	facts := []types.Fact{
 		{ID: "late", Content: "second", Source: types.SourceUser, Timestamp: base.Add(24 * time.Hour)},
 		{ID: "early", Content: "first", Source: types.SourceUser, Timestamp: base},
 	}
 	ctx, records := FormatContextNumbered(facts, 0, nil, nil)
-	if !strings.Contains(ctx, "[1] 14:00 first") || !strings.Contains(ctx, "[2] 14:00 second") {
-		t.Errorf("context not numbered in rendered order:\n%s", ctx)
+	if !strings.Contains(ctx, "⟦1⟧ 14:00 first") || !strings.Contains(ctx, "⟦2⟧ 14:00 second") {
+		t.Errorf("context not labeled in rendered order:\n%s", ctx)
 	}
 	if len(records) != 2 || records[0].ID != "early" || records[1].ID != "late" {
 		t.Errorf("records = %v", records)
 	}
-	if plain := FormatContext(facts, 0); strings.Contains(plain, "[1]") {
-		t.Errorf("unnumbered context gained numbers:\n%s", plain)
+	if plain := FormatContext(facts, 0); strings.Contains(plain, "⟦") {
+		t.Errorf("unnumbered context gained references:\n%s", plain)
 	}
 }
 
-func TestBuildCitedPromptAsksForMarkers(t *testing.T) {
+func TestBuildCitedPromptAsksForReferences(t *testing.T) {
 	for _, qt := range []QuestionType{QuestionDefault, QuestionTemporal, QuestionAggregative, QuestionPreference, QuestionKnowledgeUpdate} {
 		if p := BuildCitedPrompt("q", "ctx", qt, "", false); !strings.Contains(p, citationClause) {
 			t.Errorf("%s: cited prompt lacks the citation clause", qt)
@@ -130,7 +147,7 @@ func TestBuildCitedPromptAsksForMarkers(t *testing.T) {
 	}
 }
 
-func TestCitationTitleAndFrom(t *testing.T) {
+func TestCitationTitle(t *testing.T) {
 	f := types.Fact{Content: "\n## Runner-7 retry storm\nmore detail"}
 	if got := citationTitle(f); got != "Runner-7 retry storm" {
 		t.Errorf("title from content = %q", got)
@@ -143,33 +160,6 @@ func TestCitationTitleAndFrom(t *testing.T) {
 	if got := citationTitle(long); len([]rune(got)) != citationTitleMax || !strings.HasSuffix(got, "…") {
 		t.Errorf("long title = %q", got)
 	}
-
-	asker := map[string]bool{"me@example.com": true}
-	names := func(a string) string {
-		if a == "priya@example.com" {
-			return "priya"
-		}
-		return ""
-	}
-	cases := []struct {
-		owner, via, want string
-	}{
-		{"priya@example.com", "sweep", "priya"},
-		{"priya@example.com", "wire", "priya"},
-		{"sam@example.com", "sweep", "sam@example.com"},
-		{"me@example.com", "sweep", ""},
-		{"priya@example.com", "pull", ""}, // own-root pull
-		{"priya@example.com", "", ""},     // written here
-	}
-	for _, c := range cases {
-		f := types.Fact{OwnerUser: c.owner, Metadata: map[string]string{}}
-		if c.via != "" {
-			f.Metadata["via"] = c.via
-		}
-		if got := citationFrom(f, asker, names); got != c.want {
-			t.Errorf("owner=%s via=%s: from = %q, want %q", c.owner, c.via, got, c.want)
-		}
-	}
 }
 
 func TestFormatSources(t *testing.T) {
@@ -178,7 +168,7 @@ func TestFormatSources(t *testing.T) {
 		{N: 1, FactID: "8f2c1a3b-0000-4000-8000-000000000001", Title: "Runner-7 retry storm: capped retries at 3",
 			Created: time.Date(2026, 9, 2, 14, 10, 0, 0, time.Local), Project: "billing", Repo: "github.com/acme/billing"},
 		{N: 2, FactID: "1234abcd-0000-4000-8000-000000000002", Title: "Deploy freeze",
-			Created: time.Date(2025, 12, 1, 9, 5, 0, 0, time.Local), Project: "default", Repo: "github.com/acme/x", From: "priya"},
+			Created: time.Date(2025, 12, 1, 9, 5, 0, 0, time.Local), Project: "default", From: "priya"},
 	}
 	want := `Sources
   [1] Runner-7 retry storm: capped retries at 3
@@ -198,8 +188,9 @@ func TestFormatSources(t *testing.T) {
 	}
 }
 
-// End to end through Pipeline.Ask: the prompt numbers the records, and the
-// model's markers come back renumbered with citations for the cited facts.
+// End to end through Pipeline.Ask: the prompt labels the records, and the
+// model's references come back renumbered with citations for the cited
+// facts.
 func TestAskReturnsCitations(t *testing.T) {
 	memDB, err := db.Open(t.TempDir(), llm.NewMockLLM(), nil)
 	if err != nil {
@@ -207,14 +198,15 @@ func TestAskReturnsCitations(t *testing.T) {
 	}
 	defer memDB.Close()
 	base := time.Date(2026, 9, 2, 14, 10, 0, 0, time.UTC)
-	if _, err := memDB.Insert("runner retry storm: capped runner retries at 3", types.SourceUser, base, map[string]string{"stamp_repo": "github.com/acme/billing"}); err != nil {
+	if _, err := memDB.Insert("runner retry storm: capped runner retries at 3", types.SourceUser, base,
+		map[string]string{types.StampRepo: "github.com/acme/billing", types.StampBranch: "fix/retry-cap", types.StampHost: "laptop"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := memDB.Insert("runner pool sized to 12 workers", types.SourceUser, base.Add(time.Hour), nil); err != nil {
 		t.Fatal(err)
 	}
 
-	cap := newCaptureLLM("Retries are capped at 3 [1] on a pool of 12 [2][7].")
+	cap := newCaptureLLM("Retries are capped at 3 ⟦1⟧ on a pool of 12 ⟦2⟧⟦7⟧.")
 	p, err := NewPipeline(memDB, cap)
 	if err != nil {
 		t.Fatal(err)
@@ -223,11 +215,18 @@ func TestAskReturnsCitations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(cap.lastPrompt, "[1] 14:10 (stamp_repo=github.com/acme/billing) runner retry storm") || !strings.Contains(cap.lastPrompt, citationClause) {
-		t.Fatalf("prompt not numbered for citation:\n%s", cap.lastPrompt)
+	wantLine := "⟦1⟧ 14:10 · github.com/acme/billing (branch fix/retry-cap) · on laptop\nrunner retry storm"
+	if !strings.Contains(cap.lastPrompt, wantLine) || !strings.Contains(cap.lastPrompt, citationClause) {
+		t.Fatalf("prompt lacks the labeled, stamped record %q:\n%s", wantLine, cap.lastPrompt)
+	}
+	if strings.Contains(cap.lastPrompt, "stamp_") || strings.Contains(cap.lastPrompt, "Records from") {
+		t.Errorf("stamps went through attribution:\n%s", cap.lastPrompt)
 	}
 	if res.RawResponse != "Retries are capped at 3 [1] on a pool of 12 [2]." {
 		t.Errorf("RawResponse = %q", res.RawResponse)
+	}
+	if res.MarkedResponse != "Retries are capped at 3 ⟦1⟧ on a pool of 12 ⟦2⟧." {
+		t.Errorf("MarkedResponse = %q", res.MarkedResponse)
 	}
 	if len(res.Citations) != 2 {
 		t.Fatalf("Citations = %+v", res.Citations)

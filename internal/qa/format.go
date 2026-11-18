@@ -42,7 +42,24 @@ var structuralMeta = map[string]bool{
 	"id":           true, // sync-plumbing mirror; never useful to a synthesis model
 	"via":          true, // replica-arrival marker (sweep/pull/wire); local trust state
 	"author_stamp": true, // device-qualified author (alice@laptop); caller_user's twin
+
+	// Capture provenance. It reaches the model only as an own fact's
+	// stamp line (see stampLine), never as attribution: as attribution it
+	// would also flip the context to "Records from" framing, and a
+	// teammate's stamps must not reach the model at all.
+	types.StampRepo:          true,
+	types.StampBranch:        true,
+	types.StampDir:           true,
+	types.StampHost:          true,
+	types.StampCloud:         true,
+	types.StampProjectSource: true,
+	types.StampAppProject:    true,
 }
+
+// isStructural reports whether a metadata key stays out of attribution:
+// a structuralMeta key, or any provenance stamp, including ones added
+// after this list was written.
+func isStructural(k string) bool { return structuralMeta[k] || types.IsStampKey(k) }
 
 // attributionOrder fixes the order of the provenance fields most likely to
 // help a synthesis model rank and discard facts. Keys outside this list are
@@ -59,7 +76,7 @@ var attributionOrder = []string{
 // check doesn't build and throw away a string per fact.
 func hasAttribution(f types.Fact) bool {
 	for k, v := range f.Metadata {
-		if v != "" && !structuralMeta[k] {
+		if v != "" && !isStructural(k) {
 			return true
 		}
 	}
@@ -90,7 +107,7 @@ func factAttribution(f types.Fact, skip map[string]bool) string {
 	parts := make([]string, 0, len(f.Metadata))
 	add := func(k string) {
 		v := f.Metadata[k]
-		if v == "" || structuralMeta[k] || seen[k] || skip[k] {
+		if v == "" || isStructural(k) || seen[k] || skip[k] {
 			return
 		}
 		seen[k] = true
@@ -107,7 +124,7 @@ func factAttribution(f types.Fact, skip map[string]bool) string {
 	}
 	rest := make([]string, 0, len(f.Metadata))
 	for k, v := range f.Metadata {
-		if v != "" && !structuralMeta[k] && !seen[k] {
+		if v != "" && !isStructural(k) && !seen[k] {
 			rest = append(rest, k)
 		}
 	}
@@ -141,7 +158,7 @@ func constantMeta(facts []types.Fact) (skip map[string]bool, preamble []string) 
 	varying := make(map[string]bool)
 	for _, f := range facts {
 		for k, v := range f.Metadata {
-			if structuralMeta[k] || v == "" {
+			if isStructural(k) || v == "" {
 				continue
 			}
 			if prev, ok := vals[k]; ok && prev != v {
@@ -362,20 +379,23 @@ func FormatContextFor(facts []types.Fact, maxCharsPerFact int, asker []string) s
 // person's name by account ("" when unknown), and labels use it in place of
 // the account.
 func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) string {
-	context, _ := formatContext(facts, maxCharsPerFact, asker, names, false)
+	context, _ := formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), false)
 	return context
 }
 
-// FormatContextNumbered is FormatContextNamed with each record numbered —
-// "[3] 15:04 …" in place of "[15:04] …" — so an answer can cite records by
-// number. It returns the facts in the order they are numbered: records[n-1]
-// is record [n]. Numbering follows the rendered order (by date, then
-// session), not the order facts were passed in.
+// FormatContextNumbered is FormatContextNamed with each record labeled by
+// a reference — "⟦3⟧ 15:04 …" in place of "[15:04] …" — so an answer can
+// cite records (see citationClause). It returns the facts in the order
+// they are labeled: records[n-1] is record ⟦n⟧. Labels follow the rendered
+// order (by date, then session), not the order facts were passed in.
 func FormatContextNumbered(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) (context string, records []types.Fact) {
-	return formatContext(facts, maxCharsPerFact, asker, names, true)
+	return formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), true)
 }
 
-func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, numbered bool) (string, []types.Fact) {
+// formatContext renders facts as context. An own fact (per own) with
+// capture provenance gets a stamp line: its header carries the stamps and
+// its content moves to the next line. Nobody else's stamps are rendered.
+func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, own ownership, numbered bool) (string, []types.Fact) {
 	if len(facts) == 0 {
 		return "", nil
 	}
@@ -513,15 +533,22 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 				if labels != nil && fact.Source == types.SourceUser {
 					content = labels.name(sess.person) + ": " + content
 				}
-				stamp := "[" + ts + "]"
+				head := "[" + ts + "]"
 				if numbered {
 					records = append(records, fact)
-					stamp = fmt.Sprintf("[%d] %s", len(records), ts)
+					head = recordRef(len(records)) + " " + ts
 				}
 				if attr := factAttribution(fact, skip); attr != "" {
-					parts = append(parts, fmt.Sprintf("%s %s %s", stamp, attr, content))
+					content = attr + " " + content
+				}
+				line := ""
+				if !own.foreign(fact) {
+					line = stampLine(fact)
+				}
+				if line != "" {
+					parts = append(parts, head+" · "+line, content)
 				} else {
-					parts = append(parts, fmt.Sprintf("%s %s", stamp, content))
+					parts = append(parts, head+" "+content)
 				}
 			}
 			parts = append(parts, "")

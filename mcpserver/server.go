@@ -1365,7 +1365,14 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 			return "", AskOutput{}, rerr
 		}
 		status = "succeeded"
-		return answer, AskOutput{Answer: answer, Citations: []qa.Citation{}}, nil
+		if !answer.Structured {
+			return answer.Text, AskOutput{Answer: answer.Text, Citations: []qa.Citation{}}, nil
+		}
+		cites := answer.Citations
+		if cites == nil {
+			cites = []qa.Citation{}
+		}
+		return answer.Text, AskOutput{Answer: answer.Answer, Citations: cites}, nil
 	}
 
 	qaLLM := GetQALLM()
@@ -1396,7 +1403,9 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		}
 	}
 
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta}}
+	// On a server (an authenticated caller), owner_user comes from each
+	// writer's credentials, so it says whose fact is a teammate's.
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta, TrustOwner: scope.User != ""}}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {

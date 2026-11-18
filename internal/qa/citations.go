@@ -8,15 +8,26 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// citationClause asks the synthesis model to cite the numbered records it
-// relies on. The markers are parsed back out of the reply (resolveCitations)
+// Record references. Each record in a cited prompt is labeled ⟦n⟧, and the
+// model cites records by copying those labels. The brackets don't occur in
+// ordinary prose, code, or markdown, so everything in a reply that looks
+// like a reference is one, and nothing else is mistaken for one.
+const (
+	refOpen  = "⟦"
+	refClose = "⟧"
+)
+
+// recordRef is record n's label in a cited prompt.
+func recordRef(n int) string { return refOpen + strconv.Itoa(n) + refClose }
+
+// citationClause asks the synthesis model to cite the records it relies
+// on. The references are parsed back out of the reply (resolveCitations)
 // and mapped to fact IDs, so the answer can say which facts it rests on
 // rather than every fact it was shown.
-const citationClause = `Each record in the context starts with a number in square brackets, like [3]. When a statement in your answer relies on a record, put that record's number right after the statement, like [3], or [2][5] for several. Cite only records you actually used; anything answered from general knowledge needs no citation. Do not add a separate list of sources at the end.`
+const citationClause = `Each record in the context starts with a reference like ⟦3⟧. When a statement in your answer relies on a record, put that record's reference right after the statement, copied exactly — ⟦3⟧, or ⟦2⟧⟦5⟧ for several. Cite only records you actually used; anything answered from general knowledge needs no reference. Do not add a separate list of sources at the end.`
 
 // Citation is one fact an answer cites, numbered as the answer's markers
 // number it.
@@ -30,155 +41,80 @@ type Citation struct {
 	Title   string    `json:"title"`
 	Created time.Time `json:"created"`
 	Project string    `json:"project,omitempty"`
-	// Repo is the repository the fact was captured in, when stamped.
+	// Repo is the repository the fact was captured in, for the asker's
+	// own stamped facts only.
 	Repo string `json:"repo,omitempty"`
-	// From names the teammate a received fact came from; "" for the
-	// asker's own facts.
+	// From names the teammate a fact came from; "" for the asker's own.
 	From string `json:"from,omitempty"`
 }
 
 // citationTitleMax is the longest Title, in runes, before truncation.
 const citationTitleMax = 80
 
-// repoStampKey is the metadata key holding the repository a fact was
-// captured in.
-const repoStampKey = "stamp_repo"
+// refRe matches a reference as models write it: ⟦3⟧, and the grouped
+// variants ⟦3,5⟧, ⟦3, 5⟧ and ⟦3; 5⟧, with stray spaces inside the
+// brackets tolerated.
+var refRe = regexp.MustCompile(`⟦\s*(\d{1,4}(?:\s*[,;]\s*\d{1,4})*)\s*⟧`)
 
-// markerRe matches a citation marker: [3], or a grouped [1, 4].
-var markerRe = regexp.MustCompile(`\[(\d{1,4}(?:\s*,\s*\d{1,4})*)\]`)
+// strayRefRe matches anything bracketed as a reference, valid or not.
+var strayRefRe = regexp.MustCompile(` ?⟦[^⟦⟧\n]{0,40}⟧`)
 
-// markerHit is one marker found in prose: its byte span and the record
-// numbers it names, in order.
-type markerHit struct {
-	start, end int
-	nums       []int
-}
-
-// findMarkers returns the citation markers in s, a run of prose (no code).
-// valid reports whether a record number exists. A bracketed number glued
-// to a word ("args[0]") is a citation only when every number in it is
-// valid, so index expressions in prose are left alone; a markdown link
-// label ("[1](url)") never is.
-func findMarkers(s string, valid func(int) bool) []markerHit {
-	var hits []markerHit
-	for _, m := range markerRe.FindAllStringSubmatchIndex(s, -1) {
-		start, end := m[0], m[1]
-		if end < len(s) && s[end] == '(' {
-			continue
+// renumberRefs rewrites the references in s through renum, which gives a
+// record number's new number, or 0 to drop it. Grouped references become
+// adjacent ones (⟦1,4⟧ → ⟦1⟧⟦4⟧), a repeat inside a run of adjacent
+// references is dropped, and a reference left with no numbers is removed
+// along with the space before it.
+func renumberRefs(s string, renum func(int) int) string {
+	hits := refRe.FindAllStringSubmatchIndex(s, -1)
+	if len(hits) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	var run []int // numbers emitted in the current run of adjacent references
+	// heldSpace is the space before a run whose references so far were all
+	// dropped: it goes back only if a later reference in the run survives.
+	heldSpace := false
+	for _, h := range hits {
+		between := s[last:h[0]]
+		if between != "" {
+			run = nil
+			heldSpace = false
 		}
-		if start > 0 && (s[start-1] == '!' || s[start-1] == '[') {
-			continue
-		}
-		var nums []int
-		allValid := true
-		for _, part := range strings.Split(s[m[2]:m[3]], ",") {
+		var out []int
+		for _, part := range strings.FieldsFunc(s[h[2]:h[3]], func(r rune) bool { return r == ',' || r == ';' }) {
 			n, err := strconv.Atoi(strings.TrimSpace(part))
 			if err != nil {
-				allValid = false
 				continue
 			}
-			if !valid(n) {
-				allValid = false
-			}
-			nums = append(nums, n)
-		}
-		if start > 0 && isWordByte(s[start-1]) && !allValid {
-			continue
-		}
-		hits = append(hits, markerHit{start: start, end: end, nums: nums})
-	}
-	return hits
-}
-
-func isWordByte(b byte) bool {
-	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
-}
-
-// mapProse applies f to the parts of s outside markdown code — fenced
-// blocks and inline spans, both delimited by backtick runs — and returns
-// the result. An unterminated backtick run leaves the rest of s as is.
-func mapProse(s string, f func(string) string) string {
-	var b strings.Builder
-	for len(s) > 0 {
-		i := strings.IndexByte(s, '`')
-		if i < 0 {
-			b.WriteString(f(s))
-			break
-		}
-		b.WriteString(f(s[:i]))
-		s = s[i:]
-		n := 0
-		for n < len(s) && s[n] == '`' {
-			n++
-		}
-		end := strings.Index(s[n:], s[:n])
-		if end < 0 {
-			b.WriteString(s)
-			break
-		}
-		b.WriteString(s[:n+end+n])
-		s = s[n+end+n:]
-	}
-	return b.String()
-}
-
-// rewriteMarkers rewrites the citation markers in s through renum, which
-// gives a record number's new number, or 0 to drop it. Grouped markers
-// become adjacent ones ([1, 4] → [1][4]), a repeat inside a run is
-// dropped, and a marker left with no numbers is removed along with one
-// space before it.
-func rewriteMarkers(s string, valid func(int) bool, renum func(int) int) string {
-	return mapProse(s, func(prose string) string {
-		hits := findMarkers(prose, valid)
-		if len(hits) == 0 {
-			return prose
-		}
-		var b strings.Builder
-		last := 0
-		var run []int // numbers emitted in the current run of adjacent markers
-		// heldSpace is the space before a run whose markers so far were
-		// all dropped: it goes back only if a later marker in the run
-		// survives.
-		heldSpace := false
-		for _, h := range hits {
-			between := prose[last:h.start]
-			if between != "" {
-				run = nil
-				heldSpace = false
-			}
-			var out []int
-			for _, n := range h.nums {
-				nn := renum(n)
-				if nn == 0 || containsInt(run, nn) || containsInt(out, nn) {
-					continue
-				}
-				out = append(out, nn)
-			}
-			if len(out) == 0 {
-				// Drop the marker, and hold back the space that
-				// introduced it.
-				if strings.HasSuffix(between, " ") && len(run) == 0 {
-					between = between[:len(between)-1]
-					heldSpace = true
-				}
-				b.WriteString(between)
-				last = h.end
+			nn := renum(n)
+			if nn == 0 || containsInt(run, nn) || containsInt(out, nn) {
 				continue
+			}
+			out = append(out, nn)
+		}
+		if len(out) == 0 {
+			if strings.HasSuffix(between, " ") && len(run) == 0 {
+				between = between[:len(between)-1]
+				heldSpace = true
 			}
 			b.WriteString(between)
-			if heldSpace {
-				b.WriteByte(' ')
-				heldSpace = false
-			}
-			for _, n := range out {
-				fmt.Fprintf(&b, "[%d]", n)
-			}
-			run = append(run, out...)
-			last = h.end
+			last = h[1]
+			continue
 		}
-		b.WriteString(prose[last:])
-		return b.String()
-	})
+		b.WriteString(between)
+		if heldSpace {
+			b.WriteByte(' ')
+			heldSpace = false
+		}
+		for _, n := range out {
+			b.WriteString(recordRef(n))
+		}
+		run = append(run, out...)
+		last = h[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 func containsInt(xs []int, x int) bool {
@@ -190,67 +126,96 @@ func containsInt(xs []int, x int) bool {
 	return false
 }
 
-// citationOrder returns the valid record numbers s cites, in order of
-// first appearance.
-func citationOrder(s string, valid func(int) bool) []int {
+// refOrder returns the record numbers s references that pass valid, in
+// order of first appearance.
+func refOrder(s string, valid func(int) bool) []int {
 	var order []int
 	seen := make(map[int]bool)
-	mapProse(s, func(prose string) string {
-		for _, h := range findMarkers(prose, valid) {
-			for _, n := range h.nums {
-				if valid(n) && !seen[n] {
-					seen[n] = true
-					order = append(order, n)
-				}
+	for _, m := range refRe.FindAllStringSubmatch(s, -1) {
+		for _, part := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == ';' }) {
+			n, err := strconv.Atoi(strings.TrimSpace(part))
+			if err == nil && valid(n) && !seen[n] {
+				seen[n] = true
+				order = append(order, n)
 			}
 		}
-		return prose
-	})
+	}
 	return order
 }
 
-// resolveCitations renumbers the citation markers in raw, the model's
-// reply, against records, the facts numbered 1..len(records) in the
-// prompt. Cited records are renumbered 1..n in order of first appearance
-// and markers naming no record are dropped. It returns raw rewritten
-// and the cited records in their new order.
+// resolveCitations renumbers the references in raw, the model's reply,
+// against records, the facts referenced ⟦1⟧..⟦len(records)⟧ in the prompt.
+// Cited records are renumbered 1..n in order of first appearance and
+// references naming no record are dropped. It returns raw with the
+// references rewritten, still in ⟦n⟧ form (see RenderCitations), and the
+// cited records in their new order.
 func resolveCitations(raw string, records []types.Fact) (string, []types.Fact) {
 	valid := func(n int) bool { return n >= 1 && n <= len(records) }
-	order := citationOrder(raw, valid)
+	order := refOrder(raw, valid)
 	newNum := make(map[int]int, len(order))
 	cited := make([]types.Fact, 0, len(order))
 	for i, n := range order {
 		newNum[n] = i + 1
 		cited = append(cited, records[n-1])
 	}
-	return rewriteMarkers(raw, valid, func(n int) int { return newNum[n] }), cited
+	return renumberRefs(raw, func(n int) int { return newNum[n] }), cited
 }
 
-// StripCitations removes citation markers ([3], [1][4], [2, 5]) from an
-// answer, along with the space before each, for scorers that compare
-// answer text against a reference.
+// RenderCitations turns resolved ⟦n⟧ references into the [n] markers
+// shown to readers.
+func RenderCitations(s string) string {
+	return refRe.ReplaceAllStringFunc(s, func(m string) string {
+		return "[" + strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(m, refOpen), refClose)) + "]"
+	})
+}
+
+// citationMarkerRe matches a run of rendered [n] markers and the spaces
+// before it.
+var citationMarkerRe = regexp.MustCompile(`[ \t]*(?:\[\d{1,4}\])+`)
+
+// StripCitations removes citations from an answer — rendered [n] markers
+// and any ⟦…⟧ references left in it — along with the space before each,
+// for scorers that compare answer text against a reference. A bracketed
+// number glued to a word (args[0]) is not a marker and stays.
 func StripCitations(s string) string {
-	anyRecord := func(n int) bool { return n >= 1 }
-	return rewriteMarkers(s, anyRecord, func(int) int { return 0 })
+	s = strayRefRe.ReplaceAllString(s, "")
+	var b strings.Builder
+	last := 0
+	for _, m := range citationMarkerRe.FindAllStringIndex(s, -1) {
+		if s[m[0]] == '[' && m[0] > 0 && isWordByte(s[m[0]-1]) {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		last = m[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
-// buildCitations describes the cited facts, numbered from 1. isAsker and
-// names identify the asker and name everyone else; see citationFrom.
-func buildCitations(cited []types.Fact, isAsker map[string]bool, names func(string) string) []Citation {
+func isWordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// buildCitations describes the cited facts, numbered from 1.
+func buildCitations(cited []types.Fact, own ownership, names func(string) string) []Citation {
 	if len(cited) == 0 {
 		return nil
 	}
 	out := make([]Citation, 0, len(cited))
 	for i, f := range cited {
-		out = append(out, Citation{
+		c := Citation{
 			N:       i + 1,
 			FactID:  string(f.ID),
 			Title:   citationTitle(f),
 			Created: f.Timestamp,
 			Project: f.Project,
-			Repo:    f.Metadata[repoStampKey],
-			From:    citationFrom(f, isAsker, names),
-		})
+		}
+		if own.foreign(f) {
+			c.From = own.name(f, names)
+		} else {
+			c.Repo = f.Metadata[types.StampRepo]
+		}
+		out = append(out, c)
 	}
 	return out
 }
@@ -280,30 +245,6 @@ func truncateRunes(s string, n int) string {
 	return strings.TrimSpace(string(r[:n-1])) + "…"
 }
 
-// citationFrom names the teammate a fact was received from, or "" for the
-// asker's own. A fact is received when its bytes arrived as a replica of
-// someone else's space — a share pushed in or a shared-space sweep (the
-// store.ViaKey marker, local trust state a fact can't spoof) — and it
-// belongs to someone other than the asker. Own-root pulls are the asker's
-// own facts from another machine.
-func citationFrom(f types.Fact, isAsker map[string]bool, names func(string) string) string {
-	switch f.Metadata[store.ViaKey] {
-	case store.ViaWire, store.ViaSweep:
-	default:
-		return ""
-	}
-	p := f.Person()
-	if p == "" || isAsker[p] {
-		return ""
-	}
-	if names != nil {
-		if n := names(p); n != "" {
-			return n
-		}
-	}
-	return p
-}
-
 // FormatSources renders citations as a Sources block for a text answer:
 //
 //	Sources
@@ -312,7 +253,7 @@ func citationFrom(f types.Fact, isAsker map[string]bool, names func(string) stri
 //	      8f2c1a3b…
 //
 // The detail line carries the date, project and repo (or "from <name>"
-// for a received fact), leaving out what's missing. fullIDs prints whole
+// for a teammate's fact), leaving out what's missing. fullIDs prints whole
 // fact IDs, for agents that open them; otherwise a short prefix. Dates
 // show the year when it isn't now's. Returns "" for no citations.
 func FormatSources(cites []Citation, now time.Time, fullIDs bool) string {
