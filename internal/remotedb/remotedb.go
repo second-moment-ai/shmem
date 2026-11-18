@@ -66,6 +66,10 @@ type RemoteMemoryDB struct {
 	accountOnce sync.Once
 	account     string
 	accountErr  error
+
+	// noArrivalCursor records that the server rejected after_seq on
+	// list_facts_since: it predates paging by arrival.
+	noArrivalCursor atomic.Bool
 }
 
 // New opens an MCP session (full initialize handshake; 100–500ms WAN).
@@ -243,6 +247,82 @@ func (r *RemoteMemoryDB) ListFactsSince(ctx context.Context, since time.Time, li
 		return nil, false, fmt.Errorf("remotedb: decode list_facts_since response: %w", err)
 	}
 	return out.Facts, out.HasMore, nil
+}
+
+// ErrNoArrivalCursor is ListFactsArrivedAfter's error for a server too
+// old to page by arrival; the caller falls back to ListFactsSince.
+var ErrNoArrivalCursor = errors.New("remotedb: server does not page list_facts_since by arrival")
+
+// ListFactsArrivedAfter pulls facts the server received after the
+// arrival cursor seq (0 to start), in arrival order. floor, unless zero,
+// keeps only facts stamped in a later second than it. next is the cursor
+// to pass on the next call; epoch identifies the server store's arrival
+// sequence that cursor belongs to ("" from a server that does not say),
+// so a cursor saved with a different epoch is from a replaced store. A
+// server that predates the arrival cursor, or whose store records no
+// arrivals, yields ErrNoArrivalCursor, remembered for the rest of the
+// session.
+func (r *RemoteMemoryDB) ListFactsArrivedAfter(ctx context.Context, seq int64, floor time.Time, limit int, project string) (facts []types.Fact, next int64, epoch string, hasMore bool, err error) {
+	if r == nil || r.session == nil {
+		return nil, seq, "", false, fmt.Errorf("remotedb: ListFactsArrivedAfter on closed session")
+	}
+	if r.noArrivalCursor.Load() {
+		return nil, seq, "", false, ErrNoArrivalCursor
+	}
+	if floor.IsZero() {
+		floor = time.Unix(0, 0)
+	}
+	args := map[string]any{
+		"since":     floor.Format(time.RFC3339Nano),
+		"after_seq": seq,
+	}
+	if limit > 0 {
+		args["limit"] = limit
+	}
+	if project != "" {
+		args["project"] = project
+	}
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_facts_since",
+		Arguments: args,
+	})
+	if err != nil {
+		if rejectsArrivalCursor(err.Error()) {
+			r.noArrivalCursor.Store(true)
+			return nil, seq, "", false, ErrNoArrivalCursor
+		}
+		return nil, seq, "", false, fmt.Errorf("remotedb: list_facts_since: %w", err)
+	}
+	if result.IsError {
+		text := extractText(result)
+		if rejectsArrivalCursor(text) {
+			r.noArrivalCursor.Store(true)
+			return nil, seq, "", false, ErrNoArrivalCursor
+		}
+		return nil, seq, "", false, fmt.Errorf("remotedb: list_facts_since returned error: %s", text)
+	}
+	var out struct {
+		Facts    []types.Fact `json:"facts"`
+		HasMore  bool         `json:"has_more"`
+		NextSeq  *int64       `json:"next_seq,omitempty"`
+		SeqEpoch string       `json:"seq_epoch,omitempty"`
+	}
+	if err := decodeStructured(result.StructuredContent, &out); err != nil {
+		return nil, seq, "", false, fmt.Errorf("remotedb: decode list_facts_since response: %w", err)
+	}
+	if out.NextSeq == nil {
+		// Accepted the argument but answered by timestamp: no cursor
+		// to resume from.
+		r.noArrivalCursor.Store(true)
+		return nil, seq, "", false, ErrNoArrivalCursor
+	}
+	return out.Facts, *out.NextSeq, out.SeqEpoch, out.HasMore, nil
+}
+
+// rejectsArrivalCursor reports whether a list_facts_since failure is an
+// older server refusing the after_seq argument.
+func rejectsArrivalCursor(msg string) bool {
+	return strings.Contains(msg, "after_seq") && strings.Contains(msg, "additional properties")
 }
 
 // InsertFact mirrors db.MemoryDB.InsertFact, preserving the fact's id

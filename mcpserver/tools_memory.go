@@ -238,7 +238,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			syncBeforeRead(scope)
-			out, err := ListFactsSince(l, scope, input.Since, input.Limit)
+			out, err := ListFactsSince(l, scope, input.Since, input.AfterSeq, input.Limit)
 			if err != nil {
 				return nil, nil, err
 			}

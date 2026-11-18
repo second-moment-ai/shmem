@@ -7,6 +7,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -991,17 +992,24 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// ListFactsSince returns facts whose timestamp is strictly after the
-// given cutoff. Hosted-mode clients call this on the sync-pull hot
-// path; the structured response (ListFactsSinceOutput) round-trips
-// through the MCP tool result's StructuredContent so clients get
-// typed Fact values without parsing free-form text.
+// ListFactsSince returns facts for a hosted-mode client's sync pull.
+// The structured response (ListFactsSinceOutput) round-trips through
+// the MCP tool result's StructuredContent so clients get typed Fact
+// values without parsing free-form text.
+//
+// With afterSeq nil it pages by fact timestamp: facts stamped in a
+// later second than since, NextSince echoing the last one's timestamp.
+// With afterSeq set it pages by arrival (FactStore.FactsArrivedAfter):
+// facts this server received after that cursor, in arrival order, with
+// since only a floor on their timestamps, and NextSeq the cursor for
+// the next call. Fact timestamps are set by the writing machine's
+// clock, so only the arrival cursor is safe against clock skew and
+// against facts that share a timestamp.
 //
 // limit caps the batch size — server-side hardcap is 5000, default
 // 1000. The HasMore flag signals there are more facts after the last
-// one returned; NextSince echoes the last-returned timestamp so
-// pagination cursors are obvious to clients.
-func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (ListFactsSinceOutput, error) {
+// one returned.
+func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64, limit int) (ListFactsSinceOutput, error) {
 	var out ListFactsSinceOutput
 	if strings.TrimSpace(since) == "" {
 		return out, fmt.Errorf("since timestamp required")
@@ -1033,6 +1041,25 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 	// hosted-mode sync want their whole dataset, not just whatever
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
+	if afterSeq != nil {
+		// A store without an arrival record answers by timestamp, with
+		// no next_seq, which the client takes as "page by timestamp".
+		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter, scope.Meta)
+		if err == nil {
+			epoch, eerr := memDB.Store.ArrivalEpoch()
+			if eerr != nil {
+				return out, eerr
+			}
+			if facts == nil {
+				facts = []types.Fact{}
+			}
+			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
+			return out, nil
+		}
+		if !errors.Is(err, store.ErrNoArrivals) {
+			return out, err
+		}
+	}
 	// Request exactly `limit` and keep the store's full page: it
 	// tie-extends past the limit to include every fact sharing the
 	// boundary timestamp, so truncating here would cut into that group
@@ -1058,7 +1085,9 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 // retracts from all of their shared projects; a cross-user caller only
 // from the one project their grant reaches. Retractions are planned
 // before the delete (it removes the memberships they are read from)
-// and published after it, only for ids actually removed.
+// and published after it, only for ids actually removed. The owner's
+// delete also writes delete events into their root, so their other
+// machines drop their copies on their next pull (publishOwnDeletes).
 func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
 	if len(factIDs) == 0 {
 		return "", fmt.Errorf("no fact IDs provided")
@@ -1136,6 +1165,9 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		retracted, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
+		}
+		if oerr := publishOwnDeletes(memDB, scope, ids, done); delErr == nil && oerr != nil {
+			delErr = fmt.Errorf("facts deleted, but %w — your other machines keep their copies", oerr)
 		}
 
 		if deleted > 0 || len(retracted) > 0 {
@@ -1806,22 +1838,29 @@ type AskInput struct {
 // surface area is structured for client code, not natural-language
 // callers.
 type ListFactsSinceInput struct {
-	Since   string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
-	Project string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	Since    string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this (with after_seq, only a floor on fact timestamps)"`
+	AfterSeq *int64 `json:"after_seq,omitempty" jsonschema:"Arrival cursor from a previous next_seq (0 to start); pages by when the server received facts instead of by their timestamps"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
+	Project  string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
 	// Metadata has the same shape and semantics as RecallInput.Metadata.
 	Metadata map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Applied before limit, so pages and next_since cover matching facts only. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // ListFactsSinceOutput is the StructuredContent shape returned by
 // list_facts_since. Clients unmarshal CallToolResult.StructuredContent
-// into this type. The Facts slice is ordered by timestamp ascending so
-// the client can advance its last_sync cursor with Facts[len-1].Timestamp
-// for the next pull.
+// into this type. The Facts slice is in cursor order: by timestamp
+// ascending, or by arrival when the request passed after_seq.
 type ListFactsSinceOutput struct {
 	Facts     []types.Fact `json:"facts"`
 	HasMore   bool         `json:"has_more"`
 	NextSince string       `json:"next_since,omitempty"`
+	// NextSeq is the arrival cursor to pass as after_seq next; set only
+	// when the request paged by arrival.
+	NextSeq *int64 `json:"next_seq,omitempty"`
+	// SeqEpoch identifies the arrival sequence NextSeq belongs to. It
+	// changes only when the server's store is replaced, and a client
+	// whose saved cursor has another epoch starts its walk over.
+	SeqEpoch string `json:"seq_epoch,omitempty"`
 }
 
 // Server instructions. Both servers reach the same account's memory, so

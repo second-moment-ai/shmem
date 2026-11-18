@@ -307,7 +307,8 @@ func createLocalProject(name, description string) (*mcp.CallToolResult, any, err
 // deleteProjectSrv is delete_project: every fact in the project is
 // deleted from the caller's root, then the project's config dir. A
 // deleted fact that also sits in another shared project is retracted
-// from it, so that project's subscribers drop their copies.
+// from it, so that project's subscribers drop their copies, and the
+// caller's other machines get delete events for every deleted fact.
 // The project itself gets no event: removing its config dir removes
 // its grants, and subscribers drop a space they can no longer list.
 func deleteProjectSrv(scope RequestScope, name string) (string, error) {
@@ -352,6 +353,9 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 		retracted, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
+		}
+		if oerr := publishOwnDeletes(memDB, scope, ids, done); delErr == nil && oerr != nil {
+			delErr = fmt.Errorf("facts deleted, but %w — your other machines keep their copies", oerr)
 		}
 		if deleted > 0 || len(retracted) > 0 {
 			if err := memDB.Save(); err != nil {
