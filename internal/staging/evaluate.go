@@ -25,7 +25,7 @@ Requirements:
 - "form" says how the moment is shared, preferring the first that works:
   - "raw": the facts are shared VERBATIM. Use this whenever nothing in them breaks a NEVER rule, even if they are long or include tool output.
   - "redact": some parts can't go, but the rest can. The facts are shared as one new note with just those parts replaced: a name or figure by a placeholder like [client], [amount], [person]; a whole sentence or paragraph (a proposed fix, an offer to do more, a tool-output dump) by [omitted]. Prefer this over "narrate" whenever a span mixes shareable content with NEVER content in separate sentences or paragraphs. List what to hide in "redact", e.g. ["the client's name", "the agent's proposed fix"].
-  - "narrate": the NEVER content is woven through nearly every sentence, so too little would be left after redacting. A new turn-by-turn record of what happened is written instead, leaving the NEVER content out.
+  - "narrate": the NEVER content is woven through nearly every sentence, so too little would be left after redacting. A new step-by-step record of what happened is written instead, leaving the NEVER content out.
 - If a moment matches a NEVER rule and cannot be usefully shared even as a narrated record, do not nominate it at all.
 - The summary is one sentence a busy teammate reads to decide interest.
 - "rule" must be the exact rule title that matched.

@@ -30,7 +30,7 @@ type formLLM struct {
 
 func newFormLLM(nomination string, redact func(string) string, checks ...string) formLLM {
 	return formLLM{nomination: nomination, redact: redact,
-		narrated: "TITLE: Narrated account\n\nThe author asked for a fix and the agent made it.",
+		narrated: "TITLE: Narrated account\n\nUser asked for a fix.\nAgent made it.",
 		mu:       &sync.Mutex{}, checks: &checks, calls: &[]string{}}
 }
 

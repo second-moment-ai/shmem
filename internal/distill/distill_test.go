@@ -9,13 +9,14 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// fakeLLM answers every Generate with out and records the prompts.
+// fakeLLM answers each Generate with the next of outs (the last one
+// repeats) and records the prompts.
 type fakeLLM struct {
-	out     string
+	outs    []string
 	prompts *[]string
 }
 
-func newFake(out string) fakeLLM { return fakeLLM{out: out, prompts: &[]string{}} }
+func newFake(outs ...string) fakeLLM { return fakeLLM{outs: outs, prompts: &[]string{}} }
 
 func (f fakeLLM) GenerateSummary([]string) (string, error)       { return "", nil }
 func (f fakeLLM) FindClosest(string, []string) (int, error)      { return 0, nil }
@@ -24,7 +25,7 @@ func (f fakeLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, n
 func (f fakeLLM) CanGenerate() bool                              { return true }
 func (f fakeLLM) Generate(prompt string) (string, error) {
 	*f.prompts = append(*f.prompts, prompt)
-	return f.out, nil
+	return f.outs[min(len(*f.prompts), len(f.outs))-1], nil
 }
 
 func sessionFacts() []types.Fact {
@@ -47,8 +48,9 @@ func TestDistillAsksForReportedTurns(t *testing.T) {
 	}
 	p := (*l.prompts)[0]
 	for _, want := range []string{
-		"reported speech", "one line per turn", `labeled "User"`, `labeled "Agent"`,
-		"Never start two lines in a row with the same label", "Never put quotation marks", "code identifiers",
+		"reported speech", "one line per step", `labeled "User"`, `labeled "Agent"`,
+		"A User line always starts a new turn", "An Agent turn may take several lines",
+		"only as the action in a step", "routine reads", "Never put quotation marks", "code identifiers",
 		"(user)", "(llm)", "Focus only on material related to: the importer",
 		"STRICT OMISSIONS", "- customer names", "TITLE:",
 	} {
@@ -56,7 +58,7 @@ func TestDistillAsksForReportedTurns(t *testing.T) {
 			t.Errorf("prompt lacks %q", want)
 		}
 	}
-	for _, gone := range []string{"## Outcome", "## Decisions", "## Dead-ends", "## Follow-ups"} {
+	for _, gone := range []string{"## Outcome", "## Decisions", "## Dead-ends", "## Follow-ups", "same label"} {
 		if strings.Contains(p, gone) {
 			t.Errorf("prompt still asks for the %q section", gone)
 		}
@@ -205,5 +207,43 @@ func TestVerifyRedactionOmittedAfterClosers(t *testing.T) {
 	// A closing bracket alone doesn't end a sentence.
 	if err := verifyRedaction("It failed (on Windows) A fix is easy. It passes now.", "It failed (on Windows) [omitted] It passes now."); err == nil {
 		t.Error("a bracket with no sentence punctuation counted as a boundary")
+	}
+}
+
+func TestCheckTranscript(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{"User asked why.\nAgent ran the tests: 3 fail.\nAgent found the cause.\nUser decided to ship.", true},
+		{"Agent ran make test.\n\nAgent fixed it.", true},
+		{"User asked why.\nUser also asked when.", false},
+		{"The session started with a flake.", false},
+		{"User asked why.\n- Agent ran tests.", false},
+		{"Agent: ran the tests.", false},
+		{"", false},
+	} {
+		if err := checkTranscript(tc.body); (err == nil) != tc.ok {
+			t.Errorf("checkTranscript(%q) = %v, want ok=%v", tc.body, err, tc.ok)
+		}
+	}
+}
+
+// A draft in the wrong shape is asked for once more, told what was
+// wrong; a second miss fails like a failed call.
+func TestDistillRetriesShapeOnce(t *testing.T) {
+	good := "TITLE: Fixed\n\nUser asked for a fix.\nAgent fixed it."
+	l := newFake("TITLE: Fixed\n\nThe session fixed it.", good)
+	title, body, err := Distill(l, sessionFacts(), "", nil)
+	if err != nil || title != "Fixed" || body != "User asked for a fix.\nAgent fixed it." {
+		t.Fatalf("Distill = %q, %q, %v", title, body, err)
+	}
+	if len(*l.prompts) != 2 || !strings.Contains((*l.prompts)[1], "broke the format") {
+		t.Errorf("want one retry that names the problem, got %d prompts", len(*l.prompts))
+	}
+
+	bad := newFake("TITLE: Fixed\n\nUser asked.\nUser asked again.")
+	if _, _, err := Distill(bad, sessionFacts(), "", nil); err == nil || len(*bad.prompts) != 2 {
+		t.Errorf("err = %v after %d calls; want an error after one retry", err, len(*bad.prompts))
 	}
 }

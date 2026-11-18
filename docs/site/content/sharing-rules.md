@@ -47,9 +47,10 @@ that works:
    left out, keeping at least 30% of the text (or 2,000 characters);
    otherwise it falls back to a narrated record.
 3. **Narrated**: when too little would be left, one new fact recording
-   what happened as one line per turn in reported speech, labeled
-   `User` or `Agent` (`User asked…`, `Agent tried…`, `User decided…`),
-   with the protected content left out.
+   what happened as one line per step in reported speech, labeled
+   `User` or `Agent` (`User asked…`, `Agent ran…`, `User decided…`),
+   with the protected content left out. Tool calls appear only as the
+   action in an Agent step; routine reads and listings are left out.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to

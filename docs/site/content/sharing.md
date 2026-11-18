@@ -57,7 +57,7 @@ from the act of sharing into it.
 | Verb | What it does |
 |---|---|
 | `shmem share <ids> [--to <target>]` | Adds memberships placing the facts in the target. A span of ids shares together and is remembered as a span. |
-| `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact, a turn-by-turn record of what happened in reported speech (`User asked…`, `Agent tried…`; provenance stays private), and shares that. |
+| `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact, a step-by-step record of what happened in reported speech (`User asked…`, `Agent ran…`; provenance stays private), and shares that. |
 | `shmem share <id> --edit` | Opens $EDITOR; the saved revision is minted as a new fact and that is what ships. |
 | `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. |
 | `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
