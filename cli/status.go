@@ -3,15 +3,18 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -23,6 +26,16 @@ import (
 )
 
 func newStatusCmd() *cobra.Command {
+	return statusCmd(false)
+}
+
+// newPlainStatusCmd is the top-level `shmem status`: where things stand,
+// in plain words, with `shmem admin status`'s diagnostic view under -v.
+func newPlainStatusCmd() *cobra.Command {
+	return statusCmd(true)
+}
+
+func statusCmd(plain bool) *cobra.Command {
 	var jsonOut bool
 	var noProbe bool
 	cmd := &cobra.Command{
@@ -39,8 +52,19 @@ model is the failure that breaks reads while leaving writes working.
 			if jsonOut {
 				return emitStatusJSON(cmd.Root().Version, !noProbe)
 			}
+			if plain && !globalFlags.Verbose {
+				return runPlainStatus(cmd.Root().Version, !noProbe)
+			}
 			return runStatus(cmd.Root().Version, !noProbe)
 		},
+	}
+	if plain {
+		cmd.Long = `Says where things stand: whether agents are connected, how much memory
+this machine holds, what answers questions, and where it stands with a
+shmem account.
+
+  -v           the full diagnostic view (shmem admin status)
+  --no-probe   skip the network checks (offline, or when you want it fast)`
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit a machine-readable JSON probe (used by the install manifest's Step 0)")
 	cmd.Flags().BoolVar(&noProbe, "no-probe", false, "Skip the live provider/model verification (no network calls)")
@@ -174,6 +198,9 @@ func runStatus(version string, probe bool) error {
 	// which then runs keyword-only, so status is the one place it shows.
 	fmt.Printf("Embeds:  %s\n", embedStatusLine(memDB.Store, stats.FactCount, probe))
 
+	// Where this machine stands with an account, from local state.
+	printAccountLines(os.Stdout, account.Load(), time.Now())
+
 	// Binary staleness. Agent-driven machines have sat five releases
 	// behind without anyone noticing (#389); status is the diagnostic
 	// surface, so it must say where the binary stands.
@@ -225,6 +252,164 @@ func runStatus(version string, probe bool) error {
 	}
 
 	return nil
+}
+
+// runPlainStatus is `shmem status`: setup, memory, the answering model
+// and the account, in plain words. Paths, project tags and per-source
+// counts are in runStatus (shmem admin status, or shmem status -v).
+func runPlainStatus(version string, probe bool) error {
+	cwd, _ := os.Getwd()
+	hooksOk := checkHooks(cwd)
+	mcpOk := checkMCP(cwd)
+
+	// The model is probed first: a dead one demotes the Setup verdict.
+	var health modelHealth
+	var qaLine []string
+	noLLM := false
+	switch {
+	case llm.QAProviderAvailable():
+		qaProvider, qaModel := resolveQAProviderModel()
+		label := qaProvider
+		if qaModel != "" {
+			label += " (" + qaModel + ")"
+		}
+		if probe {
+			health = checkModelHealth(llm.RoleQA, qaProvider, qaModel)
+			if health.Status != "ok" && health.Status != "skipped" {
+				label += " · " + health.Summary
+			}
+		} else if st := checkQAProvider(qaProvider); strings.HasPrefix(st, "NO") {
+			label += " · " + st
+		}
+		qaLine = append(qaLine, label)
+		if llm.QAIsLocal() {
+			qaLine = append(qaLine, "! "+llm.LocalQANote+".", llm.LocalQAAdvice(tildePath(config.EnvFilePath())))
+		}
+	case remotedb.HasDefaultRemote():
+		qaLine = append(qaLine, "none on this machine; your shmem account answers")
+	default:
+		noLLM = true
+		qaLine = append(qaLine, "none found")
+	}
+
+	connected := connectedAgents(hooksOk, mcpOk)
+	var setup, setupHelp string
+	switch {
+	case health.Broken():
+		setup = "DEGRADED · memory is saved, but questions can't be answered (see QA LLM)"
+	case len(connected) > 0 && noLLM:
+		setup = "capturing from " + strings.Join(connected, ", ") + "; answers need an LLM"
+	case len(connected) > 0:
+		setup = "OK · capturing from " + strings.Join(connected, ", ")
+	case mcpOk:
+		setup = "Claude Code has the MCP server, but no capture hooks"
+		setupHelp = "Run 'shmem install' to add them."
+	default:
+		setup = "no agent connected"
+		setupHelp = "Install Claude Code, Codex, Gemini CLI or OpenCode, then run 'shmem install'."
+	}
+	fmt.Printf("%-9s%s\n", "Setup:", setup)
+
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		fmt.Printf("%-9s%s\n", "Memory:", fmt.Sprintf("can't be read (%v)", err))
+		return nil
+	}
+	defer memDB.Close()
+	n, err := memDB.Len()
+	if err != nil {
+		fmt.Printf("%-9s%s\n", "Memory:", fmt.Sprintf("can't be read (%v)", err))
+		return nil
+	}
+	fmt.Printf("%-9s%s\n", "Memory:", memoryLine(n, earliestFactTime(memDB), time.Now()))
+
+	for i, l := range qaLine {
+		label := "QA LLM:"
+		if i > 0 {
+			label = ""
+		}
+		fmt.Printf("%-9s%s\n", label, l)
+	}
+
+	printAccountLines(os.Stdout, account.Load(), time.Now())
+
+	if u := updateStatusLine(version, probe); strings.Contains(u, "available") {
+		fmt.Printf("%-9s%s\n", "Update:", u)
+	}
+
+	if health.Broken() && health.Advice != "" {
+		fmt.Println()
+		fmt.Println(health.Advice)
+	}
+	if noLLM {
+		fmt.Println()
+		fmt.Println(llm.NoQAProviderHelp(tildePath(config.EnvFilePath())))
+	}
+	if setupHelp != "" {
+		fmt.Println()
+		fmt.Println(setupHelp)
+	}
+	if notice := sync.LostSpaceNotice(time.Now()); notice != "" {
+		fmt.Println()
+		fmt.Println(notice)
+	}
+	if notice := legacyDirsNotice(n); notice != "" {
+		fmt.Println()
+		fmt.Println(notice)
+	}
+	fmt.Println()
+	fmt.Println(dim("More detail: shmem status -v"))
+	return nil
+}
+
+// memoryLine is the Memory: line: how many memories this machine holds
+// and since when, e.g. "24,779 memories · since Mar 3".
+func memoryLine(n int, since, now time.Time) string {
+	switch n {
+	case 0:
+		return "none yet · saved as you work with your agents"
+	case 1:
+		return "1 memory" + sinceDate(since, now)
+	}
+	return groupThousands(n) + " memories" + sinceDate(since, now)
+}
+
+func sinceDate(t, now time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	t = t.Local()
+	if t.Year() == now.Local().Year() {
+		return " · since " + t.Format("Jan 2")
+	}
+	return " · since " + t.Format("Jan 2, 2006")
+}
+
+// groupThousands renders n with comma separators: 24779 → "24,779".
+func groupThousands(n int) string {
+	s := strconv.Itoa(n)
+	if n < 0 {
+		return "-" + groupThousands(-n)
+	}
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// earliestFactTime is when the oldest memory was made, zero if none.
+func earliestFactTime(memDB *db.MemoryDB) time.Time {
+	_, times, err := memDB.Store.AllTimestamps()
+	if err != nil {
+		return time.Time{}
+	}
+	var first time.Time
+	for _, t := range times {
+		if !t.IsZero() && (first.IsZero() || t.Before(first)) {
+			first = t
+		}
+	}
+	return first
 }
 
 // connectedAgents names the agents whose config carries shmem's capture
@@ -585,4 +770,16 @@ func updateStatusLine(currentVersion string, probe bool) string {
 		return fmt.Sprintf("%s installed, %s available — run 'shmem upgrade'", display, latest)
 	}
 	return fmt.Sprintf("%s (latest)", display)
+}
+
+// printAccountLines prints the Account: line, its details indented
+// under it.
+func printAccountLines(w io.Writer, st account.Status, now time.Time) {
+	for i, l := range st.Lines(now) {
+		label := "Account:"
+		if i > 0 {
+			label = ""
+		}
+		fmt.Fprintf(w, "%-9s%s\n", label, l)
+	}
 }

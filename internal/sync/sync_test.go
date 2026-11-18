@@ -257,6 +257,9 @@ func TestPullThenRead_ImportsRemoteFacts(t *testing.T) {
 	if s.state.PullSeq != nil {
 		t.Errorf("PullSeq = %d against a server without arrival paging, want unset", *s.state.PullSeq)
 	}
+	if time.Since(s.state.PulledAt) > time.Minute {
+		t.Errorf("PulledAt = %v, want the time the pull finished", s.state.PulledAt)
+	}
 
 	// Second pull is a no-op: dedup_key matches, fact already local.
 	prev := s.state.LastSync

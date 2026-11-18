@@ -292,8 +292,7 @@ func (s *SyncedMemoryDB) enqueue(fact types.Fact) {
 func (s *SyncedMemoryDB) pushAfterWrite() {
 	if s.remote == nil {
 		if s.refused != nil {
-			warn.Warnf("sync",
-				"the remote is not accepting this machine's credentials, so writes are queued locally and not syncing — run `shmem login` to sign in again")
+			remotes.WarnSignedOut(s.state.RemoteURL, false)
 		}
 		return
 	}
@@ -566,6 +565,11 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		}
 	}
 
+	s.mu.Lock()
+	s.state.PulledAt = time.Now()
+	_ = s.state.Save()
+	s.mu.Unlock()
+
 	// Memberships sync on their own timeline: a share of an old fact
 	// is a new membership row that the fact-time pull above never sees.
 	s.pullOwnMemberships(ctx)
@@ -808,6 +812,10 @@ type State struct {
 	// not download everything again. Cleared once a walk reaches the
 	// end of the server's facts.
 	PullFloor time.Time `json:"pull_floor,omitzero"`
+	// PulledAt is when a pull from this remote last finished, by this
+	// machine's clock. LastSync is a cursor in fact time; this is what
+	// "synced 2 min ago" reports.
+	PulledAt time.Time `json:"pulled_at,omitempty"`
 
 	// Account caches the account identity the remote authenticates this
 	// client as (learned via whoami). URL-keyed like the cursor: a
@@ -915,6 +923,7 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 	st.PullSeq = on.PullSeq
 	st.PullEpoch = on.PullEpoch
 	st.PullFloor = on.PullFloor
+	st.PulledAt = on.PulledAt
 	st.Account = on.Account
 	st.MembershipCursor = on.MembershipCursor
 	st.LastSharedSweep = on.LastSharedSweep
@@ -933,6 +942,7 @@ type disk struct {
 	PullEpoch            string               `json:"pull_epoch,omitempty"`
 	PullFloor            time.Time            `json:"pull_floor,omitzero"`
 	RemoteURL            string               `json:"remote_url,omitempty"`
+	PulledAt             time.Time            `json:"pulled_at,omitempty"`
 	Account              string               `json:"account,omitempty"`
 	MembershipCursor     time.Time            `json:"membership_cursor,omitempty"`
 	LastSharedSweep      time.Time            `json:"last_shared_sweep,omitempty"`
@@ -954,6 +964,7 @@ func (s *State) Save() error {
 		PullEpoch:            s.PullEpoch,
 		PullFloor:            s.PullFloor,
 		RemoteURL:            s.RemoteURL,
+		PulledAt:             s.PulledAt,
 		Account:              s.Account,
 		MembershipCursor:     s.MembershipCursor,
 		LastSharedSweep:      s.LastSharedSweep,

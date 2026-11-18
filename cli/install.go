@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -18,9 +19,10 @@ import (
 
 // newInstallCmd is the one setup command, for humans and agents alike:
 // create the memory store, wire every agent it detects, import their past
-// sessions, and find an LLM to answer with. It never prompts — the same
-// run works in a terminal, under `curl | sh`, or from an agent following
-// llms.txt — and it is idempotent, so re-running it is how a user picks up
+// sessions, and find an LLM to answer with. It asks at most one question,
+// only on a terminal (signing in, for someone who already uses shmem in
+// the Claude app), so the same run works in a terminal, under
+// `curl | sh`, or from an agent following llms.txt; and it is idempotent, so re-running it is how a user picks up
 // a newly installed agent or a newly added API key.
 func newInstallCmd() *cobra.Command {
 	var (
@@ -49,7 +51,14 @@ func newInstallCmd() *cobra.Command {
     with a server, a local Ollama with a model pulled (with a warning
     that local answers are slower and weaker)
 
-It never prompts and is safe to re-run. Claude Code's config directory
+It is safe to re-run, and asks only one thing: when you already use
+shmem in the Claude app and this machine isn't signed in, it offers to
+sign it in to the same account (on a terminal and without --yes;
+otherwise it says how).
+On a signed-in machine it turns Claude Code's claude.ai shmem connector
+off, since local shmem covers the same account; otherwise it turns off
+only the connector's write tools, since shmem's hooks already save
+Claude Code sessions. Claude Code's config directory
 honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
 GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 
@@ -58,11 +67,10 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
   shmem install --provider anthropic  # skip LLM detection`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
-			_ = yes
 			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
 				return fmt.Errorf("unknown provider %q. Choose one of: auto, %s", provider, strings.Join(llm.KnownProviders(), ", "))
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport})
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes})
 		},
 	}
 
@@ -71,8 +79,7 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().StringVar(&hostFlag, "for", "",
 		"Wire only this agent: "+strings.Join(autoInstallableHosts, " | ")+
 			" (cursor, cowork, nanoclaw and openclaw need manual wiring — see the install docs)")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Accepted for compatibility; install never prompts")
-	_ = cmd.Flags().MarkHidden("yes")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Never ask; print the sign-in suggestion instead")
 	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
 	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
 	return cmd
@@ -165,6 +172,16 @@ type StatusJSON struct {
 	QAModel       string `json:"qa_model,omitempty"`
 	QAModelStatus string `json:"qa_model_status,omitempty"`
 	QAModelDetail string `json:"qa_model_detail,omitempty"`
+
+	// Account is where this machine stands with a shmem account, from
+	// local state: "signed_in", "signed_out" or "not_signed_in".
+	// AccountServer and AccountName are set once signed in, and
+	// ClaudeApp when a shmem connector is listed in Claude Code (the
+	// person has an account, whether or not this machine is in it).
+	Account       string `json:"account"`
+	AccountServer string `json:"account_server,omitempty"`
+	AccountName   string `json:"account_name,omitempty"`
+	ClaudeApp     bool   `json:"claude_app,omitempty"`
 }
 
 // emitStatusJSON gathers the lightweight install-state probe used by
@@ -203,6 +220,9 @@ func emitStatusJSON(version string, probe bool) error {
 	}
 
 	st.ConfiguredHosts = detectConfiguredHosts()
+
+	acct := account.Load()
+	st.Account, st.AccountServer, st.AccountName, st.ClaudeApp = acct.Kind.String(), acct.Server, acct.Account, acct.ClaudeApp
 
 	// Fact count is the cheap probe shmem status uses — open the unified
 	// DB read-only and ask. Failures here aren't fatal for the probe;

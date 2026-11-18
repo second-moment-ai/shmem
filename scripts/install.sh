@@ -237,13 +237,20 @@ note "    https://shmem.secondmoment.ai/docs/self-hosted-terms"
 note ""
 
 # --- Set up ---
-# `shmem install` is the rest of setup, and it never prompts, so it runs
-# here: one command for a person and for an agent following llms.txt. Its
-# stdin is the script itself under `curl | sh`, so give it /dev/null.
-# It runs from $TARGET_DIR even when that isn't on PATH yet; hooks it
-# writes then use the absolute path.
+# `shmem install` is the rest of setup, so it runs here: one command for
+# a person and for an agent following llms.txt. Its one question (sign
+# in, for someone who already uses shmem in the Claude app) needs a
+# terminal, and under `curl | sh` stdin is the script itself, so it
+# reads the controlling terminal when there is one. Opening /dev/tty
+# fails at once without one (CI, most agents), and then stdin is
+# /dev/null and install doesn't ask. It runs from $TARGET_DIR even when
+# that isn't on PATH yet; hooks it writes then use the absolute path.
 if [ -z "${SHMEM_NO_SETUP:-}" ]; then
-  if ! "$TARGET_DIR/shmem" install </dev/null; then
+  setup_in=/dev/null
+  if (: </dev/tty >/dev/tty) 2>/dev/null; then
+    setup_in=/dev/tty
+  fi
+  if ! "$TARGET_DIR/shmem" install <"$setup_in"; then
     note ""
     note "shmem is installed, but setup didn't finish (see the error above)."
     note "Fix that, then run \`shmem install\` again; it's safe to re-run."
