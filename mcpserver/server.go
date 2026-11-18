@@ -360,6 +360,25 @@ func GetDBPathScoped(scope RequestScope) (string, error) {
 // param) wins; otherwise falls back to the env-resolved tag (marker
 // walk-up → SHMEM_DEFAULT_PROJECT → SHMEM_PROJECT, which is the
 // canonical config mechanism for MCP server instances).
+// captureFilters is the .shmemignore matcher for a write in scope: the
+// writing account's own per-tag and global rules, then the built-in
+// credential rules. It reads the account's root, not the process's, so
+// on a multi-account server each account's rules apply to its own
+// writes. Rules that fail to load fall back to the built-in set alone,
+// so a broken file never means an unfiltered write.
+func captureFilters(scope RequestScope, projectTag string) *ignore.Matcher {
+	tag := projectTag
+	if scope.CrossUser {
+		tag = "" // the target project's name belongs to its owner
+	}
+	m, err := ignore.LoadForProjectTagIn(accountRoot(scope), tag)
+	if err != nil {
+		log.Printf("shmem: .shmemignore unavailable, applying built-in rules only: %v", err)
+		return ignore.Builtin()
+	}
+	return m
+}
+
 func ResolveProjectTagScoped(scope RequestScope) string {
 	if scope.Project != "" {
 		return scope.Project
@@ -697,18 +716,16 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 
 	projectTag := ResolveProjectTagScoped(scope)
 
-	// Apply .shmemignore filtering — per-project tag rules
-	// (~/.shmem/projects/<tag>/.shmemignore) merged with global rules.
-	if matcher, mErr := ignore.LoadForProjectTag(projectTag); mErr == nil {
-		filtered, fErr := matcher.Apply(content)
-		if fErr != nil {
-			return "Fact rejected by .shmemignore rule.", nil
-		}
-		if strings.TrimSpace(filtered) == "" {
-			return "Fact empty after .shmemignore filtering.", nil
-		}
-		content = filtered
+	// Apply the writing account's .shmemignore rules plus the built-in
+	// credential rules.
+	filtered, fErr := captureFilters(scope, projectTag).Apply(content)
+	if fErr != nil {
+		return "Fact rejected by .shmemignore rule.", nil
 	}
+	if strings.TrimSpace(filtered) == "" {
+		return "Fact empty after .shmemignore filtering.", nil
+	}
+	content = filtered
 
 	var result string
 	var queued bool
@@ -836,7 +853,15 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 	}
 
 	projectTag := ResolveProjectTagScoped(scope)
-	matcher, _ := ignore.LoadForProjectTag(projectTag)
+	matchers := map[string]*ignore.Matcher{}
+	filtersFor := func(project string) *ignore.Matcher {
+		m, ok := matchers[project]
+		if !ok {
+			m = captureFilters(scope, project)
+			matchers[project] = m
+		}
+		return m
+	}
 
 	var queued bool
 	err := withWriteLockScoped(scope, func() error {
@@ -861,14 +886,12 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 				out.Skipped++
 				continue
 			}
-			if matcher != nil {
-				filtered, fErr := matcher.Apply(content)
-				if fErr != nil || strings.TrimSpace(filtered) == "" {
-					out.Skipped++
-					continue
-				}
-				content = filtered
+			filtered, fErr := filtersFor(firstNonEmpty(in.Project, projectTag)).Apply(content)
+			if fErr != nil || strings.TrimSpace(filtered) == "" {
+				out.Skipped++
+				continue
 			}
+			content = filtered
 
 			// Idempotency: existing dedup_key wins. The whole point
 			// of the migration retry story rides on this branch.
@@ -1006,15 +1029,18 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 	// hosted-mode sync want their whole dataset, not just whatever
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
-	// Over-fetch by one to detect has_more cheaply.
-	facts, err := memDB.Store.FactsSince(cutoff, limit+1, projectFilter)
+	// Request exactly `limit` and keep the store's full page: it
+	// tie-extends past the limit to include every fact sharing the
+	// boundary timestamp, so truncating here would cut into that group
+	// and drop facts whose timestamp equals next_since (the next call's
+	// strict > excludes them forever). has_more is conservative: a full
+	// page means there may be more, and the worst case is one extra
+	// empty call, never a lost fact.
+	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
 	if err != nil {
 		return out, err
 	}
-	if len(facts) > limit {
-		out.HasMore = true
-		facts = facts[:limit]
-	}
+	out.HasMore = len(facts) >= limit
 	out.Facts = facts
 	if len(facts) > 0 {
 		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
@@ -1736,6 +1762,8 @@ type ListFactsSinceInput struct {
 	Since   string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
 	Project string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	// Metadata has the same shape and semantics as RecallInput.Metadata.
+	Metadata map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Applied before limit, so pages and next_since cover matching facts only. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // ListFactsSinceOutput is the StructuredContent shape returned by
@@ -1768,10 +1796,10 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	}
 	// Local stdio: hooks capture automatically, so steer add_memory to
 	// explicit "remember this". Hosted: no hook exists, so point the agent
-	// at session_digest for milestone capture instead.
+	// at session_digest (see hostedInstructions) instead.
 	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
 	if hosted {
-		instructions = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). This session has no automatic capture, so at natural milestones call session_digest with the durable facts worth remembering (decisions, findings, outcomes, preferences, constraints, and what was tried and why); use add_memory for one-off writes."
+		instructions = hostedInstructions
 	}
 	server := mcp.NewServer(
 		&mcp.Implementation{
@@ -1798,6 +1826,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+		registerIgnoreRulesTools(server)
 	} else {
 		registerSetTelemetry(server)
 	}
@@ -1854,10 +1883,10 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		// that did exactly this SSE→JSON conversion; flipping the
 		// flag here makes the proxy unnecessary. Backward-compatible:
 		// the MCP spec mandates clients accept either content type.
-		handler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+		handler = legacyDiscover(mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
 			JSONResponse:               true,
 			DisableLocalhostProtection: authed,
-		})
+		}))
 	case "sse":
 		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: authed})
 	default:

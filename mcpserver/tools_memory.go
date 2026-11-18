@@ -21,12 +21,12 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 	// session is captured by hooks, so add_memory is for explicit one-off
 	// "remember this" writes; a hosted server has no hook, so it must not
 	// claim automatic capture (that would tell the agent nothing needs
-	// saving) — instead milestone capture points at session_digest and
+	// saving) — instead session capture points at session_digest and
 	// add_memory stays for single explicit facts.
 	addMemoryAtomicSuffix := "\n\nFacts are atomic: store one self-contained statement per call, with the names and keywords it should be found by. Retrieval is keyword-based, so an entity buried mid-paragraph in a multi-fact blob becomes unfindable. Never concatenate several facts into one write — split them into separate calls, or use add_memory_batch.\n\nArgs:\n    content: One atomic fact — a single self-contained statement\n    source: Origin — one of \"user\", \"llm\", \"tool\" (default: \"user\")"
 	addMemoryDesc := "Use to preserve information across sessions — decisions, preferences, important context. Usually saved automatically by hooks; call directly only when the user explicitly asks to remember something." + addMemoryAtomicSuffix
 	if hosted {
-		addMemoryDesc = "Use to preserve a single fact across sessions — a decision, preference, or piece of context — when the user explicitly asks to remember something. This session has no automatic hook capture; for milestone or end-of-session capture use session_digest rather than many add_memory calls." + addMemoryAtomicSuffix
+		addMemoryDesc = "Use to preserve a single fact across sessions — a decision, preference, or piece of context — when the user explicitly asks to remember something. This session has no automatic hook capture; to record decisions and deliverables as they settle, use session_digest rather than many add_memory calls." + addMemoryAtomicSuffix
 	}
 
 	// recall_memory
@@ -224,11 +224,16 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		&mcp.Tool{
 			Name:        "list_facts_since",
 			Annotations: annReadOnly,
-			Description: "Internal sync endpoint: returns facts written after a given timestamp. Used by hosted-mode shmem clients to pull other-machine writes. Agents should not call this directly; use ask_memory / recall_memory instead.",
+			Description: "Feed endpoint for client code: returns facts written after a given timestamp, oldest first, paged by limit and next_since. Hosted-mode shmem clients pull other-machine writes with it. Optional project and metadata filters (same metadata shape as recall_memory) narrow the feed. Agents answering a question should use ask_memory / recall_memory instead.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input ListFactsSinceInput) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			scope.Project = input.Project
+			meta, err := ParseMetaFilter(input.Metadata)
+			if err != nil {
+				return nil, nil, err
+			}
+			scope.Meta = meta
 			if err := checkPermission(&scope, permissions.PermRead); err != nil {
 				return nil, nil, err
 			}

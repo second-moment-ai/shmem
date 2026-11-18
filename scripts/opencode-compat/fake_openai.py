@@ -2,7 +2,11 @@
 
 Every chat completion, streamed or not, answers with REPLY (argv[2]), so the
 check needs no API key and its outcome doesn't depend on a model. It serves
-on 127.0.0.1:PORT (argv[1]) until killed.
+on 127.0.0.1:PORT (argv[1]) until killed. With a third argument, each request
+body is appended to that file as one line, so the check can see what OpenCode
+sent the model. With a fourth, a file path, the first request that offers a
+`read` tool is answered with a call to read that file, so the check can see a
+tool call captured; the reply to the tool's result is REPLY as usual.
 """
 import json
 import sys
@@ -10,6 +14,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, REPLY = int(sys.argv[1]), sys.argv[2]
+LOG = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+READ = sys.argv[4] if len(sys.argv) > 4 else None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -29,9 +35,17 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"object": "list", "data": [{"id": "fake", "object": "model", "owned_by": "test"}]})
 
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"
+        if LOG:
+            with open(LOG, "ab") as f:
+                f.write(raw.replace(b"\n", b" ") + b"\n")
+        req = json.loads(raw)
         base = {"id": "chatcmpl-fake", "created": int(time.time()), "model": req.get("model", "fake")}
         usage = {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}
+        call = read_call(req)
+        if call:
+            self._tool_call(req, base, usage, call)
+            return
         if not req.get("stream"):
             self._json({**base, "object": "chat.completion", "usage": usage, "choices": [
                 {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": REPLY}}]})
@@ -47,6 +61,39 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: " + json.dumps({**chunk, "choices": [], "usage": usage}).encode() + b"\n\n")
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
+
+    def _tool_call(self, req, base, usage, call):
+        tool_calls = [{"index": 0, "id": "call_read_1", "type": "function", "function": call}]
+        if not req.get("stream"):
+            self._json({**base, "object": "chat.completion", "usage": usage, "choices": [
+                {"index": 0, "finish_reason": "tool_calls",
+                 "message": {"role": "assistant", "content": None, "tool_calls": tool_calls}}]})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        chunk = {**base, "object": "chat.completion.chunk"}
+        for delta, finish in (({"role": "assistant", "tool_calls": tool_calls}, None), ({}, "tool_calls")):
+            event = {**chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+        self.wfile.write(b"data: " + json.dumps({**chunk, "choices": [], "usage": usage}).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+def read_call(req):
+    """The read call to make, or None: only with READ set, only when the request
+    offers a read tool, and only before any tool result is in the conversation."""
+    if not READ or any(m.get("role") == "tool" for m in req.get("messages", [])):
+        return None
+    for tool in req.get("tools", []):
+        fn = tool.get("function", {})
+        if fn.get("name") == "read":
+            props = fn.get("parameters", {}).get("properties", {})
+            key = "filePath" if "filePath" in props else "path"
+            return {"name": "read", "arguments": json.dumps({key: READ})}
+    return None
 
 
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

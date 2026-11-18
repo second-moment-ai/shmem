@@ -35,6 +35,19 @@ in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
 scan output, a line in status, an entry in the log.
 
+Before a `mode: share` rule ships anything, a second model call checks
+what would ship against the target's `never` rules. If it finds a
+problem, the nomination is redrafted once, with the objection added to
+what the draft must leave out. If the redraft is still flagged, or
+leaves nothing to share, or the check can't run, the nomination is
+**held**: it stays in `shmem share` as a draft, with a note saying what
+was flagged and, when the check thinks another rule fits better, a
+suggested target. Nothing is moved to another target on its own.
+
+A target `never` rule titled `<rule>-only` (say `team-only` on a public
+target) means "anything that rule covers"; the drafter is given that
+rule's criteria, so the omission is concrete.
+
 Deduplication is built in: a span you discarded never re-nominates;
 overlapping nominations merge; already-shared content is skipped.
 
