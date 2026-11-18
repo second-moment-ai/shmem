@@ -51,6 +51,22 @@ type RecallExperiment struct {
 	// no embedding ranking is present. "" leaves the choice to
 	// scoreCombination. Ignored on the no-keyword-index fallback path.
 	Fusion string `json:"fusion,omitempty"`
+
+	// TemporalOverride replaces the temporal hint Recall reads from the
+	// query (classifyTemporalRegex: it turns on the recency candidates and
+	// temporal expansion) with TemporalHint, "" meaning not temporal. The
+	// caller's own question classifier sets it (qa's embedding router).
+	TemporalOverride bool   `json:"temporal_override,omitempty"`
+	TemporalHint     string `json:"temporal_hint,omitempty"`
+}
+
+// temporalHint is Recall's temporal hint for query: the override when x
+// sets one, else classifyTemporalRegex.
+func (x *RecallExperiment) temporalHint(query string) string {
+	if x != nil && x.TemporalOverride {
+		return x.TemporalHint
+	}
+	return classifyTemporalRegex(query)
 }
 
 // keywordIndex returns idx, or a copy of it without the user boost when x

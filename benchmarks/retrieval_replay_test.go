@@ -52,6 +52,11 @@ package benchmarks
 //	REPLAY_NO_USER_BOOST     1: no user boost on keyword hits.
 //	REPLAY_FUSION            rrf: reciprocal rank fusion of the index
 //	                         rankings even without an embedding index.
+//	REPLAY_CLASSIFIER        embed: the embedding question router in place
+//	                         of the regex classifier (the e2e harness's
+//	                         embed-router arm). Its model is read from the
+//	                         go-potion cache (GO_POTION_HOME); records then
+//	                         carry "classifier" and "embed_classify".
 //
 // Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
@@ -113,11 +118,17 @@ type replayRecord struct {
 	QuestionType string `json:"question_type"`
 	Now          string `json:"now"`
 
-	// RegexType is Ask's classification (Result.QuestionType).
-	RegexType      string `json:"regex_type"`
-	FactsConsulted int    `json:"facts_consulted"`
-	FactsDropped   int    `json:"facts_dropped"`
-	FactsExcerpted int    `json:"facts_excerpted"`
+	// RegexType is Ask's classification (Result.QuestionType), whichever
+	// classifier made it.
+	RegexType string `json:"regex_type"`
+	// Classifier and EmbedClassify are set under REPLAY_CLASSIFIER=embed
+	// (qa.AskTrace.Classifier and EmbedClassify; they need a trace, so
+	// they are absent under REPLAY_TRACE=off).
+	Classifier     string                 `json:"classifier,omitempty"`
+	EmbedClassify  *qa.EmbedClassifyTrace `json:"embed_classify,omitempty"`
+	FactsConsulted int                    `json:"facts_consulted"`
+	FactsDropped   int                    `json:"facts_dropped"`
+	FactsExcerpted int                    `json:"facts_excerpted"`
 	// FactIDs and ReturnedTurns are the facts that reach the reader, in
 	// prompt order.
 	FactIDs       []string `json:"fact_ids"`
@@ -166,6 +177,7 @@ type replayArm struct {
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
+	Classifier         string  `json:"classifier,omitempty"`
 }
 
 // replayExperiment reads the REPLAY_* arm variables. It returns a nil
@@ -241,6 +253,12 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_FUSION=%q: want rrf or unset", v)
 		}
 		e.Fusion, arm.Fusion, set = v, v, true
+	}
+	if v := os.Getenv("REPLAY_CLASSIFIER"); v != "" {
+		if v != "embed" {
+			t.Fatalf("REPLAY_CLASSIFIER=%q: want embed or unset", v)
+		}
+		e.Classifier, arm.Classifier, set = v, v, true
 	}
 	if v := os.Getenv("REPLAY_DROP_COMMON"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
@@ -390,6 +408,9 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 		}
 	}
 	replayAttachTrace(rec, s, opts.Trace, run.traceMode)
+	if tr := opts.Trace; tr != nil {
+		rec.Classifier, rec.EmbedClassify = tr.Classifier, tr.EmbedClassify
+	}
 
 	if rec.Flags.Excluded == "" && len(rec.EvidenceTurns) == 0 {
 		rec.Flags.NoEvidence = true

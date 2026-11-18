@@ -24,6 +24,19 @@ type Experiment struct {
 	//	"off"            no time window for any question.
 	TimeFilter string `json:"time_filter,omitempty"`
 
+	// Classifier picks the question classifier:
+	//
+	//	""       ClassifyQuestion's regex lists, as in production.
+	//	"embed"  the embedding router (embed_classify.go): the type of the
+	//	         nearest hand-written exemplar under a static POTION
+	//	         embedding, or default when it abstains. It replaces every
+	//	         regex decision, self included, and its type also sets
+	//	         Recall's temporal hint (on exactly when the type is
+	//	         temporal) in place of the db package's own regex list.
+	//	         When the model cannot be loaded, Ask warns once and uses
+	//	         the regex classifier.
+	Classifier string `json:"classifier,omitempty"`
+
 	// WindowMinFacts, when > 0 and the question has a time window, backfills
 	// a windowed recall that kept fewer than this many facts: the in-window
 	// facts come first, then the unfiltered ranking, deduplicated, up to
@@ -73,6 +86,25 @@ type Experiment struct {
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
+}
+
+// recallFor returns the db.RecallExperiment for e and a question the
+// classifier named classifier typed qt: recall's, plus, when the embedding
+// router decided the type, a temporal hint override that is on exactly
+// when qt is temporal. nil when nothing differs from production.
+func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExperiment {
+	rx := e.recall()
+	if classifier != classifierEmbed {
+		return rx
+	}
+	if rx == nil {
+		rx = &db.RecallExperiment{}
+	}
+	rx.TemporalOverride = true
+	if qt == QuestionTemporal {
+		rx.TemporalHint = embedTemporalHint
+	}
+	return rx
 }
 
 // recall returns the db.RecallExperiment for e, or nil when none of its

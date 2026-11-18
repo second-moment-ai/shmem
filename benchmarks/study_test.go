@@ -323,7 +323,7 @@ func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutc
 	res := a.Res
 	out.ClassifiedType = string(res.QuestionType)
 	out.TimeFiltered = a.TimeFiltered
-	out.Classifier = "regex"
+	out.Classifier = a.Classifier
 	out.Budget = a.Budget
 	out.RetrievalMs = res.RetrievalMs
 	out.RetrievalArm = a.Arm

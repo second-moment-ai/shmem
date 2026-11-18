@@ -426,7 +426,7 @@ func beamAsk(memDB *db.MemoryDB, qaLLM llm.LLM, question string, now time.Time) 
 	out.FactsConsulted = res.FactsConsulted
 	out.Budget = a.Budget
 	out.ClassifiedType = string(res.QuestionType)
-	out.Classifier = "regex"
+	out.Classifier = a.Classifier
 	out.TimeFiltered = a.TimeFiltered
 	out.RetrievalMs = res.RetrievalMs
 	out.RetrievalArm = a.Arm

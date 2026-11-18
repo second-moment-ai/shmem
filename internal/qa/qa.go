@@ -403,7 +403,8 @@ type AskOptions struct {
 // Ask answers a question grounded in memory.
 //
 // Pipeline:
-//  1. Classify question type (regex, no LLM)
+//  1. Classify question type (regex, no LLM; Experiment.Classifier
+//     "embed" swaps in the embedding router)
 //  2. Class-aware retrieval routing — pick the fact-budget (8 for
 //     memory-needed / 50 for memory-helpful / skip for memory-irrelevant)
 //     or fall through to the caller arg. See routeMaxFacts.
@@ -438,14 +439,14 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 	timePatterns := exp.timePatterns()
 
-	questionType := ClassifyQuestion(question)
+	questionType, embedTrace, classifier := exp.classifyQuestion(question)
 	if trace != nil {
 		*trace = AskTrace{
 			TopK:           trace.TopK,
 			Question:       question,
 			Now:            now,
 			QuestionType:   questionType,
-			Classify:       explainClassify(question),
+			Classify:       classifyTrace(question, questionType, embedTrace),
 			CallerMaxFacts: maxFacts,
 			Explicit:       explicitMaxFacts,
 			TimeFilter:     explainTimeFilterWith(timePatterns, question, now),
@@ -456,6 +457,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		if exp != nil {
 			e := *exp
 			trace.Experiment = &e
+		}
+		if exp.embedRouter() {
+			trace.Classifier = classifier
+			trace.EmbedClassify = embedTrace
 		}
 	}
 
@@ -478,7 +483,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// set; benchmark callers (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = buildDownweight(questionType)
 	timeFilter.Meta = meta
-	timeFilter.Experiment = exp.recall()
+	timeFilter.Experiment = exp.recallFor(questionType, classifier)
 	if trace != nil {
 		trace.ResolvedBudget = resolvedMaxFacts
 		trace.DownweightEnabled = timeFilter.Downweight != nil
