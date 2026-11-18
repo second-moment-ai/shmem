@@ -32,6 +32,12 @@ claude mcp add --transport http shmem \
 
 That's the whole thing — no binary, no config file, no API key of your own. Then ask your agent *"do you remember what we worked on yesterday?"* and it answers from your stored history. Any MCP-capable agent works; for non–Claude Code clients, point the HTTP MCP config at the same URL and `Authorization` header.
 
+### Claude.ai and Cowork
+
+Add shmem as a custom connector with the URL `https://shmem.secondmoment.ai/mcp`, and sign in when asked.
+
+There are no hooks here, so the agent records your session itself with `session_digest`, usually once in each turn that settles a decision. Cowork asks you to approve each call. Choose **Allow for this task** on the first prompt so the rest of the session records without asking again; **Allow once** brings the prompt back on every call.
+
 ## What we store, and where
 
 - **What:** the conversation turns your agent captures (the same facts you'd store locally), plus the retrieval structures shmem builds over them.

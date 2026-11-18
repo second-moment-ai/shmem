@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -177,9 +179,26 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 	} else {
 		fmt.Printf("Pulled: %d facts across %d pages (%d deduped).\n", totalImported, pages, totalDeduped)
 	}
+	if isDefaultRemote(remoteName) {
+		rep, err := syncIgnoreRules(ctx, true)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: syncing your .shmemignore rules: %v\n", err)
+		}
+		printIgnoreMerge(rep)
+	}
 	// An older-history download that stopped picks up again here.
 	resumeHistoryDownload(remoteName, false)
 	return nil
+}
+
+// isDefaultRemote reports whether remoteName ("" for the default) names
+// the default remote, the one whose account the rule files sync with.
+func isDefaultRemote(remoteName string) bool {
+	if remoteName == "" {
+		return true
+	}
+	r, ok := shareclient.Remote()
+	return ok && r.Name == remoteName
 }
 
 // backgroundPullTimeout bounds a hook-spawned background pull. Long
@@ -205,6 +224,9 @@ func runBackgroundPull(remoteName string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	_ = synced.PullThenRead(ctx)
+	if isDefaultRemote(remoteName) {
+		_, _ = syncIgnoreRules(ctx, false)
+	}
 	resumeHistoryDownload(remoteName, true)
 	return nil
 }

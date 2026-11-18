@@ -127,10 +127,10 @@ func TestPipeline_SelfQuestionEmptyWindowFallsBack(t *testing.T) {
 	facts := []types.Fact{
 		selfFact("old", "alice", "I moved to Lisbon last spring.", types.SourceUser, now.AddDate(0, -2, 0)),
 		// Inside the window and keyword-relevant, so keyword recall picks it.
-		selfFact("bob", "bob", "I learned about the deploy today.", types.SourceUser, now.Add(-time.Hour)),
+		selfFact("bob", "bob", "I learned about the deploy this morning.", types.SourceUser, now.Add(-time.Hour)),
 	}
 	p, _ := newTestPipeline(t, facts, "n/a")
-	res, err := p.Ask("what have you learned about me today?", 1, nil,
+	res, err := p.Ask("what have you learned about me in the last 2 hours?", 1, nil,
 		AskOptions{Now: now, Asker: []string{"alice"}, MaxFactsExplicit: true})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)

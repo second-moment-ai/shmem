@@ -280,6 +280,32 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		pending = append(pending, it)
 
 		if mode == ModeShare && target != "" {
+			// The share check: what ships is read against the target's
+			// never-rules first. A flagged draft gets one redraft; one
+			// still flagged is held for review with the reason.
+			checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
+			if checked.DistilledID != it.DistilledID {
+				// Point the item at the redraft before dropping the
+				// rejected draft; if that fails, drop the redraft and
+				// keep what the item points at.
+				if err := ib.UpdateSpanDistilled(it.ID, it.SourceIDs, checked.DistilledID, checked.Title); err == nil {
+					it = checked
+					pending[len(pending)-1] = it
+					if rejected != "" {
+						_, _ = pub.Delete([]string{rejected})
+					}
+				} else {
+					_, _ = pub.Delete([]string{checked.DistilledID})
+					held = "auto-share held: " + err.Error()
+				}
+			}
+			if held != "" {
+				ib.SetNote(it.ID, held)
+				res.Blocked = append(res.Blocked, it.ID)
+				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
+					Facts: len(it.SourceIDs), Distilled: it.DistilledID != "", Target: target})
+				continue
+			}
 			var status string
 			res, status = autoShare(res, pub, ib, it, target)
 			if status == StatusAutoShared {
@@ -490,11 +516,7 @@ func distillAndMint(pub sharing.Publisher, l llm.LLM, dbPath string, ids []strin
 		return "", "", fmt.Errorf("no facts resolved")
 	}
 
-	var omissions []string
-	for _, r := range cfg.NeverFor(target) {
-		omissions = append(omissions, r.Criteria)
-	}
-	title, body, err := distill.Distill(l, facts, nom.Summary, omissions)
+	title, body, err := distill.Distill(l, facts, nom.Summary, neverOmissions(cfg, target))
 	if err != nil {
 		return "", "", err
 	}

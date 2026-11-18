@@ -210,3 +210,103 @@ func TestSampleByAuthor_MetaFilter(t *testing.T) {
 		}
 	}
 }
+
+// FactsSinceMatching filters before the limit, so a page holds only matching
+// facts and the cursor from its last fact pages through the matching set.
+func TestFactsSinceMatching(t *testing.T) {
+	s := openTestStore(t)
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	// Untagged and other-thread facts interleave with the t1 facts, and
+	// outnumber them, so an unfiltered page of 2 would hold none of t1.
+	for i := 0; i < 12; i++ {
+		ts := base.Add(time.Duration(i) * time.Minute)
+		switch i % 4 {
+		case 3:
+			addFactMeta(t, s, fmt.Sprintf("t1-%02d", i), "on thread one", ts, map[string]string{"thread": "t1"})
+		case 2:
+			addFactMeta(t, s, fmt.Sprintf("t2-%02d", i), "on thread two", ts, map[string]string{"thread": "t2"})
+		default:
+			addFactAt(t, s, fmt.Sprintf("none-%02d", i), "untagged", ts)
+		}
+	}
+	filter := types.MetaFilter{"thread": {"t1"}}
+
+	var got []string
+	cursor := base.Add(-time.Minute)
+	for page := 0; page < 10; page++ {
+		facts, err := s.FactsSinceMatching(cursor, 2, "", filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(facts) == 0 {
+			break
+		}
+		for _, f := range facts {
+			got = append(got, string(f.ID))
+		}
+		cursor = facts[len(facts)-1].Timestamp
+	}
+	want := []string{"t1-03", "t1-07", "t1-11"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("paged t1 facts = %v, want %v", got, want)
+	}
+
+	anyOf, err := s.FactsSinceMatching(base.Add(-time.Minute), 0, "", types.MetaFilter{"thread": {"t1", "t2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(anyOf) != 6 {
+		t.Errorf("t1 or t2: got %d facts, want 6", len(anyOf))
+	}
+
+	all, err := s.FactsSinceMatching(base.Add(-time.Minute), 0, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 12 {
+		t.Errorf("no filter: got %d facts, want 12", len(all))
+	}
+}
+
+// A page boundary inside one second, or among facts with identical
+// timestamps, loses nothing: paging by the last fact's timestamp returns
+// every fact exactly once.
+func TestFactsSince_SameSecondPaging(t *testing.T) {
+	s := openTestStore(t)
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	want := map[string]bool{}
+	for i := 0; i < 6; i++ { // six facts within one second
+		id := fmt.Sprintf("sub-%d", i)
+		addFactAt(t, s, id, "same second", base.Add(time.Duration(i)*100*time.Millisecond))
+		want[id] = true
+	}
+	for i := 0; i < 3; i++ { // three with one identical timestamp
+		id := fmt.Sprintf("tie-%d", i)
+		addFactAt(t, s, id, "identical timestamp", base.Add(2*time.Second))
+		want[id] = true
+	}
+
+	got := map[string]int{}
+	cursor := base.Add(-time.Second)
+	for page := 0; page < 20; page++ {
+		facts, err := s.FactsSince(cursor, 2, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(facts) == 0 {
+			break
+		}
+		for _, f := range facts {
+			got[string(f.ID)]++
+		}
+		cursor = facts[len(facts)-1].Timestamp
+	}
+	for id := range want {
+		if got[id] != 1 {
+			t.Errorf("%s returned %d times, want 1", id, got[id])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %d distinct facts, want %d", len(got), len(want))
+	}
+}

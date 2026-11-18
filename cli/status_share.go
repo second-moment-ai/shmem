@@ -279,7 +279,7 @@ func printScanResult(res staging.ScanResult) {
 		fmt.Printf("  shared:     %s  → %s  (%s · rule: %s)\n", truncateMiddle(a.Title, 44), a.Target, a.ID, a.Rule)
 	}
 	for _, id := range res.Blocked {
-		fmt.Printf("  blocked:    %s  (auto-share failed closed; see: shmem share)\n", id)
+		fmt.Printf("  held:       %s  (not auto-shared; the note says why — see: shmem share)\n", id)
 	}
 	printScanWarnings(res)
 	if len(res.Nominations)+len(res.Updated) > 0 {
