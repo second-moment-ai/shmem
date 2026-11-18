@@ -183,15 +183,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	defer st.Close()
 
+	// Facts are memories: source counts leave out share events, so the
+	// total is their sum, scoped or not.
 	sourceCounts, _ := st.Stats(project)
 	factCount := 0
-	if project == "" {
-		factCount, _ = st.Len()
-	} else {
-		// Len() is unscoped; sum the scoped source counts for the project total.
-		for _, n := range sourceCounts {
-			factCount += n
-		}
+	for _, n := range sourceCounts {
+		factCount += n
 	}
 	callers, _ := st.DistinctCallers(project)
 	recent, _ := st.RecentFacts(10, project)
@@ -205,7 +202,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	activeWeeks, _ := st.ActiveWeeks(4)
 	waw, _ := st.WAW(4)
 
-	projectList, _ := projects.ListProjects()
+	// The same projects the dropdown lists: the store's, not just the
+	// legacy registry, which is empty on most installs.
+	projectList, _, _ := listProjects(st)
 
 	writeJSON(w, map[string]any{
 		"fact_count":    factCount,
@@ -444,10 +443,6 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
-	// Project tags + fact counts come from the unified DB (DISTINCT
-	// project, COUNT(*) FROM facts), not from the legacy projects.json
-	// listing. The registry is unioned in so registered-but-empty tags
-	// still appear in the dropdown.
 	st, err := s.openStore()
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -455,18 +450,36 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	defer st.Close()
 
-	counts, err := st.FactCountsByProject()
+	result, unassigned, err := listProjects(st)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
+	writeJSON(w, map[string]any{"projects": result, "unassigned": unassigned})
+}
 
-	type projectJSON struct {
-		Name        string `json:"name"`
-		FactCount   int    `json:"fact_count"`
-		Description string `json:"description"`
-		CreatedAt   string `json:"created_at"`
-		IsCurrent   bool   `json:"is_current"`
+type projectJSON struct {
+	Name        string `json:"name"`
+	FactCount   int    `json:"fact_count"`
+	Description string `json:"description"`
+	CreatedAt   string `json:"created_at"`
+	IsCurrent   bool   `json:"is_current"`
+}
+
+// listProjects lists the store's named projects with their fact counts,
+// and counts the facts in no project.
+//
+// Project tags + fact counts come from the unified DB (memberships, see
+// FactCountsByProject), not from the legacy projects.json listing. The
+// registry is unioned in so registered-but-empty tags still appear.
+//
+// Facts in no project come back from the store under "": there is no
+// project to select or prune by that name, so they are counted
+// (unassigned) rather than listed as a nameless project.
+func listProjects(st *store.FactStore) ([]projectJSON, int, error) {
+	counts, err := st.FactCountsByProject()
+	if err != nil {
+		return nil, 0, err
 	}
 
 	current := projects.GetCurrentProject()
@@ -478,14 +491,10 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		createdByName[p.Name] = p.CreatedAt
 	}
 
-	// Union of "has facts" and "registered" — either source contributes a tag.
-	seen := make(map[string]bool)
-	var result []projectJSON
-	// Facts in no project come back under "": there is no project to
-	// select or prune by that name, so they count toward the total
-	// ("unassigned") rather than appearing as a nameless project.
 	unassigned := counts[""]
 	delete(counts, "")
+	seen := make(map[string]bool)
+	result := []projectJSON{}
 	for tag, n := range counts {
 		seen[tag] = true
 		result = append(result, projectJSON{
@@ -508,8 +517,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 			IsCurrent:   p.Name == current,
 		})
 	}
-
-	writeJSON(w, map[string]any{"projects": result, "unassigned": unassigned})
+	return result, unassigned, nil
 }
 
 func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {

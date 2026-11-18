@@ -1553,9 +1553,14 @@ func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 	return out, rows.Err()
 }
 
-// notShareEvent is a WHERE condition on facts f that drops share events.
-// Metadata that is NULL or not JSON is not a share event.
+// notShareEvent is a WHERE condition on facts f that drops share events
+// (kind=share-event: share, unshare and delete bookkeeping), which are
+// not memories. Metadata that is NULL or not JSON is not a share event.
 const notShareEvent = `IFNULL(CASE WHEN json_valid(f.metadata) THEN json_extract(f.metadata, '$.kind') END, '') != 'share-event'`
+
+// notShareEventUnaliased is notShareEvent for a query on facts with no
+// alias.
+const notShareEventUnaliased = `IFNULL(CASE WHEN json_valid(facts.metadata) THEN json_extract(facts.metadata, '$.kind') END, '') != 'share-event'`
 
 // Delete removes a fact by ID. Returns true if the fact existed.
 func (s *FactStore) Delete(id types.FactID) (bool, error) {
@@ -2134,17 +2139,18 @@ func (s *FactStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 	return result, nil
 }
 
-// Stats returns counts by source. Pass project="" for the whole store;
-// non-empty filters to facts tagged with that project.
+// Stats returns counts by source, leaving out share events. Pass
+// project="" for the whole store; non-empty filters to facts tagged with
+// that project.
 func (s *FactStore) Stats(project string) (map[types.Source]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT source, COUNT(*) FROM facts`
+	q := `SELECT source, COUNT(*) FROM facts WHERE ` + notShareEventUnaliased
 	args := []any{}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
+		q += ` AND ` + cond
 		args = append(args, condArgs...)
 	}
 	q += ` GROUP BY source`
@@ -2295,9 +2301,9 @@ func (s *FactStore) RenameOwner(from, to string) (int, error) {
 	return int(rows), nil
 }
 
-// FactsByDay returns fact counts per day for the last N days.
-// FactsByDay returns daily fact counts for the last N days, optionally
-// scoped to a project. Pass project="" for the whole store.
+// FactsByDay returns daily fact counts for the last N days, leaving out
+// share events, optionally scoped to a project. Pass project="" for the
+// whole store.
 func (s *FactStore) FactsByDay(days int, project string) ([]DayCount, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -2306,7 +2312,7 @@ func (s *FactStore) FactsByDay(days int, project string) ([]DayCount, error) {
 	q := `
 		SELECT date(timestamp) as d, COUNT(*) as c
 		FROM facts
-		WHERE date(timestamp) >= ?`
+		WHERE date(timestamp) >= ? AND ` + notShareEventUnaliased
 	args := []any{since}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
@@ -2381,17 +2387,17 @@ func (s *FactStore) UserStats(project string) ([]UserStat, error) {
 }
 
 // RecentFacts returns the most recent N facts ordered by timestamp
-// descending. Pass project="" for the whole store; non-empty filters to
-// facts tagged with that project.
+// descending, leaving out share events. Pass project="" for the whole
+// store; non-empty filters to facts tagged with that project.
 func (s *FactStore) RecentFacts(limit int, project string) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT ` + factColumns + ` FROM facts`
+	q := `SELECT ` + factColumns + ` FROM facts WHERE ` + notShareEventUnaliased
 	args := []any{}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
+		q += ` AND ` + cond
 		args = append(args, condArgs...)
 	}
 	q += ` ORDER BY timestamp DESC LIMIT ?`

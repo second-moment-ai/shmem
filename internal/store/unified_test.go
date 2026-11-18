@@ -466,3 +466,34 @@ func TestRenameProject(t *testing.T) {
 	// content change — that's fine; test just ensures no error.
 	_ = rows
 }
+
+// The overview queries count memories, not share bookkeeping.
+func TestOverviewQueriesSkipShareEvents(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	defer s.Close()
+	now := time.Now()
+	s.Add(types.Fact{ID: types.NewFactID(), Content: "a memory", Source: types.SourceUser, Timestamp: now.Add(-time.Minute), Project: "team"})
+	for _, ev := range []string{"share", "unshare", "delete"} {
+		s.Add(types.Fact{ID: types.NewFactID(), Content: "[share-event] " + ev, Source: types.SourceTool, Timestamp: now,
+			Project: "team", Metadata: map[string]string{"kind": "share-event", "event": ev}})
+	}
+	for _, project := range []string{"", "team"} {
+		stats, err := s.Stats(project)
+		if err != nil || stats[types.SourceUser] != 1 || stats[types.SourceTool] != 0 {
+			t.Errorf("Stats(%q) = %v %v", project, stats, err)
+		}
+		days, err := s.FactsByDay(7, project)
+		total := 0
+		for _, d := range days {
+			total += d.Count
+		}
+		if err != nil || total != 1 {
+			t.Errorf("FactsByDay(%q) total = %d %v", project, total, err)
+		}
+		recent, err := s.RecentFacts(10, project)
+		if err != nil || len(recent) != 1 || recent[0].Content != "a memory" {
+			t.Errorf("RecentFacts(%q) = %+v %v", project, recent, err)
+		}
+	}
+}
