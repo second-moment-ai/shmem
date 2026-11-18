@@ -5,23 +5,37 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 )
 
 // Redaction limits. A redaction stands in for the author's own words,
-// so it may only swap out small parts: past these, the text is better
-// told as an account (Distill) than shipped full of holes.
+// so it may only swap out small parts or drop whole sentences: past
+// these, the text is better narrated (Distill) than shipped
+// full of holes.
 const (
-	// maxRedactChars bounds the text a redaction call must copy back.
-	maxRedactChars = 16000
-	// maxHiddenPerPlaceholder bounds the average size of each replaced
-	// part: a name or a figure, not a sentence. maxHiddenFraction bounds
-	// the share of the text the placeholders replace in all, once they
-	// hide more than one part's worth.
-	maxHiddenPerPlaceholder = 40
-	maxHiddenFraction       = 0.25
+	// maxRedactChars bounds the text a redaction call reads.
+	maxRedactChars = 64000
+	// maxWordHidden bounds what one word-level placeholder ([client],
+	// [amount], …) may stand for: a name or a figure, not a sentence.
+	// maxWordHiddenAvg bounds their average, and maxWordHiddenFraction
+	// the share of the text they replace in all, once they hide more
+	// than one part's worth.
+	maxWordHidden         = 80
+	maxWordHiddenAvg      = 40
+	maxWordHiddenFraction = 0.25
+	// A redaction keeps at least minKeptFraction of the original's
+	// characters, or minKeptChars of them when that is less: enough of
+	// the author's own text to be worth sharing as such.
+	minKeptFraction = 0.30
+	minKeptChars    = 2000
 )
+
+// Omitted is the placeholder for one or more whole sentences or
+// paragraphs left out: a proposed fix the rules keep back, an offer to
+// do more, a tool-output dump.
+const Omitted = "[omitted]"
 
 // Placeholders are the stand-ins a redaction may put where something
 // can't be shared. The set is closed: a bracketed word outside it is
@@ -29,24 +43,24 @@ const (
 // carry what it hides (as "[acme-corp]" would).
 var Placeholders = []string{
 	"[person]", "[client]", "[company]", "[project]", "[amount]", "[number]",
-	"[date]", "[email]", "[url]", "[location]", "[redacted]",
+	"[date]", "[email]", "[url]", "[location]", "[redacted]", Omitted,
 }
 
-var placeholderRe = regexp.MustCompile(`\[(person|client|company|project|amount|number|date|email|url|location|redacted)\]`)
+var placeholderRe = regexp.MustCompile(`\[(person|client|company|project|amount|number|date|email|url|location|redacted|omitted)\]`)
 
 // ErrCannotRedact reports that a text can't be shared with only small
-// parts replaced: the model declined, or its answer changed more than
-// the parts it replaced. Callers fall back to Distill.
+// parts replaced or whole sentences left out: the model declined, or
+// its answer changed more than that. Callers fall back to Distill.
 var ErrCannotRedact = errors.New("cannot redact")
 
 const redactPromptTemplate = `You redact a passage before it is shared with the author's teammates.
 
-Copy the TEXT below exactly as written, except replace each specific part that must not be shared with one of these placeholders: %s
-
-Rules:
-- Replace only the specific words or figures (a name, an amount, an address), never a whole sentence or paragraph.
+Copy the TEXT below exactly as written, except:
+- Replace each specific word or figure that must not be shared (a name, an amount, an address) with one of these placeholders: %s
+- Replace each whole sentence or paragraph that must not be shared, or that is noise (tool output, logs, long diffs, an offer to do more work), with %s. One %s may stand for several consecutive sentences or paragraphs. Never cut a sentence in half.
+%sRules:
 - Change nothing else: do not fix typos, reword, reformat, summarize, translate, or add anything.
-- If hiding what must not be shared would take more than a few short replacements, or the passage is mostly about it, respond with exactly: CANNOT REDACT
+- If what can be shared is only a small part of the passage, respond with exactly: CANNOT REDACT
 
 MUST NOT BE SHARED:
 %s
@@ -56,20 +70,21 @@ TEXT:
 Respond with ONLY the redacted text (or CANNOT REDACT), no prose or code fences.`
 
 // Redact returns text with the parts hide describes replaced by
-// Placeholders, and nothing else changed. The model writes the
-// redaction; the result is accepted only if it reads, apart from
-// whitespace, as the original with some short parts replaced by
-// placeholders — at least one, and no more than a small share of the
-// text. Anything else returns ErrCannotRedact. The originals are never
-// touched: the caller mints the result as a new fact.
-func Redact(l llm.LLM, text string, hide []string) (string, error) {
+// Placeholders and nothing else changed. maxChars > 0 also asks for
+// the result to fit in that many characters, by leaving out noise
+// with Omitted; a result that doesn't fit is refused. The model writes
+// the redaction; it is accepted only if verifyRedaction passes. The
+// originals are never touched: the caller mints the result as a new
+// fact.
+func Redact(l llm.LLM, text string, hide []string, maxChars int) (string, error) {
+	trim := maxChars > 0 && len(text) > maxChars
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%w: nothing to redact", ErrCannotRedact)
 	}
 	if len(text) > maxRedactChars {
 		return "", fmt.Errorf("%w: text too long to redact (%d chars)", ErrCannotRedact, len(text))
 	}
-	if len(hide) == 0 {
+	if len(hide) == 0 && !trim {
 		return "", fmt.Errorf("%w: nothing named to hide", ErrCannotRedact)
 	}
 	if !l.CanGenerate() {
@@ -79,7 +94,16 @@ func Redact(l llm.LLM, text string, hide []string) (string, error) {
 	for _, h := range hide {
 		hb.WriteString("- " + strings.TrimSpace(h) + "\n")
 	}
-	out, err := l.Generate(fmt.Sprintf(redactPromptTemplate, strings.Join(Placeholders, " "), hb.String(), text))
+	if hb.Len() == 0 {
+		hb.WriteString("(nothing beyond noise)\n")
+	}
+	trimNote := ""
+	if trim {
+		trimNote = fmt.Sprintf("- The text is %d characters; the result must be under %d. Leave out the noise with %s until it fits, keeping what a teammate needs.\n",
+			len(text), maxChars, Omitted)
+	}
+	words := strings.Join(Placeholders[:len(Placeholders)-1], " ")
+	out, err := l.Generate(fmt.Sprintf(redactPromptTemplate, words, Omitted, Omitted, trimNote, hb.String(), text))
 	if err != nil {
 		return "", fmt.Errorf("redact: %w", err)
 	}
@@ -89,6 +113,9 @@ func Redact(l llm.LLM, text string, hide []string) (string, error) {
 	}
 	if err := verifyRedaction(text, out); err != nil {
 		return "", err
+	}
+	if trim && len(out) > maxChars {
+		return "", fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, len(out), maxChars)
 	}
 	return out, nil
 }
@@ -106,60 +133,178 @@ func stripFence(out, original string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "```"))
 }
 
-// verifyRedaction checks that redacted is original with some short
-// parts replaced by placeholders and nothing else changed. Whitespace
-// runs compare equal, so reflowed lines pass. The redacted text splits
-// at its placeholders into literal pieces, which must appear in the
+// normalized is a text with each whitespace run collapsed to one
+// space (as strings.Fields splits it), remembering which of those
+// spaces stood for a line break.
+type normalized struct {
+	s      string
+	breaks map[int]bool // index of a space that replaced a line break
+}
+
+func normalize(text string) normalized {
+	n := normalized{breaks: map[int]bool{}}
+	var b strings.Builder
+	gap, gapBreak := false, false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			gap = gap || b.Len() > 0
+			gapBreak = gapBreak || r == '\n'
+			continue
+		}
+		if gap {
+			if gapBreak {
+				n.breaks[b.Len()] = true
+			}
+			b.WriteByte(' ')
+		}
+		gap, gapBreak = false, false
+		b.WriteRune(r)
+	}
+	n.s = b.String()
+	return n
+}
+
+// sentenceStart reports whether a part hidden from i on begins a
+// sentence: the start of the text, or just after a line break or a
+// sentence's closing punctuation.
+func (n normalized) sentenceStart(i int) bool {
+	if i == 0 {
+		return true
+	}
+	if n.s[i-1] != ' ' {
+		return false
+	}
+	return n.breaks[i-1] || (i >= 2 && strings.ContainsRune(".!?:", rune(n.s[i-2])))
+}
+
+// sentenceEnd reports whether a part hidden up to j ends a sentence:
+// the end of the text, or closing punctuation or a line break next.
+func (n normalized) sentenceEnd(j int) bool {
+	if j == len(n.s) {
+		return true
+	}
+	if n.s[j] != ' ' {
+		return false
+	}
+	return n.breaks[j] || (j >= 1 && strings.ContainsRune(".!?:", rune(n.s[j-1])))
+}
+
+// verifyRedaction checks that redacted is original with some parts
+// replaced by placeholders and nothing else changed. Whitespace runs
+// compare equal, so reflowed lines pass. The redacted text splits at
+// its placeholders into literal pieces, which must appear in the
 // original in order, the first at the start and the last at the end,
-// each placeholder standing for at least one character between them.
-// How much the placeholders hide in total is the original's length
-// minus the pieces', whatever the alignment, so the size limits don't
-// depend on how the pieces are matched.
+// each placeholder standing for at least one character between them:
+//   - a word placeholder ([client], [amount], …) for at most
+//     maxWordHidden characters, within the average and share limits;
+//   - Omitted for whole sentences or paragraphs: what it hides starts
+//     and ends at a sentence or line boundary of the original.
+//
+// At least one placeholder is required, and the pieces kept must reach
+// the minKept floor.
 func verifyRedaction(original, redacted string) error {
-	o := strings.Join(strings.Fields(original), " ")
+	o := normalize(original)
 	r := strings.Join(strings.Fields(redacted), " ")
 	locs := placeholderRe.FindAllStringIndex(r, -1)
 	if len(locs) == 0 {
 		return fmt.Errorf("%w: no placeholder in the answer", ErrCannotRedact)
 	}
 	pieces := make([]string, 0, len(locs)+1)
+	omitted := make([]bool, len(locs))
 	prev := 0
-	for _, loc := range locs {
+	for i, loc := range locs {
 		pieces = append(pieces, r[prev:loc[0]])
+		omitted[i] = r[loc[0]:loc[1]] == Omitted
 		prev = loc[1]
 	}
 	pieces = append(pieces, r[prev:])
 
 	changed := fmt.Errorf("%w: the answer changes more than the parts it replaces", ErrCannotRedact)
-	if !strings.HasPrefix(o, pieces[0]) {
+	if !strings.HasPrefix(o.s, pieces[0]) {
 		return changed
 	}
-	pos := len(pieces[0])
-	kept := len(pieces[0])
-	last := len(pieces) - 1
-	for i := 1; i < last; i++ {
-		// Each placeholder hides at least one character, so its next
-		// piece starts after pos. The earliest match leaves the most
-		// room for the pieces after it.
-		if pos+1 > len(o) {
-			return changed
-		}
-		j := strings.Index(o[pos+1:], pieces[i])
-		if j < 0 {
-			return changed
-		}
-		pos += 1 + j + len(pieces[i])
-		kept += len(pieces[i])
-	}
-	if len(o)-len(pieces[last]) < pos+1 || !strings.HasSuffix(o, pieces[last]) {
+	hidden, ok := alignPieces(o, pieces, omitted)
+	if !ok {
 		return changed
 	}
-	kept += len(pieces[last])
 
-	hidden := len(o) - kept
-	if hidden > maxHiddenPerPlaceholder*len(locs) ||
-		(hidden > maxHiddenPerPlaceholder && float64(hidden) > maxHiddenFraction*float64(len(o))) {
-		return fmt.Errorf("%w: the placeholders hide too much of the text (%d of %d chars)", ErrCannotRedact, hidden, len(o))
+	kept := len(o.s)
+	words, wordHidden := 0, 0
+	for i, h := range hidden {
+		kept -= h
+		if !omitted[i] {
+			words++
+			wordHidden += h
+		}
+	}
+	if wordHidden > maxWordHiddenAvg*words ||
+		(wordHidden > maxWordHiddenAvg && float64(wordHidden) > maxWordHiddenFraction*float64(len(o.s))) {
+		return fmt.Errorf("%w: the word placeholders hide too much of the text (%d of %d chars)", ErrCannotRedact, wordHidden, len(o.s))
+	}
+	if float64(kept) < minKeptFraction*float64(len(o.s)) && kept < minKeptChars {
+		return fmt.Errorf("%w: too little of the text is kept (%d of %d chars)", ErrCannotRedact, kept, len(o.s))
 	}
 	return nil
+}
+
+// alignPieces finds where each placeholder's hidden part lies, given
+// that pieces[0] is a prefix of o.s: every placeholder hides at least
+// one character, within its kind's limits, and the last piece ends the
+// text. It searches every occurrence of each piece (a short piece can
+// appear many times), remembering dead ends. Returns the hidden length
+// behind each placeholder.
+func alignPieces(o normalized, pieces []string, omitted []bool) ([]int, bool) {
+	hidden := make([]int, len(omitted))
+	dead := map[[2]int]bool{}
+	last := len(pieces) - 1
+	var match func(i, start int) bool
+	// match places placeholder i-1's hidden part from start, then
+	// pieces[i] after it.
+	match = func(i, start int) bool {
+		key := [2]int{i, start}
+		if dead[key] {
+			return false
+		}
+		fits := func(end int) bool {
+			if !omitted[i-1] {
+				return end-start <= maxWordHidden
+			}
+			// Trim the spaces at its edges: the boundary is the text's.
+			a, b := start, end
+			for a < b && o.s[a] == ' ' {
+				a++
+			}
+			for b > a && o.s[b-1] == ' ' {
+				b--
+			}
+			return a < b && o.sentenceStart(a) && o.sentenceEnd(b)
+		}
+		if i == last {
+			end := len(o.s) - len(pieces[i])
+			if end >= start+1 && strings.HasSuffix(o.s, pieces[i]) && fits(end) {
+				hidden[i-1] = end - start
+				return true
+			}
+			dead[key] = true
+			return false
+		}
+		for from := start + 1; from <= len(o.s); {
+			j := strings.Index(o.s[from:], pieces[i])
+			if j < 0 {
+				break
+			}
+			end := from + j
+			if !omitted[i-1] && end-start > maxWordHidden {
+				break // later matches only hide more
+			}
+			if fits(end) && match(i+1, end+len(pieces[i])) {
+				hidden[i-1] = end - start
+				return true
+			}
+			from = end + 1
+		}
+		dead[key] = true
+		return false
+	}
+	return hidden, match(1, len(pieces[0]))
 }

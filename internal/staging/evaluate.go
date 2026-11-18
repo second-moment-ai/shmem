@@ -24,9 +24,9 @@ Requirements:
 - For each nomination, list the fact indices (the [N] markers below) that constitute the moment: the outcome plus the decisions/failures that led to it.
 - "form" says how the moment is shared, preferring the first that works:
   - "raw": the facts are shared VERBATIM. Use this whenever nothing in them breaks a NEVER rule, even if they are long or include tool output.
-  - "redact": only a few specific parts can't go (a NEVER rule's content, or a client, amount, or person the rules exclude). The facts are shared as one new note with just those parts replaced by placeholders like [client], [amount], [person]. List what to hide in "redact", e.g. ["the client's name", "the contract amount"].
-  - "narrate": too much can't go, or it is woven through the whole span. A new account of what happened is written instead, leaving the NEVER content out.
-- If a moment matches a NEVER rule and cannot be usefully shared even as a narrated account, do not nominate it at all.
+  - "redact": some parts can't go, but the rest can. The facts are shared as one new note with just those parts replaced: a name or figure by a placeholder like [client], [amount], [person]; a whole sentence or paragraph (a proposed fix, an offer to do more, a tool-output dump) by [omitted]. Prefer this over "narrate" whenever a span mixes shareable content with NEVER content in separate sentences or paragraphs. List what to hide in "redact", e.g. ["the client's name", "the agent's proposed fix"].
+  - "narrate": the NEVER content is woven through nearly every sentence, so too little would be left after redacting. A new turn-by-turn record of what happened is written instead, leaving the NEVER content out.
+- If a moment matches a NEVER rule and cannot be usefully shared even as a narrated record, do not nominate it at all.
 - The summary is one sentence a busy teammate reads to decide interest.
 - "rule" must be the exact rule title that matched.
 
@@ -73,7 +73,7 @@ type Nomination struct {
 
 // Evaluate asks the LLM which moments in facts (chronological) deserve
 // nomination under the given rules, respecting the never rules
-// (skip, or mark for redaction or a narrated account). coverage lists
+// (skip, or mark for redaction or a narrated record). coverage lists
 // headlines already nominated or shared — the evaluator must not
 // re-nominate them without new information.
 func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []string) ([]Nomination, error) {
@@ -209,7 +209,7 @@ func parseNominations(out string) ([]Nomination, error) {
 }
 
 // normalizeForm settles Form: the older boolean answer maps onto it,
-// and an unrecognized form ships as an account, the form that keeps
+// and an unrecognized form ships narrated, the form that keeps
 // the least of the original text.
 func (n *Nomination) normalizeForm() {
 	switch strings.ToLower(strings.TrimSpace(n.Form)) {

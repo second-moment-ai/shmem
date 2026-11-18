@@ -36,18 +36,19 @@ func sessionFacts() []types.Fact {
 	}
 }
 
-func TestDistillAsksForANarrative(t *testing.T) {
-	l := newFake("TITLE: Importer switched to streaming\n\nThe author asked why the importer dropped rows. The agent tried a larger batch size, which changed nothing, and the author decided to switch to streaming.")
+func TestDistillAsksForReportedTurns(t *testing.T) {
+	l := newFake("TITLE: Importer switched to streaming\n\nUser asked why the importer drops rows.\nAgent tried a larger batch size; no change.\nUser decided to switch to streaming.")
 	title, body, err := Distill(l, sessionFacts(), "the importer", []string{"customer names"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if title != "Importer switched to streaming" || !strings.HasPrefix(body, "The author asked") {
+	if title != "Importer switched to streaming" || !strings.HasPrefix(body, "User asked") {
 		t.Errorf("title=%q body=%q", title, body)
 	}
 	p := (*l.prompts)[0]
 	for _, want := range []string{
-		"in the order it happened", "who did what", `"the author"`, `"the agent"`,
+		"reported speech", "one line per turn", `labeled "User"`, `labeled "Agent"`,
+		"Never start two lines in a row with the same label", "Never put quotation marks", "code identifiers",
 		"(user)", "(llm)", "Focus only on material related to: the importer",
 		"STRICT OMISSIONS", "- customer names", "TITLE:",
 	} {
@@ -109,12 +110,13 @@ func TestRedact(t *testing.T) {
 	want := "[client] agreed to pay [amount] for the pilot."
 
 	l := newFake("```\n" + want + "\n```")
-	got, err := Redact(l, text, []string{"client names", "deal amounts"})
+	got, err := Redact(l, text, []string{"client names", "deal amounts"}, 0)
 	if err != nil || got != want {
 		t.Fatalf("Redact = %q, %v; want %q", got, err, want)
 	}
 	p := (*l.prompts)[0]
-	if !strings.Contains(p, "- client names") || !strings.Contains(p, "[client]") || !strings.Contains(p, text) {
+	if !strings.Contains(p, "- client names") || !strings.Contains(p, "[client]") || !strings.Contains(p, "[omitted]") ||
+		!strings.Contains(p, text) || strings.Contains(p, "must be under") {
 		t.Errorf("redaction prompt lacks what to hide, the placeholders, or the text: %q", p)
 	}
 
@@ -122,7 +124,7 @@ func TestRedact(t *testing.T) {
 		"declined":  newFake("CANNOT REDACT"),
 		"rewritten": newFake("A client agreed to a pilot."),
 	} {
-		if _, err := Redact(l, text, []string{"client names"}); !errors.Is(err, ErrCannotRedact) {
+		if _, err := Redact(l, text, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
 			t.Errorf("%s: err = %v, want ErrCannotRedact", name, err)
 		}
 	}
@@ -134,10 +136,54 @@ func TestRedact(t *testing.T) {
 	}{
 		{text, nil},
 		{strings.Repeat("x", maxRedactChars+1), []string{"client names"}},
+		{text, nil}, // under the cap: nothing to trim either
 	} {
 		l := newFake(want)
-		if _, err := Redact(l, tc.text, tc.hide); !errors.Is(err, ErrCannotRedact) || len(*l.prompts) != 0 {
+		if _, err := Redact(l, tc.text, tc.hide, 0); !errors.Is(err, ErrCannotRedact) || len(*l.prompts) != 0 {
 			t.Errorf("err = %v after %d calls; want ErrCannotRedact without a call", err, len(*l.prompts))
 		}
+	}
+}
+
+func TestVerifyRedactionOmitted(t *testing.T) {
+	orig := "User asked why the build fails on Windows.\n\n" +
+		"Agent found the path separator is hard-coded in build.go. " +
+		"A fix would be to use filepath.Join everywhere. Want me to add it?\n\n" +
+		"$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s"
+	for _, tc := range []struct {
+		name, redacted string
+		ok             bool
+	}{
+		{"drops sentences", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in build.go. [omitted]\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", true},
+		{"drops lines of output", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in build.go. A fix would be to use filepath.Join everywhere. Want me to add it?\n\n$ go test ./...\n[omitted]\nFAIL pkg/c 0.3s", true},
+		{"drops to the end", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in build.go. [omitted]", true},
+		{"with a word placeholder", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in [project]. [omitted]\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", true},
+		{"cuts a sentence in half", "User asked why the build fails on Windows.\n\nAgent found the path separator [omitted] A fix would be to use filepath.Join everywhere. Want me to add it?\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", false},
+		{"starts mid-sentence", "User asked why the build fails on Windows.\n\nAgent found the path [omitted]\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", false},
+		{"keeps too little", "[omitted] Want me to add it?", false},
+		{"rewords around it", "User asked why the build fails on Windows.\n\nAgent found the separator is hard-coded in build.go. [omitted]", false},
+	} {
+		err := verifyRedaction(orig, tc.redacted)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: verifyRedaction = %v, want ok=%v", tc.name, err, tc.ok)
+		}
+	}
+}
+
+// A long text is trimmed under the cap with [omitted]; a trim that
+// stays over it is refused.
+func TestRedactTrimsToCap(t *testing.T) {
+	keep := "Agent found the flaky test waits on a 5s timeout. Raised it to 20s in agentcli.go."
+	text := keep + "\n\n" + strings.Repeat("log line\n", 20)
+	l := newFake(keep + "\n\n[omitted]")
+	got, err := Redact(l, text, nil, 200)
+	if err != nil || got != keep+"\n\n[omitted]" {
+		t.Fatalf("Redact = %q, %v", got, err)
+	}
+	if p := (*l.prompts)[0]; !strings.Contains(p, "must be under 200") {
+		t.Errorf("trim prompt lacks the cap: %q", p)
+	}
+	if _, err := Redact(newFake(keep+"\n\n[omitted]"), text, nil, 50); !errors.Is(err, ErrCannotRedact) {
+		t.Errorf("over-cap trim: err = %v, want ErrCannotRedact", err)
 	}
 }

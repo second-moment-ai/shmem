@@ -37,22 +37,16 @@ type Signals struct {
 // Clean reports a judged draft with no leaks.
 func (s Signals) Clean() bool { return s.Judged && len(s.Leaks) == 0 }
 
-const checkPromptTemplate = `You audit a draft memory before it is shared. The draft was written from the raw facts below and aimed at %q under the rule %q.
+const checkPromptTemplate = `You audit a draft memory before it is shared. %s aimed at %q under the rule %q.
 
 RULES (each sends a memory to one target):
 %s
 NEVER (the draft text must not contain any of this):
 %s
-RAW FACTS:
 %s
-DRAFT:
-# %s
-
-%s
-
 Judge independently; do not assume the draft's routing is right.
-1. "rule": the title of the rule the RAW FACTS best belong under, or "none" if they should not be shared at all.
-2. "leaks": the titles of NEVER items the DRAFT text breaks (empty if none). Judge the draft, not the raw facts.
+1. "rule": the title of the rule the %s best belong under, or "none" if they should not be shared at all.
+2. "leaks": the titles of NEVER items the DRAFT text breaks (empty if none).%s
 3. "confidence": 0.0-1.0, how sure you are that this draft can be shared to %q as written.
 4. "reason": one sentence on the riskiest thing about this draft.
 
@@ -62,9 +56,22 @@ Respond with ONLY a JSON object, no prose or code fences:
 // checkPrompt marks a share-check call (tests route on it).
 const checkPrompt = "You audit a draft memory before it is shared."
 
-// CheckDraft asks the model whether title/body may go to target. A
-// failed or unparseable check comes back unjudged.
+// CheckDraft asks the model whether title/body, written from facts,
+// may go to target. A failed or unparseable check comes back unjudged.
 func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule, target string, rules, never []Rule) Signals {
+	material := "RAW FACTS:\n" + distill.FormatFactsForDistill(facts) + "DRAFT:\n# " + title + "\n\n" + body + "\n"
+	return check(l, "The draft was written from the raw facts below and", material, "RAW FACTS",
+		" Judge the draft, not the raw facts.", rule, target, rules, never)
+}
+
+// CheckRaw is CheckDraft for a span shared verbatim: the draft IS the
+// facts, so they are sent once, as the draft.
+func CheckRaw(l llm.LLM, facts []types.Fact, rule, target string, rules, never []Rule) Signals {
+	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsForDistill(facts)
+	return check(l, "The draft below IS the raw facts, shared verbatim, and is", material, "DRAFT", "", rule, target, rules, never)
+}
+
+func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, rules, never []Rule) Signals {
 	var rb, nb strings.Builder
 	for _, r := range rules {
 		fmt.Fprintf(&rb, "- %s: %s (target: %s)\n", r.Title, strings.TrimSpace(r.Criteria), r.Target)
@@ -75,8 +82,8 @@ func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule, target string,
 	if nb.Len() == 0 {
 		nb.WriteString("(none)\n")
 	}
-	out, err := l.Generate(fmt.Sprintf(checkPromptTemplate, target, rule, rb.String(), nb.String(),
-		distill.FormatFactsForDistill(facts), title, body, target))
+	out, err := l.Generate(fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(),
+		material, subject, leakNote, target))
 	if err != nil {
 		return Signals{Reason: "share check failed: " + err.Error()}
 	}
@@ -160,21 +167,17 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	never := expandedNever(cfg, target)
 
 	title, body, drafted := it.Title, "", it.DistilledID != ""
+	var sig Signals
 	if drafted {
 		minted, err := loadFacts(dbPath, []string{it.DistilledID})
 		if err != nil || len(minted) == 0 {
 			return it, "", "auto-share held: could not load the draft to check"
 		}
 		title, body = splitMinted(minted[0].Content, it.Title)
+		sig = CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
 	} else {
-		var b strings.Builder
-		for _, f := range facts {
-			b.WriteString(f.Content)
-			b.WriteString("\n\n")
-		}
-		body = b.String()
+		sig = CheckRaw(l, facts, it.Rule, target, rules, never)
 	}
-	sig := CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
 	// A redaction is the author's own text with placeholders, not a
 	// drafter's words, so the refusal test doesn't apply to it.
 	written := drafted && nom.Form != FormRedact
@@ -186,7 +189,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	}
 
 	// One redraft, told what the check objected to. It is always a
-	// narrated account: a flagged redaction already hid what it could.
+	// narrated record: a flagged redaction already hid what it could.
 	omissions := neverOmissions(cfg, target)
 	if len(sig.Leaks) > 0 {
 		omissions = append(omissions, "A reviewer flagged the previous draft for breaking "+

@@ -183,7 +183,7 @@ func TestScanRedactionThatRewritesFallsBackToNarration(t *testing.T) {
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
 	if len(pending) != 1 || pending[0].Title != "Narrated account" {
-		t.Fatalf("want the narrated account staged: %+v", pending)
+		t.Fatalf("want the narrated record staged: %+v", pending)
 	}
 	if c := getFact(t, dbPath, pending[0].DistilledID).Content; strings.Contains(c, "this morning") {
 		t.Errorf("the rejected redaction shipped: %q", c)
@@ -231,7 +231,7 @@ func TestScanRedactedAutoShareIsCheckedAndFiltered(t *testing.T) {
 	}
 }
 
-// A redaction the share check flags is redrafted as a narrated account.
+// A redaction the share check flags is redrafted as a narrated record.
 func TestScanFlaggedRedactionIsNarrated(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
@@ -277,5 +277,84 @@ func TestScanMergeIntoRawSpanMints(t *testing.T) {
 	c := getFact(t, dbPath, pending[0].DistilledID).Content
 	if c != "# Pilot plan\n\nPilot plan drafted.\n\nClosed the pilot with [client] today.\n\nNext step: send the invoice." {
 		t.Errorf("merged redaction = %q", c)
+	}
+}
+
+// A raw share's check reads the span once, as the draft, told that the
+// draft is the facts verbatim.
+func TestShareCheckSendsRawSpanOnce(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", "Fixed the flaky importer test.", "Raised the timeout to 20s.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n    mode: share\n    target: team-notes\n")
+
+	l := newCheckLLM(`[{"title": "Flake fixed", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "raw"}]`,
+		[]string{cleanCheck}, nil)
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 1 {
+		t.Fatalf("want the raw span shared: %+v", res)
+	}
+	if len(*l.checked) != 1 {
+		t.Fatalf("want one check call, got %d", len(*l.checked))
+	}
+	p := (*l.checked)[0]
+	if n := strings.Count(p, "Fixed the flaky importer test."); n != 1 {
+		t.Errorf("the span appears %d times in the check prompt, want once", n)
+	}
+	if !strings.Contains(p, "IS the raw facts, shared verbatim") || strings.Contains(p, "RAW FACTS:") {
+		t.Errorf("the check isn't told the draft is the facts verbatim: %q", p)
+	}
+}
+
+const longSpanNom = `[{"title": "Cause found", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "raw"}]`
+
+func longSpan() (finding, dump string) {
+	return strings.Repeat("Agent found the cause in the importer. ", 60), strings.Repeat("DEBUG read row ok\n", 500)
+}
+
+// A span over the raw cap is trimmed by a redaction that leaves its
+// noise out with [omitted].
+func TestScanTrimsSpanOverRawCap(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	finding, dump := longSpan()
+	seedContents(t, dbPath, "proj", finding, dump)
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n")
+
+	l := newFormLLM(longSpanNom, func(s string) string {
+		return strings.Replace(s, strings.TrimSpace(dump), "[omitted]", 1)
+	})
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "redact" {
+		t.Errorf("calls = %q, want one trimming redaction", got)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].DistilledID == "" {
+		t.Fatalf("want a minted nomination: %+v", pending)
+	}
+	c := getFact(t, dbPath, pending[0].DistilledID).Content
+	if c != "# Cause found\n\n"+strings.TrimSpace(finding)+"\n\n[omitted]" || len(c) > maxRawChars {
+		t.Errorf("trimmed fact = %d chars: %.120q", len(c), c)
+	}
+}
+
+// A span over the raw cap that the redaction can't trim is narrated.
+func TestScanNarratesSpanOverRawCapWhenTrimFails(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	finding, dump := longSpan()
+	seedContents(t, dbPath, "proj", finding, dump)
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n")
+
+	l := newFormLLM(longSpanNom, func(s string) string { return s })
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 2 || got[1] != "narrate" {
+		t.Errorf("calls = %q, want a redaction then a narration", got)
 	}
 }

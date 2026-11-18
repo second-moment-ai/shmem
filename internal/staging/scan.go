@@ -20,7 +20,7 @@ import (
 // NOMINATIONS — a span of existing facts to share as-is, or one new
 // fact minted on the spot (the only time content is generated): the
 // span with the parts that can't go replaced by placeholders, or, when
-// that won't do, an account of what happened.
+// that won't do, a record of what happened.
 // Deduplicated against everything that already exists, per target — a
 // moment matching rules aimed at two targets is delivered to both:
 //
@@ -45,6 +45,11 @@ import (
 // the question the scan answers: does the window hold enough new
 // capture-plane facts to be worth an LLM call.
 const scanWindow = 400
+
+// maxRawChars caps what a nomination ships verbatim. A longer span is
+// trimmed by a redaction that leaves its noise (tool output, logs, long
+// diffs) out with [omitted], or, failing that, narrated.
+const maxRawChars = 8000
 
 type ScanResult struct {
 	Evaluated   int         `json:"evaluated"`
@@ -258,7 +263,10 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue
 		}
 
-		// Fresh moment.
+		// Fresh moment. A span too long to ship raw is trimmed instead.
+		if nom.Form == FormRaw && spanChars(dbPath, nom.SourceIDs) > maxRawChars {
+			nom.Form = FormRedact
+		}
 		it := Item{ID: NewID(), Title: nom.Title, Summary: nom.Summary, Rule: nom.Rule,
 			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote}
 		if nom.Form != FormRaw {
@@ -475,7 +483,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// fact. Mint first; commit the span and the new minted id
 		// atomically only on success.
 		newDistilledID, newTitle := it.DistilledID, it.Title
-		if it.DistilledID != "" || nom.Form != FormRaw {
+		if it.DistilledID != "" || nom.Form != FormRaw || spanChars(dbPath, merged) > maxRawChars {
 			mintTarget := it.Target
 			if mintTarget == "" {
 				mintTarget = cfg.DefaultTarget()
@@ -510,8 +518,9 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 // mintShareable mints the one new fact a redact or narrate nomination
 // ships, carrying the span as distilled_from provenance (owner-side;
 // it never travels with a share). FormRedact tries a redaction first
-// and falls back to a narrated account when the redaction can't be
-// verified. The never-criteria protecting the TARGET project (global +
+// and falls back to a narrated record when the redaction can't be
+// verified or, for a span over maxRawChars, can't trim it under the
+// cap. The never-criteria protecting the TARGET project (global +
 // target-scoped) ride into both as what must be left out. Returns the
 // fact's id, its title (the heading it ships under), and the form it
 // took.
@@ -537,7 +546,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 			b.WriteString(strings.TrimSpace(f.Content))
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
-		if redacted, rerr := distill.Redact(l, b.String(), hide); rerr == nil {
+		if redacted, rerr := distill.Redact(l, b.String(), hide, maxRawChars); rerr == nil {
 			title, body := splitMinted(redacted, nom.Title)
 			minted, merr := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
 			if merr != nil {
@@ -553,6 +562,21 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 	}
 	minted, err := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
 	return string(minted), title, FormNarrate, err
+}
+
+// spanChars is the length of a span's text as it would ship raw. A
+// span that can't be loaded counts as empty: the share itself fails on
+// it later, loudly.
+func spanChars(dbPath string, ids []string) int {
+	facts, err := loadFacts(dbPath, ids)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, f := range facts {
+		n += len(f.Content)
+	}
+	return n
 }
 
 func allIn(ids []string, sharedSources map[string]string) bool {

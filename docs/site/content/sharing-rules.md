@@ -33,19 +33,23 @@ produces **nominations**. Each one ships in the first of three forms
 that works:
 
 1. **Raw**: the span of existing facts, shared as-is. This is the
-   default whenever nothing in the span breaks a `never` rule.
-2. **Redacted**: when only a few specific parts can't go (a client, an
-   amount, a person a `never` rule excludes), one new fact holding the
-   span's text with just those parts replaced by placeholders such as
-   `[client]`, `[amount]`, or `[person]`. Your original facts are never
-   edited. The model only marks what to replace; shmem accepts its
-   answer only if, whitespace aside, it is the original text with a few
-   short parts swapped for placeholders, and otherwise falls back to a
-   narrated account.
-3. **Narrated**: when too much can't go, one new fact telling what
-   happened in order, and who did what: what you asked, what the agent
-   tried, what you decided and why, with the protected content left
-   out.
+   default whenever nothing in the span breaks a `never` rule and the
+   span is under 8,000 characters.
+2. **Redacted**: when some parts can't go but the rest can, one new
+   fact holding the span's text with just those parts replaced: a name
+   or figure by a placeholder such as `[client]`, `[amount]`, or
+   `[person]`, a whole sentence or paragraph (a proposed fix, an offer
+   to do more, a tool-output dump) by `[omitted]`. A span over the raw
+   limit is trimmed the same way, leaving its noise out until it fits.
+   Your original facts are never edited. shmem accepts the model's
+   redaction only if, whitespace aside, it is the original text with
+   short parts swapped for placeholders and whole sentences or lines
+   left out, keeping at least 30% of the text (or 2,000 characters);
+   otherwise it falls back to a narrated record.
+3. **Narrated**: when too little would be left, one new fact recording
+   what happened as one line per turn in reported speech, labeled
+   `User` or `Agent` (`User asked…`, `Agent tried…`, `User decided…`),
+   with the protected content left out.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
@@ -54,7 +58,7 @@ scan output, a line in status, an entry in the log.
 
 Before a `mode: share` rule ships anything, a second model call checks
 what would ship against the target's `never` rules. If it finds a
-problem, the nomination is redrafted once as a narrated account, with
+problem, the nomination is redrafted once as a narrated record, with
 the objection added to what the draft must leave out. If the redraft is still flagged, or
 leaves nothing to share, or the check can't run, the nomination is
 **held**: it stays in `shmem share` as a draft, with a note saying what

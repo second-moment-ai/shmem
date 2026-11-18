@@ -16,33 +16,41 @@ const (
 	maxContextChars = 120000
 )
 
-// distillPrompt frames the drafting task: an account of the session,
-// told in order, that keeps each step with whoever took it. The draft
-// is a proposal the author can edit before sharing; the prompt
-// optimizes for groundedness and for attribution, since a teammate
-// reading it needs to know which choices were the person's and which
-// were the agent's.
-const distillPrompt = `You are writing a short account of a working session, from its raw records, for teammates who were not there.
+// distillPrompt frames the drafting task: a transcript of the session
+// in reported speech, one line per turn, each labeled with who took it.
+// The labels keep every step with whoever took it, and the reported
+// speech (asked, tried, decided) makes it plain the lines paraphrase,
+// so no one is quoted saying words they never wrote. The draft is a
+// proposal the author can edit before sharing.
+const distillPrompt = `You are writing a short record of a working session, from its raw records, for teammates who were not there.
 
-Tell what happened, in the order it happened, and say who did what. Each record is marked with its source: (user) is the person, (llm) is the AI agent working with them, (tool) is output the agent saw. Refer to the person as "the author" and to the AI as "the agent": what the author asked for, what the agent tried and what came of it, what the author decided and why.
+Write it as a transcript in reported speech: one line per turn, in the order it happened, each starting with who took it. Each record is marked with its source: (user) is the person, labeled "User"; (llm) is the AI agent working with them, labeled "Agent"; (tool) is output the agent saw, which belongs in the Agent's line ("Agent ran the suite and found…").
+
+Example of the shape (not the content):
+User asked why the importer drops rows on large files.
+Agent found the batch size caps each read at 500 rows; raised it in importer.go, with no change.
+User decided to switch the importer to streaming.
 
 Requirements:
-- Ground every statement in the FACTS below. Never invent names, numbers, or outcomes, and never credit the agent with a decision the author made, or the author with one the agent made.
-- Keep what was tried and abandoned, and why: teammates learn the most from it. End with where things stand: the result, and anything still open.
-- Leave out routine mechanics (file listings, command noise) unless they changed the course of the work.
+- Labels are only "User" and "Agent". A turn is everything one speaker did before the other spoke: consecutive (llm) and (tool) records are ONE Agent line, consecutive (user) records ONE User line, even when that line runs long. Never start two lines in a row with the same label.
+- Reported speech with a summarizing verb (asked, said, decided, tried, found, proposed). Never put quotation marks around words nobody wrote verbatim.
+- Keep code identifiers, file names, commands, and numbers exactly as written.
+- Ground every line in the FACTS below. Never invent names, numbers, or outcomes, and never credit the Agent with a decision the User made, or the User with one the Agent made.
+- Keep what was tried and abandoned, and why. Leave out routine mechanics (file listings, command noise) unless they changed the course of the work.
 - Do not include secrets, tokens, keys, or personal details about individuals.
-- Plain prose paragraphs, no section headings. About one screen.
+- No headings, bullets, or commentary beyond the turns. About one screen at most.
 
 Output format:
 TITLE: <specific title, under 10 words>
 
-<the account>
+<the turns, one per line>
 `
 
 // FocusInstruction is appended when the user gives an --about topic.
 const focusInstruction = "\nFocus only on material related to: %s\n"
 
-// Distill drafts a shareable account of a span of source facts. Facts
+// Distill drafts a shareable record of a span of source facts: one
+// reported-speech line per turn, labeled User or Agent. Facts
 // should be in chronological order. omissions are the sharer's never-
 // rules (global + target-project), passed through as strict content
 // exclusions so the draft never contains what the author has said must
