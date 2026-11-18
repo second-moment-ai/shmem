@@ -481,6 +481,11 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	// Union of "has facts" and "registered" — either source contributes a tag.
 	seen := make(map[string]bool)
 	var result []projectJSON
+	// Facts in no project come back under "": there is no project to
+	// select or prune by that name, so they count toward the total
+	// ("unassigned") rather than appearing as a nameless project.
+	unassigned := counts[""]
+	delete(counts, "")
 	for tag, n := range counts {
 		seen[tag] = true
 		result = append(result, projectJSON{
@@ -492,7 +497,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	for _, p := range registry {
-		if seen[p.Name] {
+		if seen[p.Name] || p.Name == "" {
 			continue
 		}
 		result = append(result, projectJSON{
@@ -504,7 +509,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, map[string]any{"projects": result})
+	writeJSON(w, map[string]any{"projects": result, "unassigned": unassigned})
 }
 
 func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {

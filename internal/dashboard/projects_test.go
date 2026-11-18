@@ -1,0 +1,57 @@
+package dashboard
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// Facts in no project are counted, not listed as a nameless project the
+// dropdown would select over "All projects"; share events count nowhere.
+func TestProjectsOmitNamelessProject(t *testing.T) {
+	srv, dbPath := setupDashboardTest(t) // seeds one fact in no project
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []types.Fact{
+		{ID: types.NewFactID(), Content: "team note", Source: types.SourceUser, Timestamp: time.Now(), Project: "team"},
+		{ID: types.NewFactID(), Content: "[share-event] share 1 fact(s) by alice", Source: types.SourceTool, Timestamp: time.Now(),
+			Project: "team", Metadata: map[string]string{"kind": "share-event", "event": "share"}},
+	} {
+		if err := memDB.Store.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/projects", nil))
+	var got struct {
+		Projects []struct {
+			Name      string `json:"name"`
+			FactCount int    `json:"fact_count"`
+		} `json:"projects"`
+		Unassigned int `json:"unassigned"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Unassigned != 1 {
+		t.Errorf("unassigned = %d, want 1: %s", got.Unassigned, rec.Body.String())
+	}
+	for _, p := range got.Projects {
+		if p.Name == "" {
+			t.Errorf("a nameless project is listed: %s", rec.Body.String())
+		}
+		if p.Name == "team" && p.FactCount != 1 {
+			t.Errorf("team = %d facts, want 1 (its share event isn't a fact)", p.FactCount)
+		}
+	}
+}

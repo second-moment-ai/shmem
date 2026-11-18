@@ -403,11 +403,25 @@ func TestFactCountsByProject(t *testing.T) {
 		})
 	}
 
+	// Share events are bookkeeping, not facts: one in a project and one
+	// in none count toward neither.
+	for _, p := range []string{"alpha", ""} {
+		s.Add(types.Fact{
+			ID:        types.NewFactID(),
+			Content:   "[share-event] share 1 fact(s) by alice",
+			Source:    types.SourceTool,
+			Timestamp: time.Now(),
+			Project:   p,
+			Metadata:  map[string]string{"kind": "share-event", "event": "share"},
+		})
+	}
+	s.Add(types.Fact{ID: types.NewFactID(), Content: "in no project", Source: types.SourceUser, Timestamp: time.Now()})
+
 	counts, err := s.FactCountsByProject()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counts["alpha"] != 2 || counts["beta"] != 3 || counts["gamma"] != 1 {
+	if counts["alpha"] != 2 || counts["beta"] != 3 || counts["gamma"] != 1 || counts[""] != 1 || len(counts) != 4 {
 		t.Errorf("unexpected counts: %v", counts)
 	}
 }

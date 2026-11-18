@@ -1519,16 +1519,23 @@ func (s *FactStore) RenameProject(from, to string) (int, error) {
 }
 
 // FactCountsByProject returns a map of project tag → fact count for every
-// distinct project tag present in the store. Tags that have never been
-// used (registered in projects.json but with zero facts) are not in the
-// returned map; callers can union with the registry to show those.
+// distinct project tag present in the store, with "" counting the facts in
+// no project. Tags that have never been used (registered in projects.json
+// but with zero facts) are not in the returned map; callers can union with
+// the registry to show those.
+//
+// Share events (kind=share-event: share, unshare and delete bookkeeping)
+// are not counted. Each share places one in its target, so counting them
+// reported a one-fact share as two facts.
 func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`SELECT project, COUNT(*) FROM memberships GROUP BY project
+	rows, err := s.db.Query(`SELECT m.project, COUNT(*) FROM memberships m JOIN facts f ON f.id = m.fact_id
+		WHERE ` + notShareEvent + ` GROUP BY m.project
 		UNION ALL
-		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`)
+		SELECT '', COUNT(*) FROM facts f WHERE f.id NOT IN (SELECT fact_id FROM memberships)
+		AND ` + notShareEvent + ` HAVING COUNT(*) > 0`)
 	if err != nil {
 		return nil, fmt.Errorf("count facts by project: %w", err)
 	}
@@ -1545,6 +1552,10 @@ func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 	}
 	return out, rows.Err()
 }
+
+// notShareEvent is a WHERE condition on facts f that drops share events.
+// Metadata that is NULL or not JSON is not a share event.
+const notShareEvent = `IFNULL(CASE WHEN json_valid(f.metadata) THEN json_extract(f.metadata, '$.kind') END, '') != 'share-event'`
 
 // Delete removes a fact by ID. Returns true if the fact existed.
 func (s *FactStore) Delete(id types.FactID) (bool, error) {
