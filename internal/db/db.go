@@ -855,7 +855,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		rankedList = kept
 	}
 
-	// Select facts by token budget or max_facts
+	// Select facts by token budget or max_facts. Sharing bookkeeping
+	// never makes the cut (see memoryFacts), so the selection walks past
+	// it to keep the result full.
 	var facts []types.Fact
 	var tokensUsed int
 
@@ -876,16 +878,17 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			fact  types.Fact
 			score float64
 		}
-		pool := rankedList
-		if maxFacts > 0 && len(pool) > maxFacts {
-			pool = pool[:maxFacts]
+		limit := len(rankedList)
+		if maxFacts > 0 {
+			limit = maxFacts
+		}
+		pool, scores, err := db.memoryFacts(rankedList, limit)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
 		}
 		candidates := make([]candidate, 0, len(pool))
-		for _, r := range pool {
-			f, err := db.Store.Get(r.factID)
-			if err == nil && f != nil {
-				candidates = append(candidates, candidate{*f, r.score})
-			}
+		for i, f := range pool {
+			candidates = append(candidates, candidate{f, scores[i]})
 		}
 
 		selected, used := tokens.PackByBudget(
@@ -901,14 +904,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		tokensUsed = used
 	} else {
 		// Traditional max_facts selection
-		var topIDs []types.FactID
-		for i, r := range rankedList {
-			if i >= maxFacts {
-				break
-			}
-			topIDs = append(topIDs, r.factID)
-		}
-		facts, err = db.Store.GetMany(topIDs)
+		facts, _, err = db.memoryFacts(rankedList, maxFacts)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -924,6 +920,44 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		TokenBudget: tokenBudget,
 		TokensUsed:  tokensUsed,
 	}, nil
+}
+
+// isBookkeeping reports whether a fact records sharing activity rather
+// than anything the user said or did: a share-event (share, unshare, or
+// an own-root delete) names fact ids and counts, never content, so it
+// can only crowd real memories out of a recall.
+func isBookkeeping(f types.Fact) bool {
+	return f.Metadata["kind"] == "share-event"
+}
+
+// memoryFacts returns up to n facts from list, best first, with their
+// scores, skipping bookkeeping and facts no longer stored. It reads in
+// chunks of what is still missing, so a list whose head is all memory
+// costs one read.
+func (db *MemoryDB) memoryFacts(list []ranked, n int) ([]types.Fact, []float64, error) {
+	var facts []types.Fact
+	var scores []float64
+	for start := 0; start < len(list) && len(facts) < n; {
+		end := min(start+n-len(facts), len(list))
+		ids := make([]types.FactID, 0, end-start)
+		score := make(map[types.FactID]float64, end-start)
+		for _, r := range list[start:end] {
+			ids = append(ids, r.factID)
+			score[r.factID] = r.score
+		}
+		got, err := db.Store.GetMany(ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, f := range got {
+			if !isBookkeeping(f) {
+				facts = append(facts, f)
+				scores = append(scores, score[f.ID])
+			}
+		}
+		start = end
+	}
+	return facts, scores, nil
 }
 
 // Get retrieves a fact by ID.
