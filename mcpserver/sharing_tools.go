@@ -118,7 +118,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "distill_facts",
-			Description: "Distill the user's recent captured facts into ONE new private fact (outcome, decisions with rationale, dead-ends) carrying the window as provenance. " +
+			Description: "Distill the user's recent captured facts into ONE new private fact carrying the window as provenance: an account of what happened, in order, saying who did what (what the user asked, what the agent tried, what the user decided and why). " +
 				"Use when this session reached a meaningful outcome the user's team would benefit from. " +
 				"Always safe: nothing is shared — the distilled fact stays private until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
 				"Args:\n    about: topic to focus the distillation on (optional)\n    since: time window, relative like '2h' or '1d' (default 4h)\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",

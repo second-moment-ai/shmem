@@ -134,10 +134,10 @@ var emptyDraftRe = regexp.MustCompile(`(?i)(no shareable|nothing shareable|not s
 // writes a few sentences saying so, not a full note.
 const emptyDraftMax = 700
 
-// emptyDraft reports a distilled draft that is, in effect, "nothing to
+// emptyDraft reports a narrated draft that is, in effect, "nothing to
 // share": blank, or short and phrased as a refusal. It passes any leak
 // check, so it never counts as clean. Only a drafter's output is tested;
-// a raw span's text is the author's own.
+// a raw or redacted span's text is the author's own.
 func emptyDraft(title, body string) bool {
 	b := strings.TrimSpace(body)
 	if b == "" {
@@ -175,14 +175,18 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		body = b.String()
 	}
 	sig := CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
-	if sig.Clean() && !(drafted && emptyDraft(title, body)) {
+	// A redaction is the author's own text with placeholders, not a
+	// drafter's words, so the refusal test doesn't apply to it.
+	written := drafted && nom.Form != FormRedact
+	if sig.Clean() && !(written && emptyDraft(title, body)) {
 		return it, "", ""
 	}
 	if !sig.Judged {
 		return it, "", "auto-share held: " + sig.Reason
 	}
 
-	// One redraft, told what the check objected to.
+	// One redraft, told what the check objected to. It is always a
+	// narrated account: a flagged redaction already hid what it could.
 	omissions := neverOmissions(cfg, target)
 	if len(sig.Leaks) > 0 {
 		omissions = append(omissions, "A reviewer flagged the previous draft for breaking "+

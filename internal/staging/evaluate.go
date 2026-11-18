@@ -22,18 +22,28 @@ Requirements:
 - A moment may match several rules. Name the single most specific one — except when it matches rules aimed at different targets (marked "(target: …)"): then emit one nomination per such target, with the same fact indices, each naming its own rule.
 - Do NOT re-nominate anything in the "already captured" list for the same target unless the log contains meaningfully NEW information about it. Something captured for one target may still be nominated under a rule aimed at another.
 - For each nomination, list the fact indices (the [N] markers below) that constitute the moment: the outcome plus the decisions/failures that led to it.
-- Set "distill": false when the facts are clean, self-contained, and readable as-is — they will be shared VERBATIM. Set "distill": true when the span is long, messy (tool noise, fragments), or when sharing it verbatim would violate a NEVER rule — a cleaned summary will be generated instead.
-- If a moment matches a NEVER rule and cannot be usefully shared even as a cleaned summary, do not nominate it at all.
+- "form" says how the moment is shared, preferring the first that works:
+  - "raw": the facts are shared VERBATIM. Use this whenever nothing in them breaks a NEVER rule, even if they are long or include tool output.
+  - "redact": only a few specific parts can't go (a NEVER rule's content, or a client, amount, or person the rules exclude). The facts are shared as one new note with just those parts replaced by placeholders like [client], [amount], [person]. List what to hide in "redact", e.g. ["the client's name", "the contract amount"].
+  - "narrate": too much can't go, or it is woven through the whole span. A new account of what happened is written instead, leaving the NEVER content out.
+- If a moment matches a NEVER rule and cannot be usefully shared even as a narrated account, do not nominate it at all.
 - The summary is one sentence a busy teammate reads to decide interest.
 - "rule" must be the exact rule title that matched.
 
 Respond with ONLY a JSON array (no prose, no code fences):
-[{"title": "<headline, under 10 words>", "summary": "<one sentence>", "rule": "<matching rule title>", "fact_indices": [3, 5, 8], "distill": false}]
+[{"title": "<headline, under 10 words>", "summary": "<one sentence>", "rule": "<matching rule title>", "fact_indices": [3, 5, 8], "form": "raw", "redact": []}]
 
 Respond with [] if nothing qualifies.
 
 ACTIVITY LOG:
 %s`
+
+// The forms a nomination ships in, in order of preference.
+const (
+	FormRaw     = "raw"
+	FormRedact  = "redact"
+	FormNarrate = "narrate"
+)
 
 // Nomination is the evaluator's raw output before storage.
 type Nomination struct {
@@ -41,9 +51,16 @@ type Nomination struct {
 	Summary     string `json:"summary"`
 	Rule        string `json:"rule"` // rule title
 	FactIndices []int  `json:"fact_indices"`
-	// Distill true = the span must be summarized before sharing (messy,
-	// or contains never-rule content the summary must omit).
-	Distill bool `json:"distill"`
+	// Form is how the moment ships: FormRaw (the span itself),
+	// FormRedact (the span as one new fact, with what can't go replaced
+	// by placeholders), or FormNarrate (one new fact telling what
+	// happened). Normalized by parseNominations; never empty after it.
+	Form string `json:"form"`
+	// Redact names what a FormRedact nomination must hide.
+	Redact []string `json:"redact,omitempty"`
+	// LegacyDistill is the boolean an evaluator answering in the older
+	// shape sends instead of Form: true means FormNarrate.
+	LegacyDistill bool `json:"distill"`
 	// Resolved by Evaluate from FactIndices:
 	SourceIDs []string `json:"-"`
 	Project   string   `json:"-"`
@@ -56,7 +73,7 @@ type Nomination struct {
 
 // Evaluate asks the LLM which moments in facts (chronological) deserve
 // nomination under the given rules, respecting the never rules
-// (skip, or mark for a laundering distillation). coverage lists
+// (skip, or mark for redaction or a narrated account). coverage lists
 // headlines already nominated or shared — the evaluator must not
 // re-nominate them without new information.
 func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []string) ([]Nomination, error) {
@@ -77,7 +94,7 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 	}
 	neverBlock := ""
 	if len(never) > 0 {
-		neverBlock = "\nNEVER share (skip the moment, or set distill=true so the summary omits this content):\n"
+		neverBlock = "\nNEVER share (skip the moment, or set form to \"redact\" or \"narrate\" so this content is left out):\n"
 		for _, r := range never {
 			neverBlock += fmt.Sprintf("- %s: %s\n", r.Title, r.Criteria)
 		}
@@ -167,6 +184,9 @@ func parseNominations(out string) ([]Nomination, error) {
 		err := json.NewDecoder(strings.NewReader(out[i:])).Decode(&noms)
 		switch {
 		case err == nil && len(noms) > 0:
+			for i := range noms {
+				noms[i].normalizeForm()
+			}
 			return noms, nil
 		case err == nil:
 			empty = true
@@ -186,4 +206,25 @@ func parseNominations(out string) ([]Nomination, error) {
 		return nil, nil
 	}
 	return nil, fmt.Errorf("no JSON array found")
+}
+
+// normalizeForm settles Form: the older boolean answer maps onto it,
+// and an unrecognized form ships as an account, the form that keeps
+// the least of the original text.
+func (n *Nomination) normalizeForm() {
+	switch strings.ToLower(strings.TrimSpace(n.Form)) {
+	case FormRaw:
+		n.Form = FormRaw
+	case FormRedact:
+		n.Form = FormRedact
+	case FormNarrate:
+		n.Form = FormNarrate
+	case "":
+		n.Form = FormRaw
+		if n.LegacyDistill {
+			n.Form = FormNarrate
+		}
+	default:
+		n.Form = FormNarrate
+	}
 }
