@@ -54,9 +54,7 @@ TITLE: <specific title, under 10 words>
 const focusInstruction = "\nFocus only on material related to: %s\n"
 
 // Distill drafts a shareable record of a span of source facts: one
-// reported-speech line per step, labeled User or Agent. A draft that
-// breaks that shape (checkTranscript) is asked for once more, told
-// what was wrong; a second miss is an error, like a failed call. Facts
+// reported-speech line per step, labeled User or Agent. Facts
 // should be in chronological order. omissions are the sharer's never-
 // rules (global + target-project), passed through as strict content
 // exclusions so the draft never contains what the author has said must
@@ -82,51 +80,11 @@ func Distill(l llm.LLM, facts []types.Fact, about string, omissions []string) (t
 	}
 	prompt += "\nFACTS:\n" + FormatFactsForDistill(facts)
 
-	var shapeErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		p := prompt
-		if shapeErr != nil {
-			p += "\nYour previous answer broke the format (" + shapeErr.Error() + "). Follow it exactly.\n"
-		}
-		out, err := l.Generate(p)
-		if err != nil {
-			return "", "", fmt.Errorf("distill: %w", err)
-		}
-		title, body, _ = splitTitle(out)
-		if shapeErr = checkTranscript(body); shapeErr == nil {
-			return title, body, nil
-		}
+	out, err := l.Generate(prompt)
+	if err != nil {
+		return "", "", fmt.Errorf("distill: %w", err)
 	}
-	return "", "", fmt.Errorf("distill: %w", shapeErr)
-}
-
-// checkTranscript reports how body breaks the transcript shape: every
-// non-blank line starts with "User " or "Agent ", and no two User
-// lines are adjacent (one person's consecutive records are one line).
-func checkTranscript(body string) error {
-	prevUser, lines := false, 0
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		lines++
-		switch {
-		case strings.HasPrefix(line, "User "):
-			if prevUser {
-				return fmt.Errorf("two User lines in a row: %.60q", line)
-			}
-			prevUser = true
-		case strings.HasPrefix(line, "Agent "):
-			prevUser = false
-		default:
-			return fmt.Errorf("a line that doesn't start with User or Agent: %.60q", line)
-		}
-	}
-	if lines == 0 {
-		return fmt.Errorf("no lines")
-	}
-	return nil
+	return splitTitle(out)
 }
 
 // FormatFactsForDistill renders facts as timestamped attribution lines,
