@@ -1,8 +1,8 @@
-Space Grotesk and JetBrains Mono (latin, variable weight), both under the SIL Open Font License 1.1.
+IBM Plex Sans and JetBrains Mono (latin, variable weight), both under the SIL Open Font License 1.1.
 Files from the @fontsource-variable npm packages.
 
-== Space Grotesk ==
-Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+== IBM Plex Sans ==
+Copyright 2019 IBM Corp. All rights reserved. IBMPlexSans-Italic[wdth,wght].ttf: Copyright 2019 IBM Corp. All rights reserved.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
