@@ -38,7 +38,7 @@ func TestAskMemoryCitationsOverHTTP(t *testing.T) {
 	call(t, bob, "add_memory", map[string]any{
 		"content":  "billing retry jitter is 20 percent",
 		"project":  "alice/team",
-		"metadata": map[string]string{types.StampRepo: "github.com/bob/private"},
+		"metadata": map[string]string{types.StampRepo: "github.com/bob/private", "customer": "acme-secret", "title": "Jitter"},
 	})
 	call(t, alice, "add_memory", map[string]any{
 		"content":  "billing retry backoff base is 250ms",
@@ -50,9 +50,14 @@ func TestAskMemoryCitationsOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leak := range []string{"github.com/bob/private", "bob-desktop", "~/secret"} {
+	// Bob's facts reach the model with only their audience metadata: his
+	// stamps and his private keys stay out, a title (audience) stays in.
+	if !strings.Contains(prompt, "title=Jitter") {
+		t.Errorf("bob's audience metadata should reach the prompt:\n%s", prompt)
+	}
+	for _, leak := range []string{"github.com/bob/private", "bob-desktop", "~/secret", "acme-secret"} {
 		if strings.Contains(prompt, leak) {
-			t.Errorf("bob's stamp %q reached alice's prompt:\n%s", leak, prompt)
+			t.Errorf("bob's private %q reached alice's prompt:\n%s", leak, prompt)
 		}
 	}
 	if !strings.Contains(prompt, "github.com/acme/billing · on laptop") {
@@ -68,7 +73,7 @@ func TestAskMemoryCitationsOverHTTP(t *testing.T) {
 	if got := byTitle["billing retry cap is 3 after the runner storm"]; got.from != "bob" || got.repo != "" {
 		t.Errorf("bob's citation = %+v, want from bob, no repo", got)
 	}
-	if got := byTitle["billing retry jitter is 20 percent"]; got.from != "bob" || got.repo != "" {
+	if got := byTitle["Jitter"]; got.from != "bob" || got.repo != "" {
 		t.Errorf("bob's direct write citation = %+v, want from bob, no repo", got)
 	}
 	if got := byTitle["billing retry backoff base is 250ms"]; got.from != "" || got.repo != "github.com/acme/billing" {

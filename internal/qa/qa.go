@@ -358,6 +358,12 @@ type AskOptions struct {
 	// from a per-machine author stamp.
 	TrustOwner bool
 
+	// ForeignMetadata cuts the metadata of a fact that isn't the asker's
+	// (see TrustOwner) to what its audience may see, before the
+	// synthesis model reads it. Nil keeps everything but provenance
+	// stamps, which are always removed.
+	ForeignMetadata func(map[string]string) map[string]string
+
 	// SkipTrimWarning leaves out the stderr warning when facts are trimmed
 	// to fit the context budget. For callers that print the answer to the
 	// same terminal: the answer already ends with Result.TrimNote.
@@ -387,8 +393,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	var meta types.MetaFilter
 	skipTrimWarning := false
 	trustOwner := false
+	var foreignMetadata func(map[string]string) map[string]string
 	if len(opts) > 0 {
 		trustOwner = opts[0].TrustOwner
+		foreignMetadata = opts[0].ForeignMetadata
 		names = opts[0].Names
 		if !opts[0].Now.IsZero() {
 			now = opts[0].Now
@@ -522,7 +530,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Format context, labeling the records so the answer can cite them.
 	// A teammate's capture provenance never reaches the model.
 	own := newOwnership(asker, trustOwner)
-	recallResult.Facts = stripForeignStamps(recallResult.Facts, own)
+	recallResult.Facts = fenceForeign(recallResult.Facts, own, foreignMetadata)
 	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true)
 	today := now.Format("2006/01/02")
 

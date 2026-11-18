@@ -1409,7 +1409,10 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 
 	// On a server (an authenticated caller), owner_user comes from each
 	// writer's credentials, so it says whose fact is a teammate's.
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta, TrustOwner: scope.User != ""}}
+	// A teammate's fact reaches the model with only its audience
+	// metadata, as get_facts would show it to this caller.
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta,
+		TrustOwner: scope.User != "", ForeignMetadata: audienceMetadata}}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {

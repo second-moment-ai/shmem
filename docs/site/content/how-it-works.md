@@ -66,7 +66,7 @@ Stamps are ordinary metadata, so a [metadata filter](../mcp-server/#metadata-fil
 
 Stamps belong to the fact's owner. They sync to the owner's own server copy with the rest of the metadata, but are removed from every copy that reaches another account: a fact shared into someone else's space, a fact written directly into another user's project, and any fact a teammate reads from a shared space. A teammate can't filter a read of your project on `stamp_*` keys either.
 
-When you ask a question, the answering model sees your own facts' stamps as a short provenance line — `github.com/acme/billing (branch fix/retry-cap) · on laptop · app: Q4 pricing` — so it can say where work happened. A teammate's stamps are removed before the model sees anything, whether the answer runs on your machine or on a server, and their facts' citations show who they came from instead of a repository.
+When you ask a question, the answering model sees your own facts' stamps as a short provenance line — `github.com/acme/billing (branch fix/retry-cap) · on laptop · app: Q4 pricing` — so it can say where work happened. A teammate's stamps are removed before the model sees anything, whether the answer runs on your machine or on a server, and their facts' citations show who they came from instead of a repository. On a server, a teammate's fact reaches the model with only the metadata its audience may see, as `get_facts` would show it to you.
 
 Facts are immutable — insert or delete only, never modified. They're stored in SQLite with WAL mode for concurrent reads.
 
