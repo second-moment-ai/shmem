@@ -434,6 +434,8 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		"answer_extracted": result.Answer,
 		"question_type":    string(result.QuestionType),
 		"facts_consulted":  result.FactsConsulted,
+		"facts_dropped":    result.FactsDropped,
+		"facts_excerpted":  result.FactsExcerpted,
 		"retrieval_ms":     result.RetrievalMs,
 		"synthesis_ms":     result.SynthesisMs,
 		"total_ms":         elapsed.Milliseconds(),

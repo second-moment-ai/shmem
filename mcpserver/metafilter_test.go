@@ -82,3 +82,66 @@ func TestRecallMemory_MetaFilter(t *testing.T) {
 		t.Errorf("unmatched filter: got\n%s", res)
 	}
 }
+
+// list_facts_since reads the filter from the request scope and applies it
+// before the limit: has_more and next_since page through matching facts only.
+func TestListFactsSince_MetaFilter(t *testing.T) {
+	t.Setenv("SHMEM_DB_PATH", t.TempDir())
+	l := newTestLLM()
+	facts := []BatchAddFact{
+		{Content: "first on thread one", Timestamp: "2026-03-01T00:00:00Z", Metadata: map[string]string{"thread": "t1"}},
+		{Content: "untagged in between", Timestamp: "2026-03-01T00:01:00Z"},
+		{Content: "on thread two", Timestamp: "2026-03-01T00:02:00Z", Metadata: map[string]string{"thread": "t2"}},
+		{Content: "second on thread one", Timestamp: "2026-03-01T00:03:00Z", Metadata: map[string]string{"thread": "t1"}},
+	}
+	if out, err := AddMemoryBatch(l, RequestScope{}, facts, types.CallerIdentity{}); err != nil || out.Stored != len(facts) {
+		t.Fatalf("AddMemoryBatch: %+v, %v", out, err)
+	}
+
+	scope := RequestScope{Meta: types.MetaFilter{"thread": {"t1"}}}
+	out, err := ListFactsSince(l, scope, "2026-02-28T00:00:00Z", nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Facts) != 1 || out.Facts[0].Content != "first on thread one" || !out.HasMore {
+		t.Fatalf("first page: %+v", out)
+	}
+	out, err = ListFactsSince(l, scope, out.NextSince, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Facts) != 1 || out.Facts[0].Content != "second on thread one" {
+		t.Fatalf("second page: %+v", out)
+	}
+	// A full page reports has_more conservatively; the next call is empty.
+	out, err = ListFactsSince(l, scope, out.NextSince, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Facts) != 0 || out.HasMore {
+		t.Fatalf("third page: %+v", out)
+	}
+
+	// Paging by arrival applies the same filter.
+	zero := int64(0)
+	out, err = ListFactsSince(l, scope, "1970-01-01T00:00:00Z", &zero, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Facts) != 2 || out.NextSeq == nil {
+		t.Fatalf("by arrival: %+v", out)
+	}
+	for _, f := range out.Facts {
+		if f.Metadata["thread"] != "t1" {
+			t.Errorf("by arrival: fact %q is not on thread one", f.Content)
+		}
+	}
+
+	out, err = ListFactsSince(l, RequestScope{}, "2026-02-28T00:00:00Z", nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Facts) != len(facts) {
+		t.Errorf("unfiltered: got %d facts, want %d", len(out.Facts), len(facts))
+	}
+}

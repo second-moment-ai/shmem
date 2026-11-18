@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // ErrFactDropped indicates the entire fact should be rejected.
@@ -179,14 +180,16 @@ func shmemRootDir() string {
 // — different projects (work vs personal, prod vs sandbox) have different
 // sensitive-content rules, and that boundary stays load-bearing.
 //
-// Lookup order (rules concatenated in this order; first match wins inside
-// matcher.Apply):
+// Lookup order (rules concatenated in this order and applied in order by
+// matcher.Apply; a drop rule short-circuits):
 //
 //  1. ~/.shmem/projects/<tag>/.shmemignore   — per-tag rules
 //  2. ~/.shmem/.shmemignore                   — global rules
+//  3. the built-in credential rules (Builtin) — always
 //
-// Empty tag → only global rules apply. Missing files at either layer are
-// silently treated as no-rules (not an error).
+// Empty tag → global and built-in rules apply. Missing files at either
+// layer are silently treated as no-rules (not an error); the built-in
+// rules still apply, so a store without a file is never unfiltered.
 //
 // The legacy LoadForProject(dbPath) entry point continues to work for
 // backward compatibility but is deprecated; new callers should resolve
@@ -198,33 +201,57 @@ func LoadForProjectTag(tag string) (*Matcher, error) {
 // LoadForProjectTagIn is LoadForProjectTag for the shmem root at root,
 // for a process serving more than one root (the server: one per account).
 func LoadForProjectTagIn(root, tag string) (*Matcher, error) {
+	return LoadForTagsIn(root, tag)
+}
 
-	var perTagRules []Rule
-	if tag != "" && root != "" {
-		perTagFile := filepath.Join(root, "projects", tag, ".shmemignore")
-		m, err := Load(perTagFile)
+// LoadForTagsIn merges the per-tag rules of every listed tag (in order,
+// duplicates and empty tags skipped), then root's global rules, then the
+// built-in rules. Sharing uses it to apply both the rules of the project
+// a fact came from and the rules of the project it is shared into.
+func LoadForTagsIn(root string, tags ...string) (*Matcher, error) {
+	merged := &Matcher{}
+	seen := map[string]bool{}
+	for _, tag := range tags {
+		if tag == "" || seen[tag] || root == "" {
+			continue
+		}
+		seen[tag] = true
+		m, err := Load(filepath.Join(root, "projects", tag, ".shmemignore"))
 		if err != nil {
 			return nil, fmt.Errorf("project .shmemignore (%s): %w", tag, err)
 		}
-		perTagRules = m.Rules
+		merged.Rules = append(merged.Rules, m.Rules...)
 	}
-
-	var globalRules []Rule
 	if root != "" {
-		globalFile := filepath.Join(root, ".shmemignore")
-		m, err := Load(globalFile)
+		m, err := Load(filepath.Join(root, ".shmemignore"))
 		if err != nil {
 			return nil, fmt.Errorf("global .shmemignore: %w", err)
 		}
-		globalRules = m.Rules
+		merged.Rules = append(merged.Rules, m.Rules...)
 	}
-
-	merged := &Matcher{
-		Rules: make([]Rule, 0, len(perTagRules)+len(globalRules)),
-	}
-	merged.Rules = append(merged.Rules, perTagRules...)
-	merged.Rules = append(merged.Rules, globalRules...)
+	merged.Rules = append(merged.Rules, Builtin().Rules...)
 	return merged, nil
+}
+
+var (
+	builtinOnce sync.Once
+	builtin     *Matcher
+)
+
+// Builtin returns the credential rules compiled into shmem
+// (DefaultGlobalRules). The tag loaders append them after the user's
+// rules, so a store whose file is missing, stale, or edited still gets
+// the current set. Callers that can't load a user's files fall back to
+// these alone.
+func Builtin() *Matcher {
+	builtinOnce.Do(func() {
+		m, err := Parse(strings.Split(DefaultGlobalRules, "\n"))
+		if err != nil {
+			panic(fmt.Sprintf("built-in .shmemignore rules don't parse: %v", err))
+		}
+		builtin = m
+	})
+	return builtin
 }
 
 // LoadForProject loads and merges .shmemignore files from a project
@@ -284,15 +311,16 @@ func (m *Matcher) Apply(content string) (string, error) {
 	return content, nil
 }
 
-// DefaultGlobalRules is the canonical body for a freshly-created
-// ~/.shmem/.shmemignore. Substitutions are scoped to credential shapes
-// shmem has actually seen leak in real use (issue #118). Substituting
-// rather than dropping keeps surrounding context useful — recall still
-// works on tokens around the redacted value.
-const DefaultGlobalRules = `# shmem default credential filters (issue #118).
-# Substitutes rather than drops so surrounding context stays searchable.
-# Edit / add to this file freely — shmem won't overwrite it on re-init.
-# See https://shmem.secondmoment.ai/docs/latest/get-started/#filtering-secrets
+// DefaultGlobalRules is shmem's built-in credential rule set (see
+// Builtin) and the body `shmem ignore install` writes. Substitutions
+// are scoped to credential shapes shmem has actually seen leak in real
+// use. Substituting rather than dropping keeps surrounding context
+// useful — recall still works on tokens around the redacted value.
+const DefaultGlobalRules = `# shmem's built-in credential filters. They apply after your own
+# .shmemignore rules on every capture and share; there's no need to copy
+# them into a file. Substitutes rather than drops so surrounding context
+# stays searchable.
+# See https://shmem.secondmoment.ai/docs/latest/get-started/#filtering-what-gets-captured-shmemignore
 
 # Anthropic API keys (sk-ant-api03-... and forward-compat variants)
 s/sk-ant-[a-z0-9]+-[A-Za-z0-9_-]{60,}/[REDACTED-ANTHROPIC]/g
@@ -342,29 +370,43 @@ func GlobalPath() string {
 	return filepath.Join(shmemRootDir(), ".shmemignore")
 }
 
-// EnsureGlobalDefault writes DefaultGlobalRules to ~/.shmem/.shmemignore
-// only if no file exists there yet. Returns (created, path, err) so
-// `shmem init` can tell the user "I wrote the default rules" vs "you
-// already had customizations, leaving them alone." Idempotent: re-running
-// after the file exists is a silent no-op.
+// EnsureGlobalDefault writes StubRules to ~/.shmem/.shmemignore if no
+// file exists there yet, and replaces an untouched copy of an older
+// shipped default with it (those rules are built in now). A file with
+// rules of the user's own is left alone. Returns (created, path, err).
 //
 // File is written 0600 since it can be customized to contain
 // project-specific secret patterns that themselves shouldn't leak.
 func EnsureGlobalDefault() (created bool, path string, err error) {
 	path = GlobalPath()
 	if _, statErr := os.Stat(path); statErr == nil {
-		return false, path, nil
+		_, err := ReplaceShippedDefault(path)
+		return false, path, err
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return false, path, fmt.Errorf("stat %s: %w", path, statErr)
 	}
-
-	dir := filepath.Dir(path)
-	if mkErr := os.MkdirAll(dir, 0700); mkErr != nil {
-		return false, path, fmt.Errorf("create %s: %w", dir, mkErr)
-	}
-
-	if wErr := os.WriteFile(path, []byte(DefaultGlobalRules), 0600); wErr != nil {
-		return false, path, fmt.Errorf("write %s: %w", path, wErr)
+	if err := writeFileAtomic(path, StubRules); err != nil {
+		return false, path, fmt.Errorf("write %s: %w", path, err)
 	}
 	return true, path, nil
+}
+
+// ReplaceShippedDefault rewrites the rule file at path as StubRules when
+// it is an untouched copy of a shipped default, and reports whether it
+// did.
+func ReplaceShippedDefault(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if Effective(string(data)) == "" || !IsShippedDefault(string(data)) {
+		return false, nil
+	}
+	if err := writeFileAtomic(path, StubRules); err != nil {
+		return false, err
+	}
+	return true, nil
 }

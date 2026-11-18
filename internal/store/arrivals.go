@@ -123,13 +123,14 @@ func (s *FactStore) ArrivalEpoch() (string, error) {
 // them, starting after the arrival cursor seq (0 for the beginning). A
 // non-zero floor keeps only facts stamped in a later second than floor, the
 // same bound FactsSince applies; the zero time or the Unix epoch means no
-// floor. It returns at most limit facts (limit must be positive), whether
+// floor. A non-zero meta keeps only facts whose metadata matches, before
+// the limit, as FactsSinceMatching does. It returns at most limit facts (limit must be positive), whether
 // more remain, and the cursor to pass next: past the last fact returned or,
 // when none remain, past every fact the store holds, so facts the floor
 // left out are not scanned again. A seq past every arrival this store
 // has recorded comes from a store it replaced; next is then below seq,
 // and the caller should start over from 0.
-func (s *FactStore) FactsArrivedAfter(seq int64, floor time.Time, limit int, project string) (facts []types.Fact, next int64, more bool, err error) {
+func (s *FactStore) FactsArrivedAfter(seq int64, floor time.Time, limit int, project string, meta types.MetaFilter) (facts []types.Fact, next int64, more bool, err error) {
 	if limit <= 0 {
 		return nil, seq, false, fmt.Errorf("facts arrived after: limit must be positive")
 	}
@@ -161,6 +162,11 @@ func (s *FactStore) FactsArrivedAfter(seq int64, floor time.Time, limit int, pro
 	}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
+		query += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	if !meta.IsZero() {
+		cond, condArgs := meta.SQL("facts.metadata")
 		query += ` AND ` + cond
 		args = append(args, condArgs...)
 	}

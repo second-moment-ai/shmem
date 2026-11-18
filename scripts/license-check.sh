@@ -83,10 +83,13 @@ if [ "${1:-}" = "--check" ]; then
   # Compare on package and license only. go-licenses is not deterministic about
   # the URL column for nested modules — aws-sdk-go-v2/internal/endpoints/v2
   # alternates between two paths across runs — and a flapping URL is not a
-  # licensing change worth failing CI over.
-  if ! diff -q <(cut -d, -f1,3 "$OUT") <(cut -d, -f1,3 "$tmp") >/dev/null 2>&1; then
+  # licensing change worth failing CI over. The flap can also happen between
+  # the per-platform scans of one run, leaving the same package twice with
+  # different URLs, so dedupe after dropping the URL.
+  pkgs() { cut -d, -f1,3 "$1" | sort -u; }
+  if ! diff -q <(pkgs "$OUT") <(pkgs "$tmp") >/dev/null 2>&1; then
     echo "license-check: dependency licenses changed. Run scripts/license-check.sh and commit." >&2
-    diff <(cut -d, -f1,3 "$OUT") <(cut -d, -f1,3 "$tmp") >&2 || true
+    diff <(pkgs "$OUT") <(pkgs "$tmp") >&2 || true
     exit 1
   fi
   echo "license-check: $(wc -l < "$OUT" | tr -d ' ') dependencies, all permissive."

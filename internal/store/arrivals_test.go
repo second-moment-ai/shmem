@@ -11,7 +11,7 @@ import (
 
 func arrivedIDs(t *testing.T, s *FactStore, seq int64, floor time.Time, limit int) ([]types.FactID, int64, bool) {
 	t.Helper()
-	facts, next, more, err := s.FactsArrivedAfter(seq, floor, limit, "")
+	facts, next, more, err := s.FactsArrivedAfter(seq, floor, limit, "", nil)
 	if err != nil {
 		t.Fatalf("FactsArrivedAfter: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestFactsArrivedAfter_ReadOnlyLegacyStore(t *testing.T) {
 	if !st.ReadOnly() {
 		t.Fatal("store should be read-only")
 	}
-	if _, _, _, err := st.FactsArrivedAfter(0, time.Time{}, 10, ""); !errors.Is(err, ErrNoArrivals) {
+	if _, _, _, err := st.FactsArrivedAfter(0, time.Time{}, 10, "", nil); !errors.Is(err, ErrNoArrivals) {
 		t.Errorf("FactsArrivedAfter = %v, want ErrNoArrivals", err)
 	}
 	if e, err := st.ArrivalEpoch(); e != "" || err != nil {
@@ -237,5 +237,38 @@ func TestFactsArrivedAfter_ReadOnlyLegacyStore(t *testing.T) {
 	}
 	if facts, err := st.FactsSince(time.Unix(0, 0), 10, ""); err != nil || len(facts) != 1 {
 		t.Errorf("FactsSince = %d facts, %v; want the fact", len(facts), err)
+	}
+}
+
+// A metadata filter applies before the limit, so a page holds only
+// matching facts and the cursor walks the matching set alone.
+func TestFactsArrivedAfter_Metadata(t *testing.T) {
+	s := openTestStore(t)
+	ts := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"none-0", "t1-1", "none-2", "none-3", "t1-4"} {
+		if id[:2] == "t1" {
+			addFactMeta(t, s, id, "on thread one", ts.Add(time.Duration(i)*time.Minute), map[string]string{"thread": "t1"})
+		} else {
+			addFactAt(t, s, id, "untagged", ts.Add(time.Duration(i)*time.Minute))
+		}
+	}
+	filter := types.MetaFilter{"thread": {"t1"}}
+	var got []types.FactID
+	var cursor int64
+	for range 5 {
+		facts, next, more, err := s.FactsArrivedAfter(cursor, time.Time{}, 1, "", filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range facts {
+			got = append(got, f.ID)
+		}
+		cursor = next
+		if !more {
+			break
+		}
+	}
+	if !sameIDs(got, "t1-1", "t1-4") {
+		t.Fatalf("paged = %v, want [t1-1 t1-4]", got)
 	}
 }

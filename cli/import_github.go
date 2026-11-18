@@ -229,7 +229,7 @@ func runImportGithub(repoFilters []string, orgFilter, sinceStr string, dryRun bo
 		// different rules (e.g. tighter for work, looser for personal).
 		matcher, err := ignore.LoadForProjectTag(shmemProject)
 		if err != nil {
-			matcher = &ignore.Matcher{}
+			matcher = ignore.Builtin() // a broken file still gets the built-in rules
 		}
 
 		// Filter facts through .shmemignore.

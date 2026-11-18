@@ -214,6 +214,30 @@ func TestSetSharingIfUnset(t *testing.T) {
 	}
 }
 
+// SHMEM_ACCOUNT_SHARING=on starts an account that has never chosen with
+// sharing on; an opt-out still holds, and if_unset still records.
+func TestOperatorStartsAccountsWithSharingOn(t *testing.T) {
+	sharingAccounts(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	solo := RequestScope{User: "solo"}
+	if staging.AccountSharingEnabled(rootOf(solo)) {
+		t.Fatal("without SHMEM_ACCOUNT_SHARING an unset account is off")
+	}
+	t.Setenv("SHMEM_ACCOUNT_SHARING", "on")
+	if enabled, set := staging.AccountSharing(rootOf(solo)); !enabled || set {
+		t.Fatalf("AccountSharing = %v, %v; want on and unset", enabled, set)
+	}
+	if _, err := workspaceForScope(solo, "test"); err != nil {
+		t.Fatalf("sharing workspace for a defaulted account: %v", err)
+	}
+	if _, err := setSharing(solo, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if staging.AccountSharingEnabled(rootOf(solo)) {
+		t.Error("the user's opt-out must hold over the operator's default")
+	}
+}
+
 // A setting that can't be read is not taken for unset.
 func TestUnreadableSettingIsNotUnset(t *testing.T) {
 	root := t.TempDir()

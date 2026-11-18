@@ -3,5 +3,9 @@
   <article class="prose">
     {{.Content}}
   </article>
+  {{if or .Prev .Next}}<nav class="page-nav" aria-label="Previous and next page">
+    {{with .Prev}}<a class="prev" href="{{.Href}}"><span>Previous</span>{{.Title}}</a>{{end}}
+    {{with .Next}}<a class="next" href="{{.Href}}"><span>Next</span>{{.Title}}</a>{{end}}
+  </nav>{{end}}
 </div>
 {{end}}
