@@ -101,22 +101,32 @@ func TestNarrowTimePatterns(t *testing.T) {
 			t.Errorf("narrow explain %q disagrees with extract", c.q)
 		}
 	}
-	// Every default pattern but today and recently is in the narrow table,
-	// in the same order.
-	var kept []string
-	for _, p := range relTimePatterns {
-		if p.re != reToday && p.re != reRecently {
-			kept = append(kept, p.re.String())
+	// The legacy table is the default with today and recently added back
+	// and "in the last week" taken out, in the pre-v0.3.34 order.
+	legacy := []struct {
+		q             string
+		since, before time.Duration
+	}{
+		{q: "what did I do today", since: day},
+		{q: "what did I do recently", since: time.Hour},
+		{q: "I just finished", since: time.Hour},
+		{q: "what happened in the last week", since: 14 * day, before: 7 * day},
+		{q: "what happened in the past week", since: 7 * day},
+		{q: "what happened yesterday", since: 2 * day, before: day},
+		{q: "10 minutes ago", since: 15 * time.Minute, before: 5 * time.Minute},
+	}
+	for _, c := range legacy {
+		got := extractTimeFilterWith(relTimePatternsLegacy, c.q, now)
+		want := db.RecallOptions{Since: now.Add(-c.since)}
+		if c.before > 0 {
+			want.Before = now.Add(-c.before)
+		}
+		if !got.Since.Equal(want.Since) || !got.Before.Equal(want.Before) {
+			t.Errorf("legacy %q = [%v, %v), want [%v, %v)", c.q, got.Since, got.Before, want.Since, want.Before)
 		}
 	}
-	var narrow []string
-	for _, p := range relTimePatternsNarrow {
-		if p.re != reInTheLastWeek {
-			narrow = append(narrow, p.re.String())
-		}
-	}
-	if !slices.Equal(kept, narrow) {
-		t.Errorf("narrow table order:\n%v\nwant\n%v", narrow, kept)
+	if got, want := len(relTimePatternsLegacy), len(relTimePatterns)+1; got != want {
+		t.Errorf("legacy table has %d patterns, want %d", got, want)
 	}
 }
 

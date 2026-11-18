@@ -19,7 +19,8 @@ type Experiment struct {
 	// TimeFilter picks the relative-time pattern table:
 	//
 	//	"" or "default"  relTimePatterns, as in production.
-	//	"narrow"         relTimePatternsNarrow (see below).
+	//	"narrow"         relTimePatternsNarrow: the same table since v0.3.34.
+	//	"legacy"         relTimePatternsLegacy: the default before v0.3.34.
 	//	"off"            no time window for any question.
 	TimeFilter string `json:"time_filter,omitempty"`
 
@@ -112,6 +113,8 @@ func (e *Experiment) timePatterns() []timePattern {
 	switch e.TimeFilter {
 	case "narrow":
 		return relTimePatternsNarrow
+	case "legacy":
+		return relTimePatternsLegacy
 	case "off":
 		return nil
 	default:
@@ -147,38 +150,34 @@ func (e *Experiment) neighbours() (mode string, top, span int) {
 	return e.Neighbours, top, span
 }
 
-// relTimePatternsNarrow is relTimePatterns with the vaguest phrases removed
-// and "in the last week" read as the last seven days. Index, pattern, and
-// window (relative to now) in each table:
+// relTimePatternsNarrow is the table that was this branch's "narrow"
+// experiment: no window for "today", "recently", or "just", and "in the last
+// week" read as the last seven days. Core adopted exactly that as the default
+// in v0.3.34, so the two tables are now the same and the "narrow" arm equals
+// "default". The name stays so earlier arm lists still run.
+var relTimePatternsNarrow = relTimePatterns
+
+// relTimePatternsLegacy is the default table as it stood before v0.3.34. It
+// keeps the numbers measured before that release reproducible on this
+// branch. Against today's default it adds two entries and drops one:
 //
-//	default                                    narrow
-//	0  (in the) last N minutes  [-N min, now]  0  same
-//	1  (in the) last N hours    [-N h, now]    1  same
-//	2  (in the) last N days     [-N d, now]    2  same
-//	3  (in the) last N weeks    [-7N d, now]   3  same
-//	4  (in the) last|past hour  [-1 h, now]    4  same
-//	5  today                    [-24 h, now]   -  removed (no window)
-//	6  yesterday                [-48 h, -24 h] 5  same
-//	-                                          6  in the last|past week [-7 d, now]  (new)
-//	7  this|the past week       [-7 d, now]    7  same
-//	8  last week                [-14 d, -7 d]  8  same, but "in the last week" now hits 6
-//	9  this|the past month      [-30 d, now]   9  same
-//	10 recently|just now|just   [-1 h, now]    -  removed (no window)
-//	11 N minutes ago            [-(N+5) min, -(N-5) min]  10 same
-//
-// The first pattern in table order that matches anywhere in the question
-// wins, as in the default table. "in the past week" already meant the last
-// seven days (default 7); the new entry changes only "in the last week",
-// which the default table reads as the week before last (default 8).
-var relTimePatternsNarrow = func() []timePattern {
+//	today                   [-24 h, now]   added back, after "last|past hour"
+//	recently|just now|just  [-1 h, now]    added back, before "N minutes ago"
+//	in the last|past week   removed, so "in the last week" falls through to
+//	                        "last week" and reads as [-14 d, -7 d]
+var relTimePatternsLegacy = func() []timePattern {
 	var out []timePattern
 	for _, p := range relTimePatterns {
-		switch p.re {
-		case reToday, reRecently:
+		switch p.re.String() {
+		case reYesterdaySrc:
+			out = append(out, timePattern{reToday, func(_ []string) (time.Duration, time.Duration) {
+				return 24 * time.Hour, 0
+			}})
+		case reInTheLastWeekSrc:
 			continue
-		case reThisWeek:
-			out = append(out, timePattern{reInTheLastWeek, func(_ []string) (time.Duration, time.Duration) {
-				return 7 * 24 * time.Hour, 0
+		case reMinutesAgoSrc:
+			out = append(out, timePattern{reRecently, func(_ []string) (time.Duration, time.Duration) {
+				return time.Hour, 0
 			}})
 		}
 		out = append(out, p)
@@ -186,7 +185,17 @@ var relTimePatternsNarrow = func() []timePattern {
 	return out
 }()
 
-var reInTheLastWeek = regexp.MustCompile(`(?i)\bin the (?:last|past) week\b`)
+// Sources of the default-table patterns the legacy table is built around.
+const (
+	reYesterdaySrc     = `(?i)\byesterday\b`
+	reInTheLastWeekSrc = `(?i)\bin the (?:last|past) week\b`
+	reMinutesAgoSrc    = `(?i)\b(\d+)\s*minutes? ago\b`
+)
+
+var (
+	reToday    = regexp.MustCompile(`(?i)\btoday\b`)
+	reRecently = regexp.MustCompile(`(?i)\b(?:recently|just now|just)\b`)
+)
 
 // expandNeighbours places the neighbours of each of the first top facts
 // directly after it, and cuts the list back to its original length.

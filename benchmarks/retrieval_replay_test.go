@@ -178,7 +178,7 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	set := false
 	if v := os.Getenv("REPLAY_TIME_FILTER"); v != "" {
 		switch v {
-		case "default", "narrow", "off":
+		case "default", "narrow", "legacy", "off":
 		default:
 			t.Fatalf("REPLAY_TIME_FILTER=%q: want default, narrow or off", v)
 		}
