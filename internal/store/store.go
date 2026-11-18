@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -524,59 +525,78 @@ func createTables(db *sql.DB) error {
 // every format parseTimestamp accepts. Idempotent; the backfill runs only
 // when the table is first created.
 func migrateFactTimes(db *sql.DB) error {
+	// Probe before taking any lock, so every open after the first only
+	// reads here.
+	need, err := factTimesMissing(db)
+	if err != nil || !need {
+		return err
+	}
 	// One transaction, so the table never commits without its backfill: the
 	// backfill runs only when the table is new, and a table left empty by an
-	// interrupted first open would never be filled.
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("migrate fact_times: begin: %w", err)
-	}
-	defer tx.Rollback()
-
-	var existed int
-	if err := tx.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
-	).Scan(&existed); err != nil {
-		return fmt.Errorf("migrate fact_times: probe: %w", err)
-	}
-	const tsMs = `CAST(round(unixepoch(%s, 'subsec') * 1000) AS INTEGER)`
-	newTs := fmt.Sprintf(tsMs, "new.timestamp")
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS fact_times (
-			rid   INTEGER PRIMARY KEY,
-			ts_ms INTEGER NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_fact_times_ts ON fact_times(ts_ms)`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_ai AFTER INSERT ON facts
-			WHEN unixepoch(new.timestamp) IS NOT NULL BEGIN
-			INSERT OR REPLACE INTO fact_times(rid, ts_ms) VALUES (new.rowid, ` + newTs + `);
-		END`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_ad AFTER DELETE ON facts BEGIN
-			DELETE FROM fact_times WHERE rid = old.rowid;
-		END`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_au AFTER UPDATE OF timestamp ON facts BEGIN
-			DELETE FROM fact_times WHERE rid = old.rowid;
-			INSERT INTO fact_times(rid, ts_ms) SELECT new.rowid, ` + newTs + `
-				WHERE unixepoch(new.timestamp) IS NOT NULL;
-		END`,
-	}
-	if existed == 0 {
-		// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
-		// timestamp sits after content in each row, so a table scan would
-		// read every fact's content to reach it.
-		stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
-			SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
-			WHERE unixepoch(timestamp) IS NOT NULL`)
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate fact_times: %w", err)
+	// interrupted first open would never be filled. BEGIN IMMEDIATE takes
+	// the write lock up front, so a process opening the store at the same
+	// moment waits out busy_timeout rather than failing at the upgrade from
+	// read to write (see withImmediateTx).
+	return withImmediateTx(db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var existed int
+		if err := c.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
+		).Scan(&existed); err != nil {
+			return fmt.Errorf("migrate fact_times: probe: %w", err)
 		}
+		const tsMs = `CAST(round(unixepoch(%s, 'subsec') * 1000) AS INTEGER)`
+		newTs := fmt.Sprintf(tsMs, "new.timestamp")
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS fact_times (
+				rid   INTEGER PRIMARY KEY,
+				ts_ms INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_fact_times_ts ON fact_times(ts_ms)`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_ai AFTER INSERT ON facts
+				WHEN unixepoch(new.timestamp) IS NOT NULL BEGIN
+				INSERT OR REPLACE INTO fact_times(rid, ts_ms) VALUES (new.rowid, ` + newTs + `);
+			END`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_ad AFTER DELETE ON facts BEGIN
+				DELETE FROM fact_times WHERE rid = old.rowid;
+			END`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_au AFTER UPDATE OF timestamp ON facts BEGIN
+				DELETE FROM fact_times WHERE rid = old.rowid;
+				INSERT INTO fact_times(rid, ts_ms) SELECT new.rowid, ` + newTs + `
+					WHERE unixepoch(new.timestamp) IS NOT NULL;
+			END`,
+		}
+		// Another process may have created the table while this one waited
+		// for the lock; the backfill runs only with the table it creates.
+		if existed == 0 {
+			// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
+			// timestamp sits after content in each row, so a table scan would
+			// read every fact's content to reach it.
+			stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
+				SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
+				WHERE unixepoch(timestamp) IS NOT NULL`)
+		}
+		for _, stmt := range stmts {
+			if _, err := c.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migrate fact_times: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// factTimesMissing reports whether the store lacks fact_times, its index,
+// or any of its triggers, reading only.
+func factTimesMissing(db *sql.DB) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
+		(type='table' AND name='fact_times') OR
+		(type='index' AND name='idx_fact_times_ts') OR
+		(type='trigger' AND name IN ('fact_times_ai', 'fact_times_ad', 'fact_times_au'))`,
+	).Scan(&n); err != nil {
+		return false, fmt.Errorf("migrate fact_times: probe: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("migrate fact_times: commit: %w", err)
-	}
-	return nil
+	return n < 5, nil
 }
 
 // TimeWindow bounds facts by timestamp, inclusive at both ends. A zero
