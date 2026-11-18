@@ -17,13 +17,11 @@ for now. Request access: https://secondmoment.ai/shmem
 Waiting for you to finish in the browser…
 
   ✓ signed in as you@example.com
-  ✓ uploaded 9,412 memories from this machine
-    (Mar 3 – today)
-  · no other machines on this account yet
+  ✓ uploaded 9,412 memories from this machine (Mar 3 – today)
+  · nothing to download: no other machines on this account yet
 
-Your memory now lives in your account as well
-as on this laptop. It's private to you, and it
-stays in sync from here on.
+Your memory now lives in your account as well as on this machine.
+It's private to you, and it stays in sync from here on.
 
 On another machine: install shmem, then shmem login.
 In the Claude app: add the connector
