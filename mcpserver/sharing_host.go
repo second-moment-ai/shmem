@@ -129,9 +129,13 @@ func accountRoot(scope RequestScope) string {
 		return rootOf(scope)
 	}
 	if reg := userRegistry.Load(); reg != nil {
-		return reg.LookupRoot(scope.User)
+		if root := reg.LookupRoot(scope.User); root != "" {
+			return root
+		}
 	}
-	return ""
+	// An account with no root of its own (a keys.json entry without
+	// one) is served from the server's root, as rootOf does.
+	return projects.GetShmemRoot()
 }
 
 // serverHost is the sharing.Host for an account's Publisher: the same

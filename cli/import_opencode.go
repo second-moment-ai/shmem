@@ -196,7 +196,7 @@ func runImportOpenCode(since time.Time, dryRun bool, targetProject string) error
 		}
 		m, err := ignore.LoadForProjectTag(proj)
 		if err != nil {
-			m = &ignore.Matcher{}
+			m = ignore.Builtin() // a broken file still gets the built-in rules
 		}
 		matchers[proj] = m
 		return m

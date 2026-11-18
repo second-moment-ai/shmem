@@ -48,7 +48,10 @@ func SharingDisabled() bool {
 // Accounts on a server opt in one by one. SHMEM_SHARING on the server
 // process is the operator's switch (this server offers sharing); each
 // account then turns sharing on for itself, recorded in its root, since
-// an MCP-only user has no environment of their own to set.
+// an MCP-only user has no environment of their own to set. An operator
+// who decides for its users up front (an app embedding shmem) sets
+// SHMEM_ACCOUNT_SHARING=on as well, and an account that has never chosen
+// starts with sharing on; turning it off still holds.
 
 // ErrAccountSharingOff is returned by the server's sharing tools for an
 // account that hasn't opted in.
@@ -70,13 +73,14 @@ func AccountSharingEnabled(root string) bool {
 }
 
 // AccountSharing reports the account's sharing setting, and whether it
-// has ever set one. A file that exists but can't be read or parsed counts
-// as set and off, so nothing takes it for unset and overwrites an
-// opt-out.
+// has ever set one. An account that hasn't has the operator's default
+// (accountSharingDefault). A file that exists but can't be read or
+// parsed counts as set and off, so nothing takes it for unset and
+// overwrites an opt-out.
 func AccountSharing(root string) (enabled, set bool) {
 	data, err := os.ReadFile(accountSharingPath(root))
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, false
+		return accountSharingDefault(), false
 	}
 	if err != nil {
 		return false, true
@@ -86,6 +90,16 @@ func AccountSharing(root string) (enabled, set bool) {
 		return false, true
 	}
 	return s.Enabled, true
+}
+
+// accountSharingDefault is the setting of an account that has never
+// chosen: on only with SHMEM_ACCOUNT_SHARING=on (or 1/true).
+func accountSharingDefault() bool {
+	switch os.Getenv("SHMEM_ACCOUNT_SHARING") {
+	case "on", "1", "true":
+		return true
+	}
+	return false
 }
 
 // SetAccountSharing records an account's sharing setting in its root.
