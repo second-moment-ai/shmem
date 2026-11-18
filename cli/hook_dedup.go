@@ -42,11 +42,13 @@ const (
 	hookDedupDisableEnv = "SHMEM_HOOK_DEDUP"
 
 	// hookDedupTTL bounds how long a claim marker suppresses re-capture of
-	// an identical event key. Sibling hook invocations for one event run
-	// within seconds of each other — a capture realistically never takes
-	// a minute — so anything older is a stale marker from a previous
-	// event that happened to reuse the key.
-	hookDedupTTL = time.Minute
+	// an identical event key. Sibling hook invocations for one event start
+	// within moments of each other, so anything older is a stale marker
+	// from a previous event that happened to reuse the key. Keys for user
+	// prompts and replies are their text, and short ones ("yes", "no")
+	// repeat within a session; a wider window would drop the repeats. Too
+	// narrow a window costs a duplicate fact, which is the safe side.
+	hookDedupTTL = 10 * time.Second
 )
 
 // hookEventSubcommand maps a Claude Code settings hook event to the shmem

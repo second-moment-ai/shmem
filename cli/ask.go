@@ -246,6 +246,9 @@ otherwise fails with setup instructions.`,
 				MaxFactsExplicit: cmd.Flags().Changed("max-facts"),
 				Asker:            []string{scope.CallerUser, scope.Account},
 				Meta:             scope.Meta,
+				// The answer printed below ends with the trim note;
+				// the same news on stderr would say it twice.
+				SkipTrimWarning: true,
 			}}
 			if nowOverride != "" {
 				parsedNow := time.Time{}
@@ -307,12 +310,16 @@ otherwise fails with setup instructions.`,
 				if !sinceCutoff.IsZero() {
 					active = append(active, fmt.Sprintf("since=%s", sinceCutoff.Format(time.RFC3339)))
 				}
+				trim := ""
+				if result.FactsDropped > 0 || result.FactsExcerpted > 0 {
+					trim = fmt.Sprintf(", dropped=%d, excerpted=%d", result.FactsDropped, result.FactsExcerpted)
+				}
 				if len(active) == 0 {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs)
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs)
 				} else {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs,
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs,
 						strings.Join(active, ","))
 				}
 			}

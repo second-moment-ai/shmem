@@ -119,6 +119,8 @@ Each user's memory is private until they share it. Your users can share memories
 
 Within your app, though, your agent shares on its user's behalf when the model asks it to. A prompt injection, such as text in a document the agent reads, could ask it to invite another of your users or share memories with one. If that matters for your product, keep the sharing tools behind confirmation in your harness or filter them out of the tool list your agent sees.
 
+Whether your users share is decided when your server is set up. Sharing can be off for everyone; offered, so that each user turns it on for themselves through their agent (`set_sharing`); or on from the start for every user, who can still turn it off. With sharing on, the server reads the facts a user stores to nominate what may be worth sharing, which sends them to the server's LLM provider; nothing is shared without an explicit share or a share rule the user wrote.
+
 ## Handling keys safely
 
 - **Keep the app key on your backend.** Never put it in an agent's context, a client app, or logs. Anyone holding it can mint keys for any of your users. Ask us to rotate it if it leaks.

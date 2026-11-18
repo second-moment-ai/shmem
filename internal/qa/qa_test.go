@@ -1,6 +1,9 @@
 package qa
 
 import (
+	"bytes"
+	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -9,6 +12,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/warn"
 )
 
 // --- Classifier tests ---
@@ -514,5 +518,113 @@ func TestPipeline_TruncatedAnswerIsMarked(t *testing.T) {
 	}
 	if res.Truncated || strings.Contains(res.RawResponse, "truncated") {
 		t.Errorf("plain Generate answer was marked: %+v", res)
+	}
+}
+
+// Facts past the context budget are dropped from the tail, and a fact
+// over its share of the budget is cut to an excerpt; both are counted.
+func TestFitContextBudget(t *testing.T) {
+	fact := func(id string, tokens int) types.Fact {
+		// EstimateTokens counts 3.5 characters per token: "deploy " is 2.
+		return types.Fact{ID: types.FactID(id), Content: strings.Repeat("deploy ", tokens/2)}
+	}
+	cases := []struct {
+		name          string
+		tokens        []int
+		wantKept      int
+		wantExcerpted int
+	}{
+		{"all fit", []int{20, 20, 20}, 3, 0},
+		{"tail dropped", []int{50, 50, 50, 50}, 2, 0},
+		{"oversized excerpted", []int{80, 10}, 2, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var facts []types.Fact
+			for i, n := range tc.tokens {
+				facts = append(facts, fact(fmt.Sprint(i), n))
+			}
+			kept, excerpted := fitContextBudget("deploy", facts, 100)
+			if len(kept) != tc.wantKept || excerpted != tc.wantExcerpted {
+				t.Errorf("kept %d, excerpted %d; want %d, %d", len(kept), excerpted, tc.wantKept, tc.wantExcerpted)
+			}
+			for i, f := range kept {
+				if f.ID != facts[i].ID {
+					t.Errorf("kept[%d] = %s, want %s: order must be kept", i, f.ID, facts[i].ID)
+				}
+			}
+		})
+	}
+}
+
+func TestResult_TrimNote(t *testing.T) {
+	cases := []struct {
+		res  Result
+		want string
+	}{
+		{Result{FactsConsulted: 10}, ""},
+		{Result{FactsConsulted: 10, FactsDropped: 1}, "1 of 11 retrieved facts was left out to fit"},
+		{Result{FactsConsulted: 10, FactsDropped: 5}, "5 of 15 retrieved facts were left out to fit"},
+		{Result{FactsConsulted: 10, FactsExcerpted: 1}, "[partial evidence: 1 long fact was cut to an excerpt to fit"},
+		{Result{FactsConsulted: 10, FactsDropped: 2, FactsExcerpted: 3}, "2 of 12 retrieved facts were left out and 3 long facts were cut to excerpts to fit"},
+	}
+	for _, tc := range cases {
+		got := tc.res.TrimNote()
+		if tc.want == "" {
+			if got != "" {
+				t.Errorf("%+v: TrimNote = %q, want none", tc.res, got)
+			}
+			continue
+		}
+		if !strings.HasPrefix(got, "\n\n[partial evidence: ") || !strings.Contains(got, tc.want) {
+			t.Errorf("%+v: TrimNote = %q, want it to contain %q", tc.res, got, tc.want)
+		}
+	}
+}
+
+// An answer drawn from part of the retrieved evidence must say so in the
+// answer text, which is all an MCP caller sees, and carry the counts.
+func TestPipeline_TrimmedEvidenceIsMarked(t *testing.T) {
+	// A large output limit shrinks the fact budget to about 2,100 tokens.
+	t.Setenv("SHMEM_QA_MAX_TOKENS", "149948")
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	var facts []types.Fact
+	for i := range 6 {
+		facts = append(facts, types.Fact{
+			ID:        types.FactID(fmt.Sprint(i + 1)),
+			Content:   strings.Repeat(fmt.Sprintf("the deploy pipeline step %d runs checks. ", i), 90),
+			Source:    types.SourceLLM,
+			Timestamp: ts.Add(time.Duration(i) * time.Minute),
+			Metadata:  map[string]string{},
+		})
+	}
+	p, _ := newTestPipeline(t, facts, "the pipeline runs checks")
+	var stderr bytes.Buffer
+	warn.SetOutput(&stderr)
+	warn.Reset()
+	t.Cleanup(func() { warn.SetOutput(os.Stderr); warn.Reset() })
+
+	res, err := p.Ask("what does the deploy pipeline run?", 10, nil, AskOptions{MaxFactsExplicit: true, SkipTrimWarning: true})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if res.FactsDropped+res.FactsExcerpted == 0 {
+		t.Fatalf("nothing trimmed (consulted %d); the test's facts no longer overflow the budget", res.FactsConsulted)
+	}
+	for name, got := range map[string]string{"RawResponse": res.RawResponse, "Answer": res.Answer} {
+		if !strings.HasSuffix(got, res.TrimNote()) || !strings.Contains(got, "[partial evidence: ") {
+			t.Errorf("%s = %q, want it to end with the trim note", name, got)
+		}
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("SkipTrimWarning still warned: %q", stderr.String())
+	}
+
+	// Without SkipTrimWarning the stderr warning still fires.
+	if _, err := p.Ask("what does the deploy pipeline run?", 10, nil, AskOptions{MaxFactsExplicit: true}); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "context budget") {
+		t.Errorf("stderr = %q, want the trim warning", stderr.String())
 	}
 }

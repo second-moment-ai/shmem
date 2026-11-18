@@ -20,7 +20,7 @@ On a machine with shmem installed:
 shmem login
 ```
 
-It opens your browser to sign in, then uploads this machine's memory to your account. On another machine, install shmem and run `shmem login` with the same email, and it catches up on what your other machines saved. Your agent can do it for you: tell it *"set up shmem, I already use it on my laptop"*. [Get Started](../get-started/#hosted) has the details: new machines, signing in over SSH, other servers, and signing out.
+It opens your browser to sign in, then uploads this machine's memory to your account. On another machine, install shmem and run `shmem login` with the same email, and it catches up on what your other machines saved. Your agent can do it for you: tell it *"set up shmem, I already use it on my laptop"*. [Signing in](../hosted-setup/) has the details: new machines, signing in over SSH, other servers, and signing out.
 
 In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` and sign in with the same email. See [The Claude app](../claude-app/).
 
@@ -34,6 +34,12 @@ In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` and sig
 | LLM for answers | Yours | Yours, or ours when the machine has none: we cover the synthesis cost |
 | Capture | Local hooks on your machine | The same hooks; what they save syncs |
 | Team sharing | — | Yes, per project ([Sharing](../sharing/)) |
+
+### Claude.ai and Cowork
+
+Add shmem as a custom connector with the URL `https://shmem.secondmoment.ai/mcp`, and sign in when asked.
+
+There are no hooks here, so the agent records your session itself with `session_digest`, usually once in each turn that settles a decision. Cowork asks you to approve each call. Choose **Allow for this task** on the first prompt so the rest of the session records without asking again; **Allow once** brings the prompt back on every call.
 
 ## What we store, and where
 

@@ -79,6 +79,8 @@ Writes `BeforeAgent` / `AfterAgent` hooks to `~/.gemini/settings.json` (Gemini's
 
 Registers the `shmem-mcp` server and the `shmem-opencode` capture plugin in `~/.config/opencode/opencode.json`. OpenCode installs the plugin from npm on next startup.
 
+Writes the memory primer to `~/.config/opencode/shmem.md` and lists it under `instructions` in the same file, so OpenCode tells the agent when to call `ask_memory` (without it, the plugin would capture every turn but the agent would have no nudge to read memory back). shmem rewrites that file on every install, so put your own instructions elsewhere. It is an instructions entry rather than a section in a global `AGENTS.md` because OpenCode 1.x stops reading `~/.claude/CLAUDE.md` once a global `AGENTS.md` exists.
+
 ### Cowork
 
 Cowork sessions run in a sandboxed ARM64 Linux environment. The working architecture uses the shmem CLI binary directly — not an MCP server daemon.
