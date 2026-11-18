@@ -201,11 +201,17 @@ func runAddBatch(treePath, defaultSource string) error {
 	if dbPath == "" {
 		dbPath = projects.GetActiveDBPath()
 	}
-	projectTag := projects.ResolveProjectTag()
+	projectTag, projectSource := projects.ResolveProjectWithSource("")
 
 	// Caller identity stamping — same defaults as the single-add path.
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
 	callerAgent := caller.Agent()
+
+	// Provenance stamps: only the process-level ones (host, hosted
+	// environment). A batch is often a bulk or historical load, so the
+	// checkout it happens to run in says nothing about where its records
+	// were captured; repo, branch and dir are left to the records.
+	processStamps := stamps.Process()
 
 	// Load .shmemignore for the cwd-resolved project tag. Per-record
 	// metadata.project below can override the tag for a specific fact;
@@ -287,7 +293,14 @@ func runAddBatch(treePath, defaultSource string) error {
 
 		// Merge env-var caller identity with per-record metadata. Per-record
 		// values win — explicit fact metadata overrides shell env defaults.
-		meta := make(map[string]string, len(rec.Metadata)+2)
+		meta := make(map[string]string, len(rec.Metadata)+len(processStamps)+3)
+		for k, v := range processStamps {
+			meta[k] = v
+		}
+		if p := rec.Metadata["project"]; p == "" {
+			// The project came from this process's resolution.
+			meta[types.StampProjectSource] = string(projectSource)
+		}
 		if callerUser != "" {
 			meta["caller_user"] = callerUser
 		}

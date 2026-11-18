@@ -34,6 +34,17 @@ func Git(dir string) (repo, branch string) {
 	return g.repo, g.branch
 }
 
+// GitNow is Git without the cache, for a long-lived process (an MCP
+// server) whose answer for a directory changes as branches are checked
+// out. It reads the same few small files.
+func GitNow(dir string) (repo, branch string) {
+	if dir == "" {
+		return "", ""
+	}
+	g := readGit(filepath.Clean(dir))
+	return g.repo, g.branch
+}
+
 func readGit(dir string) gitInfo {
 	top, gitDir, ok := findGitDir(dir)
 	if !ok {

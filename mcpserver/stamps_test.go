@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -141,6 +142,7 @@ func TestWriteStamps(t *testing.T) {
 	}
 
 	isolateProjectEnv(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	stdioTransport.Store(true)
 	local := writeStamps(map[string]string{types.StampHost: "laptop"}, "", "")
 	if local[types.StampHost] != "laptop" {
@@ -233,5 +235,55 @@ func TestCrossUserWriteDropsStamps(t *testing.T) {
 		if f.Metadata["kind"] != "note" {
 			t.Errorf("non-stamp metadata should survive: %v", f.Metadata)
 		}
+	}
+}
+
+// A stdio server under Claude Code stamps the session root's repo and the
+// branch checked out at the time of each call, never its own cwd.
+func TestWriteStampsClaudeProjectDir(t *testing.T) {
+	prev := stdioTransport.Load()
+	t.Cleanup(func() { stdioTransport.Store(prev) })
+	isolateProjectEnv(t)
+	stdioTransport.Store(true)
+
+	repo := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		p := filepath.Join(repo, ".git", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("config", "[remote \"origin\"]\n\turl = git@github.com:acme/billing.git\n")
+	write("HEAD", "ref: refs/heads/main\n")
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+
+	got := writeStamps(nil, "", "")
+	if got[types.StampRepo] != "github.com/acme/billing" || got[types.StampBranch] != "main" {
+		t.Fatalf("stamps = %v", got)
+	}
+	if _, ok := got[types.StampDir]; ok {
+		t.Error("inside a repo the session root must not stand in for stamp_dir")
+	}
+
+	write("HEAD", "ref: refs/heads/topic\n")
+	if got := writeStamps(nil, "", ""); got[types.StampBranch] != "topic" {
+		t.Errorf("branch should be read per call, got %q", got[types.StampBranch])
+	}
+
+	plain := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", plain)
+	got = writeStamps(nil, "", "")
+	if _, ok := got[types.StampRepo]; ok || got[types.StampDir] == "" {
+		t.Errorf("outside a repo the root is stamp_dir: %v", got)
+	}
+
+	stdioTransport.Store(false)
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	if got := writeStamps(nil, "", ""); len(got) != 0 {
+		t.Errorf("an HTTP server must not stamp from its own env: %v", got)
 	}
 }

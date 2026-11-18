@@ -56,6 +56,27 @@ func Process() map[string]string {
 	return meta
 }
 
+// Workspace returns the stamps for a session's workspace root, as a
+// long-lived local MCP server learns it from its client: the repository
+// and current branch, read fresh on every call, or, outside a repository,
+// the root itself as stamp_dir. A workspace root is where the session
+// started, not where the agent is working at the moment, so it never
+// stands in for stamp_dir inside a repository.
+func Workspace(root string) map[string]string {
+	if root == "" {
+		return nil
+	}
+	repo, branch := GitNow(root)
+	if repo == "" {
+		return map[string]string{types.StampDir: HomeRelative(root)}
+	}
+	meta := map[string]string{types.StampRepo: repo}
+	if branch != "" {
+		meta[types.StampBranch] = branch
+	}
+	return meta
+}
+
 // Merge adds stamps to meta without overwriting keys meta already has,
 // allocating meta when it is nil, and returns it.
 func Merge(meta, stamps map[string]string) map[string]string {

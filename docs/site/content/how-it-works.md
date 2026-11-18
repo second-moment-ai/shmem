@@ -48,7 +48,13 @@ Each captured fact records where it was captured, in metadata keys prefixed `sta
 | `stamp_project_source` | How the fact's project was chosen: `marker` (a `.shmem/project` file), `env` (`SHMEM_DEFAULT_PROJECT`, or the deprecated `SHMEM_PROJECT`), or `fallback` (the default project). |
 | `stamp_app_project` | The Claude app project the agent reported working in, via the `app_project` input of `add_memory` or `session_digest`. |
 
-Git state is read from the repository's `.git` files, not by running `git`, so stamping never slows a hook. A local stdio MCP server stamps only `stamp_host`, `stamp_cloud` and `stamp_project_source`, since its working directory is wherever its client started it; a remote MCP server stamps only `stamp_app_project`.
+Git state is read from the repository's `.git` files, not by running `git`, so stamping never slows a hook. Other write paths stamp only what they can vouch for:
+
+- `shmem add --batch` stamps `stamp_host` and `stamp_cloud`, plus `stamp_project_source` for records that don't name a project. A batch is often a bulk or historical load, so the checkout it runs in says nothing about its records; repo, branch and dir come only from the records' own metadata, which always wins.
+- A local stdio MCP server stamps `stamp_host`, `stamp_cloud` and, when the call names no project, `stamp_project_source`. Its own working directory is wherever its client started it, so it is never used. Under Claude Code, which passes stdio servers the session's root as `CLAUDE_PROJECT_DIR`, it also stamps that root's `stamp_repo` and the `stamp_branch` checked out at the time of the call (or `stamp_dir` when the root isn't a repository).
+- A remote MCP server stamps only `stamp_app_project`.
+
+Stamps are ordinary metadata, so a [metadata filter](../mcp-server/#metadata-filters) narrows a read to them: `shmem ask "why did we cap retries?" --meta stamp_repo=github.com/acme/billing`.
 
 Stamps belong to the fact's owner. They sync to the owner's own server copy with the rest of the metadata, but are removed from every copy that reaches another account: a fact shared into someone else's space, a fact written directly into another user's project, and any fact a teammate reads from a shared space. A teammate can't filter a read of your project on `stamp_*` keys either.
 
