@@ -141,6 +141,14 @@ func TestGit(t *testing.T) {
 		}
 	})
 
+	t.Run("reftable stub HEAD is no branch", func(t *testing.T) {
+		repo := filepath.Join(home, "src", "reftable")
+		fakeRepo(t, repo, "ref: refs/heads/.invalid\n", originConfig)
+		if r, b := Git(repo); r != "github.com/acme/billing" || b != "" {
+			t.Fatalf("Git = (%q, %q)", r, b)
+		}
+	})
+
 	t.Run("first remote when there is no origin", func(t *testing.T) {
 		repo := filepath.Join(home, "src", "fork")
 		fakeRepo(t, repo, "ref: refs/heads/main\n", "[remote \"mine\"]\n\turl = https://bob:tok@example.com/bob/fork.git\n")

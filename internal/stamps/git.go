@@ -104,6 +104,11 @@ func readBranch(gitDir string) string {
 		return ""
 	}
 	branch, _ := strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/")
+	if branch == ".invalid" {
+		// The stub a reftable repository keeps in HEAD; the real HEAD
+		// lives in the reftable files, so the branch is unknown here.
+		return ""
+	}
 	return branch
 }
 

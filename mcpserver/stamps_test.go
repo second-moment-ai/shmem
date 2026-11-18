@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -165,6 +167,71 @@ func TestSessionDigestRecordsAppProject(t *testing.T) {
 	for _, f := range sessionDigestBatch(SessionDigestInput{Facts: []string{"a"}}) {
 		if _, ok := f.Metadata[types.StampAppProject]; ok {
 			t.Errorf("no app project reported, but stamped: %v", f.Metadata)
+		}
+	}
+}
+
+// A grantee can't filter on the owner's stamps: which facts matched would
+// reveal the values the results strip. Their filter is fenced to keys they
+// can see, so a stamp key matches nothing; the owner's filter is untouched.
+func TestCrossUserStampFilterFenced(t *testing.T) {
+	shmemRoot, aliceRoot, _ := setupTestUsers(t)
+	mkTestProject(t, aliceRoot, "team-notes")
+	_ = permissions.CreateGroup(shmemRoot, "alice", "team")
+	_ = permissions.InviteToGroup(shmemRoot, "alice", "alice/team", "bob")
+	_ = permissions.AcceptInvitation(shmemRoot, "bob", "alice/team")
+	_ = permissions.SaveProjectPermissions(filepath.Join(aliceRoot, "projects", "team-notes"), &permissions.ProjectPermissions{
+		Owner:  "alice",
+		Grants: []permissions.Grant{{Group: "alice/team", Perms: permissions.PermRead}},
+	})
+
+	scope := RequestScope{Root: "/data/bob", User: "bob", Project: "alice/team-notes",
+		Meta: types.MetaFilter{types.StampRepo: {"github.com/acme/secret"}, "kind": {"note"}}}
+	if err := checkPermission(&scope, permissions.PermRead); err != nil {
+		t.Fatalf("cross-user read: %v", err)
+	}
+	if vs, ok := scope.Meta[types.StampRepo]; !ok || len(vs) != 0 {
+		t.Errorf("a cross-user stamp filter should be fenced to match nothing, got %v", scope.Meta)
+	}
+	if vs := scope.Meta["kind"]; len(vs) != 1 || vs[0] != "note" {
+		t.Errorf("visible keys still filter cross-user: %v", scope.Meta)
+	}
+	own := RequestScope{Root: aliceRoot, User: "alice", Project: "team-notes",
+		Meta: types.MetaFilter{types.StampRepo: {"github.com/acme/secret"}}}
+	if err := checkPermission(&own, permissions.PermRead); err != nil {
+		t.Fatalf("own read: %v", err)
+	}
+	if vs := own.Meta[types.StampRepo]; len(vs) != 1 {
+		t.Errorf("the owner can filter on their own stamps: %v", own.Meta)
+	}
+}
+
+// A grantee writing into someone else's project leaves their own stamps
+// behind; the owner's root never stores another account's provenance.
+func TestCrossUserWriteDropsStamps(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	writer := RequestScope{Owner: "dan", User: "taylor", CrossUser: true, Project: "team-memories"}
+
+	id := types.NewFactID()
+	if _, err := AddMemoryFull(l, writer, "taylor's note in dan's space", "user", types.CallerIdentity{User: "taylor"},
+		testStamps, string(id), "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := AddMemoryBatch(l, writer, []BatchAddFact{{Content: "taylor's batched note", Metadata: testStamps}}, types.CallerIdentity{User: "taylor"})
+	if err != nil || out.Stored != 1 {
+		t.Fatalf("batch: %v %+v", err, out)
+	}
+
+	owner := RequestScope{Owner: "dan"}
+	feed, err := ListFactsSince(l, owner, time.Unix(0, 0).Format(time.RFC3339Nano), 0)
+	if err != nil || len(feed.Facts) != 2 {
+		t.Fatalf("owner feed: %v (%d facts)", err, len(feed.Facts))
+	}
+	for _, f := range feed.Facts {
+		assertNoStamps(t, "cross-user write", f.Metadata)
+		if f.Metadata["kind"] != "note" {
+			t.Errorf("non-stamp metadata should survive: %v", f.Metadata)
 		}
 	}
 }
