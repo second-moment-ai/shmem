@@ -144,12 +144,14 @@ and nomination has a **sources** list, shaped like the Sources under an
 one lists the facts it was written from, a redacted copy names its
 original. Clicking a source opens it in full, and every fact id on the
 tab links to the fact's page (`#/fact/<id>`), which for a distilled
-fact lists its sources too. A source not on this machine — captured on
-another one before this machine's sync window, say — is fetched from
-your account on the server; one deleted since reads "source no longer
-available". A teammate's share says who shared it, and nothing more.
-`share_show` reports the same for agents: `derived` (kind and source
-ids) for your own fact, `shared_by` for anyone else's.
+fact lists its sources too. Sources are your own facts, so they reach
+each of your machines through the normal sync, and deletes do too: a
+source deleted since the share reads "source no longer available", and
+one this machine hasn't pulled yet reads "not on this machine yet". The
+dashboard never fetches a source on its own. A teammate's share says who
+shared it, and nothing more. `share_show` reports the same for agents:
+`derived` (kind, source ids, and any deleted since) for your own fact,
+`shared_by` for anyone else's.
 
 ## Deleting a shared fact
 

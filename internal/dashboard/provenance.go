@@ -1,12 +1,10 @@
 package dashboard
 
 import (
-	"context"
 	"net/http"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/qa"
-	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -20,11 +18,13 @@ import (
 // shared it, and nothing more: its sources are facts only the teammate
 // can open.
 
-// Why a source can't be shown.
+// Why a source can't be shown. A source is one of the sharer's own facts,
+// so it reaches this machine through the normal pull, and a delete
+// reaches it the same way; nothing here fetches facts from the server.
 const (
-	sourceDeleted    = "deleted"    // no longer in the store or on the server
+	sourceDeleted    = "deleted"    // deleted since the share was made, per the sharer's server root
+	sourceAbsent     = "absent"     // not in this machine's store (yet): it arrives with sync
 	sourceUnrecorded = "unrecorded" // a redacted copy whose source this account's ledger doesn't name
-	sourceUnreached  = "unreached"  // not on this machine, and the server couldn't be asked
 )
 
 // shareSource is one source of a share.
@@ -43,21 +43,6 @@ type shareSources struct {
 	// "redacted", or "" when its facts were shared as written.
 	Derived string        `json:"derived,omitempty"`
 	Sources []shareSource `json:"sources"`
-}
-
-// fetchOwnFacts fetches facts by id from the account's own root on its
-// server, for sources this machine doesn't hold. Tests replace it.
-var fetchOwnFacts = func(ctx context.Context, ids []types.FactID) ([]types.Fact, error) {
-	rem, ok := shareclient.Remote()
-	if !ok {
-		return nil, nil
-	}
-	r, err := remotedb.New(ctx, remotedb.Config{URL: rem.URL, Token: rem.Token})
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-	return r.GetFacts(ctx, ids, "")
 }
 
 // isOwnPerson reports whether person — a share log entry's owner — is
@@ -86,8 +71,9 @@ func personName(person string) string {
 //
 //	?shared=<ids>[&by=<person>]  the facts a share placed (a span, or one
 //	                             distilled or redacted fact), and whose
-//	                             share it is; each placed fact's sources
-//	                             come from the server (share_show)
+//	                             share it is; the server (share_show) says
+//	                             how each was made and which sources were
+//	                             deleted since
 //	?sources=<ids>               facts already known to be the sources (a
 //	                             nomination's span, a distilled fact's
 //	                             distilled_from)
@@ -95,6 +81,7 @@ func (s *Server) handleShareSources(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var out shareSources
 	var ids []string
+	deleted := map[string]bool{}
 	switch {
 	case q.Get("shared") != "":
 		if _, ok := shareclient.Remote(); !ok {
@@ -134,6 +121,9 @@ func (s *Server) handleShareSources(w http.ResponseWriter, r *http.Request) {
 			default:
 				out.Derived = shown.Derived.Kind
 				ids = append(ids, shown.Derived.SourceIDs...)
+				for _, id := range shown.Derived.Deleted {
+					deleted[id] = true
+				}
 			}
 		}
 	case q.Get("sources") != "":
@@ -143,7 +133,7 @@ func (s *Server) handleShareSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resolved, err := s.resolveSources(r.Context(), dedupe(ids))
+	resolved, err := s.resolveSources(dedupe(ids), deleted)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -186,46 +176,26 @@ func (s *Server) receivedFrom(ids []string) string {
 	return ""
 }
 
-// resolveSources describes the sources by id, in order: from the local
-// store, else from the account's own root on its server (a source
-// captured on another machine, or before this one's sync window), else
-// as deleted — or unreached, when the server couldn't be asked.
-func (s *Server) resolveSources(ctx context.Context, ids []string) ([]shareSource, error) {
+// resolveSources describes the sources by id, in order, from the local
+// store. One not here is deleted when the server said so, and otherwise
+// hasn't arrived yet.
+func (s *Server) resolveSources(ids []string, deleted map[string]bool) ([]shareSource, error) {
 	memDB, closeMemDB, err := s.openMemDB()
 	if err != nil {
 		return nil, err
 	}
 	defer closeMemDB()
-	found := make(map[string]types.Fact, len(ids))
-	var missing []types.FactID
-	for _, id := range ids {
-		f, err := memDB.Store.Get(types.FactID(id))
-		if err == nil && f != nil {
-			found[id] = *f
-		} else {
-			missing = append(missing, types.FactID(id))
-		}
-	}
-	gone := sourceDeleted
-	if len(missing) > 0 {
-		ctx, cancel := context.WithTimeout(ctx, shareCallBudget)
-		defer cancel()
-		facts, err := fetchOwnFacts(ctx, missing)
-		if err != nil {
-			gone = sourceUnreached
-		}
-		for _, f := range facts {
-			found[string(f.ID)] = f
-		}
-	}
 	out := make([]shareSource, 0, len(ids))
 	for _, id := range ids {
-		f, ok := found[id]
-		if !ok {
-			out = append(out, shareSource{Citation: qa.Citation{FactID: id}, Missing: gone})
-			continue
+		f, err := memDB.Store.Get(types.FactID(id))
+		switch {
+		case err == nil && f != nil:
+			out = append(out, shareSource{Citation: qa.DescribeFact(*f, 0)})
+		case deleted[id]:
+			out = append(out, shareSource{Citation: qa.Citation{FactID: id}, Missing: sourceDeleted})
+		default:
+			out = append(out, shareSource{Citation: qa.Citation{FactID: id}, Missing: sourceAbsent})
 		}
-		out = append(out, shareSource{Citation: qa.DescribeFact(f, 0)})
 	}
 	return out, nil
 }

@@ -968,7 +968,9 @@
       const box = document.createElement('div');
       box.className = 'share-sources';
       $('#fact-page').appendChild(box);
-      loadShareSources(box, `sources=${encodeURIComponent(from)}`, 'distilled');
+      // Through the server when there is one, which knows which sources
+      // were deleted since; else from this machine alone.
+      loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, 'distilled', `sources=${encodeURIComponent(from)}`);
     }
   }
 
@@ -983,18 +985,21 @@
 
   const missingText = {
     deleted: 'source no longer available',
+    absent: 'not on this machine yet',
     unrecorded: 'source not recorded on your server',
-    unreached: "source not on this machine, and your server couldn't be reached",
   };
 
   // Fetch a share's sources (query is /api/shares/sources' query) into
   // box: a Sources list shaped like an answer's, each opening the fact in
   // a panel below it. A teammate's share says who shared it instead.
-  async function loadShareSources(box, query, kind) {
+  // fallback is the query to use instead when there is no server.
+  async function loadShareSources(box, query, kind, fallback) {
     box.innerHTML = '<div class="spinner"></div>';
     let data;
     try {
-      data = await fetch(`/api/shares/sources?${query}`).then(r => r.json());
+      let res = await fetch(`/api/shares/sources?${query}`);
+      if (res.status === 403 && fallback) res = await fetch(`/api/shares/sources?${fallback}`);
+      data = await res.json();
     } catch (e) {
       data = { error: e.message };
     }

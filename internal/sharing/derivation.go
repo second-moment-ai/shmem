@@ -1,6 +1,8 @@
 package sharing
 
 import (
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -18,6 +20,30 @@ const (
 type Derivation struct {
 	Kind      string   `json:"kind"`
 	SourceIDs []string `json:"source_ids,omitempty"`
+	// Deleted lists the sources no longer in the owner's root: deleted
+	// since the share was made (see Absent).
+	Deleted []string `json:"deleted,omitempty"`
+}
+
+// Absent returns the ids, in order, that name no fact in this root. A
+// share's sources are its owner's own facts, so on the owner's server
+// root an absent source is one deleted since.
+func (p Publisher) Absent(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return nil
+	}
+	defer memDB.Close()
+	var out []string
+	for _, id := range ids {
+		if f, err := memDB.Store.Get(types.FactID(id)); err == nil && f == nil {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // DerivationOf reports what f was made from: the facts it was distilled

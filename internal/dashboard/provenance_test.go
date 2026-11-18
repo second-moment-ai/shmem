@@ -51,33 +51,19 @@ func TestShareSources(t *testing.T) {
 	memDB.Close()
 	srv.markDBDirty()
 
-	const onServer, deleted = "11111111-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002"
-	origFetch := fetchOwnFacts
-	t.Cleanup(func() { fetchOwnFacts = origFetch })
-	fetchOwnFacts = func(_ context.Context, ids []types.FactID) ([]types.Fact, error) {
-		var out []types.Fact
-		for _, id := range ids {
-			if id == onServer {
-				out = append(out, types.Fact{ID: onServer, Content: "captured on another machine", Timestamp: at})
-			}
-		}
-		return out, nil
-	}
+	const notHere, deleted = "11111111-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002"
 
-	// A distilled fact's sources, given directly: one here, one only on
-	// the server, one deleted.
-	code, got := getSources(t, srv, "sources="+string(local)+","+onServer+","+deleted)
-	if code != 200 || len(got.Sources) != 3 {
+	// A distilled fact's sources, given directly, with no server to ask:
+	// one here, one not (yet).
+	code, got := getSources(t, srv, "sources="+string(local)+","+notHere)
+	if code != 200 || len(got.Sources) != 2 {
 		t.Fatalf("sources: %d %+v", code, got)
 	}
 	if s := got.Sources[0]; s.N != 1 || s.Title != "runner storm: capped retries at 3" || s.Repo != "github.com/acme/billing" || s.URL != "http://example.com/#/fact/"+string(local) {
 		t.Errorf("local source = %+v", s)
 	}
-	if s := got.Sources[1]; s.Title != "captured on another machine" || s.Missing != "" {
-		t.Errorf("server-only source = %+v", s)
-	}
-	if s := got.Sources[2]; s.Missing != sourceDeleted || s.URL != "" || s.FactID != deleted {
-		t.Errorf("deleted source = %+v", s)
+	if s := got.Sources[1]; s.Missing != sourceAbsent || s.URL != "" || s.FactID != notHere {
+		t.Errorf("source not on this machine = %+v", s)
 	}
 
 	// A share's placed facts: the server says how each was made.
@@ -87,7 +73,7 @@ func TestShareSources(t *testing.T) {
 	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
 		switch args["fact_id"] {
 		case "distilled-1":
-			return `{"kind":"fact","derived":{"kind":"distilled","source_ids":["` + string(local) + `"]}}`, nil
+			return `{"kind":"fact","derived":{"kind":"distilled","source_ids":["` + string(local) + `","` + notHere + `","` + deleted + `"],"deleted":["` + deleted + `"]}}`, nil
 		case "copy-1":
 			return `{"kind":"fact","derived":{"kind":"redacted"}}`, nil
 		case "theirs":
@@ -95,8 +81,11 @@ func TestShareSources(t *testing.T) {
 		}
 		return `{"kind":"fact"}`, nil
 	}
+	// The server names the sources deleted since; one merely not here
+	// yet stays neutral.
 	_, got = getSources(t, srv, "shared=distilled-1&by=alice@example.com")
-	if got.Derived != "distilled" || len(got.Sources) != 1 || got.Sources[0].FactID != string(local) {
+	if got.Derived != "distilled" || len(got.Sources) != 3 || got.Sources[0].FactID != string(local) ||
+		got.Sources[1].Missing != sourceAbsent || got.Sources[2].Missing != sourceDeleted {
 		t.Errorf("distilled share = %+v", got)
 	}
 	_, got = getSources(t, srv, "shared="+string(placed))
