@@ -230,7 +230,10 @@ With it on, the server runs your share rules over the facts you store,
 which sends those facts to the server's LLM provider. It only ever
 NOMINATES: nothing is shared without an explicit share or a share-mode
 rule you wrote. The server's operator offers sharing by setting
-`SHMEM_SHARING=on` on the server.
+`SHMEM_SHARING=on` on the server. An operator that decides for its
+users, such as an app built on shmem, also sets
+`SHMEM_ACCOUNT_SHARING=on`, and accounts start with sharing on; turning
+it off still holds.
 
 If sharing was on for your machine (`SHMEM_SHARING=on` in its
 environment) before sharing moved to the server, the first sharing
