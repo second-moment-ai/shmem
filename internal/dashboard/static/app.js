@@ -1348,7 +1348,7 @@
               <td>${esc(e.unit)}</td>
               <td>${factLink(e.selector)}</td>
               <td>${esc(e.target || '')}</td>
-              <td class="muted">${esc((e.refs && e.refs.title) || e.note || '')}${(e.source_ids || []).length ? ` [${e.source_ids.length} source facts]` : ''}</td>
+              <td class="muted">${esc((e.refs && e.refs.title) || e.note || '')}${(e.placed_ids || []).length > 1 ? ` · ${e.placed_ids.length} facts placed` : ''}</td>
             </tr>`).join('')}
         </tbody>
       </table>`;
