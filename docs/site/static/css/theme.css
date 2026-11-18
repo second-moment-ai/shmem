@@ -2,10 +2,11 @@
    copy of this file and of fonts/; change them together. Page-specific rules
    live in site.css (website) and docs.css (docs). The local dashboard
    (internal/dashboard/static/style.css) copies the tokens and fonts too.
-   Identity: Ink, Teal, Depth, Paper. Space Grotesk + JetBrains Mono.
+   Identity: Ink, Teal, Depth, Paper. Inter for text; JetBrains Mono
+   for code only.
    Solid inks, square corners, no gradients. Fonts are self-hosted, so pages
    make no third-party font requests and the embedded docs work offline. */
-@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap; src: url("../fonts/space-grotesk-latin-wght-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("../fonts/inter-latin-wght-normal.woff2") format("woff2"); }
 @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url("../fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2"); }
 
 :root {
@@ -23,14 +24,13 @@
   --link: var(--depth);
   --accent: var(--teal);
   --mark-1: var(--ink);
-  --mark-rule: var(--shallow);
   --btn-bg: var(--ink);
   --btn-fg: #fff;
   --code-bg: var(--ink);
   --code-fg: oklch(0.93 0.01 220);
   --inline-code-bg: oklch(0.925 0.01 220);
 
-  --sans: "Space Grotesk", Inter, system-ui, -apple-system, sans-serif;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --radius: 4px;
   --nav-h: 56px;
@@ -46,7 +46,6 @@
     --line: oklch(0.28 0.02 220);
     --link: var(--shallow);
     --mark-1: #fff;
-    --mark-rule: oklch(0.42 0.06 205);
     --btn-bg: var(--teal);
     --btn-fg: var(--ink);
     --code-bg: #040D13;
@@ -74,9 +73,9 @@ code, pre, kbd { font-family: var(--mono); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .eyebrow {
-  font-family: var(--mono);
-  font-size: 12px;
-  letter-spacing: 0.14em;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--link);
 }
@@ -93,10 +92,9 @@ code, pre, kbd { font-family: var(--mono); }
   display: flex; align-items: center; gap: 24px;
 }
 .nav-brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
-.nav-logo { display: inline-flex; align-items: center; gap: 8px; color: var(--fg); text-decoration: none; }
-.nav-logo svg { width: 28px; height: 28px; flex: none; }
-.wordmark { font-family: var(--mono); font-weight: 600; font-size: 18px; letter-spacing: -0.01em; }
-.wordmark i { display: inline-block; width: 0.55em; height: 1em; background: var(--accent); vertical-align: -0.15em; margin-left: 2px; }
+.nav-logo { display: inline-flex; align-items: center; gap: 6px; /* the mark's stroke width */ color: var(--fg); text-decoration: none; }
+.nav-logo svg { width: 24px; height: 24px; flex: none; }
+.wordmark { font-weight: 700; font-size: 20px; letter-spacing: -0.02em; }
 .nav-version { font-family: var(--mono); font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 1px 6px; border-radius: var(--radius); }
 .nav-links { display: flex; align-items: center; gap: 4px; }
 .nav-link {
@@ -164,7 +162,7 @@ h1:hover > .anchor-link, h2:hover > .anchor-link, h3:hover > .anchor-link, .anch
 .code-wrap { position: relative; }
 .copy-code {
   position: absolute; top: 8px; right: 8px;
-  font: 500 12px var(--mono); color: var(--code-fg); background: transparent;
+  font: 500 12px var(--sans); color: var(--code-fg); background: transparent;
   border: 1px solid oklch(0.4 0.02 220); border-radius: 3px; padding: 3px 8px; cursor: pointer; opacity: 0.75;
 }
 .copy-code:hover, .copy-code:focus-visible { opacity: 1; border-color: var(--teal); }
