@@ -113,6 +113,9 @@ func (r *liveRunner) run(a *liveAccount) {
 			return
 		}
 		res, tr, err := staging.LiveScan(ws.Pub, r.newLLM())
+		if len(res.AutoShared) > 0 {
+			bumpShared()
+		}
 		log.Printf("shmem: live scan for %s: wait=%s total=%s new=%d ctx=%d classify=%s precheck=%s usage=in:%d out:%d cr:%d cw:%d shared=%d err=%v steps=%q",
 			a.scope.User, start.Sub(kicked).Round(time.Millisecond), time.Since(start).Round(time.Millisecond),
 			tr.New, tr.Context, tr.Classify.Round(time.Millisecond), tr.PreCheck.Round(time.Millisecond),

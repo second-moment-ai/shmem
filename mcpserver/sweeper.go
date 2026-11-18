@@ -185,6 +185,9 @@ func (s *sweeper) sweep(a *sweepAccount, ws sharingWorkspace, started time.Time)
 		log.Printf("shmem: background share scan for %s: %v", a.scope.User, err)
 		return
 	}
+	if len(res.AutoShared) > 0 {
+		bumpShared()
+	}
 	if !res.Empty() {
 		log.Printf("shmem: background share scan for %s: %d evaluated, %d nominated, %d auto-shared",
 			a.scope.User, res.Evaluated, len(res.Nominations), len(res.AutoShared))

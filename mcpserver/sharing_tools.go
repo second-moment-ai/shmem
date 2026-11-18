@@ -31,6 +31,7 @@ import (
 // the user's remote (see addSharingTool).
 
 func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
+	registerSharedFeed(server)
 	genLLM := func() llm.LLM {
 		if q, err := llm.NewScanLLMFromEnv(); err == nil {
 			return q
@@ -305,6 +306,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if res.GrantWarning != "" {
 				note = " NOTE: " + res.GrantWarning + "."
 			}
+			bumpShared()
 			return structured(fmt.Sprintf("Shared %d fact(s) %q → %s. Retract anytime with unshare_facts.%s",
 				len(res.FactIDs), res.Snippet, res.Target, note),
 				ShareResult{FactIDs: res.FactIDs, Snippet: res.Snippet, Target: res.Target,
