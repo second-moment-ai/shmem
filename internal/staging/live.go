@@ -506,7 +506,7 @@ func classifyLive(l llm.LLM, rules, never []Rule, live []Item, logTurns [][]type
 		}
 		for _, f := range turn {
 			n++
-			fmt.Fprintf(&b, "[C%d] %s", n, distill.FormatFactsForDistill([]types.Fact{f}))
+			fmt.Fprintf(&b, "[C%d] %s", n, distill.FormatFactsForDistill([]types.Fact{clipContext(f)}))
 		}
 		log = append(log, b.String())
 	}
@@ -543,6 +543,18 @@ func classifyLive(l llm.LLM, rules, never []Rule, live []Item, logTurns [][]type
 		}
 	}
 	return noms, usage, nil
+}
+
+// clipContext shortens an earlier record shown as context to
+// SHMEM_LIVE_CONTEXT_CHARS (default 600; 0 keeps the distiller's 2,000):
+// the classifier judges the new records, and earlier ones only need to
+// say what led up to them.
+func clipContext(f types.Fact) types.Fact {
+	n := envInt("SHMEM_LIVE_CONTEXT_CHARS", 600)
+	if n > 0 && len(f.Content) > n {
+		f.Content = f.Content[:n] + " …[clipped]"
+	}
+	return f
 }
 
 // trimLog bounds the context log. A session log grows append-only (so
