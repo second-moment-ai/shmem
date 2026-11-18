@@ -529,13 +529,14 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	if autoScoped {
 		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
+	inScope := inProjectScope(scope, spaces)
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return in
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
+			if project != "" && !inScope(f, project) {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -547,11 +548,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	}
 	filtered := applyFilters(result.Facts, wantProject)
 
-	// Auto-broaden: if the cwd-driven auto-scope produced zero matches,
-	// retry without the project filter and prepend a one-line note so
+	// Auto-broaden: if the cwd-driven auto-scope kept nothing from the
+	// project itself (only account-wide memory, or nothing), retry without the project filter and prepend a one-line note so
 	// the calling agent can tell its user what scope it ended up using.
 	broadenedFrom := ""
-	if len(filtered) == 0 && autoScoped {
+	if autoScoped && noProjectHits(filtered, spaces, wantProject) {
 		broadenedFrom = wantProject
 		filtered = applyFilters(result.Facts, "")
 	}
@@ -559,6 +560,9 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 
 	if len(result.Facts) == 0 {
 		status = "no_facts"
+		if accountIsEmpty(scope, memDB) {
+			return emptyAccountAnswer(), nil
+		}
 		// A miss on a populated store is ordinary and stays quiet; a miss
 		// on an empty store that has legacy per-project databases beside
 		// it is an unmigrated install, and the agent should be told so
@@ -1331,6 +1335,11 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		return answer, nil
 	}
 
+	if accountIsEmpty(scope, memDB) {
+		status = "no_facts"
+		return emptyAccountAnswer(), nil
+	}
+
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
@@ -1347,12 +1356,13 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if autoScoped {
 		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
+	inScope := inProjectScope(scope, spaces)
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
+			if project != "" && !inScope(f, project) {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
@@ -1373,12 +1383,12 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
 	}
 
-	// Auto-broaden if the cwd-driven default returned no facts. Worst
-	// case is two pipeline runs, but the empty-scope synthesis is fast
-	// and only happens when the user asked something out-of-project
-	// from inside a project dir.
+	// Auto-broaden if the cwd-driven default drew on nothing from the
+	// project itself (only account-wide memory, or nothing). Worst case
+	// is two pipeline runs, and only when the user asked something
+	// out-of-project from inside a project dir.
 	broadenedFrom := ""
-	if result.FactsConsulted == 0 && autoScoped {
+	if autoScoped && answerNeedsBroaden(memDB.Store, result, spaces, wantProject) {
 		broadenedFrom = wantProject
 		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
 		if err != nil {
@@ -1465,6 +1475,43 @@ func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bo
 		return nil
 	}
 	return set
+}
+
+// inProjectScope returns whether a project-scoped read takes f in: a
+// fact in the project, one the auto-default adds through spaces, or
+// account-wide memory (store.AccountWide), which belongs to no project
+// and so answers in all of them. Reading another user's project never
+// includes that user's account-wide memory.
+func inProjectScope(scope RequestScope, spaces map[types.FactID]bool) func(f types.Fact, project string) bool {
+	me := askerIdentities(scope)
+	return func(f types.Fact, project string) bool {
+		if inProjectProper(spaces, f, project) {
+			return true
+		}
+		return !scope.CrossUser && store.AccountWide(f, me...)
+	}
+}
+
+// inProjectProper is inProjectScope without account-wide memory: the
+// project's own facts and the auto-default's joined spaces.
+func inProjectProper(spaces map[types.FactID]bool, f types.Fact, project string) bool {
+	if f.Project == project || inJoinedSpace(spaces, f) {
+		return true
+	}
+	return project == "default" && f.Project == ""
+}
+
+// noProjectHits reports whether an auto-scoped read should broaden to
+// all projects: none of facts is in the project or its joined spaces.
+// Account-wide memory answers in every scope, so it alone doesn't show
+// the project had an answer; the unscoped retry keeps it.
+func noProjectHits(facts []types.Fact, spaces map[types.FactID]bool, project string) bool {
+	for _, f := range facts {
+		if inProjectProper(spaces, f, project) {
+			return false
+		}
+	}
+	return true
 }
 
 // inJoinedSpace reports whether the auto-default scope takes f in
@@ -1816,6 +1863,61 @@ type ListFactsSinceOutput struct {
 	SeqEpoch string `json:"seq_epoch,omitempty"`
 }
 
+// Server instructions. Both servers reach the same account's memory, so
+// each says which one to use when an agent has both: the local server
+// already syncs with the account once the machine is signed in, and the
+// hosted server is for surfaces with no local install. Local: hooks
+// capture automatically, so add_memory is for explicit "remember this".
+// Hosted: no hook exists, so the agent captures with session_digest (see
+// hostedInstructions).
+const (
+	instructionsRead = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context)."
+
+	instructionsLocal = instructionsRead + " This is shmem on this machine. When the machine is signed in to a shmem account it already syncs with that account, so use these tools rather than any shmem connector that is also connected (such as a claude.ai shmem connector). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
+
+	instructionsHosted = hostedInstructions + " If a local shmem server is also connected, use that one instead: it reaches the same account, and this connector is for surfaces with no local shmem install."
+)
+
+func serverInstructions(hosted bool) string {
+	if hosted {
+		return instructionsHosted
+	}
+	return instructionsLocal
+}
+
+// defaultInstallURL is the published install guide.
+const defaultInstallURL = "https://shmem.secondmoment.ai/docs/latest/install/"
+
+// installURL is where a person installs shmem on a computer, for the
+// empty-account answer: SHMEM_INSTALL_URL, else the published install
+// guide.
+func installURL() string {
+	if u := strings.TrimSpace(os.Getenv("SHMEM_INSTALL_URL")); u != "" {
+		return u
+	}
+	return defaultInstallURL
+}
+
+// emptyAccountAnswer is what ask_memory and recall_memory return to an
+// authenticated caller whose account holds no memory at all: a
+// connector signed in before any machine was. Memory comes from coding
+// agents on a computer, so it says where to get shmem.
+func emptyAccountAnswer() string {
+	return "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (" +
+		installURL() + ") and sign in with this same email."
+}
+
+// accountIsEmpty reports whether an authenticated caller is reading
+// their own account and it holds no memory. Local (unauthenticated)
+// callers and reads of a teammate's project never are.
+func accountIsEmpty(scope RequestScope, memDB *db.MemoryDB) bool {
+	if scope.User == "" || scope.CrossUser {
+		return false
+	}
+	n, err := memDB.Len()
+	return err == nil && n == 0
+}
+
 // NewServer creates a configured MCP server with all shmem tools
 // registered. `version` is reported on the MCP initialize handshake and
 // should be the build-time version (from cmd/shmem-mcp/main.go's
@@ -1833,20 +1935,13 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	if version == "" {
 		version = "dev"
 	}
-	// Local stdio: hooks capture automatically, so steer add_memory to
-	// explicit "remember this". Hosted: no hook exists, so point the agent
-	// at session_digest (see hostedInstructions) instead.
-	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
-	if hosted {
-		instructions = hostedInstructions
-	}
 	server := mcp.NewServer(
 		&mcp.Implementation{
 			Name:    "shmem",
 			Version: version,
 		},
 		&mcp.ServerOptions{
-			Instructions: instructions,
+			Instructions: serverInstructions(hosted),
 		},
 	)
 
@@ -2163,3 +2258,21 @@ var (
 	annAdditive    = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(false), OpenWorldHint: annBoolPtr(false)}
 	annDestructive = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(true), OpenWorldHint: annBoolPtr(false)}
 )
+
+// answerNeedsBroaden is noProjectHits for a QA answer, given the facts
+// it drew on. If those can't be read back, only an answer with none
+// broadens.
+func answerNeedsBroaden(st *store.FactStore, r qa.Result, spaces map[types.FactID]bool, project string) bool {
+	if len(r.FactIDs) == 0 {
+		return true
+	}
+	ids := make([]types.FactID, len(r.FactIDs))
+	for i, id := range r.FactIDs {
+		ids[i] = types.FactID(id)
+	}
+	fs, err := st.GetMany(ids)
+	if err != nil {
+		return false
+	}
+	return noProjectHits(fs, spaces, project)
+}

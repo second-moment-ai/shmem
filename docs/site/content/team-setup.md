@@ -1,6 +1,6 @@
 # Team setup (self-hosted)
 
-For teams that want to run their own shmem server. Each developer gets a bearer token, the server stamps every memory with the authenticated caller.
+For teams that want to run their own shmem server. Each developer signs in to it, and the server stamps every memory with the authenticated caller. With an identity provider configured (`SHMEM_OAUTH_ISSUER`, see [Transports](../transports/)), developers sign in with `shmem login --remote`, like the hosted server; without one, the operator issues each developer a token from `keys.json`.
 
 ## 1. Deploy the server
 
@@ -16,9 +16,9 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export SHMEM_PROJECT=team-backend
 ```
 
-## 2. Create API keys
+## 2. Create API keys (servers without sign-in)
 
-`keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`):
+With an identity provider configured, skip this step. Otherwise, `keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`):
 
 ```json
 {
@@ -32,23 +32,16 @@ export SHMEM_PROJECT=team-backend
 
 Each key maps to a user identity. The server extracts identity from the auth token — callers cannot impersonate each other. Same user can have multiple tokens (one per client), all pointing to the same root. Different users get fully isolated databases.
 
-## 3. Configure each developer's client
+## 3. Sign in each developer's machine
 
-Each developer points their MCP client at the shared server. In `.mcp.json`:
+Each developer installs shmem and signs in to the shared server:
 
-```json
-{
-  "mcpServers": {
-    "shmem": {
-      "type": "streamable-http",
-      "url": "http://your-server:8705/mcp",
-      "headers": { "Authorization": "Bearer sk-alice-abc123" }
-    }
-  }
-}
+```bash
+shmem login --remote https://shmem.example.com/mcp                     # with sign-in
+shmem login --remote https://shmem.example.com/mcp --token sk-alice-abc123   # with a keys.json token
 ```
 
-Hooks still run locally and save to the remote server via the MCP connection. Each developer's conversations are stamped with their identity.
+Hooks still run locally, and what they save syncs to the server. Each developer's conversations are stamped with their identity. To point every machine at the server without typing `--remote`, set `SHMEM_LOGIN_SERVER` in the environment your installer provides.
 
 ## 4. Query across the team
 

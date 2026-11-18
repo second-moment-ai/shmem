@@ -565,3 +565,125 @@ func TestRecallMemoryAutoScopeIncludesJoinedSpaces(t *testing.T) {
 		t.Errorf("an explicit project should not pull in shared spaces:\n%s", got)
 	}
 }
+
+// Memory with no project (what the Claude app connector saves) belongs
+// to the account, so recall includes it under any project scope, auto
+// or explicit, on a machine and on a server alike. A teammate reading
+// one of your projects through a grant never sees it, and another
+// person's replica never comes in that way.
+func TestRecallMemoryIncludesAccountWideMemory(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")
+	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
+	l := newTestLLM()
+
+	memDB, path, err := cachedDB(l, RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(content, project, owner string, meta map[string]string) {
+		f := types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceUser,
+			Timestamp: time.Now(), Project: project, CallerUser: owner, OwnerUser: owner, Metadata: meta}
+		if err := memDB.Store.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("zebra migration plan, in myapp", "myapp", "alice@laptop", nil)
+	add("zebra migration plan, note to self", "", "alice@laptop", nil)
+	add("zebra migration plan, in otherapp", "otherapp", "alice@laptop", nil)
+	add("zebra migration plan, bob's replica", "", "bob@example.com", map[string]string{store.ViaKey: store.ViaPull})
+	markCacheDirty(path)
+
+	for _, scope := range []RequestScope{{}, {Project: "myapp"}} {
+		got, err := RecallMemory(l, scope, "zebra migration plan", 0, 0, 0, "", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, "in myapp") || !strings.Contains(got, "note to self") ||
+			strings.Contains(got, "in otherapp") || strings.Contains(got, "bob's replica") {
+			t.Errorf("scope %+v should return the project's fact and the account-wide one, nothing else:\n%s", scope, got)
+		}
+	}
+
+	// On a server: alice's root holds a fact the Claude app saved with no
+	// project and one in her shared project.
+	aliceRoot := t.TempDir()
+	alice := RequestScope{User: "alice@example.com", Root: aliceRoot}
+	aliceDB, alicePath, err := cachedDB(l, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []types.Fact{
+		{Content: "quokka rollout, saved from the app", OwnerUser: "alice@example.com"},
+		{Content: "quokka rollout, in team", Project: "team", OwnerUser: "alice@example.com"},
+	} {
+		f.ID, f.Source, f.Timestamp, f.CallerUser = types.NewFactID(), types.SourceUser, time.Now(), f.OwnerUser
+		if err := aliceDB.Store.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	markCacheDirty(alicePath)
+
+	own := alice
+	own.Project = "team"
+	got, err := RecallMemory(l, own, "quokka rollout", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "saved from the app") || !strings.Contains(got, "in team") {
+		t.Errorf("the owner's project scope should include her account-wide memory:\n%s", got)
+	}
+
+	bob := RequestScope{User: "bob@example.com", Root: aliceRoot, Project: "team", Owner: "alice@example.com", CrossUser: true}
+	got, err = RecallMemory(l, bob, "quokka rollout", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "in team") || strings.Contains(got, "saved from the app") {
+		t.Errorf("a teammate reading alice's project must not see her account-wide memory:\n%s", got)
+	}
+}
+
+// Account-wide memory alone doesn't keep an auto-scoped read from
+// broadening: when nothing in the project matches, recall retries across
+// all projects and keeps the account-wide match too. An explicit project
+// stays exact.
+func TestRecallMemoryBroadensPastAccountWideMemory(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")
+	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
+	l := newTestLLM()
+
+	memDB, path, err := cachedDB(l, RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []types.Fact{
+		{Content: "walrus deploy steps, in otherapp", Project: "otherapp"},
+		{Content: "walrus deploy steps, note to self"},
+	} {
+		f.ID, f.Source, f.Timestamp = types.NewFactID(), types.SourceUser, time.Now()
+		f.CallerUser, f.OwnerUser = "alice@laptop", "alice@laptop"
+		if err := memDB.Store.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	markCacheDirty(path)
+
+	got, err := RecallMemory(l, RequestScope{}, "walrus deploy steps", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "broadened to all projects") || !strings.Contains(got, "in otherapp") ||
+		!strings.Contains(got, "note to self") {
+		t.Errorf("auto scope with only account-wide hits should broaden and keep them:\n%s", got)
+	}
+
+	got, err = RecallMemory(l, RequestScope{Project: "myapp"}, "walrus deploy steps", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "broadened") || strings.Contains(got, "in otherapp") || !strings.Contains(got, "note to self") {
+		t.Errorf("an explicit project should stay exact, with account-wide memory:\n%s", got)
+	}
+}

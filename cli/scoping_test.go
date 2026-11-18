@@ -24,6 +24,21 @@ func mkScopingFact(content, project, owner string) types.Fact {
 	}
 }
 
+// storedFacts reads facts back from st, the way a recall returns them:
+// Project is then the fact's primary membership, "" for none.
+func storedFacts(t *testing.T, st *store.FactStore, fs ...types.Fact) []types.Fact {
+	t.Helper()
+	ids := make([]types.FactID, len(fs))
+	for i, f := range fs {
+		ids[i] = f.ID
+	}
+	out, err := st.GetMany(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestScopingFlags_Validate(t *testing.T) {
 	cases := []struct {
 		name string
@@ -299,7 +314,7 @@ func TestScopingFlags_DefaultProjectIncludesJoinedSpaces(t *testing.T) {
 	if _, err := st.AddMembership(replica.ID, "alice@example.com/team-notes", "alice@example.com", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	facts := []types.Fact{local, other, replica}
+	facts := storedFacts(t, st, local, other, replica)
 
 	contents := func(fs []types.Fact) []string {
 		var out []string
@@ -397,6 +412,7 @@ func TestScopingFlags_DefaultProjectIncludesTeammateFacts(t *testing.T) {
 	// alice's own fact, pulled from her other machine
 	place(mkScopingFact("from my desktop", "", "alice@example.com"), "notes", "alice@example.com", pulled)
 
+	facts = storedFacts(t, st, facts...)
 	contents := func(fs []types.Fact) string {
 		var out []string
 		for _, f := range fs {
@@ -473,6 +489,135 @@ func TestScopingFlags_Validate_GlobalConflicts(t *testing.T) {
 			}
 			if err == nil || !contains(err.Error(), tc.err) {
 				t.Errorf("expected error containing %q, got %v", tc.err, err)
+			}
+		})
+	}
+}
+
+// Memory with no project, such as what the Claude app connector saves
+// and a pull brings down, belongs to the account: every project scope
+// includes it. Another person's replica and share-event records never
+// come in that way, and query --ids keeps to the project alone.
+func TestScopingFlags_AccountWideMemory(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(root, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pulled := map[string]string{store.ViaKey: store.ViaPull}
+	var placed []types.Fact
+	place := func(f types.Fact, meta map[string]string, membership string) {
+		f.Metadata = meta
+		if err := st.Add(f); err != nil {
+			t.Fatal(err)
+		}
+		if membership != "" {
+			if _, err := st.AddMembership(f.ID, membership, f.OwnerUser, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		placed = append(placed, f)
+	}
+	place(mkScopingFact("in myapp", "myapp", "alice@laptop"), nil, "")
+	place(mkScopingFact("note to self", "", "alice@laptop"), nil, "")
+	place(mkScopingFact("from the Claude app", "", "alice@example.com"), pulled, "")
+	place(mkScopingFact("bob's replica", "", "bob@example.com"), pulled, "")
+	place(mkScopingFact("[share-event] unshare", "", "alice@example.com"),
+		map[string]string{store.ViaKey: store.ViaPull, "kind": "share-event"}, "")
+	place(mkScopingFact("in otherapp", "otherapp", "alice@laptop"), nil, "")
+	place(mkScopingFact("in a space", "", "carol@example.com"), map[string]string{store.ViaKey: store.ViaSweep}, "carol@example.com/team")
+	facts := storedFacts(t, st, placed...)
+
+	me := scopingFlags{CallerUser: "alice@laptop", Account: "alice@example.com"}
+	with := func(f func(*scopingFlags)) scopingFlags {
+		s := me
+		f(&s)
+		return s
+	}
+	cases := []struct {
+		name  string
+		scope scopingFlags
+		want  string
+	}{
+		{"auto-default", me, "in myapp|note to self|from the Claude app|in a space"},
+		{"--here", with(func(s *scopingFlags) { s.Here = true }), "in myapp|note to self|from the Claude app"},
+		{"--project another", with(func(s *scopingFlags) { s.Project = "otherapp" }), "note to self|from the Claude app|in otherapp"},
+		{"--project default", with(func(s *scopingFlags) { s.Project = "default" }),
+			"note to self|from the Claude app|bob's replica|[share-event] unshare"},
+		{"--project names a space", with(func(s *scopingFlags) { s.Project = "carol@example.com/team" }),
+			"note to self|from the Claude app|in a space"},
+		{"query --ids", with(func(s *scopingFlags) { s.NoSpaces = true }), "in myapp"},
+		{"--mine", with(func(s *scopingFlags) { s.Mine = true; s.Here = true }), "in myapp|note to self|from the Claude app"},
+		{"account unknown", scopingFlags{CallerUser: "alice@laptop", Here: true}, "in myapp|note to self"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.scope
+			s.LoadSets(st)
+			var got []string
+			for _, f := range s.apply(facts) {
+				got = append(got, f.Content)
+			}
+			if strings.Join(got, "|") != tc.want {
+				t.Errorf("got %q, want %q", strings.Join(got, "|"), tc.want)
+			}
+		})
+	}
+}
+
+// An auto-scoped read broadens when nothing kept is from the project or
+// its joined spaces, even if account-wide memory matched.
+func TestScopingFlags_ShouldBroaden(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(root, ".shmem-config"))
+	subdir := filepath.Join(root, "myapp")
+	if err := os.MkdirAll(filepath.Join(subdir, ".shmem"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, ".shmem", "project"), []byte("myapp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev, _ := os.Getwd()
+	defer os.Chdir(prev)
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatal(err)
+	}
+
+	inApp := mkScopingFact("in myapp", "myapp", "alice@laptop")
+	acct := mkScopingFact("note to self", "", "alice@laptop")
+	auto := scopingFlags{CallerUser: "alice@laptop"}
+	here := scopingFlags{CallerUser: "alice@laptop", Here: true}
+	cases := []struct {
+		name  string
+		scope scopingFlags
+		facts []types.Fact
+		want  bool
+	}{
+		{"nothing kept", auto, nil, true},
+		{"only account-wide", auto, []types.Fact{acct}, true},
+		{"a project fact", auto, []types.Fact{acct, inApp}, false},
+		{"explicit scope never broadens", here, []types.Fact{acct}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.scope
+			if got := s.shouldBroaden(tc.facts); got != tc.want {
+				t.Errorf("shouldBroaden = %v, want %v", got, tc.want)
 			}
 		})
 	}

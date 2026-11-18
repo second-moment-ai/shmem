@@ -215,7 +215,7 @@ still hold the fact, and `--everywhere` retracts from all of them.
 
 Sharing needs a shmem server: it is how what you share reaches anyone
 else. With no remote, the sharing verbs and tools say so and nothing
-scans. Connect one with `shmem login` (or `shmem remote add`); the
+scans. Connect one with `shmem login`; the
 hosted one, or your own, which is the same `shmem-mcp`.
 
 Your sharing workspace lives on the server, in your account: your share

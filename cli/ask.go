@@ -274,13 +274,13 @@ otherwise fails with setup instructions.`,
 
 			// Auto-broaden: if the user didn't explicitly choose a project
 			// scope, retrieval was filtered to the cwd-walked project. If
-			// that returned no usable facts, retry globally and emit a
-			// note. Worst case is two pipeline runs, but the no-facts run
-			// short-circuits inside synthesis so the overhead is small in
-			// practice and pays off only when the user asked something
-			// cross-project from inside a project dir.
+			// that returned no usable facts from the project itself (only
+			// account-wide memory, or nothing), retry globally and emit a
+			// note. Worst case is two pipeline runs, but it pays off only
+			// when the user asked something cross-project from inside a
+			// project dir.
 			broadenedFrom := ""
-			if result.FactsConsulted == 0 && scope.autoScoped() {
+			if scope.answerShouldBroaden(memDB.Store, result.FactIDs) {
 				broadenedFrom = scope.defaultProject()
 				scope.Global = true
 				result, err = pipeline.Ask(question, maxFacts, buildFilter(), askOpts...)
