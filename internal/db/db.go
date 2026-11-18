@@ -567,8 +567,8 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		tr.MetaFilter = !recallOpts.Meta.IsZero()
 		tr.DownweightSet = recallOpts.Downweight != nil
 		tr.CandidatePool = recallOpts.CandidatePool
-		tr.TemporalHint = classifyTemporalRegex(query)
-		tr.TemporalPatternIndex, tr.TemporalPattern = temporalPatternMatch(query)
+		tr.TemporalHint = classifyTemporalRegexWith(recallOpts.Experiment.temporalPatterns(), query)
+		tr.TemporalPatternIndex, tr.TemporalPattern = temporalPatternMatchWith(recallOpts.Experiment.temporalPatterns(), query)
 	}
 	// A time window is applied inside each index, before its top-N cut, so
 	// every index contributes its best in-window candidates. Cutting first
@@ -680,7 +680,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// relevance here, and cost ~2 points of session recall@5 on LongMemEval.
 	// Below the threshold it still does its real job further down — temporal
 	// EXPANSION around the top anchors — which is a different mechanism.
-	if !fullScan && db.config.EnableTemporalIndex && classifyTemporalRegex(query) != "" && (rx == nil || !rx.NoRecency) {
+	if !fullScan && db.config.EnableTemporalIndex && classifyTemporalRegexWith(rx.temporalPatterns(), query) != "" && (rx == nil || !rx.NoRecency) {
 		recent, err := db.Store.RecentIDs(window, perIndexLimit)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
@@ -868,7 +868,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	// Temporal expansion
-	temporalHint := classifyTemporalRegex(query)
+	temporalHint := classifyTemporalRegexWith(rx.temporalPatterns(), query)
 	if temporalHint != "" && db.config.EnableTemporalIndex && len(rankedList) > 0 {
 		// Get top 5 anchors with positive scores
 		var anchors []types.FactID
@@ -1350,7 +1350,13 @@ var temporalPatterns = []*regexp.Regexp{
 
 // classifyTemporalRegex returns the matched temporal phrase or "" if not temporal.
 func classifyTemporalRegex(query string) string {
-	for _, p := range temporalPatterns {
+	return classifyTemporalRegexWith(temporalPatterns, query)
+}
+
+// classifyTemporalRegexWith is classifyTemporalRegex over a given pattern
+// list (RecallExperiment.temporalPatterns).
+func classifyTemporalRegexWith(patterns []*regexp.Regexp, query string) string {
+	for _, p := range patterns {
 		if m := p.FindString(query); m != "" {
 			return strings.ToLower(m)
 		}

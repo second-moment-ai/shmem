@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -51,6 +52,62 @@ type RecallExperiment struct {
 	// no embedding ranking is present. "" leaves the choice to
 	// scoreCombination. Ignored on the no-keyword-index fallback path.
 	Fusion string `json:"fusion,omitempty"`
+
+	// RegexSet picks the temporal-hint pattern list (temporalPatterns),
+	// which turns on recency candidates and temporal expansion:
+	//
+	//	""         temporalPatterns, as in production.
+	//	"reduced"  temporalPatternsReduced: without the four loose patterns
+	//	           (yesterday, last week/month/year/weekday, a bare
+	//	           before/after/since, a bare ago).
+	RegexSet string `json:"regex_set,omitempty"`
+}
+
+// temporalPatterns returns the temporal-hint pattern list for x. A nil x is
+// production.
+func (x *RecallExperiment) temporalPatterns() []*regexp.Regexp {
+	if x != nil && x.RegexSet == RegexSetReduced {
+		return temporalPatternsReduced
+	}
+	return temporalPatterns
+}
+
+// RegexSetReduced is the RegexSet value of the reduced pattern lists.
+const RegexSetReduced = "reduced"
+
+// temporalPatternsRemoved are the sources of the temporalPatterns entries
+// the "reduced" set leaves out.
+var temporalPatternsRemoved = []string{
+	`(?i)\byesterday\b`,
+	`(?i)\blast\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b`,
+	`(?i)\b(?:before|after|since)\b`,
+	`(?i)\bago\b`,
+}
+
+// temporalPatternsReduced is temporalPatterns without temporalPatternsRemoved,
+// in the same order. It panics at init if a removed source is not in the
+// production list, so the two cannot drift apart silently.
+var temporalPatternsReduced = withoutPatterns(temporalPatterns, temporalPatternsRemoved)
+
+// withoutPatterns returns list without the patterns whose sources are in
+// remove; every source in remove must be present.
+func withoutPatterns(list []*regexp.Regexp, remove []string) []*regexp.Regexp {
+	drop := make(map[string]bool, len(remove))
+	for _, r := range remove {
+		drop[r] = true
+	}
+	var out []*regexp.Regexp
+	for _, p := range list {
+		if drop[p.String()] {
+			delete(drop, p.String())
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(drop) > 0 {
+		panic(fmt.Sprintf("withoutPatterns: %d sources not in the list: %v", len(drop), drop))
+	}
+	return out
 }
 
 // keywordIndex returns idx, or a copy of it without the user boost when x
@@ -158,7 +215,7 @@ func (db *MemoryDB) experimentTokens(query string, storeLen int, x *RecallExperi
 	}
 	afterTime := tokens
 	if x.DropTimeWords {
-		tw := timeWords(query, append(append([]*regexp.Regexp{}, temporalPatterns...), x.TimeWordPatterns...))
+		tw := timeWords(query, append(append([]*regexp.Regexp{}, x.temporalPatterns()...), x.TimeWordPatterns...))
 		afterTime = nil
 		for _, t := range tokens {
 			if !tw[t] {

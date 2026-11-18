@@ -1,6 +1,7 @@
 package db
 
 import (
+	"regexp"
 	"sort"
 	"time"
 
@@ -275,7 +276,12 @@ func sortFactIDs(ids []types.FactID) {
 // temporalPatternMatch mirrors classifyTemporalRegex, also returning the
 // matching pattern's index (-1 when none matched).
 func temporalPatternMatch(query string) (int, string) {
-	for i, p := range temporalPatterns {
+	return temporalPatternMatchWith(temporalPatterns, query)
+}
+
+// temporalPatternMatchWith is temporalPatternMatch over a given pattern list.
+func temporalPatternMatchWith(patterns []*regexp.Regexp, query string) (int, string) {
+	for i, p := range patterns {
 		if m := p.FindString(query); m != "" {
 			return i, p.String()
 		}

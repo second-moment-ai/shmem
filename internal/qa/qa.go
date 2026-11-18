@@ -438,14 +438,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 	timePatterns := exp.timePatterns()
 
-	questionType := ClassifyQuestion(question)
+	classifier := exp.classifier()
+	questionType := classifyWith(classifier, question)
 	if trace != nil {
 		*trace = AskTrace{
 			TopK:           trace.TopK,
 			Question:       question,
 			Now:            now,
 			QuestionType:   questionType,
-			Classify:       explainClassify(question),
+			Classify:       explainClassifyWith(classifier, question),
 			CallerMaxFacts: maxFacts,
 			Explicit:       explicitMaxFacts,
 			TimeFilter:     explainTimeFilterWith(timePatterns, question, now),

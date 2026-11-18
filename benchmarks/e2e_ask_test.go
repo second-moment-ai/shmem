@@ -5,7 +5,8 @@ package benchmarks
 // TestBEAM with BEAM_ARM=ask): the retrieval arm, a question-id filter,
 // turn-keyed fact ids, and a token meter.
 //
-//	SHMEM_TEST_RETRIEVAL_ARM  baseline (default), narrow or narrow+session:
+//	SHMEM_TEST_RETRIEVAL_ARM  baseline (default), narrow, narrow+session or
+//	                          regex-remove:
 //	                          the qa.Experiment every Ask call gets (see
 //	                          retrievalArmExperiment). baseline is a nil
 //	                          Experiment, production retrieval exactly.
@@ -58,6 +59,9 @@ const (
 //	narrow+session  narrow, plus the turns of the same session within one
 //	                turn of each of the top 10 facts, placed behind them
 //	                after the budget cut.
+//	regex-remove    the reduced question-reading pattern lists
+//	                (RegexSet "reduced"): the classifier and the temporal
+//	                hint without the patterns judged too rigid or too loose.
 func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 	switch name {
 	case "", "baseline":
@@ -66,8 +70,10 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		return &qa.Experiment{TimeFilter: "narrow"}, nil
 	case "narrow+session":
 		return &qa.Experiment{TimeFilter: "narrow", Neighbours: "session", NeighbourTop: 10, NeighbourSpan: 1}, nil
+	case "regex-remove":
+		return &qa.Experiment{RegexSet: "reduced"}, nil
 	}
-	return nil, fmt.Errorf("%s=%q: want baseline, narrow or narrow+session", retrievalArmEnv, name)
+	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session or regex-remove", retrievalArmEnv, name)
 }
 
 // retrievalArm reads the arm from the environment. The older
@@ -405,6 +411,7 @@ func TestRetrievalArmExperiment(t *testing.T) {
 		{"baseline", nil},
 		{"narrow", &qa.Experiment{TimeFilter: "narrow"}},
 		{"narrow+session", &qa.Experiment{TimeFilter: "narrow", Neighbours: "session", NeighbourTop: 10, NeighbourSpan: 1}},
+		{"regex-remove", &qa.Experiment{RegexSet: "reduced"}},
 	} {
 		got, err := retrievalArmExperiment(c.name)
 		if err != nil {
@@ -474,7 +481,7 @@ func TestE2EAskMatchesReplay(t *testing.T) {
 		t.Skip("set SHMEM_TEST_E2E_CHECK=1 to compare the ask harnesses' retrieval with the replay's")
 	}
 	ids := loadQuestionIDs(t)
-	arms := []string{"baseline", "narrow", "narrow+session"}
+	arms := []string{"baseline", "narrow", "narrow+session", "regex-remove"}
 	pick := func() func(string) bool {
 		n := 0
 		return func(id string) bool {
@@ -619,6 +626,6 @@ func TestE2EAskMatchesReplay(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no question checked; set LONGMEMEVAL_PATH, LOCOMO_PATH or BEAM_PATH")
 	}
-	t.Logf("checked %d questions x %d arms; retrieval differs from baseline: narrow %d, narrow+session %d",
-		checked, len(arms), differs["narrow"], differs["narrow+session"])
+	t.Logf("checked %d questions x %d arms; retrieval differs from baseline: narrow %d, narrow+session %d, regex-remove %d",
+		checked, len(arms), differs["narrow"], differs["narrow+session"], differs["regex-remove"])
 }

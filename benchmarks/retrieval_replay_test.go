@@ -50,6 +50,9 @@ package benchmarks
 //	REPLAY_DROP_COMMON       fraction in (0, 1): drop keyword tokens matching
 //	                         more than this fraction of the store's facts.
 //	REPLAY_NO_USER_BOOST     1: no user boost on keyword hits.
+//	REPLAY_REGEX_SET         reduced: the reduced question-reading pattern
+//	                         lists (classifier and temporal hint; the
+//	                         end-to-end arm regex-remove).
 //	REPLAY_FUSION            rrf: reciprocal rank fusion of the index
 //	                         rankings even without an embedding index.
 //
@@ -166,6 +169,7 @@ type replayArm struct {
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
+	RegexSet           string  `json:"regex_set,omitempty"`
 }
 
 // replayExperiment reads the REPLAY_* arm variables. It returns a nil
@@ -241,6 +245,12 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_FUSION=%q: want rrf or unset", v)
 		}
 		e.Fusion, arm.Fusion, set = v, v, true
+	}
+	if v := os.Getenv("REPLAY_REGEX_SET"); v != "" {
+		if v != "reduced" {
+			t.Fatalf("REPLAY_REGEX_SET=%q: want reduced or unset", v)
+		}
+		e.RegexSet, arm.RegexSet, set = v, v, true
 	}
 	if v := os.Getenv("REPLAY_DROP_COMMON"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)

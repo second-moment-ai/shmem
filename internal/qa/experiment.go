@@ -1,6 +1,7 @@
 package qa
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -73,13 +74,24 @@ type Experiment struct {
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
+
+	// RegexSet picks the pattern lists that read the question, both the
+	// question-type classifier here (which sets the fact budget, the
+	// down-weighting, and the reader prompt) and the temporal hint in
+	// db.Recall (recency candidates and temporal expansion):
+	//
+	//	""         the production lists.
+	//	"reduced"  the production lists without the patterns judged too
+	//	           rigid or too loose (reducedClassifier here,
+	//	           db.RecallExperiment.RegexSet for the hint).
+	RegexSet string `json:"regex_set,omitempty"`
 }
 
 // recall returns the db.RecallExperiment for e, or nil when none of its
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.Fusion == "") {
+		!e.NoUserBoost && e.Fusion == "" && e.RegexSet == "") {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -90,6 +102,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		DropCommonFraction: e.DropCommonFraction,
 		NoUserBoost:        e.NoUserBoost,
 		Fusion:             e.Fusion,
+		RegexSet:           e.RegexSet,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {
@@ -97,6 +110,79 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		}
 	}
 	return rx
+}
+
+// classifier returns the question-type pattern lists for the experiment's
+// RegexSet.
+func (e *Experiment) classifier() classifierSet {
+	if e != nil && e.RegexSet == db.RegexSetReduced {
+		return reducedClassifier
+	}
+	return productionClassifier
+}
+
+// classifierRemoved are the sources of the production classifier patterns
+// the "reduced" set leaves out, per list. Everything else, including the
+// list order and the "how many days" rule, is unchanged.
+var classifierRemoved = struct {
+	aggregative, temporal, preference, knowledgeUpdate []string
+}{
+	aggregative: []string{
+		`(?i)\bcount\b`,
+		`(?i)\ball\s+(?:the|of the)\s+(?:times|things|items|places|books|movies|restaurants)\b`,
+		`(?i)^what (?:\w+ )*(?:activities|books|items|events|cities|countries|sports|things|types|symbols|pets|hobbies|martial arts|brands|collectibles?|paintings?|gifts?|places|movies?|restaurants?|songs?|instruments?|classes|subjects|recipes|projects|scripts?|screenplays?)\b`,
+		`(?i)^what (?:\w+ ){0,4}has \w+ (?:done|made|bought|read|visited|seen|attended|painted|written|adopted|tried|played|watched|cooked|created|built|planted|sold|collected)\b`,
+		`(?i)^which (?:of )?\w+'s\b`,
+	},
+	temporal: []string{
+		`(?i)\b(?:before|after) (?:did|was|were|has|had|I|we|the)\b`,
+	},
+	preference: []string{
+		`(?i)\brecommend\b`,
+		`(?i)\bsuggest(?:ion)?s?\b`,
+		`(?i)\bfavorite\b`,
+		`(?i)\bwhat gift\b`,
+		`(?i)\bdo you (?:think|have any)\b`,
+		`(?i)\bwhat do you think\b`,
+		`(?i)\bany (?:\w+ )?recommendations\b`,
+	},
+	knowledgeUpdate: []string{
+		`(?i)\bcurrent(?:ly)?\b`,
+		`(?i)\blatest\b`,
+		`(?i)\bstill (?:live|work|use|have|go|do|play|study)\b`,
+	},
+}
+
+// reducedClassifier is the "reduced" RegexSet: the production lists without
+// classifierRemoved. Building it panics at init if a removed source is not
+// in its production list, so the two cannot drift apart silently.
+var reducedClassifier = classifierSet{
+	self:            selfPatterns,
+	aggregative:     withoutPatterns(aggregativePatterns, classifierRemoved.aggregative),
+	temporal:        withoutPatterns(temporalPatterns, classifierRemoved.temporal),
+	preference:      withoutPatterns(preferencePatterns, classifierRemoved.preference),
+	knowledgeUpdate: withoutPatterns(knowledgeUpdatePatterns, classifierRemoved.knowledgeUpdate),
+}
+
+// withoutPatterns returns list without the patterns whose sources are in
+// remove, in order; every source in remove must be present.
+func withoutPatterns(list []*regexp.Regexp, remove []string) []*regexp.Regexp {
+	drop := make(map[string]bool, len(remove))
+	for _, r := range remove {
+		drop[r] = true
+	}
+	var out []*regexp.Regexp
+	for _, p := range list {
+		if drop[p.String()] {
+			delete(drop, p.String())
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(drop) > 0 {
+		panic(fmt.Sprintf("withoutPatterns: %d sources not in the list: %v", len(drop), drop))
+	}
+	return out
 }
 
 const (

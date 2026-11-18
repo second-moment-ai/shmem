@@ -86,20 +86,39 @@ var preferencePatterns = []*regexp.Regexp{
 // Matches "how many days/weeks/months/years/hours" — temporal, not aggregative.
 var howManyTimeRe = regexp.MustCompile(`(?i)\bhow many (?:days|weeks|months|years|hours)\b`)
 
+// classifierSet is one set of the pattern lists ClassifyQuestion reads.
+// productionClassifier is the default; Experiment.RegexSet can pick another.
+type classifierSet struct {
+	self, aggregative, temporal, preference, knowledgeUpdate []*regexp.Regexp
+}
+
+var productionClassifier = classifierSet{
+	self:            selfPatterns,
+	aggregative:     aggregativePatterns,
+	temporal:        temporalPatterns,
+	preference:      preferencePatterns,
+	knowledgeUpdate: knowledgeUpdatePatterns,
+}
+
 // ClassifyQuestion classifies a question into a type for prompt selection.
 // Priority: self > aggregative (with temporal exception) > temporal > preference > knowledge-update > default.
 // Self is checked first so "how much do you know about me" is a self-question, not an aggregative one.
 // Preference is checked before knowledge-update because KU patterns (e.g., "current") frequently
 // false-positive on preference questions like "complement my current setup".
 func ClassifyQuestion(question string) QuestionType {
-	for _, p := range selfPatterns {
+	return classifyWith(productionClassifier, question)
+}
+
+// classifyWith is ClassifyQuestion over the pattern lists in cs.
+func classifyWith(cs classifierSet, question string) QuestionType {
+	for _, p := range cs.self {
 		if p.MatchString(question) {
 			return QuestionSelf
 		}
 	}
 
 	// Check aggregative first
-	for _, p := range aggregativePatterns {
+	for _, p := range cs.aggregative {
 		if p.MatchString(question) {
 			// But "how many days/weeks/months" is temporal
 			if howManyTimeRe.MatchString(question) {
@@ -109,19 +128,19 @@ func ClassifyQuestion(question string) QuestionType {
 		}
 	}
 
-	for _, p := range temporalPatterns {
+	for _, p := range cs.temporal {
 		if p.MatchString(question) {
 			return QuestionTemporal
 		}
 	}
 
-	for _, p := range preferencePatterns {
+	for _, p := range cs.preference {
 		if p.MatchString(question) {
 			return QuestionPreference
 		}
 	}
 
-	for _, p := range knowledgeUpdatePatterns {
+	for _, p := range cs.knowledgeUpdate {
 		if p.MatchString(question) {
 			return QuestionKnowledgeUpdate
 		}
@@ -148,16 +167,23 @@ type ClassifyTrace struct {
 // reports which pattern decided. Its Type always equals ClassifyQuestion's
 // (a test holds them together).
 func explainClassify(question string) ClassifyTrace {
+	return explainClassifyWith(productionClassifier, question)
+}
+
+// explainClassifyWith is explainClassify over the pattern lists in cs; its
+// Type always equals classifyWith(cs, question). PatternIndex is the index
+// in cs's list, not in the production list.
+func explainClassifyWith(cs classifierSet, question string) ClassifyTrace {
 	lists := []struct {
 		name     string
 		qt       QuestionType
 		patterns []*regexp.Regexp
 	}{
-		{"self", QuestionSelf, selfPatterns},
-		{"aggregative", QuestionAggregative, aggregativePatterns},
-		{"temporal", QuestionTemporal, temporalPatterns},
-		{"preference", QuestionPreference, preferencePatterns},
-		{"knowledge-update", QuestionKnowledgeUpdate, knowledgeUpdatePatterns},
+		{"self", QuestionSelf, cs.self},
+		{"aggregative", QuestionAggregative, cs.aggregative},
+		{"temporal", QuestionTemporal, cs.temporal},
+		{"preference", QuestionPreference, cs.preference},
+		{"knowledge-update", QuestionKnowledgeUpdate, cs.knowledgeUpdate},
 	}
 	for _, l := range lists {
 		for i, p := range l.patterns {
