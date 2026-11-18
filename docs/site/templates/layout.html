@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{.Title}}</title>
   <link rel="icon" href="{{.Base}}img/favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="{{.Base}}fonts/space-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{.Base}}fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{.Base}}css/theme.css">
   <link rel="stylesheet" href="{{.Base}}css/docs.css">
   <script>
@@ -84,7 +84,7 @@
   <nav class="navbar" aria-label="Main">
     <div class="nav-inner">
       <div class="nav-brand">
-        <a href="{{.Base}}" class="nav-logo" aria-label="shmem docs home"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="14" y="14" width="72" height="8" fill="var(--mark-rule)"/><path d="M27 34h17l-9 46H18z" fill="var(--mark-1)"/><path d="M56 34h17l-9 46H47z" fill="var(--accent)"/></svg><span class="wordmark">shmem<i></i></span></a>{{if version}}<span class="nav-version">{{version}}</span>{{end}}
+        <a href="{{.Base}}" class="nav-logo" aria-label="shmem docs home"><svg viewBox="10 7.5 71 71" aria-hidden="true"><path d="M27 20h17l-9 46H18z" fill="var(--mark-1)"/><path d="M56 20h17l-9 46H47z" fill="var(--accent)"/></svg><span class="wordmark">shmem</span></a>{{if version}}<span class="nav-version">{{version}}</span>{{end}}
       </div>
       <input type="checkbox" id="nav-toggle" class="nav-toggle-input" aria-label="Toggle navigation">
       <label for="nav-toggle" class="nav-hamburger"><span></span><span></span><span></span></label>
