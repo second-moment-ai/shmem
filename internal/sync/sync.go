@@ -415,6 +415,11 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		imported := 0
 		deduped := 0
 		for _, f := range facts {
+			// A delete event is applied below, not stored: it is
+			// bookkeeping for this account's machines, not memory.
+			if IsDeleteEvent(f) {
+				continue
+			}
 			// A fact id already present is the same fact (replication
 			// preserves ids) — skip before InsertFact to avoid a
 			// primary-key collision warning when the same fact also
@@ -453,6 +458,18 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 			imported++
 		}
 
+		// Retractions ride the fact stream as unshare events; apply
+		// them so another machine's unshare converges here. Deletes
+		// ride it as delete events, so another machine's delete does.
+		// A delete event that could not be applied is not stored, so
+		// the cursor stays before this page and the next pull retries
+		// it (the page's facts dedup by id then).
+		ApplyShareEvents(s.local, "", facts)
+		if _, derr := s.applyPulledDeletes(ctx, facts); derr != nil {
+			warn.Warnf("sync", "a fact deleted on another machine is still here; the next pull retries: %v", derr)
+			break
+		}
+
 		// Persist the cursor *after every page*, before checking
 		// hasMore — so if the next ListFactsSince call fails or the
 		// caller's ctx expires, progress from this page survives.
@@ -475,10 +492,6 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 				HasMore:  hasMore,
 			})
 		}
-
-		// Retractions ride the fact stream as unshare events; apply
-		// them so another machine's unshare converges here.
-		ApplyShareEvents(s.local, "", facts)
 
 		if !hasMore || len(facts) == 0 {
 			break

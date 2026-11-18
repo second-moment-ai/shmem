@@ -156,6 +156,34 @@ func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionP
 	return retracted, nil
 }
 
+// publishOwnDeletes writes the delete events that carry a delete to the
+// root owner's other machines (sync.ApplyDeleteEvents): their own-root
+// pull only adds, so without an event a pulled copy of a deleted fact
+// stays there for good. Only ids the delete actually removed (done) are
+// named, so the events never advertise an id the root did not hold.
+// A cross-user delete writes none: it is an unshare from one project,
+// already carried by its unshare event, never a delete from the
+// owner's root.
+func publishOwnDeletes(memDB *db.MemoryDB, scope RequestScope, ids []types.FactID, done map[types.FactID]bool) error {
+	if scope.CrossUser {
+		return nil
+	}
+	var gone []string
+	seen := map[types.FactID]bool{}
+	for _, id := range ids {
+		if done[id] && !seen[id] {
+			seen[id] = true
+			gone = append(gone, string(id))
+		}
+	}
+	for _, ev := range sharing.DeleteEventFacts(retractionActor(scope), gone) {
+		if _, err := memDB.InsertFact(ev); err != nil {
+			return fmt.Errorf("record the delete for your other machines: %w", err)
+		}
+	}
+	return nil
+}
+
 // retractionNotes renders one line per project facts were retracted
 // from, matching the client's delete notes.
 func retractionNotes(retracted map[string][]string) string {

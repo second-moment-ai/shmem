@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -261,6 +262,77 @@ func TestDelete_PartialFailureRetractsOnlyRemovedFacts(t *testing.T) {
 			if len(got.Facts) != 1 {
 				t.Errorf("the fact the failure left in place is gone")
 			}
+			if named := w.deleted(t); !slices.Equal(named, []string{evs[0].Metadata["fact_ids"]}) {
+				t.Errorf("delete events name %v, want only the removed fact", named)
+			}
 		})
+	}
+}
+
+// deleted lists the ids the root's delete events name, as the owner's
+// other machines read them from the own-root stream.
+func (w retractWorld) deleted(t *testing.T) []string {
+	t.Helper()
+	out, err := ListFactsSince(newTestLLM(), w.owner, time.Unix(0, 0).Format(time.RFC3339Nano), 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, f := range out.Facts {
+		if sync.IsDeleteEvent(f) {
+			ids = append(ids, strings.Split(f.Metadata["fact_ids"], ",")...)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// An owner's delete of an unshared fact still reaches their other
+// machines: the root records it as an id-only delete event, naming
+// only what the delete removed.
+func TestDeleteMemory_WritesOwnDeleteEvent(t *testing.T) {
+	w := newRetractWorld(t)
+	never := types.NewFactID()
+
+	if _, err := DeleteMemory(newTestLLM(), w.owner, []string{string(w.fact), string(never), string(w.fact)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.deleted(t); !slices.Equal(got, []string{string(w.fact)}) {
+		t.Fatalf("delete events name %v, want only %s", got, w.fact)
+	}
+	out, _ := ListFactsSince(newTestLLM(), w.owner, time.Unix(0, 0).Format(time.RFC3339Nano), 5000)
+	for _, f := range out.Facts {
+		if !sync.IsDeleteEvent(f) {
+			continue
+		}
+		if f.CallerUser != "dan" || f.OwnerUser != "dan" || f.Metadata[store.ViaKey] != "" {
+			t.Errorf("delete event attribution = %+v", f)
+		}
+		if strings.Contains(f.Content, "burst clamp") {
+			t.Errorf("delete event carries content: %q", f.Content)
+		}
+	}
+}
+
+// A grantee's delete is an unshare from one project, not a delete from
+// the owner's root: it writes no delete event.
+func TestDeleteMemory_CrossUserWritesNoDeleteEvent(t *testing.T) {
+	w := newRetractWorld(t, "team")
+	grantee := RequestScope{Root: w.owner.Root, User: "taylor", Owner: "dan", CrossUser: true, Project: "team"}
+	if _, err := DeleteMemory(newTestLLM(), grantee, []string{string(w.fact)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.deleted(t); len(got) != 0 {
+		t.Errorf("cross-user delete wrote delete events naming %v", got)
+	}
+}
+
+func TestDeleteProject_WritesOwnDeleteEvents(t *testing.T) {
+	w := newRetractWorld(t, "doomed")
+	if _, err := deleteProjectSrv(w.owner, "doomed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.deleted(t); !slices.Equal(got, []string{string(w.fact)}) {
+		t.Errorf("delete events name %v, want %s", got, w.fact)
 	}
 }

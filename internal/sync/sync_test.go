@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -33,6 +34,7 @@ type stubMCP struct {
 	lastAdd   atomic.Pointer[addArgs]
 	failNext  atomic.Bool
 	pullFacts []types.Fact // returned from list_facts_since
+	whoamiErr string       // whoami fails with this; "" answers as a server without whoami
 }
 
 type addArgs struct {
@@ -72,16 +74,30 @@ func newStub(t *testing.T) (*stubMCP, *httptest.Server) {
 		}, nil, nil
 	})
 
+	mcp.AddTool(srv, &mcp.Tool{Name: "whoami"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		if stub.whoamiErr != "" {
+			return nil, nil, errors.New(stub.whoamiErr)
+		}
+		return nil, nil, errors.New("unknown tool \"whoami\"")
+	})
+
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_facts_since"}, func(_ context.Context, _ *mcp.CallToolRequest, _ listInput) (*mcp.CallToolResult, any, error) {
 		factsOut := make([]map[string]any, 0, len(stub.pullFacts))
 		for _, f := range stub.pullFacts {
-			factsOut = append(factsOut, map[string]any{
+			out := map[string]any{
 				"id":        string(f.ID),
 				"content":   f.Content,
 				"source":    string(f.Source),
 				"timestamp": f.Timestamp.Format(time.RFC3339Nano),
 				"dedup_key": f.DedupKey,
-			})
+			}
+			if f.CallerUser != "" {
+				out["caller_user"] = f.CallerUser
+			}
+			if len(f.Metadata) > 0 {
+				out["metadata"] = f.Metadata
+			}
+			factsOut = append(factsOut, out)
 		}
 		return &mcp.CallToolResult{
 			StructuredContent: map[string]any{
