@@ -1319,6 +1319,10 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 type AskOutput struct {
 	Answer    string        `json:"answer"`
 	Citations []qa.Citation `json:"citations"`
+	// QuestionType and FactsConsulted describe the synthesis; absent
+	// when it ran somewhere that didn't report them.
+	QuestionType   string `json:"question_type,omitempty"`
+	FactsConsulted *int   `json:"facts_consulted,omitempty"`
 }
 
 // askMemory is AskMemory with the structured result. Text answers from a
@@ -1372,7 +1376,7 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		if cites == nil {
 			cites = []qa.Citation{}
 		}
-		return answer.Text, AskOutput{Answer: answer.Answer, Citations: cites}, nil
+		return answer.Text, AskOutput{Answer: answer.Answer, Citations: cites, QuestionType: answer.QuestionType, FactsConsulted: answer.FactsConsulted}, nil
 	}
 
 	qaLLM := GetQALLM()
@@ -1474,7 +1478,11 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if cites == nil {
 		cites = []qa.Citation{}
 	}
-	return fmt.Sprintf("%s\n\n%s", header, body), AskOutput{Answer: result.RawResponse, Citations: cites}, nil
+	consulted := result.FactsConsulted
+	return fmt.Sprintf("%s\n\n%s", header, body), AskOutput{
+		Answer: result.RawResponse, Citations: cites,
+		QuestionType: string(result.QuestionType), FactsConsulted: &consulted,
+	}, nil
 }
 
 // stdioTransport is set when the server runs over stdio, where one

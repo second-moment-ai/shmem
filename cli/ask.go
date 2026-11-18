@@ -337,7 +337,7 @@ otherwise fails with setup instructions.`,
 				return writeAskJSON(os.Stdout, askJSON{
 					Answer:         result.RawResponse,
 					QuestionType:   string(result.QuestionType),
-					FactsConsulted: result.FactsConsulted,
+					FactsConsulted: &result.FactsConsulted,
 					Citations:      result.Citations,
 					BroadenedFrom:  broadenedFrom,
 				})
@@ -389,7 +389,7 @@ func printRemoteAnswer(w io.Writer, res remotedb.AskResult, jsonOut bool, now ti
 		return err
 	}
 	if jsonOut {
-		return writeAskJSON(w, askJSON{Answer: res.Answer, Citations: res.Citations})
+		return writeAskJSON(w, askJSON{Answer: res.Answer, QuestionType: res.QuestionType, FactsConsulted: res.FactsConsulted, Citations: res.Citations})
 	}
 	printAskAnswer(w, qa.Result{RawResponse: res.Answer, Citations: res.Citations}, now)
 	return nil
@@ -411,7 +411,7 @@ func linkCitations(cites []qa.Citation, base string) {
 type askJSON struct {
 	Answer         string        `json:"answer"`
 	QuestionType   string        `json:"question_type,omitempty"`
-	FactsConsulted int           `json:"facts_consulted"`
+	FactsConsulted *int          `json:"facts_consulted,omitempty"` // nil when a remote didn't report it
 	Citations      []qa.Citation `json:"citations"`
 	BroadenedFrom  string        `json:"broadened_from,omitempty"`
 }

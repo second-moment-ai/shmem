@@ -58,7 +58,7 @@ func TestAskMemoryCitationsOverHTTP(t *testing.T) {
 	if !strings.Contains(prompt, "github.com/acme/billing · on laptop") {
 		t.Errorf("alice's stamp line missing:\n%s", prompt)
 	}
-	if !res.Structured || len(res.Citations) != 3 {
+	if !res.Structured || len(res.Citations) != 3 || res.FactsConsulted == nil || *res.FactsConsulted != 3 {
 		t.Fatalf("result = %+v", res)
 	}
 	byTitle := map[string]struct{ from, repo string }{}

@@ -24,6 +24,10 @@ type AskResult struct {
 	Answer string
 	// Citations resolves the answer's [n] markers.
 	Citations []qa.Citation
+	// QuestionType and FactsConsulted describe the server's synthesis,
+	// when it reports them (FactsConsulted nil otherwise).
+	QuestionType   string
+	FactsConsulted *int
 }
 
 // Ask answers question with the remote server's own QA pipeline, via its
@@ -53,13 +57,17 @@ func (r *RemoteMemoryDB) Ask(ctx context.Context, question string, opts AskOptio
 	}
 	out := AskResult{Text: text}
 	var structured struct {
-		Answer    *string       `json:"answer"`
-		Citations []qa.Citation `json:"citations"`
+		Answer         *string       `json:"answer"`
+		Citations      []qa.Citation `json:"citations"`
+		QuestionType   string        `json:"question_type"`
+		FactsConsulted *int          `json:"facts_consulted"`
 	}
 	if result.StructuredContent != nil && decodeStructured(result.StructuredContent, &structured) == nil && structured.Answer != nil {
 		out.Structured = true
 		out.Answer = *structured.Answer
 		out.Citations = structured.Citations
+		out.QuestionType = structured.QuestionType
+		out.FactsConsulted = structured.FactsConsulted
 	}
 	return out, nil
 }

@@ -58,8 +58,10 @@ func TestAskReadsStructuredCitations(t *testing.T) {
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: "[default, 1 facts]\n\nCapped at 3 [1].\n\nSources\n  [1] retry cap"}},
 			StructuredContent: map[string]any{
-				"answer":    "Capped at 3 [1].",
-				"citations": []map[string]any{{"n": 1, "fact_id": "f1", "title": "retry cap", "created": "2026-09-02T14:10:00Z", "from": "priya"}},
+				"answer":          "Capped at 3 [1].",
+				"question_type":   "default",
+				"facts_consulted": 5,
+				"citations":       []map[string]any{{"n": 1, "fact_id": "f1", "title": "retry cap", "created": "2026-09-02T14:10:00Z", "from": "priya"}},
 			},
 		}, nil, nil
 	})
@@ -76,7 +78,8 @@ func TestAskReadsStructuredCitations(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
-	if !got.Structured || got.Answer != "Capped at 3 [1]." || len(got.Citations) != 1 {
+	if !got.Structured || got.Answer != "Capped at 3 [1]." || len(got.Citations) != 1 ||
+		got.QuestionType != "default" || got.FactsConsulted == nil || *got.FactsConsulted != 5 {
 		t.Fatalf("result = %+v", got)
 	}
 	c := got.Citations[0]
