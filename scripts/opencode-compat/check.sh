@@ -130,11 +130,11 @@ for line in open(sys.argv[1]):
     except ValueError:
         continue
     if req.get("tools") and any(m.get("role") == "tool" for m in req.get("messages", [])):
-        n += "shmem is signed out of http://127.0.0.1:1" in line
+        n += "shmem is signed out of 127.0.0.1:1" in line
 print(n)
 PY
 )
-grep -q "shmem is signed out of http://127.0.0.1:1" "$W/requests.log" && [ "${reminded:-0}" -ge 1 ] ||
+grep -q "shmem is signed out of 127.0.0.1:1" "$W/requests.log" && [ "${reminded:-0}" -ge 1 ] ||
   { echo "FAIL: the signed-out reminder from shmem hook did not reach every request of the turn"; fail=1; }
 
 # Successful captures, notices on stderr and all, must record no failure.
