@@ -194,7 +194,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 	discarded := discardedSpans(ib)
 	settled := settledItems(ib)
+	siblings := newSiblingGroups(cfg, noms)
 	for _, nom := range noms {
+		span := spanHash(nom.SourceIDs)
 		if anyOverlap(nom.SourceIDs, discarded) {
 			continue // the user already said no to this span
 		}
@@ -263,13 +265,36 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue
 		}
 
-		// Fresh moment. A span too long to ship raw is trimmed instead.
+		// Fresh moment.
+		it := Item{ID: NewID(), Title: nom.Title, Summary: nom.Summary, Rule: nom.Rule,
+			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote}
+
+		// A moment nominated for several targets: this target gets the
+		// parts its rule covers.
+		if c, group, ok := siblings.copyFor(l, dbPath, cfg, rules, span, nom, target); ok {
+			switch {
+			case !c.omitted && !c.neverHit:
+				// All of it is this target's: it ships as the evaluator
+				// said, as if it had no siblings.
+			case c.kept < minCopyChars:
+				nom.Form = FormNarrate
+				nom.omit = siblingOmissions(rules, nom.Rule, group)
+			default:
+				if mintID, title, merr := mintCopy(pub, l, nom, cfg, target, c); merr == nil {
+					nom.Form = FormRedact
+					it.DistilledID, it.Title = mintID, title
+				} else {
+					nom.Form = FormNarrate
+					nom.omit = siblingOmissions(rules, nom.Rule, group)
+				}
+			}
+		}
+
+		// A span too long to ship raw is trimmed instead.
 		if nom.Form == FormRaw && spanChars(dbPath, nom.SourceIDs) > maxRawChars {
 			nom.Form = FormRedact
 		}
-		it := Item{ID: NewID(), Title: nom.Title, Summary: nom.Summary, Rule: nom.Rule,
-			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote}
-		if nom.Form != FormRaw {
+		if nom.Form != FormRaw && it.DistilledID == "" {
 			mintTarget := target
 			if mintTarget == "" {
 				mintTarget = cfg.DefaultTarget()
@@ -541,7 +566,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 		return "", "", "", fmt.Errorf("no facts resolved")
 	}
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
-	omissions := neverOmissions(cfg, target)
+	omissions := append(neverOmissions(cfg, target), nom.omit...)
 	meta := map[string]string{"distilled_from": strings.Join(ids, ",")}
 
 	if form == FormRedact {

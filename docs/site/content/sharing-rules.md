@@ -52,6 +52,20 @@ that works:
    with the protected content left out. Tool calls appear only as the
    action in an Agent step; routine reads and listings are left out.
 
+A moment that matches rules aimed at different targets is nominated
+once per target, and each target gets the parts its rule covers. One
+model call labels every sentence of the span with the rules it
+belongs to (a sentence both audiences need, such as a shared cause,
+belongs to both; thanks and scheduling belong to neither and go to
+everyone) and with the `never` rules it breaks, including each
+target's own. Each target's copy is then built from those labels:
+sentences that only concern another target become `[omitted]`, and a
+kept sentence that breaks one of the target's `never` rules gets the
+word-level redaction above. A target whose copy keeps almost nothing,
+or whose redaction fails, gets a narrated record that leaves the
+other target's part out. If nothing needs leaving out for a target, it
+gets the moment as it would alone.
+
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
