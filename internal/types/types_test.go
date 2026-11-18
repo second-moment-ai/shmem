@@ -80,3 +80,19 @@ func TestRecallResultTokenUtilization(t *testing.T) {
 		t.Errorf("expected 0.0 for no budget, got %f", r2.TokenUtilization())
 	}
 }
+
+func TestFactMachine(t *testing.T) {
+	for _, tc := range []struct {
+		f    Fact
+		want string
+	}{
+		{Fact{CallerUser: "dan@laptop"}, "laptop"},
+		{Fact{CallerUser: "dan@example.com"}, ""},
+		{Fact{CallerUser: "dan@example.com", Metadata: map[string]string{AuthorStampKey: "dan@desktop"}}, "desktop"},
+		{Fact{}, ""},
+	} {
+		if got := tc.f.Machine(); got != tc.want {
+			t.Errorf("Machine(%+v) = %q, want %q", tc.f, got, tc.want)
+		}
+	}
+}

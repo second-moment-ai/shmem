@@ -268,7 +268,7 @@ var installConfirmSignIn = confirmSignInOnTerminal
 
 // installLogin signs this machine in, as `shmem login` does; a var so
 // tests don't open a browser.
-var installLogin = func(ctx context.Context) error { return runLogin(ctx, "", "", false, false) }
+var installLogin = func(ctx context.Context) error { return runLogin(ctx, loginOptions{}) }
 
 // offerClaudeAppSignIn ends install for someone who already uses shmem
 // in the Claude app: this machine's memory belongs in that account, so

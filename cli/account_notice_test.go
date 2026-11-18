@@ -203,7 +203,7 @@ func TestLogin_TurnsConnectorOff(t *testing.T) {
 	useClaudeApp(t, claude)
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
 	login.DefaultServer = base + "/mcp" // the connector reaches this server
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false, false); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Token: "sk-carol"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(readFile(t, filepath.Join(claude, "settings.json")), "mcp__claude_ai_shmem__*") {
@@ -222,7 +222,7 @@ func TestInstall_OffersSignInForClaudeAppUser(t *testing.T) {
 		installLogin = func(context.Context) error { loggedIn = true; return nil }
 		t.Cleanup(func() {
 			installConfirmSignIn = confirmSignInOnTerminal
-			installLogin = func(ctx context.Context) error { return runLogin(ctx, "", "", false, false) }
+			installLogin = func(ctx context.Context) error { return runLogin(ctx, loginOptions{}) }
 		})
 
 		out := runInstallCaptured(t, installOpts{noImport: true, provider: "mock"})

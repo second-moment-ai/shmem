@@ -348,7 +348,7 @@ const ReplicaClaimKey = "replica"
 // machine actually wrote the fact — real provenance, worth keeping in
 // the shared copy rather than flattening away. Purely informational: no
 // authorization decision reads it.
-const AuthorStampKey = "author_stamp"
+const AuthorStampKey = types.AuthorStampKey
 
 // DeleteIfOrphanReplica deletes a fact that has lost its last
 // membership AND arrived here as a replica (carries a ViaKey marker).

@@ -345,6 +345,9 @@ type PullOptions struct {
 	Wait bool
 	// OnWait, when set, is called once if the pull has to wait.
 	OnWait func()
+	// OnImport, when set, is called with each fact the pull adds to
+	// the local store.
+	OnImport func(types.Fact)
 }
 
 // PullThenRead pulls remote facts that this client doesn't have yet
@@ -497,6 +500,9 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 				continue
 			}
 			imported++
+			if opt.OnImport != nil {
+				opt.OnImport(f)
+			}
 		}
 
 		// Retractions ride the fact stream as unshare events; apply

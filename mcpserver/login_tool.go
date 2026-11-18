@@ -1,0 +1,330 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
+)
+
+// loginWait is how long one login call waits for the person to finish
+// signing in, counted from the start of the call. Codex gives a tool
+// call 60 seconds by default and Claude Code far longer, so this leaves
+// room for discovery before the wait and saving the sign-in after it.
+// The sign-in itself waits longer; the agent calls again.
+var loginWait = 45 * time.Second
+
+// loginQuestionTTL is how long a signed-in credential waits for the
+// person to answer whether to switch accounts, as long as a sign-in
+// waits for the browser. With no answer by then, its session is ended.
+var loginQuestionTTL = 10 * time.Minute
+
+// Seams for tests: the browser, browserless detection, and the
+// detached first sync.
+var (
+	loginToolOpenBrowser = loginflow.OpenBrowser
+	loginToolBrowserless = func() (bool, string) { return login.Browserless(os.Getenv, runtime.GOOS) }
+)
+
+// loginSession is the sign-in the local server is running for its
+// agent, between login calls. The server is one person's long-lived
+// process, so one sign-in at a time.
+type loginSession struct {
+	mu      sync.Mutex
+	target  *loginflow.Target
+	plan    *login.Plan
+	attempt *login.Attempt
+	why     string // why no browser was opened, if none was
+	opened  bool   // the browser was opened on the link
+	// switchAccount is the yes to another account given when the
+	// sign-in started.
+	switchAccount bool
+
+	// checked is a credential signed in as another account, waiting
+	// for the person's answer (switch_account) until checkedBy.
+	checked   *loginflow.Checked
+	checkedBy time.Time
+}
+
+var loginState loginSession
+
+type loginInput struct {
+	Server        string `json:"server,omitempty" jsonschema:"The server's MCP URL, when the user named one. The tool signs in only to the server this machine already syncs with (else the default one); for any other it says how the user can sign in there themselves."`
+	SwitchAccount *bool  `json:"switch_account,omitempty" jsonschema:"The user's answer to switching accounts: true only after they said yes, false after they said no. true also signs in again on a machine that is signed in."`
+	Code          string `json:"code,omitempty" jsonschema:"The sign-in code (or the full browser address) the user pasted back, for a sign-in that asked for one."`
+}
+
+func (in loginInput) yes() bool { return in.SwitchAccount != nil && *in.SwitchAccount }
+func (in loginInput) no() bool  { return in.SwitchAccount != nil && !*in.SwitchAccount }
+
+// registerLoginTool adds the login tool. Only a local server registers
+// it: it signs this machine in, and a connector's sign-in is the
+// connector's own.
+func registerLoginTool(server *mcp.Server) {
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name: "login",
+			Description: "Sign this machine in to the user's shmem account, so its memory syncs with their other machines and the Claude app. " +
+				"Call it only when the user asks to sign in, or agrees when you offer it; never on your own.\n\n" +
+				"A call starts sign-in, opens the user's browser, and waits up to 45 seconds for them to finish. If they do, it returns the result: relay it. " +
+				"If not, it returns a link: show the link to the user in your reply, then call login again to keep waiting. " +
+				"Over SSH or with no display, it returns the link at once and asks the user to paste back a code: pass what they paste as code. " +
+				"When the result asks whether to switch accounts, ask the user and call again with switch_account true if they say yes, false if they say no. " +
+				"With no arguments on a machine that is signed in, it says who it is signed in as. " +
+				"It signs in only to the server this machine already syncs with (else the default one); for another server, the user runs shmem login in a terminal.\n\n" +
+				"Args:\n    server: the server's URL, when the user named one (optional)\n    switch_account: the user's answer to switching accounts\n" +
+				"    code: the code or address the user pasted back",
+			Annotations: &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(false), OpenWorldHint: annBoolPtr(true)},
+		},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in loginInput) (*mcp.CallToolResult, any, error) {
+			text := loginState.call(ctx, in)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+		},
+	)
+}
+
+// call is one login tool call; it returns what to tell the agent.
+func (s *loginSession) call(ctx context.Context, in loginInput) string {
+	deadline := time.Now().Add(loginWait)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Which server to sign in to is the person's to choose, never the
+	// agent's: text the agent read could name any server, and signing
+	// in there would upload this machine's memory to it. The tool signs
+	// in where this machine already syncs, else the default server; any
+	// other takes the person running shmem login themselves.
+	t, err := loginflow.Resolve("")
+	if err != nil {
+		return "Couldn't sign in: " + err.Error()
+	}
+	if in.Server != "" && !loginflow.SameServer(in.Server, t.Server) {
+		return otherServerText(t, in.Server)
+	}
+
+	if s.checked != nil {
+		c := s.checked
+		switch {
+		case in.yes():
+			s.checked = nil
+			return s.commit(ctx, c)
+		case in.no():
+			s.checked = nil
+			c.Abandon(ctx, io.Discard)
+			return "Not switched: this machine still syncs as " + c.PrevAccount + ". Nothing changed."
+		case time.Now().After(s.checkedBy):
+			s.checked = nil
+			c.Abandon(ctx, io.Discard)
+		default:
+			return questionText(c.AccountSwitchQuestion())
+		}
+	}
+
+	if s.attempt != nil {
+		return s.await(ctx, in, deadline)
+	}
+
+	if in.Code != "" {
+		return "No sign-in is waiting for a code. Call login without code to start one."
+	}
+	if !in.yes() {
+		if si, ok := t.AlreadySignedIn(ctx); ok {
+			return si.Text(time.Now(), "call login with switch_account true, after the user says so.")
+		}
+	}
+	plan, err := login.Discover(ctx, nil, t.Server)
+	if errors.Is(err, login.ErrNoSignIn) {
+		return loginflow.NoSignInError(t.Server).Error()
+	}
+	if err != nil {
+		return "Couldn't sign in: " + err.Error()
+	}
+	browserless, why := loginToolBrowserless()
+	// The attempt outlives this call: the person may finish signing in
+	// after it returns, and the next call picks it up.
+	a, err := plan.Start(context.Background(), nil, login.Options{Browserless: browserless})
+	if err != nil {
+		return "Couldn't sign in: " + err.Error()
+	}
+	s.target, s.plan, s.attempt, s.why, s.switchAccount = t, plan, a, why, in.yes()
+	if a.Mode != login.ModeBrowser {
+		// The person has to act before anything can finish.
+		return s.waitingText()
+	}
+	s.opened = loginToolOpenBrowser(a.URL) == nil
+	if !s.opened {
+		return s.waitingText()
+	}
+	// Most people finish in the browser within the wait, so one call
+	// usually signs in, and the link comes back only when it's needed.
+	return s.await(ctx, loginInput{SwitchAccount: in.SwitchAccount}, deadline)
+}
+
+// otherServerText answers a request for a server the tool won't sign
+// in to: the person signs in there themselves.
+func otherServerText(t *loginflow.Target, server string) string {
+	where := "the server this machine syncs with, " + login.HostOf(t.Server)
+	if !t.HasRemote {
+		where = "the default server, " + login.HostOf(t.Server)
+	}
+	return fmt.Sprintf("The login tool signs in only to %s. Signing in to another server is the user's own step, since it sends this machine's memory there.\n"+
+		"Ask the user to run this in a terminal themselves, if they mean to:\n  shmem login --remote %s", where, server)
+}
+
+// waitingText is the link and what to do with it, for a sign-in the
+// person hasn't finished.
+func (s *loginSession) waitingText() string {
+	a, plan := s.attempt, s.plan
+	var b strings.Builder
+	note := ""
+	if plan.AccessNote != "" {
+		note = "\n" + plan.AccessNote
+	}
+	switch a.Mode {
+	case login.ModeBrowser:
+		maybe := ""
+		if s.opened {
+			maybe = " (it may already be open in their browser)"
+		}
+		fmt.Fprintf(&b, "Sign-in to %s is waiting for the user. Show the user this link in your reply, and say to open it to sign in%s:\n  %s%s\n\n"+
+			"Only after that reply, call login again to keep waiting.", plan.Host(), maybe, a.URL, note)
+	case login.ModeCode:
+		fmt.Fprintf(&b, "Sign-in started. No browser here%s.\nLink: %s%s\n\n"+
+			"Ask the user to open it on any computer and paste back the sign-in code the page shows. Then call login with code.", whyText(s.why), a.URL, note)
+	default:
+		fmt.Fprintf(&b, "Sign-in started. No browser here%s.\nLink: %s%s\n\n"+
+			"Ask the user to open it on any computer. After they sign in, the browser goes to a page that won't load (%s); that's expected. "+
+			"Ask them to copy the full address from the address bar and paste it here, then call login with code set to that address.",
+			whyText(s.why), a.URL, note, a.RedirectHost())
+	}
+	return b.String()
+}
+
+func whyText(why string) string {
+	if why == "" {
+		return ""
+	}
+	return " (" + why + ")"
+}
+
+// await takes a pasted code, if any, and waits for the sign-in until
+// deadline.
+func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.Time) string {
+	a := s.attempt
+	if in.Code != "" {
+		if err := a.Submit(in.Code); err != nil {
+			return "That didn't work: " + err.Error() + ". Ask the user to paste the code (or address) again, then call login with it."
+		}
+	}
+	wctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	g, err := a.Wait(wctx)
+	if err != nil && !a.Done() {
+		if a.Mode == login.ModeBrowser {
+			return s.waitingText()
+		}
+		return "Still waiting for the user to paste back the code. When they do, call login with code."
+	}
+	plan, t, yes := s.plan, s.target, s.switchAccount || in.yes()
+	s.reset()
+	var denied *login.DeniedError
+	switch {
+	case errors.As(err, &denied):
+		return loginflow.DeniedText(plan, denied)
+	case err != nil:
+		return "Sign-in didn't complete: " + err.Error() + "\nNothing changed. Call login again to start over."
+	}
+
+	next := loginflow.RemoteFor(t.Name, plan, g)
+	c, err := loginflow.Check(ctx, t, next, plan, io.Discard)
+	if err != nil {
+		return err.Error()
+	}
+	if c.SwitchingAccounts() && !yes {
+		s.checked, s.checkedBy = c, time.Now().Add(loginQuestionTTL)
+		// With no answer in time, end the declined credential's session
+		// even if no call comes.
+		time.AfterFunc(loginQuestionTTL, func() { s.expire(c) })
+		return questionText(c.AccountSwitchQuestion())
+	}
+	return s.commit(ctx, c)
+}
+
+// expire ends c's session if it is still waiting for an answer.
+func (s *loginSession) expire(c *loginflow.Checked) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.checked != c {
+		return
+	}
+	s.checked = nil
+	c.Abandon(context.Background(), io.Discard)
+}
+
+// commit saves the sign-in and starts the first sync detached, so it
+// finishes even if the agent's session ends first.
+func (s *loginSession) commit(ctx context.Context, c *loginflow.Checked) string {
+	var notes warnSink
+	res, err := loginflow.Commit(ctx, c, &notes)
+	if err != nil {
+		return "Couldn't save the sign-in: " + err.Error()
+	}
+	lines := []string{loginflow.SignedInLine(res.Account)}
+	uploading := false
+	if res.FirstSync {
+		if n, first, last, err := loginflow.LocalMemories(res.Account); err == nil && n > 0 {
+			lines = append(lines, loginflow.UploadLine(n, first, last, true, time.Now()))
+			uploading = true
+		}
+		lines = append(lines, loginflow.DownloadingInBackgroundLine)
+	}
+	if err := loginflow.SpawnSync(res.FirstSync); err != nil {
+		lines = append(lines, "  ! couldn't start syncing in the background ("+err.Error()+"); run shmem pull, and shmem push --all if this machine has memory to upload")
+	}
+	out := strings.Join(lines, "\n") + "\n\n" + loginflow.Closing(res, uploading)
+	if n := notes.String(); n != "" {
+		out += "\n\n" + n
+	}
+	return out
+}
+
+func (s *loginSession) reset() {
+	if s.attempt != nil {
+		s.attempt.Close()
+	}
+	s.target, s.plan, s.attempt, s.why, s.opened, s.switchAccount = nil, nil, nil, "", false, false
+}
+
+// questionText hands a question to the agent to ask.
+func questionText(q *loginflow.Question) string {
+	return q.Text + "\n\nAsk the user: " + q.Prompt + " Then call login again with " + q.ToolArg +
+		" true if they say yes, or false if they say no (a no changes nothing)."
+}
+
+// warnSink collects the notes login prints on a terminal, for the
+// tool's answer.
+type warnSink struct{ b *strings.Builder }
+
+func (w *warnSink) Write(p []byte) (int, error) {
+	if w.b == nil {
+		w.b = &strings.Builder{}
+	}
+	return w.b.Write(p)
+}
+
+func (w warnSink) String() string {
+	if w.b == nil {
+		return ""
+	}
+	return strings.TrimSpace(w.b.String())
+}

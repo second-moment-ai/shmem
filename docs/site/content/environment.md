@@ -70,6 +70,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
 | `SHMEM_OAUTH_ALLOWED_DOMAINS` | Comma-separated email domains allowed to sign in over OIDC; unset or `*` allows any verified email the issuer vouches for | — |
+| `SHMEM_AUTH_DISPLAY_NAME` | The server's name as `shmem login` and the sign-in code page show it | the server's host |
+| `SHMEM_AUTH_CONNECTOR_URL` | The Claude app connector address for this server's accounts, which `shmem login` offers after signing in | — |
+| `SHMEM_AUTH_CALLBACK_REGISTERED` | `1` when the provider's own CLI client lists `/auth/callback` as a redirect URI, so browserless sign-in can use the code page. Not needed with the client metadata document, which lists it | off |
 
 ## Incognito mode
 
