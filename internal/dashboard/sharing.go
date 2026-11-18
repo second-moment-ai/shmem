@@ -30,6 +30,8 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
 	s.mux.HandleFunc("/api/shares", s.gatedShare(s.handleShares))
 	s.mux.HandleFunc("/api/spacelog", s.gatedShare(s.handleSpaceLog))
+	// Not gated: a distilled fact's own sources resolve without a server.
+	s.mux.HandleFunc("/api/shares/sources", s.handleShareSources)
 }
 
 // callShareTool is shareclient.Call; tests answer for the server.
@@ -225,6 +227,11 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		Body        string `json:"body"`
 		Title       string `json:"title"`
 		SourceCount int    `json:"source_count"`
+		// FactIDs is what the share placed; Person, whose share it is.
+		FactIDs []string `json:"fact_ids"`
+		Person  string   `json:"person,omitempty"`
+		// SharedBy names the teammate who shared it ("" for your own).
+		SharedBy string `json:"shared_by,omitempty"`
 	}
 	// Bodies join to the local copy of the fact (the log carries ids, not
 	// content); one this machine doesn't hold renders an empty body.
@@ -240,11 +247,16 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	}
 	views := []sharedView{}
 	for _, e := range standing(log) {
-		views = append(views, sharedView{
+		v := sharedView{
 			ID: e.FactID, Created: e.When.Local().Format("2006-01-02 15:04"),
 			Status: "shared", Targets: e.Target, Title: e.Snippet,
 			Body: body(e.FactID), SourceCount: len(e.FactIDs),
-		})
+			FactIDs: e.FactIDs, Person: e.Person,
+		}
+		if !isOwnPerson(e.Person) {
+			v.SharedBy = personName(e.Person)
+		}
+		views = append(views, v)
 	}
 	writeJSON(w, map[string]any{"memories": views})
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -424,6 +425,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Name: "share_show",
 			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
 				"Pass a fact id to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
+				"For your own fact, `derived` says what it was made from (kind distilled or redacted, with the source fact ids, which get_facts opens); for a teammate's, `shared_by` names them. " +
 				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the distilled body, or every fact in the verbatim span — before you decide. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
@@ -481,6 +483,21 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				out["snippet"] = v.Snippet
 				out["placements"] = v.Placements
 				body = v.Content
+				// What the fact was made from, for its owner only: the
+				// ids name the owner's own facts, which nobody else can
+				// open. Anyone else's fact names who shared it instead.
+				if facts, ferr := ws.Pub.LoadFacts([]string{input.FactID}); ferr == nil && len(facts) == 1 {
+					scope := scopeFromRequest(request)
+					if owner := sharedBy(facts[0], scope.User); owner != "" {
+						name := owner
+						if names := namesFor(scope); names != nil && names(owner) != "" {
+							name = names(owner)
+						}
+						out["shared_by"] = name
+					} else if d := ws.Pub.DerivationOf(facts[0]); d.Kind != "" {
+						out["derived"] = d
+					}
+				}
 			}
 			window, total, hasMore, next := windowContent(body, input.Offset, input.Limit)
 			out["content"] = window
@@ -627,6 +644,24 @@ func relayedNotice() string {
 		parts = append(parts, n)
 	}
 	return "\n\n" + strings.Join(parts, "\n")
+}
+
+// sharedBy names the owner of a fact in account's root that isn't
+// account's own — a teammate's fact shared or written into it — and
+// returns "" for account's own. On the server owner_user comes from the
+// writer's credentials, and a replica marker means another root's fact.
+func sharedBy(f types.Fact, account string) string {
+	switch f.Metadata[store.ViaKey] {
+	case store.ViaWire, store.ViaSweep:
+		if p := f.Person(); p != account {
+			return p
+		}
+		return ""
+	}
+	if f.OwnerUser != "" && f.OwnerUser != account {
+		return f.OwnerUser
+	}
+	return ""
 }
 
 // DistillResult is distill_facts' structured result.

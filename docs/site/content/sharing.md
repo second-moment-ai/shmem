@@ -130,6 +130,27 @@ a read that finds another sync in progress answers from local data,
 and an explicit `shmem pull` waits for it. The hosted server itself
 never syncs from anywhere.
 
+## Where a share came from
+
+What a share was made from is the sharer's alone. A distilled share
+records its source facts (`distilled_from`), and a copy that share
+filters redacted is tied to its original in the ledger; neither travels
+with the share, so readers see the shared fact and who shared it, never
+its sources.
+
+The sharer sees them. On the dashboard's Sharing tab, each shared fact
+and nomination has a **sources** list, shaped like the Sources under an
+`ask` answer: a fact shared as written is its own source, a distilled
+one lists the facts it was written from, a redacted copy names its
+original. Clicking a source opens it in full, and every fact id on the
+tab links to the fact's page (`#/fact/<id>`), which for a distilled
+fact lists its sources too. A source not on this machine — captured on
+another one before this machine's sync window, say — is fetched from
+your account on the server; one deleted since reads "source no longer
+available". A teammate's share says who shared it, and nothing more.
+`share_show` reports the same for agents: `derived` (kind and source
+ids) for your own fact, `shared_by` for anyone else's.
+
 ## Deleting a shared fact
 
 Deleting a fact that sits in a shared space retracts it first. `shmem
