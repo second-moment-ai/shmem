@@ -705,7 +705,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
-	prompt := BuildPrompt(question, context, questionType, today, false)
+	prompt := BuildPrompt(question, context, exp.promptType(question, questionType), today, false)
 
 	t1 := time.Now()
 	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
@@ -733,7 +733,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	// Extract answer
-	answer := ExtractAnswer(rawResponse, questionType)
+	answer := ExtractAnswer(rawResponse, exp.promptType(question, questionType))
 	if note := completion.TruncationNote(); note != "" {
 		answer += note
 		rawResponse += note

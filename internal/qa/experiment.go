@@ -85,6 +85,22 @@ type Experiment struct {
 	//	           rigid or too loose (reducedClassifier here,
 	//	           db.RecallExperiment.RegexSet for the hint).
 	RegexSet string `json:"regex_set,omitempty"`
+
+	// KeepPrompts, with a non-production RegexSet, limits that set to
+	// retrieval (the fact budget, the down-weighting, the self sample, and
+	// the temporal hint). The reader prompt and the answer extraction use
+	// the production classifier's type, as without an experiment.
+	KeepPrompts bool `json:"keep_prompts,omitempty"`
+}
+
+// promptType returns the question type that picks the reader prompt and the
+// answer extraction: the production classifier's under KeepPrompts,
+// otherwise the retrieval type.
+func (e *Experiment) promptType(question string, retrievalType QuestionType) QuestionType {
+	if e != nil && e.KeepPrompts {
+		return ClassifyQuestion(question)
+	}
+	return retrievalType
 }
 
 // recall returns the db.RecallExperiment for e, or nil when none of its
