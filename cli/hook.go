@@ -117,7 +117,7 @@ func newHookUserMessageCmd() *cobra.Command {
 			// explicit reads, without blocking the prompt.
 			maybeSpawnSweep()
 
-			return saveToMemory(prompt, types.SourceUser, payload.Cwd, resolveCallerAgent(cmd))
+			return saveToMemory(prompt, types.SourceUser, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 		},
 	}
 }
@@ -180,7 +180,7 @@ func newHookResponseCmd() *cobra.Command {
 				return nil
 			}
 
-			err = saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd))
+			err = saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 
 			// A completed turn is the natural moment to check whether
 			// this session has accumulated a share-worthy outcome. The
@@ -230,7 +230,7 @@ func newHookToolUseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemory(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd))
+			return saveToMemory(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 		},
 	}
 }
@@ -756,6 +756,7 @@ func unescapeJSONWhitespace(s string) string {
 // hookGeminiResponseInput is the JSON payload from Gemini CLI's AfterAgent hook.
 type hookGeminiResponseInput struct {
 	PromptResponse string `json:"prompt_response"`
+	SessionID      string `json:"session_id"`
 	Cwd            string `json:"cwd"`
 }
 
@@ -779,7 +780,7 @@ func newHookGeminiResponseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd))
+			return saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 		},
 	}
 }
@@ -1003,7 +1004,13 @@ func formatToolUse(name string, rawInput json.RawMessage) string {
 // callerAgent is the agent label resolved by the hook subcommand — flag
 // first, env var second (see resolveCallerAgent). Empty means "don't
 // stamp caller_agent on this fact."
-func saveToMemory(content string, source types.Source, cwd string, callerAgent string) error {
+//
+// sessionID is the agent's own id for the conversation (Claude Code,
+// Codex and Gemini CLI send session_id; the OpenCode plugin forwards its
+// sessionID). It is stamped as session_id, so a session's memories can
+// be grouped and counted exactly rather than by time gaps. Empty means
+// the agent sent none.
+func saveToMemory(content string, source types.Source, cwd string, callerAgent string, sessionID string) error {
 	// Incognito mode: suppress all writes for the duration of this session.
 	// Useful when the user wants to run shmem commands without capturing
 	// the session into the corpus (e.g. during benchmark runs, demos).
@@ -1038,6 +1045,12 @@ func saveToMemory(content string, source types.Source, cwd string, callerAgent s
 			meta = make(map[string]string)
 		}
 		meta["caller_agent"] = callerAgent
+	}
+	if sessionID != "" {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		meta["session_id"] = sessionID
 	}
 
 	// Apply .shmemignore filtering — per-project rules at
