@@ -25,6 +25,7 @@ package staging
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -259,6 +260,13 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 
 	// Recently shared live moments, for continuation and dedup.
 	recent, _ := ib.List(StatusAutoShared)
+	if staged, err := ib.List(StatusStaged); err == nil {
+		for _, it := range staged {
+			if it.Note == liveSlowNote {
+				recent = append(recent, it)
+			}
+		}
+	}
 	var live []Item
 	for _, it := range recent {
 		if strings.HasPrefix(it.Note, "live") && time.Since(it.Modified) < 2*time.Hour {
@@ -373,6 +381,24 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 			if c.Target == target && c.DistilledID == "" {
 				cont = &c
 			}
+		}
+		if form != FormRaw && os.Getenv("SHMEM_LIVE_SLOW") == "async" {
+			// A minted moment takes 5-30s (redaction or narration, then
+			// the check). Hand it off so it doesn't hold this account's
+			// live lane: the next turn's raw moments ship meanwhile.
+			mu.Lock()
+			ids = notIn(ids, sharedSources[target])
+			if len(ids) > 0 {
+				it := Item{ID: NewID(), Title: n.Title, Summary: n.Title, Rule: n.Rule, SourceIDs: ids, Target: target, Note: liveSlowNote}
+				if added, err := ib.Add(it); err == nil && added {
+					markShared(sharedSources, target, ids)
+					nom := Nomination{Title: n.Title, Summary: n.Title, Rule: n.Rule, Form: form, Redact: n.Redact, SourceIDs: ids}
+					go liveSlowShare(pub, l, cfg, it, nom, form)
+					tr.step("handed off %s %s", form, it.ID)
+				}
+			}
+			mu.Unlock()
+			continue
 		}
 		wg.Add(1)
 		go func(n liveNom, ids []string, form, target string, cont *Item) {
@@ -542,4 +568,59 @@ func trimLog(log [][]string, nctx int) [][]string {
 		log = log[len(log)-2:]
 	}
 	return log
+}
+
+// liveSlowNote marks a live moment whose minted form is still being made.
+const liveSlowNote = "live: minting"
+
+// OnLiveShared, when set, is told whenever the live path shares outside a
+// LiveScan call (a handed-off minted moment).
+var OnLiveShared func()
+
+// liveSlowShare mints, checks and shares one handed-off live moment.
+func liveSlowShare(pub sharing.Publisher, l llm.LLM, cfg RulesConfig, it Item, nom Nomination, form string) {
+	t := time.Now()
+	dbPath := pub.DBPath
+	ib, err := Open(pub.Root)
+	if err != nil {
+		return
+	}
+	defer ib.Close()
+	fail := func(why string) {
+		ib.SetNote(it.ID, "live: held: "+why)
+		log.Printf("shmem: live slow share %s for %s: held after %s: %s", it.ID, pub.ActorUser, time.Since(t).Round(time.Millisecond), why)
+	}
+	mintID, title, used, err := mintShareable(pub, l, dbPath, it.SourceIDs, nom, cfg, it.Target, form)
+	if err != nil {
+		fail("mint failed: " + err.Error())
+		return
+	}
+	facts, _ := loadFacts(dbPath, it.SourceIDs)
+	minted, _ := loadFacts(dbPath, []string{mintID})
+	if len(minted) == 0 {
+		fail("minted fact missing")
+		return
+	}
+	mt, mb := splitMinted(minted[0].Content, title)
+	sig := CheckDraft(l, facts, mt, mb, it.Rule, it.Target, cfg.aimedRulesFor(""), expandedNever(cfg, it.Target))
+	if !sig.Clean() {
+		_, _ = pub.Delete([]string{mintID})
+		fail("check: " + sig.Reason)
+		return
+	}
+	shareRes, err := pub.Share([]string{mintID}, it.Target)
+	if err != nil {
+		fail("share failed: " + err.Error())
+		return
+	}
+	_ = ib.UpdateSpanDistilled(it.ID, it.SourceIDs, mintID, title)
+	ib.SetStatus(it.ID, StatusAutoShared, mintID)
+	ib.SetNote(it.ID, "live")
+	if len(shareRes.FactIDs) > 0 {
+		ib.SetPlaced(it.ID, shareRes.FactIDs[0])
+	}
+	if OnLiveShared != nil {
+		OnLiveShared()
+	}
+	log.Printf("shmem: live slow share %s for %s: shipped %s (asked %s) after %s", it.ID, pub.ActorUser, used, form, time.Since(t).Round(time.Millisecond))
 }

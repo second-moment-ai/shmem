@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/sharing"
 )
@@ -148,5 +149,37 @@ func TestTrimLog(t *testing.T) {
 	t.Setenv("SHMEM_LIVE_LOG_MAX", "10")
 	if got := trimLog(log, 4); len(got) != 3 {
 		t.Errorf("session under the cap grows append-only: %v", got)
+	}
+}
+
+func TestLiveScanHandsOffMintedMoment(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 2)
+	writeRules(t, root, liveRulesYAML)
+	t.Setenv("SHMEM_LIVE_SLOW", "async")
+	shared := make(chan struct{}, 1)
+	OnLiveShared = func() { shared <- struct{}{} }
+	defer func() { OnLiveShared = nil }()
+	var mu sync.Mutex
+	var seen []string
+	l := liveLLM{answer: `[{"title": "Messy", "rule": "gotchas", "facts": ["N1", "N2"], "form": "narrate", "never": []}]`, mu: &mu, seen: &seen}
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan", ActorAgent: "test"}
+	res, tr, err := LiveScan(pub, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 0 || len(tr.Steps) < 2 || !strings.HasPrefix(tr.Steps[1], "handed off") {
+		t.Fatalf("a minted moment should be handed off, not shared in the scan: %+v %v", res.AutoShared, tr.Steps)
+	}
+	select {
+	case <-shared:
+	case <-time.After(10 * time.Second):
+		t.Fatal("handed-off moment never shared")
+	}
+	ib, _ := Open(root)
+	defer ib.Close()
+	items, _ := ib.List(StatusAutoShared)
+	if len(items) != 1 || items[0].DistilledID == "" {
+		t.Errorf("auto-shared items = %+v, want one minted share", items)
 	}
 }

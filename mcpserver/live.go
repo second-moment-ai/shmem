@@ -46,6 +46,8 @@ var lives = &liveRunner{
 	},
 }
 
+func init() { staging.OnLiveShared = bumpShared }
+
 func envPositive(name string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(name)); err == nil && n > 0 {
 		return n
