@@ -127,7 +127,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
 			"project %q is set to mode: share, but every rule that applies to it sets its own mode, so nothing auto-shares under the project setting; add a rule without a mode, or fix it with: shmem share rules --edit", p))
 	}
-	rules := cfg.aimedRulesFor(project)
+	rules := cfg.batchRules(project)
 	if len(rules) == 0 {
 		// Nothing to evaluate against: move past what has arrived, so
 		// rules added later start from then.

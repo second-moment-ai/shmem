@@ -93,7 +93,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			// Hookless harnesses get the scan pipeline through the MCP
 			// surface: the server's sweep after writes, and a notice when
 			// it has produced something.
-			noteWrite(scope)
+			noteWrite(scope, source == "llm" || source == "user")
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, false)}},
 			}, nil, nil
@@ -206,7 +206,11 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			if out.Stored > 0 {
-				noteWrite(scope)
+				turnEnd := false
+				for _, f := range input.Facts {
+					turnEnd = turnEnd || f.Source == "llm"
+				}
+				noteWrite(scope, turnEnd)
 			}
 			return &mcp.CallToolResult{
 				StructuredContent: out,
