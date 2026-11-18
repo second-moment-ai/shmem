@@ -37,6 +37,13 @@ import (
 // exec reaches only the single connection it happened to run on.
 const busyTimeoutPragma = "_pragma=busy_timeout(5000)"
 
+// synchronousPragma relaxes fsync to WAL commits' safe level: a commit
+// survives a process crash, and only an OS crash or power loss can roll
+// back the last ones. Per-connection like busy_timeout, so it too goes in
+// the DSN; set by exec, it reached one pooled connection and the rest
+// kept the default FULL.
+const synchronousPragma = "_pragma=synchronous(NORMAL)"
+
 // The project a fact displays under is its PRIMARY MEMBERSHIP (oldest
 // membership row), computed at read time — facts have no project column.
 // A fact with no memberships lives in the default project (absence means
@@ -243,7 +250,7 @@ func Open(dir string) (*FactStore, error) {
 	}
 
 	dbPath := filepath.Join(dir, "shmem.db")
-	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&"+busyTimeoutPragma)
+	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&"+busyTimeoutPragma+"&"+synchronousPragma)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -298,16 +305,6 @@ func Open(dir string) (*FactStore, error) {
 			return nil, fmt.Errorf("set WAL mode: %w", err)
 		}
 		readOnly = true
-	}
-	if !readOnly {
-		// NORMAL sync is safe with WAL (data survives process crash, not OS crash)
-		if _, err := db.Exec("PRAGMA synchronous=NORMAL"); err != nil {
-			if !isReadOnlyErr(err) {
-				db.Close()
-				return nil, fmt.Errorf("set synchronous: %w", err)
-			}
-			readOnly = true
-		}
 	}
 
 	// Tighten the file modes SQLite just created. SQLite makes shmem.db and

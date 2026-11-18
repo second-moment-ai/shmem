@@ -89,3 +89,32 @@ func TestConcurrentWriterWaitsInsteadOfLocking(t *testing.T) {
 	}
 	<-release
 }
+
+// synchronous=NORMAL holds on every pooled connection, not just the
+// first: like busy_timeout it is per-connection, so it is set in the DSN.
+func TestSynchronousNormalOnEveryConnection(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	var conns []*sql.Conn
+	for range 3 {
+		c, err := s.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		conns = append(conns, c)
+	}
+	for i, c := range conns {
+		var mode int
+		if err := c.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&mode); err != nil {
+			t.Fatal(err)
+		}
+		if mode != 1 {
+			t.Errorf("connection %d: synchronous = %d, want 1 (NORMAL)", i, mode)
+		}
+	}
+}
