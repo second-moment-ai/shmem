@@ -19,6 +19,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -997,6 +998,10 @@ func formatToolUse(name string, rawInput json.RawMessage) string {
 // walks up from cwd looking for a .shmem/project marker, then falls back
 // to the SHMEM_PROJECT env var, then the default project.
 //
+// The fact also carries provenance stamps (stamp_repo, stamp_branch,
+// stamp_dir, stamp_host, stamp_cloud, stamp_project_source) worked out
+// from cwd and the environment; see internal/stamps.
+//
 // callerAgent is the agent label resolved by the hook subcommand — flag
 // first, env var second (see resolveCallerAgent). Empty means "don't
 // stamp caller_agent on this fact."
@@ -1027,25 +1032,18 @@ func saveToMemory(content string, source types.Source, cwd string, callerAgent s
 	if dbPath == "" {
 		dbPath = projects.GetActiveDBPath()
 	}
-	projectTag := projects.ResolveProjectTagFromCwd(cwd)
+	projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
 
-	var meta map[string]string
+	// Provenance stamps (repo, branch, dir, host, …) describe where the
+	// agent was working; see internal/stamps.
+	meta := stamps.Capture(cwd, projectSource)
 	if cu := os.Getenv("SHMEM_CALLER_USER"); cu != "" {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
 		meta["caller_user"] = cu
 	}
 	if callerAgent != "" {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
 		meta["caller_agent"] = callerAgent
 	}
 	if sessionID != "" {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
 		meta["session_id"] = sessionID
 	}
 

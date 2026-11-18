@@ -76,8 +76,9 @@ Facts are atomic: store one self-contained statement per call, with the names an
 | `content` | string | yes | One atomic fact — a single self-contained statement (max 1MB) |
 | `source` | string | no | Origin: "user", "llm", or "tool" (default: "user") |
 | `project` | string | no | Project name or cross-user reference |
+| `app_project` | string | no | The Claude app project the conversation belongs to, when the agent is working inside one; recorded as `stamp_app_project` |
 
-Caller identity is stamped automatically from the auth token (HTTP) or environment variables (stdio). Content is filtered through `.shmemignore` rules before storage.
+Caller identity is stamped automatically from the auth token (HTTP) or environment variables (stdio), along with the [provenance stamps](../how-it-works/#provenance-stamps) the server can vouch for. Content is filtered through `.shmemignore` rules before storage.
 
 ## delete_memory
 

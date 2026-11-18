@@ -16,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -91,20 +92,17 @@ agent running the command (Claude Code, Codex) or "cli". This is roughly
 			if dbPath == "" {
 				dbPath = projects.GetActiveDBPath()
 			}
-			projectTag := projects.ResolveProjectTag()
+			cwd, _ := os.Getwd()
+			projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
 
 			src := types.ParseSource(source)
 
-			// Stamp caller identity from env vars (same as MCP server)
-			var meta map[string]string
+			// Provenance stamps for where the command ran (see
+			// internal/stamps), then caller identity from env vars
+			// (same as MCP server).
+			meta := stamps.Capture(cwd, projectSource)
 			if cu := os.Getenv("SHMEM_CALLER_USER"); cu != "" {
-				if meta == nil {
-					meta = make(map[string]string)
-				}
 				meta["caller_user"] = cu
-			}
-			if meta == nil {
-				meta = make(map[string]string)
 			}
 			meta["caller_agent"] = caller.Agent()
 

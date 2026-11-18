@@ -25,19 +25,23 @@ import (
 // decisions settle, not in response to a user naming a target.
 type SessionDigestInput struct {
 	Facts []string `json:"facts" jsonschema:"The durable facts distilled from the session, one atomic statement each"`
+	// AppProject is the Claude app project the session is in, as the
+	// agent reports it; recorded on each fact as stamp_app_project.
+	AppProject string `json:"app_project,omitempty" jsonschema:"Name of the Claude app project this conversation belongs to, when you are working inside one; omit otherwise"`
 }
 
 // sessionDigestBatch maps the tool input onto the batch-insert shape. Facts
 // are stamped source=llm (the agent distilled them) and marked capture=
-// session_digest so the origin is identifiable; identity and project are
-// server-stamped from the resolved scope, as on every write path.
+// session_digest so the origin is identifiable, plus the reported app
+// project; identity and project are server-stamped from the resolved
+// scope, as on every write path.
 func sessionDigestBatch(input SessionDigestInput) []BatchAddFact {
 	out := make([]BatchAddFact, 0, len(input.Facts))
 	for _, content := range input.Facts {
 		out = append(out, BatchAddFact{
 			Content:  content,
 			Source:   "llm",
-			Metadata: map[string]string{"capture": "session_digest"},
+			Metadata: writeStamps(map[string]string{"capture": "session_digest"}, input.AppProject, ""),
 		})
 	}
 	return out
@@ -57,7 +61,7 @@ const sessionDigestDescription = "Record facts from this session in the user's o
 	"the user when it's complete: decisions in final form (noting what a changed decision replaced), " +
 	"requirements, constraints, preferences, deliverables, findings, and approaches tried and rejected and " +
 	"why. Each fact should be atomic and self-contained, with names and numbers, and not already recorded." +
-	"\n\nArgs:\n    facts: list of atomic fact strings"
+	"\n\nArgs:\n    facts: list of atomic fact strings\n    app_project: the name of the Claude app project this conversation belongs to, if you are working inside one (omit otherwise)"
 
 // hostedInstructions is the server instructions string for hosted (remote)
 // sessions. Hosted clients such as Cowork have no capture hook, so the

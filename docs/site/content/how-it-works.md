@@ -32,6 +32,25 @@ Facts are the atomic unit of memory. Each fact is a piece of text with metadata:
 - **Source**: `user`, `llm`, or `tool`
 - **Timestamp**: When the fact was stored
 - **Caller**: Who stored it (user identity + agent name)
+- **Metadata**: String key/value pairs, including the agent's `session_id` and the provenance stamps below
+
+#### Provenance stamps
+
+Each captured fact records where it was captured, in metadata keys prefixed `stamp_`. Hooks and `shmem add` record what they can work out from the agent's working directory and environment; anything that can't be determined is left off.
+
+| Key | Value |
+|-----|-------|
+| `stamp_repo` | The git repository's origin as `host/owner/name` (`github.com/acme/billing`). SSH and HTTPS spellings normalize to the same value, credentials are never kept, and a linked worktree reports its main repository. A repository with no remote records its root directory (`~/src/notes`). Absent outside a repository. |
+| `stamp_branch` | The checked-out branch. Absent when HEAD is detached. |
+| `stamp_dir` | The agent's working directory, relative to home (`~/src/billing/svc`). |
+| `stamp_host` | The machine's short hostname. |
+| `stamp_cloud` | The hosted environment the agent runs in: `claude-code-cloud` (`CLAUDE_CODE_REMOTE=true`), `codespaces` (`CODESPACES=true`), or `github-actions` (`GITHUB_ACTIONS=true`). Absent elsewhere. |
+| `stamp_project_source` | How the fact's project was chosen: `marker` (a `.shmem/project` file), `env` (`SHMEM_DEFAULT_PROJECT`, or the deprecated `SHMEM_PROJECT`), or `fallback` (the default project). |
+| `stamp_app_project` | The Claude app project the agent reported working in, via the `app_project` input of `add_memory` or `session_digest`. |
+
+Git state is read from the repository's `.git` files, not by running `git`, so stamping never slows a hook. A local stdio MCP server stamps only `stamp_host`, `stamp_cloud` and `stamp_project_source`, since its working directory is wherever its client started it; a remote MCP server stamps only `stamp_app_project`.
+
+Stamps belong to the fact's owner. They sync to the owner's own server copy with the rest of the metadata, but are removed from every copy that reaches another account: a fact shared into someone else's space, and any fact a teammate reads from a shared space.
 
 Facts are immutable — insert or delete only, never modified. They're stored in SQLite with WAL mode for concurrent reads.
 
