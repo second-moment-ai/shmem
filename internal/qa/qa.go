@@ -706,6 +706,16 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
 	prompt := BuildPrompt(question, context, exp.promptType(question, questionType), today, false)
+	if exp != nil && exp.PromptWriter == PromptWriterReader {
+		if w, werr := llm.CompleteOrGenerate(p.LLM, instructionWriterPrompt(question, today)); werr == nil {
+			if ins := strings.TrimSpace(w.Text); ins != "" {
+				if len(ins) > maxWrittenInstructions {
+					ins = ins[:maxWrittenInstructions]
+				}
+				prompt = buildWrittenPrompt(question, context, ins, today)
+			}
+		}
+	}
 
 	t1 := time.Now()
 	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
@@ -733,7 +743,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	// Extract answer
-	answer := ExtractAnswer(rawResponse, exp.promptType(question, questionType))
+	answer := exp.extractAnswer(rawResponse, exp.promptType(question, questionType))
 	if note := completion.TruncationNote(); note != "" {
 		answer += note
 		rawResponse += note

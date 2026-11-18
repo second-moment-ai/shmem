@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -91,6 +92,86 @@ type Experiment struct {
 	// the temporal hint). The reader prompt and the answer extraction use
 	// the production classifier's type, as without an experiment.
 	KeepPrompts bool `json:"keep_prompts,omitempty"`
+
+	// Extract changes the answer extraction after the reader replies:
+	//
+	//	""              ExtractAnswer, as in production.
+	//	"full-default"  the default and knowledge-update types return the
+	//	                whole reply; the other types are unchanged.
+	//	"off"           every type returns the whole reply.
+	Extract string `json:"extract,omitempty"`
+
+	// PromptWriter "reader" replaces the type-specific reader prompt: the
+	// reader model first writes instructions for the question (one extra
+	// call that sees the question, not the context), and the answering
+	// prompt carries them. An empty or failed first call falls back to
+	// the production prompt.
+	PromptWriter string `json:"prompt_writer,omitempty"`
+}
+
+// Extract values. ExtractFullDefault changes only the default rule, which
+// keeps one line of a multi-line answer; ExtractOff skips extraction for
+// every type.
+const (
+	ExtractFullDefault = "full-default"
+	ExtractOff         = "off"
+)
+
+// PromptWriterReader has the reader model write its own instructions.
+const PromptWriterReader = "reader"
+
+// extractAnswer is ExtractAnswer under the experiment's Extract setting.
+func (e *Experiment) extractAnswer(response string, qt QuestionType) string {
+	if e != nil {
+		switch {
+		case e.Extract == ExtractOff,
+			e.Extract == ExtractFullDefault && qt != QuestionPreference && qt != QuestionTemporal && qt != QuestionAggregative:
+			return strings.TrimSpace(response)
+		}
+	}
+	return ExtractAnswer(response, qt)
+}
+
+// instructionWriterPrompt asks the reader model for instructions fitted to
+// one question. It sees the question and the date, not the context.
+func instructionWriterPrompt(question, today string) string {
+	dateLine := ""
+	if today != "" {
+		dateLine = "Today's date is " + today + ".\n"
+	}
+	return `An assistant will answer the question below from records retrieved out of a user's stored conversation history. Each record carries a date; the records may come from many conversations, and some may be outdated, repeated, or unrelated.
+
+Write the instructions the assistant should follow to answer THIS question well. Cover only what matters for this question: what kind of answer it needs, what to look for across the records, how to treat dates, later updates, counts, or conflicting statements if they matter here, and the form the final answer should take.
+
+Do not answer the question. Do not ask for clarification. Reply with the instructions only, as a short numbered list of at most 8 items.
+
+` + dateLine + `Question: ` + question + `
+Instructions:`
+}
+
+const maxWrittenInstructions = 3000
+
+// buildWrittenPrompt is the default reader prompt with the type-specific
+// guidance replaced by instructions the reader model wrote for the question.
+func buildWrittenPrompt(question, context, instructions, today string) string {
+	dateLine := "\n"
+	if today != "" {
+		dateLine = fmt.Sprintf("\nToday's date is %s.\n", today)
+	}
+	return fmt.Sprintf(`Answer the question using the retrieved context below.
+%s
+%s
+%s
+Follow these instructions, written for this question:
+%s
+
+%s
+
+Context:
+%s
+
+Question: %s
+Answer:`, attributionClause, irrelevanceClause, dateLine, instructions, antiRefusalClause, context, question)
 }
 
 // promptType returns the question type that picks the reader prompt and the
