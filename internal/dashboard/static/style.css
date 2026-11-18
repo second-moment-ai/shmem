@@ -186,12 +186,11 @@ main {
   margin-bottom: 24px;
 }
 .section h2 {
-  font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--link);
   text-transform: uppercase;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   margin-bottom: 16px;
 }
 .section h2 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
@@ -392,8 +391,7 @@ main {
   padding: 0 6px;
   border: 1px solid var(--line);
   border-radius: 3px;
-  font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--fg);
 }
@@ -526,7 +524,7 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .project-card.current { border-color: var(--fg); box-shadow: inset 3px 0 0 var(--accent); }
 .project-card h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
 .project-card .meta { font-size: 13px; color: var(--muted); }
-.tag-current { font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--link); margin-left: 4px; }
+.tag-current { font-size: 12px; font-weight: 600; color: var(--link); margin-left: 4px; }
 
 /* Load more */
 .load-more {
