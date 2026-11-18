@@ -67,7 +67,7 @@ type promptLLM struct {
 func (promptLLM) CanGenerate() bool { return true }
 func (p promptLLM) Generate(prompt string) (string, error) {
 	*p.prompt = prompt
-	return "Retries cap at 3 ⟦1⟧ with 250ms backoff ⟦2⟧.", nil
+	return "Retries cap at 3 ⟦1⟧ with 250ms backoff ⟦2⟧ and jitter ⟦3⟧.", nil
 }
 
 // On a server the owner is set from credentials, so a teammate's fact
