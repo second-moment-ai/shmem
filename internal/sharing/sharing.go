@@ -983,6 +983,22 @@ func EventFact(event, actor string, factIDs []string) types.Fact {
 	}
 }
 
+// DeleteEventFacts renders the delete events for facts just deleted
+// from a root (sync.DeleteEvent; see internal/sync/deletes.go): id-only
+// facts, one per deleteBatch ids, attributed to and owned by actor, the
+// root's owner. Written into the root the facts left, they reach the
+// owner's other machines through the own-root pull, which deletes
+// their copies.
+func DeleteEventFacts(actor string, factIDs []string) []types.Fact {
+	var out []types.Fact
+	for start := 0; start < len(factIDs); start += deleteBatch {
+		ev := EventFact(sync.DeleteEvent, actor, factIDs[start:min(start+deleteBatch, len(factIDs))])
+		ev.OwnerUser = actor
+		out = append(out, ev)
+	}
+	return out
+}
+
 // stampEventOwner sets the canonical owner on the locally-inserted
 // copy of an event fact. The insert happens on the raw MemoryDB inside
 // withLocalDB — it cannot go through sync.InsertFact (the share flow
@@ -1286,7 +1302,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	var out []LogEntry
 	for _, f := range facts {
-		if f.Metadata["kind"] != "share-event" {
+		// A delete event is bookkeeping for the account's own machines,
+		// not sharing history, and names facts that were never shared.
+		if f.Metadata["kind"] != "share-event" || sync.IsDeleteEvent(f) {
 			continue
 		}
 		if project != "" && f.Project != project {

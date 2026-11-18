@@ -83,6 +83,12 @@ unshare event, it removes its local membership and refcount-deletes
 foreign orphans. Retraction propagates at sync speed; bytes a machine
 never re-syncs are, honestly, already theirs.
 
+Deleting your own fact works the same way across your machines, shared
+or not: the server records the delete as an id-only event
+(`event=delete`) in your own memory, and each of your other machines
+deletes its copy when it next pulls. Events are bookkeeping, not
+memories: `ask`, `query`, and `recall_memory` never return them.
+
 ### When a machine syncs
 
 A machine with a hosted remote pulls its own new facts and sweeps the
