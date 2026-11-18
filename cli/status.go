@@ -203,6 +203,12 @@ func runStatus(version string, probe bool) error {
 	// surface, so it must say where the binary stands.
 	fmt.Printf("Update:  %s\n", updateStatusLine(version, probe))
 
+	// Capture failures an integration recorded because its host shows
+	// plugins' errors nowhere (OpenCode 2.x).
+	if line := hookFailuresLine(projects.GetShmemRoot(), time.Now()); line != "" {
+		fmt.Printf("Capture: %s\n", line)
+	}
+
 	// Env file
 	envPath := config.EnvFilePath()
 	if _, err := os.Stat(envPath); err == nil {

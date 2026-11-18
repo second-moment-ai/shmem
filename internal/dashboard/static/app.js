@@ -253,23 +253,17 @@
 
   function renderToolUsage(container, tools) {
     if (!tools || tools.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No tool usage data.</div>';
+      container.innerHTML = '<div class="muted">No tool usage data.</div>';
       return;
     }
     const max = tools[0].count; // already sorted desc
-    const colors = {
-      Bash: 'var(--green)', Read: 'var(--accent)', Edit: 'var(--purple)',
-      Write: 'var(--purple)', Grep: 'var(--accent)', Glob: 'var(--accent)',
-      Agent: 'var(--red)', WebSearch: 'var(--red)', WebFetch: 'var(--red)',
-    };
     let html = '<div class="tool-bars">';
     tools.slice(0, 12).forEach(t => {
       const pct = Math.max(2, (t.count / max) * 100);
-      const color = colors[t.name] || 'var(--orange)';
       html += `<div class="tool-bar-row">
         <span class="tool-bar-label">${esc(t.name)}</span>
         <div class="tool-bar-track">
-          <div class="tool-bar-fill" style="width:${pct}%;background:${color}"></div>
+          <div class="tool-bar-fill" style="width:${pct}%"></div>
         </div>
         <span class="tool-bar-count">${t.count}</span>
       </div>`;
@@ -280,7 +274,7 @@
 
   function renderFactGrowth(container, growth) {
     if (!growth || growth.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No growth data.</div>';
+      container.innerHTML = '<div class="muted">No growth data.</div>';
       return;
     }
 
@@ -306,11 +300,12 @@
       const hUser = (d.user / maxDay) * 100;
       const hLLM = (d.llm / maxDay) * 100;
       const hTool = (d.tool / maxDay) * 100;
-      html += `<div class="growth-col" title="${d.date}: ${d.user} user, ${d.llm} llm, ${d.tool} tool (${total} total)">
-        <div class="growth-seg" style="height:${hTool}%;background:var(--orange)"></div>
-        <div class="growth-seg" style="height:${hLLM}%;background:var(--green)"></div>
-        <div class="growth-seg" style="height:${hUser}%;background:var(--accent)"></div>
-      </div>`;
+      // Only non-empty segments, so the column gap falls between two of them.
+      const segs = [['tool', d.tool, hTool], ['llm', d.llm, hLLM], ['user', d.user, hUser]]
+        .filter(([, n]) => n > 0)
+        .map(([src, , h]) => `<div class="growth-seg seg-${src}" style="height:${h}%"></div>`)
+        .join('');
+      html += `<div class="growth-col" title="${d.date}: ${d.user} user, ${d.llm} llm, ${d.tool} tool (${total} total)">${segs}</div>`;
     });
     html += '</div>';
 
@@ -319,16 +314,16 @@
     const step = Math.max(1, Math.floor(growth.length / (labelCount - 1)));
     html += '<div class="growth-x-axis">';
     for (let i = 0; i < growth.length; i += step) {
-      const pct = growth.length > 1 ? (i / (growth.length - 1)) * 100 : 50;
+      const pct = ((i + 0.5) / growth.length) * 100; // centered under column i
       html += `<span style="left:${pct}%">${growth[i].date.slice(5)}</span>`;
     }
     html += '</div>';
 
     // Legend
     html += `<div class="growth-legend">
-      <span><span class="leg-dot" style="background:var(--accent)"></span>user</span>
-      <span><span class="leg-dot" style="background:var(--green)"></span>llm</span>
-      <span><span class="leg-dot" style="background:var(--orange)"></span>tool</span>
+      <span><span class="leg-dot seg-user"></span>user</span>
+      <span><span class="leg-dot seg-llm"></span>llm</span>
+      <span><span class="leg-dot seg-tool"></span>tool</span>
     </div>`;
 
     container.innerHTML = html;
@@ -336,7 +331,7 @@
 
   function renderQuestions(container, questions) {
     if (!questions || questions.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No questions found.</div>';
+      container.innerHTML = '<div class="muted">No questions found.</div>';
       return;
     }
     let html = '<div class="question-list">';
@@ -373,10 +368,10 @@
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>${esc(u.caller_user)}</td>
-        <td><span style="color:var(--text-muted)">${esc(u.caller_agent)}</span></td>
+        <td><span class="muted">${esc(u.caller_agent)}</span></td>
         <td>${u.fact_count}</td>
         <td>${Math.round(u.avg_length)} ch</td>
-        <td><span style="color:var(--text-muted)">${ago}</span></td>
+        <td><span class="muted">${ago}</span></td>
         <td>${miniSourceBar(u.user_count, u.llm_count, u.tool_count, total)}</td>`;
       tbody.appendChild(tr);
     });
@@ -478,7 +473,7 @@
       card.className = 'project-card' + (p.is_current ? ' current' : '');
       const ago = timeAgo(p.created_at);
       card.innerHTML = `
-        <h3>${esc(p.name)}${p.is_current ? ' <span style="color:var(--green);font-size:12px">current</span>' : ''}</h3>
+        <h3>${esc(p.name)}${p.is_current ? ' <span class="tag-current">current</span>' : ''}</h3>
         <div class="meta">${p.fact_count} facts &middot; created ${ago}</div>
         <div class="meta">${esc(p.description)}</div>`;
       card.addEventListener('click', () => {
@@ -501,34 +496,34 @@
     app.innerHTML = `
       <div class="section">
         <h2>Prune facts</h2>
-        <p style="color:var(--text-muted);margin-bottom:16px">
+        <p class="muted prune-intro">
           Permanently delete facts by age or project. This cannot be undone.
         </p>
 
-        <div style="display:flex;flex-direction:column;gap:24px;max-width:520px">
+        <div class="prune-blocks">
           <div class="prune-block">
             <h3>Delete facts older than date</h3>
-            <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-              <input type="date" id="prune-date" value="${today}" max="${today}" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
-              <select id="prune-date-project" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
+            <div class="prune-controls">
+              <input type="date" id="prune-date" class="field" value="${today}" max="${today}">
+              <select id="prune-date-project" class="field">
                 <option value="">All projects</option>
                 ${projectOptions}
               </select>
               <button id="prune-date-btn" class="btn-danger">Delete</button>
             </div>
-            <div id="prune-date-result" style="margin-top:8px;color:var(--text-muted);font-size:13px"></div>
+            <div id="prune-date-result" class="prune-result"></div>
           </div>
 
           <div class="prune-block">
             <h3>Delete all facts for a project</h3>
-            <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-              <select id="prune-project-select" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
+            <div class="prune-controls">
+              <select id="prune-project-select" class="field">
                 <option value="">Select project…</option>
                 ${projectOptions}
               </select>
               <button id="prune-project-btn" class="btn-danger">Delete all</button>
             </div>
-            <div id="prune-project-result" style="margin-top:8px;color:var(--text-muted);font-size:13px"></div>
+            <div id="prune-project-result" class="prune-result"></div>
           </div>
         </div>
       </div>`;
@@ -549,10 +544,10 @@
       const el = $('#prune-date-result');
       if (data.deleted !== undefined) {
         el.textContent = pruneSummary(data);
-        el.style.color = data.kept ? 'var(--orange)' : 'var(--green)';
+        el.style.color = data.kept ? 'var(--warning)' : 'var(--ok)';
       } else {
         el.textContent = data.error || 'Error';
-        el.style.color = 'var(--red)';
+        el.style.color = 'var(--danger)';
       }
     });
 
@@ -569,10 +564,10 @@
       const el = $('#prune-project-result');
       if (data.deleted !== undefined) {
         el.textContent = pruneSummary(data);
-        el.style.color = data.kept ? 'var(--orange)' : 'var(--green)';
+        el.style.color = data.kept ? 'var(--warning)' : 'var(--ok)';
       } else {
         el.textContent = data.error || 'Error';
-        el.style.color = 'var(--red)';
+        el.style.color = 'var(--danger)';
       }
     });
   }
@@ -614,7 +609,7 @@
   function renderFactList(container, facts, highlightQuery) {
     container.innerHTML = '';
     if (!facts || facts.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted);padding:12px">No facts found.</div>';
+      container.innerHTML = '<div class="muted empty-pad">No facts found.</div>';
       return;
     }
     facts.forEach(f => {
@@ -671,7 +666,7 @@
           // "fact not found" means it is already gone (another tab, the
           // CLI): the row should go too. Any other error keeps the row.
           if (data.error && data.error !== 'fact not found') {
-            actionsDiv.innerHTML = `<span style="color: var(--red)">${esc(data.error)}</span>`;
+            actionsDiv.innerHTML = `<span class="text-danger">${esc(data.error)}</span>`;
             return;
           }
           item.remove();
@@ -780,7 +775,7 @@
 
   function renderBarChart(container, activity) {
     if (!activity || activity.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No activity data.</div>';
+      container.innerHTML = '<div class="muted">No activity data.</div>';
       return;
     }
     const max = Math.max(...activity.map(d => d.count), 1);
@@ -827,7 +822,7 @@
   }
 
   function sourceBar(src, total) {
-    if (!total) return '<div style="color:var(--text-muted)">No data</div>';
+    if (!total) return '<div class="muted">No data</div>';
     const pUser = ((src.user || 0) / total * 100).toFixed(1);
     const pLLM = ((src.llm || 0) / total * 100).toFixed(1);
     const pTool = ((src.tool || 0) / total * 100).toFixed(1);
@@ -849,10 +844,10 @@
     const w = 80;
     const pU = Math.round(user / total * w);
     const pL = Math.round(llm / total * w);
-    return `<div style="display:inline-flex;width:${w}px;height:6px;border-radius:3px;overflow:hidden;">
-      <div style="width:${pU}px;background:var(--accent)"></div>
-      <div style="width:${pL}px;background:var(--green)"></div>
-      <div style="flex:1;background:var(--orange)"></div>
+    return `<div class="mini-source-bar" style="width:${w}px">
+      <div class="seg-user" style="width:${pU}px"></div>
+      <div class="seg-llm" style="width:${pL}px"></div>
+      <div class="seg-tool" style="flex:1"></div>
     </div>`;
   }
 

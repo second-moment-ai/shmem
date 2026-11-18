@@ -10,6 +10,8 @@ func TestStripRemovesTrailingNotes(t *testing.T) {
 		"telemetry": Append(answer, TelemetryOffer),
 		"local":     Append(answer, local),
 		"both":      Append(Append(answer, local), TelemetryOffer),
+		"trim":      Append(answer, TrimPrefix+"3 of 9 retrieved facts were left out to fit the context budget.]"),
+		"trim+tele": Append(Append(answer, TrimPrefix+"1 long fact was cut to an excerpt.]"), TelemetryOffer),
 		"trailing":  Append(answer, TelemetryOffer) + "\n",
 	} {
 		if got := Strip(in); got != answer {

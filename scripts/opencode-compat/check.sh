@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Checks that an OpenCode release still loads shmem's capture plugin and that
-# a session is captured into a custom SHMEM_ROOT.
+# Checks that an OpenCode release still loads shmem's capture plugin, that a
+# session is captured into a custom SHMEM_ROOT, and that the memory primer
+# install wrote reaches the model. The fake model makes one read call, which must
+# be captured as a tool fact. Context shmem hands out with a prompt must reach
+# the model. Captured facts must be labeled opencode, and
+# a failed capture must be recorded where shmem admin status reports it.
 #
 #   scripts/opencode-compat/check.sh BIN_DIR [OPENCODE]
 #
@@ -34,7 +38,12 @@ TOKEN="opencodecompat$RANDOM$RANDOM"
 REPLY="Noted: the check token is $TOKEN."
 
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" &
+# Resolved, so OpenCode doesn't take a symlinked TMPDIR (macOS) for a path
+# outside the project and refuse the read.
+mkdir -p "$W/work"
+NOTES="$(cd "$W/work" && pwd -P)/notes-$TOKEN.txt"
+echo "notes for $TOKEN" >"$NOTES"
+python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" "$W/requests.log" "$NOTES" &
 FAKE_PID=$!
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
 
@@ -83,14 +92,79 @@ if grep -qi "failed to load plugin" <<<"$logs"; then
   fail=1
 fi
 sleep 1
-facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" 2>/dev/null | grep "$TOKEN" || true)
+# --full: without it query cuts each fact to 97 characters, which on macOS
+# cuts the tool fact's resolved temp path before the token.
+facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --full 2>/dev/null | grep "$TOKEN" || true)
 grep -q "(user," <<<"$facts" || { echo "FAIL: the prompt was not saved to the custom root"; fail=1; }
 grep -q "(llm," <<<"$facts" || { echo "FAIL: the reply was not saved to the custom root"; fail=1; }
+grep -q "(tool," <<<"$facts" && grep -q "\[Read\] .*notes-$TOKEN.txt" <<<"$facts" ||
+  { echo "FAIL: the model's read tool call was not saved as a tool fact"; fail=1; }
+labels=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --json 2>/dev/null | grep "$TOKEN" | grep -o '"caller_agent":"[^"]*"' | sort -u || true)
+[ "$labels" = '"caller_agent":"opencode"' ] ||
+  { echo "FAIL: captured facts are not labeled opencode: ${labels:-(none)}"; fail=1; }
+grep -q "shmem-memory-snippet" "$W/requests.log" 2>/dev/null ||
+  { echo "FAIL: the memory primer (instructions entry) did not reach the model"; fail=1; }
 if [ -e "$HOME/.shmem" ]; then echo "FAIL: capture wrote to ~/.shmem instead of the custom root"; fail=1; fi
+
+# Context shmem hands the agent with a prompt (here, the signed-out
+# reminder) must reach the model, as Claude Code's additionalContext does,
+# in every request of the turn: the fake model's first answer is a tool
+# call, so the reply comes from a second request. The prompt is under the
+# 10-character floor: a prompt too short to save still carries the context.
+# A default remote whose session has no refresh token reads as signed out.
+cat >"$ROOT/remotes.json" <<'JSON'
+{"version": 1, "default": "compat", "remotes": {"compat": {"url": "http://127.0.0.1:1", "token": "",
+  "added_at": "2026-01-01T00:00:00Z", "session": {"token_url": "http://127.0.0.1:1/token",
+  "client_id": "compat", "resource": "http://127.0.0.1:1", "expiry": "2026-01-01T00:00:00Z"}}}}
+JSON
+: >"$W/requests.log"
+(cd "$W/work" && env -u SHMEM_ROOT perl -e 'alarm 180; exec @ARGV' \
+  "$OPENCODE" run -m fake/fake "Syncing?") </dev/null >"$W/run-signed-out.log" 2>&1 || true
+rm -f "$ROOT/remotes.json"
+reminded=$(python3 - "$W/requests.log" <<'PY'
+import json, sys
+n = 0
+for line in open(sys.argv[1]):
+    try:
+        req = json.loads(line)
+    except ValueError:
+        continue
+    if req.get("tools") and any(m.get("role") == "tool" for m in req.get("messages", [])):
+        n += "shmem is signed out of http://127.0.0.1:1" in line
+print(n)
+PY
+)
+grep -q "shmem is signed out of http://127.0.0.1:1" "$W/requests.log" && [ "${reminded:-0}" -ge 1 ] ||
+  { echo "FAIL: the signed-out reminder from shmem hook did not reach every request of the turn"; fail=1; }
+
+# Successful captures, notices on stderr and all, must record no failure.
+if [ -s "$ROOT/hook-errors.log" ]; then
+  echo "FAIL: successful captures were recorded as failures:"; cat "$ROOT/hook-errors.log"; fail=1
+fi
+
+# A failing capture must reach OpenCode's log, not vanish: run once more with
+# a `shmem` that fails, ahead of the real one on PATH.
+mkdir -p "$W/broken"
+printf '#!/bin/sh\necho "simulated capture failure" >&2\nexit 3\n' >"$W/broken/shmem"
+chmod +x "$W/broken/shmem"
+# Up to twice: OpenCode 2.x has crashed outright on this run now and then,
+# before any hook fired, which says nothing about the plugin.
+for _ in 1 2; do
+  (cd "$W/work" && env -u SHMEM_ROOT PATH="$W/broken:$PATH" perl -e 'alarm 180; exec @ARGV' \
+    "$OPENCODE" run -m fake/fake "This capture is meant to fail.") </dev/null >"$W/run-broken.log" 2>&1 || true
+  grep -q "simulated capture failure" "$ROOT/hook-errors.log" 2>/dev/null && break
+done
+perm=$(stat -c %a "$ROOT/hook-errors.log" 2>/dev/null || stat -f %Lp "$ROOT/hook-errors.log" 2>/dev/null)
+[ "$perm" = 600 ] || { echo "FAIL: hook-errors.log is mode ${perm:-missing}, want 600"; fail=1; }
+grep -q "opencode	shmem hook user-message exited 3: simulated capture failure" "$ROOT/hook-errors.log" 2>/dev/null ||
+  { echo "FAIL: a failed capture was not recorded in hook-errors.log"; fail=1; }
+status=$(SHMEM_ROOT="$ROOT" shmem admin status 2>/dev/null || true)
+grep -q "^Capture: opencode capture failed" <<<"$status" ||
+  { echo "FAIL: shmem admin status did not report the failed capture"; fail=1; }
 
 if [ "$fail" -ne 0 ]; then
   echo "--- opencode run output"; cat "$W/run.log"
   echo "--- saved facts"; echo "${facts:-(none)}"
   exit 1
 fi
-echo "ok: plugin loaded; prompt and reply captured into the custom root"
+echo "ok: plugin loaded; prompt, reply, and tool call captured into the custom root; primer reached the model; facts labeled opencode; hook context delivered; failed capture reported"

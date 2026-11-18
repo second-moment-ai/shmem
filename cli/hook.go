@@ -82,17 +82,14 @@ func newHookUserMessageCmd() *cobra.Command {
 				return nil
 			}
 
-			prompt := strings.TrimSpace(payload.Prompt)
+			raw := strings.TrimSpace(payload.Prompt)
 
-			// Skip empty, very short, or slash commands
-			if len(prompt) < 10 {
-				return nil
-			}
-			if strings.HasPrefix(prompt, "/") {
+			// Skip empty prompts and slash commands
+			if raw == "" || strings.HasPrefix(raw, "/") {
 				return nil
 			}
 			// Strip system-injected blocks (task notifications, system reminders)
-			prompt = stripXMLBlocks(prompt, "task-notification", "system-reminder")
+			prompt := stripXMLBlocks(raw, "task-notification", "system-reminder")
 
 			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
 				return nil
@@ -100,13 +97,21 @@ func newHookUserMessageCmd() *cobra.Command {
 
 			// A nudge to sign in and the scan delta (new nominations,
 			// auto-shares) ride into the conversation as
-			// additionalContext with this prompt.
+			// additionalContext with this prompt, even one that leaves
+			// nothing to save once system blocks are stripped.
 			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
 
 			// Keep a claude.ai shmem connector's rules current for one
 			// listed since login: off while signed in, its write tools
 			// off otherwise. Once a day; a stat otherwise.
 			connectorsDaily()
+
+			// No length floor: a short prompt ("no", "ship it", "use B")
+			// is often the decision the session turns on. Only a prompt
+			// that was nothing but injected blocks has nothing to save.
+			if strings.TrimSpace(prompt) == "" {
+				return nil
+			}
 
 			// Keep the local copy of shared projects current between
 			// explicit reads, without blocking the prompt.

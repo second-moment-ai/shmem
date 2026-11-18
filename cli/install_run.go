@@ -91,7 +91,7 @@ func installHosts() []installHost {
 		{
 			name:   "opencode",
 			label:  "OpenCode",
-			wiring: "memory tools (MCP) and a capture plugin",
+			wiring: "memory tools (MCP), a capture plugin and a recall note in shmem.md",
 			present: func() bool {
 				return dirExists(openCodeConfigDir()) || onPath("opencode")
 			},

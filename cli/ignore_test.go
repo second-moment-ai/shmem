@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/ignore"
@@ -28,8 +27,9 @@ func TestIgnoreInstall_NoopWhenPresent(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
 
-	// Pre-seed a user-customized file. install (no --force) should refuse.
-	custom := "# my custom\n"
+	// Pre-seed a file with a rule of the user's. install (no --force)
+	// should refuse.
+	custom := "# my custom\nMY_SECRET_[0-9]+\n"
 	if err := os.WriteFile(root+"/.shmemignore", []byte(custom), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +59,8 @@ func TestIgnoreInstall_ForceOverwrites(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 	got, _ := os.ReadFile(root + "/.shmemignore")
-	if !strings.Contains(string(got), "REDACTED-ANTHROPIC") {
-		t.Errorf("after --force install, file should contain the default rules; got %q", string(got))
+	if string(got) != ignore.StubRules {
+		t.Errorf("after --force install, file should be the stub; got %q", string(got))
 	}
 	if string(got) == "# stale\n" {
 		t.Error("stale content survived --force install")
@@ -76,7 +76,7 @@ func TestIgnoreInstall_CreatesWhenAbsent(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 	got, _ := os.ReadFile(root + "/.shmemignore")
-	if !strings.Contains(string(got), ignore.DefaultGlobalRules[:50]) {
-		t.Errorf("expected default rules to be installed, got %q", string(got))
+	if string(got) != ignore.StubRules {
+		t.Errorf("expected the stub to be installed, got %q", string(got))
 	}
 }

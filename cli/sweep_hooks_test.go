@@ -4,6 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,5 +123,36 @@ func TestMaybeSpawnSweep_FailedSpawnRetriesNextPrompt(t *testing.T) {
 	maybeSpawnSweep() // debounced
 	if n := attempts.Load(); n != 2 {
 		t.Errorf("spawn attempts = %d, want 2 (failed one retried, then debounced)", n)
+	}
+}
+
+// A prompt too short to save still hands the agent what shmem has to tell
+// it: the floor is about what is worth keeping, not what the agent hears.
+func TestHookUserMessage_ShortPromptStillGetsContext(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	t.Setenv(hookDedupDisableEnv, "off")
+	recordSpawns(t)
+	// A default remote whose session has no refresh token reads as signed out.
+	remotesJSON := `{"version": 1, "default": "r", "remotes": {"r": {"url": "http://127.0.0.1:1", "token": "",
+  "added_at": "2026-01-01T00:00:00Z", "session": {"token_url": "http://127.0.0.1:1/token",
+  "client_id": "c", "resource": "http://127.0.0.1:1", "expiry": "2026-01-01T00:00:00Z"}}}}`
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), []byte(remotesJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	restore := withStdin(t, `{"prompt":"ok go","session_id":"s1","cwd":"`+t.TempDir()+`"}`)
+	defer restore()
+	out := captureStdout(t, func() {
+		cmd := newHookUserMessageCmd()
+		cmd.SetArgs(nil)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("hook user-message: %v", err)
+		}
+	})
+	if !strings.Contains(out, "shmem is signed out of 127.0.0.1:1") {
+		t.Errorf("short prompt got no signed-out reminder; stdout = %q", out)
 	}
 }

@@ -51,7 +51,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "set_sharing",
-			Description: "Turn sharing on or off for the user's account on this server. Sharing is off until the user turns it on. " +
+			Description: "Turn sharing on or off for the user's account on this server. Sharing is off until the user turns it on, unless the server's operator starts every account with it on. " +
 				"With it on, the sharing tools work for them here, and the server runs their share rules over the facts they store: that sends those facts to the server's LLM provider, which nominates what may be worth sharing (nominations share nothing; only the user's own share-mode rules share without asking). " +
 				"Only call this when the user asks to turn sharing on or off, and tell them about the LLM provider before turning it on. Turning it off stops the scans and the tools; nothing already shared is retracted.\n\n" +
 				"Args:\n    enabled: true to turn sharing on, false to turn it off\n" +
