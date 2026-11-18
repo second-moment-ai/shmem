@@ -187,3 +187,23 @@ func TestRedactTrimsToCap(t *testing.T) {
 		t.Errorf("over-cap trim: err = %v, want ErrCannotRedact", err)
 	}
 }
+
+// A sentence can end inside closing quotes or brackets.
+func TestVerifyRedactionOmittedAfterClosers(t *testing.T) {
+	for _, tc := range []struct{ orig, redacted string }{
+		{"It failed (on Windows only.) A fix is easy. It passes now.", "It failed (on Windows only.) [omitted] It passes now."},
+		{`User said "ship it." Want me to tag it? It shipped.`, `User said "ship it." [omitted] It shipped.`},
+		{`Agent asked "merge now?" Merging needs a review. It merged.`, `Agent asked "merge now?" [omitted] It merged.`},
+		{"Done (finally!) A fix is easy. Next.", "Done (finally!) [omitted] Next."},
+		{"Done. A fix is easy (see #12.) It passes now.", "Done. [omitted] It passes now."},
+		{"Done. Ask \u201cwhy?\u201d Then go. It passes now.", "Done. [omitted] It passes now."},
+	} {
+		if err := verifyRedaction(tc.orig, tc.redacted); err != nil {
+			t.Errorf("verifyRedaction(%q, %q) = %v, want ok", tc.orig, tc.redacted, err)
+		}
+	}
+	// A closing bracket alone doesn't end a sentence.
+	if err := verifyRedaction("It failed (on Windows) A fix is easy. It passes now.", "It failed (on Windows) [omitted] It passes now."); err == nil {
+		t.Error("a bracket with no sentence punctuation counted as a boundary")
+	}
+}

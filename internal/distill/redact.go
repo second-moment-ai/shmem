@@ -166,7 +166,7 @@ func normalize(text string) normalized {
 
 // sentenceStart reports whether a part hidden from i on begins a
 // sentence: the start of the text, or just after a line break or a
-// sentence's closing punctuation.
+// sentence's closing punctuation (and any closing quotes or brackets).
 func (n normalized) sentenceStart(i int) bool {
 	if i == 0 {
 		return true
@@ -174,11 +174,12 @@ func (n normalized) sentenceStart(i int) bool {
 	if n.s[i-1] != ' ' {
 		return false
 	}
-	return n.breaks[i-1] || (i >= 2 && strings.ContainsRune(".!?:", rune(n.s[i-2])))
+	return n.breaks[i-1] || closesSentence(n.s[:i-1])
 }
 
 // sentenceEnd reports whether a part hidden up to j ends a sentence:
-// the end of the text, or closing punctuation or a line break next.
+// the end of the text, or closing punctuation (and any closing quotes
+// or brackets after it) or a line break next.
 func (n normalized) sentenceEnd(j int) bool {
 	if j == len(n.s) {
 		return true
@@ -186,7 +187,15 @@ func (n normalized) sentenceEnd(j int) bool {
 	if n.s[j] != ' ' {
 		return false
 	}
-	return n.breaks[j] || (j >= 1 && strings.ContainsRune(".!?:", rune(n.s[j-1])))
+	return n.breaks[j] || closesSentence(n.s[:j])
+}
+
+// closesSentence reports whether s ends a sentence: closing
+// punctuation, optionally followed by closing quotes or brackets, as in
+// `done.)` or `ready?"`.
+func closesSentence(s string) bool {
+	s = strings.TrimRight(s, ")]}\"'”’")
+	return s != "" && strings.ContainsRune(".!?:", rune(s[len(s)-1]))
 }
 
 // verifyRedaction checks that redacted is original with some parts
