@@ -92,7 +92,7 @@ code, pre, kbd { font-family: var(--mono); }
   display: flex; align-items: center; gap: 24px;
 }
 .nav-brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
-.nav-logo { display: inline-flex; align-items: center; gap: 8px; color: var(--fg); text-decoration: none; }
+.nav-logo { display: inline-flex; align-items: center; gap: 6px; /* the mark's stroke width */ color: var(--fg); text-decoration: none; }
 .nav-logo svg { width: 24px; height: 24px; flex: none; }
 .wordmark { font-weight: 700; font-size: 20px; letter-spacing: -0.02em; }
 .nav-version { font-family: var(--mono); font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 1px 6px; border-radius: var(--radius); }
