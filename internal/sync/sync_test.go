@@ -249,9 +249,13 @@ func TestPullThenRead_ImportsRemoteFacts(t *testing.T) {
 		t.Errorf("after pull, local FactCount = %d, want 1", stats.FactCount)
 	}
 
-	// State cursor advanced.
+	// State cursor advanced. The stub predates the arrival cursor (it
+	// rejects after_seq), so the pull pages by timestamp.
 	if s.state.LastSync.IsZero() {
 		t.Errorf("LastSync should be advanced after a successful pull")
+	}
+	if s.state.PullSeq != nil {
+		t.Errorf("PullSeq = %d against a server without arrival paging, want unset", *s.state.PullSeq)
 	}
 
 	// Second pull is a no-op: dedup_key matches, fact already local.
@@ -393,5 +397,18 @@ func TestState_PersistsAccount(t *testing.T) {
 	}
 	if other.Account != "" {
 		t.Errorf("Account = %q for a different remote, want dropped", other.Account)
+	}
+}
+
+// A walk restarted from the beginning is floored at the newest fact
+// seen, but never past this machine's clock: one future-dated fact must
+// not put every correctly dated fact below the floor.
+func TestWalkFloor_CappedAtNow(t *testing.T) {
+	past := time.Now().Add(-time.Hour)
+	if got := walkFloor(past); !got.Equal(past.Add(-time.Second)) {
+		t.Errorf("walkFloor(past) = %v, want a second before it", got)
+	}
+	if got := walkFloor(time.Now().Add(time.Hour)); got.After(time.Now()) {
+		t.Errorf("walkFloor(future) = %v, want no later than now", got)
 	}
 }

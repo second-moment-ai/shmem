@@ -36,6 +36,13 @@ func (c e2eClient) pull(t *testing.T) {
 // capture writes a fact on the client and pushes it to its server root.
 func (c e2eClient) capture(t *testing.T, content string) types.FactID {
 	t.Helper()
+	return c.captureAt(t, content, time.Now())
+}
+
+// captureAt is capture with the fact dated ts, as a machine whose clock
+// reads ts would date it.
+func (c e2eClient) captureAt(t *testing.T, content string, ts time.Time) types.FactID {
+	t.Helper()
 	c.use(t)
 	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
 	if err != nil {
@@ -45,7 +52,7 @@ func (c e2eClient) capture(t *testing.T, content string) types.FactID {
 	synced, closeSync := sync.OpenHosted(memDB, "")
 	defer closeSync()
 	id, err := synced.InsertFact(types.Fact{ID: types.NewFactID(), Content: content,
-		Source: types.SourceUser, Timestamp: time.Now(), CallerUser: c.user})
+		Source: types.SourceUser, Timestamp: ts, CallerUser: c.user})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,10 +89,7 @@ func TestDelete_OwnDeleteReachesOtherMachine(t *testing.T) {
 	}
 
 	// The laptop deletes its own note, the desktop's note, and the
-	// shared fact. The pull cursor compares whole seconds, so the
-	// delete lands in a later second than the facts just pulled, as a
-	// delete made by hand does.
-	time.Sleep(1100 * time.Millisecond)
+	// shared fact, within the second of the facts just pulled.
 	if _, err := laptop.publisher(t).Delete([]string{string(fromLaptop), string(fromDesktop), string(w.fact)}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}

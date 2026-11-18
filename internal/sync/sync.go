@@ -328,7 +328,7 @@ type PullPageStats struct {
 	Fetched  int       // facts the server returned this page
 	Imported int       // facts inserted into local DB this page
 	Deduped  int       // facts skipped because dedup_key matched an existing row
-	Cursor   time.Time // sync cursor after this page (latest fact timestamp seen)
+	Cursor   time.Time // newest fact timestamp seen after this page
 	HasMore  bool      // server indicated more pages remain
 }
 
@@ -395,19 +395,58 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 
 	s.mu.Lock()
 	since := s.state.LastSync
+	newest := since
+	seq, floor, epoch := s.state.PullSeq, s.state.PullFloor, s.state.PullEpoch
 	s.mu.Unlock()
 	if since.IsZero() {
 		// First sync: 30d catch-up window. Going further back risks
 		// pulling the whole server DB on a fresh client.
 		since = time.Now().Add(-30 * 24 * time.Hour)
 	}
+	// Page by the server's arrival order, which the writing machines'
+	// clocks cannot skew. The first such walk starts at the beginning,
+	// floored at the timestamp cursor, so a machine switching cursors
+	// does not download everything again; the floor keeps the cursor's
+	// own second, where facts written after the last pull could hide.
+	var cursor int64
+	if seq != nil {
+		cursor = *seq
+	} else {
+		floor = walkFloor(since)
+	}
+	byArrival := true
 
 	const pageSize = 1000
 	for page := 1; ; page++ {
 		// Honor the caller's ctx directly. Pre-v0.2.2 wrapped this
 		// in a 2-second internal deadline that made even single-page
 		// pulls fail on Cloudflare Tunnel / WARP routes (~3-5s RTT).
-		facts, hasMore, err := s.remote.ListFactsSince(ctx, since, pageSize, "")
+		var (
+			facts    []types.Fact
+			hasMore  bool
+			next     int64
+			gotEpoch string
+			err      error
+		)
+		if byArrival {
+			facts, next, gotEpoch, hasMore, err = s.remote.ListFactsArrivedAfter(ctx, cursor, floor, pageSize, "")
+			if errors.Is(err, remotedb.ErrNoArrivalCursor) {
+				// A server that predates the arrival cursor: page by
+				// fact timestamp, as it can.
+				byArrival = false
+				facts, hasMore, err = s.remote.ListFactsSince(ctx, since, pageSize, "")
+			} else if err == nil && cursor > 0 && ((epoch != "" && gotEpoch != "" && gotEpoch != epoch) || next < cursor) {
+				// The cursor is from a store the server has since
+				// replaced: its arrival sequence has another epoch, or
+				// (from a server that names none) ends before the
+				// cursor. Walk the new one from the start, floored at
+				// the newest fact this machine has seen.
+				cursor, floor = 0, walkFloor(since)
+				facts, next, gotEpoch, hasMore, err = s.remote.ListFactsArrivedAfter(ctx, cursor, floor, pageSize, "")
+			}
+		} else {
+			facts, hasMore, err = s.remote.ListFactsSince(ctx, since, pageSize, "")
+		}
 		if err != nil {
 			return fmt.Errorf("sync: pull: %w", err)
 		}
@@ -473,13 +512,32 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		// Persist the cursor *after every page*, before checking
 		// hasMore — so if the next ListFactsSince call fails or the
 		// caller's ctx expires, progress from this page survives.
-		if len(facts) > 0 {
+		if byArrival {
+			cursor = next
+			if !hasMore {
+				floor = time.Time{} // reached the end; no floor from here on
+			}
+			for _, f := range facts {
+				if f.Timestamp.After(newest) {
+					newest = f.Timestamp
+				}
+			}
+			saved := cursor
+			epoch = gotEpoch
+			s.mu.Lock()
+			s.state.PullSeq = &saved
+			s.state.PullEpoch = epoch
+			s.state.PullFloor = floor
+			s.state.LastSync = newest
+			_ = s.state.Save() // best-effort; lost state means longer next pull
+			s.mu.Unlock()
+		} else if len(facts) > 0 {
 			latest := facts[len(facts)-1].Timestamp
 			s.mu.Lock()
 			s.state.LastSync = latest
 			_ = s.state.Save() // best-effort; lost state means longer next pull
 			s.mu.Unlock()
-			since = latest
+			since, newest = latest, latest
 		}
 
 		if onPage != nil {
@@ -488,7 +546,7 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 				Fetched:  len(facts),
 				Imported: imported,
 				Deduped:  deduped,
-				Cursor:   since,
+				Cursor:   newest,
 				HasMore:  hasMore,
 			})
 		}
@@ -512,6 +570,18 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 	// simply present when you look. Debounced inside.
 	s.sweepSharedProjects(ctx)
 	return nil
+}
+
+// walkFloor is the timestamp floor for an arrival walk that starts from
+// the beginning of the server's store: facts stamped in the second of
+// the newest fact this machine has seen, or later. It is capped at this
+// machine's clock, since a fact dated in the future by a fast clock
+// would otherwise put every correctly dated fact below the floor.
+func walkFloor(since time.Time) time.Time {
+	if now := time.Now(); since.After(now) {
+		since = now
+	}
+	return since.Add(-time.Second)
 }
 
 // pullOwnMemberships pages the own-root membership stream from its
@@ -714,8 +784,26 @@ func ComputeDedupKey(content, caller string, ts time.Time) string {
 // Changing RemoteURL resets the cursor — don't carry it across
 // servers.
 type State struct {
+	// LastSync is the newest fact timestamp the own-root pull has seen.
+	// It is the pull cursor only against a server that predates PullSeq.
 	LastSync  time.Time `json:"last_sync"`
 	RemoteURL string    `json:"remote_url,omitempty"`
+
+	// PullSeq is the own-root pull's cursor: the server's arrival order
+	// (list_facts_since after_seq), immune to the writing machines'
+	// clocks. Nil until the first pull from a server that supports it.
+	PullSeq *int64 `json:"pull_seq,omitempty"`
+	// PullEpoch identifies the server store PullSeq counts arrivals in
+	// (list_facts_since seq_epoch); a different epoch means the store
+	// was replaced and the walk starts over. "" when the server does
+	// not say.
+	PullEpoch string `json:"pull_epoch,omitempty"`
+	// PullFloor, while set, limits the arrival walk to facts stamped
+	// after it: a fresh machine's catch-up window, or the timestamp
+	// cursor a machine had before PullSeq, so switching cursors does
+	// not download everything again. Cleared once a walk reaches the
+	// end of the server's facts.
+	PullFloor time.Time `json:"pull_floor,omitzero"`
 
 	// Account caches the account identity the remote authenticates this
 	// client as (learned via whoami). URL-keyed like the cursor: a
@@ -820,6 +908,9 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 		return st, nil // different server, fresh cursor
 	}
 	st.LastSync = on.LastSync
+	st.PullSeq = on.PullSeq
+	st.PullEpoch = on.PullEpoch
+	st.PullFloor = on.PullFloor
 	st.Account = on.Account
 	st.MembershipCursor = on.MembershipCursor
 	st.LastSharedSweep = on.LastSharedSweep
@@ -834,6 +925,9 @@ func LoadState(dir, expectedRemoteURL string) (*State, error) {
 // disk separates the JSON shape from State's transient path field.
 type disk struct {
 	LastSync             time.Time            `json:"last_sync"`
+	PullSeq              *int64               `json:"pull_seq,omitempty"`
+	PullEpoch            string               `json:"pull_epoch,omitempty"`
+	PullFloor            time.Time            `json:"pull_floor,omitzero"`
 	RemoteURL            string               `json:"remote_url,omitempty"`
 	Account              string               `json:"account,omitempty"`
 	MembershipCursor     time.Time            `json:"membership_cursor,omitempty"`
@@ -852,6 +946,9 @@ func (s *State) Save() error {
 	}
 	data, err := json.MarshalIndent(disk{
 		LastSync:             s.LastSync,
+		PullSeq:              s.PullSeq,
+		PullEpoch:            s.PullEpoch,
+		PullFloor:            s.PullFloor,
 		RemoteURL:            s.RemoteURL,
 		Account:              s.Account,
 		MembershipCursor:     s.MembershipCursor,
