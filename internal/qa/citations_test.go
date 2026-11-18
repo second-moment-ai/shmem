@@ -138,7 +138,7 @@ func TestFormatContextNumberedLabelsInRenderedOrder(t *testing.T) {
 
 func TestBuildCitedPromptAsksForReferences(t *testing.T) {
 	for _, qt := range []QuestionType{QuestionDefault, QuestionTemporal, QuestionAggregative, QuestionPreference, QuestionKnowledgeUpdate} {
-		if p := BuildCitedPrompt("q", "ctx", qt, "", false); !strings.Contains(p, citationClause) {
+		if p := BuildCitedPrompt("q", "ctx", qt, "", false); !strings.Contains(p, citationClause) || !strings.Contains(p, stampClause) {
 			t.Errorf("%s: cited prompt lacks the citation clause", qt)
 		}
 		if p := BuildPrompt("q", "ctx", qt, "", true); strings.Contains(p, citationClause) {
@@ -182,6 +182,10 @@ func TestFormatSources(t *testing.T) {
 	}
 	if got := FormatSources(cites, now, true); !strings.Contains(got, "8f2c1a3b-0000-4000-8000-000000000001") {
 		t.Errorf("full ids missing:\n%s", got)
+	}
+	linked := []Citation{{N: 1, FactID: "8f2c1a3b-0000-4000-8000-000000000001", Title: "t", URL: "http://127.0.0.1:8706/#/fact/8f2c1a3b-0000-4000-8000-000000000001"}}
+	if got := FormatSources(linked, now, false); got != "Sources\n  [1] t\n      http://127.0.0.1:8706/#/fact/8f2c1a3b-0000-4000-8000-000000000001" {
+		t.Errorf("linked source:\n%s", got)
 	}
 	if FormatSources(nil, now, false) != "" {
 		t.Error("no citations should render nothing")

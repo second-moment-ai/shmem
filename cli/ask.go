@@ -14,6 +14,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/dashboard"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -331,6 +332,7 @@ otherwise fails with setup instructions.`,
 				}
 			}
 
+			linkCitations(result.Citations, dashboard.RunningURL())
 			if jsonOut {
 				return writeAskJSON(os.Stdout, askJSON{
 					Answer:         result.RawResponse,
@@ -391,6 +393,18 @@ func printRemoteAnswer(w io.Writer, res remotedb.AskResult, jsonOut bool, now ti
 	}
 	printAskAnswer(w, qa.Result{RawResponse: res.Answer, Citations: res.Citations}, now)
 	return nil
+}
+
+// linkCitations sets each citation's permalink on the dashboard at base,
+// when one is running for this store ("" means none). Only answers from
+// the local store are linked: the dashboard shows local facts.
+func linkCitations(cites []qa.Citation, base string) {
+	if base == "" {
+		return
+	}
+	for i := range cites {
+		cites[i].URL = dashboard.FactURL(base, cites[i].FactID)
+	}
 }
 
 // askJSON is `shmem ask --json`'s output.

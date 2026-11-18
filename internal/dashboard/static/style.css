@@ -532,7 +532,9 @@ main {
   padding: 12px 14px;
 }
 .fact-detail-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.fact-detail-id { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.fact-detail-id { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-decoration: none; }
+.fact-detail-id:hover { color: var(--link); text-decoration: underline; }
+.fact-detail-close[hidden] { display: none; }
 .fact-detail-close {
   margin-left: auto;
   background: none;

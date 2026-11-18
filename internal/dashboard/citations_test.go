@@ -39,6 +39,7 @@ func TestAskReturnsCitations(t *testing.T) {
 			FactID  string `json:"fact_id"`
 			Title   string `json:"title"`
 			Created string `json:"created"`
+			URL     string `json:"url"`
 		} `json:"citations"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
@@ -48,7 +49,8 @@ func TestAskReturnsCitations(t *testing.T) {
 		t.Fatalf("response = %s", rec.Body.String())
 	}
 	c := got.Citations[0]
-	if c.N != 1 || c.FactID == "" || c.Title != "seed fact for query keyword match" || c.Created == "" {
+	if c.N != 1 || c.FactID == "" || c.Title != "seed fact for query keyword match" || c.Created == "" ||
+		c.URL != "http://example.com/#/fact/"+c.FactID {
 		t.Errorf("citation = %+v", c)
 	}
 }

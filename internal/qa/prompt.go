@@ -92,7 +92,7 @@ func buildPrompt(question, context string, questionType QuestionType, today stri
 	// context; the citation instruction rides along with it.
 	guidance := antiRefusalClause
 	if cite {
-		guidance += "\n\n" + citationClause
+		guidance += "\n\n" + citationClause + "\n\n" + stampClause
 	}
 
 	dateLine := "\n"

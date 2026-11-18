@@ -29,6 +29,12 @@ func recordRef(n int) string { return refOpen + strconv.Itoa(n) + refClose }
 // rather than every fact it was shown.
 const citationClause = `Each record in the context starts with a reference like ⟦3⟧. When a statement in your answer relies on a record, put that record's reference right after the statement, copied exactly — ⟦3⟧, or ⟦2⟧⟦5⟧ for several. Cite only records you actually used; anything answered from general knowledge needs no reference. Do not add a separate list of sources at the end.`
 
+// stampClause tells the model what an own fact's stamp line (stampLine)
+// is for. Without it the model retells provenance nobody asked about
+// ("recorded on a laptop"); with it, a question about where work happened
+// still gets answered from the line.
+const stampClause = `Some records have their capture provenance after the time — repository and branch, machine, app project. Use it to tell records apart and to answer questions about where or in what something happened; otherwise do not repeat it in your answer.`
+
 // Citation is one fact an answer cites, numbered as the answer's markers
 // number it.
 type Citation struct {
@@ -46,6 +52,9 @@ type Citation struct {
 	Repo string `json:"repo,omitempty"`
 	// From names the teammate a fact came from; "" for the asker's own.
 	From string `json:"from,omitempty"`
+	// URL is the fact's permalink on a dashboard that can show it, set
+	// by callers that know of one; "" otherwise.
+	URL string `json:"url,omitempty"`
 }
 
 // citationTitleMax is the longest Title, in runes, before truncation.
@@ -253,8 +262,9 @@ func truncateRunes(s string, n int) string {
 //	      8f2c1a3b…
 //
 // The detail line carries the date, project and repo (or "from <name>"
-// for a teammate's fact), leaving out what's missing. fullIDs prints whole
-// fact IDs, for agents that open them; otherwise a short prefix. Dates
+// for a teammate's fact), leaving out what's missing. The last line is the
+// fact's permalink when it has one; otherwise its ID, whole when fullIDs
+// (for agents that open them), else a short prefix. Dates
 // show the year when it isn't now's. Returns "" for no citations.
 func FormatSources(cites []Citation, now time.Time, fullIDs bool) string {
 	if len(cites) == 0 {
@@ -293,6 +303,9 @@ func FormatSources(cites []Citation, now time.Time, fullIDs bool) string {
 		id := c.FactID
 		if !fullIDs && len(id) > 8 {
 			id = id[:8] + "…"
+		}
+		if c.URL != "" {
+			id = c.URL
 		}
 		fmt.Fprintf(&b, "  %s%s\n", indent, id)
 	}

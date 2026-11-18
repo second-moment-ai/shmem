@@ -431,6 +431,10 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	if citations == nil {
 		citations = []qa.Citation{}
 	}
+	base := "http://" + r.Host
+	for i := range citations {
+		citations[i].URL = FactURL(base, citations[i].FactID)
+	}
 
 	writeJSON(w, map[string]any{
 		"answer":           result.RawResponse,

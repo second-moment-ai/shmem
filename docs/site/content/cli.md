@@ -154,11 +154,11 @@ The answer cites the facts it relies on with inline markers like `[1]` or `[2][3
 
 - a short title: the fact's `title` metadata, else its first line, truncated;
 - when it was written, its project, and the repository it was captured in — or `from <name>` for a teammate's fact (one that reached you through a shared space, or, on a server, any fact another account owns);
-- the first characters of its fact id.
+- its permalink on the dashboard when `shmem dashboard` is running for this store (`http://127.0.0.1:8706/#/fact/<id>`), otherwise the first characters of its fact id.
 
-Parts a fact doesn't have are left out. No Sources block is printed when the answer cites nothing, as when it comes from general knowledge. `--json` prints the answer, question type, fact count and a `citations` array (`n`, `fact_id`, `title`, `created`, `project`, `repo`, `from`) instead. An answer from a remote server's QA reads the server's structured result, so it prints the same way; a server too old to return one has its text printed as it came.
+Parts a fact doesn't have are left out. No Sources block is printed when the answer cites nothing, as when it comes from general knowledge. `--json` prints the answer, question type, fact count and a `citations` array (`n`, `fact_id`, `title`, `created`, `project`, `repo`, `from`, `url`) instead. An answer from a remote server's QA reads the server's structured result, so it prints the same way; a server too old to return one has its text printed as it came.
 
-The dashboard's Ask page (`shmem dashboard`) shows the same answer with each marker as a link and a Sources list under it; clicking either opens the fact in full — content, time, source, project, author, and all of its metadata.
+The dashboard's Ask page (`shmem dashboard`) shows the same answer with each marker as a link and a Sources list under it; clicking either opens the fact in full — content, time, source, project, author, and all of its metadata. Every fact has a permalink, `#/fact/<id>` on the dashboard's address, which opens it on its own page and survives a reload or a new tab; the markers and sources link to it, and `--json` and the dashboard's `/api/ask` give it as each citation's `url`. Answers from a remote server's QA carry no permalinks: the hosted server has no fact pages.
 
 ### Default scope
 

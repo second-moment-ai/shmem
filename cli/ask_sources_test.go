@@ -117,3 +117,24 @@ func TestPrintRemoteAnswer(t *testing.T) {
 		t.Errorf("text fallback = %q (%v)", buf.String(), err)
 	}
 }
+
+// With a dashboard running for the store, each source links to the fact's
+// permalink in place of its id prefix, and --json carries the url.
+func TestAskSourcesLinkToDashboard(t *testing.T) {
+	cites := []qa.Citation{{N: 1, FactID: "8f2c1a3b-0000-4000-8000-000000000001", Title: "retry cap"}}
+	linkCitations(cites, "")
+	if cites[0].URL != "" {
+		t.Fatalf("no dashboard: url = %q", cites[0].URL)
+	}
+	linkCitations(cites, "http://127.0.0.1:8706")
+	var buf bytes.Buffer
+	printAskAnswer(&buf, qa.Result{RawResponse: "Capped at 3 [1].", Citations: cites}, time.Now())
+	want := "Capped at 3 [1].\n\nSources\n  [1] retry cap\n      http://127.0.0.1:8706/#/fact/8f2c1a3b-0000-4000-8000-000000000001\n"
+	if buf.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", buf.String(), want)
+	}
+	buf.Reset()
+	if err := writeAskJSON(&buf, askJSON{Answer: "x", Citations: cites}); err != nil || !bytes.Contains(buf.Bytes(), []byte(`"url": "http://127.0.0.1:8706/#/fact/8f2c1a3b-0000-4000-8000-000000000001"`)) {
+		t.Errorf("json lacks the url:\n%s", buf.String())
+	}
+}
