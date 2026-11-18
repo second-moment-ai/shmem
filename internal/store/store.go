@@ -76,6 +76,11 @@ type FactStore struct {
 	// timestamps in Go.
 	noFactTimes bool
 
+	// noArrivals records that fact_arrivals is missing, for the same
+	// reason: FactsArrivedAfter then answers ErrNoArrivals and callers
+	// page by timestamp.
+	noArrivals bool
+
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
 	vecMu      sync.Mutex
@@ -409,12 +414,13 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		var hasTimes int
+		var hasTimes, hasArrivals int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -487,6 +493,9 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateFactTimes(db); err != nil {
+		return err
+	}
+	if err := migrateFactArrivals(db); err != nil {
 		return err
 	}
 	if err := migrateEmbeddings(db); err != nil {
