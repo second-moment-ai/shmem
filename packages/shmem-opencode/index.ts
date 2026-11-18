@@ -212,11 +212,11 @@ function shmemHookAsync(subcommand: string, payload: Record<string, unknown>): v
 // What counts as too short to keep is `shmem hook`'s call, as it is for
 // every other agent: the plugin passes everything through.
 function userMessage(text: string, cwd: string, sessionID: string) {
-  setTurnContext(sessionID, text.trim() ? hookContext(shmemHook("user-message", { prompt: text, cwd })) : "")
+  setTurnContext(sessionID, text.trim() ? hookContext(shmemHook("user-message", { prompt: text, session_id: sessionID, cwd })) : "")
 }
 
-function response(text: string, cwd: string) {
-  if (text.trim()) shmemHookAsync("response", { last_assistant_message: text, cwd })
+function response(text: string, cwd: string, sessionID: string) {
+  if (text.trim()) shmemHookAsync("response", { last_assistant_message: text, session_id: sessionID, cwd })
 }
 
 // TOOLS maps OpenCode's tool names (1.x and 2.x) onto the Claude Code names
@@ -309,7 +309,7 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
         for await (const event of ctx.event.subscribe({ types: [...types], signal })) {
           switch (event.type) {
             case "session.text.ended":
-              response(event.data.text, cwd)
+              response(event.data.text, cwd, event.data.sessionID)
               break
             case "session.tool.input.started":
               calls.set(event.data.id, { name: event.data.name })
@@ -398,7 +398,7 @@ function replyEvents(directory: string) {
     const sent = live.get(part.messageID)
     if (!sent || sent.has(part.id)) return
     sent.add(part.id)
-    response(part.text, directory)
+    response(part.text, directory, part.sessionID)
   }
 }
 
