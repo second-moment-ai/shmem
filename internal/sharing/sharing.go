@@ -690,7 +690,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	for i := range outgoing {
 		f := outgoing[i]
 		// Provenance stays author-side: distilled_from names private
-		// facts and never travels.
+		// facts and never travels — only the count does.
 		f.Metadata = wireMetadata(f.Metadata)
 		// Tolerate an id this loop already placed on a prior attempt so a
 		// retry after a mid-loop failure can finish.
@@ -738,28 +738,11 @@ func isTargetIdentityErr(err error) bool {
 }
 
 // wireMetadata renders the metadata that may accompany a fact into
-// ANOTHER user's root: private provenance (distilled_from) is dropped,
-// leaving recipients no mark of how the fact was made, the share
-// filters' own marker (redacted_by) stays behind, and local markers are
-// dropped by the wire client's strip list.
+// ANOTHER user's root: an allowlist (store.WireMetadata), so capture
+// bookkeeping, provenance (distilled_from), the share filters' marker
+// (redacted_by) and local markers all stay with the author.
 func wireMetadata(meta map[string]string) map[string]string {
-	if len(meta) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(meta))
-	for k, v := range meta {
-		if k == "distilled_from" {
-			continue
-		}
-		if k == redactedByKey {
-			continue
-		}
-		out[k] = v
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return store.WireMetadata(meta)
 }
 
 // unshareRemote removes memberships from a foreign target and shares

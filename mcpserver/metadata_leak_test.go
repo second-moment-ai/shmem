@@ -39,8 +39,10 @@ func TestWireDropsRedactedBy(t *testing.T) {
 	if _, ok := got.Metadata["redacted_by"]; ok {
 		t.Errorf("the redaction marker reached alice's root: %v", got.Metadata)
 	}
-	if _, ok := got.Metadata["distilled_from"]; ok {
-		t.Errorf("provenance ids reached alice's root: %v", got.Metadata)
+	for _, k := range []string{"distilled_from", "distilled_count"} {
+		if _, ok := got.Metadata[k]; ok {
+			t.Errorf("provenance %s reached alice's root: %v", k, got.Metadata)
+		}
 	}
 	mine, _ := openRoot(t, bob).Store.Get(types.FactID(id))
 	if mine == nil || mine.Metadata["redacted_by"] != "share-filter" {
@@ -92,5 +94,64 @@ func TestListFactsSinceCrossUserFencesMetadata(t *testing.T) {
 		if string(f.ID) == id && f.Metadata["redacted_by"] != "share-filter" {
 			t.Errorf("alice's own feed lost her metadata: %v", f.Metadata)
 		}
+	}
+}
+
+// A fact shared as written into another user's space carries what it is
+// (an imported record's url), and none of how its author captured it.
+func TestWireKeepsOnlyTravellingMetadata(t *testing.T) {
+	alice, bob := sharingAccounts(t)
+	id := types.NewFactID()
+	memDB := openRoot(t, bob)
+	if _, err := memDB.InsertFact(types.Fact{ID: id, Content: "PR 7 fixes the retry cap",
+		Source: types.SourceUser, Timestamp: time.Now(), CallerUser: "bob", OwnerUser: "bob",
+		Metadata: map[string]string{"session_id": "sess-1", "turn_idx": "4", "conversation_id": "c-1",
+			"composer_name": "chat", "imported_from": "github", "stamp_repo": "github.com/acme/private",
+			"stamp_host": "bob-laptop", "source_file": "/home/user/x.md",
+			"url": "https://example.com/pr/7", "number": "7", "type": "pr"}}); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Close()
+	if _, err := bob.Pub.Share([]string{string(id)}, "alice/team"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := openRoot(t, alice).Store.Get(id)
+	if err != nil || got == nil {
+		t.Fatalf("alice's root should hold the fact: %v", err)
+	}
+	for _, k := range []string{"session_id", "turn_idx", "conversation_id", "composer_name", "imported_from", "stamp_repo", "stamp_host", "source_file"} {
+		if _, ok := got.Metadata[k]; ok {
+			t.Errorf("bob's %s reached alice's root: %v", k, got.Metadata)
+		}
+	}
+	if got.Metadata["url"] != "https://example.com/pr/7" || got.Metadata["number"] != "7" || got.Metadata["type"] != "pr" {
+		t.Errorf("the record's own fields should travel: %v", got.Metadata)
+	}
+}
+
+// A co-writable write straight into another user's project keeps only
+// what may cross accounts: the writer's capture bookkeeping stays out.
+func TestCrossUserWriteKeepsOnlyTravellingMetadata(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	writer := RequestScope{Owner: "dan", User: "taylor", CrossUser: true, Project: "team-memories"}
+	id := types.NewFactID()
+	if _, err := AddMemoryFull(l, writer, "taylor's note in dan's project", "user", types.CallerIdentity{User: "taylor"},
+		map[string]string{"session_id": "s", "turn_idx": "2", "conversation_id": "c", "composer_name": "n", "kind": "decision"},
+		string(id), "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetFactsSrv(l, RequestScope{Owner: "dan"}, []string{string(id)})
+	if err != nil || len(got.Facts) != 1 {
+		t.Fatalf("get: %v %+v", err, got)
+	}
+	meta := got.Facts[0].Metadata
+	for _, k := range []string{"session_id", "turn_idx", "conversation_id", "composer_name"} {
+		if _, ok := meta[k]; ok {
+			t.Errorf("taylor's %s landed in dan's root: %v", k, meta)
+		}
+	}
+	if meta["kind"] != "decision" || meta["caller_user"] != "taylor" {
+		t.Errorf("travelling keys and identity should be kept: %v", meta)
 	}
 }

@@ -78,6 +78,15 @@ Your **private ledger** (`shares.db`, in your account on the server and
 never replicated) keeps snippets, provenance, and your discard
 decisions.
 
+A shared fact carries only the metadata that says what it is: the
+space log's ids and counts, a title, and an imported record's own
+fields (repository, number, type, url, state, author, labels,
+reviewers). How you captured it stays with you: session and import
+bookkeeping, capture stamps (`stamp_*`), what a distilled fact was
+made from, the share filters' redaction mark, and local markers. The
+same allowlist applies to a fact written straight into someone else's
+project and to what a reader in another account sees.
+
 Unshare events double as **tombstones**: when a syncing client pulls an
 unshare event, it removes its local membership and refcount-deletes
 foreign orphans. Retraction propagates at sync speed; bytes a machine

@@ -148,13 +148,18 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			// Replica marker: bytes that are someone else's fact are
 			// refcounted by membership in this root. Stamped
 			// server-side; a client-sent "via" is discarded.
+			// Someone else's fact keeps only what may cross accounts
+			// (store.Travels); the sharing client sends no more, and
+			// this covers clients that predate the allowlist.
+			own := ownFactPayload(scope, payload)
 			meta := make(map[string]string, len(payload.Metadata)+1)
 			for k, v := range payload.Metadata {
-				if k != store.ViaKey && k != store.ReplicaClaimKey {
-					meta[k] = v
+				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.Travels(k)) {
+					continue
 				}
+				meta[k] = v
 			}
-			if !ownFactPayload(scope, payload) {
+			if !own {
 				meta[store.ViaKey] = store.ViaWire
 			}
 			// OwnerUser is set explicitly from the token rather than
@@ -374,22 +379,11 @@ func fenceForAudience(facts []types.Fact, project string) {
 }
 
 // audienceMetadata filters fact metadata down to the keys a cross-user
-// reader may see. Everything else — provenance ids, replica markers,
-// redaction trails — is private to the fact's home root.
+// reader may see (store.AudienceMetadata). Everything else — provenance
+// ids, replica markers, redaction trails, capture bookkeeping — is
+// private to the fact's home root.
 func audienceMetadata(meta map[string]string) map[string]string {
-	if len(meta) == 0 {
-		return nil
-	}
-	out := map[string]string{}
-	for _, k := range []string{"kind", "event", "fact_ids", "count", "actor", "title"} {
-		if v, ok := meta[k]; ok {
-			out[k] = v
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return store.AudienceMetadata(meta)
 }
 
 // parseFlexTime parses RFC3339Nano falling back to RFC3339.

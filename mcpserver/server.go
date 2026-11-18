@@ -700,6 +700,9 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			case "caller_user", "caller_agent", store.ViaKey:
 				continue // identity + the replica marker are server-only, never client-asserted
 			}
+			if scope.CrossUser && !store.Travels(k) {
+				continue // the writer's bookkeeping stays out of another user's root
+			}
 			meta[k] = v
 		}
 	}
@@ -934,6 +937,9 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					switch k {
 					case "caller_user", "caller_agent", store.ViaKey:
 						continue // identity + the replica marker are server-only, never client-asserted
+					}
+					if scope.CrossUser && !store.Travels(k) {
+						continue // the writer's bookkeeping stays out of another user's root
 					}
 					meta[k] = v
 				}
