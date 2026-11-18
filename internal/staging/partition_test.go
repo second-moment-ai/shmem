@@ -105,7 +105,7 @@ func TestScanSiblingsGetTheirOwnParts(t *testing.T) {
 	seedContents(t, dbPath, "proj", siblingSpan)
 	writeRules(t, root, siblingRules)
 
-	l := newPartLLM(`{"1": ["billing", "eng"], "2": ["eng"], "3": ["eng"], "4": []}`, hideAcme)
+	l := newPartLLM(`{"billing": [1], "eng": ["1-3"]}`, hideAcme)
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestScanSiblingCopyRedactsNeverContent(t *testing.T) {
 	seedContents(t, dbPath, "proj", strings.Replace(siblingSpan, "Dana", "Dana (back from leave)", 1))
 	writeRules(t, root, siblingRules)
 
-	l := newPartLLM(`{"1": ["billing"], "2": ["eng"], "3": ["eng", "personal"], "4": []}`, func(s string) string {
+	l := newPartLLM(`{"billing": [1], "eng": ["2-3"], "personal": [3]}`, func(s string) string {
 		return strings.Replace(s, "Dana (back from leave)", "[person]", 1)
 	})
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
@@ -164,7 +164,7 @@ func TestScanSiblingBelowFloorNarrates(t *testing.T) {
 	seedContents(t, dbPath, "proj", siblingSpan)
 	writeRules(t, root, siblingRules)
 
-	l := newPartLLM(`{"1": ["billing"], "2": ["billing"], "3": ["billing"], "4": []}`, hideAcme)
+	l := newPartLLM(`{"billing": ["1-3"]}`, hideAcme)
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestScanSiblingPartitionFailureFallsBack(t *testing.T) {
 	seedContents(t, dbPath, "proj", siblingSpan)
 	writeRules(t, root, siblingRules)
 
-	l := newPartLLM(`{"1": ["billing"]}`, hideAcme) // segments 2-4 unlabeled
+	l := newPartLLM(`{"billing": [1], "eng": ["2-5"]}`, hideAcme) // there are 4 segments
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -199,5 +199,61 @@ func TestScanSiblingPartitionFailureFallsBack(t *testing.T) {
 	}
 	if calls := l.called(); len(calls) != 1 {
 		t.Errorf("calls = %q, want the one failed partition and nothing else", calls)
+	}
+}
+
+func TestParseLabels(t *testing.T) {
+	known := map[string]bool{"billing": true, "eng": true, "personal": true}
+	labels, err := parseLabels(`Here: {"billing": [1, "3-4"], "eng": ["4-5", 4], "personal": ["2"]}`, 6, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"billing"}, {"personal"}, {"billing"}, {"billing", "eng"}, {"eng"}, nil}
+	for i := range want {
+		if strings.Join(labels[i], ",") != strings.Join(want[i], ",") {
+			t.Errorf("segment %d = %v, want %v", i+1, labels[i], want[i])
+		}
+	}
+	for _, bad := range []string{
+		`{"billing": [0]}`,
+		`{"billing": [7]}`,
+		`{"billing": ["3-9"]}`,
+		`{"billing": ["4-2"]}`,
+		`{"billing": ["three"]}`,
+		`{"billing": [1.5]}`,
+		`{"marketing": [1]}`,
+		`{"billing": 1}`,
+		`no json`,
+	} {
+		if _, err := parseLabels(bad, 6, known); err == nil {
+			t.Errorf("parseLabels(%s) accepted", bad)
+		}
+	}
+}
+
+// When a target's copy is redacted, the redaction's keep floor is
+// measured against the copy, not the whole span: a copy that keeps a
+// small share of a long span is legitimate.
+func TestScanSiblingRedactionFloorIsAgainstTheCopy(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	engPart := strings.Repeat("The eng team rebuilt the deploy pipeline step by step. ", 60) // ~3.3k chars
+	seedContents(t, dbPath, "proj", "Northwind moves to the annual plan at $24k/yr, said Dana (back from leave). "+engPart)
+	writeRules(t, root, siblingRules)
+
+	// Billing's copy is one sentence of a ~3.4k span (under 30%, and
+	// under 2,000 chars); its never hit is one name.
+	l := newPartLLM(`{"billing": [1], "eng": ["2-61"], "personal": [1]}`, func(s string) string {
+		return strings.Replace(s, "Dana (back from leave)", "[person]", 1)
+	})
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	billing := stagedByTarget(t, root)["billing-team"]
+	if billing.DistilledID == "" || billing.Title == "Narrated account" {
+		t.Fatalf("billing's redacted copy should ship, not a narration: %+v", billing)
+	}
+	want := "# Northwind annual plan\n\nNorthwind moves to the annual plan at $24k/yr, said [person]. [omitted]"
+	if c := getFact(t, dbPath, billing.DistilledID).Content; c != want {
+		t.Errorf("billing copy = %q\nwant %q", c, want)
 	}
 }

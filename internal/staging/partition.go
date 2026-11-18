@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/distill"
@@ -39,7 +40,7 @@ const partitionPromptTemplate = partitionPrompt + `
 
 Each RULE sends what it covers to one audience. Each NEVER item may not go to the audiences it names.
 
-For each numbered SEGMENT, list the titles of every RULE it belongs to and every NEVER item it contains. A segment belongs to a rule when that rule's audience needs it: either it matches the rule, or the rule's matching segments don't make sense without it (a cause, a constraint, what was decided). A segment can belong to several rules. Give [] to a segment that is neutral (thanks, scheduling, filler) and that no rule needs.
+For each RULE, list the numbers of the SEGMENTS that belong to it; for each NEVER item, the segments that contain it. A segment belongs to a rule when that rule's audience needs it: either it matches the rule, or the rule's matching segments don't make sense without it (a cause, a constraint, what was decided). A segment can belong to several rules. Leave out segments that are neutral (thanks, scheduling, filler) and that no rule needs; anything not listed is neutral. Blank lines between segments mark paragraphs; a whole paragraph often belongs to the same rules, so use ranges.
 
 RULES:
 %s
@@ -47,7 +48,7 @@ NEVER:
 %s
 SEGMENTS:
 %s
-Respond with ONLY a JSON object mapping every segment number to its list of titles, e.g. {"1": ["billing"], "2": [], "3": ["billing", "eng"]}.`
+Respond with ONLY a JSON object mapping each title to its segment numbers, as numbers or "first-last" ranges, e.g. {"billing": [1, 2, "5-7"], "eng": [2, "8-12"]}. Keys are the RULE and NEVER titles exactly as written before each colon, never audience names. Omit titles with no segments.`
 
 // segment is one labeled piece of a span: its text and the separator
 // that comes before it when the span is put back together.
@@ -139,8 +140,9 @@ type neverItem struct {
 
 // partitionSpan asks the model which sibling rules and never items
 // each segment belongs to. rules are the sibling nominations' rules,
-// each with its target. A missing or unparseable answer is an error:
-// a segment with no label can't be routed safely.
+// each with its target. The answer lists segment numbers per title,
+// so its length follows the labeled ranges, not the span; anything
+// unlisted is neutral. An answer that doesn't parse is an error.
 func partitionSpan(l llm.LLM, segs []segment, rules []Rule, never []neverItem) ([][]string, error) {
 	var rb, nb, sb strings.Builder
 	for _, r := range rules {
@@ -158,29 +160,90 @@ func partitionSpan(l llm.LLM, segs []segment, rules []Rule, never []neverItem) (
 		nb.WriteString("(none)\n")
 	}
 	for i, s := range segs {
+		if i > 0 && s.sep == "\n\n" {
+			sb.WriteString("\n")
+		}
 		fmt.Fprintf(&sb, "[%d] %s\n", i+1, strings.Join(strings.Fields(s.text), " "))
 	}
 	out, err := l.Generate(fmt.Sprintf(partitionPromptTemplate, rb.String(), nb.String(), sb.String()))
 	if err != nil {
 		return nil, fmt.Errorf("partition: %w", err)
 	}
+	known := map[string]bool{}
+	for _, r := range rules {
+		known[r.Title] = true
+	}
+	for _, n := range never {
+		known[n.rule.Title] = true
+	}
+	return parseLabels(out, len(segs), known)
+}
+
+// parseLabels reads the partition answer: titles mapped to segment
+// numbers and "first-last" ranges. Anything not listed is neutral. It
+// is strict, since a misread label routes text to the wrong audience:
+// an unknown title, a number out of range, a reversed range, or any
+// entry that isn't a number or a range fails the whole answer.
+func parseLabels(out string, n int, known map[string]bool) ([][]string, error) {
 	start, end := strings.Index(out, "{"), strings.LastIndex(out, "}")
 	if start < 0 || end <= start {
 		return nil, fmt.Errorf("partition: no JSON object in the answer")
 	}
-	var raw map[string][]string
+	var raw map[string][]json.RawMessage
 	if err := json.Unmarshal([]byte(out[start:end+1]), &raw); err != nil {
 		return nil, fmt.Errorf("partition: %w", err)
 	}
-	labels := make([][]string, len(segs))
-	for i := range segs {
-		ls, ok := raw[fmt.Sprint(i+1)]
-		if !ok {
-			return nil, fmt.Errorf("partition: segment %d has no label", i+1)
+	titles := make([]string, 0, len(raw))
+	for t := range raw {
+		titles = append(titles, t)
+	}
+	sort.Strings(titles)
+	labels := make([][]string, n)
+	for _, title := range titles {
+		if !known[title] {
+			return nil, fmt.Errorf("partition: unknown title %q", title)
 		}
-		labels[i] = ls
+		seen := map[int]bool{}
+		for _, entry := range raw[title] {
+			first, last, err := parseRange(entry)
+			if err != nil {
+				return nil, fmt.Errorf("partition: %s: %w", title, err)
+			}
+			if first < 1 || last > n || first > last {
+				return nil, fmt.Errorf("partition: %s: range %d-%d outside 1-%d", title, first, last, n)
+			}
+			for i := first; i <= last; i++ {
+				if !seen[i] {
+					seen[i] = true
+					labels[i-1] = append(labels[i-1], title)
+				}
+			}
+		}
 	}
 	return labels, nil
+}
+
+// parseRange reads one entry: a number, or a "first-last" string.
+func parseRange(entry json.RawMessage) (first, last int, err error) {
+	var num int
+	if json.Unmarshal(entry, &num) == nil {
+		return num, num, nil
+	}
+	var s string
+	if err := json.Unmarshal(entry, &s); err != nil {
+		return 0, 0, fmt.Errorf("entry %s is not a number or range", entry)
+	}
+	a, b, isRange := strings.Cut(strings.TrimSpace(s), "-")
+	if first, err = strconv.Atoi(strings.TrimSpace(a)); err != nil {
+		return 0, 0, fmt.Errorf("entry %q is not a number or range", s)
+	}
+	if !isRange {
+		return first, first, nil
+	}
+	if last, err = strconv.Atoi(strings.TrimSpace(b)); err != nil {
+		return 0, 0, fmt.Errorf("entry %q is not a number or range", s)
+	}
+	return first, last, nil
 }
 
 // targetCopy is one target's share of a partitioned span.
