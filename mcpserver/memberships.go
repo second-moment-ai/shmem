@@ -351,21 +351,26 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 		return out, err
 	}
 	if scope.CrossUser {
-		// Cross-user reads see only audience-safe metadata: provenance
-		// (distilled_from), sync internals (dedup_key, via), and other
-		// private markers stay author-side. Allowlist, not blocklist.
-		// Project is fenced to the granted project too: the computed
-		// value is the fact's OLDEST membership across ALL projects,
-		// which would otherwise leak the name of another (possibly
-		// private) project the fact also belongs to.
-		for i := range facts {
-			facts[i].Metadata = audienceMetadata(facts[i].Metadata)
-			facts[i].DedupKey = ""
-			facts[i].Project = scope.Project
-		}
+		fenceForAudience(facts, scope.Project)
 	}
 	out.Facts = facts
 	return out, nil
+}
+
+// fenceForAudience rewrites facts read across users so the reader sees
+// only what the grant covers. Metadata is cut to audience-safe keys:
+// provenance (distilled_from), sync internals (dedup_key, via), and
+// other private markers stay author-side. Allowlist, not blocklist.
+// Project is fenced to the granted project too: the computed value is
+// the fact's OLDEST membership across ALL projects, which would
+// otherwise leak the name of another (possibly private) project the
+// fact also belongs to.
+func fenceForAudience(facts []types.Fact, project string) {
+	for i := range facts {
+		facts[i].Metadata = audienceMetadata(facts[i].Metadata)
+		facts[i].DedupKey = ""
+		facts[i].Project = project
+	}
 }
 
 // audienceMetadata filters fact metadata down to the keys a cross-user

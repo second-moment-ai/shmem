@@ -1068,6 +1068,10 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 		return out, err
 	}
 	out.HasMore = len(facts) >= limit
+	if scope.CrossUser {
+		// The same fence get_facts applies: a feed is no wider a read.
+		fenceForAudience(facts, scope.Project)
+	}
 	out.Facts = facts
 	if len(facts) > 0 {
 		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)

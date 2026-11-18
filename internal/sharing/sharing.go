@@ -739,8 +739,9 @@ func isTargetIdentityErr(err error) bool {
 
 // wireMetadata renders the metadata that may accompany a fact into
 // ANOTHER user's root: private provenance (distilled_from) is dropped,
-// leaving recipients no mark of how the fact was made; local markers
-// are dropped by the wire client's strip list.
+// leaving recipients no mark of how the fact was made, the share
+// filters' own marker (redacted_by) stays behind, and local markers are
+// dropped by the wire client's strip list.
 func wireMetadata(meta map[string]string) map[string]string {
 	if len(meta) == 0 {
 		return nil
@@ -748,6 +749,9 @@ func wireMetadata(meta map[string]string) map[string]string {
 	out := make(map[string]string, len(meta))
 	for k, v := range meta {
 		if k == "distilled_from" {
+			continue
+		}
+		if k == redactedByKey {
 			continue
 		}
 		out[k] = v
@@ -873,6 +877,10 @@ func (p Publisher) shareFilterSet(projectName string) func(types.Fact) (*ignore.
 	}
 }
 
+// redactedByKey marks a fact the share filters minted. It is the
+// author's own bookkeeping and never travels with the fact.
+const redactedByKey = "redacted_by"
+
 // mintFiltered mints a NEW private fact for every source whose content
 // the filters changed — the cleaned fact is what's placed, the true
 // capture stays private, and byte-identity between shared facts and
@@ -893,7 +901,7 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			Source:     f.Source,
 			Timestamp:  time.Now(),
 			CallerUser: p.ActorUser,
-			Metadata:   map[string]string{"redacted_by": "share-filter"},
+			Metadata:   map[string]string{redactedByKey: "share-filter"},
 		}
 		if df := f.Metadata["distilled_from"]; df != "" {
 			redacted.Metadata["distilled_from"] = df
