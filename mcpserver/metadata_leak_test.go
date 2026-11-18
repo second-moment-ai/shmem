@@ -62,12 +62,21 @@ func TestListFactsSinceCrossUserFencesMetadata(t *testing.T) {
 	if err := checkPermission(&scope, "r"); err != nil {
 		t.Fatal(err)
 	}
-	feed, err := ListFactsSince(l, scope, since, 100)
+	byTime, err := ListFactsSince(l, scope, since, nil, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Paged by arrival too: the same feed, the same fence.
+	zero := int64(0)
+	byArrival, err := ListFactsSince(l, scope, since, &zero, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byArrival.Facts) == 0 || byArrival.NextSeq == nil {
+		t.Fatalf("arrival-paged feed came back empty or unpaged: %+v", byArrival)
+	}
 	found := false
-	for _, f := range feed.Facts {
+	for _, f := range append(byTime.Facts, byArrival.Facts...) {
 		if string(f.ID) == id {
 			found = true
 		}
@@ -81,12 +90,12 @@ func TestListFactsSinceCrossUserFencesMetadata(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("the shared fact is missing from bob's feed: %+v", feed.Facts)
+		t.Fatalf("the shared fact is missing from bob's feed: %+v", byTime.Facts)
 	}
 
 	// alice's own feed keeps her metadata.
 	own := RequestScope{User: "alice", Root: alice.Root()}
-	mine, err := ListFactsSince(l, own, since, 100)
+	mine, err := ListFactsSince(l, own, since, nil, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

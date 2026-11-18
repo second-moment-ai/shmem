@@ -1055,6 +1055,9 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 			if facts == nil {
 				facts = []types.Fact{}
 			}
+			if scope.CrossUser {
+				fenceForAudience(facts, scope.Project)
+			}
 			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
 			return out, nil
 		}
