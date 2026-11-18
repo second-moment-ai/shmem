@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +32,7 @@ func newAskCmd() *cobra.Command {
 	var project string
 	var here, global, mine, sharedOnly, privateOnly bool
 	var metaFlags []string
+	var jsonOut bool
 
 	cmd := &cobra.Command{
 		Use:   "ask <question>",
@@ -54,6 +56,12 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --mine            only facts the calling user authored
   --shared          only shared facts
   --private         only private facts (default mix is private + shared)
+
+The answer cites the facts it draws on with markers like [1], and a
+Sources block after it lists each cited fact: a short title, when it was
+written, its project and repo (or who shared it, for a teammate's fact),
+and its id prefix. --json prints the answer with a citations array
+instead.
 
 Requires an LLM: an API key, a local Ollama model, or a signed-in agent
 CLI (Claude Code or Codex), as configured by ` + "`shmem install`" + `. With
@@ -162,6 +170,9 @@ otherwise fails with setup instructions.`,
 					return err
 				}
 				status = "succeeded"
+				if jsonOut {
+					return writeAskJSON(os.Stdout, askJSON{Answer: answer})
+				}
 				fmt.Println(answer)
 				return nil
 			}
@@ -297,7 +308,7 @@ otherwise fails with setup instructions.`,
 			// the user's read on failure.
 			_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
 
-			if broadenedFrom != "" {
+			if broadenedFrom != "" && !jsonOut {
 				fmt.Fprintf(os.Stderr, "(no facts in project=%s — broadened to all projects)\n\n", broadenedFrom)
 			}
 
@@ -324,11 +335,16 @@ otherwise fails with setup instructions.`,
 				}
 			}
 
-			// Print the raw LLM response, not result.Answer — Answer
-			// goes through ExtractAnswer which is tuned for the
-			// LongMemEval judge (joins numbered lists with spaces, strips
-			// markdown). Chat users want the model's natural format.
-			fmt.Println(result.RawResponse)
+			if jsonOut {
+				return writeAskJSON(os.Stdout, askJSON{
+					Answer:         result.RawResponse,
+					QuestionType:   string(result.QuestionType),
+					FactsConsulted: result.FactsConsulted,
+					Citations:      result.Citations,
+					BroadenedFrom:  broadenedFrom,
+				})
+			}
+			printAskAnswer(os.Stdout, result, time.Now())
 			return nil
 		},
 	}
@@ -344,8 +360,41 @@ otherwise fails with setup instructions.`,
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
 	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
 	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, metaFlagHelp)
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit the answer and its cited facts as JSON")
 
 	return cmd
+}
+
+// printAskAnswer prints an answer and, when it cites facts, the Sources
+// block that resolves its [n] markers.
+//
+// It prints the raw LLM response, not result.Answer — Answer goes
+// through ExtractAnswer, which is tuned for the LongMemEval judge (joins
+// numbered lists with spaces, strips markdown). Chat users want the
+// model's natural format.
+func printAskAnswer(w io.Writer, result qa.Result, now time.Time) {
+	fmt.Fprintln(w, result.RawResponse)
+	if sources := qa.FormatSources(result.Citations, now, false); sources != "" {
+		fmt.Fprintf(w, "\n%s\n", sources)
+	}
+}
+
+// askJSON is `shmem ask --json`'s output.
+type askJSON struct {
+	Answer         string        `json:"answer"`
+	QuestionType   string        `json:"question_type,omitempty"`
+	FactsConsulted int           `json:"facts_consulted"`
+	Citations      []qa.Citation `json:"citations"`
+	BroadenedFrom  string        `json:"broadened_from,omitempty"`
+}
+
+func writeAskJSON(w io.Writer, out askJSON) error {
+	if out.Citations == nil {
+		out.Citations = []qa.Citation{}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
 }
 
 // getQALLM returns the LLM to use for QA synthesis, falling back to the routing LLM.

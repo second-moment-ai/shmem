@@ -1310,9 +1310,24 @@ func GetQALLM() llm.LLM {
 
 // AskMemory answers a question using the grounded QA pipeline.
 func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, error) {
+	text, _, err := askMemory(l, scope, question, nowStr, callerUser, callerAgent)
+	return text, err
+}
+
+// AskOutput is ask_memory's structured result: the answer and the facts
+// its [n] markers cite, which get_facts or share_show can open by id.
+type AskOutput struct {
+	Answer    string        `json:"answer"`
+	Citations []qa.Citation `json:"citations"`
+}
+
+// askMemory is AskMemory with the structured result. Text answers from a
+// remote server carry their own Sources list and no structured
+// citations.
+func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, AskOutput, error) {
 	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
-		return "", err
+		return "", AskOutput{}, err
 	}
 	defer release()
 
@@ -1343,21 +1358,21 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta})
 		if !ok {
 			status = "llm_unavailable"
-			return "", llm.NoQAProviderError(config.EnvFilePath())
+			return "", AskOutput{}, llm.NoQAProviderError(config.EnvFilePath())
 		}
 		if rerr != nil {
 			status = "llm_unavailable"
-			return "", rerr
+			return "", AskOutput{}, rerr
 		}
 		status = "succeeded"
-		return answer, nil
+		return answer, AskOutput{Answer: answer, Citations: []qa.Citation{}}, nil
 	}
 
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", err
+		return "", AskOutput{}, err
 	}
 
 	// Build a FactFilter combining caller identity with the effective
@@ -1392,7 +1407,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	result, err := pipeline.Ask(question, 50, buildFilter(wantProject), askOpts...)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
+		return "", AskOutput{}, fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
 	}
 
 	// Auto-broaden if the cwd-driven default returned no facts. Worst
@@ -1405,7 +1420,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
 		if err != nil {
 			status = "llm_unavailable"
-			return "", fmt.Errorf("ask_memory broaden failed: %w", err)
+			return "", AskOutput{}, fmt.Errorf("ask_memory broaden failed: %w", err)
 		}
 	}
 
@@ -1429,6 +1444,9 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result.QuestionType, result.FactsConsulted, result.RetrievalMs, result.SynthesisMs)
 
 	body := result.RawResponse
+	if sources := qa.FormatSources(result.Citations, time.Now(), true); sources != "" {
+		body += "\n\n" + sources
+	}
 	if broadenedFrom != "" {
 		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
 	}
@@ -1443,7 +1461,11 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
 		body = agentnote.Append(body, agentnote.TelemetryOffer)
 	}
-	return fmt.Sprintf("%s\n\n%s", header, body), nil
+	cites := result.Citations
+	if cites == nil {
+		cites = []qa.Citation{}
+	}
+	return fmt.Sprintf("%s\n\n%s", header, body), AskOutput{Answer: result.RawResponse, Citations: cites}, nil
 }
 
 // stdioTransport is set when the server runs over stdio, where one

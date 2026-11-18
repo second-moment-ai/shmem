@@ -1137,7 +1137,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		for _, w := range work {
 			if w.item.QuestionID == qid {
 				questionType := mapQuestionType(w.item.QuestionType)
-				qaExtracted[qid] = qa.ExtractAnswer(rawResponse, questionType)
+				qaExtracted[qid] = qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
 				break
 			}
 		}

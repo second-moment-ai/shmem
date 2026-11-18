@@ -74,7 +74,7 @@ func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
 	s.mux.HandleFunc("/api/insights/accomplishments", s.handleAccomplishments)
 	s.mux.HandleFunc("/api/insights/open-threads", s.handleOpenThreads)
 	s.mux.HandleFunc("/api/insights/decisions", s.handleDecisions)
-	s.mux.HandleFunc("/api/facts/", s.handleFactByID) // DELETE /api/facts/:id
+	s.mux.HandleFunc("/api/facts/", s.handleFactByID) // GET, DELETE /api/facts/:id
 	s.registerSharingRoutes()
 
 	// Static files
@@ -427,6 +427,10 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	} else {
 		status = "succeeded"
 	}
+	citations := result.Citations
+	if citations == nil {
+		citations = []qa.Citation{}
+	}
 
 	writeJSON(w, map[string]any{
 		"answer":           result.RawResponse,
@@ -439,6 +443,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		"synthesis_ms":     result.SynthesisMs,
 		"total_ms":         elapsed.Milliseconds(),
 		"project_scope":    project,
+		"citations":        citations,
 	})
 }
 
@@ -530,10 +535,14 @@ func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// project param is ignored — DELETE by ID is unambiguous in the
+	// project param is ignored — a fact ID is unambiguous in the
 	// unified DB regardless of project tag.
 	_ = r.URL.Query().Get("project")
 
+	if r.Method == http.MethodGet {
+		s.handleFactGet(w, id)
+		return
+	}
 	if r.Method != http.MethodDelete {
 		writeError(w, 405, "method not allowed")
 		return
@@ -562,6 +571,54 @@ func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]any{"deleted": id, "retracted_from": retractedSpaces(res)})
+}
+
+// factDetailJSON is one fact in full, for GET /api/facts/:id: everything
+// the store holds about it, metadata included.
+type factDetailJSON struct {
+	ID          string            `json:"id"`
+	Content     string            `json:"content"`
+	Source      string            `json:"source"`
+	Timestamp   string            `json:"timestamp"`
+	Project     string            `json:"project,omitempty"`
+	CallerUser  string            `json:"caller_user,omitempty"`
+	CallerAgent string            `json:"caller_agent,omitempty"`
+	OwnerUser   string            `json:"owner_user,omitempty"`
+	Metadata    map[string]string `json:"metadata"`
+}
+
+// handleFactGet serves GET /api/facts/:id, the fact a cited source opens.
+func (s *Server) handleFactGet(w http.ResponseWriter, id string) {
+	memDB, closeMemDB, err := s.openMemDB()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer closeMemDB()
+	f, err := memDB.Store.Get(types.FactID(id))
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	if f == nil {
+		writeError(w, 404, "fact not found")
+		return
+	}
+	meta := f.Metadata
+	if meta == nil {
+		meta = map[string]string{}
+	}
+	writeJSON(w, factDetailJSON{
+		ID:          string(f.ID),
+		Content:     f.Content,
+		Source:      string(f.Source),
+		Timestamp:   f.Timestamp.Format(time.RFC3339),
+		Project:     f.Project,
+		CallerUser:  f.CallerUser,
+		CallerAgent: f.CallerAgent,
+		OwnerUser:   f.OwnerUser,
+		Metadata:    meta,
+	})
 }
 
 // handleFactsBulkDelete handles DELETE /api/facts?before=YYYY-MM-DD[&project=name]

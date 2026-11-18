@@ -362,9 +362,24 @@ func FormatContextFor(facts []types.Fact, maxCharsPerFact int, asker []string) s
 // person's name by account ("" when unknown), and labels use it in place of
 // the account.
 func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) string {
+	context, _ := formatContext(facts, maxCharsPerFact, asker, names, false)
+	return context
+}
+
+// FormatContextNumbered is FormatContextNamed with each record numbered —
+// "[3] 15:04 …" in place of "[15:04] …" — so an answer can cite records by
+// number. It returns the facts in the order they are numbered: records[n-1]
+// is record [n]. Numbering follows the rendered order (by date, then
+// session), not the order facts were passed in.
+func FormatContextNumbered(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) (context string, records []types.Fact) {
+	return formatContext(facts, maxCharsPerFact, asker, names, true)
+}
+
+func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, numbered bool) (string, []types.Fact) {
 	if len(facts) == 0 {
-		return ""
+		return "", nil
 	}
+	var records []types.Fact
 	labels, peoplePreamble := people(facts, asker, names)
 
 	dateMap := make(map[string]*[]sessionGroup)
@@ -498,10 +513,15 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 				if labels != nil && fact.Source == types.SourceUser {
 					content = labels.name(sess.person) + ": " + content
 				}
+				stamp := "[" + ts + "]"
+				if numbered {
+					records = append(records, fact)
+					stamp = fmt.Sprintf("[%d] %s", len(records), ts)
+				}
 				if attr := factAttribution(fact, skip); attr != "" {
-					parts = append(parts, fmt.Sprintf("[%s] %s %s", ts, attr, content))
+					parts = append(parts, fmt.Sprintf("%s %s %s", stamp, attr, content))
 				} else {
-					parts = append(parts, fmt.Sprintf("[%s] %s", ts, content))
+					parts = append(parts, fmt.Sprintf("%s %s", stamp, content))
 				}
 			}
 			parts = append(parts, "")
@@ -509,7 +529,7 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 		parts = append(parts, "")
 	}
 
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), records
 }
 
 // assignSession assigns a fact to an existing session of the same person based

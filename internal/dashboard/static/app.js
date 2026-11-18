@@ -438,12 +438,24 @@
         if (data.error) {
           resultDiv.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
         } else {
+          const cites = data.citations || [];
           resultDiv.innerHTML = `
             <div class="answer-box">${renderMarkdown(data.answer)}</div>
+            ${renderSources(cites)}
             <div class="answer-meta">
               ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
+              ${cites.length} cited &middot;
               retrieval ${Math.round(data.retrieval_ms)}ms &middot; synthesis ${Math.round(data.synthesis_ms)}ms
-            </div>`;
+            </div>
+            <div id="fact-detail"></div>`;
+          linkCitations($('.answer-box', resultDiv), cites);
+          resultDiv.onclick = e => {
+            const a = e.target.closest('[data-cite]');
+            if (!a) return;
+            e.preventDefault();
+            const c = cites.find(c => String(c.n) === a.dataset.cite);
+            if (c) openFact(c);
+          };
         }
       } catch (e) {
         resultDiv.innerHTML = `<div class="warning">Request failed: ${esc(e.message)}</div>`;
@@ -849,6 +861,110 @@
       <div class="seg-llm" style="width:${pL}px"></div>
       <div class="seg-tool" style="flex:1"></div>
     </div>`;
+  }
+
+  // --- Citations ---
+
+  // Turn the answer's [n] markers into links to the cited facts. Walks
+  // text nodes so markers inside code spans stay literal.
+  function linkCitations(box, cites) {
+    if (!box || !cites.length) return;
+    const byN = new Map(cites.map(c => [String(c.n), c]));
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, {
+      acceptNode: n => n.parentElement.closest('code') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(node => {
+      const text = node.nodeValue;
+      const re = /\[(\d+)\]/g;
+      let m, last = 0, changed = false;
+      const frag = document.createDocumentFragment();
+      while ((m = re.exec(text))) {
+        const c = byN.get(m[1]);
+        if (!c) continue;
+        // Markers render as superscripts, which sit flush with the word.
+        frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, '')));
+        const a = document.createElement('a');
+        a.href = '#';
+        a.className = 'cite';
+        a.dataset.cite = m[1];
+        a.textContent = m[1];
+        a.title = c.title || '';
+        frag.appendChild(a);
+        last = re.lastIndex;
+        changed = true;
+      }
+      if (!changed) return;
+      frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+
+  function citationDetail(c) {
+    const parts = [];
+    if (c.created) parts.push(new Date(c.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    if (c.project && c.project !== 'default') parts.push(c.project);
+    if (c.from) parts.push('from ' + c.from);
+    else if (c.repo) parts.push(c.repo);
+    return parts.map(esc).join(' &middot; ');
+  }
+
+  function renderSources(cites) {
+    if (!cites.length) return '';
+    const items = cites.map(c => `
+      <li>
+        <a href="#" class="source-link" data-cite="${c.n}">
+          <span class="source-n">${c.n}</span>
+          <span class="source-title">${esc(c.title || c.fact_id)}</span>
+        </a>
+        <span class="source-detail">${citationDetail(c)}</span>
+      </li>`).join('');
+    return `<div class="sources"><div class="sources-label">Sources</div><ol class="source-list">${items}</ol></div>`;
+  }
+
+  // Show a cited fact in full: content, when and where it came from, and
+  // every metadata field.
+  async function openFact(c) {
+    const panel = $('#fact-detail');
+    if (!panel) return;
+    $$('.source-link').forEach(a => a.classList.toggle('active', a.dataset.cite === String(c.n)));
+    panel.innerHTML = '<div class="spinner"></div>';
+    let f;
+    try {
+      f = await api(`/api/facts/${encodeURIComponent(c.fact_id)}`);
+    } catch (e) {
+      f = { error: e.message };
+    }
+    if (f.error) {
+      panel.innerHTML = `<div class="warning">[${c.n}] ${esc(f.error)}</div>`;
+      return;
+    }
+    const meta = Object.keys(f.metadata || {}).sort()
+      .map(k => `<tr><th>${esc(k)}</th><td>${esc(f.metadata[k])}</td></tr>`).join('');
+    const who = f.owner_user || f.caller_user || '';
+    panel.innerHTML = `
+      <div class="fact-detail">
+        <div class="fact-detail-head">
+          <span class="source-n">${c.n}</span>
+          <code class="fact-detail-id">${esc(f.id)}</code>
+          <button class="fact-detail-close" title="Close" aria-label="Close">&times;</button>
+        </div>
+        <div class="fact-meta">
+          <span>${new Date(f.timestamp).toLocaleString()}</span>
+          <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
+          ${f.project ? `<span>${esc(f.project)}</span>` : ''}
+          ${who ? `<span>${esc(who)}</span>` : ''}
+          ${f.caller_agent ? `<span>${esc(f.caller_agent)}</span>` : ''}
+        </div>
+        <div class="fact-content">${esc(f.content)}</div>
+        ${meta ? `<table class="fact-detail-meta">${meta}</table>` : ''}
+      </div>`;
+    $('.fact-detail-close', panel).addEventListener('click', () => {
+      panel.innerHTML = '';
+      $$('.source-link').forEach(a => a.classList.remove('active'));
+    });
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   // --- Markdown-lite renderer ---

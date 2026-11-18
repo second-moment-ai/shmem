@@ -139,11 +139,26 @@ shmem ask "What auth approach did we choose?"
 Needs an LLM (see `shmem install`). With none configured locally, `ask` answers through the default remote's QA when one is configured (honoring `--project` and `--meta`; `--mine`, `--shared` and `--private` need a local LLM), and otherwise fails with a note on how to add one.
 
 ```
-[temporal | 8 facts | 0.6s]
+On February 12 you chose JWT over sessions, because the API needed to be
+stateless [1].
 
-On February 12, you chose JWT over sessions because the API
-needed to be stateless.
+Sources
+  [1] Auth decision: JWT over sessions, API must stay stateless
+      Feb 12 14:10 · api · github.com/acme/api
+      8f2c1a3b…
 ```
+
+### Sources
+
+The answer cites the facts it relies on with inline markers like `[1]` or `[2][3]`, numbered in order of first appearance, and the Sources block after it lists each one:
+
+- a short title: the fact's `title` metadata, else its first line, truncated;
+- when it was written, its project, and the repository it was captured in — or `from <name>` for a fact a teammate shared with you;
+- the first characters of its fact id.
+
+Parts a fact doesn't have are left out. No Sources block is printed when the answer cites nothing, as when it comes from general knowledge. `--json` prints the answer, question type, fact count and a `citations` array (`n`, `fact_id`, `title`, `created`, `project`, `repo`, `from`) instead. An answer from a remote server's QA prints as the server returns it.
+
+The dashboard's Ask page (`shmem dashboard`) shows the same answer with each marker as a link and a Sources list under it; clicking either opens the fact in full — content, time, source, project, author, and all of its metadata.
 
 ### Default scope
 
@@ -166,6 +181,7 @@ Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=AL
 | `--mine` | Restrict to facts the calling user authored (uses `SHMEM_CALLER_USER`) | `false` |
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
 | `--meta KEY=VALUE` | Only consider facts whose metadata matches, e.g. `stamp_repo=github.com/acme/billing` (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
+| `--json` | Print the answer and its citations as JSON | `false` |
 
 Requires an LLM provider for answer synthesis. Set `SHMEM_PROVIDER` (covers both roles), or `SHMEM_QA_PROVIDER` for synthesis alone.
 

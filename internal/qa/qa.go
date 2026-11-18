@@ -126,7 +126,11 @@ type Result struct {
 	// can log per-fact retrieval telemetry without having to re-run the
 	// recall. Order matches the order facts were inserted into the
 	// prompt (relevance-ordered from Recall).
-	FactIDs     []string
+	FactIDs []string
+	// Citations lists the facts the answer cites, numbered as the
+	// answer's [n] markers number them (1..n, in order of first
+	// appearance). A subset of FactIDs; empty when nothing was cited.
+	Citations   []Citation
 	RetrievalMs float64
 	SynthesisMs float64
 	// Truncated reports that synthesis stopped at the QA LLM's
@@ -501,13 +505,13 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 	}
 
-	// Format context
-	context := FormatContextNamed(recallResult.Facts, 0, asker, names)
+	// Format context, numbering the records so the answer can cite them.
+	context, records := FormatContextNumbered(recallResult.Facts, 0, asker, names)
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
-	prompt := BuildPrompt(question, context, questionType, today, false)
+	prompt := BuildCitedPrompt(question, context, questionType, today, false)
 
 	t1 := time.Now()
 	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
@@ -531,7 +535,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}, fmt.Errorf("synthesis: %w", err)
 	}
 
-	// Extract answer
+	// Renumber the citation markers 1..n by first appearance, dropping
+	// any that name no record, then extract the answer from the result.
+	rawResponse, cited := resolveCitations(rawResponse, records)
 	answer := ExtractAnswer(rawResponse, questionType)
 	if note := completion.TruncationNote(); note != "" {
 		answer += note
@@ -545,6 +551,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		QuestionType:   questionType,
 		FactsConsulted: len(recallResult.Facts),
 		FactIDs:        factIDs,
+		Citations:      buildCitations(cited, askerSet(asker), names),
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
 		FactsDropped:   factsDropped,
@@ -587,6 +594,17 @@ func fitContextBudget(question string, facts []types.Fact, budget int) (kept []t
 		budgetUsed += cost
 	}
 	return kept, excerpted
+}
+
+// askerSet is the asker's identities as a set.
+func askerSet(asker []string) map[string]bool {
+	set := make(map[string]bool, len(asker))
+	for _, a := range asker {
+		if a != "" {
+			set[a] = true
+		}
+	}
+	return set
 }
 
 // keepFacts returns the facts for which keep is true, in order.
