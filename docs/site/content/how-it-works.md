@@ -51,7 +51,15 @@ Each captured fact records where it was captured, in metadata keys prefixed `sta
 Git state is read from the repository's `.git` files, not by running `git`, so stamping never slows a hook. Other write paths stamp only what they can vouch for:
 
 - `shmem add --batch` stamps `stamp_host` and `stamp_cloud`, plus `stamp_project_source` for records that don't name a project. A batch is often a bulk or historical load, so the checkout it runs in says nothing about its records; repo, branch and dir come only from the records' own metadata, which always wins.
-- A local stdio MCP server stamps `stamp_host`, `stamp_cloud` and, when the call names no project, `stamp_project_source`. Its own working directory is wherever its client started it, so it is never used. Under Claude Code, which passes stdio servers the session's root as `CLAUDE_PROJECT_DIR`, it also stamps that root's `stamp_repo` and the `stamp_branch` checked out at the time of the call (or `stamp_dir` when the root isn't a repository).
+- A local stdio MCP server stamps `stamp_host`, `stamp_cloud` and, when the call names no project, `stamp_project_source`. For the agents known to say where their session is rooted, it also stamps that root's `stamp_repo` and the `stamp_branch` checked out at the time of the call (or `stamp_dir` when the root isn't a repository), and the agent's `session_id`:
+
+  | Agent | Session root | `session_id` |
+  |-------|--------------|--------------|
+  | Claude Code | `CLAUDE_PROJECT_DIR` | `CLAUDE_CODE_SESSION_ID` (the id when the server started) |
+  | Codex | the server's working directory (the session's `-C` directory) | sent with each tool call |
+  | Gemini CLI | the server's working directory (where Gemini was started) | — |
+
+  Other clients get neither: their server's working directory says nothing reliable about where the agent works. A `session_id` the call already carries is kept.
 - A remote MCP server stamps only `stamp_app_project`.
 
 Stamps are ordinary metadata, so a [metadata filter](../mcp-server/#metadata-filters) narrows a read to them: `shmem ask "why did we cap retries?" --meta stamp_repo=github.com/acme/billing`.

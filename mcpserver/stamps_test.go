@@ -124,7 +124,7 @@ func TestWriteStamps(t *testing.T) {
 	t.Cleanup(func() { stdioTransport.Store(prev) })
 
 	stdioTransport.Store(false)
-	got := writeStamps(map[string]string{"kind": "note"}, " Q3 planning ", "")
+	got := writeStamps(mcpClient{}, map[string]string{"kind": "note"}, " Q3 planning ", "")
 	if got[types.StampAppProject] != "Q3 planning" || got["kind"] != "note" {
 		t.Errorf("hosted: %v", got)
 	}
@@ -133,10 +133,10 @@ func TestWriteStamps(t *testing.T) {
 			t.Errorf("hosted write stamped %s; an HTTP server knows nothing about the agent's machine", k)
 		}
 	}
-	if got := writeStamps(nil, "", ""); got != nil {
+	if got := writeStamps(mcpClient{}, nil, "", ""); got != nil {
 		t.Errorf("nothing to stamp: got %v", got)
 	}
-	replay := writeStamps(map[string]string{types.StampAppProject: "from capture"}, "other", "")
+	replay := writeStamps(mcpClient{}, map[string]string{types.StampAppProject: "from capture"}, "other", "")
 	if replay[types.StampAppProject] != "from capture" {
 		t.Errorf("client-sent stamp overwritten: %v", replay)
 	}
@@ -144,7 +144,7 @@ func TestWriteStamps(t *testing.T) {
 	isolateProjectEnv(t)
 	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	stdioTransport.Store(true)
-	local := writeStamps(map[string]string{types.StampHost: "laptop"}, "", "")
+	local := writeStamps(mcpClient{}, map[string]string{types.StampHost: "laptop"}, "", "")
 	if local[types.StampHost] != "laptop" {
 		t.Errorf("stdio overwrote the client's stamp_host: %v", local)
 	}
@@ -154,7 +154,7 @@ func TestWriteStamps(t *testing.T) {
 	if _, ok := local[types.StampDir]; ok {
 		t.Error("a stdio server's cwd is not the agent's; stamp_dir must be left off")
 	}
-	if named := writeStamps(nil, "", "billing"); named[types.StampProjectSource] != "" {
+	if named := writeStamps(mcpClient{}, nil, "", "billing"); named[types.StampProjectSource] != "" {
 		t.Errorf("a named project has no resolution source to stamp: %v", named)
 	}
 }
@@ -260,8 +260,10 @@ func TestWriteStampsClaudeProjectDir(t *testing.T) {
 	write("config", "[remote \"origin\"]\n\turl = git@github.com:acme/billing.git\n")
 	write("HEAD", "ref: refs/heads/main\n")
 	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	claude := mcpClient{name: clientClaudeCode}
 
-	got := writeStamps(nil, "", "")
+	got := writeStamps(claude, nil, "", "")
 	if got[types.StampRepo] != "github.com/acme/billing" || got[types.StampBranch] != "main" {
 		t.Fatalf("stamps = %v", got)
 	}
@@ -270,20 +272,86 @@ func TestWriteStampsClaudeProjectDir(t *testing.T) {
 	}
 
 	write("HEAD", "ref: refs/heads/topic\n")
-	if got := writeStamps(nil, "", ""); got[types.StampBranch] != "topic" {
+	if got := writeStamps(claude, nil, "", ""); got[types.StampBranch] != "topic" {
 		t.Errorf("branch should be read per call, got %q", got[types.StampBranch])
 	}
 
 	plain := t.TempDir()
 	t.Setenv("CLAUDE_PROJECT_DIR", plain)
-	got = writeStamps(nil, "", "")
+	got = writeStamps(claude, nil, "", "")
 	if _, ok := got[types.StampRepo]; ok || got[types.StampDir] == "" {
 		t.Errorf("outside a repo the root is stamp_dir: %v", got)
 	}
 
 	stdioTransport.Store(false)
 	t.Setenv("CLAUDE_PROJECT_DIR", repo)
-	if got := writeStamps(nil, "", ""); len(got) != 0 {
+	if got := writeStamps(claude, nil, "", ""); len(got) != 0 {
 		t.Errorf("an HTTP server must not stamp from its own env: %v", got)
+	}
+}
+
+// The workspace root and session id come from what each known client
+// provides; an unknown client gets neither, whatever the environment says.
+func TestWriteStampsPerClient(t *testing.T) {
+	prev := stdioTransport.Load()
+	t.Cleanup(func() { stdioTransport.Store(prev) })
+	isolateProjectEnv(t)
+	stdioTransport.Store(true)
+
+	repo := t.TempDir()
+	for name, content := range map[string]string{
+		"config": "[remote \"origin\"]\n\turl = https://github.com/acme/billing.git\n",
+		"HEAD":   "ref: refs/heads/main\n",
+	} {
+		p := filepath.Join(repo, ".git", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "claude-sess")
+	t.Chdir(repo)
+
+	// Claude Code: root from CLAUDE_PROJECT_DIR, session id from env.
+	got := writeStamps(mcpClient{name: clientClaudeCode}, nil, "", "")
+	if got[types.StampRepo] != "github.com/acme/billing" || got["session_id"] != "claude-sess" {
+		t.Errorf("claude-code: %v", got)
+	}
+	// A session id the call carries wins.
+	if got := writeStamps(mcpClient{name: clientClaudeCode}, map[string]string{"session_id": "mine"}, "", ""); got["session_id"] != "mine" {
+		t.Errorf("call's session_id overwritten: %v", got)
+	}
+
+	// Codex: root is the server's cwd, session id from the call's _meta.
+	codex := mcpClient{name: clientCodex, meta: map[string]any{
+		"x-codex-turn-metadata": map[string]any{"session_id": "codex-sess"},
+	}}
+	got = writeStamps(codex, nil, "", "")
+	if got[types.StampRepo] != "github.com/acme/billing" || got[types.StampBranch] != "main" || got["session_id"] != "codex-sess" {
+		t.Errorf("codex: %v", got)
+	}
+	if got := writeStamps(mcpClient{name: clientCodex, meta: map[string]any{"sessionId": "top-level"}}, nil, "", ""); got["session_id"] != "top-level" {
+		t.Errorf("codex top-level sessionId: %v", got)
+	}
+
+	// Gemini CLI: root is the server's cwd; it gives no session id.
+	got = writeStamps(mcpClient{name: clientGemini}, nil, "", "")
+	if got[types.StampRepo] != "github.com/acme/billing" {
+		t.Errorf("gemini: %v", got)
+	}
+	if _, ok := got["session_id"]; ok {
+		t.Errorf("gemini gives no session id, and Claude's env must not stand in: %v", got)
+	}
+
+	// Unknown client: no root, no session id, even with Claude's variables
+	// in the environment and a repo as cwd.
+	got = writeStamps(mcpClient{name: "some-editor"}, nil, "", "")
+	for _, k := range []string{types.StampRepo, types.StampBranch, types.StampDir, "session_id"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("unknown client stamped %s: %v", k, got)
+		}
 	}
 }

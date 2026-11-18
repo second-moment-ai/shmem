@@ -41,7 +41,7 @@ func sessionDigestBatch(input SessionDigestInput) []BatchAddFact {
 		out = append(out, BatchAddFact{
 			Content:  content,
 			Source:   "llm",
-			Metadata: writeStamps(map[string]string{"capture": "session_digest"}, input.AppProject, ""),
+			Metadata: writeStamps(mcpClient{}, map[string]string{"capture": "session_digest"}, input.AppProject, ""),
 		})
 	}
 	return out

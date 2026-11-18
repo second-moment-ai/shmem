@@ -86,7 +86,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 					ts = parsed
 				}
 			}
-			result, err := AddMemoryFull(l, scope, input.Content, source, identity, writeStamps(input.Metadata, input.AppProject, input.Project), input.ID, input.DedupKey, ts)
+			result, err := AddMemoryFull(l, scope, input.Content, source, identity, writeStamps(clientOf(request), input.Metadata, input.AppProject, input.Project), input.ID, input.DedupKey, ts)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -201,8 +201,9 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
 			}
+			client := clientOf(request)
 			for i := range input.Facts {
-				input.Facts[i].Metadata = writeStamps(input.Facts[i].Metadata, "", input.Facts[i].Project)
+				input.Facts[i].Metadata = writeStamps(client, input.Facts[i].Metadata, "", input.Facts[i].Project)
 			}
 			out, err := AddMemoryBatch(l, scope, input.Facts, callerFromRequest(request))
 			if err != nil {
