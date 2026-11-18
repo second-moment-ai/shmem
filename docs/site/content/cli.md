@@ -214,7 +214,7 @@ shmem add -s llm "Suggested using connection pooling for the DB layer"
 | `-t, --tree` | Path to MemoryDB directory | Active project |
 | `-s, --source` | Source type (`user`, `llm`, `tool`) | `user` |
 
-Caller identity is stamped from `SHMEM_CALLER_USER` and an agent label: `SHMEM_CALLER_AGENT` if set, otherwise the agent running the command (`claude-code` under Claude Code, `codex-cli` under Codex), otherwise `cli`.
+Caller identity is stamped from `SHMEM_CALLER_USER` and an agent label: `SHMEM_CALLER_AGENT` if set, otherwise the agent running the command (`claude-code` under Claude Code, `codex-cli` under Codex, `gemini-cli` under Gemini CLI, `pi` under Pi), otherwise `cli`.
 
 ## shmem whoami
 

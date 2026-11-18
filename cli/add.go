@@ -62,7 +62,7 @@ in a single transaction. Each line is an object with these fields:
 
 source/timestamp/metadata are optional. The --source flag and SHMEM_CALLER_USER
 provide defaults; the agent label is SHMEM_CALLER_AGENT if set, otherwise the
-agent running the command (Claude Code, Codex) or "cli". This is roughly
+agent running the command (Claude Code, Codex, Gemini CLI, Pi) or "cli". This is roughly
 1000x faster than many serial 'shmem add' calls — the per-process overhead is paid once.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if batch {
