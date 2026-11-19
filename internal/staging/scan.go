@@ -187,7 +187,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	pending, _ := ib.List(StatusStaged)
 	coverage := coverageTitles(pending, activeShares)
 
-	noms, err := Evaluate(l, facts, rules, cfg.Never, coverage)
+	noms, err := Evaluate(l, facts, rules, evaluatorNever(cfg, rules), coverage)
 	if err != nil {
 		return res, err
 	}
@@ -472,8 +472,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			continue
 		}
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
-		if len(merged) == len(it.SourceIDs) {
-			// Fully contained: nothing new to persist.
+		if len(merged) == len(it.SourceIDs) && (it.DistilledID != "" || nom.Form == FormRaw) {
+			// Fully contained: nothing new to persist. (A raw item that
+			// a redact or narrate nomination falls inside is minted
+			// below, so it doesn't ship raw.)
 			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.DistilledID != "", Target: it.Target}, nil
 		}
 
@@ -488,10 +490,16 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			if mintTarget == "" {
 				mintTarget = cfg.DefaultTarget()
 			}
-			// The pending item's form isn't stored; a minted one is
-			// tried as a redaction first, which falls back to narration.
+			// The pending item's form and hide list aren't stored, so a
+			// minted one is narrated again: the strictest form, which
+			// keeps whatever made it minted out. A raw item takes the
+			// new nomination's form, or is trimmed when the union is
+			// over the raw cap.
 			form := nom.Form
-			if form == FormRaw {
+			switch {
+			case it.DistilledID != "":
+				form = FormNarrate
+			case form == FormRaw:
 				form = FormRedact
 			}
 			named := nom
@@ -546,7 +554,10 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 			b.WriteString(strings.TrimSpace(f.Content))
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
-		if redacted, rerr := distill.Redact(l, b.String(), hide, maxRawChars); rerr == nil {
+		// The heading is part of what's redacted; an answer that lost
+		// it is refused, since falling back to the scan's title could
+		// restore what the redaction hid.
+		if redacted, rerr := distill.Redact(l, b.String(), hide, maxRawChars); rerr == nil && strings.HasPrefix(redacted, "# ") {
 			title, body := splitMinted(redacted, nom.Title)
 			minted, merr := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
 			if merr != nil {
@@ -562,6 +573,24 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 	}
 	minted, err := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
 	return string(minted), title, FormNarrate, err
+}
+
+// evaluatorNever is the never rules the evaluator judges forms by: the
+// global ones, then each aimed target's own, marked with the target.
+func evaluatorNever(cfg RulesConfig, rules []Rule) []Rule {
+	out := append([]Rule{}, cfg.Never...)
+	seen := map[string]bool{}
+	for _, r := range rules {
+		if r.Target == "" || seen[r.Target] {
+			continue
+		}
+		seen[r.Target] = true
+		for _, n := range expandedNever(cfg, r.Target)[len(cfg.Never):] {
+			n.Target = r.Target
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // spanChars is the length of a span's text as it would ship raw. A

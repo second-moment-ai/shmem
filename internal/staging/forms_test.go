@@ -358,3 +358,113 @@ func TestScanNarratesSpanOverRawCapWhenTrimFails(t *testing.T) {
 		t.Errorf("calls = %q, want a redaction then a narration", got)
 	}
 }
+
+func TestNormalizeFormHideList(t *testing.T) {
+	for _, tc := range []struct{ out, want string }{
+		{`[{"title":"t","fact_indices":[0],"redact":["the client"]}]`, FormRedact},
+		{`[{"title":"t","fact_indices":[0],"form":"raw","redact":["the client"]}]`, FormRedact},
+		{`[{"title":"t","fact_indices":[0],"form":"narrate","redact":["the client"]}]`, FormNarrate},
+		{`[{"title":"t","fact_indices":[0],"distill":true,"redact":["x"]}]`, FormNarrate},
+		{`[{"title":"t","fact_indices":[0],"form":"raw","redact":""}]`, FormRaw},
+		{`[{"title":"t","fact_indices":[0],"form":"raw","redact":null}]`, FormRaw},
+		{`[{"title":"t","fact_indices":[0],"form":"redact","redact":"the client"}]`, FormRedact},
+	} {
+		noms, err := parseNominations(tc.out)
+		if err != nil || len(noms) != 1 || noms[0].Form != tc.want {
+			t.Errorf("parseNominations(%s) = %+v, %v; want form %q", tc.out, noms, err, tc.want)
+		}
+	}
+}
+
+// The evaluator sees each aimed target's own never rules, marked with
+// the target, so it can choose redact or narrate for them.
+func TestEvaluatorSeesTargetNeverRules(t *testing.T) {
+	root := t.TempDir()
+	writeRules(t, root, `rules:
+  - title: wins
+    criteria: deals closed
+    target: team-notes
+never:
+  - title: secrets
+    criteria: credentials
+projects:
+  - project: team-notes
+    never:
+      - title: clients
+        criteria: client names
+`)
+	cfg, err := LoadRulesConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := cfg.aimedRulesFor("")
+	var p string
+	l := promptLLM{out: "[]", prompt: &p}
+	if _, err := Evaluate(l, testFacts(2), rules, evaluatorNever(cfg, rules), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p, "- secrets: credentials\n") || !strings.Contains(p, "- clients: client names (target: team-notes)") {
+		t.Errorf("evaluator prompt lacks the global or the target's never rules:\n%s", p)
+	}
+}
+
+// A redaction that loses the heading is refused: the scan's own title
+// could restore what the redaction hid.
+func TestScanRedactionThatDropsTheHeadingNarrates(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+
+	l := newFormLLM(redactNom, func(s string) string {
+		return strings.Replace(hideAcme(s), "# Pilot closed", "[redacted]", 1)
+	})
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 2 || got[1] != "narrate" {
+		t.Errorf("calls = %q, want the redaction refused and a narration", got)
+	}
+}
+
+// A redact nomination that falls inside a raw pending item mints it.
+func TestScanContainedRedactMintsRawPending(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", "Pilot plan drafted.", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+
+	raw := newFormLLM(`[{"title": "Pilot plan", "summary": "s", "rule": "wins", "fact_indices": [0, 1, 2], "form": "raw"}]`, hideAcme)
+	if _, err := Scan(root, dbPath, raw, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Scan(root, dbPath, newFormLLM(redactNom, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].DistilledID == "" {
+		t.Fatalf("the raw item should now ship a minted fact: %+v", pending)
+	}
+	if c := getFact(t, dbPath, pending[0].DistilledID).Content; strings.Contains(c, "Acme") {
+		t.Errorf("minted fact still names the client: %q", c)
+	}
+}
+
+// A minted pending item widened by a raw nomination is narrated again,
+// never re-minted as a near-verbatim redaction.
+func TestScanMergeIntoMintedPendingNarrates(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.", "Invoice sent.")
+	writeRules(t, root, clientRules)
+
+	if _, err := Scan(root, dbPath, newFormLLM(redactNom, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l := newFormLLM(`[{"title": "Invoice", "summary": "s", "rule": "wins", "fact_indices": [1, 2], "form": "raw"}]`, hideAcme)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "narrate" {
+		t.Errorf("calls = %q, want one narration over the union", got)
+	}
+}

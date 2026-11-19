@@ -57,7 +57,7 @@ type Nomination struct {
 	// happened). Normalized by parseNominations; never empty after it.
 	Form string `json:"form"`
 	// Redact names what a FormRedact nomination must hide.
-	Redact []string `json:"redact,omitempty"`
+	Redact hideList `json:"redact,omitempty"`
 	// LegacyDistill is the boolean an evaluator answering in the older
 	// shape sends instead of Form: true means FormNarrate.
 	LegacyDistill bool `json:"distill"`
@@ -94,9 +94,13 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 	}
 	neverBlock := ""
 	if len(never) > 0 {
-		neverBlock = "\nNEVER share (skip the moment, or set form to \"redact\" or \"narrate\" so this content is left out):\n"
+		neverBlock = "\nNEVER share (skip the moment, or set form to \"redact\" or \"narrate\" so this content is left out; an item marked \"(target: …)\" protects only that target):\n"
 		for _, r := range never {
-			neverBlock += fmt.Sprintf("- %s: %s\n", r.Title, r.Criteria)
+			aim := ""
+			if r.Target != "" {
+				aim = " (target: " + r.Target + ")"
+			}
+			neverBlock += fmt.Sprintf("- %s: %s%s\n", r.Title, strings.TrimSpace(r.Criteria), aim)
 		}
 	}
 	coverageBlock := ""
@@ -227,4 +231,23 @@ func (n *Nomination) normalizeForm() {
 	default:
 		n.Form = FormNarrate
 	}
+	// Parts named to hide never ship raw.
+	if n.Form == FormRaw && len(n.Redact) > 0 {
+		n.Form = FormRedact
+	}
+}
+
+// hideList is a nomination's "redact" list. A value that isn't a list
+// of strings (a bare string, null, a number) decodes as empty rather
+// than failing the whole answer: the target's never rules still apply.
+type hideList []string
+
+func (h *hideList) UnmarshalJSON(b []byte) error {
+	var list []string
+	if json.Unmarshal(b, &list) == nil {
+		*h = list
+	} else {
+		*h = nil
+	}
+	return nil
 }
