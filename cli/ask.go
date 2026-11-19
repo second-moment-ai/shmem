@@ -152,6 +152,14 @@ otherwise fails with setup instructions.`,
 			// the first ask, and it should say how to make answers work.
 			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
 				status = "no_facts"
+				if jsonOut {
+					// --json always prints a document; the hints below
+					// stay on stderr.
+					zero := 0
+					if err := writeAskJSON(os.Stdout, askJSON{Answer: "No memories found.", FactsConsulted: &zero}); err != nil {
+						return err
+					}
+				}
 				fmt.Fprintln(os.Stderr, "No memories found.")
 				printLegacyMigrationHint(os.Stderr, stats.FactCount)
 				if !qaAvailable && !remotedb.HasDefaultRemote() {

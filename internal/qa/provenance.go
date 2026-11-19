@@ -34,13 +34,20 @@ func newOwnership(asker []string, trustOwner bool) ownership {
 // sweep, per the store.ViaKey marker, which is local trust state a fact
 // can't spoof — is foreign unless the asker owns it. On a server, so is any
 // fact whose owner isn't the asker: a teammate's fact shared into the
-// asker's project gains a membership there, not a replica marker. Own-root
-// pulls and local writes are the asker's.
+// asker's project gains a membership there, not a replica marker. An
+// own-root pull brings both the asker's facts from their other machines
+// and teammates' facts shared into the asker's root, so a pulled fact is
+// foreign when it belongs to someone the asker isn't; with no asker
+// known there is nothing to compare, and it counts as the asker's. Local
+// writes are the asker's.
 func (o ownership) foreign(f types.Fact) bool {
 	switch f.Metadata[store.ViaKey] {
 	case store.ViaWire, store.ViaSweep:
 		p := f.Person()
 		return p == "" || !o.isAsker[p]
+	case store.ViaPull:
+		p := f.Person()
+		return len(o.isAsker) > 0 && p != "" && !o.isAsker[p]
 	}
 	return o.trustOwner && f.OwnerUser != "" && !o.isAsker[f.OwnerUser]
 }
