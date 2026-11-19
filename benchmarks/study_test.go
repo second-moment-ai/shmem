@@ -369,6 +369,15 @@ func requireAnswers(t *testing.T, name string, results []StudyQuestionResult) {
 // --- Main study test ---
 
 func TestLongMemEvalStudy(t *testing.T) {
+	// A study arm costs real money, so prove the embedder the arm claims is
+	// the one it will use before spending it. shmem degrades to keyword-only
+	// when the embedder cannot load, which would bill a full run for the
+	// keyword arm under another name.
+	requireWorkingEmbedder(t)
+	if os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") == "1" {
+		t.Logf("Retrieval budget: per question type %v", typeBudgets)
+	}
+
 	// Load config
 	configPath := os.Getenv("STUDY_CONFIG")
 	if configPath == "" {
