@@ -36,3 +36,27 @@ func TestWrittenPromptCarriesInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestStripAntiRefusal(t *testing.T) {
+	on := &Experiment{NoAntiRefusal: true}
+	var off *Experiment
+	for _, qt := range []QuestionType{QuestionDefault, QuestionKnowledgeUpdate, QuestionTemporal, QuestionAggregative, QuestionPreference} {
+		full := BuildPrompt("How many plants do I own?", "ctx-records", qt, "2024/01/02", false)
+		if !strings.Contains(full, antiRefusalClause) {
+			t.Fatalf("%s: production prompt lacks the clause", qt)
+		}
+		if got := off.stripAntiRefusal(full); got != full {
+			t.Errorf("%s: nil experiment changed the prompt", qt)
+		}
+		got := on.stripAntiRefusal(full)
+		if strings.Contains(got, "Not enough information") || strings.Contains(got, "unsupported premise") {
+			t.Errorf("%s: clause text remains", qt)
+		}
+		if len(full)-len(got) < len(antiRefusalClause) || len(full)-len(got) > len(antiRefusalClause)+1 {
+			t.Errorf("%s: removed %d bytes, clause is %d", qt, len(full)-len(got), len(antiRefusalClause))
+		}
+		if !strings.Contains(got, "ctx-records") || !strings.Contains(got, "How many plants do I own?") {
+			t.Errorf("%s: context or question lost", qt)
+		}
+	}
+}

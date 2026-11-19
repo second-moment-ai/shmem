@@ -76,6 +76,10 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		// Production retrieval and prompts; the default answer extraction
 		// returns the whole reply instead of one line.
 		return &qa.Experiment{Extract: qa.ExtractFullDefault}, nil
+	case "no-anti-refusal":
+		// As extract-full-default, with the anti-refusal clause removed
+		// from the reader prompt.
+		return &qa.Experiment{Extract: qa.ExtractFullDefault, NoAntiRefusal: true}, nil
 	case "model-prompt":
 		// The reader model writes its own instructions; no extraction.
 		return &qa.Experiment{PromptWriter: qa.PromptWriterReader, Extract: qa.ExtractOff}, nil
@@ -84,7 +88,7 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		// answer extraction keep the production question type.
 		return &qa.Experiment{RegexSet: "reduced", KeepPrompts: true}, nil
 	}
-	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default or model-prompt", retrievalArmEnv, name)
+	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal or model-prompt", retrievalArmEnv, name)
 }
 
 // retrievalArm reads the arm from the environment. The older

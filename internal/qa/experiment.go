@@ -107,6 +107,22 @@ type Experiment struct {
 	// prompt carries them. An empty or failed first call falls back to
 	// the production prompt.
 	PromptWriter string `json:"prompt_writer,omitempty"`
+
+	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
+	// reader prompt. Nothing else in the prompt changes.
+	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`
+}
+
+// stripAntiRefusal returns the reader prompt without antiRefusalClause
+// under NoAntiRefusal, and the prompt unchanged otherwise.
+func (e *Experiment) stripAntiRefusal(prompt string) string {
+	if e == nil || !e.NoAntiRefusal {
+		return prompt
+	}
+	if strings.Contains(prompt, antiRefusalClause+"\n") {
+		return strings.Replace(prompt, antiRefusalClause+"\n", "", 1)
+	}
+	return strings.Replace(prompt, antiRefusalClause, "", 1)
 }
 
 // Extract values. ExtractFullDefault changes only the default rule, which
