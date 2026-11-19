@@ -210,10 +210,11 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			if err := projects.ValidateProjectName(input.To); err != nil {
 				return nil, nil, err
 			}
-			memDB, path, err := cachedDB(llm.NewMockLLM(), scope)
+			memDB, path, release, err := cachedDB(llm.NewMockLLM(), scope)
 			if err != nil {
 				return nil, nil, fmt.Errorf("open db: %w", err)
 			}
+			defer release()
 			defer markCacheDirty(path)
 			rows, err := memDB.RenameProject(input.From, input.To)
 			if err != nil {
@@ -256,10 +257,11 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("requires authenticated access")
 			}
-			memDB, _, err := cachedDB(llm.NewMockLLM(), scope)
+			memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
 			if err != nil {
 				return nil, nil, fmt.Errorf("open db: %w", err)
 			}
+			defer release()
 			counts, err := memDB.Store.FactCountsByProject()
 			if err != nil {
 				return nil, nil, fmt.Errorf("count facts: %w", err)
@@ -317,10 +319,11 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 	}
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(llm.NewMockLLM(), scope)
+		memDB, path, release, err := cachedDB(llm.NewMockLLM(), scope)
 		if err != nil {
 			return fmt.Errorf("open db: %w", err)
 		}
+		defer release()
 		defer markCacheDirty(path)
 		inProject, err := memDB.Store.FactIDsInProjects([]string{name})
 		if err != nil {

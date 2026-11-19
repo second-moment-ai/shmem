@@ -76,10 +76,11 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 	}
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		// A cross-user caller may only attribute a pushed fact to
@@ -222,10 +223,11 @@ func RemoveMembershipSrv(l llm.LLM, scope RequestScope, factID, project string) 
 	}
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		removed, err := memDB.Store.RemoveMembership(types.FactID(factID), project)
@@ -276,10 +278,11 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 	if limit > 5000 {
 		limit = 5000
 	}
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 	// Request exactly `limit` and keep the store's full page: it
 	// tie-extends past the limit to include every row sharing the
 	// boundary timestamp, so re-truncating here (rows[:limit]) would
@@ -324,10 +327,11 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 	if len(factIDs) > 1000 {
 		return out, fmt.Errorf("too many fact IDs (%d; max 1000)", len(factIDs))
 	}
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 
 	var fence map[types.FactID]bool
 	if scope.CrossUser {

@@ -80,28 +80,28 @@ func ResetCacheForTests() {
 	globalCacheRegistry.closeAll()
 }
 
-// cachedDB returns a *db.MemoryDB borrowed from the process-level
-// cache. The returned DB MUST NOT be Closed by the caller — the
-// cache owns its lifecycle. This is the supported entry point for
-// every read-path handler.
+// cachedDB borrows a *db.MemoryDB from the process-level cache. The
+// caller must not Close it; it must call release when done, typically
+// with defer, so a concurrent reload can close the handle it replaced.
+// This is the supported entry point for every read-path handler.
 //
 // After a write through the returned DB, callers must mark the cache
 // dirty (markCacheDirty) so the next Get reloads. Writes done through
 // the dedicated cacheDoWrite helper handle that bookkeeping.
-func cachedDB(l llm.LLM, scope RequestScope) (*db.MemoryDB, string, error) {
-	path, err := GetDBPathScoped(scope)
+func cachedDB(l llm.LLM, scope RequestScope) (d *db.MemoryDB, path string, release func(), err error) {
+	path, err = GetDBPathScoped(scope)
 	if err != nil {
-		return nil, "", err
+		return nil, "", func() {}, err
 	}
 	c, err := globalCacheRegistry.get(path, l)
 	if err != nil {
-		return nil, "", err
+		return nil, "", func() {}, err
 	}
-	d, err := c.Get()
+	d, release, err = c.Get()
 	if err != nil {
-		return nil, "", err
+		return nil, "", release, err
 	}
-	return d, path, nil
+	return d, path, release, nil
 }
 
 // markCacheDirty marks the cache entry for the given resolved DB

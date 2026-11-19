@@ -117,9 +117,9 @@ func (s *Server) resolveProject(explicit string) string {
 // PRAGMA data_version).
 func (s *Server) openMemDB() (*db.MemoryDB, func(), error) {
 	if s.dbCache != nil {
-		d, err := s.dbCache.Get()
+		d, release, err := s.dbCache.Get()
 		if err == nil {
-			return d, func() {}, nil
+			return d, release, nil
 		}
 		// Cache load failed — fall through to uncached.
 	}
