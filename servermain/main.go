@@ -136,6 +136,7 @@ func Main(o Options) {
 			defer close(tickerDone)
 			mcpserver.RunSyncTicker(syncCtx, 0)
 		}()
+		go mcpserver.RunSharedWatch(syncCtx)
 		var stopOnce sync.Once
 		stopBackground := func() {
 			stopOnce.Do(func() {

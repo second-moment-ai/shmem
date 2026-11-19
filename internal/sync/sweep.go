@@ -79,6 +79,23 @@ func (s *SyncedMemoryDB) SweepSharedProjects(ctx context.Context) {
 	s.sweepSharedProjects(ctx)
 }
 
+// SweepSharedProjectsNow is SweepSharedProjects without the debounce,
+// waiting for the sync lock: something was just shared (EXPERIMENTAL).
+func (s *SyncedMemoryDB) SweepSharedProjectsNow(ctx context.Context) {
+	if s.remote == nil {
+		return
+	}
+	release, err := s.acquireSyncLock(ctx, true)
+	if err != nil {
+		return
+	}
+	defer release()
+	s.mu.Lock()
+	s.state.LastSharedSweep = time.Time{}
+	s.mu.Unlock()
+	s.sweepSharedProjects(ctx)
+}
+
 // sweepSharedProjects is SweepSharedProjects for a caller already
 // holding the sync lock.
 func (s *SyncedMemoryDB) sweepSharedProjects(ctx context.Context) {
@@ -88,7 +105,9 @@ func (s *SyncedMemoryDB) sweepSharedProjects(ctx context.Context) {
 	s.mu.Lock()
 	last := s.state.LastSharedSweep
 	s.mu.Unlock()
-	if !last.IsZero() && time.Since(last) < sweepInterval() {
+	// SHMEM_READ_SWEEP=always (EXPERIMENTAL): every pull, a read's
+	// pre-read pull included, sweeps shared projects.
+	if !last.IsZero() && time.Since(last) < sweepInterval() && os.Getenv("SHMEM_READ_SWEEP") != "always" {
 		return
 	}
 
