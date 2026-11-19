@@ -4,15 +4,21 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
 func TestSplitSegments(t *testing.T) {
-	segs := splitSegments("First one. Second (with a close.) Third? \"Fourth\" ends.\nA new line.\n\nNext fact.")
+	src := "First one. Second (with a close.) Third? \"Fourth\" ends.\nA new line.\n\nNext fact."
 	var got []string
-	for _, s := range segs {
-		got = append(got, s.sep+"|"+s.text)
+	for _, s := range splitSegments(src) {
+		mark := ""
+		if s.para {
+			mark = "¶"
+		}
+		got = append(got, mark+src[s.start:s.end])
 	}
-	want := []string{"|First one.", " |Second (with a close.)", " |Third?", " |\"Fourth\" ends.", "\n|A new line.", "\n\n|Next fact."}
+	want := []string{"First one.", "Second (with a close.)", "Third?", "\"Fourth\" ends.", "A new line.", "¶Next fact."}
 	if strings.Join(got, "•") != strings.Join(want, "•") {
 		t.Errorf("segments = %q\nwant %q", got, want)
 	}
@@ -24,21 +30,35 @@ func TestSplitSegments(t *testing.T) {
 }
 
 func TestCopyFor(t *testing.T) {
-	segs := splitSegments("Billing one. Billing two. Shared cause. Eng fix. Thanks all. Secret here.")
+	src := "Billing one. Billing two. Shared cause. Eng fix. Thanks all. Secret here."
+	segs := splitSegments(src)
 	labels := [][]string{{"billing"}, {"billing"}, {"billing", "eng"}, {"eng"}, {}, {"eng", "personal"}}
 	sib := map[string]bool{"billing": true, "eng": true}
 	never := map[string]bool{"personal": true}
 
-	b := copyFor(segs, labels, "billing", sib, never)
+	b := copyFor(src, segs, labels, "billing", sib, never)
 	if b.text != "Billing one. Billing two. Shared cause. "+omittedMark+" Thanks all. "+omittedMark || !b.omitted || b.neverHit {
 		t.Errorf("billing copy = %+v", b)
 	}
-	e := copyFor(segs, labels, "eng", sib, never)
+	e := copyFor(src, segs, labels, "eng", sib, never)
 	if e.text != omittedMark+" Shared cause. Eng fix. Thanks all. Secret here." || !e.neverHit {
 		t.Errorf("eng copy = %+v", e)
 	}
 	if e.kept != len("Shared cause.Eng fix.Thanks all.Secret here.") {
 		t.Errorf("eng kept = %d", e.kept)
+	}
+}
+
+// A copy is cut from the original text: indentation and line breaks
+// survive, and a left-out run keeps the line break before it.
+func TestCopyForKeepsIndentation(t *testing.T) {
+	src := "Fixed the parser:\n\n    def parse(x):\n        return x.strip()\n\nBilling: invoice resent.\n  - nested item"
+	segs := splitBy(src, "line")
+	labels := [][]string{{"eng"}, {"eng"}, {"eng"}, {"billing"}, {"eng"}}
+	c := copyFor(src, segs, labels, "eng", map[string]bool{"billing": true, "eng": true}, nil)
+	want := "Fixed the parser:\n\n    def parse(x):\n        return x.strip()\n\n" + omittedMark + "\n  - nested item"
+	if c.text != want {
+		t.Errorf("copy = %q\nwant %q", c.text, want)
 	}
 }
 
@@ -82,8 +102,17 @@ func (p partLLM) Generate(prompt string) (string, error) {
 	return p.formLLM.Generate(prompt)
 }
 
-func newPartLLM(partition string, redact func(string) string) partLLM {
-	return partLLM{formLLM: newFormLLM(siblingNoms, redact), partition: partition, prompts: &[]string{}}
+func newPartLLM(partition string, redact func(string) string, checks ...string) partLLM {
+	return partLLM{formLLM: newFormLLM(siblingNoms, redact, checks...), partition: partition, prompts: &[]string{}}
+}
+
+func narrationPrompt(l partLLM) string {
+	for _, p := range *l.prompts {
+		if strings.Contains(p, "STRICT OMISSIONS") && !strings.Contains(p, redactPrompt) {
+			return p
+		}
+	}
+	return ""
 }
 
 func stagedByTarget(t *testing.T, root string) map[string]Item {
@@ -255,5 +284,91 @@ func TestScanSiblingRedactionFloorIsAgainstTheCopy(t *testing.T) {
 	want := "# Northwind annual plan\n\nNorthwind moves to the annual plan at $24k/yr, said [person]. [omitted]"
 	if c := getFact(t, dbPath, billing.DistilledID).Content; c != want {
 		t.Errorf("billing copy = %q\nwant %q", c, want)
+	}
+}
+
+// The evaluator's narrate stands for a sibling: the copy only adds the
+// other target's part to what the narration leaves out.
+func TestScanSiblingNarrateStands(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", siblingSpan)
+	writeRules(t, root, siblingRules)
+
+	l := newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, hideAcme)
+	l.nomination = strings.Replace(siblingNoms, `"rule": "eng", "fact_indices": [0], "form": "raw"`, `"rule": "eng", "fact_indices": [0], "form": "narrate"`, 1)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if eng := stagedByTarget(t, root)["eng-team"]; eng.Title != "Narrated account" {
+		t.Fatalf("eng should be narrated as the evaluator said: %+v", eng)
+	}
+	if p := narrationPrompt(l); !strings.Contains(p, `concerns only "billing"`) {
+		t.Errorf("the narration isn't told to leave out billing's part: %q", p)
+	}
+}
+
+// A sibling's rule is looked up among its own project's rules: another
+// project's rule with the same title must not describe it.
+func TestRuleOfIsProjectScoped(t *testing.T) {
+	root := t.TempDir()
+	writeRules(t, root, `projects:
+  - project: alpha
+    rules:
+      - title: benchmarks
+        criteria: alpha's benchmarks
+  - project: beta
+    rules:
+      - title: benchmarks
+        criteria: beta's benchmarks
+`)
+	cfg, err := LoadRulesConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := ruleOf(cfg, Nomination{Rule: "benchmarks", Project: "beta"}); r.Criteria != "beta's benchmarks" {
+		t.Errorf("ruleOf = %+v, want beta's rule", r)
+	}
+}
+
+// When the share check flags a sibling's copy, its redraft still leaves
+// out the other target's part.
+func TestScanSiblingRedraftKeepsTheSplit(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", siblingSpan)
+	writeRules(t, root, strings.Replace(siblingRules, "target: billing-team", "target: billing-team\n    mode: share", 1))
+
+	flagged := `{"rule": "billing", "leaks": ["personal"], "confidence": 0.3, "reason": "names a person"}`
+	l := newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, hideAcme, flagged, cleanCheck)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if p := narrationPrompt(l); !strings.Contains(p, `concerns only "eng"`) {
+		t.Errorf("the redraft isn't told to leave out eng's part: %q", p)
+	}
+}
+
+// A target that already holds part of the span still gets its own copy
+// of the whole evaluated span, not the raw rest.
+func TestScanSiblingCopyCoversPartlySharedSpan(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", "Northwind moved to the annual plan at $24k/yr.", "We provision their Postgres instance next. The first invoice goes out Friday.")
+	writeRules(t, root, siblingRules)
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan"}
+	if _, err := pub.Share([]string{string(ids[0])}, "billing-team"); err != nil {
+		t.Fatal(err)
+	}
+
+	l := newPartLLM(`{"billing": [1, 3], "eng": [2]}`, hideAcme)
+	l.nomination = strings.ReplaceAll(siblingNoms, `"fact_indices": [0]`, `"fact_indices": [0, 1]`)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	billing := stagedByTarget(t, root)["billing-team"]
+	if billing.DistilledID == "" || len(billing.SourceIDs) != 2 {
+		t.Fatalf("billing should get a copy over the whole span: %+v", billing)
+	}
+	want := "# Northwind annual plan\n\nNorthwind moved to the annual plan at $24k/yr.\n\n" + omittedMark + " The first invoice goes out Friday."
+	if c := getFact(t, dbPath, billing.DistilledID).Content; c != strings.ReplaceAll(want, omittedMark, "[omitted]") {
+		t.Errorf("billing copy = %q", c)
 	}
 }

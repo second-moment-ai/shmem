@@ -50,11 +50,18 @@ SEGMENTS:
 %s
 Respond with ONLY a JSON object mapping each title to its segment numbers, as numbers or "first-last" ranges, e.g. {"billing": [1, 2, "5-7"], "eng": [2, "8-12"]}. Keys are the RULE and NEVER titles exactly as written before each colon, never audience names. Omit titles with no segments.`
 
-// segment is one labeled piece of a span: its text and the separator
-// that comes before it when the span is put back together.
+// segment is one labeled piece of a span: where its content sits in
+// the span's text, so copies are cut from the original (indentation
+// and line breaks intact), and whether it starts a paragraph.
 type segment struct {
-	text string
-	sep  string
+	start, end int
+	para       bool
+}
+
+// promptText is the segment's content with whitespace runs collapsed,
+// for the partition prompt only.
+func (s segment) promptText(src string) string {
+	return strings.Join(strings.Fields(src[s.start:s.end]), " ")
 }
 
 // splitSegments splits text (facts joined by blank lines) into
@@ -70,47 +77,62 @@ func splitSegments(text string) []segment {
 	return nil
 }
 
+// textLine is one non-blank line: its trimmed content's position, and
+// whether a blank line comes before it.
+type textLine struct {
+	start, end int
+	para       bool
+}
+
+func textLines(text string) []textLine {
+	var out []textLine
+	blank := false
+	for pos := 0; pos <= len(text); {
+		nl := strings.IndexByte(text[pos:], '\n')
+		end := len(text)
+		if nl >= 0 {
+			end = pos + nl
+		}
+		line := text[pos:end]
+		lead := len(line) - len(strings.TrimLeft(line, " \t\r"))
+		trail := len(line) - len(strings.TrimRight(line, " \t\r"))
+		if lead == len(line) {
+			blank = true
+		} else {
+			out = append(out, textLine{start: pos + lead, end: end - trail, para: blank && len(out) > 0})
+			blank = false
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	return out
+}
+
 func splitBy(text, by string) []segment {
 	var out []segment
-	for pi, para := range strings.Split(strings.TrimSpace(text), "\n\n") {
-		para = strings.TrimSpace(para)
-		if para == "" {
-			continue
-		}
-		sep := "\n\n"
-		if pi == 0 || len(out) == 0 {
-			sep = ""
-		}
-		if by == "paragraph" {
-			out = append(out, segment{text: para, sep: sep})
-			continue
-		}
-		for li, line := range strings.Split(para, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
+	for _, ln := range textLines(text) {
+		switch {
+		case by == "paragraph" && len(out) > 0 && !ln.para:
+			out[len(out)-1].end = ln.end
+		case by == "sentence":
+			for i, sent := range splitSentences(text[ln.start:ln.end]) {
+				out = append(out, segment{start: ln.start + sent[0], end: ln.start + sent[1], para: ln.para && i == 0})
 			}
-			if li > 0 {
-				sep = "\n"
-			}
-			if by == "line" {
-				out = append(out, segment{text: line, sep: sep})
-				continue
-			}
-			for _, s := range splitSentences(line) {
-				out = append(out, segment{text: s, sep: sep})
-				sep = " "
-			}
+		default:
+			out = append(out, segment{start: ln.start, end: ln.end, para: ln.para})
 		}
 	}
 	return out
 }
 
-// splitSentences splits a line after sentence punctuation (and any
-// closing quotes or brackets) followed by a space and a capital,
-// quote, bracket, or backtick.
-func splitSentences(line string) []string {
-	var out []string
+// splitSentences returns the [start, end) of each sentence in a
+// trimmed line, splitting after sentence punctuation (and any closing
+// quotes or brackets) followed by a space and a capital, quote,
+// bracket, or backtick.
+func splitSentences(line string) [][2]int {
+	var out [][2]int
 	start := 0
 	for i := 0; i+2 < len(line); i++ {
 		if !strings.ContainsRune(".!?", rune(line[i])) {
@@ -124,12 +146,15 @@ func splitSentences(line string) []string {
 			continue
 		}
 		if c := line[j+1]; (c >= 'A' && c <= 'Z') || strings.ContainsRune("\"'(`[", rune(c)) {
-			out = append(out, strings.TrimSpace(line[start:j]))
+			out = append(out, [2]int{start, j})
 			start = j + 1
-			i = j
+			for start < len(line) && line[start] == ' ' {
+				start++
+			}
+			i = start - 1
 		}
 	}
-	return append(out, strings.TrimSpace(line[start:]))
+	return append(out, [2]int{start, len(line)})
 }
 
 // neverItem is a never rule and the sibling targets it protects.
@@ -143,7 +168,7 @@ type neverItem struct {
 // each with its target. The answer lists segment numbers per title,
 // so its length follows the labeled ranges, not the span; anything
 // unlisted is neutral. An answer that doesn't parse is an error.
-func partitionSpan(l llm.LLM, segs []segment, rules []Rule, never []neverItem) ([][]string, error) {
+func partitionSpan(l llm.LLM, src string, segs []segment, rules []Rule, never []neverItem) ([][]string, error) {
 	var rb, nb, sb strings.Builder
 	for _, r := range rules {
 		fmt.Fprintf(&rb, "- %s: %s (audience: %s)\n", r.Title, strings.Join(strings.Fields(r.Criteria), " "), r.Target)
@@ -160,10 +185,10 @@ func partitionSpan(l llm.LLM, segs []segment, rules []Rule, never []neverItem) (
 		nb.WriteString("(none)\n")
 	}
 	for i, s := range segs {
-		if i > 0 && s.sep == "\n\n" {
+		if s.para {
 			sb.WriteString("\n")
 		}
-		fmt.Fprintf(&sb, "[%d] %s\n", i+1, strings.Join(strings.Fields(s.text), " "))
+		fmt.Fprintf(&sb, "[%d] %s\n", i+1, s.promptText(src))
 	}
 	out, err := l.Generate(fmt.Sprintf(partitionPromptTemplate, rb.String(), nb.String(), sb.String()))
 	if err != nil {
@@ -254,14 +279,15 @@ type targetCopy struct {
 	neverHit bool   // a kept segment breaks one of the target's never rules
 }
 
-// copyFor builds the copy for the sibling whose rule is own: segments
-// labeled with own, or with no rule at all, are kept; segments labeled
-// only with other sibling rules are left out, a run of them as one
-// mark. never names the never items protecting this target.
-func copyFor(segs []segment, labels [][]string, own string, siblings, never map[string]bool) targetCopy {
+// copyFor builds the copy of src for the sibling whose rule is own:
+// segments labeled with own, or with no rule at all, are kept as they
+// stand in src, with the whitespace before them; segments labeled only
+// with other sibling rules are left out, a run of them as one mark.
+// never names the never items protecting this target.
+func copyFor(src string, segs []segment, labels [][]string, own string, siblings, never map[string]bool) targetCopy {
 	var c targetCopy
 	var b strings.Builder
-	inGap := false
+	inGap, prev := false, 0
 	for i, s := range segs {
 		mine, ruled, hit := false, false, false
 		for _, l := range labels[i] {
@@ -274,18 +300,25 @@ func copyFor(segs []segment, labels [][]string, own string, siblings, never map[
 				hit = true
 			}
 		}
+		gap := src[prev:s.start]
+		prev = s.end
 		if !mine && ruled {
 			c.omitted = true
 			if !inGap {
-				b.WriteString(s.sep + omittedMark)
+				// Keep the line breaks before a left-out run, not the
+				// indentation of the line it starts on.
+				if nl := strings.LastIndexByte(gap, '\n'); nl >= 0 {
+					gap = gap[:nl+1]
+				}
+				b.WriteString(gap + omittedMark)
 				inGap = true
 			}
 			continue
 		}
 		inGap = false
 		c.neverHit = c.neverHit || hit
-		b.WriteString(s.sep + s.text)
-		c.kept += len(s.text)
+		b.WriteString(gap + src[s.start:s.end])
+		c.kept += s.end - s.start
 	}
 	c.text = b.String()
 	return c
@@ -294,7 +327,7 @@ func copyFor(segs []segment, labels [][]string, own string, siblings, never map[
 // partitionSiblings partitions the span a group of sibling nominations
 // share and returns each one's copy, by target. ok is false when the
 // partition failed; the siblings then take their own paths.
-func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, rules []Rule, group []Nomination, targets []string) (map[string]targetCopy, bool) {
+func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomination, targets []string) (map[string]targetCopy, bool) {
 	facts, err := loadFacts(dbPath, group[0].SourceIDs)
 	if err != nil || len(facts) == 0 {
 		return nil, false
@@ -302,9 +335,11 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, rules []Rule, 
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	var parts []string
 	for _, f := range facts {
-		parts = append(parts, strings.TrimSpace(f.Content))
+		// Blank lines around a fact go; a first line's indentation stays.
+		parts = append(parts, strings.TrimRight(strings.TrimLeft(f.Content, "\r\n"), " \t\r\n"))
 	}
-	segs := splitSegments(strings.Join(parts, "\n\n"))
+	src := strings.Join(parts, "\n\n")
+	segs := splitSegments(src)
 	if len(segs) == 0 {
 		return nil, false
 	}
@@ -314,7 +349,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, rules []Rule, 
 	nevers := map[string]*neverItem{}
 	var neverOrder []string
 	for i, nom := range group {
-		r := ruleNamed(rules, nom.Rule)
+		r := ruleOf(cfg, nom)
 		r.Target = targets[i]
 		sibRules = append(sibRules, r)
 		siblings[r.Title] = true
@@ -332,7 +367,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, rules []Rule, 
 	for _, t := range neverOrder {
 		never = append(never, *nevers[t])
 	}
-	labels, err := partitionSpan(l, segs, sibRules, never)
+	labels, err := partitionSpan(l, src, segs, sibRules, never)
 	if err != nil {
 		return nil, false
 	}
@@ -344,30 +379,32 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, rules []Rule, 
 				protects[n.rule.Title] = true
 			}
 		}
-		out[targets[i]] = copyFor(segs, labels, nom.Rule, siblings, protects)
+		out[targets[i]] = copyFor(src, segs, labels, nom.Rule, siblings, protects)
 	}
 	return out, true
 }
 
-// ruleNamed finds a rule by title, or a bare rule with that title.
-func ruleNamed(rules []Rule, title string) Rule {
-	for _, r := range rules {
-		if r.Title == title {
+// ruleOf finds the rule a nomination names among the rules that could
+// have produced it (the globals and its own project's), as ModeFor
+// does: two projects may each have a rule with the same title.
+func ruleOf(cfg RulesConfig, nom Nomination) Rule {
+	for _, r := range cfg.RulesFor(nom.Project) {
+		if r.Title == nom.Rule {
 			return r
 		}
 	}
-	return Rule{Title: title}
+	return Rule{Title: nom.Rule}
 }
 
 // siblingOmissions tells a narration for own's target to leave out what
 // only concerns the other siblings' rules.
-func siblingOmissions(rules []Rule, own string, group []Nomination) []string {
+func siblingOmissions(cfg RulesConfig, own string, group []Nomination) []string {
 	var out []string
 	for _, nom := range group {
 		if nom.Rule == own {
 			continue
 		}
-		r := ruleNamed(rules, nom.Rule)
+		r := ruleOf(cfg, nom)
 		out = append(out, fmt.Sprintf("Anything that concerns only %q (%s) and not %q; keep what both need.",
 			r.Title, strings.Join(strings.Fields(r.Criteria), " "), own))
 	}
@@ -386,6 +423,11 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 		redacted, rerr := distill.Redact(l, text, hide, maxRawChars)
 		if rerr != nil {
 			return "", "", rerr
+		}
+		if !strings.HasPrefix(redacted, "# ") {
+			// The heading was redacted away; the scan's title could
+			// restore what it hid.
+			return "", "", fmt.Errorf("redaction lost the heading")
 		}
 		text = redacted
 	}
@@ -432,11 +474,11 @@ func newSiblingGroups(cfg RulesConfig, noms []Nomination) *siblingGroups {
 
 // copyFor returns target's copy of the span nom shares with its
 // siblings, and the sibling group. ok is false when nom has no
-// siblings, its span changed since the evaluation, or the partition
-// failed.
-func (g *siblingGroups) copyFor(l llm.LLM, dbPath string, cfg RulesConfig, rules []Rule, span string, nom Nomination, target string) (targetCopy, []Nomination, bool) {
+// siblings or the partition failed. span is the evaluated span, before
+// any trimming the scan did for this target.
+func (g *siblingGroups) copyFor(l llm.LLM, dbPath string, cfg RulesConfig, span string, target string) (targetCopy, []Nomination, bool) {
 	group := g.groups[span]
-	if group == nil || target == "" || spanHash(nom.SourceIDs) != span || g.failed[span] {
+	if group == nil || target == "" || g.failed[span] {
 		return targetCopy{}, nil, false
 	}
 	copies, done := g.copies[span]
@@ -446,7 +488,7 @@ func (g *siblingGroups) copyFor(l llm.LLM, dbPath string, cfg RulesConfig, rules
 			_, targets[i] = cfg.ModeFor(n.Rule, n.Project)
 		}
 		var ok bool
-		if copies, ok = partitionSiblings(l, dbPath, cfg, rules, group, targets); !ok {
+		if copies, ok = partitionSiblings(l, dbPath, cfg, group, targets); !ok {
 			g.failed[span] = true
 			return targetCopy{}, nil, false
 		}

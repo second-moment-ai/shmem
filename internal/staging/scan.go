@@ -196,7 +196,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	settled := settledItems(ib)
 	siblings := newSiblingGroups(cfg, noms)
 	for _, nom := range noms {
-		span := spanHash(nom.SourceIDs)
+		span, evaluated := spanHash(nom.SourceIDs), nom.SourceIDs
 		if anyOverlap(nom.SourceIDs, discarded) {
 			continue // the user already said no to this span
 		}
@@ -271,24 +271,30 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 		// A moment nominated for several targets: this target gets the
 		// parts its rule covers.
-		if c, group, ok := siblings.copyFor(l, dbPath, cfg, rules, span, nom, target); ok {
+		if c, group, ok := siblings.copyFor(l, dbPath, cfg, span, target); ok && (c.omitted || c.neverHit) {
+			// A copy or narration covers the whole evaluated span, even
+			// where part of it already reached this target.
+			nom.SourceIDs, it.SourceIDs = evaluated, evaluated
+			if c.omitted {
+				// Also tells a later redraft by the share check.
+				nom.omit = siblingOmissions(cfg, nom.Rule, group)
+			}
 			switch {
-			case !c.omitted && !c.neverHit:
-				// All of it is this target's: it ships as the evaluator
-				// said, as if it had no siblings.
-			case c.kept < minCopyChars:
+			case nom.Form == FormNarrate || c.kept < minCopyChars:
+				// The evaluator's narrate stands; the copy only adds what
+				// to leave out.
 				nom.Form = FormNarrate
-				nom.omit = siblingOmissions(rules, nom.Rule, group)
 			default:
 				if mintID, title, merr := mintCopy(pub, l, nom, cfg, target, c); merr == nil {
 					nom.Form = FormRedact
 					it.DistilledID, it.Title = mintID, title
 				} else {
 					nom.Form = FormNarrate
-					nom.omit = siblingOmissions(rules, nom.Rule, group)
 				}
 			}
 		}
+		// Otherwise all of it is this target's: it ships as the
+		// evaluator said, as if it had no siblings.
 
 		// A span too long to ship raw is trimmed instead.
 		if nom.Form == FormRaw && spanChars(dbPath, nom.SourceIDs) > maxRawChars {
