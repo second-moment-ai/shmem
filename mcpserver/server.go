@@ -306,6 +306,9 @@ func checkPermission(scope *RequestScope, requiredPerm string) error {
 	if err != nil {
 		return err
 	}
+	if scope.CrossUser {
+		scope.Meta = fenceMetaFilter(scope.Meta)
+	}
 	if !permissions.PermsAllow(granted, requiredPerm) {
 		if requiredPerm == permissions.PermWrite {
 			return permissions.ReadOnlyError(granted)
@@ -700,6 +703,9 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			case "caller_user", "caller_agent", store.ViaKey:
 				continue // identity + the replica marker are server-only, never client-asserted
 			}
+			if scope.CrossUser && !store.Travels(k) {
+				continue // the writer's bookkeeping stays out of another user's root
+			}
 			meta[k] = v
 		}
 	}
@@ -935,6 +941,9 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					case "caller_user", "caller_agent", store.ViaKey:
 						continue // identity + the replica marker are server-only, never client-asserted
 					}
+					if scope.CrossUser && !store.Travels(k) {
+						continue // the writer's bookkeeping stays out of another user's root
+					}
 					meta[k] = v
 				}
 			}
@@ -1049,6 +1058,9 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 			if facts == nil {
 				facts = []types.Fact{}
 			}
+			if scope.CrossUser {
+				fenceForAudience(facts, scope.Project)
+			}
 			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
 			return out, nil
 		}
@@ -1068,6 +1080,10 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 		return out, err
 	}
 	out.HasMore = len(facts) >= limit
+	if scope.CrossUser {
+		// The same fence get_facts applies: a feed is no wider a read.
+		fenceForAudience(facts, scope.Project)
+	}
 	out.Facts = facts
 	if len(facts) > 0 {
 		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)

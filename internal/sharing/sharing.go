@@ -668,7 +668,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	if p.Host != nil {
 		for i := range outgoing {
 			f := outgoing[i]
-			f.Metadata = wireMetadata(f.Metadata)
+			f.Metadata = wireFactMetadata(f.Metadata)
 			if err := p.Host.AddMembership(f.ID, target, &f); err != nil && !isAlreadyShared(err) {
 				return err
 			}
@@ -690,8 +690,8 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	for i := range outgoing {
 		f := outgoing[i]
 		// Provenance stays author-side: distilled_from names private
-		// facts and never travels.
-		f.Metadata = wireMetadata(f.Metadata)
+		// facts and never travels — only the count does.
+		f.Metadata = wireFactMetadata(f.Metadata)
 		// Tolerate an id this loop already placed on a prior attempt so a
 		// retry after a mid-loop failure can finish.
 		if err := conn.AddMembership(ctx, f.ID, target, &f); err != nil && !isAlreadyShared(err) {
@@ -738,22 +738,25 @@ func isTargetIdentityErr(err error) bool {
 }
 
 // wireMetadata renders the metadata that may accompany a fact into
-// ANOTHER user's root: private provenance (distilled_from) is dropped,
-// leaving recipients no mark of how the fact was made; local markers
-// are dropped by the wire client's strip list.
+// ANOTHER user's root: an allowlist (store.WireMetadata), so capture
+// bookkeeping, provenance (distilled_from), the share filters' marker
+// (redacted_by) and local markers all stay with the author.
 func wireMetadata(meta map[string]string) map[string]string {
-	if len(meta) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(meta))
-	for k, v := range meta {
-		if k == "distilled_from" {
-			continue
+	return store.WireMetadata(meta)
+}
+
+// wireFactMetadata is what shareRemote hands the transport: the metadata
+// that travels, plus the fact's replica marker (store.ViaKey). The marker
+// never travels itself — both transports drop it — but they read it to
+// claim the bytes as a replica (store.ReplicaClaimKey) and to leave a
+// replica's author alone, so it must survive until they do.
+func wireFactMetadata(meta map[string]string) map[string]string {
+	out := wireMetadata(meta)
+	if via := meta[store.ViaKey]; via != "" {
+		if out == nil {
+			out = map[string]string{}
 		}
-		out[k] = v
-	}
-	if len(out) == 0 {
-		return nil
+		out[store.ViaKey] = via
 	}
 	return out
 }
@@ -873,6 +876,10 @@ func (p Publisher) shareFilterSet(projectName string) func(types.Fact) (*ignore.
 	}
 }
 
+// redactedByKey marks a fact the share filters minted. It is the
+// author's own bookkeeping and never travels with the fact.
+const redactedByKey = "redacted_by"
+
 // mintFiltered mints a NEW private fact for every source whose content
 // the filters changed — the cleaned fact is what's placed, the true
 // capture stays private, and byte-identity between shared facts and
@@ -893,7 +900,7 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			Source:     f.Source,
 			Timestamp:  time.Now(),
 			CallerUser: p.ActorUser,
-			Metadata:   map[string]string{"redacted_by": "share-filter"},
+			Metadata:   map[string]string{redactedByKey: "share-filter"},
 		}
 		if df := f.Metadata["distilled_from"]; df != "" {
 			redacted.Metadata["distilled_from"] = df
