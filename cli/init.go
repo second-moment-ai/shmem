@@ -29,12 +29,16 @@ func normalizeHost(in string) (string, error) {
 		return "claude-code", nil
 	case "codex-cli", "codex":
 		return "codex-cli", nil
+	case "antigravity", "agy", "antigravity-cli":
+		return "antigravity", nil
 	case "gemini-cli", "gemini":
+		// Still accepted for existing setups, but no longer advertised:
+		// Gemini CLI is deprecated in favor of Antigravity.
 		return "gemini-cli", nil
 	case "opencode", "open-code":
 		return "opencode", nil
 	default:
-		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, gemini-cli, opencode)", in)
+		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, antigravity, opencode)", in)
 	}
 }
 

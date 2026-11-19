@@ -4,7 +4,7 @@ All commands below are invoked as `shmem <subcommand>` unless noted. Run any com
 
 ## shmem install
 
-Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, Gemini CLI, OpenCode), import their past sessions (Claude Code, Codex, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
+Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, Antigravity, OpenCode), import their past sessions (Claude Code, Codex, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
 
 ```bash
 shmem install
@@ -12,7 +12,7 @@ shmem install
 
 | Flag | What it does |
 |------|--------------|
-| `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `gemini-cli`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
+| `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `antigravity`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
 | `--provider <name>` | Skip LLM detection and use this provider (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`). |
 | `--no-import` | Skip importing past sessions. |
 
@@ -20,7 +20,7 @@ LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environm
 
 Agent-CLI providers inherit the parent command's network restrictions. When `CODEX_SANDBOX_NETWORK_DISABLED=1`, install warns that they may not answer in that Codex command sandbox. Calls still run, because Codex also sets the marker for allowlisted sandboxes that do reach the network, and a failure that looks like a cut-off network gets this explanation. Run `shmem ask` from a regular terminal outside the session, or configure an API provider in an environment with network access; adding a key does not bypass the sandbox. Merely running inside an agent session does not imply that networking is disabled.
 
-Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Codex), `GEMINI_CLI_HOME` (Gemini CLI), and `XDG_CONFIG_HOME` (OpenCode); the data root honors `SHMEM_ROOT`.
+Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Codex), and `XDG_CONFIG_HOME` (OpenCode); the data root honors `SHMEM_ROOT`.
 
 ## shmem init
 

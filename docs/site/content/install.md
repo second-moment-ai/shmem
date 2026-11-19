@@ -46,12 +46,12 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
 Flags, for when you need them:
 
 ```bash
-shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | gemini-cli | opencode
+shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | antigravity | opencode
 shmem install --provider anthropic   # skip LLM detection
 shmem install --no-import            # skip importing past sessions
 ```
 
-Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's config directory, `CODEX_HOME` for Codex's, `GEMINI_CLI_HOME` for Gemini CLI's, and `XDG_CONFIG_HOME` for OpenCode's. A custom `SHMEM_ROOT` is written into each agent's hooks and memory tools as a default, so agents use it without the variable set in their environment. A session that sets its own `SHMEM_ROOT` overrides it for both.
+Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's config directory, `CODEX_HOME` for Codex's, and `XDG_CONFIG_HOME` for OpenCode's. A custom `SHMEM_ROOT` is written into each agent's hooks and memory tools as a default, so agents use it without the variable set in their environment. A session that sets its own `SHMEM_ROOT` overrides it for both.
 
 ### Already installed?
 
@@ -71,9 +71,9 @@ Merges `UserPromptSubmit` / `PostToolUse` / `Stop` hooks into `~/.claude/setting
 
 Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`), sets `[features] hooks = true` in `config.toml` (Codex only runs hooks with this flag), registers `shmem-mcp` under `[mcp_servers.shmem]` there, and appends the memory section to `AGENTS.md`.
 
-### Gemini CLI
+### Antigravity
 
-Writes `BeforeAgent` / `AfterAgent` hooks to `~/.gemini/settings.json` (Gemini's `timeout` is in milliseconds; shmem sets 10000), registers `shmem-mcp` under `mcpServers` there, and appends the memory section to `~/.gemini/GEMINI.md`.
+Covers the `agy` CLI and the Antigravity app and IDE, which share `~/.gemini/config/`. Adds a `shmem` entry to `~/.gemini/config/hooks.json` with one `Stop` hook. Antigravity has no prompt-submit or after-agent event, so at the end of each turn the hook reads the conversation transcript Antigravity points it at and saves both the prompt and the reply. Install also registers `shmem-mcp` under `mcpServers` in `~/.gemini/config/mcp_config.json` and appends the memory section to `~/.gemini/AGENTS.md`, a global rules file every Antigravity surface loads. `--for agy` works as an alias.
 
 ### OpenCode
 

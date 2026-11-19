@@ -72,11 +72,22 @@ func installHosts() []installHost {
 			},
 		},
 		{
+			name:    "antigravity",
+			label:   "Antigravity",
+			wiring:  "a capture hook, memory tools (MCP) and a recall note in ~/.gemini/AGENTS.md",
+			present: antigravityPresent,
+			wire:    wireAntigravity,
+		},
+		{
+			// Deprecated in favor of Antigravity and no longer advertised,
+			// but still wired where it is actually installed.
 			name:   "gemini-cli",
 			label:  "Gemini CLI",
 			wiring: "capture hooks, memory tools (MCP) and a recall note in GEMINI.md",
 			present: func() bool {
-				return dirExists(geminiConfigDir()) || onPath("gemini")
+				// Not the ~/.gemini directory alone: Antigravity creates
+				// it too, and its users don't have Gemini CLI.
+				return onPath("gemini") || fileExistsAt(filepath.Join(geminiConfigDir(), "settings.json"))
 			},
 			wire: func(shmemCmd, shmemMCP string) error {
 				if err := writeGeminiHooks(shmemCmd); err != nil {
@@ -199,7 +210,7 @@ func runInstall(opts installOpts) error {
 	// that failed here.
 	recordPresentAgents(opts.noImport, failed)
 	if wired == 0 && len(failed) == 0 {
-		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Gemini CLI, OpenCode).\n", markNote())
+		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
 	} else {
 		fmt.Println(dim("    From now on, their sessions are saved to memory automatically."))

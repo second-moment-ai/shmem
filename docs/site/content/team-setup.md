@@ -24,7 +24,7 @@ export SHMEM_PROJECT=team-backend
 {
   "keys": {
     "sk-alice-abc123": { "user": "alice@macbook",    "agent": "claude-code",  "root": "/data/shmem/users/alice" },
-    "sk-alice-def456": { "user": "alice@macbook",    "agent": "gemini-cli",   "root": "/data/shmem/users/alice" },
+    "sk-alice-def456": { "user": "alice@macbook",    "agent": "antigravity",  "root": "/data/shmem/users/alice" },
     "sk-bob-ghi789":   { "user": "bob@workstation", "agent": "claude-code",  "root": "/data/shmem/users/bob" }
   }
 }

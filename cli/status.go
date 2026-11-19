@@ -248,7 +248,7 @@ func runStatus(version string, probe bool) error {
 		fmt.Println("\nRun 'shmem install' to add them.")
 	default:
 		fmt.Println("Setup: no agent connected")
-		fmt.Println("\nInstall Claude Code, Codex, Gemini CLI or OpenCode, then run 'shmem install'.")
+		fmt.Println("\nInstall Claude Code, Codex, Antigravity or OpenCode, then run 'shmem install'.")
 	}
 
 	return nil
@@ -425,6 +425,9 @@ func connectedAgents(claudeHooks, claudeMCP bool) []string {
 	}
 	if dir, err := codexHomeDir(); err == nil && fileMentions(filepath.Join(dir, "hooks.json"), "shmem hook") {
 		out = append(out, "Codex")
+	}
+	if dir := antigravityConfigDir(); dir != "" && fileMentions(filepath.Join(dir, "hooks.json"), "shmem hook") {
+		out = append(out, "Antigravity")
 	}
 	if dir := geminiConfigDir(); dir != "" && fileMentions(filepath.Join(dir, "settings.json"), "shmem hook") {
 		out = append(out, "Gemini CLI")
