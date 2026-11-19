@@ -1413,10 +1413,11 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		TrustOwner: scope.User != ""}}
 	if scope.CrossUser {
 		// Reading another account's project: its facts reach the model
-		// with only their audience metadata, as get_facts shows them to
-		// this caller. In the caller's own root nothing is fenced beyond
-		// stamps: the caller already reads every fact there in full.
-		askOpts[0].ForeignMetadata = audienceMetadata
+		// with only their audience metadata (store.AudienceMetadata, the
+		// cut get_facts and list_facts_since apply to this caller). In the
+		// caller's own root nothing is fenced beyond stamps: the caller
+		// already reads every fact there in full.
+		askOpts[0].ForeignMetadata = store.AudienceMetadata
 	}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
