@@ -77,12 +77,6 @@ var inputReader struct {
 // another machine; tests play that browser.
 var loginLinkPrinted = func(string) {}
 
-// startHistoryDownload starts downloading, detached, the account's
-// memory from before the first catch-up's 30 days, and reports whether
-// it did. Login calls it after a first sync. Nothing does that yet, so
-// it starts nothing.
-var startHistoryDownload = func(remoteName string) bool { return false }
-
 // loginOptions are `shmem login`'s flags.
 type loginOptions struct {
 	Server, Token string

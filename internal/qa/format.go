@@ -41,6 +41,7 @@ var structuralMeta = map[string]bool{
 	"dedup_key":    true,
 	"id":           true, // sync-plumbing mirror; never useful to a synthesis model
 	"via":          true, // replica-arrival marker (sweep/pull/wire); local trust state
+	"author_stamp": true, // device-qualified author (alice@laptop); caller_user's twin
 }
 
 // attributionOrder fixes the order of the provenance fields most likely to
