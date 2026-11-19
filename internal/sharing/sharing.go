@@ -668,7 +668,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	if p.Host != nil {
 		for i := range outgoing {
 			f := outgoing[i]
-			f.Metadata = wireMetadata(f.Metadata)
+			f.Metadata = wireFactMetadata(f.Metadata)
 			if err := p.Host.AddMembership(f.ID, target, &f); err != nil && !isAlreadyShared(err) {
 				return err
 			}
@@ -691,7 +691,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 		f := outgoing[i]
 		// Provenance stays author-side: distilled_from names private
 		// facts and never travels — only the count does.
-		f.Metadata = wireMetadata(f.Metadata)
+		f.Metadata = wireFactMetadata(f.Metadata)
 		// Tolerate an id this loop already placed on a prior attempt so a
 		// retry after a mid-loop failure can finish.
 		if err := conn.AddMembership(ctx, f.ID, target, &f); err != nil && !isAlreadyShared(err) {
@@ -743,6 +743,22 @@ func isTargetIdentityErr(err error) bool {
 // (redacted_by) and local markers all stay with the author.
 func wireMetadata(meta map[string]string) map[string]string {
 	return store.WireMetadata(meta)
+}
+
+// wireFactMetadata is what shareRemote hands the transport: the metadata
+// that travels, plus the fact's replica marker (store.ViaKey). The marker
+// never travels itself — both transports drop it — but they read it to
+// claim the bytes as a replica (store.ReplicaClaimKey) and to leave a
+// replica's author alone, so it must survive until they do.
+func wireFactMetadata(meta map[string]string) map[string]string {
+	out := wireMetadata(meta)
+	if via := meta[store.ViaKey]; via != "" {
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[store.ViaKey] = via
+	}
+	return out
 }
 
 // unshareRemote removes memberships from a foreign target and shares
