@@ -93,16 +93,55 @@ func TestListFactsSinceCrossUserFencesMetadata(t *testing.T) {
 		t.Fatalf("the shared fact is missing from bob's feed: %+v", byTime.Facts)
 	}
 
-	// alice's own feed keeps her metadata.
-	own := RequestScope{User: "alice", Root: alice.Root()}
+	// alice's own feed keeps her metadata, and she can filter on it.
+	own := RequestScope{User: "alice", Root: alice.Root(), Meta: types.MetaFilter{"redacted_by": {"share-filter"}}}
 	mine, err := ListFactsSince(l, own, since, nil, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	found = false
 	for _, f := range mine.Facts {
-		if string(f.ID) == id && f.Metadata["redacted_by"] != "share-filter" {
-			t.Errorf("alice's own feed lost her metadata: %v", f.Metadata)
+		if string(f.ID) == id {
+			found = true
+			if f.Metadata["redacted_by"] != "share-filter" {
+				t.Errorf("alice's own feed lost her metadata: %v", f.Metadata)
+			}
 		}
+	}
+	if !found {
+		t.Fatalf("alice's filter on her own key should find the fact: %+v", mine.Facts)
+	}
+
+	// bob can't filter on a key he can't see: whether facts come back
+	// would reveal alice's value.
+	probe := RequestScope{User: "bob", Project: "alice/team", Meta: types.MetaFilter{"redacted_by": {"share-filter"}}}
+	if err := checkPermission(&probe, "r"); err != nil {
+		t.Fatal(err)
+	}
+	for _, after := range []*int64{nil, &zero} {
+		got, err := ListFactsSince(l, probe, since, after, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Facts) != 0 {
+			t.Errorf("bob's filter on alice's private key matched %d fact(s)", len(got.Facts))
+		}
+	}
+}
+
+// A reader in another account filters only on keys it can see; any
+// other key matches nothing.
+func TestFenceMetaFilter(t *testing.T) {
+	m := types.MetaFilter{"shared.branch": {"dev"}, "kind": {"decision"}, "stamp_repo": {"github.com/acme/x"}}
+	got := fenceMetaFilter(m)
+	if len(got["shared.branch"]) != 1 || len(got["kind"]) != 1 || len(got["stamp_repo"]) != 0 {
+		t.Errorf("fenced filter = %v", got)
+	}
+	if len(m["stamp_repo"]) != 1 {
+		t.Errorf("the caller's filter was changed: %v", m)
+	}
+	if got.Matches(map[string]string{"shared.branch": "dev", "kind": "decision", "stamp_repo": "github.com/acme/x"}) {
+		t.Error("a fenced key should match nothing")
 	}
 }
 

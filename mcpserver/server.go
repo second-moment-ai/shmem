@@ -306,6 +306,9 @@ func checkPermission(scope *RequestScope, requiredPerm string) error {
 	if err != nil {
 		return err
 	}
+	if scope.CrossUser {
+		scope.Meta = fenceMetaFilter(scope.Meta)
+	}
 	if !permissions.PermsAllow(granted, requiredPerm) {
 		if requiredPerm == permissions.PermWrite {
 			return permissions.ReadOnlyError(granted)
