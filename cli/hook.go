@@ -47,6 +47,7 @@ func newHookCmd() *cobra.Command {
 		newHookResponseCmd(),
 		newHookToolUseCmd(),
 		newHookGeminiResponseCmd(),
+		newHookAntigravityStopCmd(),
 	)
 	return cmd
 }

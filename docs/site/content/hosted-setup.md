@@ -1,6 +1,6 @@
 # Hosted setup
 
-Connect to a remote shmem server — no local API key needed. The host provides QA synthesis, and your memory is shared across all your AI clients (Claude Code, Gemini CLI, Claude Desktop, ChatGPT).
+Connect to a remote shmem server — no local API key needed. The host provides QA synthesis, and your memory is shared across all your AI clients (Claude Code, Antigravity, Claude Desktop, ChatGPT).
 
 ## Quickstart
 
@@ -32,7 +32,7 @@ A hosted `shmem-mcp` server runs on a remote machine. Each user authenticates wi
 Your machine                          Server
 ┌──────────────┐                    ┌───────────────────┐
 │ Claude Code  │──── Bearer ────────│                   │
-│ Gemini CLI   │──── Token  ────────│   shmem-mcp       │
+│ Antigravity  │──── Token  ────────│   shmem-mcp       │
 │ Claude Desk  │──── Auth   ────────│   (streamable-http│
 │ ChatGPT      │────────────────────│    + keys.json)   │
 └──────────────┘                    └───────────────────┘
@@ -64,21 +64,27 @@ Full hook support — conversations captured automatically.
 
 `.claude/settings.json` needs hook entries for `UserPromptSubmit` and `Stop` that call `shmem hook user-message` and `shmem hook response` respectively. `shmem install` writes these at the user level for you (and the hooks automatically push to your configured remote, if any).
 
-### Gemini CLI
+### Antigravity
 
-`~/.gemini/settings.json`:
+`~/.gemini/config/mcp_config.json` (Antigravity's remote servers must use streamable HTTP):
 
 ```json
 {
   "mcpServers": {
     "shmem": {
-      "httpUrl": "https://shmem.example.com/mcp",
+      "serverUrl": "https://shmem.example.com/mcp",
       "headers": { "Authorization": "Bearer sk-your-token" }
     }
-  },
-  "hooks": {
-    "BeforeAgent": [{ "command": "shmem hook user-message" }],
-    "AfterAgent":  [{ "command": "shmem hook gemini-response" }]
+  }
+}
+```
+
+`~/.gemini/config/hooks.json` captures each turn:
+
+```json
+{
+  "shmem": {
+    "Stop": [{ "type": "command", "command": "shmem hook antigravity-stop", "timeout": 10 }]
   }
 }
 ```
@@ -105,6 +111,6 @@ Supports MCP servers in Developer Mode (Pro, Plus, Team plans). Settings → Dev
 | Client | MCP transport | Hooks | Capture |
 |--------|---------------|-------|---------|
 | Claude Code | streamable-http | UserPromptSubmit + Stop | Guaranteed (every message) |
-| Gemini CLI | streamable-http | BeforeAgent + AfterAgent | Guaranteed (every message) |
+| Antigravity | streamable-http | Stop (reads the transcript) | Guaranteed (every turn) |
 | Claude Desktop | streamable-http (via Connectors) | None | Model-dependent (prompt) |
 | ChatGPT | streamable-http | None | Model-dependent (prompt) |
