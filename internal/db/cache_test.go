@@ -188,9 +188,9 @@ func TestCacheDoWriteVisibleImmediately(t *testing.T) {
 }
 
 func TestCacheConcurrentGetsAndWrites(t *testing.T) {
-	// The point of this test is to be race-detector food. Run it under
-	// -race to catch any unsynchronized state access between Get / Mark
-	// Dirty / DoWrite / Close.
+	// Run it under -race to catch unsynchronized state access between
+	// Get / MarkDirty / DoWrite / Close. Readers also check their own
+	// errors, so a reload that closes a handle mid-read fails the test.
 	dir := seedDB(t)
 
 	c, err := NewCache(dir, llm.NewMockLLM())
@@ -215,7 +215,17 @@ func TestCacheConcurrentGetsAndWrites(t *testing.T) {
 					t.Errorf("reader Get: %v", err)
 					return
 				}
-				_, _ = d.Len()
+				// A reload closes the handle it replaces, so a reader still
+				// using that handle must not fail. Recall runs several
+				// queries, which widens the window a reload could land in.
+				if _, err := d.Len(); err != nil {
+					t.Errorf("reader Len: %v", err)
+					return
+				}
+				if _, err := d.Recall("seed fact concurrent", 20, 4000); err != nil {
+					t.Errorf("reader Recall: %v", err)
+					return
+				}
 			}
 		}()
 	}
