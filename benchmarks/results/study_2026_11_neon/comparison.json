@@ -61,19 +61,19 @@
       "turns": 10960,
       "upstream": "longmemeval_oracle"
     },
-    "overall_accuracy": 0.96,
-    "avg_qa_latency_ms": 19398.596999999976,
-    "total_time_s": 1356.379044083,
+    "overall_accuracy": 0.964,
+    "avg_qa_latency_ms": 19520.871667999974,
+    "total_time_s": 147.988046625,
     "by_type": {
       "knowledge-update": {
         "count": 78,
-        "accuracy": 0.9871794871794872,
-        "avg_latency_ms": 12861.153076923072
+        "accuracy": 1,
+        "avg_latency_ms": 12472.153102564098
       },
       "multi-session": {
         "count": 133,
-        "accuracy": 0.9323308270676691,
-        "avg_latency_ms": 30097.252203007516
+        "accuracy": 0.9398496240601504,
+        "avg_latency_ms": 30285.6345037594
       },
       "single-session-assistant": {
         "count": 56,
@@ -93,7 +93,7 @@
       "temporal-reasoning": {
         "count": 133,
         "accuracy": 0.9699248120300752,
-        "avg_latency_ms": 16405.366090225554
+        "avg_latency_ms": 16904.798315789467
       }
     }
   },
@@ -110,9 +110,9 @@
       "turns": 10960,
       "upstream": "longmemeval_oracle"
     },
-    "overall_accuracy": 0.954,
-    "avg_qa_latency_ms": 13998.905026000002,
-    "total_time_s": 988.959444292,
+    "overall_accuracy": 0.956,
+    "avg_qa_latency_ms": 14597.915641999994,
+    "total_time_s": 216.141178208,
     "by_type": {
       "knowledge-update": {
         "count": 78,
@@ -121,8 +121,8 @@
       },
       "multi-session": {
         "count": 133,
-        "accuracy": 0.9097744360902256,
-        "avg_latency_ms": 19247.048007518788
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 21498.967616541344
       },
       "single-session-assistant": {
         "count": 56,

@@ -11,19 +11,19 @@
     "turns": 10960,
     "upstream": "longmemeval_oracle"
   },
-  "overall_accuracy": 0.96,
-  "avg_qa_latency_ms": 19398.596999999976,
-  "total_time_s": 1356.379044083,
+  "overall_accuracy": 0.964,
+  "avg_qa_latency_ms": 19520.871667999974,
+  "total_time_s": 147.988046625,
   "by_type": {
     "knowledge-update": {
       "count": 78,
-      "accuracy": 0.9871794871794872,
-      "avg_latency_ms": 12861.153076923072
+      "accuracy": 1,
+      "avg_latency_ms": 12472.153102564098
     },
     "multi-session": {
       "count": 133,
-      "accuracy": 0.9323308270676691,
-      "avg_latency_ms": 30097.252203007516
+      "accuracy": 0.9398496240601504,
+      "avg_latency_ms": 30285.6345037594
     },
     "single-session-assistant": {
       "count": 56,
@@ -43,7 +43,7 @@
     "temporal-reasoning": {
       "count": 133,
       "accuracy": 0.9699248120300752,
-      "avg_latency_ms": 16405.366090225554
+      "avg_latency_ms": 16904.798315789467
     }
   },
   "per_question": [
@@ -658,16 +658,6 @@
       "recall": 1
     },
     {
-      "question_id": "6d550036",
-      "question_type": "multi-session",
-      "ground_truth": "2",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 113474.427,
-      "judge_latency_ms": 1104.096,
-      "recall": 1
-    },
-    {
       "question_id": "gpt4_59c863d7",
       "question_type": "multi-session",
       "ground_truth": "I have worked on or bought five model kits. The scales of the models are: Revell F-15 Eagle (scale not mentioned), Tamiya 1/48 scale Spitfire Mk.V, 1/16 scale German Tiger I tank, 1/72 scale B-29 bomber, and 1/24 scale '69 Camaro.",
@@ -908,16 +898,6 @@
       "recall": 1
     },
     {
-      "question_id": "gpt4_2ba83207",
-      "question_type": "multi-session",
-      "ground_truth": "Thrive Market",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 78211.017,
-      "judge_latency_ms": 863.508,
-      "recall": 1
-    },
-    {
       "question_id": "2318644b",
       "question_type": "multi-session",
       "ground_truth": "$270",
@@ -1098,16 +1078,6 @@
       "recall": 1
     },
     {
-      "question_id": "gpt4_731e37d7",
-      "question_type": "multi-session",
-      "ground_truth": "$720",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 71224.129,
-      "judge_latency_ms": 807.768,
-      "recall": 1
-    },
-    {
       "question_id": "edced276",
       "question_type": "multi-session",
       "ground_truth": "15 days",
@@ -1165,16 +1135,6 @@
       "qa_correct": true,
       "qa_latency_ms": 31769.28,
       "judge_latency_ms": 1020.504,
-      "recall": 1
-    },
-    {
-      "question_id": "bf659f65",
-      "question_type": "multi-session",
-      "ground_truth": "3",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 66730.978,
-      "judge_latency_ms": 1263.809,
       "recall": 1
     },
     {
@@ -1755,16 +1715,6 @@
       "qa_correct": true,
       "qa_latency_ms": 3703.543,
       "judge_latency_ms": 0,
-      "recall": 1
-    },
-    {
-      "question_id": "e66b632c",
-      "question_type": "knowledge-update",
-      "ground_truth": "27 minutes and 45 seconds",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 71153.788,
-      "judge_latency_ms": 1320.321,
       "recall": 1
     },
     {
@@ -3848,16 +3798,6 @@
       "recall": 1
     },
     {
-      "question_id": "gpt4_4fc4f797",
-      "question_type": "temporal-reasoning",
-      "ground_truth": "38 days. 39 days (including the last day) is also acceptable.",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 65383.47,
-      "judge_latency_ms": 1413.983,
-      "recall": 1
-    },
-    {
       "question_id": "4dfccbf7",
       "question_type": "temporal-reasoning",
       "ground_truth": "24 days. 25 days (including the last day) is also acceptable.",
@@ -5045,6 +4985,66 @@
       "qa_correct": true,
       "qa_latency_ms": 38300.63,
       "judge_latency_ms": 1334.537,
+      "recall": 1
+    },
+    {
+      "question_id": "6d550036",
+      "question_type": "multi-session",
+      "ground_truth": "2",
+      "generated_answer": "1 — you have mentioned leading 1 project, your Marketing Research class project (where you led the data analysis team). While you also mentioned a solo Data Mining class project, participating in a team case competition, and presenting a poster on your consumer psychology research, none of those were described as projects you led or are leading.",
+      "qa_correct": false,
+      "qa_latency_ms": 116856.525,
+      "judge_latency_ms": 1223.848,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_2ba83207",
+      "question_type": "multi-session",
+      "ground_truth": "Thrive Market",
+      "generated_answer": "",
+      "qa_correct": false,
+      "qa_latency_ms": 142006.018,
+      "judge_latency_ms": 3975.5,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_731e37d7",
+      "question_type": "multi-session",
+      "ground_truth": "$720",
+      "generated_answer": "You spent a total of $720 on attending workshops ($200 for the writing workshop in November, $20 for the mindfulness workshop on December 12, $0 for the free photography workshop on February 22, and $500 for the digital marketing workshop on March 15–16; no cost was mentioned for the January entrepreneurship workshop).",
+      "qa_correct": true,
+      "qa_latency_ms": 55798.64,
+      "judge_latency_ms": 1164.288,
+      "recall": 1
+    },
+    {
+      "question_id": "bf659f65",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "You have explicitly purchased or downloaded 2 music albums or EPs: The Whiskey Wanderers' EP Midnight Sky (purchased at a music festival merchandise booth) and Billie Eilish's album Happier Than Ever (downloaded on Spotify). (You also mentioned owning an unnamed Tame Impala vinyl that you had signed, though you did not state that you purchased or downloaded it.)",
+      "qa_correct": false,
+      "qa_latency_ms": 40034.214,
+      "judge_latency_ms": 1263.147,
+      "recall": 1
+    },
+    {
+      "question_id": "e66b632c",
+      "question_type": "knowledge-update",
+      "ground_truth": "27 minutes and 45 seconds",
+      "generated_answer": "27 minutes and 45 seconds",
+      "qa_correct": true,
+      "qa_latency_ms": 40811.79,
+      "judge_latency_ms": 0,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_4fc4f797",
+      "question_type": "temporal-reasoning",
+      "ground_truth": "38 days. 39 days (including the last day) is also acceptable.",
+      "generated_answer": "",
+      "qa_correct": false,
+      "qa_latency_ms": 131807.956,
+      "judge_latency_ms": 1200.771,
       "recall": 1
     }
   ]

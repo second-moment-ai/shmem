@@ -11,9 +11,9 @@
     "turns": 10960,
     "upstream": "longmemeval_oracle"
   },
-  "overall_accuracy": 0.954,
-  "avg_qa_latency_ms": 13998.905026000002,
-  "total_time_s": 988.959444292,
+  "overall_accuracy": 0.956,
+  "avg_qa_latency_ms": 14597.915641999994,
+  "total_time_s": 216.141178208,
   "by_type": {
     "knowledge-update": {
       "count": 78,
@@ -22,8 +22,8 @@
     },
     "multi-session": {
       "count": 133,
-      "accuracy": 0.9097744360902256,
-      "avg_latency_ms": 19247.048007518788
+      "accuracy": 0.9172932330827067,
+      "avg_latency_ms": 21498.967616541344
     },
     "single-session-assistant": {
       "count": 56,
@@ -648,16 +648,6 @@
       "recall": 1
     },
     {
-      "question_id": "0a995998",
-      "question_type": "multi-session",
-      "ground_truth": "3",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 93303.914,
-      "judge_latency_ms": 785.363,
-      "recall": 1
-    },
-    {
       "question_id": "6d550036",
       "question_type": "multi-session",
       "ground_truth": "2",
@@ -695,16 +685,6 @@
       "qa_correct": true,
       "qa_latency_ms": 7997.667,
       "judge_latency_ms": 1048.931,
-      "recall": 1
-    },
-    {
-      "question_id": "3a704032",
-      "question_type": "multi-session",
-      "ground_truth": "3",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 95833.619,
-      "judge_latency_ms": 981.727,
       "recall": 1
     },
     {
@@ -1088,26 +1068,6 @@
       "recall": 1
     },
     {
-      "question_id": "gpt4_e05b82a6",
-      "question_type": "multi-session",
-      "ground_truth": "10 times",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 98791.475,
-      "judge_latency_ms": 811.848,
-      "recall": 1
-    },
-    {
-      "question_id": "gpt4_731e37d7",
-      "question_type": "multi-session",
-      "ground_truth": "$720",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 105948.465,
-      "judge_latency_ms": 796.005,
-      "recall": 1
-    },
-    {
       "question_id": "edced276",
       "question_type": "multi-session",
       "ground_truth": "15 days",
@@ -1125,16 +1085,6 @@
       "qa_correct": true,
       "qa_latency_ms": 5723.708,
       "judge_latency_ms": 838.241,
-      "recall": 1
-    },
-    {
-      "question_id": "e3038f8c",
-      "question_type": "multi-session",
-      "ground_truth": "99",
-      "generated_answer": "",
-      "qa_correct": false,
-      "qa_latency_ms": 73739.638,
-      "judge_latency_ms": 942.528,
       "recall": 1
     },
     {
@@ -5045,6 +4995,56 @@
       "qa_correct": false,
       "qa_latency_ms": 55387.838,
       "judge_latency_ms": 7860.504,
+      "recall": 1
+    },
+    {
+      "question_id": "0a995998",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "2 (the navy blue blazer from the dry cleaners and the pair of boots from Zara)",
+      "qa_correct": false,
+      "qa_latency_ms": 150497.584,
+      "judge_latency_ms": 8658.194,
+      "recall": 1
+    },
+    {
+      "question_id": "3a704032",
+      "question_type": "multi-session",
+      "ground_truth": "3",
+      "generated_answer": "",
+      "qa_correct": false,
+      "qa_latency_ms": 197914.568,
+      "judge_latency_ms": 1826.34,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_e05b82a6",
+      "question_type": "multi-session",
+      "ground_truth": "10 times",
+      "generated_answer": "You rode rollercoasters a total of 10 times from July to October (once each on Mako, Kraken, and Manta at SeaWorld San Diego in July; 3 times on Space Mountain: Ghost Galaxy at Disneyland on September 24th; once on Xcelerator at Knott's Berry Farm on October 8th; and 3 times on Revenge of the Mummy at Universal Studios Hollywood on October 15th).",
+      "qa_correct": true,
+      "qa_latency_ms": 18591.179,
+      "judge_latency_ms": 8682.313,
+      "recall": 1
+    },
+    {
+      "question_id": "gpt4_731e37d7",
+      "question_type": "multi-session",
+      "ground_truth": "$720",
+      "generated_answer": "",
+      "qa_correct": false,
+      "qa_latency_ms": 210720.992,
+      "judge_latency_ms": 1398.814,
+      "recall": 1
+    },
+    {
+      "question_id": "e3038f8c",
+      "question_type": "multi-session",
+      "ground_truth": "99",
+      "generated_answer": "",
+      "qa_correct": false,
+      "qa_latency_ms": 189398.096,
+      "judge_latency_ms": 1546.15,
       "recall": 1
     }
   ]
