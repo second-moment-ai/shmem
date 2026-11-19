@@ -20,11 +20,14 @@ package staging
 //	                    the new records runs alongside the classifier
 //	SHMEM_LIVE_PARTIAL  on: moments still in progress ship now and later
 //	                    turns extend them
+//	SHMEM_LIVE_FORMS    written: a moment citing tool output ships as a
+//	                    written record, never raw
 //	SHMEM_LIVE_CACHE    off: no prompt-cache marker on the rules prefix
 
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -194,7 +197,14 @@ Respond with ONLY a JSON object, no prose: {"flagged": ["N2"]} (an empty list wh
 
 // LiveScan runs one live pass for the workspace pub names: the records
 // that arrived since the last live pass, against its share-mode rules.
-func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) {
+//
+// mint, when not nil, writes and checks the redacted and narrated forms
+// instead of l: those are longer answers, where a smaller model saves
+// most of the time.
+func LiveScan(pub sharing.Publisher, l, mint llm.LLM) (ScanResult, *LiveTrace, error) {
+	if mint == nil {
+		mint = l
+	}
 	root, dbPath, actorUser := pub.Root, pub.DBPath, pub.ActorUser
 	var res ScanResult
 	tr := &LiveTrace{}
@@ -259,6 +269,13 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 
 	// Recently shared live moments, for continuation and dedup.
 	recent, _ := ib.List(StatusAutoShared)
+	if staged, err := ib.List(StatusStaged); err == nil {
+		for _, it := range staged {
+			if it.Note == liveSlowNote {
+				recent = append(recent, it)
+			}
+		}
+	}
 	var live []Item
 	for _, it := range recent {
 		if strings.HasPrefix(it.Note, "live") && time.Since(it.Modified) < 2*time.Hour {
@@ -367,12 +384,35 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 		if form == FormRaw && flagged != nil && (flagged["*"] || anyMarker(markers, flagged)) {
 			form = FormRedact
 		}
+		if form != FormNarrate && os.Getenv("SHMEM_LIVE_FORMS") == "written" && citesTool(ids, fresh, context) {
+			// Tool output doesn't read on its own for a teammate who
+			// wasn't there: such a moment ships as a written record.
+			form = FormNarrate
+		}
 		var cont *Item
 		if i, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(n.Continues), "L")); err == nil && i >= 1 && i <= len(live) {
 			c := live[i-1]
 			if c.Target == target && c.DistilledID == "" {
 				cont = &c
 			}
+		}
+		if form != FormRaw && os.Getenv("SHMEM_LIVE_SLOW") == "async" {
+			// A minted moment takes 5-30s (redaction or narration, then
+			// the check). Hand it off so it doesn't hold this account's
+			// live lane: the next turn's raw moments ship meanwhile.
+			mu.Lock()
+			ids = notIn(ids, sharedSources[target])
+			if len(ids) > 0 {
+				it := Item{ID: NewID(), Title: n.Title, Summary: n.Title, Rule: n.Rule, SourceIDs: ids, Target: target, Note: liveSlowNote}
+				if added, err := ib.Add(it); err == nil && added {
+					markShared(sharedSources, target, ids)
+					nom := Nomination{Title: n.Title, Summary: n.Title, Rule: n.Rule, Form: form, Redact: n.Redact, SourceIDs: ids}
+					go liveSlowShare(pub, mint, cfg, it, nom, form)
+					tr.step("handed off %s %s", form, it.ID)
+				}
+			}
+			mu.Unlock()
+			continue
 		}
 		wg.Add(1)
 		go func(n liveNom, ids []string, form, target string, cont *Item) {
@@ -406,7 +446,7 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 			if form != FormRaw {
 				cont = nil // a minted moment is its own share
 				it = Item{ID: NewID(), Title: n.Title, Summary: n.Title, Rule: n.Rule, SourceIDs: ids, Target: target, Note: "live"}
-				mintID, title, used, err := mintShareable(pub, l, dbPath, ids, nom, cfg, target, form)
+				mintID, title, used, err := mintShareable(pub, mint, dbPath, ids, nom, cfg, target, form)
 				if err != nil {
 					tr.step("mint failed: %v", err)
 					return
@@ -417,7 +457,7 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 					return
 				}
 				mt, mb := splitMinted(minted[0].Content, title)
-				sig := CheckDraft(l, facts, mt, mb, n.Rule, target, cfg.aimedRulesFor(""), expandedNever(cfg, target))
+				sig := CheckDraft(mint, facts, mt, mb, n.Rule, target, cfg.aimedRulesFor(""), expandedNever(cfg, target))
 				tr.step("%s+check %s clean=%v", used, time.Since(t).Round(time.Millisecond), sig.Clean())
 				if !sig.Clean() {
 					_, _ = pub.Delete([]string{mintID})
@@ -480,7 +520,7 @@ func classifyLive(l llm.LLM, rules, never []Rule, live []Item, logTurns [][]type
 		}
 		for _, f := range turn {
 			n++
-			fmt.Fprintf(&b, "[C%d] %s", n, distill.FormatFactsForDistill([]types.Fact{f}))
+			fmt.Fprintf(&b, "[C%d] %s", n, distill.FormatFactsForDistill([]types.Fact{clipContext(f)}))
 		}
 		log = append(log, b.String())
 	}
@@ -519,6 +559,18 @@ func classifyLive(l llm.LLM, rules, never []Rule, live []Item, logTurns [][]type
 	return noms, usage, nil
 }
 
+// clipContext shortens an earlier record shown as context to
+// SHMEM_LIVE_CONTEXT_CHARS (default 600; 0 keeps the distiller's 2,000):
+// the classifier judges the new records, and earlier ones only need to
+// say what led up to them.
+func clipContext(f types.Fact) types.Fact {
+	n := envInt("SHMEM_LIVE_CONTEXT_CHARS", 600)
+	if n > 0 && len(f.Content) > n {
+		f.Content = f.Content[:n] + " …[clipped]"
+	}
+	return f
+}
+
 // trimLog bounds the context log. A session log grows append-only (so
 // the cache keeps hitting) until it passes SHMEM_LIVE_LOG_MAX records,
 // then restarts from its last two turns; a window log keeps only the
@@ -542,4 +594,75 @@ func trimLog(log [][]string, nctx int) [][]string {
 		log = log[len(log)-2:]
 	}
 	return log
+}
+
+// liveSlowNote marks a live moment whose minted form is still being made.
+const liveSlowNote = "live: minting"
+
+// OnLiveShared, when set, is told whenever the live path shares outside a
+// LiveScan call (a handed-off minted moment).
+var OnLiveShared func()
+
+// liveSlowShare mints, checks and shares one handed-off live moment.
+func liveSlowShare(pub sharing.Publisher, l llm.LLM, cfg RulesConfig, it Item, nom Nomination, form string) {
+	t := time.Now()
+	dbPath := pub.DBPath
+	ib, err := Open(pub.Root)
+	if err != nil {
+		return
+	}
+	defer ib.Close()
+	fail := func(why string) {
+		ib.SetNote(it.ID, "live: held: "+why)
+		log.Printf("shmem: live slow share %s for %s: held after %s: %s", it.ID, pub.ActorUser, time.Since(t).Round(time.Millisecond), why)
+	}
+	mintID, title, used, err := mintShareable(pub, l, dbPath, it.SourceIDs, nom, cfg, it.Target, form)
+	if err != nil {
+		fail("mint failed: " + err.Error())
+		return
+	}
+	facts, _ := loadFacts(dbPath, it.SourceIDs)
+	minted, _ := loadFacts(dbPath, []string{mintID})
+	if len(minted) == 0 {
+		fail("minted fact missing")
+		return
+	}
+	mt, mb := splitMinted(minted[0].Content, title)
+	sig := CheckDraft(l, facts, mt, mb, it.Rule, it.Target, cfg.aimedRulesFor(""), expandedNever(cfg, it.Target))
+	if !sig.Clean() {
+		_, _ = pub.Delete([]string{mintID})
+		fail("check: " + sig.Reason)
+		return
+	}
+	shareRes, err := pub.Share([]string{mintID}, it.Target)
+	if err != nil {
+		fail("share failed: " + err.Error())
+		return
+	}
+	_ = ib.UpdateSpanDistilled(it.ID, it.SourceIDs, mintID, title)
+	ib.SetStatus(it.ID, StatusAutoShared, mintID)
+	ib.SetNote(it.ID, "live")
+	if len(shareRes.FactIDs) > 0 {
+		ib.SetPlaced(it.ID, shareRes.FactIDs[0])
+	}
+	if OnLiveShared != nil {
+		OnLiveShared()
+	}
+	log.Printf("shmem: live slow share %s for %s: shipped %s (asked %s) after %s", it.ID, pub.ActorUser, used, form, time.Since(t).Round(time.Millisecond))
+}
+
+// citesTool reports whether any of ids is a tool record.
+func citesTool(ids []string, sets ...[]types.Fact) bool {
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	for _, facts := range sets {
+		for _, f := range facts {
+			if want[string(f.ID)] && f.Source == types.SourceTool {
+				return true
+			}
+		}
+	}
+	return false
 }

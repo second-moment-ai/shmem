@@ -46,3 +46,20 @@ func NewLiveLLMFromEnv() (LLM, error) {
 	}
 	return a, nil
 }
+
+// NewLiveMintLLMFromEnv is the live path's model for minted forms
+// (redactions, narrations, and their checks): SHMEM_LIVE_MINT_MODEL, or
+// nil when unset, meaning the live model itself.
+func NewLiveMintLLMFromEnv() (LLM, error) {
+	model := os.Getenv("SHMEM_LIVE_MINT_MODEL")
+	if model == "" {
+		return nil, nil
+	}
+	a, err := NewAnthropicLLM(model, 2048)
+	if err != nil {
+		return nil, err
+	}
+	a.Role = RoleQA
+	a.Thinking = "off"
+	return a, nil
+}
