@@ -96,5 +96,54 @@
         "avg_latency_ms": 2544.922962962964
       }
     }
+  },
+  {
+    "model_name": "claude-fable-5-2",
+    "provider": "anthropic",
+    "model_id": "claude-fable-5-2",
+    "corpus": {
+      "name": "oracle_latency101.json",
+      "sha256": "622c384ff1fc770f8940ce88a81e2cb0ebfd76f16262131b6c8f03814fb06cd3",
+      "bytes": 2934949,
+      "questions": 101,
+      "sessions": 194,
+      "turns": 2249,
+      "upstream": ""
+    },
+    "overall_accuracy": 0.9801980198019802,
+    "avg_qa_latency_ms": 4683.193168316832,
+    "total_time_s": 105.345182958,
+    "by_type": {
+      "knowledge-update": {
+        "count": 16,
+        "accuracy": 1,
+        "avg_latency_ms": 1059.100625
+      },
+      "multi-session": {
+        "count": 27,
+        "accuracy": 1,
+        "avg_latency_ms": 7539.75711111111
+      },
+      "single-session-assistant": {
+        "count": 11,
+        "accuracy": 1,
+        "avg_latency_ms": 1167.6914545454545
+      },
+      "single-session-preference": {
+        "count": 6,
+        "accuracy": 0.8333333333333334,
+        "avg_latency_ms": 12293.426833333337
+      },
+      "single-session-user": {
+        "count": 14,
+        "accuracy": 1,
+        "avg_latency_ms": 3438.778285714285
+      },
+      "temporal-reasoning": {
+        "count": 27,
+        "accuracy": 0.9629629629629629,
+        "avg_latency_ms": 4360.570185185185
+      }
+    }
   }
 ]
