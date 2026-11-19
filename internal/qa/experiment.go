@@ -111,11 +111,27 @@ type Experiment struct {
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`
+
+	// NoDoesSay removes one sentence from antiRefusalClause: the part of
+	// the unsupported-premise exception that asks the reader to list what
+	// the context does say about the topic after saying the detail was not
+	// mentioned. The reader still says the detail was not mentioned.
+	NoDoesSay bool `json:"no_does_say,omitempty"`
 }
 
+// doesSaySentence and doesSayReplacement are the text NoDoesSay swaps.
+const (
+	doesSaySentence    = "Say plainly that the information was not mentioned, then state what the context DOES say about the topic."
+	doesSayReplacement = "Say plainly that the information was not mentioned."
+)
+
 // stripAntiRefusal returns the reader prompt without antiRefusalClause
-// under NoAntiRefusal, and the prompt unchanged otherwise.
+// under NoAntiRefusal, without the DOES-say sentence under NoDoesSay, and
+// the prompt unchanged otherwise.
 func (e *Experiment) stripAntiRefusal(prompt string) string {
+	if e != nil && e.NoDoesSay {
+		prompt = strings.Replace(prompt, doesSaySentence, doesSayReplacement, 1)
+	}
 	if e == nil || !e.NoAntiRefusal {
 		return prompt
 	}

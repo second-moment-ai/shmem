@@ -80,6 +80,10 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		// As extract-full-default, with the anti-refusal clause removed
 		// from the reader prompt.
 		return &qa.Experiment{Extract: qa.ExtractFullDefault, NoAntiRefusal: true}, nil
+	case "no-does-say":
+		// As extract-full-default, without the instruction to state what
+		// the context does say after an unsupported premise.
+		return &qa.Experiment{Extract: qa.ExtractFullDefault, NoDoesSay: true}, nil
 	case "model-prompt":
 		// The reader model writes its own instructions; no extraction.
 		return &qa.Experiment{PromptWriter: qa.PromptWriterReader, Extract: qa.ExtractOff}, nil

@@ -60,3 +60,23 @@ func TestStripAntiRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestStripDoesSay(t *testing.T) {
+	on := &Experiment{NoDoesSay: true}
+	if !strings.Contains(antiRefusalClause, doesSaySentence) {
+		t.Fatal("clause lacks the DOES-say sentence")
+	}
+	for _, qt := range []QuestionType{QuestionDefault, QuestionKnowledgeUpdate, QuestionTemporal, QuestionAggregative, QuestionPreference} {
+		full := BuildPrompt("How many plants do I own?", "ctx-records", qt, "2024/01/02", false)
+		got := on.stripAntiRefusal(full)
+		if strings.Contains(got, "DOES say") {
+			t.Errorf("%s: sentence remains", qt)
+		}
+		if !strings.Contains(got, doesSayReplacement) || !strings.Contains(got, "Not enough information") {
+			t.Errorf("%s: rest of the clause lost", qt)
+		}
+		if len(full)-len(got) != len(doesSaySentence)-len(doesSayReplacement) {
+			t.Errorf("%s: removed %d bytes", qt, len(full)-len(got))
+		}
+	}
+}
