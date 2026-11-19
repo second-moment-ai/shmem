@@ -190,7 +190,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 
 	// One redraft, told what the check objected to. It is always a
 	// narrated record: a flagged redaction already hid what it could.
-	omissions := neverOmissions(cfg, target)
+	omissions := append(neverOmissions(cfg, target), nom.omit...)
 	if len(sig.Leaks) > 0 {
 		omissions = append(omissions, "A reviewer flagged the previous draft for breaking "+
 			strings.Join(sig.Leaks, ", ")+": "+sig.Reason+" Leave all of that out, including from the title.")
