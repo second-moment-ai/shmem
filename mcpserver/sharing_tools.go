@@ -742,8 +742,14 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 // noteWrite tells the server's sweeper that an account wrote to its
 // root (see sweeper). A local write needs nothing: in hosted mode it
 // reaches the remote, which scans it there.
-func noteWrite(scope RequestScope) {
+//
+// turnEnd marks a write that ends an agent turn (an assistant response,
+// a digest): with live sharing on, it starts the account's live scan.
+func noteWrite(scope RequestScope, turnEnd bool) {
 	sweeps.markDirty(scope)
+	if turnEnd || os.Getenv("SHMEM_LIVE_TRIGGER") == "write" {
+		lives.kick(scope)
+	}
 }
 
 // nominationBody renders a nomination's fact(s) as one previewable body:

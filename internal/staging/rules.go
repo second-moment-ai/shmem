@@ -52,6 +52,9 @@ type Settings struct {
 	// given and where share-mode rules without a target: publish.
 	// Default "team-memories".
 	DefaultTarget string `yaml:"default-target,omitempty"`
+	// Live (EXPERIMENTAL) moves share-mode rules onto the per-turn live
+	// path (see live.go).
+	Live bool `yaml:"live,omitempty"`
 }
 
 // RulesConfig is the parsed share-rules.yml.
