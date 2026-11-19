@@ -195,7 +195,14 @@ Respond with ONLY a JSON object, no prose: {"flagged": ["N2"]} (an empty list wh
 
 // LiveScan runs one live pass for the workspace pub names: the records
 // that arrived since the last live pass, against its share-mode rules.
-func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) {
+//
+// mint, when not nil, writes and checks the redacted and narrated forms
+// instead of l: those are longer answers, where a smaller model saves
+// most of the time.
+func LiveScan(pub sharing.Publisher, l, mint llm.LLM) (ScanResult, *LiveTrace, error) {
+	if mint == nil {
+		mint = l
+	}
 	root, dbPath, actorUser := pub.Root, pub.DBPath, pub.ActorUser
 	var res ScanResult
 	tr := &LiveTrace{}
@@ -393,7 +400,7 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 				if added, err := ib.Add(it); err == nil && added {
 					markShared(sharedSources, target, ids)
 					nom := Nomination{Title: n.Title, Summary: n.Title, Rule: n.Rule, Form: form, Redact: n.Redact, SourceIDs: ids}
-					go liveSlowShare(pub, l, cfg, it, nom, form)
+					go liveSlowShare(pub, mint, cfg, it, nom, form)
 					tr.step("handed off %s %s", form, it.ID)
 				}
 			}
@@ -432,7 +439,7 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 			if form != FormRaw {
 				cont = nil // a minted moment is its own share
 				it = Item{ID: NewID(), Title: n.Title, Summary: n.Title, Rule: n.Rule, SourceIDs: ids, Target: target, Note: "live"}
-				mintID, title, used, err := mintShareable(pub, l, dbPath, ids, nom, cfg, target, form)
+				mintID, title, used, err := mintShareable(pub, mint, dbPath, ids, nom, cfg, target, form)
 				if err != nil {
 					tr.step("mint failed: %v", err)
 					return
@@ -443,7 +450,7 @@ func LiveScan(pub sharing.Publisher, l llm.LLM) (ScanResult, *LiveTrace, error) 
 					return
 				}
 				mt, mb := splitMinted(minted[0].Content, title)
-				sig := CheckDraft(l, facts, mt, mb, n.Rule, target, cfg.aimedRulesFor(""), expandedNever(cfg, target))
+				sig := CheckDraft(mint, facts, mt, mb, n.Rule, target, cfg.aimedRulesFor(""), expandedNever(cfg, target))
 				tr.step("%s+check %s clean=%v", used, time.Since(t).Round(time.Millisecond), sig.Clean())
 				if !sig.Clean() {
 					_, _ = pub.Delete([]string{mintID})

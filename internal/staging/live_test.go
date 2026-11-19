@@ -74,7 +74,7 @@ func TestLiveScanSharesRawMoment(t *testing.T) {
 	var seen []string
 	l := liveLLM{answer: `[{"title": "The gotcha", "rule": "gotchas", "facts": ["N1", "N2"], "form": "raw", "never": []}]`, mu: &mu, seen: &seen}
 	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan", ActorAgent: "test"}
-	res, _, err := LiveScan(pub, l)
+	res, _, err := LiveScan(pub, l, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestLiveScanSharesRawMoment(t *testing.T) {
 	// the share as recently shared.
 	seedScanFacts(t, dbPath, "proj", 1)
 	l.answer = `[]`
-	if _, _, err := LiveScan(pub, l); err != nil {
+	if _, _, err := LiveScan(pub, l, nil); err != nil {
 		t.Fatal(err)
 	}
 	last := seen[len(seen)-1]
@@ -113,7 +113,7 @@ func TestLiveScanNeverRuleDowngradesRaw(t *testing.T) {
 	var seen []string
 	l := liveLLM{answer: `[{"title": "Leaky", "rule": "gotchas", "facts": ["N1"], "form": "raw", "never": ["credentials"]}]`, mu: &mu, seen: &seen}
 	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan", ActorAgent: "test"}
-	res, _, err := LiveScan(pub, l)
+	res, _, err := LiveScan(pub, l, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestLiveScanHandsOffMintedMoment(t *testing.T) {
 	var seen []string
 	l := liveLLM{answer: `[{"title": "Messy", "rule": "gotchas", "facts": ["N1", "N2"], "form": "narrate", "never": []}]`, mu: &mu, seen: &seen}
 	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan", ActorAgent: "test"}
-	res, tr, err := LiveScan(pub, l)
+	res, tr, err := LiveScan(pub, l, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

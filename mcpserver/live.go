@@ -32,7 +32,9 @@ type liveRunner struct {
 	accounts map[string]*liveAccount
 	slots    chan struct{}
 	newLLM   func() llm.LLM
-	wg       sync.WaitGroup
+	// newMintLLM is the model for minted forms (nil: newLLM's).
+	newMintLLM func() llm.LLM
+	wg         sync.WaitGroup
 }
 
 var lives = &liveRunner{
@@ -43,6 +45,12 @@ var lives = &liveRunner{
 			return l
 		}
 		return GetLLM()
+	},
+	newMintLLM: func() llm.LLM {
+		if l, err := llm.NewLiveMintLLMFromEnv(); err == nil && l != nil {
+			return l
+		}
+		return nil
 	},
 }
 
@@ -114,7 +122,7 @@ func (r *liveRunner) run(a *liveAccount) {
 		if err != nil {
 			return
 		}
-		res, tr, err := staging.LiveScan(ws.Pub, r.newLLM())
+		res, tr, err := staging.LiveScan(ws.Pub, r.newLLM(), r.newMintLLM())
 		if len(res.AutoShared) > 0 {
 			bumpShared()
 		}
