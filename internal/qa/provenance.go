@@ -75,7 +75,7 @@ func stripForeignStamps(facts []types.Fact, own ownership) []types.Fact {
 		if !own.foreign(f) {
 			continue
 		}
-		stripped := types.WithoutStamps(f.Metadata)
+		stripped := withoutStamps(f.Metadata)
 		if len(stripped) == len(f.Metadata) {
 			continue
 		}
@@ -86,6 +86,27 @@ func stripForeignStamps(facts []types.Fact, own ownership) []types.Fact {
 	}
 	if out == nil {
 		return facts
+	}
+	return out
+}
+
+// withoutStamps returns meta minus its provenance stamps: meta itself
+// when it has none, nil when nothing is left.
+func withoutStamps(meta map[string]string) map[string]string {
+	var out map[string]string
+	n := 0
+	for k, v := range meta {
+		if types.IsStampKey(k) {
+			continue
+		}
+		n++
+		if out == nil {
+			out = make(map[string]string, len(meta))
+		}
+		out[k] = v
+	}
+	if n == len(meta) {
+		return meta
 	}
 	return out
 }
