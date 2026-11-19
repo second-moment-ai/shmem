@@ -24,7 +24,7 @@ The repo registers no capture hooks. Each harness gets them once, user-level,
 from shmem itself:
 
 ```bash
-shmem install --for claude-code   # or codex-cli, gemini-cli, opencode
+shmem install --for claude-code   # or codex-cli, antigravity, opencode
 ```
 
 That captures every session in every directory, routed to project `shmem`

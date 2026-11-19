@@ -1,0 +1,149 @@
+[
+  {
+    "model_name": "claude-fable-5-2",
+    "provider": "anthropic",
+    "model_id": "claude-fable-5-2",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.984,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 337.720085791,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9774436090225563,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9849624060150376,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gemini-4-neon",
+    "provider": "gemini",
+    "model_id": "gemini-4-neon",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.964,
+    "avg_qa_latency_ms": 19520.871667999974,
+    "total_time_s": 147.988046625,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 1,
+        "avg_latency_ms": 12472.153102564098
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9398496240601504,
+        "avg_latency_ms": 30285.6345037594
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 14333.333571428575
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 23751.139566666665
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 14229.706571428569
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
+        "avg_latency_ms": 16904.798315789467
+      }
+    }
+  },
+  {
+    "model_name": "gemini-4-carbon",
+    "provider": "gemini",
+    "model_id": "gemini-4-carbon",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.956,
+    "avg_qa_latency_ms": 14597.915641999994,
+    "total_time_s": 216.141178208,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 1,
+        "avg_latency_ms": 10942.650102564105
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 21498.967616541344
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 6134.167410714287
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8,
+        "avg_latency_ms": 14680.498966666666
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9714285714285714,
+        "avg_latency_ms": 13863.93721428571
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9849624060150376,
+        "avg_latency_ms": 13771.91331578948
+      }
+    }
+  }
+]

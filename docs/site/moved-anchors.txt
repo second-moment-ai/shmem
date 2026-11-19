@@ -19,7 +19,7 @@ get-started#quickstart-1 hosted-setup/#quickstart
 get-started#how-it-works hosted-setup/#how-it-works
 get-started#per-client-setup hosted-setup/#per-client-setup
 get-started#claude-code hosted-setup/#claude-code
-get-started#gemini-cli hosted-setup/#gemini-cli
+get-started#gemini-cli hosted-setup/#antigravity
 get-started#claude-desktop hosted-setup/#claude-desktop
 get-started#chatgpt hosted-setup/#chatgpt
 get-started#client-comparison hosted-setup/#client-comparison

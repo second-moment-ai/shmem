@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -130,6 +132,24 @@ func TestDefaultModelsAreCurrent(t *testing.T) {
 			}
 		})
 	}
+	// ListModels has no Vertex catalog, so for Claude on Vertex the check is
+	// the call alone. It goes without the fallback, so a default Vertex
+	// refuses fails here instead of quietly answering on Haiku 4.5.
+	t.Run("vertex/claude", func(t *testing.T) {
+		if firstNonEmpty(os.Getenv("SHMEM_VERTEX_PROJECT"), os.Getenv("GOOGLE_CLOUD_PROJECT")) == "" {
+			t.Skip("no GCP project in the environment (SHMEM_VERTEX_PROJECT, with Application Default Credentials)")
+		}
+		checked++
+		l, err := NewVertexLLM(VertexClaudeModel, 256, "", "")
+		if err != nil {
+			t.Fatalf("create vertex client for %q: %v", defaultVertexClaudeModel, err)
+		}
+		a := l.(*AnthropicLLM)
+		a.fallbackModel = ""
+		if _, err := a.Generate("Reply with the word OK."); err != nil {
+			t.Errorf("vertex default %q does not answer: %v", defaultVertexClaudeModel, err)
+		}
+	})
 	if checked == 0 {
 		// The scheduled run sets SHMEM_MODEL_FRESHNESS_STRICT, since a check
 		// that checks nothing must not look green there. Pull-request runs
@@ -139,4 +159,48 @@ func TestDefaultModelsAreCurrent(t *testing.T) {
 		}
 		t.Skip("no provider API key in the environment, so nothing was checked")
 	}
+}
+
+// TestClaudeDefaultsMatchAnthropic keeps the Claude defaults on Bedrock and
+// Vertex on the model DefaultAnthropicModel names, and their fallbacks on one
+// model. TestDefaultModelsAreCurrent reads a newer Claude from the Anthropic
+// API's catalog, so this is what makes bumping that default carry over.
+func TestClaudeDefaultsMatchAnthropic(t *testing.T) {
+	want, ok := claudeModelVersion(DefaultAnthropicModel)
+	if !ok {
+		t.Fatalf("can't read a Claude version from DefaultAnthropicModel %q", DefaultAnthropicModel)
+	}
+	wantFallback, ok := claudeModelVersion(fallbackVertexClaudeModel)
+	if !ok {
+		t.Fatalf("can't read a Claude version from fallbackVertexClaudeModel %q", fallbackVertexClaudeModel)
+	}
+	defaults := []string{defaultVertexClaudeModel}
+	fallbacks := []string{}
+	for _, region := range []string{"us-east-1", "eu-west-1", "ap-northeast-1", "ap-southeast-2", "sa-east-1"} {
+		defaults = append(defaults, defaultBedrockModel(region))
+		fallbacks = append(fallbacks, fallbackBedrockModel(region))
+	}
+	for _, id := range defaults {
+		if got, ok := claudeModelVersion(id); !ok || got != want {
+			t.Errorf("default %q is not %s, the Anthropic default", id, DefaultAnthropicModel)
+		}
+	}
+	for _, id := range fallbacks {
+		if got, ok := claudeModelVersion(id); !ok || got != wantFallback {
+			t.Errorf("fallback %q is not the model Vertex falls back to, %s", id, fallbackVertexClaudeModel)
+		}
+	}
+}
+
+// bedrockIDVersion is the API version Bedrock appends to a model id.
+var bedrockIDVersion = regexp.MustCompile(`-v\d+:\d+$`)
+
+// claudeModelVersion reads the Claude model out of a Bedrock or Vertex id,
+// such as "us.anthropic.claude-haiku-5-5" or "claude-haiku-4-5@20251001".
+func claudeModelVersion(id string) (modelVersion, bool) {
+	if i := strings.Index(id, "claude-"); i >= 0 {
+		id = id[i:]
+	}
+	id, _, _ = strings.Cut(id, "@")
+	return parseModelVersion(bedrockIDVersion.ReplaceAllString(id, ""))
 }
