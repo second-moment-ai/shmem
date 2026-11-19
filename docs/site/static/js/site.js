@@ -1,4 +1,5 @@
 // Heading anchors and copy buttons for rendered markdown. No dependencies.
+// The website and the docs ship identical copies of this file.
 (function () {
   document.querySelectorAll('.prose h2[id], .prose h3[id]').forEach(function (h) {
     var a = document.createElement('a');
@@ -19,18 +20,41 @@
     btn.className = 'copy-code';
     btn.textContent = 'Copy';
     btn.addEventListener('click', function () {
-      copy(pre.innerText.replace(/\n$/, ''), btn);
+      var text = pre.innerText.replace(/\n$/, '');
+      copy(text, btn, commandType(text));
     });
     wrap.appendChild(btn);
   });
 
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     btn.addEventListener('click', function () {
-      copy(btn.getAttribute('data-copy'), btn.querySelector('.btn-label') || btn);
+      copy(btn.getAttribute('data-copy'), btn.querySelector('.btn-label') || btn,
+        btn.getAttribute('data-copy-type') || 'other');
     });
   });
 
-  function copy(text, labelEl) {
+  // command_type for the GA code_copy event, from a code block's first line.
+  // Buttons with data-copy set it with data-copy-type instead.
+  // The install match is pinned to shmem's own script, so other installers
+  // (Ollama's curl | sh, say) count as "other".
+  function commandType(text) {
+    var first = text.trim().split('\n')[0].replace(/^\$\s*/, '').trim();
+    if (/shmem\.secondmoment\.ai\/docs\/install\.sh\s*\|\s*sh/.test(first)) return 'install';
+    if (/^shmem ask\b/.test(first)) return 'ask';
+    if (/^Install shmem: https:\/\/shmem\.secondmoment\.ai\/docs\/?$/.test(first)) return 'agent_prompt';
+    return 'other';
+  }
+
+  // Sends nothing unless GA is loaded, i.e. the visitor consented and this
+  // isn't a staging build; an opt-out also sets GA's own disable flag.
+  function track(type) {
+    if (typeof window.gtag === 'function') {
+      window.gtag('event', 'code_copy', { command_type: type });
+    }
+  }
+
+  function copy(text, labelEl, type) {
+    track(type);
     var label = labelEl.getAttribute('data-label') || labelEl.textContent;
     labelEl.setAttribute('data-label', label);
     var flash = function (msg) {

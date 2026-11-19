@@ -180,7 +180,7 @@ func (r *RemoteMemoryDB) Insert(content string, source types.Source, ts time.Tim
 	if id, ok := metadata["id"]; ok && id != "" {
 		args["id"] = id
 	}
-	if cleaned := cleanClientMetadata(metadata); len(cleaned) > 0 {
+	if cleaned := withAuthorStamp(cleanClientMetadata(metadata), metadata["caller_user"]); len(cleaned) > 0 {
 		args["metadata"] = cleaned
 	}
 
@@ -427,7 +427,11 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 		if !f.Timestamp.IsZero() {
 			entry["timestamp"] = f.Timestamp.Format(time.RFC3339Nano)
 		}
-		if m := cleanClientMetadata(f.Metadata); len(m) > 0 {
+		callerUser := f.CallerUser
+		if callerUser == "" {
+			callerUser = f.Metadata["caller_user"]
+		}
+		if m := withAuthorStamp(cleanClientMetadata(f.Metadata), callerUser); len(m) > 0 {
 			entry["metadata"] = m
 		}
 		payload = append(payload, entry)
