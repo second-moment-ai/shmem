@@ -19,9 +19,11 @@ import (
 
 // hookAntigravityStopInput is the JSON payload from Antigravity's Stop hook.
 // Antigravity sends camelCase fields; the ones shmem uses are common to
-// every event except fullyIdle, which only Stop carries.
+// every event except fullyIdle, which only Stop carries. transcriptPath
+// names the conversation's .system_generated/logs/transcript_full.jsonl.
 type hookAntigravityStopInput struct {
 	ConversationID string   `json:"conversationId"`
+	Cwd            string   `json:"cwd"`
 	WorkspacePaths []string `json:"workspacePaths"`
 	TranscriptPath string   `json:"transcriptPath"`
 	LastUserInput  string   `json:"lastUserInput"`
@@ -58,8 +60,8 @@ func newHookAntigravityStopCmd() *cobra.Command {
 			if err := json.Unmarshal(input, &payload); err != nil {
 				return nil
 			}
-			cwd := ""
-			if len(payload.WorkspacePaths) > 0 {
+			cwd := payload.Cwd
+			if cwd == "" && len(payload.WorkspacePaths) > 0 {
 				cwd = payload.WorkspacePaths[0]
 			}
 			agent := resolveCallerAgent(cmd)
