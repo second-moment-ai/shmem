@@ -13,6 +13,10 @@
 # runs, having none set fails the job, since a check that checks nothing should
 # not look green. Pull-request runs skip instead: Dependabot's runs never get
 # Actions secrets, and neither do forks'.
+#
+# Claude on Vertex needs no secret: the job signs in to the shmem-benchmarking
+# project through workload identity federation, as a service account that only
+# this repository's workflows can use, and it holds only Vertex AI user rights.
 name: Model freshness
 
 on:
@@ -35,6 +39,10 @@ jobs:
     # than fail.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets the job exchange GitHub's OIDC token for Google credentials.
+      id-token: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -44,6 +52,11 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - uses: google-github-actions/auth@v3.0.0
+        with:
+          workload_identity_provider: projects/397609474806/locations/global/workloadIdentityPools/github/providers/shmem-repo
+          service_account: shmem-ci-freshness@shmem-benchmarking.iam.gserviceaccount.com
+
       - name: Compare defaults with each provider's live catalog
         env:
           SHMEM_MODEL_FRESHNESS: '1'
@@ -52,4 +65,5 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SHMEM_VERTEX_PROJECT: shmem-benchmarking
         run: go test -tags sqlite_fts5 -run TestDefaultModelsAreCurrent -v ./internal/llm/

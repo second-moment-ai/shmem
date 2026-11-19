@@ -16,39 +16,45 @@ const (
 	maxContextChars = 120000
 )
 
-// distillPrompt frames the drafting task. The draft is a *proposal* —
-// the author edits it before sharing; the prompt optimizes for
-// groundedness and for capturing decisions + rationale + dead-ends (the
-// knowledge git and transcripts don't hold well).
-const distillPrompt = `You are distilling a working session's raw records into a short, shareable team note.
+// distillPrompt frames the drafting task: a transcript of the session
+// in reported speech, one line per step, each labeled with who took it.
+// The labels keep every step with whoever took it, and the reported
+// speech (asked, ran, decided) makes it plain the lines paraphrase, so
+// no one is quoted saying words they never wrote. The draft is a
+// proposal the author can edit before sharing.
+const distillPrompt = `You are writing a short record of a working session, from its raw records, for teammates who were not there.
 
-Write a draft the author will review and edit before sharing with teammates. Requirements:
-- Ground every statement in the FACTS below. Never invent names, numbers, or outcomes.
-- Capture what a teammate needs: the outcome, the decisions made and WHY, approaches tried and rejected (dead-ends are the most valuable part), and open follow-ups.
-- Omit routine mechanics (file listings, command noise) unless they carry a decision.
+Write it as a transcript in reported speech: one line per step, in the order it happened, each starting with who took it. Each record is marked with its source: (user) is the person, labeled "User"; (llm) is the AI agent working with them, labeled "Agent"; (tool) is a tool call the agent made and its result.
+
+Example of the shape (not the content):
+User asked why the importer drops rows on large files.
+Agent ran the importer tests: 3 of 40 fail on files over 10MB.
+Agent found the batch size caps each read at 500 rows and raised it in importer.go; the failures stayed.
+User decided to switch the importer to streaming.
+
+Requirements:
+- Every line starts with "User " or "Agent ", then a verb. No other labels.
+- A User line is one thing the person said: their consecutive records make one line. A User line always starts a new turn and never carries the Agent's work.
+- An Agent turn may take several lines, one per meaningful step (ran, edited, found, proposed, filed). A tool call appears only as the action in a step ("Agent ran make test: 3 failures in internal/qa"), never as its own label or as a quoted dump.
+- Leave out routine reads, listings, and searches unless they found something that changed the course of the work.
+- Reported speech with a summarizing verb (asked, said, decided, tried, ran, found, proposed). Never put quotation marks around words nobody wrote verbatim.
+- Keep code identifiers, file names, commands, and numbers exactly as written.
+- Ground every line in the FACTS below. Never invent names, numbers, or outcomes, and never credit the Agent with a decision the User made, or the User with one the Agent made.
+- Keep what was tried and abandoned, and why.
 - Do not include secrets, tokens, keys, or personal details about individuals.
-- Length: about one screen of markdown.
+- No headings, bullets, blank lines, or commentary beyond the steps. About one screen at most.
 
-Output format — exactly this structure:
+Output format:
 TITLE: <specific title, under 10 words>
 
-## Outcome
-<what was achieved or concluded>
-
-## Decisions
-<each decision with its rationale>
-
-## Dead-ends tried
-<approaches attempted and why they were abandoned; write "None recorded." if none>
-
-## Follow-ups
-<open questions or next steps; write "None." if none>
+<the steps, one per line>
 `
 
 // FocusInstruction is appended when the user gives an --about topic.
 const focusInstruction = "\nFocus only on material related to: %s\n"
 
-// Distill drafts a shareable fact from a span of source facts. Facts
+// Distill drafts a shareable record of a span of source facts: one
+// reported-speech line per step, labeled User or Agent. Facts
 // should be in chronological order. omissions are the sharer's never-
 // rules (global + target-project), passed through as strict content
 // exclusions so the draft never contains what the author has said must

@@ -33,6 +33,11 @@ RESULT_SETS = [
     # 2026-11-10: four OpenAI models, synchronous at concurrency 6, one model
     # at a time, as the 2026-09 OpenAI shard ran.
     ("results/study_2026_11_openai", True),
+    # 2026-11-18: Gemini 4 Neon and Gemini 4 Carbon, synchronous at
+    # concurrency 8 under a 60 RPM cap, both models side by side. The timer
+    # covers only the API call, not the wait for the cap. Claude Fable 5.2
+    # ran through the Batch API; its latency comes from the 2026-11 sample.
+    ("results/study_2026_11_neon", True),
 ]
 # The charts are written next to the newest results.
 RESULTS_DIR = RESULT_SETS[-1][0]
@@ -89,6 +94,8 @@ PRICING = {
     # these average 10.4K.
     "claude-sonnet-5-5":   2.00,
     "claude-haiku-5-5":    0.10,
+    # Added 2026-11-18.
+    "claude-fable-5-2":    8.00,
     # OpenAI — developers.openai.com/api/docs/pricing
     "gpt-6-astra":        10.00,
     "gpt-5.6-sol":         4.00,
@@ -104,6 +111,11 @@ PRICING = {
     # which would move it off the cost frontier. Re-check before republishing.
     "gemini-3.8-flash":    0.75,
     "gemini-3.1-pro":      2.00,
+    # Added 2026-11-18. Gemini 4 Carbon is at its introductory rate through
+    # 2026-11-30; it doubles to $4.00 on 2026-12-01. Re-check before
+    # republishing.
+    "gemini-4-neon":       3.00,
+    "gemini-4-carbon":     2.00,
     # Open-weight, all served via OpenRouter in this run — openrouter.ai/api/v1/models
     "kimi-k3":             2.65,
     "inkling":             1.00,
@@ -132,10 +144,12 @@ PROVIDER = {
     "claude-sonnet-5": "anthropic", "claude-sonnet-4-6": "anthropic",
     "claude-fable-5": "anthropic", "claude-haiku-4-5": "anthropic",
     "claude-sonnet-5-5": "anthropic", "claude-haiku-5-5": "anthropic",
+    "claude-fable-5-2": "anthropic",
     "gpt-6-astra": "openai", "gpt-5.6-sol": "openai",
     "gpt-6.1-terra": "openai", "gpt-5.6-terra": "openai",
     "gpt-6-luna": "openai", "gpt-5.6-luna": "openai",
     "gemini-3.8-flash": "google", "gemini-3.1-pro": "google",
+    "gemini-4-neon": "google", "gemini-4-carbon": "google",
     "kimi-k3": "openrouter", "inkling": "openrouter",
     "inkling-small": "openrouter", "glm-5.3": "openrouter",
     "glm-5.3-flash": "openrouter", "glm-5.2": "openrouter",
