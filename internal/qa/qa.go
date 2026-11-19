@@ -360,8 +360,9 @@ type AskOptions struct {
 
 	// ForeignMetadata cuts the metadata of a fact that isn't the asker's
 	// (see TrustOwner) to what its audience may see, before the
-	// synthesis model reads it. Nil keeps everything but provenance
-	// stamps, which are always removed.
+	// synthesis model reads it: for a read of another account's project.
+	// Nil keeps everything but provenance stamps, which are always
+	// removed.
 	ForeignMetadata func(map[string]string) map[string]string
 
 	// SkipTrimWarning leaves out the stderr warning when facts are trimmed

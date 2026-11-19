@@ -83,6 +83,15 @@ func fenceForeign(facts []types.Fact, own ownership, fence func(map[string]strin
 			continue
 		}
 		fenced := fence(f.Metadata)
+		// The replica marker is local trust state, not the owner's
+		// metadata: it is what marks the fact foreign at all, and
+		// ownership is checked again on the fenced fact.
+		if v := f.Metadata[store.ViaKey]; v != "" && fenced[store.ViaKey] == "" {
+			if fenced == nil {
+				fenced = map[string]string{}
+			}
+			fenced[store.ViaKey] = v
+		}
 		if len(fenced) == len(f.Metadata) {
 			continue
 		}

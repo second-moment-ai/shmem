@@ -181,6 +181,14 @@ func TestFenceForeign(t *testing.T) {
 	if len(theirs.Metadata) != 4 {
 		t.Error("the input fact was modified")
 	}
+	// The replica marker survives the allowlist: it is what makes a local
+	// replica foreign, and ownership is checked again on the fenced fact.
+	local := newOwnership([]string{"me@example.com"}, false)
+	replica := types.Fact{ID: "r", OwnerUser: "priya@example.com", Metadata: map[string]string{"via": "sweep", "customer": "acme"}}
+	got = fenceForeign([]types.Fact{replica}, local, audience)
+	if got[0].Metadata["via"] != "sweep" || got[0].Metadata["customer"] != "" || !local.foreign(got[0]) {
+		t.Errorf("fenced replica = %v, want its via kept and still foreign", got[0].Metadata)
+	}
 	// Without an allowlist only stamps go.
 	got = fenceForeign([]types.Fact{theirs}, own, nil)
 	if _, ok := got[0].Metadata[types.StampRepo]; ok || got[0].Metadata["customer"] != "acme" {
