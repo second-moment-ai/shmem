@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,29 +82,36 @@ func runAntigravityStop(t *testing.T, store string, payload hookAntigravityStopI
 	return facts
 }
 
-// Each turn is saved once: the finished one on the first Stop, the last one
-// only once the agent is idle, and nothing again on a repeat Stop.
-func TestHookAntigravityStop_SavesEachTurnOnce(t *testing.T) {
-	store := filepath.Join(t.TempDir(), "store")
-	t.Setenv("SHMEM_TREE_PATH", store)
+func antigravityHookSandbox(t *testing.T) (store, transcript string) {
+	t.Helper()
+	store = filepath.Join(t.TempDir(), "store")
+	t.Setenv("SHMEM_DB_PATH", store)
 	t.Setenv("SHMEM_ROOT", t.TempDir())
 	t.Setenv("SHMEM_INCOGNITO", "")
 	t.Setenv("SHMEM_SCAN", "off")
-	t.Setenv("SHMEM_SWEEP", "off")
-
-	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	transcript = filepath.Join(t.TempDir(), "transcript_full.jsonl")
 	if err := os.WriteFile(transcript, []byte(antigravityTranscript), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return store, transcript
+}
+
+// Each prompt is saved on the first Stop that sees it, each reply once its
+// turn is over, and nothing again on a repeat Stop.
+func TestHookAntigravityStop_SavesEachTurnOnce(t *testing.T) {
+	store, transcript := antigravityHookSandbox(t)
 	payload := hookAntigravityStopInput{
 		ConversationID: "conv-1",
-		WorkspacePaths: []string{t.TempDir()},
+		Cwd:            t.TempDir(),
 		TranscriptPath: transcript,
 	}
 
 	facts := runAntigravityStop(t, store, payload)
-	if len(facts) != 2 {
-		t.Fatalf("before idle: got %d facts, want the finished turn's 2: %v", len(facts), contents(facts))
+	if len(facts) != 3 {
+		t.Fatalf("before idle: got %d facts, want the finished turn and the last prompt: %v", len(facts), contents(facts))
+	}
+	if strings.Contains(strings.Join(contents(facts), "\n"), "switching the cache") {
+		t.Errorf("the last reply was saved before the turn ended: %v", contents(facts))
 	}
 
 	payload.FullyIdle = true
@@ -133,6 +142,69 @@ func TestHookAntigravityStop_SavesEachTurnOnce(t *testing.T) {
 		if f.CallerAgent != "antigravity" || f.Metadata["session_id"] != "conv-1" {
 			t.Errorf("fact %q: caller_agent=%q session_id=%q", f.Content, f.CallerAgent, f.Metadata["session_id"])
 		}
+	}
+}
+
+// Without a conversation id, progress is keyed on the transcript, so
+// repeat Stops still save nothing twice.
+func TestHookAntigravityStop_NoConversationIDStillSavesOnce(t *testing.T) {
+	store, transcript := antigravityHookSandbox(t)
+	payload := hookAntigravityStopInput{TranscriptPath: transcript, FullyIdle: true}
+	runAntigravityStop(t, store, payload)
+	if facts := runAntigravityStop(t, store, payload); len(facts) != 4 {
+		t.Fatalf("got %d facts, want 4: %v", len(facts), contents(facts))
+	}
+}
+
+// A prompt saved from the payload, when no transcript was readable, isn't
+// saved again once the transcript is.
+func TestHookAntigravityStop_FallbackPromptNotRepeated(t *testing.T) {
+	store, transcript := antigravityHookSandbox(t)
+	payload := hookAntigravityStopInput{
+		ConversationID: "conv-2",
+		TranscriptPath: filepath.Join(t.TempDir(), "missing.jsonl"),
+		LastUserInput:  "List the files in this repo.",
+	}
+	runAntigravityStop(t, store, payload)
+	if facts := runAntigravityStop(t, store, payload); len(facts) != 1 {
+		t.Fatalf("fallback prompt saved %d times: %v", len(facts), contents(facts))
+	}
+	payload.TranscriptPath = transcript
+	payload.FullyIdle = true
+	facts := runAntigravityStop(t, store, payload)
+	if len(facts) != 4 {
+		t.Fatalf("got %d facts, want 4 (the fallback prompt once): %v", len(facts), contents(facts))
+	}
+}
+
+// A transcript line too long to hold is skipped; the turns around it parse.
+func TestReadAntigravityTurns_SkipsOversizeLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	huge := `{"type":"VIEW_FILE","content":"` + strings.Repeat("x", 5000) + `"}` + "\n"
+	data := strings.Replace(antigravityTranscript, "\n", "\n"+huge, 1)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := os.Open(path)
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 16)
+	var n, skipped int
+	for {
+		line, err := readJSONLLine(r, 1000)
+		if err != nil {
+			break
+		}
+		if line == nil {
+			skipped++
+			continue
+		}
+		n++
+	}
+	if skipped == 0 {
+		t.Fatal("the oversize line was not skipped")
+	}
+	if n < 6 {
+		t.Errorf("only %d lines survived around the oversize one", n)
 	}
 }
 
@@ -185,6 +257,9 @@ func TestInstall_WiresAntigravity(t *testing.T) {
 	note, _ := os.ReadFile(filepath.Join(antigravityGeminiDir(), "AGENTS.md"))
 	if !strings.Contains(string(note), "## Memory (shmem)") {
 		t.Errorf("recall note missing from ~/.gemini/AGENTS.md:\n%s", note)
+	}
+	if !slices.Contains(detectConfiguredHosts(), "antigravity") {
+		t.Errorf("status --json configured_hosts misses Antigravity: %v", detectConfiguredHosts())
 	}
 	// Antigravity never reads Gemini CLI's settings.json; don't create it.
 	if _, err := os.Stat(filepath.Join(geminiConfigDir(), "settings.json")); err == nil {

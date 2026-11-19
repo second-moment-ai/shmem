@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -66,45 +66,71 @@ func newHookAntigravityStopCmd() *cobra.Command {
 			}
 			agent := resolveCallerAgent(cmd)
 
-			turns, err := readAntigravityTurns(payload.TranscriptPath)
-			if err != nil || len(turns) == 0 {
-				// No transcript to read: the payload still names the
-				// prompt, so keep that much.
-				prompt := cleanAntigravityPrompt(payload.LastUserInput)
-				if prompt == "" || shouldSkipHookEvent("Stop", cwd, payload.ConversationID+"\x00"+prompt) {
-					return nil
-				}
-				return saveToMemory(prompt, types.SourceUser, cwd, agent, payload.ConversationID)
+			// Each conversation's progress lives in one state file: Stop
+			// can fire more than once per conversation, and, with queued
+			// prompts, once for several turns.
+			key := payload.ConversationID
+			if key == "" {
+				key = payload.TranscriptPath
+			}
+			if key == "" {
+				return nil
+			}
+			unlock := lockAntigravityState(key)
+			if unlock == nil {
+				return nil // another Stop for this conversation is saving; it or the next one catches up
+			}
+			defer unlock()
+			st := loadAntigravityState(key)
+			saved := false
+			save := func(content string, src types.Source) error {
+				saved = true
+				return saveToMemory(content, src, cwd, agent, payload.ConversationID)
 			}
 
-			// Stop can fire more than once per conversation (and, with
-			// queued prompts, once for several turns), so a per-
-			// conversation cursor records the last turn saved. A turn is
-			// saved once it is over: a later prompt follows it, or the
-			// agent reports itself fully idle.
-			cursor := loadAntigravityCursor(payload.ConversationID)
-			last := cursor
-			for _, t := range turns {
-				if t.step <= cursor {
-					continue
+			turns, _ := readAntigravityTurns(payload.TranscriptPath)
+			if len(turns) == 0 {
+				// No transcript to read: the payload still names the
+				// prompt, so keep that much, once.
+				prompt := cleanAntigravityPrompt(payload.LastUserInput)
+				if prompt == "" || strings.HasPrefix(prompt, "/") || st.Fallback == hashPrompt(prompt) {
+					return nil
 				}
-				if !t.complete && !payload.FullyIdle {
-					break
+				if err := save(prompt, types.SourceUser); err != nil {
+					return err
 				}
-				if t.prompt != "" && !strings.HasPrefix(t.prompt, "/") {
-					if err := saveToMemory(t.prompt, types.SourceUser, cwd, agent, payload.ConversationID); err != nil {
-						return err
-					}
-				}
-				if len(t.response) >= 20 {
-					if err := saveToMemory(t.response, types.SourceLLM, cwd, agent, payload.ConversationID); err != nil {
-						return err
-					}
-				}
-				last = t.step
+				st.Fallback = hashPrompt(prompt)
+				saveAntigravityState(key, st)
+				return nil
 			}
-			if last != cursor {
-				saveAntigravityCursor(payload.ConversationID, last)
+
+			// A prompt is saved on the first Stop that sees it, so a
+			// conversation abandoned mid-turn still keeps it. The reply
+			// is saved once the turn is over: a later prompt follows
+			// it, or the agent reports itself fully idle. State is
+			// written after each save, so a run cut short resumes
+			// where it stopped instead of saving turns again.
+			for _, t := range turns {
+				if t.step > st.Prompt {
+					if t.prompt != "" && !strings.HasPrefix(t.prompt, "/") && st.Fallback != hashPrompt(t.prompt) {
+						if err := save(t.prompt, types.SourceUser); err != nil {
+							return err
+						}
+					}
+					st.Prompt = t.step
+					saveAntigravityState(key, st)
+				}
+				if t.step > st.Reply && (t.complete || payload.FullyIdle) {
+					if len(t.response) >= 20 {
+						if err := save(t.response, types.SourceLLM); err != nil {
+							return err
+						}
+					}
+					st.Reply = t.step
+					saveAntigravityState(key, st)
+				}
+			}
+			if saved {
 				maybeSpawnSweep()
 				maybeSpawnScan(cwd)
 			}
@@ -132,11 +158,14 @@ func readAntigravityTurns(path string) ([]antigravityTurn, error) {
 		}
 		replies = nil
 	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
+	r := bufio.NewReader(f)
+	for {
+		line, err := readJSONLLine(r, maxTranscriptLine)
+		if err != nil {
+			break
+		}
 		var s antigravityStep
-		if json.Unmarshal(sc.Bytes(), &s) != nil {
+		if line == nil || json.Unmarshal(line, &s) != nil {
 			continue
 		}
 		switch s.Type {
@@ -153,7 +182,39 @@ func readAntigravityTurns(path string) ([]antigravityTurn, error) {
 		}
 	}
 	flush()
-	return turns, sc.Err()
+	return turns, nil
+}
+
+// maxTranscriptLine bounds one transcript step held in memory. A longer
+// line (a tool result embedding a huge file) is skipped, not fatal: the
+// prompts and prose around it still parse.
+const maxTranscriptLine = 16 << 20
+
+// readJSONLLine returns the next line without its newline, or nil for a
+// line longer than max, which it discards. io.EOF ends the file.
+func readJSONLLine(r *bufio.Reader, max int) ([]byte, error) {
+	var line []byte
+	tooLong := false
+	for {
+		chunk, isPrefix, err := r.ReadLine()
+		if err != nil {
+			return nil, err
+		}
+		if !tooLong {
+			if len(line)+len(chunk) > max {
+				tooLong, line = true, nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if !isPrefix {
+			break
+		}
+	}
+	if tooLong {
+		return nil, nil
+	}
+	return line, nil
 }
 
 // cleanAntigravityPrompt reduces a USER_INPUT to what the user typed.
@@ -170,35 +231,70 @@ func cleanAntigravityPrompt(s string) string {
 	return stripXMLBlocks(s, "USER_SETTINGS_CHANGE")
 }
 
-func antigravityCursorPath(conversationID string) string {
-	sum := sha256.Sum256([]byte(conversationID))
+// antigravityState is how far shmem has saved one conversation: the
+// step_index of the last prompt and the last reply saved, and the hash of a
+// prompt saved from the payload when no transcript could be read.
+type antigravityState struct {
+	Prompt   int    `json:"prompt"`
+	Reply    int    `json:"reply"`
+	Fallback string `json:"fallback,omitempty"`
+}
+
+func antigravityStatePath(key string) string {
+	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(projects.GetShmemRoot(), "hook-state", "antigravity", hex.EncodeToString(sum[:16]))
 }
 
-// loadAntigravityCursor returns the step_index of the last turn saved for
-// this conversation, or -1 when none has been.
-func loadAntigravityCursor(conversationID string) int {
-	if conversationID == "" {
-		return -1
-	}
-	data, err := os.ReadFile(antigravityCursorPath(conversationID))
-	if err != nil {
-		return -1
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		return -1
-	}
-	return n
+func hashPrompt(p string) string {
+	sum := sha256.Sum256([]byte(p))
+	return hex.EncodeToString(sum[:8])
 }
 
-func saveAntigravityCursor(conversationID string, step int) {
-	if conversationID == "" {
-		return
+func loadAntigravityState(key string) antigravityState {
+	st := antigravityState{Prompt: -1, Reply: -1}
+	data, err := os.ReadFile(antigravityStatePath(key))
+	if err != nil {
+		return st
 	}
-	path := antigravityCursorPath(conversationID)
+	_ = json.Unmarshal(data, &st)
+	return st
+}
+
+func saveAntigravityState(key string, st antigravityState) {
+	path := antigravityStatePath(key)
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}
-	_ = os.WriteFile(path, []byte(strconv.Itoa(step)+"\n"), 0o600)
+	data, _ := json.Marshal(st)
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, append(data, '\n'), 0o600) == nil {
+		_ = os.Rename(tmp, path)
+	}
+}
+
+// lockAntigravityState serializes Stops for one conversation, so two that
+// overlap can't both save the same turns. Nil when another holds it. A
+// lock older than a minute outlived its hook (killed at its timeout) and
+// is taken over.
+func lockAntigravityState(key string) func() {
+	path := antigravityStatePath(key) + ".lock"
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return func() {} // fail open: a duplicate beats a lost turn
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Close()
+			return func() { os.Remove(path) }
+		}
+		if !os.IsExist(err) {
+			return func() {}
+		}
+		fi, serr := os.Stat(path)
+		if serr != nil || time.Since(fi.ModTime()) < time.Minute {
+			return nil
+		}
+		os.Remove(path)
+	}
+	return nil
 }

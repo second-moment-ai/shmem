@@ -241,6 +241,9 @@ func detectConfiguredHosts() []string {
 	if dir, err := codexHomeDir(); err == nil {
 		mark(filepath.Join(dir, "hooks.json"), "codex-cli")
 	}
+	if dir := antigravityConfigDir(); dir != "" {
+		mark(filepath.Join(dir, "hooks.json"), "antigravity")
+	}
 	return hosts
 }
 
