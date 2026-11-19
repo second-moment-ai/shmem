@@ -117,7 +117,8 @@ func TestWireKeepsOnlyTravellingMetadata(t *testing.T) {
 		Metadata: map[string]string{"session_id": "sess-1", "turn_idx": "4", "conversation_id": "c-1",
 			"composer_name": "chat", "imported_from": "github", "stamp_repo": "github.com/acme/private",
 			"stamp_host": "bob-laptop", "source_file": "/home/user/x.md",
-			"url": "https://example.com/pr/7", "number": "7", "type": "pr"}}); err != nil {
+			"url": "https://example.com/pr/7", "number": "7", "type": "pr",
+			"branch": "release-2", "shared.branch": "release-2"}}); err != nil {
 		t.Fatal(err)
 	}
 	memDB.Close()
@@ -128,13 +129,16 @@ func TestWireKeepsOnlyTravellingMetadata(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("alice's root should hold the fact: %v", err)
 	}
-	for _, k := range []string{"session_id", "turn_idx", "conversation_id", "composer_name", "imported_from", "stamp_repo", "stamp_host", "source_file"} {
+	for _, k := range []string{"session_id", "turn_idx", "conversation_id", "composer_name", "imported_from", "stamp_repo", "stamp_host", "source_file", "branch"} {
 		if _, ok := got.Metadata[k]; ok {
 			t.Errorf("bob's %s reached alice's root: %v", k, got.Metadata)
 		}
 	}
 	if got.Metadata["url"] != "https://example.com/pr/7" || got.Metadata["number"] != "7" || got.Metadata["type"] != "pr" {
 		t.Errorf("the record's own fields should travel: %v", got.Metadata)
+	}
+	if got.Metadata["shared.branch"] != "release-2" {
+		t.Errorf("a key bob marked shared should travel: %v", got.Metadata)
 	}
 }
 
@@ -146,7 +150,8 @@ func TestCrossUserWriteKeepsOnlyTravellingMetadata(t *testing.T) {
 	writer := RequestScope{Owner: "dan", User: "taylor", CrossUser: true, Project: "team-memories"}
 	id := types.NewFactID()
 	if _, err := AddMemoryFull(l, writer, "taylor's note in dan's project", "user", types.CallerIdentity{User: "taylor"},
-		map[string]string{"session_id": "s", "turn_idx": "2", "conversation_id": "c", "composer_name": "n", "kind": "decision"},
+		map[string]string{"session_id": "s", "turn_idx": "2", "conversation_id": "c", "composer_name": "n", "kind": "decision",
+			"branch": "b", "shared.branch": "b"},
 		string(id), "", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,12 +160,12 @@ func TestCrossUserWriteKeepsOnlyTravellingMetadata(t *testing.T) {
 		t.Fatalf("get: %v %+v", err, got)
 	}
 	meta := got.Facts[0].Metadata
-	for _, k := range []string{"session_id", "turn_idx", "conversation_id", "composer_name"} {
+	for _, k := range []string{"session_id", "turn_idx", "conversation_id", "composer_name", "branch"} {
 		if _, ok := meta[k]; ok {
 			t.Errorf("taylor's %s landed in dan's root: %v", k, meta)
 		}
 	}
-	if meta["kind"] != "decision" || meta["caller_user"] != "taylor" {
+	if meta["kind"] != "decision" || meta["shared.branch"] != "b" || meta["caller_user"] != "taylor" {
 		t.Errorf("travelling keys and identity should be kept: %v", meta)
 	}
 }

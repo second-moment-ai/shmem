@@ -81,11 +81,17 @@ decisions.
 A shared fact carries only the metadata that says what it is: the
 space log's ids and counts, a title, and an imported record's own
 fields (repository, number, type, url, state, author, labels,
-reviewers). How you captured it stays with you: session and import
-bookkeeping, capture stamps (`stamp_*`), what a distilled fact was
-made from, the share filters' redaction mark, and local markers. The
+reviewers), plus any key whose name starts with `shared.`. How you
+captured it stays with you: session and import bookkeeping, capture
+stamps (`stamp_*`), what a distilled fact was made from, the share
+filters' redaction mark, local markers, and any other key you set. The
 same allowlist applies to a fact written straight into someone else's
 project and to what a reader in another account sees.
+
+To give your audience a key of your own, name it under `shared.`: a
+fact written with `{"shared.branch": "release-2"}` carries it to every
+account it is shared with, and readers there can filter on it. A bare
+`branch` stays with you.
 
 Unshare events double as **tombstones**: when a syncing client pulls an
 unshare event, it removes its local membership and refcount-deletes

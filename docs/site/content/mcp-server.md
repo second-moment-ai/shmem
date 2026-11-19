@@ -42,7 +42,7 @@ With no LLM configured on a local server, `ask_memory` answers through the defau
 
 ## Metadata filters
 
-Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
+Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. Only keys named under `shared.` (such as `shared.branch`) go with a fact shared to another account; the rest stay with the writer (see [Sharing](../sharing/)). `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
 
 - Each key's value is one string, or a list of strings of which any may match. On the command line, repeat `--meta` with the same key for "any of".
 - Different keys must all match. A fact that lacks a key does not match it.
