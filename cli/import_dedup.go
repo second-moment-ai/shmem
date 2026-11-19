@@ -16,8 +16,11 @@ const sameTurnWindow = 10 * time.Minute
 
 // importDedup decides which imported facts the store already holds.
 //
-// Two checks, either of which skips a fact:
+// Three checks, any of which skips a fact:
 //
+//   - Same dedup_key as a stored fact. Importers whose records carry a
+//     stable id (a snapshot) set one; the store also holds it unique, so a
+//     repeat would fail the insert rather than duplicate.
 //   - Same content and timestamp as a stored fact (dedupHash). This
 //     catches re-running an import over unchanged sessions.
 //   - A stored fact from the same session (metadata session_id), with the
@@ -33,6 +36,7 @@ const sameTurnWindow = 10 * time.Minute
 // and transcript content the hooks never stored (an assistant message
 // between tool calls, a turn whose capture failed) still comes in.
 type importDedup struct {
+	keys     map[string]bool
 	hashes   map[uint64]bool
 	sessions map[string][]*storedTurn
 }
@@ -46,7 +50,7 @@ type storedTurn struct {
 }
 
 func newImportDedup() *importDedup {
-	return &importDedup{hashes: map[uint64]bool{}, sessions: map[string][]*storedTurn{}}
+	return &importDedup{keys: map[string]bool{}, hashes: map[uint64]bool{}, sessions: map[string][]*storedTurn{}}
 }
 
 // loadImportDedup seeds an importDedup from every fact in memDB.
@@ -57,6 +61,9 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	}
 	d := newImportDedup()
 	for _, f := range existing {
+		if f.DedupKey != "" {
+			d.keys[f.DedupKey] = true
+		}
 		d.hashes[dedupHash(f.Content, f.Timestamp)] = true
 		// Only live captures stand for turns. An earlier import's fact is
 		// already caught by its hash; as a stored turn it would also absorb
@@ -71,6 +78,12 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 // seen reports whether f is already in the store, or earlier in this
 // import run, and records it as seen otherwise.
 func (d *importDedup) seen(f types.Fact) bool {
+	if f.DedupKey != "" {
+		if d.keys[f.DedupKey] {
+			return true
+		}
+		d.keys[f.DedupKey] = true
+	}
 	key := dedupHash(f.Content, f.Timestamp)
 	if d.hashes[key] {
 		return true
