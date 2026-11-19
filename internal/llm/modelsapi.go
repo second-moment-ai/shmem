@@ -168,7 +168,7 @@ func ListModelsDetailed(ctx context.Context, cfg ProviderConfig) ([]ModelInfo, e
 		}
 		return listOllama(ctx, base)
 
-	case "bedrock", "mock":
+	case "bedrock", "mock", ProviderClaudeCLI, ProviderCodexCLI:
 		return nil, ErrListNotSupported
 
 	default:

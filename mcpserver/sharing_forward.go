@@ -81,11 +81,32 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 		return nil, true, err
 	}
 	defer conn.Close()
+	if request.Params.Name == "share_project" {
+		ensureRemoteProject(ctx, conn, args)
+	}
 	res, err := conn.CallToolResult(ctx, request.Params.Name, args)
 	if err == nil && !res.IsError {
 		mirrorLocally(request.Params.Name, args)
 	}
 	return res, true, err
+}
+
+// ensureRemoteProject creates on the remote a project that exists only
+// here, before a relayed share_project needs it there: one created
+// before this store had a remote, whose facts sync up but whose
+// registration never did. The CLI's share path does the same
+// (sharing.Publisher.ensureOwnProject). An existing project, or any
+// other failure, is left for share_project itself to report.
+func ensureRemoteProject(ctx context.Context, conn *remotedb.RemoteMemoryDB, args map[string]any) {
+	name, _ := args["project"].(string)
+	if name == "" || name == projects.DefaultProject || !projects.ProjectExists(name) {
+		return
+	}
+	create := map[string]any{"name": name}
+	if info, err := projects.GetProjectInfo(name); err == nil && info.Description != "" {
+		create["description"] = info.Description
+	}
+	_, _ = conn.CallToolResult(ctx, "create_project", create)
 }
 
 // mirrorLocally keeps the local copies of server state in step after a
@@ -100,6 +121,10 @@ func mirrorLocally(tool string, args map[string]any) {
 	case "set_sharing":
 		enabled, _ := args["enabled"].(bool)
 		shareclient.SetCachedSharing(enabled) // the hooks fetch updates from now on
+	case "create_project":
+		// the local config dir is what list_projects and per-tag
+		// .shmemignore rules read
+		_, _ = projects.CreateProject(str("name"), str("description"))
 	case "share_project":
 		// the grant mirror is what status, scoping and retraction read
 		projects.MirrorGrant(project, str("group"), str("permission"), os.Getenv("SHMEM_CALLER_USER"))

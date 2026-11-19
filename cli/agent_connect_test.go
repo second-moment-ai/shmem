@@ -1,0 +1,279 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+func plantBin(t *testing.T, binDir, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func codexHooksWired(t *testing.T) bool {
+	t.Helper()
+	dir, err := codexHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fileMentions(filepath.Join(dir, "hooks.json"), "shmem hook")
+}
+
+// An agent installed after `shmem install` is wired the next time shmem
+// runs, once.
+func TestConnectNewAgents_WiresAgentInstalledSinceSetup(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	if codexHooksWired(t) {
+		t.Fatal("Codex wasn't installed yet; install shouldn't have wired it")
+	}
+
+	plantBin(t, binDir, "codex")
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "connected Codex") {
+		t.Errorf("want a line saying Codex was connected; got %q", out.String())
+	}
+	if !codexHooksWired(t) {
+		t.Error("Codex hooks should be wired")
+	}
+
+	out.Reset()
+	connectNewAgents(&out)
+	if out.Len() != 0 {
+		t.Errorf("an agent is connected only once; got %q", out.String())
+	}
+}
+
+// A machine set up before shmem recorded its agents is only recorded:
+// whatever is on it was there already, wired or not by the user's choice.
+func TestConnectNewAgents_UnrecordedMachineOnlyRecords(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	plantBin(t, binDir, "codex")
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if out.Len() != 0 || codexHooksWired(t) {
+		t.Errorf("first look should only record; out=%q wired=%v", out.String(), codexHooksWired(t))
+	}
+	f, ok := loadAgentsSeen()
+	if !ok {
+		t.Fatal("agents.json should exist after the first look")
+	}
+	if _, seen := f.Seen["codex-cli"]; !seen {
+		t.Errorf("Codex should be recorded as seen: %+v", f.Seen)
+	}
+}
+
+// From a hook, the check runs at most once a day, and the work goes to a
+// detached process rather than the hook's own time budget.
+func TestMaybeConnectNewAgents_HookSpawnsAtMostDaily(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+	spawned := 0
+	orig := spawnConnectAgents
+	spawnConnectAgents = func() { spawned++ }
+	t.Cleanup(func() { spawnConnectAgents = orig })
+
+	hook := &cobra.Command{Use: "hook"}
+	sub := &cobra.Command{Use: "stop"}
+	hook.AddCommand(sub)
+
+	maybeConnectNewAgents(sub)
+	if spawned != 0 {
+		t.Fatal("install just checked; a hook shouldn't check again within the day")
+	}
+
+	f, _ := loadAgentsSeen()
+	f.CheckedAt = time.Now().Add(-2 * hookConnectInterval)
+	saveAgentsSeen(f)
+	maybeConnectNewAgents(sub)
+	if spawned != 1 {
+		t.Errorf("a day later, with a new agent, the hook should spawn the connect; spawned=%d", spawned)
+	}
+	if codexHooksWired(t) {
+		t.Error("the hook itself must not wire or import; that's the detached process's job")
+	}
+}
+
+// install --no-import carries forward: an agent connected later is wired,
+// but its history isn't imported.
+func TestConnectNewAgents_HonorsNoImport(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	if f, _ := loadAgentsSeen(); !f.NoImport {
+		t.Fatal("agents.json should record --no-import")
+	}
+	plantBin(t, binDir, "codex")
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !codexHooksWired(t) || strings.Contains(out.String(), "imported") {
+		t.Errorf("want Codex wired without an import; out=%q", out.String())
+	}
+}
+
+// Plumbing and other-database runs don't connect anything.
+func TestMaybeConnectNewAgents_SkipsPlumbingAndOtherDBs(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+
+	root := &cobra.Command{Use: "shmem"}
+	complete := &cobra.Command{Use: cobra.ShellCompRequestCmd, Hidden: true}
+	ask := &cobra.Command{Use: "ask"}
+	root.AddCommand(complete, ask)
+
+	maybeConnectNewAgents(complete)
+	t.Setenv("SHMEM_DB_PATH", t.TempDir())
+	maybeConnectNewAgents(ask)
+	if codexHooksWired(t) {
+		t.Error("completion and a SHMEM_DB_PATH run shouldn't connect agents")
+	}
+
+	t.Setenv("SHMEM_DB_PATH", "")
+	maybeConnectNewAgents(ask)
+	if !codexHooksWired(t) {
+		t.Error("a normal command should connect the new agent")
+	}
+}
+
+// The hidden top-level aliases are typed by people (`shmem status` is in
+// the docs), so they connect agents like any other command.
+func TestMaybeConnectNewAgents_HiddenAliasConnects(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+
+	status, _, err := NewRootCmd("test").Find([]string{"status"})
+	if err != nil || !status.Hidden || status.Parent().Name() != "shmem" {
+		t.Fatalf("want the hidden top-level status alias; got %v (err %v)", status, err)
+	}
+	maybeConnectNewAgents(status)
+	if !codexHooksWired(t) {
+		t.Error("`shmem status` should connect the new agent")
+	}
+}
+
+// An agent whose wiring fails isn't recorded, so the next run retries it.
+func TestConnectNewAgents_RetriesFailedWiring(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+	dir, err := codexHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(dir, "hooks.json")
+	if err := os.WriteFile(hooks, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "found Codex, but couldn't connect it") {
+		t.Fatalf("want the failure reported; got %q", out.String())
+	}
+	if f, _ := loadAgentsSeen(); !f.Seen["codex-cli"].IsZero() {
+		t.Fatal("a failed agent must not be recorded as seen")
+	}
+
+	if err := os.Remove(hooks); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "connected Codex") || !codexHooksWired(t) {
+		t.Errorf("the next run should retry and connect Codex; got %q", out.String())
+	}
+}
+
+// An agent install itself couldn't wire stays unseen, so the next run
+// retries it once the user fixes what blocked it.
+func TestInstall_FailedWiringIsRetriedLater(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	plantBin(t, binDir, "codex")
+	dir, err := codexHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(dir, "hooks.json")
+	if err := os.WriteFile(hooks, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if strings.Contains(out, "no supported agents found") {
+		t.Errorf("Codex was found, just not wired:\n%s", out)
+	}
+	if f, _ := loadAgentsSeen(); !f.Seen["codex-cli"].IsZero() {
+		t.Fatal("install must not record an agent it failed to wire")
+	}
+
+	if err := os.Remove(hooks); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	connectNewAgents(&buf)
+	if !strings.Contains(buf.String(), "connected Codex") || !codexHooksWired(t) {
+		t.Errorf("the next run should connect Codex; got %q", buf.String())
+	}
+}
+
+// Connecting an agent also looks for an LLM, as install does: with none set
+// up, a new Claude Code's sign-in is adopted for answers.
+func TestConnectNewAgents_AdoptsNewAgentForQA(t *testing.T) {
+	root, claudeDir, binDir := installSandbox(t)
+	os.RemoveAll(claudeDir) // no Claude Code at install
+	runInstallCaptured(t, installOpts{noImport: true})
+	fake := "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\": true}'; fi\n"
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "connected Claude Code") ||
+		!strings.Contains(out.String(), "answering through your Claude Code sign-in") {
+		t.Errorf("want Claude Code connected and adopted for answers; got %q", out.String())
+	}
+	env, _ := os.ReadFile(filepath.Join(root, ".env"))
+	if !strings.Contains(string(env), "SHMEM_QA_PROVIDER=claude-cli") {
+		t.Errorf(".env should record the adopted provider; got:\n%s", env)
+	}
+}
+
+// With an LLM already set up, connecting an agent leaves it alone.
+func TestConnectNewAgents_KeepsExistingQA(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "connected Codex") || strings.Contains(out.String(), "answering through") {
+		t.Errorf("want Codex connected without touching QA; got %q", out.String())
+	}
+}

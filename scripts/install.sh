@@ -11,12 +11,17 @@
 #   - Downloads the matching release tarball
 #   - Installs shmem and shmem-mcp to either ~/.local/bin (preferred) or
 #     /usr/local/bin (with sudo if ~/.local/bin isn't on PATH)
-#   - Verifies with `shmem --version`
+#   - Runs `shmem install`, which wires your agents, imports their history,
+#     and finds an LLM to answer with (non-interactive, safe to re-run)
 #
 # Environment overrides:
 #   SHMEM_VERSION=vX.Y.Z    Pin a specific release tag (default: latest)
 #   SHMEM_INSTALL_DIR=...   Install location (default: auto)
 #   SHMEM_NO_SUDO=1         Refuse to escalate; install fails if write needs sudo
+#   SHMEM_NO_SETUP=1        Install the binaries only; skip `shmem install`
+#   SHMEM_DOWNLOAD_BASE=URL Fetch shmem_<version>_<os>_<arch>.tar.gz from this
+#                           directory instead of GitHub releases (with
+#                           SHMEM_VERSION; used to test unreleased builds)
 #
 # Exits non-zero on any failure with a clear message.
 
@@ -46,11 +51,16 @@ if [ "$HAVE_CURL" -eq 0 ] && [ "$HAVE_WGET" -eq 0 ]; then
   exit 1
 fi
 
+# Downloads are https-only, except from an explicit SHMEM_DOWNLOAD_BASE,
+# which may be a plain-http local server serving a test build.
+CURL_PROTO='=https'
+if [ -n "${SHMEM_DOWNLOAD_BASE:-}" ]; then CURL_PROTO='=http,https'; fi
+
 fetch_to() {
   url="$1"
   out="$2"
   if [ "$HAVE_CURL" -eq 1 ]; then
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$out" "$url" || {
+    curl -fsSL --proto "$CURL_PROTO" --tlsv1.2 -o "$out" "$url" || {
       err "curl failed fetching $url"
       exit 1
     }
@@ -182,11 +192,17 @@ fi
 # Artifacts are published to the homebrew-tap repo's GitHub releases.
 # The naming convention is stable per goreleaser: shmem_<version>_<os>_<arch>.tar.gz.
 TARBALL="shmem_${VERSION}_${OS}_${ARCH}.tar.gz"
-URL="https://github.com/second-moment-ai/homebrew-tap/releases/download/${TAG}/${TARBALL}"
+if [ -n "${SHMEM_DOWNLOAD_BASE:-}" ]; then
+  URL="${SHMEM_DOWNLOAD_BASE%/}/${TARBALL}"
+else
+  URL="https://github.com/second-moment-ai/homebrew-tap/releases/download/${TAG}/${TARBALL}"
+fi
 
 note "Installing shmem ${TAG} (${OS}/${ARCH}) → ${TARGET_DIR}"
 
-TMPDIR=$(mktemp -d) || {
+# An explicit template: bare `mktemp -d` on macOS ignores $TMPDIR, which
+# fails in sandboxed shells that only allow writes there.
+TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/shmem-install.XXXXXX") || {
   err "couldn't create temp directory"
   exit 1
 }
@@ -213,55 +229,35 @@ for bin in shmem shmem-mcp; do
 done
 
 # --- Verify ---
-if ! command -v shmem >/dev/null 2>&1; then
-  note ""
-  note "shmem installed to $TARGET_DIR/shmem, but $TARGET_DIR is not on \$PATH."
-  note "Add it to your shell profile, e.g.:"
-  note "    export PATH=\"$TARGET_DIR:\$PATH\""
-  note "Then re-source your shell."
-  exit 0
-fi
-
 note ""
-note "Installed: $(shmem --version 2>&1 | head -n1)"
+note "Installed: $("$TARGET_DIR/shmem" --version 2>&1 | head -n1)"
 note ""
 note "By installing and using shmem you agree to the Self-Hosted Software Terms of Use:"
 note "    https://shmem.secondmoment.ai/docs/self-hosted-terms"
-# --- What to do next ---
-#
-# Address the reader, whoever it is. The previous wording split the advice by
-# audience -- "tell your AI agent to follow <docs>, or run `shmem install
-# --auto` if you're driving this yourself" -- and an agent reading it took
-# "tell your AI agent" to mean itself and "driving this yourself" to mean its
-# user, so it went to the docs or stopped to ask questions. That routed agents
-# away from the one path built for them: `shmem install --auto` detects the
-# agent host and picks up a provider key already in the environment.
 note ""
-note "Next: run \`shmem install --auto\`"
-note "      It detects your agent host, wires up capture, and picks up an"
-note "      existing provider key from your environment."
-note "      Details: https://shmem.secondmoment.ai/docs/install/"
 
-# Answer the question before it gets asked. Agents installing shmem
-# non-interactively stopped here to ask their user for an API key that was
-# already exported in the environment -- there is nobody to answer in a
-# `-p`-style run, so setup ended half-done and was reported as progress.
-# `shmem install --auto` already names the provider it detected, but only
-# after it has been run; this is the same fact at the moment of deciding.
-found_key=""
-for v in ANTHROPIC_API_KEY SHMEM_ANTHROPIC_KEY OPENAI_API_KEY SHMEM_OPENAI_API_KEY \
-         GEMINI_API_KEY SHMEM_GEMINI_API_KEY OPENROUTER_API_KEY SHMEM_OPENROUTER_API_KEY; do
-  # Indirect expansion needs eval in POSIX sh. Assign first and test after:
-  # `[ ... ] && ...` as the last command in a loop body returns false when the
-  # test fails, which trips `set -e`.
-  eval "val=\${$v:-}"
-  if [ -n "$val" ]; then
-    found_key="$v"
-    break
+# --- Set up ---
+# `shmem install` is the rest of setup, and it never prompts, so it runs
+# here: one command for a person and for an agent following llms.txt. Its
+# stdin is the script itself under `curl | sh`, so give it /dev/null.
+# It runs from $TARGET_DIR even when that isn't on PATH yet; hooks it
+# writes then use the absolute path.
+if [ -z "${SHMEM_NO_SETUP:-}" ]; then
+  if ! "$TARGET_DIR/shmem" install </dev/null; then
+    note ""
+    note "shmem is installed, but setup didn't finish (see the error above)."
+    note "Fix that, then run \`shmem install\` again; it's safe to re-run."
   fi
-done
-if [ -n "$found_key" ]; then
+fi
+
+if ! command -v shmem >/dev/null 2>&1; then
   note ""
-  note "Found $found_key in your environment — \`shmem install --auto\` will use it."
-  note "No need to ask anyone for a key."
+  note "$TARGET_DIR is not on \$PATH, so \`shmem\` won't run by name yet."
+  note "Add it to your shell profile, e.g.:"
+  note "    export PATH=\"$TARGET_DIR:\$PATH\""
+  note "Then re-source your shell."
+fi
+if [ -n "${SHMEM_NO_SETUP:-}" ]; then
+  note ""
+  note "Next: run \`shmem install\` to wire your agents and import their history."
 fi

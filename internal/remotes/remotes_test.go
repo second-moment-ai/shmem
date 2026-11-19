@@ -301,3 +301,71 @@ func TestPut_AddsThenReplaces(t *testing.T) {
 		t.Errorf("empty token: err = %v", err)
 	}
 }
+
+func TestSetToken_ReplacesInPlace(t *testing.T) {
+	withRoot(t)
+	if err := Add("origin", "https://example.com/mcp", "tok-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Add("backup", "https://backup.example.com/mcp", "tok-b"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := mustLoad(t).Get("origin")
+	if _, err := SetToken("origin", "tok-2"); err != nil {
+		t.Fatalf("SetToken: %v", err)
+	}
+	s := mustLoad(t)
+	r, _ := s.Get("origin")
+	if r.Token != "tok-2" || r.URL != before.URL || !r.AddedAt.Equal(before.AddedAt) {
+		t.Errorf("after SetToken: %+v (before %+v)", r, before)
+	}
+	if s.Default != "origin" {
+		t.Errorf("default changed to %q", s.Default)
+	}
+	if b, _ := s.Get("backup"); b.Token != "tok-b" {
+		t.Errorf("other remote touched: %+v", b)
+	}
+}
+
+func TestSetToken_DropsSession(t *testing.T) {
+	withRoot(t)
+	if err := Put(Remote{Name: "origin", URL: "https://example.com/mcp", Token: "access", Session: &Session{RefreshToken: "r"}}); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := SetToken("origin", "sk_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev.Session == nil || prev.Token != "access" {
+		t.Errorf("prev = %+v, want the signed-in remote", prev)
+	}
+	r, _ := mustLoad(t).Get("origin")
+	if r.Session != nil || r.Token != "sk_key" {
+		t.Errorf("after SetToken: token %q session %+v", r.Token, r.Session)
+	}
+}
+
+func TestSetToken_Errors(t *testing.T) {
+	withRoot(t)
+	if _, err := SetToken("origin", "tok"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing remote: %v", err)
+	}
+	if err := Add("origin", "https://example.com/mcp", "tok-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetToken("origin", ""); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("empty token: %v", err)
+	}
+	if _, err := SetToken("Bad Name", "tok"); err == nil {
+		t.Error("invalid name accepted")
+	}
+}
+
+func mustLoad(t *testing.T) *Store {
+	t.Helper()
+	s, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}

@@ -81,6 +81,18 @@ func checkModelHealth(role llm.Role, provider, model string) modelHealth {
 		h.Status = "skipped"
 		h.Summary = "not verifiable (Bedrock model listing needs separate AWS permissions)"
 		return h
+	case llm.ProviderClaudeCLI, llm.ProviderCodexCLI:
+		// Answers come through the agent CLI's own sign-in; its status
+		// command is the check, and it costs no model call.
+		label := llm.AgentCLILabel(provider)
+		if llm.AgentCLISignedIn(provider) {
+			h.Status = "ok"
+			h.Summary = fmt.Sprintf("via your %s sign-in", label)
+		} else {
+			h.Status = "dead"
+			h.Summary = fmt.Sprintf("%s is not installed or not signed in", label)
+		}
+		return h
 	}
 
 	if !llm.HasCredential(provider) {
@@ -137,7 +149,7 @@ func credentialHint(provider string) string {
 	case "openrouter":
 		return "set OPENROUTER_API_KEY (or SHMEM_OPENROUTER_API_KEY) in ~/.shmem/.env"
 	default:
-		return "run 'shmem init'"
+		return "run 'shmem install'"
 	}
 }
 

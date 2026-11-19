@@ -284,10 +284,11 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "members_of_group",
 			Annotations: annReadOnly,
-			Description: "Use on multi-user servers to see who else is in a group you own or belong to.\n\nArgs:\n    group: Full group name (owner/name)",
+			Description: "Use on multi-user servers to see who else is in a group you own or belong to.\n\nArgs:\n    group: Full group name (owner/name)\n    names: Return JSON with each person's display name: {\"group\", \"members\": [{\"account\", \"name\"}], \"pending\": [{\"account\"}]}; name is omitted when unknown, and invitees who have not joined are never named",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Group string `json:"group" jsonschema:"Full group name (owner/name)"`
+			Names bool   `json:"names,omitempty" jsonschema:"Return JSON with display names instead of the text listing"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
@@ -296,6 +297,11 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			members, pending, err := permissions.GetGroupMembers(serverRoot, scope.User, input.Group)
 			if err != nil {
 				return nil, nil, err
+			}
+			if input.Names {
+				// The default text listing stays as it is: clients parse
+				// each of its lines as a bare account.
+				return namedRoster(scope, input.Group, members, pending)
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "Group: %s\nMembers:\n", input.Group)

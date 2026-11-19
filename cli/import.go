@@ -350,7 +350,7 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 		// projects can have different sensitive-content rules.
 		matcher, err := ignore.LoadForProjectTag(shmemProject)
 		if err != nil {
-			matcher = &ignore.Matcher{}
+			matcher = ignore.Builtin() // a broken file still gets the built-in rules
 		}
 
 		// Parse sessions for this project
@@ -571,11 +571,7 @@ func readCwdFromSession(path string) string {
 
 // discoverClaudeSessions scans ~/.claude/projects/ for JSONL transcript files.
 func discoverClaudeSessions(claudeProject string, since time.Time) ([]sessionInfo, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("get home dir: %w", err)
-	}
-	baseDir := filepath.Join(home, ".claude", "projects")
+	baseDir := filepath.Join(claudeConfigDir(), "projects")
 
 	var projectDirs []string
 	if claudeProject != "" {
@@ -930,7 +926,7 @@ func runImportFiles(args []string, includeSpec string, targetProject string, dry
 	// `shmem import --from files` lands under one tag).
 	matcher, err := ignore.LoadForProjectTag(shmemProject)
 	if err != nil {
-		matcher = &ignore.Matcher{}
+		matcher = ignore.Builtin() // a broken file still gets the built-in rules
 	}
 	filtered := make([]types.Fact, 0, len(facts))
 	for _, f := range facts {

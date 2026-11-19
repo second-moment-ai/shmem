@@ -105,19 +105,29 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 	// projects.CreateProject's minimum: directory + acknowledgement.
 	// Fact storage lives in <scope.Root>/db; this dir exists only to
 	// host per-tag .shmemignore rules and as a registration signal.
+	//
+	// A local caller's project goes where the CLI's `shmem admin project
+	// create` puts it: on the remote when there is one (relayed like a
+	// sharing tool, since sharing a project needs it there, then
+	// mirrored locally), else in the local projects dir.
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name:        "create_project",
 			Annotations: annAdditive,
-			Description: "Use on multi-user servers to register a project tag in your data root. Creates a config dir for per-tag .shmemignore rules.\n\nArgs:\n    name: Project name\n    description: Optional description",
+			Description: "Use to register a project tag, e.g. before sharing it. Creates a config dir for per-tag .shmemignore rules; on a local server signed in to a remote, the project is created on the remote too.\n\nArgs:\n    name: Project name\n    description: Optional description",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Name        string `json:"name" jsonschema:"Project name"`
 			Description string `json:"description,omitempty" jsonschema:"Optional description"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("requires authenticated access")
+			if scope.User == "" && localSyncEnabled.Load() {
+				if _, ok := forwardRemote(); !ok {
+					return createLocalProject(input.Name, input.Description)
+				}
+			}
+			if res, forwarded, err := forwardSharing(ctx, request); forwarded {
+				return res, nil, err
 			}
 			if err := projects.ValidateProjectName(input.Name); err != nil {
 				return nil, nil, err
@@ -278,10 +288,27 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 	)
 }
 
+// createLocalProject is create_project on a local server with no
+// remote: the project goes in the local projects dir, as the CLI's
+// does.
+func createLocalProject(name, description string) (*mcp.CallToolResult, any, error) {
+	if _, err := projects.CreateProject(name, description); err != nil {
+		return nil, nil, err
+	}
+	msg := fmt.Sprintf("Created project %q.", name)
+	if description != "" {
+		msg += " (" + description + ")"
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: msg}},
+	}, nil, nil
+}
+
 // deleteProjectSrv is delete_project: every fact in the project is
 // deleted from the caller's root, then the project's config dir. A
 // deleted fact that also sits in another shared project is retracted
-// from it, so that project's subscribers drop their copies.
+// from it, so that project's subscribers drop their copies, and the
+// caller's other machines get delete events for every deleted fact.
 // The project itself gets no event: removing its config dir removes
 // its grants, and subscribers drop a space they can no longer list.
 func deleteProjectSrv(scope RequestScope, name string) (string, error) {
@@ -326,6 +353,9 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 		retracted, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
+		}
+		if oerr := publishOwnDeletes(memDB, scope, ids, done); delErr == nil && oerr != nil {
+			delErr = fmt.Errorf("facts deleted, but %w — your other machines keep their copies", oerr)
 		}
 		if deleted > 0 || len(retracted) > 0 {
 			if err := memDB.Save(); err != nil {

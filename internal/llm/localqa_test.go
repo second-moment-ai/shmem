@@ -8,8 +8,8 @@ func TestQAIsLocal(t *testing.T) {
 		"GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY", "OPENROUTER_API_KEY", "SHMEM_OPENROUTER_API_KEY") {
 		t.Setenv(k, "")
 	}
-	if !QAIsLocal() {
-		t.Error("with nothing configured, QA falls back to Ollama")
+	if QAIsLocal() {
+		t.Error("with nothing configured there is no Ollama fallback to warn about")
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "sk-test")
 	if QAIsLocal() {

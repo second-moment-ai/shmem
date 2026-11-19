@@ -151,7 +151,7 @@ func (f *fakeVectorStore) ResetVectors(model string) error {
 
 // NearestVectors ranks by cosine over every stored vector, recording the
 // window it was asked for.
-func (f *fakeVectorStore) NearestVectors(model string, q []float32, k int, since, before time.Time) ([]types.ScoredFact, error) {
+func (f *fakeVectorStore) NearestVectors(model string, q []float32, k int, since, before time.Time, _ types.MetaFilter) ([]types.ScoredFact, error) {
 	f.since, f.before = since, before
 	top := newTopK(k)
 	for id, v := range f.data[model] {

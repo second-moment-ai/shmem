@@ -337,3 +337,19 @@ func TestObservingWriterRecordsBeforeSending(t *testing.T) {
 		t.Fatalf("the client saw the response before the session was idle: %v", probe.idle)
 	}
 }
+
+// The probe carries the session's args, so a build that would reject them
+// on exec (an older one without --root) is refused while this one serves.
+func TestCheckReplacementPassesArgs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shmem-mcp")
+	old := "#!/bin/sh\nfor a; do [ \"$a\" = --root ] && exit 2; done\necho '" + SelfReplaceProtocol + "'\n"
+	if err := os.WriteFile(path, []byte(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkReplacement(path, nil); err != nil {
+		t.Fatalf("no args: %v", err)
+	}
+	if err := checkReplacement(path, []string{"--root", "/data/mem"}); err == nil {
+		t.Fatal("a build rejecting --root passed the check")
+	}
+}

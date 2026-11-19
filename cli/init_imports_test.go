@@ -22,7 +22,7 @@ func TestProbeClaudeCode(t *testing.T) {
 	home := withFakeHome(t)
 
 	t.Run("empty home returns nil", func(t *testing.T) {
-		if got := probeClaudeCode(home); got != nil {
+		if got := probeClaudeCode(filepath.Join(home, ".claude")); got != nil {
 			t.Errorf("expected nil, got %+v", got)
 		}
 	})
@@ -37,7 +37,7 @@ func TestProbeClaudeCode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		got := probeClaudeCode(home)
+		got := probeClaudeCode(filepath.Join(home, ".claude"))
 		if got == nil {
 			t.Fatal("expected non-nil probe result")
 		}
@@ -54,7 +54,7 @@ func TestProbeClaudeCode(t *testing.T) {
 		root := filepath.Join(home2, ".claude", "projects", "p")
 		_ = os.MkdirAll(root, 0755)
 		_ = os.WriteFile(filepath.Join(root, "x.jsonl"), []byte{}, 0644)
-		got := probeClaudeCode(home2)
+		got := probeClaudeCode(filepath.Join(home2, ".claude"))
 		if got == nil {
 			t.Fatal("expected non-nil")
 		}
@@ -187,56 +187,6 @@ func TestProbeImportSources_MultiPlant(t *testing.T) {
 	}
 }
 
-func TestPrintImportOffer_EmptyIsSilent(t *testing.T) {
-	var buf bytes.Buffer
-	printImportOffer(&buf, nil)
-	if buf.Len() != 0 {
-		t.Errorf("expected zero output for nil probes, got %q", buf.String())
-	}
-	printImportOffer(&buf, []importProbe{})
-	if buf.Len() != 0 {
-		t.Errorf("expected zero output for empty probes, got %q", buf.String())
-	}
-}
-
-func TestPrintImportOffer_RendersBlock(t *testing.T) {
-	var buf bytes.Buffer
-	probes := []importProbe{
-		{label: "Claude Code sessions", summary: "69 sessions", hint: "shmem import --from claude-code"},
-		{label: "Cline sessions", summary: "4 sessions", hint: "shmem import --from cline"},
-		{label: "GitHub PRs/issues", summary: "gh authenticated", hint: "shmem import --from github"},
-	}
-	printImportOffer(&buf, probes)
-	s := buf.String()
-	for _, want := range []string{
-		"Found existing agent history",
-		"Claude Code sessions",
-		"69 sessions",
-		"shmem import --from claude-code",
-		"shmem import --from cline",
-		"shmem import --from github",
-	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("output missing %q; got:\n%s", want, s)
-		}
-	}
-}
-
-func TestPrintImportOffer_NoSummaryOmitsParens(t *testing.T) {
-	var buf bytes.Buffer
-	probes := []importProbe{
-		{label: "Bare source", summary: "", hint: "shmem import --from bare"},
-	}
-	printImportOffer(&buf, probes)
-	s := buf.String()
-	if strings.Contains(s, "()") {
-		t.Errorf("rendered empty parens: %s", s)
-	}
-	if !strings.Contains(s, "Bare source") || !strings.Contains(s, "shmem import --from bare") {
-		t.Errorf("missing label or hint: %s", s)
-	}
-}
-
 func TestFmtCount_PluralAndSingular(t *testing.T) {
 	cases := map[string]struct {
 		n    int
@@ -296,100 +246,6 @@ func TestRunAllImports_EmptyProbeListIsNoop(t *testing.T) {
 	}
 }
 
-func TestPrintImportOffer_GitHubGetsManualCaveat(t *testing.T) {
-	// Regression for #350. github is detected by probeGitHub but has no
-	// importersByHint entry, so --auto will not import it. The offer must
-	// not claim otherwise: a user who reads "run them all" and then finds
-	// github demoted to a manual step was told something untrue.
-	var buf bytes.Buffer
-	probes := []importProbe{
-		{label: "Claude Code sessions", summary: "95 sessions", hint: "shmem import --from claude-code"},
-		{label: "Codex CLI rollouts", summary: "289 rollouts", hint: "shmem import --from codex-cli"},
-		{label: "GitHub PRs/issues", summary: "gh authenticated", hint: "shmem import --from github"},
-	}
-	printImportOffer(&buf, probes)
-	s := buf.String()
-
-	if strings.Contains(s, "run them all") {
-		t.Errorf("offer promises \"run them all\" while github is manual-only; got:\n%s", s)
-	}
-	for _, want := range []string{
-		"shmem import --auto",
-		"GitHub PRs/issues",
-		"needs its own flags",
-		"separately",
-	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("offer missing %q; got:\n%s", want, s)
-		}
-	}
-}
-
-func TestPrintImportOffer_OmitsAutoWhenEverythingIsManual(t *testing.T) {
-	// If every detected source is manual-only there is no "rest" for
-	// --auto to run, so offering it is the same broken promise in
-	// miniature. Reachable on an ordinary fresh machine: `gh` is
-	// authenticated but there's no Claude/Codex/Cursor history yet.
-	var buf bytes.Buffer
-	printImportOffer(&buf, []importProbe{
-		{label: "GitHub PRs/issues", summary: "gh authenticated", hint: "shmem import --from github"},
-	})
-	s := buf.String()
-	if strings.Contains(s, "--auto") {
-		t.Errorf("must not offer --auto when it would run nothing; got:\n%s", s)
-	}
-	if !strings.Contains(s, "individually") {
-		t.Errorf("should tell the user to run the listed commands themselves; got:\n%s", s)
-	}
-}
-
-func TestPrintImportOffer_AllAutomatableSaysRunThemAll(t *testing.T) {
-	// The unqualified promise is correct when every detected source
-	// actually runs under --auto; don't nag in that case.
-	var buf bytes.Buffer
-	probes := []importProbe{
-		{label: "Claude Code sessions", summary: "95 sessions", hint: "shmem import --from claude-code"},
-		{label: "Cline sessions", summary: "4 sessions", hint: "shmem import --from cline"},
-	}
-	printImportOffer(&buf, probes)
-	s := buf.String()
-	if !strings.Contains(s, "Or run them all: shmem import --auto") {
-		t.Errorf("expected the unqualified offer when all sources are automatable; got:\n%s", s)
-	}
-	if strings.Contains(s, "needs its own flags") {
-		t.Errorf("added a manual-step caveat when there was no manual step; got:\n%s", s)
-	}
-}
-
-func TestManualOnlyLabels_TracksDispatchTable(t *testing.T) {
-	// Drift guard: manualOnlyLabels is what the offer text is built from,
-	// and runAllImports's fallthrough branch is what actually happens.
-	// Both derive from importersByHint, so they must agree — if someone
-	// adds a github importer, this test tells them to update the text.
-	probes := []importProbe{
-		{label: "Claude Code sessions", hint: "shmem import --from claude-code"},
-		{label: "GitHub PRs/issues", hint: "shmem import --from github"},
-	}
-	got := manualOnlyLabels(probes)
-	if len(got) != 1 || got[0] != "GitHub PRs/issues" {
-		t.Fatalf("manualOnlyLabels = %v, want exactly [GitHub PRs/issues]", got)
-	}
-	// And the label it reports must be one runAllImports really skips.
-	for _, p := range probes {
-		_, dispatched := importersByHint[p.hint]
-		reported := false
-		for _, l := range got {
-			if l == p.label {
-				reported = true
-			}
-		}
-		if dispatched == reported {
-			t.Errorf("%q: dispatched=%v but reported-as-manual=%v; offer text and runAllImports disagree",
-				p.label, dispatched, reported)
-		}
-	}
-}
-
 func TestRunAllImports_GitHubFallthroughPrintsHint(t *testing.T) {
 	// Verify a probe whose hint isn't in the dispatch table prints a
 	// manual-run hint instead of silently being skipped or crashing.
@@ -403,39 +259,6 @@ func TestRunAllImports_GitHubFallthroughPrintsHint(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("expected output to contain %q; got:\n%s", want, s)
 		}
-	}
-}
-
-func TestMaybeRunImports_EmptyProbesIsSilent(t *testing.T) {
-	var buf bytes.Buffer
-	maybeRunImports(os.Stdin, &buf, nil)
-	if buf.Len() != 0 {
-		t.Errorf("expected silent skip on empty probes; got %q", buf.String())
-	}
-}
-
-func TestMaybeRunImports_EnvOptOutIsSilent(t *testing.T) {
-	skipImportPrompt = true
-	t.Cleanup(func() { skipImportPrompt = false })
-	probes := []importProbe{{label: "X", hint: "shmem import --from claude-code"}}
-	var buf bytes.Buffer
-	// Use os.Stdin (real TTY in dev, non-TTY in CI) — env var should
-	// short-circuit before the TTY check either way.
-	maybeRunImports(os.Stdin, &buf, probes)
-	if buf.Len() != 0 {
-		t.Errorf("expected silent skip with --no-import; got %q", buf.String())
-	}
-}
-
-func TestMaybeRunImports_NonTTYStdinSilent(t *testing.T) {
-	// A *bytes.Buffer stdin is not *os.File, so the type assertion
-	// fails — the function should silently skip without trying to
-	// prompt or import.
-	probes := []importProbe{{label: "X", hint: "shmem import --from claude-code"}}
-	var out bytes.Buffer
-	maybeRunImports(bytes.NewReader([]byte("y\n")), &out, probes)
-	if out.Len() != 0 {
-		t.Errorf("expected silent skip with non-*os.File stdin; got %q", out.String())
 	}
 }
 

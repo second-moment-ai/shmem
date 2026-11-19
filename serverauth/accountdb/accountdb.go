@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv" // pure-Go driver, matches internal/store
 
@@ -40,8 +42,12 @@ type Account struct {
 	// User is the account identity (serverauth.Identity.User). New
 	// accounts use the email; an account migrated from an older
 	// identity scheme keeps its old id so its facts need no rewrite.
-	User      string
-	Root      string
+	User string
+	Root string
+	// Name is how the person is shown to others, such as "Dana Ruiz".
+	// Empty when unknown, in which case surfaces show User. It is
+	// display only: nothing is authorized or stored against it.
+	Name      string
 	CreatedAt time.Time
 	LastLogin time.Time
 }
@@ -63,6 +69,12 @@ type DB struct {
 	// existing lists accounts provisioned elsewhere (keys.json), which
 	// a first sign-in with a matching email adopts. See AdoptExisting.
 	existing serverauth.Directory
+
+	// names caches every account's name by user, rebuilt after any
+	// write that can change one. Rendering asks for names per tool
+	// call, so reads must not hit SQLite.
+	namesMu sync.RWMutex
+	names   map[string]string
 }
 
 // AdoptExisting makes a first sign-in reuse an account that another
@@ -107,7 +119,8 @@ func Open(path, usersDir string) (*DB, error) {
 			user       TEXT NOT NULL UNIQUE,
 			root       TEXT NOT NULL UNIQUE,
 			created_at INTEGER NOT NULL,
-			last_login INTEGER NOT NULL
+			last_login INTEGER NOT NULL,
+			name       TEXT NOT NULL DEFAULT ''
 		)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -115,11 +128,52 @@ func Open(path, usersDir string) (*DB, error) {
 			return nil, fmt.Errorf("init account db: %w", err)
 		}
 	}
+	if err := addNameColumn(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := restrictModes(path); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &DB{db: db, usersDir: usersDir, now: time.Now}, nil
+	d := &DB{db: db, usersDir: usersDir, now: time.Now}
+	if err := d.loadNames(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// addNameColumn migrates a database created before accounts had names.
+func addNameColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(accounts)`)
+	if err != nil {
+		return fmt.Errorf("inspect account db: %w", err)
+	}
+	has := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("inspect account db: %w", err)
+		}
+		if name == "name" {
+			has = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("inspect account db: %w", err)
+	}
+	if has {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE accounts ADD COLUMN name TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add account names: %w", err)
+	}
+	return nil
 }
 
 // restrictModes makes the database and its WAL and shared-memory files
@@ -151,9 +205,9 @@ func (d *DB) Get(email string) (Account, bool, error) {
 	var a Account
 	var created, last int64
 	err := d.db.QueryRow(
-		`SELECT email, user, root, created_at, last_login FROM accounts WHERE email = ?`,
+		`SELECT email, user, root, name, created_at, last_login FROM accounts WHERE email = ?`,
 		NormalizeEmail(email),
-	).Scan(&a.Email, &a.User, &a.Root, &created, &last)
+	).Scan(&a.Email, &a.User, &a.Root, &a.Name, &created, &last)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Account{}, false, nil
 	}
@@ -277,7 +331,7 @@ func (d *DB) adoptable(email string) (user, root string, ok bool, err error) {
 
 // All lists every account, ordered by email.
 func (d *DB) All() ([]Account, error) {
-	rows, err := d.db.Query(`SELECT email, user, root, created_at, last_login FROM accounts ORDER BY email`)
+	rows, err := d.db.Query(`SELECT email, user, root, name, created_at, last_login FROM accounts ORDER BY email`)
 	if err != nil {
 		return nil, fmt.Errorf("list accounts: %w", err)
 	}
@@ -286,7 +340,7 @@ func (d *DB) All() ([]Account, error) {
 	for rows.Next() {
 		var a Account
 		var created, last int64
-		if err := rows.Scan(&a.Email, &a.User, &a.Root, &created, &last); err != nil {
+		if err := rows.Scan(&a.Email, &a.User, &a.Root, &a.Name, &created, &last); err != nil {
 			return nil, fmt.Errorf("list accounts: %w", err)
 		}
 		a.CreatedAt, a.LastLogin = time.Unix(created, 0), time.Unix(last, 0)
@@ -318,6 +372,97 @@ func (d *DB) Users() map[string]string {
 	return out
 }
 
+// MaxNameLen bounds a display name, in characters.
+const MaxNameLen = 100
+
+// NormalizeName is the form names are stored in: control and format
+// characters dropped (a name is printed into agent context and
+// terminals), whitespace runs collapsed to one space, trimmed, and cut
+// to MaxNameLen characters.
+func NormalizeName(name string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range name {
+		switch {
+		case unicode.IsSpace(r):
+			space = true
+			continue
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r), r == utf8.RuneError:
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		space = false
+		b.WriteRune(r)
+	}
+	out := []rune(b.String())
+	if len(out) > MaxNameLen {
+		out = []rune(strings.TrimSpace(string(out[:MaxNameLen])))
+	}
+	return string(out)
+}
+
+// SetName sets the display name of the account whose user is user, after
+// NormalizeName. An empty name clears it. Setting the name it already has
+// writes nothing, so callers can set it on every sign-in.
+func (d *DB) SetName(user, name string) error {
+	name = NormalizeName(name)
+	if d.Name(user) == name {
+		if _, ok := d.knownUser(user); ok {
+			return nil
+		}
+	}
+	res, err := d.db.Exec(`UPDATE accounts SET name = ? WHERE user = ?`, name, user)
+	if err != nil {
+		return fmt.Errorf("set name for %s: %w", user, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("set name: no account %s", user)
+	}
+	return d.loadNames()
+}
+
+// knownUser reports whether user has an entry in the name cache, which
+// holds every account, named or not.
+func (d *DB) knownUser(user string) (string, bool) {
+	d.namesMu.RLock()
+	defer d.namesMu.RUnlock()
+	n, ok := d.names[user]
+	return n, ok
+}
+
+// Name returns the display name of user, or "" when the account has none
+// or isn't in this database.
+func (d *DB) Name(user string) string {
+	n, _ := d.knownUser(user)
+	return n
+}
+
+// loadNames rebuilds the name cache from the database.
+func (d *DB) loadNames() error {
+	rows, err := d.db.Query(`SELECT user, name FROM accounts`)
+	if err != nil {
+		return fmt.Errorf("load account names: %w", err)
+	}
+	defer rows.Close()
+	names := make(map[string]string)
+	for rows.Next() {
+		var user, name string
+		if err := rows.Scan(&user, &name); err != nil {
+			return fmt.Errorf("load account names: %w", err)
+		}
+		names[user] = name
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("load account names: %w", err)
+	}
+	d.namesMu.Lock()
+	d.names = names
+	d.namesMu.Unlock()
+	return nil
+}
+
 // Count returns the number of accounts.
 func (d *DB) Count() (int, error) {
 	var n int
@@ -333,6 +478,12 @@ func (d *DB) insert(email, user, root string) error {
 	if err != nil {
 		return fmt.Errorf("insert account %s: %w", email, err)
 	}
+	d.namesMu.Lock()
+	if d.names == nil {
+		d.names = make(map[string]string)
+	}
+	d.names[user] = ""
+	d.namesMu.Unlock()
 	return nil
 }
 

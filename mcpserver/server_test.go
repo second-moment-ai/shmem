@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,6 +279,10 @@ func TestListSources(t *testing.T) {
 func TestAskMemory(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
+	// Isolate from the real remotes.json: with no local LLM, AskMemory
+	// would otherwise answer through the developer's own remote.
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	t.Setenv("SHMEM_QA_PROVIDER", "ollama")
 	l := newTestLLM()
 	result, err := AskMemory(l, RequestScope{}, "What is the meaning of life?", "", "", "")
 	if err != nil {
@@ -387,6 +392,61 @@ func TestGetCallerIdentityEmpty(t *testing.T) {
 	}
 	if identity.Agent != "" {
 		t.Errorf("agent = %q, want empty", identity.Agent)
+	}
+}
+
+// With no local LLM and no remote, ask_memory returns the setup note as
+// an error rather than raw facts or an Ollama connection failure.
+func TestAskMemory_NoLLMReturnsSetupNote(t *testing.T) {
+	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	for _, k := range append(append([]string{}, llm.QAProviderChain...),
+		"ANTHROPIC_API_KEY", "SHMEM_ANTHROPIC_KEY", "OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY",
+		"GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY", "OPENROUTER_API_KEY", "SHMEM_OPENROUTER_API_KEY") {
+		t.Setenv(k, "")
+	}
+	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
+	t.Setenv("PATH", t.TempDir()) // no agent CLI to fall back on
+	l := newTestLLM()
+	_, _ = addMemory(l, "we chose per-seat proration", "user")
+
+	_, err := AskMemory(l, RequestScope{}, "what proration do we use?", "", "", "")
+	if !errors.Is(err, llm.ErrNoQAProvider) {
+		t.Fatalf("AskMemory error = %v, want ErrNoQAProvider", err)
+	}
+	if !strings.Contains(err.Error(), "needs an LLM") {
+		t.Errorf("error should carry the setup note; got %v", err)
+	}
+}
+
+// An LLM set up after install is found at ask time and saved, so
+// ask_memory answers without install being run again.
+func TestAskMemory_AdoptsLLMSetUpSinceInstall(t *testing.T) {
+	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	for _, k := range append(append([]string{}, llm.QAProviderChain...),
+		"ANTHROPIC_API_KEY", "SHMEM_ANTHROPIC_KEY", "OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY",
+		"GEMINI_API_KEY", "SHMEM_GEMINI_API_KEY", "OPENROUTER_API_KEY", "SHMEM_OPENROUTER_API_KEY",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "SHMEM_QA_MODEL", "CODEX_SANDBOX_NETWORK_DISABLED") {
+		t.Setenv(k, "")
+	}
+	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
+	bin := t.TempDir()
+	fake := "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\": true}'; exit 0; fi\ncat > /dev/null; echo 'per-seat proration'\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	l := newTestLLM()
+	_, _ = addMemory(l, "we chose per-seat proration", "user")
+
+	if _, err := AskMemory(l, RequestScope{}, "what proration do we use?", "", "", ""); err != nil {
+		t.Fatalf("AskMemory should answer through the signed-in Claude Code CLI: %v", err)
+	}
+	env, _ := os.ReadFile(filepath.Join(root, ".env"))
+	if !strings.Contains(string(env), "SHMEM_QA_PROVIDER=claude-cli") {
+		t.Errorf(".env should record the provider it found; got:\n%s", env)
 	}
 }
 

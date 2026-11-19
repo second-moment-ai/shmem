@@ -16,13 +16,16 @@ import (
 // ownership, scope — and are AND'd together as post-retrieval filters
 // over the unified DB result set. See unified-memory-model.md §6.
 type scopingFlags struct {
-	Project    string // --project NAME
-	Here       bool   // --here  (walk up for .shmem/project, scope to that tag)
-	Global     bool   // --global (opt out of the auto-project default)
-	Mine       bool   // --mine  (only facts the calling user authored)
-	Shared     bool   // --shared
-	Private    bool   // --private
-	NoSpaces   bool   // keep the auto-default to the project alone (query --ids)
+	Project  string // --project NAME
+	Here     bool   // --here  (walk up for .shmem/project, scope to that tag)
+	Global   bool   // --global (opt out of the auto-project default)
+	Mine     bool   // --mine  (only facts the calling user authored)
+	Shared   bool   // --shared
+	Private  bool   // --private
+	NoSpaces bool   // keep the auto-default to the project alone (query --ids)
+	// Meta is the --meta filter: only facts whose metadata matches. It is
+	// applied inside retrieval, not as a post-filter.
+	Meta       types.MetaFilter
 	CallerUser string // resolved at use time from SHMEM_CALLER_USER
 	// Account is the cached account identity (sync state; "" when
 	// unknown). owner_user is stamped from it at write time once known,

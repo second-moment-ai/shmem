@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -133,6 +134,38 @@ type Result struct {
 	// Completion.TruncationNote, so the cut is visible wherever they are
 	// shown.
 	Truncated bool
+	// FactsDropped counts retrieved facts left out because the context
+	// budget was full; FactsExcerpted counts facts cut down to their
+	// question-relevant excerpts to fit it. When either is non-zero,
+	// Answer and RawResponse end with TrimNote, so an answer drawn from
+	// part of the evidence says so wherever it is shown.
+	FactsDropped   int
+	FactsExcerpted int
+}
+
+// TrimNote is appended to an answer whose evidence was cut to fit the
+// context budget, or "" when none was. It opens with agentnote.TrimPrefix
+// so a capture hook strips it before saving the answer as a fact.
+func (r Result) TrimNote() string {
+	var parts []string
+	if r.FactsDropped > 0 {
+		verb := "were"
+		if r.FactsDropped == 1 {
+			verb = "was"
+		}
+		parts = append(parts, fmt.Sprintf("%d of %d retrieved facts %s left out",
+			r.FactsDropped, r.FactsConsulted+r.FactsDropped, verb))
+	}
+	if r.FactsExcerpted == 1 {
+		parts = append(parts, "1 long fact was cut to an excerpt")
+	} else if r.FactsExcerpted > 1 {
+		parts = append(parts, fmt.Sprintf("%d long facts were cut to excerpts", r.FactsExcerpted))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\n\n" + agentnote.TrimPrefix + strings.Join(parts, " and ") +
+		" to fit the context budget. Ask a narrower question if the missing facts matter.]"
 }
 
 // FactFilter is a function that returns true if a fact should be included.
@@ -205,7 +238,10 @@ func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, 
 
 // extractTimeFilter extracts relative time references from a question and
 // returns a RecallOptions with the inferred Since/Before bounds.
-// Examples: "in the last hour" → since=now-1h, "yesterday" → since=yesterday 00:00, before=today 00:00
+// Examples: "in the last hour" → since=now-1h, "yesterday" → since=now-48h, before=now-24h.
+// The first matching entry wins. "recently", "just", and "today" set no
+// window on purpose: they usually mean a span far wider than an hour or a
+// day, and a window that holds any fact skips the unfiltered fallback.
 var relTimePatterns = []struct {
 	re       *regexp.Regexp
 	duration func([]string) (since, before time.Duration) // relative to now
@@ -229,11 +265,13 @@ var relTimePatterns = []struct {
 	{regexp.MustCompile(`(?i)\b(?:in the )?(?:last|past) hour\b`), func(_ []string) (time.Duration, time.Duration) {
 		return time.Hour, 0
 	}},
-	{regexp.MustCompile(`(?i)\btoday\b`), func(_ []string) (time.Duration, time.Duration) {
-		return 24 * time.Hour, 0
-	}},
 	{regexp.MustCompile(`(?i)\byesterday\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 48 * time.Hour, 24 * time.Hour
+	}},
+	// Before "last week", which would otherwise read "in the last week"
+	// as the week before this one.
+	{regexp.MustCompile(`(?i)\bin the (?:last|past) week\b`), func(_ []string) (time.Duration, time.Duration) {
+		return 7 * 24 * time.Hour, 0
 	}},
 	{regexp.MustCompile(`(?i)\b(?:this|the past) week\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 7 * 24 * time.Hour, 0
@@ -243,9 +281,6 @@ var relTimePatterns = []struct {
 	}},
 	{regexp.MustCompile(`(?i)\b(?:this|the past) month\b`), func(_ []string) (time.Duration, time.Duration) {
 		return 30 * 24 * time.Hour, 0
-	}},
-	{regexp.MustCompile(`(?i)\b(?:recently|just now|just)\b`), func(_ []string) (time.Duration, time.Duration) {
-		return time.Hour, 0
 	}},
 	{regexp.MustCompile(`(?i)\b(\d+)\s*minutes? ago\b`), func(m []string) (time.Duration, time.Duration) {
 		n, _ := strconv.Atoi(m[1])
@@ -295,6 +330,22 @@ type AskOptions struct {
 	// The last non-empty entry is the name the asker is shown under, so
 	// callers list the account after the stamp.
 	Asker []string
+
+	// Names gives a person's display name by account ("" when unknown),
+	// so answers credit "Dana Ruiz" rather than an account string. Nil
+	// means none are known.
+	Names func(account string) string
+
+	// Meta restricts the facts the answer is drawn from to those whose
+	// metadata matches it (nil = no restriction). Unlike a FactFilter it is
+	// applied inside retrieval, so a narrow filter still gets a full set of
+	// matching candidates rather than whatever survives of the global top-N.
+	Meta types.MetaFilter
+
+	// SkipTrimWarning leaves out the stderr warning when facts are trimmed
+	// to fit the context budget. For callers that print the answer to the
+	// same terminal: the answer already ends with Result.TrimNote.
+	SkipTrimWarning bool
 }
 
 // Ask answers a question grounded in memory.
@@ -316,12 +367,18 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	now := time.Now()
 	explicitMaxFacts := false
 	var asker []string
+	var names func(string) string
+	var meta types.MetaFilter
+	skipTrimWarning := false
 	if len(opts) > 0 {
+		names = opts[0].Names
 		if !opts[0].Now.IsZero() {
 			now = opts[0].Now
 		}
 		explicitMaxFacts = opts[0].MaxFactsExplicit
 		asker = opts[0].Asker
+		meta = opts[0].Meta
+		skipTrimWarning = opts[0].SkipTrimWarning
 	}
 
 	questionType := ClassifyQuestion(question)
@@ -344,6 +401,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// so substantive facts rank into the top-N. nil when the kill switch is
 	// set; benchmark callers (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = buildDownweight(questionType)
+	timeFilter.Meta = meta
 
 	t0 := time.Now()
 	var recallResult types.RecallResult
@@ -357,7 +415,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	if len(recallResult.Facts) == 0 {
 		var err2 error
-		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight})
+		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta})
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
 			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
@@ -379,6 +437,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	normPrompt := normalizeForPromptMatch(question)
 	keep := func(f types.Fact) bool {
 		if filter != nil && !filter(f) {
+			return false
+		}
+		// Recall and the self-question author sample both apply meta
+		// before their cuts; this is the exact recheck.
+		if !meta.IsZero() && !meta.Matches(f.Metadata) {
 			return false
 		}
 		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
@@ -419,56 +482,27 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// any limit above that comes out of the fact budget, since Claude
 	// rejects input plus max_tokens over the context window.
 	contextTokenBudget := 150000 - max(0, llm.QAMaxTokens()-2048)
-	// No single fact may consume more than half the budget: one oversized
-	// fact can't starve the rest, and — critically — a top-ranked oversized
-	// fact can no longer blow the model's hard context limit. Oversized facts
-	// are reduced to their question-relevant slice (SelectRelevantSlice: split
-	// into sub-facts, match, keep the relevant chunks) rather than dropped
-	// whole or, worse, passed through whole. Pre-fix, the first fact bypassed
-	// the budget check entirely (`&& len(kept) > 0`), so a single 225K-token
-	// fact produced a 225K-token prompt and a deterministic 400.
-	maxPerFactTokens := contextTokenBudget / 2
+	var factsDropped, factsExcerpted int
 	if len(recallResult.Facts) > 0 {
 		originalCount := len(recallResult.Facts)
-		budgetUsed := 0
-		slicedCount := 0
-		kept := recallResult.Facts[:0:0]
-		for _, f := range recallResult.Facts {
-			remaining := contextTokenBudget - budgetUsed
-			if remaining <= 0 {
-				break
-			}
-			perFactCap := remaining
-			if perFactCap > maxPerFactTokens {
-				perFactCap = maxPerFactTokens
-			}
-			cost := types.EstimateTokens(f.Content)
-			if cost > perFactCap {
-				// Reduce this fact to its question-relevant slice that fits.
-				f.Content = SelectRelevantSlice(question, f.Content, perFactCap)
-				cost = types.EstimateTokens(f.Content)
-				slicedCount++
-			}
-			kept = append(kept, f)
-			budgetUsed += cost
-		}
-		recallResult.Facts = kept
-		if dropped := originalCount - len(kept); dropped > 0 {
-			// Loud-on-trim: surface dropped tail facts so the user can tighten
-			// the query, narrow the project, or raise the budget.
+		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget)
+		factsDropped = originalCount - len(recallResult.Facts)
+		// The answer carries a note about the trim (Result.TrimNote); this
+		// warning adds advice for whoever reads the process's stderr.
+		if factsDropped > 0 && !skipTrimWarning {
 			warn.Warnf("retrieval",
 				"trimmed %d of %d facts to fit the %d-token context budget — narrow the question (or lower --max-facts) if the missing facts mattered",
-				dropped, originalCount, contextTokenBudget)
+				factsDropped, originalCount, contextTokenBudget)
 		}
-		if slicedCount > 0 {
+		if factsExcerpted > 0 && !skipTrimWarning {
 			warn.Warnf("retrieval",
 				"%d large fact(s) reduced to their question-relevant excerpts to fit the context budget",
-				slicedCount)
+				factsExcerpted)
 		}
 	}
 
 	// Format context
-	context := FormatContextFor(recallResult.Facts, 0, asker)
+	context := FormatContextNamed(recallResult.Facts, 0, asker, names)
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
@@ -492,6 +526,8 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			FactIDs:        factIDs,
 			RetrievalMs:    retrievalMs,
 			SynthesisMs:    synthesisMs,
+			FactsDropped:   factsDropped,
+			FactsExcerpted: factsExcerpted,
 		}, fmt.Errorf("synthesis: %w", err)
 	}
 
@@ -502,7 +538,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		rawResponse += note
 	}
 
-	return Result{
+	result := Result{
 		Answer:         answer,
 		RawResponse:    rawResponse,
 		Truncated:      completion.Truncated,
@@ -511,7 +547,46 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		FactIDs:        factIDs,
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
-	}, nil
+		FactsDropped:   factsDropped,
+		FactsExcerpted: factsExcerpted,
+	}
+	if note := result.TrimNote(); note != "" {
+		result.Answer += note
+		result.RawResponse += note
+	}
+	return result, nil
+}
+
+// fitContextBudget keeps facts, in order, until their estimated tokens
+// fill budget, and returns them with the number it cut to excerpts.
+// Facts arrive relevance-ordered from Recall, so dropping from the tail
+// keeps the highest-signal context. No single fact may consume more than
+// half the budget: one oversized fact can't starve the rest, and a
+// top-ranked oversized fact can't blow the model's hard context limit.
+// Oversized facts are reduced to their question-relevant slice
+// (SelectRelevantSlice) rather than dropped whole or passed through whole;
+// the first fact gets no exemption, or a single 225K-token fact would make
+// a 225K-token prompt and a deterministic 400.
+func fitContextBudget(question string, facts []types.Fact, budget int) (kept []types.Fact, excerpted int) {
+	maxPerFactTokens := budget / 2
+	budgetUsed := 0
+	kept = facts[:0:0]
+	for _, f := range facts {
+		remaining := budget - budgetUsed
+		if remaining <= 0 {
+			break
+		}
+		perFactCap := min(remaining, maxPerFactTokens)
+		cost := types.EstimateTokens(f.Content)
+		if cost > perFactCap {
+			f.Content = SelectRelevantSlice(question, f.Content, perFactCap)
+			cost = types.EstimateTokens(f.Content)
+			excerpted++
+		}
+		kept = append(kept, f)
+		budgetUsed += cost
+	}
+	return kept, excerpted
 }
 
 // keepFacts returns the facts for which keep is true, in order.
@@ -548,6 +623,7 @@ func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions
 		Since:   opts.Since,
 		Before:  opts.Before,
 		N:       n * askerOversample,
+		Meta:    opts.Meta,
 	}
 	candidates, err := s.SampleByAuthor(q)
 	if err == nil && len(candidates) == 0 && (!q.Since.IsZero() || !q.Before.IsZero()) {

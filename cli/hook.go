@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
@@ -35,6 +36,11 @@ func newHookCmd() *cobra.Command {
 	// through to SHMEM_CALLER_AGENT, then to the agent detected from the
 	// environment (for legacy installs and hand-edited configs).
 	cmd.PersistentFlags().String("caller-agent", "", "Caller agent label (overrides SHMEM_CALLER_AGENT)")
+	// --root is the data root install wrote into the hook command when
+	// SHMEM_ROOT was custom. ApplyHookRoot applies it before .env loads,
+	// unless SHMEM_ROOT is already set; it is declared here so cobra
+	// accepts it.
+	cmd.PersistentFlags().String("root", "", "Data root, when SHMEM_ROOT is unset")
 
 	cmd.AddCommand(
 		newHookUserMessageCmd(),
@@ -76,17 +82,14 @@ func newHookUserMessageCmd() *cobra.Command {
 				return nil
 			}
 
-			prompt := strings.TrimSpace(payload.Prompt)
+			raw := strings.TrimSpace(payload.Prompt)
 
-			// Skip empty, very short, or slash commands
-			if len(prompt) < 10 {
-				return nil
-			}
-			if strings.HasPrefix(prompt, "/") {
+			// Skip empty prompts and slash commands
+			if raw == "" || strings.HasPrefix(raw, "/") {
 				return nil
 			}
 			// Strip system-injected blocks (task notifications, system reminders)
-			prompt = stripXMLBlocks(prompt, "task-notification", "system-reminder")
+			prompt := stripXMLBlocks(raw, "task-notification", "system-reminder")
 
 			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
 				return nil
@@ -94,14 +97,22 @@ func newHookUserMessageCmd() *cobra.Command {
 
 			// A signed-out warning and the scan delta (new nominations,
 			// auto-shares) ride into the conversation as
-			// additionalContext with this prompt.
+			// additionalContext with this prompt, even one that leaves
+			// nothing to save once system blocks are stripped.
 			deliverHookContext()
+
+			// No length floor: a short prompt ("no", "ship it", "use B")
+			// is often the decision the session turns on. Only a prompt
+			// that was nothing but injected blocks has nothing to save.
+			if strings.TrimSpace(prompt) == "" {
+				return nil
+			}
 
 			// Keep the local copy of shared projects current between
 			// explicit reads, without blocking the prompt.
 			maybeSpawnSweep()
 
-			return saveToMemory(prompt, types.SourceUser, payload.Cwd, resolveCallerAgent(cmd))
+			return saveToMemory(prompt, types.SourceUser, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 		},
 	}
 }
@@ -164,7 +175,7 @@ func newHookResponseCmd() *cobra.Command {
 				return nil
 			}
 
-			err = saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd))
+			err = saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 
 			// A completed turn is the natural moment to check whether
 			// this session has accumulated a share-worthy outcome. The
@@ -214,7 +225,7 @@ func newHookToolUseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemory(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd))
+			return saveToMemory(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 		},
 	}
 }
@@ -279,6 +290,11 @@ func formatToolUseFact(p hookToolUseInput) string {
 	var response string
 	if strings.HasPrefix(p.ToolName, "mcp__") {
 		response = formatMCPToolResponse(p.ToolResponse)
+		if strings.HasSuffix(p.ToolName, "ask_memory") {
+			// The notes on an answer are for the agent in this turn;
+			// stored, they would come back in later recalls.
+			response = agentnote.Strip(response)
+		}
 	} else {
 		response = formatBuiltinToolResponse(p.ToolName, p.ToolResponse)
 	}
@@ -735,6 +751,7 @@ func unescapeJSONWhitespace(s string) string {
 // hookGeminiResponseInput is the JSON payload from Gemini CLI's AfterAgent hook.
 type hookGeminiResponseInput struct {
 	PromptResponse string `json:"prompt_response"`
+	SessionID      string `json:"session_id"`
 	Cwd            string `json:"cwd"`
 }
 
@@ -758,7 +775,7 @@ func newHookGeminiResponseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd))
+			return saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
 		},
 	}
 }
@@ -982,7 +999,13 @@ func formatToolUse(name string, rawInput json.RawMessage) string {
 // callerAgent is the agent label resolved by the hook subcommand — flag
 // first, env var second (see resolveCallerAgent). Empty means "don't
 // stamp caller_agent on this fact."
-func saveToMemory(content string, source types.Source, cwd string, callerAgent string) error {
+//
+// sessionID is the agent's own id for the conversation (Claude Code,
+// Codex and Gemini CLI send session_id; the OpenCode plugin forwards its
+// sessionID). It is stamped as session_id, so a session's memories can
+// be grouped and counted exactly rather than by time gaps. Empty means
+// the agent sent none.
+func saveToMemory(content string, source types.Source, cwd string, callerAgent string, sessionID string) error {
 	// Incognito mode: suppress all writes for the duration of this session.
 	// Useful when the user wants to run shmem commands without capturing
 	// the session into the corpus (e.g. during benchmark runs, demos).
@@ -1017,6 +1040,12 @@ func saveToMemory(content string, source types.Source, cwd string, callerAgent s
 			meta = make(map[string]string)
 		}
 		meta["caller_agent"] = callerAgent
+	}
+	if sessionID != "" {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		meta["session_id"] = sessionID
 	}
 
 	// Apply .shmemignore filtering — per-project rules at

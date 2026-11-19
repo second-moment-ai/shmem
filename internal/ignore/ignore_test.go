@@ -315,8 +315,70 @@ func TestLoadForProjectTag_MissingPerTagFileIsNoOp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing per-tag file should not error: %v", err)
 	}
-	if matcher == nil || len(matcher.Rules) != 0 {
-		t.Errorf("expected empty matcher, got %v rules", len(matcher.Rules))
+	if matcher == nil || len(matcher.Rules) != len(Builtin().Rules) {
+		t.Errorf("expected only the built-in rules, got %v rules", len(matcher.Rules))
+	}
+}
+
+// A root with no .shmemignore at all (a server account root, a store
+// whose file was deleted) still gets the built-in credential rules.
+func TestLoadForProjectTagIn_NoFilesStillAppliesBuiltin(t *testing.T) {
+	root := t.TempDir()
+	m, err := LoadForProjectTagIn(root, "billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Apply("deploy key AKIAIOSFODNN7EXAMPLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("built-in rules didn't apply: %q", got)
+	}
+}
+
+// A stale or hand-written global file doesn't lose patterns added to the
+// defaults later: user rules run first, then the built-in set.
+func TestLoadForProjectTagIn_UserRulesThenBuiltin(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".shmemignore"), []byte("s/INTERNAL-[0-9]+/[HOST]/g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := LoadForProjectTagIn(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Rules[0].Raw != "s/INTERNAL-[0-9]+/[HOST]/g" {
+		t.Errorf("user rule should come first, got %q", m.Rules[0].Raw)
+	}
+	pat := "github_pat_" + strings.Repeat("A1b2", 16)
+	got, _ := m.Apply("INTERNAL-42 uses " + pat)
+	if strings.Contains(got, "INTERNAL-42") || strings.Contains(got, pat) {
+		t.Errorf("want both user and built-in rules applied, got %q", got)
+	}
+}
+
+func TestLoadForTagsIn_MergesEveryTag(t *testing.T) {
+	root := t.TempDir()
+	for tag, rule := range map[string]string{"billing": "BILLING_[0-9]+", "team": "TEAM_[0-9]+"} {
+		dir := filepath.Join(root, "projects", tag)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".shmemignore"), []byte(rule+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := LoadForTagsIn(root, "billing", "", "team", "billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 2 + len(Builtin().Rules); len(m.Rules) != want {
+		t.Fatalf("got %d rules, want %d", len(m.Rules), want)
+	}
+	got, _ := m.Apply("BILLING_1 TEAM_2")
+	if got != " " {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -337,8 +399,8 @@ func TestEnsureGlobalDefault_CreatesWhenMissing(t *testing.T) {
 		t.Errorf("path = %q, want %s/.shmemignore", path, root)
 	}
 	body, _ := os.ReadFile(path)
-	if !strings.Contains(string(body), "REDACTED-ANTHROPIC") {
-		t.Error("default body should mention REDACTED-ANTHROPIC marker")
+	if string(body) != StubRules {
+		t.Errorf("a fresh file should be the stub, got %q", body)
 	}
 	info, _ := os.Stat(path)
 	if perm := info.Mode().Perm(); perm != 0600 {
@@ -508,5 +570,68 @@ func TestDefaultGlobalRules_PrivateKeyDropRuleOrder(t *testing.T) {
 	}
 	if out, err := below.Apply(key); err != nil || out != "[REDACTED-PRIVATE-KEY]" {
 		t.Errorf("below the defaults the key is redacted, not dropped: out=%q err=%v", out, err)
+	}
+}
+
+// An untouched copy of a shipped default holds nothing of the user's, so
+// it's replaced with the stub; the built-in rules cover it.
+func TestEnsureGlobalDefault_ReplacesShippedDefault(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	if err := os.WriteFile(root+"/.shmemignore", []byte(DefaultGlobalRules), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := EnsureGlobalDefault(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(root + "/.shmemignore")
+	if string(got) != StubRules {
+		t.Errorf("shipped default should become the stub, got %q", got)
+	}
+}
+
+func TestShippedDefaultsIncludesCurrent(t *testing.T) {
+	if !IsShippedDefault(DefaultGlobalRules) {
+		t.Fatal("DefaultGlobalRules changed: add sha256(Effective(DefaultGlobalRules)) to shippedDefaults so untouched copies are still recognized")
+	}
+	if IsShippedDefault(DefaultGlobalRules + "\nMY_RULE\n") {
+		t.Error("a default plus a rule of the user's is not a shipped default")
+	}
+}
+
+func TestWriteRuleFileVersionsAndConflicts(t *testing.T) {
+	root := t.TempDir()
+	v1, err := WriteRuleFile(root, "billing", "CLIENT-[0-9]+\n", "")
+	if err != nil || v1 == "" {
+		t.Fatalf("create: %q %v", v1, err)
+	}
+	if _, err := WriteRuleFile(root, "billing", "OTHER\n", ""); !errors.Is(err, ErrRuleFileConflict) {
+		t.Errorf("stale version should conflict, got %v", err)
+	}
+	if _, err := WriteRuleFile(root, "billing", "s/broken(/x/g\n", v1); err == nil {
+		t.Error("a rule that doesn't parse should be rejected")
+	}
+	if _, err := WriteRuleFile(root, "../escape", "X\n", ""); err == nil {
+		t.Error("a path-like tag should be rejected")
+	}
+	files, err := ReadRuleFiles(root)
+	if err != nil || len(files) != 1 || files[0].Tag != "billing" || files[0].Version != v1 {
+		t.Fatalf("read: %+v %v", files, err)
+	}
+	if v, err := WriteRuleFile(root, "billing", "", v1); err != nil || v != "" {
+		t.Fatalf("blank content should remove the file: %q %v", v, err)
+	}
+	if files, _ := ReadRuleFiles(root); len(files) != 0 {
+		t.Errorf("file should be gone, got %+v", files)
+	}
+}
+
+func TestMergeRuleFilesKeepsBothSides(t *testing.T) {
+	got := MergeRuleFiles("# mine\nA\nB\n", "B\nC\n")
+	if Effective(got) != "A\nB\nC" {
+		t.Errorf("merge = %q", got)
+	}
+	if MergeRuleFiles("A\n", DefaultGlobalRules) != "A\n" {
+		t.Error("an untouched default on the other side adds nothing")
 	}
 }

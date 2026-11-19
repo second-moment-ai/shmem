@@ -37,7 +37,7 @@ func NewLLM(cfg ProviderConfig) (LLM, error) {
 	// has no model.
 	if cfg.Model == "" {
 		switch strings.ToLower(cfg.Provider) {
-		case "bedrock", "vertex", "mock":
+		case "bedrock", "vertex", "mock", ProviderClaudeCLI, ProviderCodexCLI:
 			// resolved elsewhere (bedrock: region-dependent; vertex:
 			// family-dependent, in NewVertexLLM), or not applicable (mock)
 		default:
@@ -124,6 +124,9 @@ func NewLLM(cfg ProviderConfig) (LLM, error) {
 	case "mock":
 		return NewMockLLM(), nil
 
+	case ProviderClaudeCLI, ProviderCodexCLI:
+		return NewAgentCLILLM(strings.ToLower(cfg.Provider), cfg.Model)
+
 	case "ollama", "":
 		if cfg.BaseURL == "" {
 			cfg.BaseURL = ollamaBaseURLFromEnv()
@@ -133,7 +136,7 @@ func NewLLM(cfg ProviderConfig) (LLM, error) {
 		return l, nil
 
 	default:
-		return nil, fmt.Errorf("unknown LLM provider %q (supported: ollama, anthropic, bedrock, vertex, openai, gemini, openrouter, mock)", cfg.Provider)
+		return nil, fmt.Errorf("unknown LLM provider %q (supported: ollama, anthropic, bedrock, vertex, openai, gemini, openrouter, claude-cli, codex-cli, mock)", cfg.Provider)
 	}
 }
 
@@ -353,5 +356,5 @@ func llmBaseURL() string {
 
 // KnownProviders returns the list of supported provider names.
 func KnownProviders() []string {
-	return []string{"ollama", "anthropic", "bedrock", "vertex", "openai", "gemini", "openrouter", "mock"}
+	return []string{"ollama", "anthropic", "bedrock", "vertex", "openai", "gemini", "openrouter", ProviderClaudeCLI, ProviderCodexCLI, "mock"}
 }

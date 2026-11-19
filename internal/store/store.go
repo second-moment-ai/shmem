@@ -69,6 +69,11 @@ type FactStore struct {
 	// timestamps in Go.
 	noFactTimes bool
 
+	// noArrivals records that fact_arrivals is missing, for the same
+	// reason: FactsArrivedAfter then answers ErrNoArrivals and callers
+	// page by timestamp.
+	noArrivals bool
+
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
 	vecMu      sync.Mutex
@@ -412,12 +417,13 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		var hasTimes int
+		var hasTimes, hasArrivals int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -490,6 +496,9 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateFactTimes(db); err != nil {
+		return err
+	}
+	if err := migrateFactArrivals(db); err != nil {
 		return err
 	}
 	if err := migrateEmbeddings(db); err != nil {
@@ -572,13 +581,29 @@ func migrateFactTimes(db *sql.DB) error {
 
 // TimeWindow bounds facts by timestamp, inclusive at both ends. A zero
 // bound is open.
+//
+// Meta, when set, further restricts the searches that take a window to facts
+// whose metadata matches it. It rides along with the window because it is
+// applied at the same points, inside each search before its limit, but it is
+// independent of the bounds: IsZero, Contains and InWindow concern time only.
 type TimeWindow struct {
 	Since  time.Time
 	Before time.Time
+	Meta   types.MetaFilter
 }
 
-// IsZero reports whether the window has no bounds.
+// IsZero reports whether the window has no time bounds. It ignores Meta.
 func (w TimeWindow) IsZero() bool { return w.Since.IsZero() && w.Before.IsZero() }
+
+// metaRowIDs returns a subquery selecting the rowids of facts that match
+// w.Meta, with its arguments, or "" when there is no metadata filter.
+func (w TimeWindow) metaRowIDs() (string, []any) {
+	if w.Meta.IsZero() {
+		return "", nil
+	}
+	cond, args := w.Meta.SQL("metadata")
+	return "SELECT rowid FROM facts WHERE " + cond, args
+}
 
 // Contains reports whether ts falls inside the window.
 func (w TimeWindow) Contains(ts time.Time) bool {
@@ -615,9 +640,15 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		if err != nil {
 			return nil, err
 		}
+		var match map[types.FactID]bool
+		if !w.Meta.IsZero() {
+			if match, err = s.metaIDSet(w.Meta); err != nil {
+				return nil, err
+			}
+		}
 		var out []types.FactID
 		for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
-			if w.Contains(all[i].ts) {
+			if w.Contains(all[i].ts) && (match == nil || match[all[i].id]) {
 				out = append(out, all[i].id)
 			}
 		}
@@ -630,11 +661,18 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		limit = -1
 	}
 	lo, hi := w.msBounds()
+	args := []any{lo, hi}
+	meta := ""
+	if sub, metaArgs := w.metaRowIDs(); sub != "" {
+		meta = "AND rid IN (" + sub + ")"
+		args = append(args, metaArgs...)
+	}
+	args = append(args, limit)
 	rows, err := s.db.Query(`
 		SELECT f.id FROM (
-			SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?
+			SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ? `+meta+`
 			ORDER BY ts_ms DESC, rid DESC LIMIT ?
-		) t JOIN facts f ON f.rowid = t.rid`, lo, hi, limit)
+		) t JOIN facts f ON f.rowid = t.rid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("recent ids: %w", err)
 	}
@@ -689,6 +727,57 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 		return nil, fmt.Errorf("neighbors: %w", err)
 	}
 	return scanIDs(rows)
+}
+
+// metaIDSet returns the ids of every fact whose metadata matches m.
+func (s *FactStore) metaIDSet(m types.MetaFilter) (map[types.FactID]bool, error) {
+	cond, args := m.SQL("metadata")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT id FROM facts WHERE `+cond, args...)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	ids, err := scanIDs(rows)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	out := make(map[types.FactID]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// MatchingMeta returns which of ids are facts whose metadata matches m.
+func (s *FactStore) MatchingMeta(ids []types.FactID, m types.MetaFilter) (map[types.FactID]bool, error) {
+	out := make(map[types.FactID]bool, len(ids))
+	cond, condArgs := m.SQL("metadata")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := 0; i < len(ids); i += 500 {
+		batch := ids[i:min(i+500, len(ids))]
+		placeholders := make([]string, len(batch))
+		args := make([]any, 0, len(batch)+len(condArgs))
+		for j, id := range batch {
+			placeholders[j] = "?"
+			args = append(args, string(id))
+		}
+		args = append(args, condArgs...)
+		rows, err := s.db.Query(fmt.Sprintf(`SELECT id FROM facts WHERE id IN (%s) AND %s`,
+			joinStrings(placeholders, ","), cond), args...)
+		if err != nil {
+			return nil, fmt.Errorf("matching meta: %w", err)
+		}
+		got, err := scanIDs(rows)
+		if err != nil {
+			return nil, fmt.Errorf("matching meta: %w", err)
+		}
+		for _, id := range got {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 // InWindow returns which of ids are facts timestamped within w, exactly.
@@ -937,7 +1026,8 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 	if !w.IsZero() && s.noFactTimes {
 		// No fact_times to filter by: search unwindowed and as wide as the
 		// default allows, and let the caller's exact filter apply the window.
-		w, limit = TimeWindow{}, 0
+		// The metadata filter doesn't need fact_times, so it stays.
+		w, limit = TimeWindow{Meta: w.Meta}, 0
 	}
 	if limit <= 0 {
 		limit = 1000
@@ -968,8 +1058,10 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 		lo, hi := w.msBounds()
 		args = append(args, lo, hi)
 	}
+	metaSub, metaArgs := w.metaRowIDs()
+	args = append(args, metaArgs...)
 	args = append(args, limit)
-	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero()), args...)
+	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero(), metaSub), args...)
 	if err != nil {
 		return nil, fmt.Errorf("keyword search: %w", err)
 	}
@@ -994,10 +1086,16 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 // it SQLite hands the IN list to FTS5 as a rowid constraint, and FTS5 runs the
 // whole MATCH once per in-window rowid. Measured at 600k facts with a 7-day
 // window (~10k rowids): over 120s, against 0.2s with the plus.
-func keywordSearchSQL(windowed bool) string {
+//
+// metaSub, when non-empty, is a subquery of matching fact rowids (see
+// TimeWindow.metaRowIDs), applied the same way and with the same plus.
+func keywordSearchSQL(windowed bool, metaSub string) string {
 	window := ""
 	if windowed {
 		window = `AND +rowid IN (SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?)`
+	}
+	if metaSub != "" {
+		window += ` AND +rowid IN (` + metaSub + `)`
 	}
 	return `
 		SELECT f.id, f.content, f.source, ranked.score
@@ -1620,6 +1718,15 @@ func (s *FactStore) MarkDedupKey(id types.FactID, key string) (bool, error) {
 // query against its FactStore and returns the result via the
 // list_facts_since MCP tool.
 func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]types.Fact, error) {
+	return s.FactsSinceMatching(since, limit, project, nil)
+}
+
+// FactsSinceMatching is FactsSince restricted to facts whose metadata matches
+// meta. The filter is applied before the limit, so a page holds up to limit
+// matching facts and a cursor taken from its last timestamp pages through the
+// matching set alone. A zero filter leaves the statement exactly as
+// FactsSince's. Call meta.Validate first (see types.MetaFilter.SQL).
+func (s *FactStore) FactsSinceMatching(since time.Time, limit int, project string, meta types.MetaFilter) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1627,26 +1734,68 @@ func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]ty
 	// mixed offsets ("…Z" from imports/seeds, "…-04:00" from live
 	// writes), and lexicographic comparison across offsets silently
 	// drops same-day facts (a scan cursor at 19:32Z excludes a fact
-	// written at 15:32-04:00). datetime() normalizes both sides.
-	query := `SELECT ` + factColumns + ` FROM facts WHERE datetime(timestamp) > datetime(?)`
-	args := []any{since.UTC().Format(time.RFC3339Nano)}
+	// written at 15:32-04:00). julianday() normalizes both sides and,
+	// unlike datetime(), keeps fractional seconds: datetime() truncates
+	// to the second, so a cursor inside a second skipped every later
+	// fact in it (see MembershipsSince for the same hazard).
+	var conds []string
+	var condArgs []any
 	if project != "" {
-		cond, condArgs := projectCondition(project)
-		query += ` AND ` + cond
-		args = append(args, condArgs...)
+		c, a := projectCondition(project)
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
 	}
-	query += ` ORDER BY datetime(timestamp) ASC`
-	if limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, limit)
+	if !meta.IsZero() {
+		c, a := meta.SQL("metadata")
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
+	}
+	filter := ""
+	for _, c := range conds {
+		filter += ` AND ` + c
+	}
+	order := ` ORDER BY julianday(timestamp) ASC, rowid` // rowid: ties keep arrival order
+
+	query := func(q string, args ...any) ([]types.Fact, error) {
+		rows, err := s.db.Query(q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("facts since: %w", err)
+		}
+		defer rows.Close()
+		return scanFacts(rows)
 	}
 
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("facts since: %w", err)
+	q := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) > julianday(?)` + filter + order
+	args := append([]any{since.UTC().Format(time.RFC3339Nano)}, condArgs...)
+	if limit <= 0 {
+		return query(q, args...)
 	}
-	defer rows.Close()
-	return scanFacts(rows)
+	out, err := query(q+` LIMIT ?`, append(args, limit)...)
+	if err != nil || len(out) < limit {
+		return out, err
+	}
+
+	// Tie-safe pagination: callers cursor on the last fact's timestamp
+	// with a strict > comparison, so facts sharing that timestamp beyond
+	// the limit would be skipped forever. Extend the page with every
+	// fact tying the boundary (at julianday precision, matching the
+	// cursor comparison) that didn't fit, so a page can exceed limit.
+	boundary := out[len(out)-1].Timestamp.UTC().Format(time.RFC3339Nano)
+	tq := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) = julianday(?)` + filter + order
+	ties, err := query(tq, append([]any{boundary}, condArgs...)...)
+	if err != nil {
+		return out, err
+	}
+	seen := make(map[types.FactID]bool, len(out))
+	for _, f := range out {
+		seen[f.ID] = true
+	}
+	for _, f := range ties {
+		if !seen[f.ID] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // LastReceived is the arrival cursor past every fact the store holds
@@ -1794,6 +1943,28 @@ func (s *FactStore) All() ([]types.Fact, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query all facts: %w", err)
+	}
+	defer rows.Close()
+
+	return scanFacts(rows)
+}
+
+// AllMatchingMeta returns the facts whose metadata matches m, in the same
+// order as All. It is All for a filtered read: the cost is the size of the
+// matching set, not the store.
+func (s *FactStore) AllMatchingMeta(m types.MetaFilter) ([]types.Fact, error) {
+	if m.IsZero() {
+		return s.All()
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	cond, args := m.SQL("metadata")
+	rows, err := s.db.Query(
+		`SELECT `+factColumns+` FROM facts WHERE `+cond+` ORDER BY created_at, timestamp`, args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query facts matching metadata: %w", err)
 	}
 	defer rows.Close()
 

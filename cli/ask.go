@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -27,6 +30,7 @@ func newAskCmd() *cobra.Command {
 	var sinceFlag string
 	var project string
 	var here, global, mine, sharedOnly, privateOnly bool
+	var metaFlags []string
 
 	cmd := &cobra.Command{
 		Use:   "ask <question>",
@@ -51,8 +55,10 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --shared          only shared facts
   --private         only private facts (default mix is private + shared)
 
-Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
-(e.g. "anthropic" or "ollama") and appropriate credentials.`,
+Requires an LLM: an API key, a local Ollama model, or a signed-in agent
+CLI (Claude Code or Codex), as configured by ` + "`shmem install`" + `. With
+none, ask uses the hosted server's QA when a remote is configured, and
+otherwise fails with setup instructions.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			question := strings.Join(args, " ")
@@ -67,6 +73,11 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			if err := scope.validate(); err != nil {
 				return err
 			}
+			meta, err := parseMetaFlags(metaFlags)
+			if err != nil {
+				return err
+			}
+			scope.Meta = meta
 
 			// Resolve path. Unified-memory model: reads target the unified DB
 			// at ~/.shmem/db by default; --tree (or SHMEM_DB_PATH) override
@@ -76,8 +87,17 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 				dbPath = projects.GetActiveDBPath()
 			}
 
-			// Open DB with routing LLM
-			routingLLM := getLLM()
+			// Open DB with routing LLM. Without any local LLM there is
+			// nothing to route with either; skip building one so the
+			// no-LLM note isn't preceded by a routing-fallback warning.
+			qaAvailable := llm.QAProviderAvailable()
+			if !qaAvailable && !remotedb.HasDefaultRemote() {
+				qaAvailable = adoptQAProvider()
+			}
+			var routingLLM llm.LLM = llm.NewMockLLM()
+			if qaAvailable {
+				routingLLM = getLLM()
+			}
 			memDB, err := db.Open(dbPath, routingLLM, nil)
 			if err != nil {
 				return fmt.Errorf("open MemoryDB: %w", err)
@@ -108,6 +128,9 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			defer func() {
 				_ = memDB.Store.LogActivityWithStatus("ask", status, callerUser, callerAgent)
 				if status == "succeeded" {
+					// Asked before the milestone, so an opt-in here
+					// counts this first read.
+					maybeOfferTelemetry(callerAgent, os.Stdin, os.Stderr)
 					telemetry.Activation(telemetry.MilestoneFirstRead)
 				}
 			}()
@@ -115,11 +138,31 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			// If the unified DB is empty, surface a hint about the migration if
 			// legacy per-project DBs are detected on disk. For users who have
 			// already migrated, the unified DB is the answer and there's no
-			// "other project" to point at.
+			// "other project" to point at. With nothing to answer with
+			// either, repeat the setup note: on a new machine this is often
+			// the first ask, and it should say how to make answers work.
 			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
 				status = "no_facts"
 				fmt.Fprintln(os.Stderr, "No memories found.")
 				printLegacyMigrationHint(os.Stderr, stats.FactCount)
+				if !qaAvailable && !remotedb.HasDefaultRemote() {
+					fmt.Fprintf(os.Stderr, "\n%s\n", llm.NoQAProviderHelp(config.EnvFilePath()))
+				}
+				return nil
+			}
+
+			// With no local LLM, answer from the hosted server's QA when
+			// a remote is set up; otherwise fail with the same setup note
+			// `shmem install` shows, rather than guessing at an Ollama
+			// that isn't running.
+			if !qaAvailable {
+				answer, err := askWithoutLocalLLM(cmd.Context(), question, &scope)
+				if err != nil {
+					status = "llm_unavailable"
+					return err
+				}
+				status = "succeeded"
+				fmt.Println(answer)
 				return nil
 			}
 
@@ -202,6 +245,10 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			askOpts := []qa.AskOptions{{
 				MaxFactsExplicit: cmd.Flags().Changed("max-facts"),
 				Asker:            []string{scope.CallerUser, scope.Account},
+				Meta:             scope.Meta,
+				// The answer printed below ends with the trim note;
+				// the same news on stderr would say it twice.
+				SkipTrimWarning: true,
 			}}
 			if nowOverride != "" {
 				parsedNow := time.Time{}
@@ -263,12 +310,16 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 				if !sinceCutoff.IsZero() {
 					active = append(active, fmt.Sprintf("since=%s", sinceCutoff.Format(time.RFC3339)))
 				}
+				trim := ""
+				if result.FactsDropped > 0 || result.FactsExcerpted > 0 {
+					trim = fmt.Sprintf(", dropped=%d, excerpted=%d", result.FactsDropped, result.FactsExcerpted)
+				}
 				if len(active) == 0 {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs)
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs)
 				} else {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs,
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs,
 						strings.Join(active, ","))
 				}
 			}
@@ -292,6 +343,7 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 	cmd.Flags().BoolVar(&mine, "mine", false, "Restrict to facts the calling user authored (uses SHMEM_CALLER_USER)")
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
 	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
+	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, metaFlagHelp)
 
 	return cmd
 }
@@ -335,4 +387,39 @@ func noteLocalQA(w io.Writer, now time.Time) {
 // could skip retrieval entirely; that gate is gone.
 func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 	return qa.NewPipeline(memDB, qaLLM)
+}
+
+// askWithoutLocalLLM answers through the default remote's QA when one is
+// configured, and otherwise returns the no-LLM setup note. The remote's
+// ask_memory can narrow by project but not by ownership or sharing, so
+// --mine/--shared/--private are refused here rather than silently dropped.
+func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if scope.Mine || scope.Shared || scope.Private {
+		if remotedb.HasDefaultRemote() {
+			return "", fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
+		}
+		return "", llm.NoQAProviderError(config.EnvFilePath())
+	}
+	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta})
+	if !ok {
+		return "", llm.NoQAProviderError(config.EnvFilePath())
+	}
+	return answer, err
+}
+
+// adoptQAProvider looks for an LLM set up since install (a key, Ollama, a
+// Claude Code or Codex sign-in) and, when it finds one, saves it so the
+// check doesn't run again. It reports whether one was found.
+func adoptQAProvider() bool {
+	c, ok := qasetup.Adopt()
+	if !ok {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "Answering through %s, found just now; saved to %s.\n\n", c.Via, tildePath(config.EnvFilePath()))
+	return true
 }

@@ -1,96 +1,21 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
-
-	"github.com/second-moment-ai/shmem/internal/projects"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
 )
 
-// runInitOpenCodeGlobal wires the shmem MCP server into the OpenCode global
-// config at ~/.config/opencode/opencode.json and adds "shmem-opencode" to the
-// plugins array. The MCP server is the primary capture path; shmem-opencode
-// (chat.message + experimental.text.complete hooks) provides secondary capture.
-func runInitOpenCodeGlobal() error {
-	fmt.Println("shmem init --for opencode --global — install MCP config at ~/.config/opencode/opencode.json")
-	fmt.Println()
-
-	_, shmemMCP := resolveBinaryPaths()
-
-	if _, err := projects.EnsureDefaultProject(); err != nil {
-		return fmt.Errorf("ensure default project: %w", err)
-	}
-	if _, err := ensureProviderConfigured(bufio.NewReader(os.Stdin)); err != nil {
-		return err
-	}
-
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("resolve home dir: %w", err)
-	}
-	configPath := filepath.Join(homeDir, ".config", "opencode", "opencode.json")
-	if err := writeOpenCodeMCPConfig(configPath, shmemMCP, true); err != nil {
-		return err
-	}
-
-	fmt.Println()
-	fmt.Println("Done! Restart OpenCode to activate.")
-	fmt.Println()
-	fmt.Println("The shmem MCP server is now registered in OpenCode's global config.")
-	fmt.Println("Use ask_memory / recall_memory / add_memory from within OpenCode sessions.")
-	fmt.Println()
-	fmt.Println("To import your existing OpenCode history:")
-	fmt.Println("  shmem import --from opencode")
-	return nil
-}
-
-// runInitOpenCodeProject wires the shmem MCP server into ./opencode.json
-// (project-scoped OpenCode config) and writes a .shmem/project marker so
-// facts captured via MCP route to this project rather than default.
-func runInitOpenCodeProject(isolate bool) error {
-	cwd, _ := os.Getwd()
-	projectName := sanitizeProjectName(filepath.Base(cwd))
-
-	fmt.Printf("shmem init --for opencode — OpenCode project setup (%s)\n", projectName)
-	fmt.Println()
-
-	_, shmemMCP := resolveBinaryPaths()
-
-	if _, err := initProjectMarker(cwd, projectName, isolate); err != nil {
-		return err
-	}
-	if err := writeCallerIdentityToEnv(); err != nil {
-		return err
-	}
-	if _, err := ensureProviderConfigured(bufio.NewReader(os.Stdin)); err != nil {
-		return err
-	}
-
-	configPath := filepath.Join(cwd, "opencode.json")
-	if err := writeOpenCodeMCPConfig(configPath, shmemMCP, false); err != nil {
-		return err
-	}
-
-	fmt.Println()
-	fmt.Println("Done! Restart OpenCode in this directory to activate.")
-	fmt.Println()
-	fmt.Printf("Sessions in this directory route to project %q.\n", projectName)
-	fmt.Println()
-	fmt.Println("To import your existing OpenCode history:")
-	fmt.Println("  shmem import --from opencode")
-
-	probes := probeImportSources()
-	printImportOffer(os.Stdout, probes)
-	maybeRunImports(os.Stdin, os.Stdout, probes)
-	return nil
-}
-
 // writeOpenCodeMCPConfig reads any existing opencode.json at path, merges in
-// the shmem MCP server entry and the "shmem-opencode" plugin, then writes it
-// back. Idempotent: re-running overwrites only the shmem-specific keys.
+// the shmem MCP server entry, the "shmem-opencode" plugin and the memory
+// primer, then writes it back. Idempotent: re-running overwrites only the
+// shmem-specific keys.
 func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -100,7 +25,7 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 	var config map[string]any
 	if data, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(data, &config); err != nil {
-			return fmt.Errorf("parse %s: %w\n\nRefusing to overwrite a config that can't be parsed; fix or move it and re-run shmem init --for opencode.", path, err)
+			return fmt.Errorf("parse %s: %w\n\nRefusing to overwrite a config that can't be parsed; fix or move it and re-run shmem install.", path, err)
 		}
 	}
 	if config == nil {
@@ -113,7 +38,12 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 		mcp = make(map[string]any)
 	}
 
+	// The env file's value isn't in the environment on the run that
+	// first writes it, so fall back to the same identity it records.
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
+	if callerUser == "" {
+		callerUser = currentUser() + "@" + shortHostname()
+	}
 	env := map[string]any{
 		"SHMEM_CALLER_AGENT": "opencode",
 	}
@@ -123,7 +53,7 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 
 	mcp["shmem"] = map[string]any{
 		"type":        "local",
-		"command":     []string{shmemMCP},
+		"command":     append([]string{shmemMCP}, mcpRootArgs()...),
 		"enabled":     true,
 		"environment": env,
 	}
@@ -137,19 +67,13 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 		}
 	}
 
-	// Add "shmem-opencode" to the plugin array if not already present.
-	plugins := openCodePluginsList(config)
-	found := false
-	for _, p := range plugins {
-		if p == "shmem-opencode" {
-			found = true
-			break
-		}
+	setOpenCodePlugin(config, openCodePluginSpec(config, trimVersion(binaryVersion)))
+
+	primer, err := writeOpenCodePrimer(dir)
+	if err != nil {
+		return err
 	}
-	if !found {
-		plugins = append(plugins, "shmem-opencode")
-	}
-	config["plugin"] = plugins
+	addOpenCodeInstruction(config, primer)
 
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
@@ -162,24 +86,220 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 	return nil
 }
 
-// openCodePluginsList extracts the plugin array from an opencode config map.
-// Returns an empty slice if the key is absent or has an incompatible type.
-func openCodePluginsList(config map[string]any) []string {
-	raw, ok := config["plugin"]
-	if !ok {
-		return nil
+// openCodePrimerFile is the memory primer shmem owns in OpenCode's config
+// directory, the counterpart of the section install adds to CLAUDE.md,
+// AGENTS.md and GEMINI.md for the other agents.
+const openCodePrimerFile = "shmem.md"
+
+// writeOpenCodePrimer writes the memory primer into dir and returns its
+// path. The file is shmem's alone, so it is rewritten whole on every run.
+//
+// It is listed under "instructions" rather than added to a global
+// AGENTS.md because instructions files are additive. OpenCode 1.x reads
+// ~/.claude/CLAUDE.md only while no global AGENTS.md exists, so creating
+// one would hide a Claude Code user's own instructions from OpenCode.
+func writeOpenCodePrimer(dir string) (string, error) {
+	path := filepath.Join(dir, openCodePrimerFile)
+	if err := os.WriteFile(path, []byte(claudeMDSnippet), 0644); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
 	}
-	switch v := raw.(type) {
-	case []string:
-		return v
+	fmt.Printf("  wrote %s\n", path)
+	return path, nil
+}
+
+// addOpenCodeInstruction appends path to config's "instructions" list
+// unless it is already there, keeping every other entry.
+func addOpenCodeInstruction(config map[string]any, path string) {
+	var out []any
+	switch v := config["instructions"].(type) {
 	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			}
+		out = v
+	case string:
+		out = []any{v}
+	}
+	for _, p := range out {
+		if p == path {
+			config["instructions"] = out
+			return
+		}
+	}
+	config["instructions"] = append(out, path)
+}
+
+// openCodePluginName is the npm package of shmem's OpenCode capture plugin.
+const openCodePluginName = "shmem-opencode"
+
+var releaseVersionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// In a config shmem can't parse: a local plugin entry
+// (isLocalShmemOpenCodePlugin), and an npm one.
+var (
+	localOpenCodePluginRE = regexp.MustCompile(`"file://[^"]*/` + openCodePluginName + `(/index\.ts)?/?"`)
+	npmOpenCodePluginRE   = regexp.MustCompile(`"` + openCodePluginName + `(@[^"]*)?"`)
+)
+
+// openCodePluginSpec returns the plugin entry for shmem version v in
+// config. A release pins its own plugin version, so OpenCode installs that
+// version instead of reusing whatever it cached for an unversioned entry:
+// it never re-fetches those on its own. When npm can't confirm the version
+// (a dev build, an unpublished release, or no network), a pinned entry
+// already in config is kept, and otherwise the entry is the bare name.
+func openCodePluginSpec(config map[string]any, v string) string {
+	if releaseVersionRE.MatchString(v) && openCodePluginPublished(v) {
+		return openCodePluginName + "@" + v
+	}
+	for _, p := range openCodePlugins(config) {
+		if s, ok := p.(string); ok && isShmemOpenCodePlugin(s) &&
+			releaseVersionRE.MatchString(strings.TrimPrefix(s, openCodePluginName+"@")) {
+			return s
+		}
+	}
+	return openCodePluginName
+}
+
+// openCodePlugins returns config's plugin list.
+func openCodePlugins(config map[string]any) []any {
+	switch v := config["plugin"].(type) {
+	case []any:
+		return v
+	case []string:
+		out := make([]any, len(v))
+		for i, s := range v {
+			out[i] = s
 		}
 		return out
 	}
 	return nil
+}
+
+// openCodePluginPublished reports whether npm has version v of the plugin.
+// A var so tests can stub out the network.
+var openCodePluginPublished = func(v string) bool {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Head("https://registry.npmjs.org/" + openCodePluginName + "/" + v)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// isShmemOpenCodePlugin reports whether a plugin entry is shmem's, bare or
+// with any version or tag.
+func isShmemOpenCodePlugin(entry any) bool {
+	s, ok := entry.(string)
+	return ok && (s == openCodePluginName || strings.HasPrefix(s, openCodePluginName+"@"))
+}
+
+// isLocalShmemOpenCodePlugin reports whether a plugin entry loads shmem's
+// plugin from disk, as a developer points OpenCode at a checkout:
+// file://.../shmem-opencode, or that directory's index.ts.
+func isLocalShmemOpenCodePlugin(entry any) bool {
+	s, ok := entry.(string)
+	if !ok || !strings.HasPrefix(s, "file://") {
+		return false
+	}
+	p := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(s, "file://"), "/"), "/index.ts")
+	return p[strings.LastIndex(p, "/")+1:] == openCodePluginName
+}
+
+// hasLocalShmemOpenCodePlugin reports whether config loads shmem's plugin
+// from disk.
+func hasLocalShmemOpenCodePlugin(config map[string]any) bool {
+	return slices.ContainsFunc(openCodePlugins(config), isLocalShmemOpenCodePlugin)
+}
+
+// setOpenCodePlugin makes spec the config's only shmem plugin entry, in the
+// place of the first existing one, and keeps every other entry as it is.
+// A local entry (isLocalShmemOpenCodePlugin) is shmem's plugin already: it
+// is kept instead of spec, and npm entries beside it, which would load the
+// plugin twice, are dropped.
+func setOpenCodePlugin(config map[string]any, spec string) {
+	plugins := openCodePlugins(config)
+	out := make([]any, 0, len(plugins)+1)
+	placed := hasLocalShmemOpenCodePlugin(config)
+	for _, p := range plugins {
+		if !isShmemOpenCodePlugin(p) {
+			out = append(out, p)
+		} else if !placed {
+			out = append(out, spec)
+			placed = true
+		}
+	}
+	if !placed {
+		out = append(out, spec)
+	}
+	config["plugin"] = out
+}
+
+// refreshOpenCodePlugin repins the shmem plugin entry in OpenCode's global
+// config to version v, after an upgrade. It leaves a config without a shmem
+// entry alone, and reports whether it changed the file. A config it can't
+// parse as plain JSON (opencode.jsonc, or comments) is not rewritten: the
+// error says which entry to set by hand.
+func refreshOpenCodePlugin(v string) (string, bool, error) {
+	dir := openCodeConfigDir()
+	if dir == "" {
+		return "", false, nil
+	}
+	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
+		path := filepath.Join(dir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return path, false, err
+		}
+		return refreshOpenCodePluginFile(path, data, v)
+	}
+	return "", false, nil
+}
+
+func refreshOpenCodePluginFile(path string, data []byte, v string) (string, bool, error) {
+	var config map[string]any
+	if err := json.Unmarshal(data, &config); err != nil {
+		if !strings.Contains(string(data), openCodePluginName) {
+			return path, false, nil
+		}
+		// A local plugin entry needs no npm pin; one beside it would load
+		// the plugin twice.
+		if localOpenCodePluginRE.Match(data) {
+			if npmOpenCodePluginRE.Match(data) {
+				return path, false, fmt.Errorf("%s isn't plain JSON, so shmem won't rewrite it; it loads shmem's plugin both from a local path and from npm, so remove the npm %q entry by hand", path, openCodePluginName)
+			}
+			return path, false, nil
+		}
+		hint := openCodePluginName
+		if releaseVersionRE.MatchString(v) {
+			hint += "@" + v
+		}
+		return path, false, fmt.Errorf("%s isn't plain JSON, so shmem won't rewrite it; set its shmem plugin entry to %q by hand", path, hint)
+	}
+	n := 0
+	for _, p := range openCodePlugins(config) {
+		if isShmemOpenCodePlugin(p) {
+			n++
+		}
+	}
+	if n == 0 {
+		return path, false, nil
+	}
+	// Beside a local entry, the npm ones are only dropped: no spec is needed.
+	spec := ""
+	if !hasLocalShmemOpenCodePlugin(config) {
+		spec = openCodePluginSpec(config, v)
+		if n == 1 && slices.Contains(openCodePlugins(config), any(spec)) {
+			return path, false, nil
+		}
+	}
+	setOpenCodePlugin(config, spec)
+	out, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return path, false, fmt.Errorf("marshal config: %w", err)
+	}
+	if err := os.WriteFile(path, append(out, '\n'), 0600); err != nil {
+		return path, false, fmt.Errorf("write %s: %w", path, err)
+	}
+	return path, true, nil
 }
