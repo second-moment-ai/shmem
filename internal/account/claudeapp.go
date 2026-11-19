@@ -20,18 +20,10 @@ import (
 // ("claude.ai shmem"), and names a connector's tools
 // mcp__<display name, normalized>__<tool>. It has no per-connector
 // switch in settings, but permissions.deny removes a whole server's
-// tools, or one tool, from the model's context. So shmem denies:
-//
-//   - every tool of each shmem connector while this machine is signed
-//     in, where local shmem already syncs with the account;
-//   - otherwise, while shmem's hooks capture Claude Code sessions, only
-//     the connector's write tools. The hooks already store the session,
-//     so a digest would store it twice, and in a different store; the
-//     read tools stay, since they reach what Cowork and other hook-less
-//     clients saved to the account.
-//
-// It records which rules it wrote, so it removes those and never one
-// the user wrote.
+// tools from the model's context. So while this machine is signed in,
+// where local shmem already syncs with the account, shmem denies every
+// tool of each shmem connector. It records which rules it wrote, so it
+// removes those and never one the user wrote.
 
 // ClaudeConfigDir is Claude Code's config directory: $CLAUDE_CONFIG_DIR,
 // else ~/.claude. "" when there is no home directory.
@@ -82,12 +74,6 @@ func DenyRule(displayName string) string {
 	return mcpPrefix(displayName) + "*"
 }
 
-// ToolDenyRule is the permissions.deny rule that removes one tool of a
-// Claude Code MCP server: mcp__<name>__<tool>.
-func ToolDenyRule(displayName, tool string) string {
-	return mcpPrefix(displayName) + tool
-}
-
 func mcpPrefix(displayName string) string {
 	var b strings.Builder
 	for _, r := range displayName {
@@ -100,10 +86,6 @@ func mcpPrefix(displayName string) string {
 	}
 	return "mcp__" + b.String() + "__"
 }
-
-// connectorWriteTools are the hosted tools that store memory; the rest
-// read it or manage sharing.
-var connectorWriteTools = []string{"session_digest", "add_memory", "add_memory_batch"}
 
 // connectorCache remembers the shmem connectors found in .claude.json,
 // keyed by its size and modification time, so the commands and MCP
@@ -180,8 +162,7 @@ func loadAppState() addedRules {
 
 // DisableConnectors brings the connector rules in line with this
 // machine: every tool of each listed shmem connector denied while signed
-// in, its write tools denied while shmem's hooks capture Claude Code, no
-// rule otherwise. A rule shmem wrote before and the user has since
+// in, no rule otherwise. A rule shmem wrote before and the user has since
 // removed stays removed: they turned the tool back on. It changes
 // nothing when no connector is listed and shmem wrote no rule.
 func DisableConnectors() error {
@@ -207,7 +188,7 @@ func DisableConnectors() error {
 	if err != nil {
 		return err
 	}
-	want := wantedRules(names, settings)
+	want := wantedRules(names)
 	before := addedRules{Settings: added.Settings, Rules: slices.Clone(added.Rules)}
 	deny := denyList(settings)
 	changed := false
@@ -268,32 +249,15 @@ func mergeRecords(before, after addedRules) addedRules {
 }
 
 // wantedRules are the deny rules this machine's state calls for.
-func wantedRules(names []string, settings map[string]any) []string {
-	var want []string
-	switch {
-	case coversConnector():
-		for _, name := range names {
-			want = append(want, DenyRule(name))
-		}
-	case hooksCaptureClaude(settings):
-		for _, name := range names {
-			for _, tool := range connectorWriteTools {
-				want = append(want, ToolDenyRule(name, tool))
-			}
-		}
+func wantedRules(names []string) []string {
+	if !coversConnector() {
+		return nil
+	}
+	want := make([]string, 0, len(names))
+	for _, name := range names {
+		want = append(want, DenyRule(name))
 	}
 	return want
-}
-
-// hooksCaptureClaude reports whether Claude Code's user settings run
-// shmem's capture hooks.
-func hooksCaptureClaude(settings map[string]any) bool {
-	hooks, ok := settings["hooks"]
-	if !ok {
-		return false
-	}
-	data, err := json.Marshal(hooks)
-	return err == nil && bytes.Contains(data, []byte("shmem hook"))
 }
 
 // RestoreConnectors removes every deny rule DisableConnectors wrote,
@@ -324,7 +288,7 @@ func RestoreConnectors() error {
 }
 
 // SyncConnectors brings the connector rules in line with this machine's
-// sign-in and hooks (DisableConnectors). An ended session changes
+// sign-in (DisableConnectors). An ended session changes
 // nothing; it is usually signed in again soon.
 func SyncConnectors() error {
 	if r, ok := SignedInRemote(); ok && r.SignedOut() {

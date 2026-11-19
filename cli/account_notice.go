@@ -65,9 +65,8 @@ func claudeAppSignedIn() {
 	_ = connectorsOnLogin()
 }
 
-// claudeAppSignedOut turns the connector's read tools back on, since the
-// connector is now the only way to the account. Its write tools stay off
-// while shmem's hooks capture Claude Code.
+// claudeAppSignedOut turns the connector back on, since it is now the
+// only way to the account.
 func claudeAppSignedOut() {
 	if err := connectorsOnLogout(); err != nil {
 		fmt.Fprintf(os.Stderr, "note: couldn't turn the claude.ai shmem connector back on in Claude Code: %v\n", err)

@@ -56,9 +56,8 @@ shmem in the Claude app and this machine isn't signed in, it offers to
 sign it in to the same account (on a terminal and without --yes;
 otherwise it says how).
 On a signed-in machine it turns Claude Code's claude.ai shmem connector
-off, since local shmem covers the same account; otherwise it turns off
-only the connector's write tools, since shmem's hooks already save
-Claude Code sessions. Claude Code's config directory
+off, since local shmem covers the same account. Claude Code's config
+directory
 honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
 GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 
