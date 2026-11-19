@@ -20,6 +20,8 @@ package staging
 //	                    the new records runs alongside the classifier
 //	SHMEM_LIVE_PARTIAL  on: moments still in progress ship now and later
 //	                    turns extend them
+//	SHMEM_LIVE_FORMS    written: a moment citing tool output ships as a
+//	                    written record, never raw
 //	SHMEM_LIVE_CACHE    off: no prompt-cache marker on the rules prefix
 
 import (
@@ -382,6 +384,11 @@ func LiveScan(pub sharing.Publisher, l, mint llm.LLM) (ScanResult, *LiveTrace, e
 		if form == FormRaw && flagged != nil && (flagged["*"] || anyMarker(markers, flagged)) {
 			form = FormRedact
 		}
+		if form != FormNarrate && os.Getenv("SHMEM_LIVE_FORMS") == "written" && citesTool(ids, fresh, context) {
+			// Tool output doesn't read on its own for a teammate who
+			// wasn't there: such a moment ships as a written record.
+			form = FormNarrate
+		}
 		var cont *Item
 		if i, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(n.Continues), "L")); err == nil && i >= 1 && i <= len(live) {
 			c := live[i-1]
@@ -642,4 +649,20 @@ func liveSlowShare(pub sharing.Publisher, l llm.LLM, cfg RulesConfig, it Item, n
 		OnLiveShared()
 	}
 	log.Printf("shmem: live slow share %s for %s: shipped %s (asked %s) after %s", it.ID, pub.ActorUser, used, form, time.Since(t).Round(time.Millisecond))
+}
+
+// citesTool reports whether any of ids is a tool record.
+func citesTool(ids []string, sets ...[]types.Fact) bool {
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	for _, facts := range sets {
+		for _, f := range facts {
+			if want[string(f.ID)] && f.Source == types.SourceTool {
+				return true
+			}
+		}
+	}
+	return false
 }
