@@ -65,7 +65,7 @@ func TestStampsStayWithTheOwner(t *testing.T) {
 	}
 	assertNoStamps(t, "get_facts", got.Facts[0].Metadata)
 
-	feed, err := ListFactsSince(l, reader, time.Unix(0, 0).Format(time.RFC3339Nano), 0)
+	feed, err := ListFactsSince(l, reader, time.Unix(0, 0).Format(time.RFC3339Nano), nil, 0)
 	if err != nil {
 		t.Fatalf("cross-user list_facts_since: %v", err)
 	}
@@ -75,7 +75,18 @@ func TestStampsStayWithTheOwner(t *testing.T) {
 	for _, f := range feed.Facts {
 		assertNoStamps(t, "list_facts_since", f.Metadata)
 	}
-	own, err := ListFactsSince(l, owner, time.Unix(0, 0).Format(time.RFC3339Nano), 0)
+	var seq int64
+	arrived, err := ListFactsSince(l, reader, time.Unix(0, 0).Format(time.RFC3339Nano), &seq, 0)
+	if err != nil {
+		t.Fatalf("cross-user list_facts_since by arrival: %v", err)
+	}
+	if len(arrived.Facts) == 0 {
+		t.Fatal("cross-user list_facts_since by arrival returned nothing")
+	}
+	for _, f := range arrived.Facts {
+		assertNoStamps(t, "list_facts_since by arrival", f.Metadata)
+	}
+	own, err := ListFactsSince(l, owner, time.Unix(0, 0).Format(time.RFC3339Nano), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +237,7 @@ func TestCrossUserWriteDropsStamps(t *testing.T) {
 	}
 
 	owner := RequestScope{Owner: "dan"}
-	feed, err := ListFactsSince(l, owner, time.Unix(0, 0).Format(time.RFC3339Nano), 0)
+	feed, err := ListFactsSince(l, owner, time.Unix(0, 0).Format(time.RFC3339Nano), nil, 0)
 	if err != nil || len(feed.Facts) != 2 {
 		t.Fatalf("owner feed: %v (%d facts)", err, len(feed.Facts))
 	}
