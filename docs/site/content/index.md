@@ -1,6 +1,6 @@
 # shmem documentation
 
-shmem is long-term, portable memory for AI coding agents. It runs on your machine by default, works across Claude Code, Codex, Cursor, Gemini CLI and any MCP client, and can be shared with your team.
+shmem is long-term, portable memory for AI coding agents. It runs on your machine by default, works across Claude Code, Codex, Antigravity, Cursor and any MCP client, and can be shared with your team.
 
 ```bash
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh

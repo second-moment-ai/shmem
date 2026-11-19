@@ -107,7 +107,7 @@ Every machine with shmem installed uses local shmem, signed in with `shmem login
 
 | Client | How it reaches your account | Capture |
 |--------|------------------------------|---------|
-| Claude Code, Codex, Gemini CLI, OpenCode (shmem installed) | Local shmem, signed in with `shmem login` | Guaranteed (every message, by hooks) |
+| Claude Code, Codex, Antigravity, OpenCode (shmem installed) | Local shmem, signed in with `shmem login` | Guaranteed (every turn, by hooks) |
 | Claude app (web, desktop, mobile), Cowork | The [shmem connector](../claude-app/) | Model-dependent: what the model saves |
 | Claude Code without shmem installed | `claude mcp add --transport http shmem https://shmem.secondmoment.ai/mcp` (OAuth) | Model-dependent |
 | ChatGPT | Developer Mode → add an MCP server with the URL | Model-dependent |

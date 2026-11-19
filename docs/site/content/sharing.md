@@ -57,7 +57,7 @@ from the act of sharing into it.
 | Verb | What it does |
 |---|---|
 | `shmem share <ids> [--to <target>]` | Adds memberships placing the facts in the target. A span of ids shares together and is remembered as a span. |
-| `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact (provenance stays private) and shares that. |
+| `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact, a step-by-step record of what happened in reported speech (`User asked…`, `Agent ran…`; provenance stays private), and shares that. |
 | `shmem share <id> --edit` | Opens $EDITOR; the saved revision is minted as a new fact and that is what ships. |
 | `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. |
 | `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
@@ -196,9 +196,10 @@ still hold the fact, and `--everywhere` retracts from all of them.
 1. **Never rules** (natural language, in `share-rules.yml`): what must
    not be shared. Global rules are content-sensitivity policy;
    per-project `never:` rules protect a *target* — they apply to
-   everything shared INTO that project. The scan skips matching moments
-   or distills a version that omits the protected content; never
-   criteria ride into every distillation as strict omissions. A manual
+   everything shared INTO that project. The scan skips matching moments,
+   or ships a version that leaves the protected content out: the span
+   with those parts replaced by placeholders, or, when that won't do, a
+   narrated record; never criteria ride into both as strict omissions. A manual
    single-fact share deliberately bypasses this screening — you named
    the fact; the system doesn't second-guess you.
 2. **Deterministic share filters** (`.shmemignore`: redact / substitute /

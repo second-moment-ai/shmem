@@ -1,6 +1,6 @@
 # shmem — persistent memory for AI agents
 
-> Single-binary memory system with multi-index retrieval. MCP-native. Works with Claude Code, Codex, Gemini CLI, OpenCode, Cursor, and any MCP client. 95% QA accuracy on LongMemEval.
+> Single-binary memory system with multi-index retrieval. MCP-native. Works with Claude Code, Codex, Antigravity, OpenCode, Cursor, and any MCP client. 95% QA accuracy on LongMemEval.
 
 ## Setup, for agents
 

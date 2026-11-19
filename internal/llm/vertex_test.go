@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -137,6 +138,24 @@ func TestGeminiLLM_RequestIncludesRole(t *testing.T) {
 	}
 }
 
+// SHMEM_QA_MODEL=claude without a location goes to the global endpoint,
+// which serves both its models; us-central1, the Gemini default, serves
+// neither. A location the user set always wins.
+func TestVertexLocation_ClaudeDefaultsToGlobal(t *testing.T) {
+	t.Setenv("SHMEM_VERTEX_LOCATION", "")
+	t.Setenv("GOOGLE_CLOUD_LOCATION", "")
+	if got := vertexLocation(VertexClaudeModel, ""); got != "global" {
+		t.Errorf("claude, nothing set: %q, want global", got)
+	}
+	if got := vertexLocation("gemini-3.8-flash", ""); got != defaultVertexLocation {
+		t.Errorf("gemini, nothing set: %q, want %q", got, defaultVertexLocation)
+	}
+	t.Setenv("SHMEM_VERTEX_LOCATION", "us-east5")
+	if got := vertexLocation(VertexClaudeModel, ""); got != "us-east5" {
+		t.Errorf("claude, SHMEM_VERTEX_LOCATION=us-east5: %q", got)
+	}
+}
+
 // SHMEM_QA_MODEL=claude on Vertex picks shmem's default Claude with the
 // same once-only fallback the Bedrock default has.
 func TestNewVertexLLM_ClaudeDefaultHasFallback(t *testing.T) {
@@ -180,5 +199,17 @@ func TestAnthropicLLM_FallsBackOnVertexMissingModel(t *testing.T) {
 	}
 	if got := seen(); len(got) != 2 || got[1] != fallbackVertexClaudeModel {
 		t.Errorf("models requested = %v, want the default then %s", got, fallbackVertexClaudeModel)
+	}
+}
+
+func TestAnthropicLLM_ExpiredGoogleLoginIsAuth(t *testing.T) {
+	a := &AnthropicLLM{Model: "claude-haiku-5-5", Provider: "vertex"}
+	pe := a.classify(errors.New(`Post "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/anthropic/models/claude-haiku-5-5:rawPredict": oauth2: "invalid_grant" "reauth related error (invalid_rapt)"`))
+	if pe.Kind != KindAuth {
+		t.Fatalf("Kind = %v, want auth: retrying can't fix an expired login", pe.Kind)
+	}
+	msg := pe.Error()
+	if !strings.Contains(msg, "gcloud auth application-default login") || strings.Contains(msg, "API key") {
+		t.Errorf("remediation should point at a Google login, not an API key:\n%s", msg)
 	}
 }

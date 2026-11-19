@@ -1,6 +1,6 @@
 # Reference
 
-The `shmem` and `shmem-mcp` binaries expose the same memory system through two interfaces: a shell-callable CLI (for Claude Code, Gemini CLI, scripts) and an MCP server (for Claude Desktop, Cursor, hosted teams). The pages below cover both, then the transports and environment variables that configure them.
+The `shmem` and `shmem-mcp` binaries expose the same memory system through two interfaces: a shell-callable CLI (for Claude Code, Codex, Antigravity, scripts) and an MCP server (for Claude Desktop, Cursor, hosted teams). The pages below cover both, then the transports and environment variables that configure them.
 
 For which of these surfaces we promise not to break — and what happens when we have to — see [compatibility](../compatibility/).
 

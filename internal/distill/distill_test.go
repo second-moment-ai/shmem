@@ -1,0 +1,211 @@
+package distill
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// fakeLLM answers each Generate with the next of outs (the last one
+// repeats) and records the prompts.
+type fakeLLM struct {
+	outs    []string
+	prompts *[]string
+}
+
+func newFake(outs ...string) fakeLLM { return fakeLLM{outs: outs, prompts: &[]string{}} }
+
+func (f fakeLLM) GenerateSummary([]string) (string, error)       { return "", nil }
+func (f fakeLLM) FindClosest(string, []string) (int, error)      { return 0, nil }
+func (f fakeLLM) FindRelevant(string, []string) ([]int, error)   { return nil, nil }
+func (f fakeLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
+func (f fakeLLM) CanGenerate() bool                              { return true }
+func (f fakeLLM) Generate(prompt string) (string, error) {
+	*f.prompts = append(*f.prompts, prompt)
+	return f.outs[min(len(*f.prompts), len(f.outs))-1], nil
+}
+
+func sessionFacts() []types.Fact {
+	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	return []types.Fact{
+		{ID: "a", Source: types.SourceUser, Timestamp: t0, Content: "Why does the importer drop rows?"},
+		{ID: "b", Source: types.SourceLLM, Timestamp: t0.Add(time.Minute), Content: "Tried raising the batch size; no change."},
+		{ID: "c", Source: types.SourceUser, Timestamp: t0.Add(2 * time.Minute), Content: "Let's switch to streaming."},
+	}
+}
+
+func TestDistillAsksForReportedTurns(t *testing.T) {
+	l := newFake("TITLE: Importer switched to streaming\n\nUser asked why the importer drops rows.\nAgent tried a larger batch size; no change.\nUser decided to switch to streaming.")
+	title, body, err := Distill(l, sessionFacts(), "the importer", []string{"customer names"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title != "Importer switched to streaming" || !strings.HasPrefix(body, "User asked") {
+		t.Errorf("title=%q body=%q", title, body)
+	}
+	p := (*l.prompts)[0]
+	for _, want := range []string{
+		"reported speech", "one line per step", `labeled "User"`, `labeled "Agent"`,
+		"A User line always starts a new turn", "An Agent turn may take several lines",
+		"only as the action in a step", "routine reads", "Never put quotation marks", "code identifiers",
+		"(user)", "(llm)", "Focus only on material related to: the importer",
+		"STRICT OMISSIONS", "- customer names", "TITLE:",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	for _, gone := range []string{"## Outcome", "## Decisions", "## Dead-ends", "## Follow-ups", "same label"} {
+		if strings.Contains(p, gone) {
+			t.Errorf("prompt still asks for the %q section", gone)
+		}
+	}
+}
+
+func TestSplitTitle(t *testing.T) {
+	for _, tc := range []struct{ out, title, body string }{
+		{"TITLE: A thing\n\nBody text.", "A thing", "Body text."},
+		{"TITLE:\nBody only.", "Untitled note", "Body only."},
+		{"# Heading\n\nBody.", "Heading", "# Heading\n\nBody."},
+		{"Just prose.", "Untitled note", "Just prose."},
+	} {
+		title, body, err := splitTitle(tc.out)
+		if err != nil || title != tc.title || body != tc.body {
+			t.Errorf("splitTitle(%q) = %q, %q, %v; want %q, %q", tc.out, title, body, err, tc.title, tc.body)
+		}
+	}
+}
+
+func TestVerifyRedaction(t *testing.T) {
+	orig := "# Pricing call\n\nAcme Corp agreed to pay $40,000 for the pilot.\nJane Roe signs on Friday."
+	for _, tc := range []struct {
+		name, redacted string
+		ok             bool
+	}{
+		{"names and amount", "# Pricing call\n\n[client] agreed to pay [amount] for the pilot.\n[person] signs on Friday.", true},
+		{"reflowed whitespace", "# Pricing call\n[client] agreed to pay [amount]\nfor the pilot. [person] signs on Friday.", true},
+		{"placeholder at the end", strings.Replace(orig, "Friday.", "[date]", 1), true},
+		{"placeholder at the start", strings.Replace(orig, "# Pricing call", "[redacted]", 1), true},
+		{"reworded", "# Pricing call\n\n[client] will pay [amount] for the pilot.\n[person] signs on Friday.", false},
+		{"text added", "# Pricing call\n\n[client] agreed to pay [amount] for the pilot.\n[person] signs on Friday. Great news!", false},
+		{"text dropped", "# Pricing call\n\n[client] agreed to pay [amount] for the pilot.", false},
+		{"nothing replaced", orig, false},
+		{"placeholder outside the set", strings.Replace(orig, "Acme Corp", "[acme-corp]", 1), false},
+		{"placeholder hides no text", strings.Replace(orig, "Acme Corp", "Acme Corp [client]", 1), false},
+		{"hides a whole sentence", "# Pricing call\n\n[redacted]\nJane Roe signs on Friday.", false},
+	} {
+		err := verifyRedaction(orig, tc.redacted)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: verifyRedaction = %v, want ok=%v", tc.name, err, tc.ok)
+		}
+		if err != nil && !errors.Is(err, ErrCannotRedact) {
+			t.Errorf("%s: error %v is not ErrCannotRedact", tc.name, err)
+		}
+	}
+}
+
+func TestRedact(t *testing.T) {
+	text := "Acme Corp agreed to pay $40,000 for the pilot."
+	want := "[client] agreed to pay [amount] for the pilot."
+
+	l := newFake("```\n" + want + "\n```")
+	got, err := Redact(l, text, []string{"client names", "deal amounts"}, 0)
+	if err != nil || got != want {
+		t.Fatalf("Redact = %q, %v; want %q", got, err, want)
+	}
+	p := (*l.prompts)[0]
+	if !strings.Contains(p, "- client names") || !strings.Contains(p, "[client]") || !strings.Contains(p, "[omitted]") ||
+		!strings.Contains(p, text) || strings.Contains(p, "must be under") {
+		t.Errorf("redaction prompt lacks what to hide, the placeholders, or the text: %q", p)
+	}
+
+	for name, l := range map[string]fakeLLM{
+		"declined":  newFake("CANNOT REDACT"),
+		"rewritten": newFake("A client agreed to a pilot."),
+	} {
+		if _, err := Redact(l, text, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
+			t.Errorf("%s: err = %v, want ErrCannotRedact", name, err)
+		}
+	}
+
+	// Nothing named to hide, or too much text to copy back: no call.
+	for _, tc := range []struct {
+		text string
+		hide []string
+	}{
+		{text, nil},
+		{strings.Repeat("x", maxRedactChars+1), []string{"client names"}},
+		{text, nil}, // under the cap: nothing to trim either
+	} {
+		l := newFake(want)
+		if _, err := Redact(l, tc.text, tc.hide, 0); !errors.Is(err, ErrCannotRedact) || len(*l.prompts) != 0 {
+			t.Errorf("err = %v after %d calls; want ErrCannotRedact without a call", err, len(*l.prompts))
+		}
+	}
+}
+
+func TestVerifyRedactionOmitted(t *testing.T) {
+	orig := "User asked why the build fails on Windows.\n\n" +
+		"Agent found the path separator is hard-coded in build.go. " +
+		"A fix would be to use filepath.Join everywhere. Want me to add it?\n\n" +
+		"$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s"
+	for _, tc := range []struct {
+		name, redacted string
+		ok             bool
+	}{
+		{"drops sentences", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in build.go. [omitted]\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", true},
+		{"drops lines of output", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in build.go. A fix would be to use filepath.Join everywhere. Want me to add it?\n\n$ go test ./...\n[omitted]\nFAIL pkg/c 0.3s", true},
+		{"drops to the end", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in build.go. [omitted]", true},
+		{"with a word placeholder", "User asked why the build fails on Windows.\n\nAgent found the path separator is hard-coded in [project]. [omitted]\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", true},
+		{"cuts a sentence in half", "User asked why the build fails on Windows.\n\nAgent found the path separator [omitted] A fix would be to use filepath.Join everywhere. Want me to add it?\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", false},
+		{"starts mid-sentence", "User asked why the build fails on Windows.\n\nAgent found the path [omitted]\n\n$ go test ./...\nok   pkg/a 0.1s\nok   pkg/b 0.2s\nFAIL pkg/c 0.3s", false},
+		{"keeps too little", "[omitted] Want me to add it?", false},
+		{"rewords around it", "User asked why the build fails on Windows.\n\nAgent found the separator is hard-coded in build.go. [omitted]", false},
+	} {
+		err := verifyRedaction(orig, tc.redacted)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: verifyRedaction = %v, want ok=%v", tc.name, err, tc.ok)
+		}
+	}
+}
+
+// A long text is trimmed under the cap with [omitted]; a trim that
+// stays over it is refused.
+func TestRedactTrimsToCap(t *testing.T) {
+	keep := "Agent found the flaky test waits on a 5s timeout. Raised it to 20s in agentcli.go."
+	text := keep + "\n\n" + strings.Repeat("log line\n", 20)
+	l := newFake(keep + "\n\n[omitted]")
+	got, err := Redact(l, text, nil, 200)
+	if err != nil || got != keep+"\n\n[omitted]" {
+		t.Fatalf("Redact = %q, %v", got, err)
+	}
+	if p := (*l.prompts)[0]; !strings.Contains(p, "must be under 200") {
+		t.Errorf("trim prompt lacks the cap: %q", p)
+	}
+	if _, err := Redact(newFake(keep+"\n\n[omitted]"), text, nil, 50); !errors.Is(err, ErrCannotRedact) {
+		t.Errorf("over-cap trim: err = %v, want ErrCannotRedact", err)
+	}
+}
+
+// A sentence can end inside closing quotes or brackets.
+func TestVerifyRedactionOmittedAfterClosers(t *testing.T) {
+	for _, tc := range []struct{ orig, redacted string }{
+		{"It failed (on Windows only.) A fix is easy. It passes now.", "It failed (on Windows only.) [omitted] It passes now."},
+		{`User said "ship it." Want me to tag it? It shipped.`, `User said "ship it." [omitted] It shipped.`},
+		{`Agent asked "merge now?" Merging needs a review. It merged.`, `Agent asked "merge now?" [omitted] It merged.`},
+		{"Done (finally!) A fix is easy. Next.", "Done (finally!) [omitted] Next."},
+		{"Done. A fix is easy (see #12.) It passes now.", "Done. [omitted] It passes now."},
+		{"Done. Ask \u201cwhy?\u201d Then go. It passes now.", "Done. [omitted] It passes now."},
+	} {
+		if err := verifyRedaction(tc.orig, tc.redacted); err != nil {
+			t.Errorf("verifyRedaction(%q, %q) = %v, want ok", tc.orig, tc.redacted, err)
+		}
+	}
+	// A closing bracket alone doesn't end a sentence.
+	if err := verifyRedaction("It failed (on Windows) A fix is easy. It passes now.", "It failed (on Windows) [omitted] It passes now."); err == nil {
+		t.Error("a bracket with no sentence punctuation counted as a boundary")
+	}
+}

@@ -109,3 +109,33 @@ func TestAnthropicLLM_NoFallbackWithoutOne(t *testing.T) {
 		t.Errorf("models requested = %v, want a single attempt", got)
 	}
 }
+
+func TestAnthropicLLM_FallsBackOnVertexZeroQuota(t *testing.T) {
+	const newer, older = "claude-haiku-9-9", "claude-haiku-8-8@20990101"
+	srv, seen := fakeMessages(t, map[string]bool{newer: true}, 429,
+		`{"error":{"code":429,"message":"Quota exceeded for aiplatform.googleapis.com/global_online_prediction_requests_per_base_model with base model: anthropic-claude-haiku. Please submit a quota increase request.","status":"RESOURCE_EXHAUSTED"}}`)
+	a := fakeAnthropicLLM(srv, newer, older)
+	a.Provider = "vertex"
+
+	if got, err := a.Generate("hi"); err != nil || got != "OK" {
+		t.Fatalf("Generate = %q, %v; want the fallback's answer", got, err)
+	}
+	if got := seen(); len(got) != 2 || got[0] != newer || got[1] != older {
+		t.Errorf("models requested = %v, want %s once, then %s", got, newer, older)
+	}
+}
+
+func TestAnthropicLLM_NoFallbackOnThrottling(t *testing.T) {
+	const newer, older = "claude-haiku-9-9", "claude-haiku-8-8"
+	srv, seen := fakeMessages(t, map[string]bool{newer: true}, 429,
+		`{"type":"error","error":{"type":"rate_limit_error","message":"Number of requests has exceeded your rate limit"}}`)
+	a := fakeAnthropicLLM(srv, newer, older)
+	a.MaxRetries = 1
+
+	if _, err := a.Generate("hi"); err == nil {
+		t.Fatal("want the rate-limit error")
+	}
+	if got := seen(); len(got) != 1 || got[0] != newer {
+		t.Errorf("models requested = %v, want only %s: being throttled says nothing about the model", got, newer)
+	}
+}
