@@ -28,7 +28,7 @@ page is the source, not this README.
 
 - **LLM-native**: Uses LLM calls for semantic operations (summarization, QA). No vector database or embedding service required — default retrieval is keyword (FTS5/BM25) + temporal recency. A dense-embedding index exists as an optional extra, off by default.
 - **Single binary**: Go, zero runtime dependencies, cross-platform.
-- **CLI-first, MCP-capable**: `shmem ask` and `shmem query` are first-class for clients with shell access (Claude Code, Gemini CLI). An MCP server with 41 tools covers clients without shell access (Claude Desktop, Cursor) and remote/hosted deployments.
+- **CLI-first, MCP-capable**: `shmem ask` and `shmem query` are first-class for clients with shell access (Claude Code, Codex, Antigravity). An MCP server with 41 tools covers clients without shell access (Claude Desktop, Cursor) and remote/hosted deployments.
 - **Fast**: SQLite-backed storage. Sub-millisecond recall on 6K facts. Batch insert 1K facts in 17ms.
 - **Scalable**: Direct scoring below 10K facts for optimal accuracy; capped index-based retrieval above that.
 
@@ -39,7 +39,7 @@ page is the source, not this README.
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-That installs `shmem` and `shmem-mcp`, then runs `shmem install`, which sets everything up without asking questions: it wires every agent it detects (Claude Code, Codex, Gemini CLI, OpenCode) with capture hooks, imports their past sessions, and picks an LLM to answer with — an API key in your environment, a local Ollama model, or your signed-in Claude Code or Codex. Then:
+That installs `shmem` and `shmem-mcp`, then runs `shmem install`, which sets everything up without asking questions: it wires every agent it detects (Claude Code, Codex, Antigravity, OpenCode) with capture hooks, imports their past sessions, and picks an LLM to answer with — an API key in your environment, a local Ollama model, or your signed-in Claude Code or Codex. Then:
 
 ```bash
 shmem ask "what was I working on last week?"

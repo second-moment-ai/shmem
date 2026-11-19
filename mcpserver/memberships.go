@@ -376,7 +376,7 @@ func audienceMetadata(meta map[string]string) map[string]string {
 		return nil
 	}
 	out := map[string]string{}
-	for _, k := range []string{"kind", "event", "fact_ids", "count", "actor", "title", "distilled_count"} {
+	for _, k := range []string{"kind", "event", "fact_ids", "count", "actor", "title"} {
 		if v, ok := meta[k]; ok {
 			out[k] = v
 		}

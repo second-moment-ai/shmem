@@ -35,9 +35,12 @@ const (
 
 	// defaultVertexLocation is the region used when SHMEM_VERTEX_LOCATION /
 	// GOOGLE_CLOUD_LOCATION is unset. Claude models are only served from a
-	// subset of regions (e.g. us-east5) — those users must set the location
-	// explicitly.
-	defaultVertexLocation = "us-central1"
+	// subset of regions (e.g. us-east5), so a named claude* model needs the
+	// location set explicitly. VertexClaudeModel instead defaults to
+	// defaultVertexClaudeLocation, the global endpoint, which serves both
+	// of its models.
+	defaultVertexLocation       = "us-central1"
+	defaultVertexClaudeLocation = "global"
 
 	// vertexCloudScope is the OAuth2 scope Vertex requires. External-account
 	// (workload identity federation) credentials fail to mint tokens without
@@ -65,7 +68,8 @@ func vertexFamily(model string) string {
 //
 // project resolves from the argument, then SHMEM_VERTEX_PROJECT, then
 // GOOGLE_CLOUD_PROJECT. location resolves from the argument, then
-// SHMEM_VERTEX_LOCATION, then GOOGLE_CLOUD_LOCATION, then us-central1.
+// SHMEM_VERTEX_LOCATION, then GOOGLE_CLOUD_LOCATION, then us-central1
+// (global for VertexClaudeModel).
 // Credentials come from Application Default Credentials:
 // GOOGLE_APPLICATION_CREDENTIALS (a service-account JSON), `gcloud auth
 // application-default login`, or GCE/GKE workload identity.
@@ -79,9 +83,7 @@ func NewVertexLLM(model string, maxTokens int, project, location string) (LLM, e
 	if project == "" {
 		return nil, fmt.Errorf("no GCP project for vertex provider: set SHMEM_VERTEX_PROJECT (and SHMEM_VERTEX_LOCATION)")
 	}
-	if location == "" {
-		location = firstNonEmpty(os.Getenv("SHMEM_VERTEX_LOCATION"), os.Getenv("GOOGLE_CLOUD_LOCATION"), defaultVertexLocation)
-	}
+	location = vertexLocation(model, location)
 
 	if strings.EqualFold(model, VertexClaudeModel) {
 		a, err := newVertexAnthropic(defaultVertexClaudeModel, maxTokens, project, location)
@@ -95,6 +97,17 @@ func NewVertexLLM(model string, maxTokens int, project, location string) (LLM, e
 		return newVertexAnthropic(model, maxTokens, project, location)
 	}
 	return newVertexGemini(model, maxTokens, project, location)
+}
+
+// vertexLocation resolves the Vertex location for model: the argument,
+// then SHMEM_VERTEX_LOCATION, then GOOGLE_CLOUD_LOCATION, then the
+// default, which for VertexClaudeModel is the global endpoint.
+func vertexLocation(model, location string) string {
+	def := defaultVertexLocation
+	if strings.EqualFold(model, VertexClaudeModel) {
+		def = defaultVertexClaudeLocation
+	}
+	return firstNonEmpty(location, os.Getenv("SHMEM_VERTEX_LOCATION"), os.Getenv("GOOGLE_CLOUD_LOCATION"), def)
 }
 
 // newVertexAnthropic serves Claude models on Vertex. Vertex speaks the same

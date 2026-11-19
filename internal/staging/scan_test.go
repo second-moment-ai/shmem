@@ -31,7 +31,7 @@ func (s scanLLM) Generate(prompt string) (string, error) {
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
-	return "TITLE: ignored\n\n## Outcome\nDistilled body.", nil
+	return "TITLE: ignored\n\nAgent wrote the distilled body.", nil
 }
 
 func seedScanFacts(t *testing.T, dbPath, project string, n int) []types.FactID {
@@ -427,7 +427,7 @@ func (s titledLLM) Generate(prompt string) (string, error) {
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
-	return "TITLE: " + s.distilledTitle + "\n\n## Outcome\nDistilled body.", nil
+	return "TITLE: " + s.distilledTitle + "\n\nAgent wrote the distilled body.", nil
 }
 
 // A distilled nomination is named for the fact that ships, not for the
