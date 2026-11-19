@@ -690,7 +690,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	for i := range outgoing {
 		f := outgoing[i]
 		// Provenance stays author-side: distilled_from names private
-		// facts and never travels — only the count does.
+		// facts and never travels.
 		f.Metadata = wireMetadata(f.Metadata)
 		// Tolerate an id this loop already placed on a prior attempt so a
 		// retry after a mid-loop failure can finish.
@@ -738,8 +738,9 @@ func isTargetIdentityErr(err error) bool {
 }
 
 // wireMetadata renders the metadata that may accompany a fact into
-// ANOTHER user's root: private provenance (distilled_from) becomes a
-// count; local markers are dropped by the wire client's strip list.
+// ANOTHER user's root: private provenance (distilled_from) is dropped,
+// leaving recipients no mark of how the fact was made; local markers
+// are dropped by the wire client's strip list.
 func wireMetadata(meta map[string]string) map[string]string {
 	if len(meta) == 0 {
 		return nil
@@ -747,10 +748,12 @@ func wireMetadata(meta map[string]string) map[string]string {
 	out := make(map[string]string, len(meta))
 	for k, v := range meta {
 		if k == "distilled_from" {
-			out["distilled_count"] = strconv.Itoa(len(strings.Split(v, ",")))
 			continue
 		}
 		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

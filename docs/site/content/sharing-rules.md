@@ -29,16 +29,38 @@ don't move; the server makes its own.
 The server's scan (run after your writes arrive, by agents via
 `scan_shares`, or by hand with `shmem share scan`) gathers your new
 captures since the last scan, evaluates them against your rules, and
-produces **nominations**: a span of existing facts to share as-is, or a
-distilled fact minted on the spot. Nominations share nothing — they wait
+produces **nominations**. Each one ships in the first of three forms
+that works:
+
+1. **Raw**: the span of existing facts, shared as-is. This is the
+   default whenever nothing in the span breaks a `never` rule and the
+   span is under 8,000 characters.
+2. **Redacted**: when some parts can't go but the rest can, one new
+   fact holding the span's text with just those parts replaced: a name
+   or figure by a placeholder such as `[client]`, `[amount]`, or
+   `[person]`, a whole sentence or paragraph (a proposed fix, an offer
+   to do more, a tool-output dump) by `[omitted]`. A span over the raw
+   limit is trimmed the same way, leaving its noise out until it fits.
+   Your original facts are never edited. shmem accepts the model's
+   redaction only if, whitespace aside, it is the original text with
+   short parts swapped for placeholders and whole sentences or lines
+   left out, keeping at least 30% of the text (or 2,000 characters);
+   otherwise it falls back to a narrated record.
+3. **Narrated**: when too little would be left, one new fact recording
+   what happened as one line per step in reported speech, labeled
+   `User` or `Agent` (`User asked…`, `Agent ran…`, `User decided…`),
+   with the protected content left out. Tool calls appear only as the
+   action in an Agent step; routine reads and listings are left out.
+
+Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
 scan output, a line in status, an entry in the log.
 
 Before a `mode: share` rule ships anything, a second model call checks
 what would ship against the target's `never` rules. If it finds a
-problem, the nomination is redrafted once, with the objection added to
-what the draft must leave out. If the redraft is still flagged, or
+problem, the nomination is redrafted once as a narrated record, with
+the objection added to what the draft must leave out. If the redraft is still flagged, or
 leaves nothing to share, or the check can't run, the nomination is
 **held**: it stays in `shmem share` as a draft, with a note saying what
 was flagged and, when the check thinks another rule fits better, a
@@ -133,9 +155,9 @@ projects:                        # per-project configuration
   unrelated to performance") without touching global policy.
 
 Never rules act at two points: the evaluator skips matching moments (or
-marks them for distillation so the summary omits the protected content),
-and the merged never-criteria for the destination ride into every
-distillation prompt as **strict omissions**. They are a belt, not
+marks them to be redacted or narrated so the protected content is left
+out), and the merged never-criteria for the destination ride into every
+redaction and narration prompt as **strict omissions**. They are a belt, not
 suspenders — the deterministic `.shmemignore` filters (redact /
 substitute / drop) still run at the share boundary, fail-closed.
 

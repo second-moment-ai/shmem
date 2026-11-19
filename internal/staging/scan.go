@@ -2,6 +2,7 @@ package staging
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,15 +17,17 @@ import (
 // Scan is the one nomination pass every surface shares (the CLI verb,
 // the session-end hook, agent tools): gather facts since the cursor,
 // evaluate against the rules (and never-rules), and produce
-// NOMINATIONS — a span of existing facts to share as-is, or a distilled
-// fact minted on the spot (the only time content is generated).
+// NOMINATIONS — a span of existing facts to share as-is, or one new
+// fact minted on the spot (the only time content is generated): the
+// span with the parts that can't go replaced by placeholders, or, when
+// that won't do, a record of what happened.
 // Deduplicated against everything that already exists, per target — a
 // moment matching rules aimed at two targets is delivered to both:
 //
 //   - overlap with a discarded span          → skipped (the user said no)
 //   - overlap with a pending nomination for
 //     the same target                        → merged into it (span
-//     union; distilled nominations re-distill)
+//     union; a minted fact is minted again)
 //   - everything already shared to the
 //     same target                            → skipped
 //
@@ -42,6 +45,11 @@ import (
 // the question the scan answers: does the window hold enough new
 // capture-plane facts to be worth an LLM call.
 const scanWindow = 400
+
+// maxRawChars caps what a nomination ships verbatim. A longer span is
+// trimmed by a redaction that leaves its noise (tool output, logs, long
+// diffs) out with [omitted], or, failing that, narrated.
+const maxRawChars = 8000
 
 type ScanResult struct {
 	Evaluated   int         `json:"evaluated"`
@@ -179,7 +187,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	pending, _ := ib.List(StatusStaged)
 	coverage := coverageTitles(pending, activeShares)
 
-	noms, err := Evaluate(l, facts, rules, cfg.Never, coverage)
+	noms, err := Evaluate(l, facts, rules, evaluatorNever(cfg, rules), coverage)
 	if err != nil {
 		return res, err
 	}
@@ -220,7 +228,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		}
 
 		// Merge into an overlapping staged nomination for the same
-		// target: span union; distilled nominations re-distill over the
+		// target: span union; a minted fact is minted again over the
 		// union. The pending slice is updated in place so a second
 		// nomination overlapping the same item unions against the GROWN
 		// span, not a stale snapshot.
@@ -239,9 +247,10 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 		// A span partly shared to this target already: nominate only the
 		// rest. Sharing refuses a fact the target already holds, so the
-		// shared part would block the whole span. (A distilled
-		// nomination ships one new fact, so it keeps its whole span.)
-		if !nom.Distill && target != "" {
+		// shared part would block the whole span. (A redacted or
+		// narrated nomination ships one new fact, so it keeps its whole
+		// span.)
+		if nom.Form == FormRaw && target != "" {
 			if rest := notIn(nom.SourceIDs, sharedSources[target]); len(rest) > 0 {
 				nom.SourceIDs = rest
 			}
@@ -254,20 +263,24 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue
 		}
 
-		// Fresh moment.
+		// Fresh moment. A span too long to ship raw is trimmed instead.
+		if nom.Form == FormRaw && spanChars(dbPath, nom.SourceIDs) > maxRawChars {
+			nom.Form = FormRedact
+		}
 		it := Item{ID: NewID(), Title: nom.Title, Summary: nom.Summary, Rule: nom.Rule,
 			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote}
-		if nom.Distill {
-			distillTarget := target
-			if distillTarget == "" {
-				distillTarget = cfg.DefaultTarget()
+		if nom.Form != FormRaw {
+			mintTarget := target
+			if mintTarget == "" {
+				mintTarget = cfg.DefaultTarget()
 			}
-			mintID, title, derr := distillAndMint(pub, l, dbPath, nom.SourceIDs, nom, cfg, distillTarget)
+			mintID, title, form, derr := mintShareable(pub, l, dbPath, nom.SourceIDs, nom, cfg, mintTarget, nom.Form)
 			if derr != nil {
 				continue
 			}
+			nom.Form = form
 			it.DistilledID = mintID
-			// The item is named for what ships: the distilled fact's own
+			// The item is named for what ships: the minted fact's own
 			// title, not the scan's summary of the span, which a separate
 			// model call wrote and which can say something different.
 			it.Title = title
@@ -441,14 +454,16 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 }
 
 // mergeIntoPending folds a nomination into an overlapping pending one
-// for the same target: span union; when the pending nomination is
-// distilled, re-distill over the union. Only still-staged items merge —
+// for the same target: span union; when either side ships a minted
+// fact, mint one again over the union — redacted when the parts that
+// can't go allow it, else narrated, so a span that needed hiding never
+// ships raw because it merged into one that didn't. Only still-staged items merge —
 // widening one a rule already auto-shared would claim facts that were
 // never shared — and an unaimed side matches any target, so only a
 // moment matching rules aimed at two targets stays two nominations. Returns the updated info (nil when nothing overlapped) and
 // an error the caller MUST treat as "skip this nomination" — falling
 // through to create a fresh one would duplicate the overlapping span,
-// and (for a distilled nomination) a persist or re-distill failure must
+// and (for a minted nomination) a persist or re-mint failure must
 // leave the item consistent rather than half-updated.
 func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, pending []Item) (*NomInfo, error) {
 	for idx := range pending {
@@ -457,23 +472,39 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			continue
 		}
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
-		if len(merged) == len(it.SourceIDs) {
-			// Fully contained: nothing new to persist.
+		if len(merged) == len(it.SourceIDs) && (it.DistilledID != "" || nom.Form == FormRaw) {
+			// Fully contained: nothing new to persist. (A raw item that
+			// a redact or narrate nomination falls inside is minted
+			// below, so it doesn't ship raw.)
 			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.DistilledID != "", Target: it.Target}, nil
 		}
 
-		// Re-distill over the widened span BEFORE persisting anything: a
-		// distilled nomination whose span is committed while its mint
-		// fails would report the full count as distilled but still ship
-		// the stale, narrower distillation. Mint first; commit the span
-		// and the new distilled id atomically only on success.
+		// Mint over the widened span BEFORE persisting anything: a
+		// minted nomination whose span is committed while its mint fails
+		// would report the full count but still ship the stale, narrower
+		// fact. Mint first; commit the span and the new minted id
+		// atomically only on success.
 		newDistilledID, newTitle := it.DistilledID, it.Title
-		if it.DistilledID != "" {
-			distillTarget := it.Target
-			if distillTarget == "" {
-				distillTarget = cfg.DefaultTarget()
+		if it.DistilledID != "" || nom.Form != FormRaw || spanChars(dbPath, merged) > maxRawChars {
+			mintTarget := it.Target
+			if mintTarget == "" {
+				mintTarget = cfg.DefaultTarget()
 			}
-			mintID, title, derr := distillAndMint(pub, l, dbPath, merged, nom, cfg, distillTarget)
+			// The pending item's form and hide list aren't stored, so a
+			// minted one is narrated again: the strictest form, which
+			// keeps whatever made it minted out. A raw item takes the
+			// new nomination's form, or is trimmed when the union is
+			// over the raw cap.
+			form := nom.Form
+			switch {
+			case it.DistilledID != "":
+				form = FormNarrate
+			case form == FormRaw:
+				form = FormRedact
+			}
+			named := nom
+			named.Title = it.Title
+			mintID, title, _, derr := mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, form)
 			if derr != nil {
 				// Leave the item untouched and skip; a later scan retries.
 				return nil, derr
@@ -492,37 +523,89 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 	return nil, nil
 }
 
-// distillAndMint distills a fact set into one new local fact carrying
-// the set as provenance. The never-criteria protecting the TARGET
-// project (global + target-scoped) ride into the distillation as strict
-// omissions, so protected content is omitted, not just skipped.
-// distillAndMint distills the span into one new fact and mints it,
-// returning the fact's id and its title (the heading it ships under).
-func distillAndMint(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string, nom Nomination, cfg RulesConfig, target string) (id, title string, err error) {
-	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+// mintShareable mints the one new fact a redact or narrate nomination
+// ships, carrying the span as distilled_from provenance (owner-side;
+// it never travels with a share). FormRedact tries a redaction first
+// and falls back to a narrated record when the redaction can't be
+// verified or, for a span over maxRawChars, can't trim it under the
+// cap. The never-criteria protecting the TARGET project (global +
+// target-scoped) ride into both as what must be left out. Returns the
+// fact's id, its title (the heading it ships under), and the form it
+// took.
+func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string, nom Nomination, cfg RulesConfig, target, form string) (id, title, used string, err error) {
+	facts, err := loadFacts(dbPath, ids)
 	if err != nil {
-		return "", "", err
-	}
-	factIDs := make([]types.FactID, len(ids))
-	for i, s := range ids {
-		factIDs[i] = types.FactID(s)
-	}
-	facts, err := memDB.Store.GetMany(factIDs)
-	memDB.Close()
-	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if len(facts) == 0 {
-		return "", "", fmt.Errorf("no facts resolved")
+		return "", "", "", fmt.Errorf("no facts resolved")
+	}
+	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
+	omissions := neverOmissions(cfg, target)
+	meta := map[string]string{"distilled_from": strings.Join(ids, ",")}
+
+	if form == FormRedact {
+		var b strings.Builder
+		b.WriteString("# " + nom.Title + "\n\n")
+		for i, f := range facts {
+			if i > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString(strings.TrimSpace(f.Content))
+		}
+		hide := append(append([]string{}, nom.Redact...), omissions...)
+		// The heading is part of what's redacted; an answer that lost
+		// it is refused, since falling back to the scan's title could
+		// restore what the redaction hid.
+		if redacted, rerr := distill.Redact(l, b.String(), hide, maxRawChars); rerr == nil && strings.HasPrefix(redacted, "# ") {
+			title, body := splitMinted(redacted, nom.Title)
+			minted, merr := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
+			if merr != nil {
+				return "", "", "", merr
+			}
+			return string(minted), title, FormRedact, nil
+		}
 	}
 
-	title, body, err := distill.Distill(l, facts, nom.Summary, neverOmissions(cfg, target))
+	title, body, err := distill.Distill(l, facts, nom.Summary, omissions)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	meta := map[string]string{"distilled_from": strings.Join(ids, ",")}
 	minted, err := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
-	return string(minted), title, err
+	return string(minted), title, FormNarrate, err
+}
+
+// evaluatorNever is the never rules the evaluator judges forms by: the
+// global ones, then each aimed target's own, marked with the target.
+func evaluatorNever(cfg RulesConfig, rules []Rule) []Rule {
+	out := append([]Rule{}, cfg.Never...)
+	seen := map[string]bool{}
+	for _, r := range rules {
+		if r.Target == "" || seen[r.Target] {
+			continue
+		}
+		seen[r.Target] = true
+		for _, n := range expandedNever(cfg, r.Target)[len(cfg.Never):] {
+			n.Target = r.Target
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// spanChars is the length of a span's text as it would ship raw. A
+// span that can't be loaded counts as empty: the share itself fails on
+// it later, loudly.
+func spanChars(dbPath string, ids []string) int {
+	facts, err := loadFacts(dbPath, ids)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, f := range facts {
+		n += len(f.Content)
+	}
+	return n
 }
 
 func allIn(ids []string, sharedSources map[string]string) bool {

@@ -87,7 +87,7 @@ func TestShareCheckRedraftsThenShares(t *testing.T) {
 	seedScanFacts(t, dbPath, "proj", 3)
 	writeRules(t, root, checkRules)
 	l := newCheckLLM(publicNom, []string{leakCheck, cleanCheck},
-		[]string{"TITLE: Leaky\n\n## Outcome\nScored 61% on the private eval.", "TITLE: Fixed it\n\n## Outcome\nFixed the bug."})
+		[]string{"TITLE: Leaky\n\nAgent scored 61% on the private eval.", "TITLE: Fixed it\n\nAgent fixed the bug."})
 
 	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if err != nil {
@@ -122,7 +122,7 @@ func TestShareCheckHoldsWhenStillFlagged(t *testing.T) {
 	seedScanFacts(t, dbPath, "proj", 3)
 	writeRules(t, root, checkRules)
 	l := newCheckLLM(publicNom, []string{leakCheck, leakCheck},
-		[]string{"TITLE: Leaky\n\n## Outcome\nScored 61%.", "TITLE: Still leaky\n\n## Outcome\nScored about 60%."})
+		[]string{"TITLE: Leaky\n\nAgent scored 61%.", "TITLE: Still leaky\n\nAgent scored about 60%."})
 
 	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if err != nil {
@@ -149,7 +149,7 @@ func TestShareCheckHoldsEmptyRedraft(t *testing.T) {
 	seedScanFacts(t, dbPath, "proj", 3)
 	writeRules(t, root, checkRules)
 	l := newCheckLLM(publicNom, []string{leakCheck, cleanCheck},
-		[]string{"TITLE: Leaky\n\n## Outcome\nScored 61%.", "TITLE: No shareable content\n\n## Outcome\nNothing to share from this session."})
+		[]string{"TITLE: Leaky\n\nAgent scored 61%.", "TITLE: No shareable content\n\nAgent found nothing to share from this session."})
 
 	res, _ := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if len(res.AutoShared) != 0 || len(res.Blocked) != 1 {
@@ -167,7 +167,7 @@ func TestShareCheckFailsClosed(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedScanFacts(t, dbPath, "proj", 3)
 	writeRules(t, root, checkRules)
-	l := newCheckLLM(publicNom, []string{"not json"}, []string{"TITLE: Fix\n\n## Outcome\nFixed."})
+	l := newCheckLLM(publicNom, []string{"not json"}, []string{"TITLE: Fix\n\nAgent fixed it."})
 
 	res, _ := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if len(res.AutoShared) != 0 || len(res.Blocked) != 1 {
@@ -192,7 +192,7 @@ func TestShareCheckSeesSpelledOutScope(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedScanFacts(t, dbPath, "proj", 3)
 	writeRules(t, root, checkRules)
-	l := newCheckLLM(publicNom, []string{cleanCheck}, []string{"TITLE: Fix\n\n## Outcome\nFixed the bug."})
+	l := newCheckLLM(publicNom, []string{cleanCheck}, []string{"TITLE: Fix\n\nAgent fixed the bug."})
 
 	res, _ := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if len(res.AutoShared) != 1 {
@@ -208,7 +208,7 @@ func TestShareCheckSeesSpelledOutScope(t *testing.T) {
 // Refusal wording in a real note, or in a raw span nobody drafted, is
 // not an empty draft.
 func TestShareCheckIgnoresRefusalWordsInRealText(t *testing.T) {
-	long := "TITLE: Fix\n\n## Outcome\nThe error message withheld the path, so users could not tell which file failed. " +
+	long := "TITLE: Fix\n\nAgent found the error message withheld the path, so users could not tell which file failed. " +
 		strings.Repeat("Now it names the file and the setting to change. ", 20)
 	for name, tc := range map[string]struct{ nom, draft string }{
 		"distilled": {publicNom, long},
