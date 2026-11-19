@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,6 +79,8 @@ func TestShareSources(t *testing.T) {
 			return `{"kind":"fact","derived":{"kind":"redacted"}}`, nil
 		case "theirs":
 			return `{"kind":"fact","shared_by":"Priya"}`, nil
+		case "offline-1":
+			return "", errors.New("connection refused")
 		}
 		return `{"kind":"fact"}`, nil
 	}
@@ -114,6 +117,31 @@ func TestShareSources(t *testing.T) {
 	_, got = getSources(t, srv, "shared="+string(replica.ID))
 	if got.SharedBy != "priya@example.com" || len(got.Sources) != 0 {
 		t.Errorf("replica share = %+v", got)
+	}
+	// A teammate's fact pulled into this root (written into one of its
+	// projects) is theirs too, here and on its own page.
+	memDB, _ = db.Open(dbPath, llm.NewMockLLM(), nil)
+	pulled := types.NewFact("priya's note written into my project", types.SourceUser)
+	pulled.OwnerUser, pulled.CallerUser = "priya@example.com", "priya@example.com"
+	pulled.Metadata = map[string]string{"via": "pull", "distilled_from": "priya-private-1"}
+	if err := memDB.Store.Add(pulled); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Close()
+	srv.markDBDirty()
+	_, got = getSources(t, srv, "shared="+string(pulled.ID))
+	if got.SharedBy != "priya@example.com" || len(got.Sources) != 0 {
+		t.Errorf("pulled teammate share = %+v", got)
+	}
+	_, got = getSources(t, srv, "sources=priya-private-1&of="+string(pulled.ID))
+	if got.SharedBy != "priya@example.com" || len(got.Sources) != 0 {
+		t.Errorf("pulled teammate fact page = %+v", got)
+	}
+	// The server can't be asked: how the share was made is unknown, not
+	// "shared as written".
+	_, got = getSources(t, srv, "shared=offline-1&by=alice@example.com")
+	if got.Derived != "" || len(got.Sources) != 1 || got.Sources[0].Missing != sourceUnasked {
+		t.Errorf("unasked share = %+v", got)
 	}
 	_, got = getSources(t, srv, "shared=theirs")
 	if got.SharedBy != "Priya" || len(got.Sources) != 0 {

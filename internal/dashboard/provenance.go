@@ -25,6 +25,7 @@ const (
 	sourceDeleted    = "deleted"    // deleted since the share was made, per the sharer's server root
 	sourceAbsent     = "absent"     // not in this machine's store (yet): it arrives with sync
 	sourceUnrecorded = "unrecorded" // a redacted copy whose source this account's ledger doesn't name
+	sourceUnasked    = "unasked"    // the server couldn't say how this share was made
 )
 
 // shareSource is one source of a share.
@@ -103,9 +104,9 @@ func (s *Server) handleShareSources(w http.ResponseWriter, r *http.Request) {
 				Derived  sharing.Derivation `json:"derived"`
 			}
 			if err := shareCall(r, "share_show", map[string]any{"fact_id": id, "limit": 1}, &shown); err != nil {
-				// Not in the account's root (or the server can't say):
-				// the placed fact is all there is to show.
-				ids = append(ids, id)
+				// Without the server's answer, how the share was made is
+				// unknown: say so rather than call it shared as written.
+				out.Sources = append(out.Sources, shareSource{Citation: qa.Citation{FactID: id}, Missing: sourceUnasked})
 				continue
 			}
 			if shown.SharedBy != "" {
@@ -127,6 +128,14 @@ func (s *Server) handleShareSources(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case q.Get("sources") != "":
+		// of names the fact these are the sources of (a distilled fact's
+		// page): a teammate's fact lists no sources, only who shared it.
+		if of := q.Get("of"); of != "" {
+			if by := s.receivedFrom([]string{of}); by != "" {
+				writeJSON(w, shareSources{SharedBy: personName(by), Sources: []shareSource{}})
+				return
+			}
+		}
 		ids = splitIDs(q.Get("sources"))
 	default:
 		writeError(w, http.StatusBadRequest, "shared or sources is required")
@@ -152,9 +161,9 @@ func (s *Server) handleShareSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// receivedFrom names who shared ids when this machine holds them as a
-// replica of someone else's space, and returns "" otherwise. A replica is
-// marked by the store.ViaKey marker, which a fact can't spoof.
+// receivedFrom names who shared ids when this machine holds one of them as
+// someone else's fact, and returns "" otherwise. Arrived bytes carry the
+// store.ViaKey marker, which a fact can't spoof.
 func (s *Server) receivedFrom(ids []string) string {
 	memDB, closeMemDB, err := s.openMemDB()
 	if err != nil {
@@ -166,8 +175,12 @@ func (s *Server) receivedFrom(ids []string) string {
 		if err != nil || f == nil {
 			continue
 		}
+		// A replica of someone else's space, or a teammate's fact pulled
+		// into this account's root (shared or written into one of its
+		// projects); an own fact pulled from another machine is the
+		// user's.
 		switch f.Metadata[store.ViaKey] {
-		case store.ViaWire, store.ViaSweep:
+		case store.ViaWire, store.ViaSweep, store.ViaPull:
 			if p := f.Person(); !isOwnPerson(p) {
 				return p
 			}

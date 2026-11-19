@@ -960,8 +960,9 @@
         <div id="fact-page"></div>
       </div>`;
     const f = await showFact($('#fact-page'), id, '');
-    // A distilled fact names its sources in distilled_from, which only its
-    // author's copy carries; a teammate's copy never does.
+    // A distilled fact names its sources in distilled_from. Only its author
+    // sees them: for a teammate's fact the server (or, with none, this
+    // machine's copy) says who shared it instead.
     const via = f && f.metadata && f.metadata.via;
     const from = f && f.metadata && f.metadata.distilled_from;
     if (from && via !== 'wire' && via !== 'sweep') {
@@ -970,7 +971,7 @@
       $('#fact-page').appendChild(box);
       // Through the server when there is one, which knows which sources
       // were deleted since; else from this machine alone.
-      loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, 'distilled', `sources=${encodeURIComponent(from)}`);
+      loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, 'distilled', `sources=${encodeURIComponent(from)}&of=${encodeURIComponent(f.id)}`);
     }
   }
 
@@ -987,6 +988,7 @@
     deleted: 'source no longer available',
     absent: 'not on this machine yet',
     unrecorded: 'source not recorded on your server',
+    unasked: "your server couldn't say how this was made",
   };
 
   // Fetch a share's sources (query is /api/shares/sources' query) into
