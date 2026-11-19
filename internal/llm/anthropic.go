@@ -69,13 +69,20 @@ func (a *AnthropicLLM) fallBack(from string, pe *ProviderError) bool {
 
 // refusesModel reports whether pe is the provider refusing the model
 // itself (unknown id, or an account without access to it), as opposed to
-// bad credentials, quota or a transient failure.
+// bad credentials, an account-wide quota or a transient failure.
+//
+// Vertex counts quota per base model, and a project starts at zero for a
+// partner model until someone asks Google for more. A project with quota
+// only for the fallback is told "Quota exceeded for …
+// online_prediction_requests_per_base_model with base model: …" on every
+// call to the default, so that 429 counts as a refusal of the model.
 func refusesModel(pe *ProviderError) bool {
 	if pe.Kind == KindModelNotFound {
 		return true
 	}
 	d := strings.ToLower(pe.Detail)
-	return strings.Contains(d, "access to the model") || strings.Contains(d, "accessdeniedexception")
+	return strings.Contains(d, "access to the model") || strings.Contains(d, "accessdeniedexception") ||
+		strings.Contains(d, "online_prediction_requests_per_base_model")
 }
 
 // identity bundles the fields the error constructors need.
@@ -171,10 +178,10 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			// is no HTTP status to read) and the raw status check (any
 			// deterministic 4xx). Returning pe rather than the bare error
 			// means the caller gets the remediation attached.
+			if a.fallBack(model, pe) {
+				return a.Complete(prompt)
+			}
 			if pe.Kind.Terminal() || !anthropicRetryable(err) {
-				if a.fallBack(model, pe) {
-					return a.Complete(prompt)
-				}
 				return Completion{}, pe
 			}
 			lastErr = pe
@@ -227,7 +234,10 @@ func (a *AnthropicLLM) classify(err error) *ProviderError {
 	case strings.Contains(lower, "accessdenied"),
 		strings.Contains(lower, "expiredtoken"),
 		strings.Contains(lower, "unrecognizedclient"),
-		strings.Contains(lower, "no valid credential"):
+		strings.Contains(lower, "no valid credential"),
+		// Google's token endpoint, when the ADC login has expired or
+		// needs reauthentication: only a new login fixes it.
+		strings.Contains(lower, "invalid_grant"):
 		kind = KindAuth
 	case strings.Contains(lower, "throttling"):
 		kind = KindRateLimit
