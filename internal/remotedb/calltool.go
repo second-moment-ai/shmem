@@ -3,8 +3,11 @@ package remotedb
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/store"
 )
 
 // CallTool invokes an arbitrary MCP tool on the open session and
@@ -67,6 +70,28 @@ func CallToolOnce(ctx context.Context, cfg Config, name string, args map[string]
 	}
 	defer conn.Close()
 	return conn.CallTool(ctx, name, args)
+}
+
+// withAuthorStamp adds the push's device-qualified author stamp
+// ("alice@laptop") to its metadata as store.AuthorStampKey. The server
+// replaces caller_user with the account it signed in, so without this
+// the account's other machines can't tell which machine wrote a fact.
+// A stamp that names no machine (no "@", or an email's domain) and a
+// stamp already present are left alone. Returns cleaned, allocated
+// when nil.
+func withAuthorStamp(cleaned map[string]string, callerUser string) map[string]string {
+	at := strings.LastIndexByte(callerUser, '@')
+	if at < 0 || at == len(callerUser)-1 || strings.Contains(callerUser[at+1:], ".") {
+		return cleaned
+	}
+	if _, ok := cleaned[store.AuthorStampKey]; ok {
+		return cleaned
+	}
+	if cleaned == nil {
+		cleaned = map[string]string{}
+	}
+	cleaned[store.AuthorStampKey] = callerUser
+	return cleaned
 }
 
 // cleanClientMetadata strips keys the server derives itself before a
