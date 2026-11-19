@@ -36,7 +36,7 @@ func newInstallCmd() *cobra.Command {
 		Long: `Sets up shmem on this machine in one non-interactive step:
 
   - creates the memory store (~/.shmem, or $SHMEM_ROOT)
-  - wires every agent it detects — Claude Code, Codex CLI, Gemini CLI,
+  - wires every agent it detects — Claude Code, Codex CLI, Antigravity,
     OpenCode — with capture hooks and a short note on recalling memory
   - imports those agents' past sessions (Claude Code, Codex, Cursor,
     Cline, OpenCode), printing progress as it goes
@@ -50,8 +50,8 @@ func newInstallCmd() *cobra.Command {
     that local answers are slower and weaker)
 
 It never prompts and is safe to re-run. Claude Code's config directory
-honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, Gemini CLI's
-GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
+honors CLAUDE_CONFIG_DIR, Codex's CODEX_HOME, and OpenCode's
+XDG_CONFIG_HOME.
 
   shmem install                       # everything detected
   shmem install --for codex-cli       # wire one agent only
@@ -83,7 +83,11 @@ GEMINI_CLI_HOME, and OpenCode's XDG_CONFIG_HOME.
 // user is told cannot drift from the list the switch actually handles —
 // which is exactly what happened before: the docs advertised eight hosts,
 // normalizeHost accepted four, and the dispatch switch handled three.
-var autoInstallableHosts = []string{"claude-code", "gemini-cli", "codex-cli", "opencode"}
+//
+// Gemini CLI is deliberately absent: it is deprecated in favor of
+// Antigravity, so it is no longer advertised. normalizeHost and
+// installHosts still handle it, so existing setups keep working.
+var autoInstallableHosts = []string{"claude-code", "codex-cli", "antigravity", "opencode"}
 
 // manualHosts are recognized hosts that shmem cannot wire unattended —
 // either the harness has no public hooks API (cursor) or the config lives

@@ -12,7 +12,6 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_ROOT` | Root data directory | `~/.shmem` |
 | `CLAUDE_CONFIG_DIR` | Claude Code's config directory (Claude Code's own variable). `shmem install` writes hooks and the memory note there and imports transcripts from its `projects/`. | `~/.claude` |
 | `CODEX_HOME` | Codex's home directory (Codex's own variable). `shmem install` writes hooks there and imports its `sessions/`. | `~/.codex` |
-| `GEMINI_CLI_HOME` | Parent of Gemini CLI's `.gemini` config directory (Gemini CLI's own variable). `shmem install` writes hooks to `$GEMINI_CLI_HOME/.gemini/settings.json`. | home directory |
 | `SHMEM_DB_PATH` | Explicit DB path (advanced, overrides project system) | — |
 | `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
 | `SHMEM_EMBED_MODEL` | Enable the opt-in dense-embedding index by naming an embedding model (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. Off by default — keyword + temporal indexes are the zero-config default. | — |
