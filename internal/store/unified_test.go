@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,8 +405,9 @@ func TestFactCountsByProject(t *testing.T) {
 	}
 
 	// Share events are bookkeeping, not facts: one in a project and one
-	// in none count toward neither.
-	for _, p := range []string{"alpha", ""} {
+	// in none count toward neither, and a project holding only share
+	// events stays listed with 0.
+	for _, p := range []string{"alpha", "", "emptied"} {
 		s.Add(types.Fact{
 			ID:        types.NewFactID(),
 			Content:   "[share-event] share 1 fact(s) by alice",
@@ -421,8 +423,35 @@ func TestFactCountsByProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counts["alpha"] != 2 || counts["beta"] != 3 || counts["gamma"] != 1 || counts[""] != 1 || len(counts) != 4 {
+	if counts["alpha"] != 2 || counts["beta"] != 3 || counts["gamma"] != 1 || counts[""] != 1 || len(counts) != 5 {
 		t.Errorf("unexpected counts: %v", counts)
+	}
+	if n, ok := counts["emptied"]; !ok || n != 0 {
+		t.Errorf("a project of only share events should be listed with 0: %v", counts)
+	}
+}
+
+// Share events are found through their partial index, so the counts that
+// leave them out never read fact rows.
+func TestShareEventQueriesUseTheirIndex(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	defer s.Close()
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT source, COUNT(*) FROM facts WHERE ` + isShareEvent + ` GROUP BY source`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if !strings.Contains(plan, "idx_facts_share_events") {
+		t.Errorf("share events aren't read from their index:\n%s", plan)
 	}
 }
 

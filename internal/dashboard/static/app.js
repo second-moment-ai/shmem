@@ -41,7 +41,7 @@
 
     // "All projects" is the default — mirrors `shmem ask`, which queries
     // the unified DB across every tag. value="" means no project filter.
-    const totalFacts = (data.projects || []).reduce((s, p) => s + (p.fact_count || 0), data.unassigned || 0);
+    const totalFacts = (data.projects || []).reduce((s, p) => s + (p.fact_count || 0), 0);
     const allOpt = document.createElement('option');
     allOpt.value = '';
     allOpt.textContent = `All projects (${totalFacts})`;

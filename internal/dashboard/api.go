@@ -204,7 +204,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	// The same projects the dropdown lists: the store's, not just the
 	// legacy registry, which is empty on most installs.
-	projectList, _, _ := listProjects(st)
+	projectList, _ := listProjects(st)
 
 	writeJSON(w, map[string]any{
 		"fact_count":    factCount,
@@ -450,12 +450,12 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	defer st.Close()
 
-	result, unassigned, err := listProjects(st)
+	result, err := listProjects(st)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, map[string]any{"projects": result, "unassigned": unassigned})
+	writeJSON(w, map[string]any{"projects": result})
 }
 
 type projectJSON struct {
@@ -466,20 +466,20 @@ type projectJSON struct {
 	IsCurrent   bool   `json:"is_current"`
 }
 
-// listProjects lists the store's named projects with their fact counts,
-// and counts the facts in no project.
+// listProjects lists the store's projects with their fact counts.
 //
 // Project tags + fact counts come from the unified DB (memberships, see
 // FactCountsByProject), not from the legacy projects.json listing. The
 // registry is unioned in so registered-but-empty tags still appear.
 //
-// Facts in no project come back from the store under "": there is no
-// project to select or prune by that name, so they are counted
-// (unassigned) rather than listed as a nameless project.
-func listProjects(st *store.FactStore) ([]projectJSON, int, error) {
+// Facts in no project come back from the store under "". They are the
+// default project — selecting or pruning "default" acts on exactly them
+// (see projectCondition) — so they are listed under that name rather than
+// as a nameless project.
+func listProjects(st *store.FactStore) ([]projectJSON, error) {
 	counts, err := st.FactCountsByProject()
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	current := projects.GetCurrentProject()
@@ -491,8 +491,10 @@ func listProjects(st *store.FactStore) ([]projectJSON, int, error) {
 		createdByName[p.Name] = p.CreatedAt
 	}
 
-	unassigned := counts[""]
-	delete(counts, "")
+	if n, ok := counts[""]; ok {
+		counts[projects.DefaultProject] += n
+		delete(counts, "")
+	}
 	seen := make(map[string]bool)
 	result := []projectJSON{}
 	for tag, n := range counts {
@@ -517,7 +519,7 @@ func listProjects(st *store.FactStore) ([]projectJSON, int, error) {
 			IsCurrent:   p.Name == current,
 		})
 	}
-	return result, unassigned, nil
+	return result, nil
 }
 
 func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {

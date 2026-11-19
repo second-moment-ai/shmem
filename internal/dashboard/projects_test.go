@@ -12,9 +12,10 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// Facts in no project are counted, not listed as a nameless project the
-// dropdown would select over "All projects"; share events count nowhere.
-func TestProjectsOmitNamelessProject(t *testing.T) {
+// Facts in no project are listed as the default project, which selects
+// them, not as a nameless project the dropdown would select over "All
+// projects"; share events count nowhere.
+func TestProjectsListNoProjectAsDefault(t *testing.T) {
 	srv, dbPath := setupDashboardTest(t) // seeds one fact in no project
 	t.Setenv("SHMEM_ROOT", t.TempDir())  // no project registry
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
@@ -39,21 +40,23 @@ func TestProjectsOmitNamelessProject(t *testing.T) {
 			Name      string `json:"name"`
 			FactCount int    `json:"fact_count"`
 		} `json:"projects"`
-		Unassigned int `json:"unassigned"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Unassigned != 1 {
-		t.Errorf("unassigned = %d, want 1: %s", got.Unassigned, rec.Body.String())
-	}
+	counts := map[string]int{}
 	for _, p := range got.Projects {
+		counts[p.Name] = p.FactCount
 		if p.Name == "" {
 			t.Errorf("a nameless project is listed: %s", rec.Body.String())
 		}
 		if p.Name == "team" && p.FactCount != 1 {
 			t.Errorf("team = %d facts, want 1 (its share event isn't a fact)", p.FactCount)
 		}
+	}
+	// Facts in no project are the default project, which selects them.
+	if counts["default"] != 1 {
+		t.Errorf("default = %d, want 1: %s", counts["default"], rec.Body.String())
 	}
 }
 
@@ -90,8 +93,8 @@ func TestOverviewSkipsShareEvents(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.FactCount != 2 || got.ProjectCount != 1 || got.Sources["tool"] != 0 {
-		t.Errorf("overview = facts %d, projects %d, sources %v; want 2, 1, no tool", got.FactCount, got.ProjectCount, got.Sources)
+	if got.FactCount != 2 || got.ProjectCount != 2 || got.Sources["tool"] != 0 {
+		t.Errorf("overview = facts %d, projects %d, sources %v; want 2, 2 (team, default), no tool", got.FactCount, got.ProjectCount, got.Sources)
 	}
 	for _, f := range got.Recent {
 		if f.Content == "[share-event] share 1 fact(s) by alice" {
