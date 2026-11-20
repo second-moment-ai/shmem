@@ -204,6 +204,11 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	siblings := newSiblingGroups(cfg, noms)
 	for _, nom := range noms {
 		span, evaluated := spanHash(nom.SourceIDs), nom.SourceIDs
+		// What ships keeps each tool call's output only when the
+		// nomination's rule says so; every mint, check, and share below
+		// goes through this pub.
+		pub := pub
+		pub.CollapseTools = cfg.CollapseTools(nom.Rule, nom.Project)
 		if anyOverlap(nom.SourceIDs, discarded) {
 			continue // the user already said no to this span
 		}
@@ -304,7 +309,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// evaluator said, as if it had no siblings.
 
 		// A span too long to ship raw is trimmed instead.
-		if nom.Form == FormRaw && spanChars(dbPath, nom.SourceIDs) > maxRawChars {
+		if nom.Form == FormRaw && spanChars(pub, dbPath, nom.SourceIDs) > maxRawChars {
 			nom.Form = FormRedact
 		}
 		if nom.Form != FormRaw && it.DistilledID == "" {
@@ -510,6 +515,9 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			continue
 		}
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
+		// The merged span ships under the pending item's rule.
+		pub := pub
+		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
 		if len(merged) == len(it.SourceIDs) && (it.DistilledID != "" || nom.Form == FormRaw) {
 			// Fully contained: nothing new to persist. (A raw item that
 			// a redact or narrate nomination falls inside is minted
@@ -523,7 +531,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// fact. Mint first; commit the span and the new minted id
 		// atomically only on success.
 		newDistilledID, newTitle := it.DistilledID, it.Title
-		if it.DistilledID != "" || nom.Form != FormRaw || spanChars(dbPath, merged) > maxRawChars {
+		if it.DistilledID != "" || nom.Form != FormRaw || spanChars(pub, dbPath, merged) > maxRawChars {
 			mintTarget := it.Target
 			if mintTarget == "" {
 				mintTarget = cfg.DefaultTarget()
@@ -589,7 +597,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 			if i > 0 {
 				b.WriteString("\n\n")
 			}
-			b.WriteString(strings.TrimSpace(f.Content))
+			b.WriteString(strings.TrimSpace(pub.ShipContent(f)))
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
 		// The heading is part of what's redacted; an answer that lost
@@ -631,17 +639,17 @@ func evaluatorNever(cfg RulesConfig, rules []Rule) []Rule {
 	return out
 }
 
-// spanChars is the length of a span's text as it would ship raw. A
-// span that can't be loaded counts as empty: the share itself fails on
-// it later, loudly.
-func spanChars(dbPath string, ids []string) int {
+// spanChars is the length of a span's text as it would ship raw, with
+// tool output left out when pub collapses it. A span that can't be
+// loaded counts as empty: the share itself fails on it later, loudly.
+func spanChars(pub sharing.Publisher, dbPath string, ids []string) int {
 	facts, err := loadFacts(dbPath, ids)
 	if err != nil {
 		return 0
 	}
 	n := 0
 	for _, f := range facts {
-		n += len(f.Content)
+		n += len(pub.ShipContent(f))
 	}
 	return n
 }

@@ -80,6 +80,11 @@ type Publisher struct {
 	// Account is the canonical account identity stamped as the owner of
 	// facts the flow writes. Empty means the account cached by sync.
 	Account string
+	// CollapseTools ships each tool fact as its call alone, its output
+	// left out (see CollapseTool), through the same stand-in a share
+	// filter's redaction uses. Set for a nominated span whose rule
+	// doesn't keep tool output; a fact shared by id ships as written.
+	CollapseTools bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has
@@ -813,7 +818,7 @@ func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []typ
 		if err != nil {
 			return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
 		}
-		filtered, ferr := matcher.Apply(f.Content)
+		filtered, ferr := matcher.Apply(p.ShipContent(f))
 		if ferr != nil {
 			dropped = append(dropped, string(f.ID))
 			continue
@@ -838,7 +843,9 @@ func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) (
 		if err != nil {
 			return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
 		}
-		filtered, ferr := matcher.Apply(f.Content)
+		// Collapse first: the filters judge what would actually ship, so
+		// a drop rule that only matches left-out output doesn't block.
+		filtered, ferr := matcher.Apply(p.ShipContent(f))
 		if ferr != nil {
 			return nil, fmt.Errorf("share blocked by a drop rule (%v) on %s — nothing was shared", ferr, f.ID)
 		}
