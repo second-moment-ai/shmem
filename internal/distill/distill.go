@@ -35,7 +35,7 @@ Agent found the batch size caps each read at 500 rows and raised it in importer.
 User decided to switch the importer to streaming.
 
 Requirements:
-- The first line is what the User asked for or wanted: the request that started this work, from the earliest (user) record that states it. A reader must learn what the person wanted before what the Agent did. Only when no (user) record says what they wanted, start with the Agent's first step; never guess at a request.
+- Open with what the User asked for, so a reader learns what the person wanted before what the Agent did: when a (user) record stating a request comes before the Agent's first step (and, if a focus is given below, the request is about that focus), the first line is that request. Otherwise start with the first step, in order; never guess at a request or move a later User line ahead of earlier steps.
 - Every line starts with "User " or "Agent ", then a verb. No other labels.
 - A User line is one thing the person said: their consecutive records make one line. A User line always starts a new turn and never carries the Agent's work.
 - An Agent turn may take several lines, one per meaningful step (ran, edited, found, proposed, filed). A tool call appears only as the action in a step ("Agent ran make test: 3 failures in internal/qa"), never as its own label or as a quoted dump.
