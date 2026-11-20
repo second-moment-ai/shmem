@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -76,9 +77,12 @@ type SetSharingResult struct {
 // only when the account has none yet. Turning sharing off is always
 // recorded: an opt-out must hold even while the operator has sharing
 // off, or it would lapse when they turn it back on.
-func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, error) {
+// Every change is logged with who made it: the file keeps only the
+// latest setting and the one before.
+func setSharing(scope RequestScope, agent string, enabled, ifUnset bool) (SetSharingResult, error) {
 	root := rootOf(scope)
-	if cur, set := staging.AccountSharing(root); ifUnset && set {
+	cur, set := staging.AccountSharing(root)
+	if ifUnset && set {
 		if cur && staging.SharingDisabled() {
 			return SetSharingResult{}, errServerSharingOff // on for the account, but not here
 		}
@@ -90,7 +94,23 @@ func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, er
 	if err := staging.SetAccountSharing(root, enabled); err != nil {
 		return SetSharingResult{}, err
 	}
+	was := onOff(cur)
+	if !set {
+		was = "unset (default " + was + ")"
+	}
+	via := ""
+	if ifUnset {
+		via = ", carried over (if_unset)"
+	}
+	log.Printf("shmem: sharing for %s set %s (was %s) by agent %q%s", scope.User, onOff(enabled), was, agent, via)
 	return SetSharingResult{Enabled: enabled, Changed: true}, nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // rootOf is the data root of an account's own (unresolved) scope. A

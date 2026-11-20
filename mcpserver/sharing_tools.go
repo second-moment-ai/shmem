@@ -62,7 +62,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			IfUnset bool `json:"if_unset,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
-			res, err := setSharing(scope, input.Enabled, input.IfUnset)
+			res, err := setSharing(scope, callerFromRequest(request).Agent, input.Enabled, input.IfUnset)
 			if err != nil {
 				return nil, nil, err
 			}
