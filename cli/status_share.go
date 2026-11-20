@@ -135,6 +135,10 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		footer += " · last scan " + sum.LastScan.Local().Format("15:04")
 	}
 	fmt.Fprintln(out, footer)
+	if sum.Unreadable > 0 {
+		fmt.Fprintf(out, "Skipped %d facts: the scan model's answer for them could not be read (latest %s).\n",
+			sum.Unreadable, sum.UnreadableAt.Local().Format("Jan 2 15:04"))
+	}
 }
 
 // readersLabel names who can read a space: you first, then everyone

@@ -1,0 +1,80 @@
+package staging
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// answersLLM answers each evaluator call with the next scripted answer
+// (the last one repeating) and records the evaluator prompts.
+type answersLLM struct {
+	answers []string
+	prompts *[]string
+}
+
+func (a answersLLM) GenerateSummary([]string) (string, error)       { return "", nil }
+func (a answersLLM) FindClosest(string, []string) (int, error)      { return 0, nil }
+func (a answersLLM) FindRelevant(string, []string) ([]int, error)   { return nil, nil }
+func (a answersLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
+func (a answersLLM) CanGenerate() bool                              { return true }
+func (a answersLLM) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		return cleanCheck, nil
+	}
+	if !strings.Contains(prompt, "ACTIVITY LOG") {
+		return "TITLE: ignored\n\nAgent wrote the distilled body.", nil
+	}
+	*a.prompts = append(*a.prompts, prompt)
+	i := min(len(*a.prompts), len(a.answers)) - 1
+	return a.answers[i], nil
+}
+
+func TestEvaluateRetriesUnreadableAnswer(t *testing.T) {
+	var prompts []string
+	l := answersLLM{answers: []string{
+		"Sure! Here are the moments I found.",
+		`[{"title": "T", "summary": "s", "rule": "r", "fact_indices": [0]}]`,
+	}, prompts: &prompts}
+	noms, err := Evaluate(l, testFacts(2), []Rule{{Title: "r", Criteria: "c"}}, nil, nil)
+	if err != nil || len(noms) != 1 {
+		t.Fatalf("retry should recover the nomination: %v %v", noms, err)
+	}
+	if len(prompts) != 2 || !strings.Contains(prompts[1], "could not be read") {
+		t.Fatalf("want one retry told what was wrong; prompts: %d", len(prompts))
+	}
+}
+
+// A window whose answer can't be read even on retry is skipped: the
+// cursor moves past it, so the next scan isn't stuck on it, and status
+// can say how many facts were skipped.
+func TestScanSkipsUnreadableWindow(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+
+	var prompts []string
+	res, err := Scan(root, dbPath, answersLLM{answers: []string{"no JSON here"}, prompts: &prompts}, time.Time{}, "", "dan", "test")
+	if err != nil {
+		t.Fatalf("an unreadable window must not fail the scan: %v", err)
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("want the evaluator asked twice, got %d", len(prompts))
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "skipped 3 facts") {
+		t.Fatalf("warnings = %v, want the skipped window named", res.Warnings)
+	}
+	if n, at := Unreadable(root); n != 3 || at.IsZero() {
+		t.Fatalf("Unreadable = %d %v, want 3 with a time", n, at)
+	}
+
+	// The next scan starts past the skipped window, and keeps the record.
+	prompts = nil
+	res, err = Scan(root, dbPath, answersLLM{answers: []string{"[]"}, prompts: &prompts}, time.Time{}, "", "dan", "test")
+	if err != nil || res.Evaluated != 0 || len(prompts) != 0 {
+		t.Fatalf("next scan re-read the skipped window: evaluated %d, %d calls, err %v", res.Evaluated, len(prompts), err)
+	}
+	if n, _ := Unreadable(root); n != 3 {
+		t.Fatalf("a later cursor save dropped the skip record: %d", n)
+	}
+}

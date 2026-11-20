@@ -31,6 +31,10 @@ type Summary struct {
 	Window       string            `json:"window"`
 	AutoProjects map[string]string `json:"auto_projects,omitempty"`
 	LastScan     time.Time         `json:"last_scan,omitempty"`
+	// Unreadable counts facts scans skipped because the model's answer
+	// could not be read; UnreadableAt is the latest skip.
+	Unreadable   int       `json:"unreadable,omitempty"`
+	UnreadableAt time.Time `json:"unreadable_at,omitempty"`
 }
 
 // Space is one target the user shares into.
@@ -97,6 +101,9 @@ type Input struct {
 	Roster   Roster
 	Now      time.Time
 	LastScan time.Time
+	// Unreadable and UnreadableAt are the scans' skip record.
+	Unreadable   int
+	UnreadableAt time.Time
 }
 
 // LoadFor gathers the Input from the workspace pub names and computes the
@@ -120,9 +127,11 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	if err != nil {
 		return Summary{}, err
 	}
+	unreadable, unreadableAt := staging.Unreadable(root)
 	return Compute(Input{
 		Config: cfg, Pending: pending, AutoShared: autoShared, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
 		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root),
+		Unreadable: unreadable, UnreadableAt: unreadableAt,
 	}), nil
 }
 
@@ -246,6 +255,7 @@ func Compute(in Input) Summary {
 	return Summary{
 		Spaces: out, Nominations: in.Pending, AutoShared: auto, Window: formatWindow(cfg.Settings.StatusWindow, window),
 		AutoProjects: autoProjects(cfg), LastScan: in.LastScan,
+		Unreadable: in.Unreadable, UnreadableAt: in.UnreadableAt,
 	}
 }
 

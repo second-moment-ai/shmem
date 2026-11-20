@@ -416,6 +416,11 @@ type refreshState struct {
 	// ReReadAfter resumes rows read for their receipt time past this
 	// rowid, when the last window was cut among them.
 	ReReadAfter int64 `json:"reread_after,omitempty"`
+	// Unreadable counts facts a scan skipped because the model's answer
+	// for their window could not be read; UnreadableAt is the latest.
+	// Every save keeps them (see saveScanState).
+	Unreadable   int       `json:"unreadable,omitempty"`
+	UnreadableAt time.Time `json:"unreadable_at,omitempty"`
 }
 
 func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
@@ -429,9 +434,29 @@ func loadScanState(root string) refreshState {
 }
 
 func saveScanState(root string, st refreshState) error {
+	if st.Unreadable == 0 {
+		// A cursor save carries the skip record forward.
+		prev := loadScanState(root)
+		st.Unreadable, st.UnreadableAt = prev.Unreadable, prev.UnreadableAt
+	}
 	st.LastEval = st.LastEval.UTC()
 	data, _ := json.Marshal(st)
 	return os.WriteFile(statePath(root), data, 0600)
+}
+
+// recordUnreadable adds n facts to the scan's skip record.
+func recordUnreadable(root string, n int) {
+	st := loadScanState(root)
+	st.Unreadable += n
+	st.UnreadableAt = time.Now().UTC()
+	saveScanState(root, st)
+}
+
+// Unreadable reports how many facts scans have skipped because the
+// model's answer could not be read, and when the latest was.
+func Unreadable(root string) (int, time.Time) {
+	st := loadScanState(root)
+	return st.Unreadable, st.UnreadableAt
 }
 
 // Backlog reports whether facts are waiting past the last scan's window.

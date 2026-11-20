@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -195,6 +196,16 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	coverage := coverageTitles(pending, activeShares)
 
 	noms, err := Evaluate(l, facts, rules, evaluatorNever(cfg, rules), coverage)
+	if errors.Is(err, ErrUnreadable) {
+		// Every later scan would read this same window and fail the
+		// same way, so nothing after it would ever be nominated: move
+		// past it, and say so where status shows it.
+		advance()
+		recordUnreadable(root, len(facts))
+		res.Warnings = append(res.Warnings, fmt.Sprintf(
+			"skipped %d facts: the scan model's answer for them could not be read, even on retry", len(facts)))
+		return res, nil
+	}
 	if err != nil {
 		return res, err
 	}

@@ -2,6 +2,7 @@ package staging
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -76,11 +77,16 @@ type Nomination struct {
 	CrossProject bool `json:"-"`
 }
 
+// ErrUnreadable is an evaluation whose answer could not be read, even
+// on retry.
+var ErrUnreadable = errors.New("scan evaluate: unparseable model output")
+
 // Evaluate asks the LLM which moments in facts (chronological) deserve
 // nomination under the given rules, respecting the never rules
 // (skip, or mark for redaction or a narrated record). coverage lists
 // headlines already nominated or shared — the evaluator must not
-// re-nominate them without new information.
+// re-nominate them without new information. An answer that can't be
+// read is asked for once more; a second miss is ErrUnreadable.
 func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []string) ([]Nomination, error) {
 	if len(facts) == 0 {
 		return nil, nil
@@ -116,13 +122,23 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		}
 	}
 
-	out, err := l.Generate(fmt.Sprintf(evaluatePromptTemplate, ruleBlock, neverBlock, coverageBlock, formatNumberedFacts(facts)))
+	prompt := fmt.Sprintf(evaluatePromptTemplate, ruleBlock, neverBlock, coverageBlock, formatNumberedFacts(facts))
+	out, err := l.Generate(prompt)
 	if err != nil {
 		return nil, fmt.Errorf("scan evaluate: %w", err)
 	}
 	noms, err := parseNominations(out)
 	if err != nil {
-		return nil, fmt.Errorf("scan evaluate: unparseable model output: %w", err)
+		// One retry, told what was wrong: an unreadable answer is
+		// usually a one-off (prose around the array, a cut-off reply).
+		out, gerr := l.Generate(prompt + "\nYour previous answer could not be read (" + err.Error() +
+			"). Respond again with ONLY the JSON array, no prose or code fences.\n")
+		if gerr != nil {
+			return nil, fmt.Errorf("scan evaluate: %w", gerr)
+		}
+		if noms, err = parseNominations(out); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrUnreadable, err)
+		}
 	}
 
 	var valid []Nomination
