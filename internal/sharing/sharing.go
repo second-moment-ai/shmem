@@ -901,16 +901,25 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			outgoing = append(outgoing, f)
 			continue
 		}
+		// The stand-in keeps the source's place in its session (time,
+		// session, turn, agent), so a reader sees it where the original
+		// happened, among the span's other facts, not at share time.
 		redacted := types.Fact{
-			ID:         types.NewFactID(),
-			Content:    filtered[i],
-			Source:     f.Source,
-			Timestamp:  time.Now(),
-			CallerUser: p.ActorUser,
-			Metadata:   map[string]string{redactedByKey: "share-filter"},
+			ID:          types.NewFactID(),
+			Content:     filtered[i],
+			Source:      f.Source,
+			Timestamp:   f.Timestamp,
+			CallerUser:  p.ActorUser,
+			CallerAgent: f.CallerAgent,
+			Metadata:    map[string]string{redactedByKey: "share-filter"},
 		}
-		if df := f.Metadata["distilled_from"]; df != "" {
-			redacted.Metadata["distilled_from"] = df
+		if redacted.Timestamp.IsZero() {
+			redacted.Timestamp = time.Now()
+		}
+		for _, k := range []string{"distilled_from", "session_id", "turn_idx"} {
+			if v := f.Metadata[k]; v != "" {
+				redacted.Metadata[k] = v
+			}
 		}
 		if err := p.insertLocal(redacted); err != nil {
 			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)

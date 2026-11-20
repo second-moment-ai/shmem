@@ -48,7 +48,8 @@ func insertToolFact(t *testing.T, p Publisher, content string) types.FactID {
 	defer memDB.Close()
 	id, err := memDB.InsertFact(types.Fact{
 		ID: types.NewFactID(), Content: content, Source: types.SourceTool,
-		Timestamp: time.Now(), CallerUser: "dan",
+		Timestamp: time.Now().Add(-48 * time.Hour), CallerUser: "dan",
+		Metadata: map[string]string{"session_id": "s-1", "turn_idx": "4"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +83,14 @@ func TestShareCollapsesToolOutput(t *testing.T) {
 	if facts[0].Source != types.SourceTool {
 		t.Fatalf("stand-in source = %q, want tool", facts[0].Source)
 	}
+	orig, err := p.LoadFacts([]string{string(tool)})
+	if err != nil || len(orig) != 1 {
+		t.Fatalf("load source: %v", err)
+	}
+	if !facts[0].Timestamp.Equal(orig[0].Timestamp) || facts[0].Metadata["session_id"] != "s-1" || facts[0].Metadata["turn_idx"] != "4" {
+		t.Fatalf("stand-in at %v %v, want the source's time %v, session s-1, turn 4",
+			facts[0].Timestamp, facts[0].Metadata, orig[0].Timestamp)
+	}
 	if res.LedgerEntries[1].Refs["redacted_source"] != string(tool) {
 		t.Fatalf("ledger refs = %v, want redacted_source naming the tool fact", res.LedgerEntries[1].Refs)
 	}
@@ -90,6 +99,27 @@ func TestShareCollapsesToolOutput(t *testing.T) {
 	shipped, _, err := p.PreviewShip(facts, "team-memories")
 	if err != nil || shipped[0].Content != facts[0].Content {
 		t.Fatalf("preview = %v %v", shipped, err)
+	}
+}
+
+func TestShipContentCollapsesOnlyToolCalls(t *testing.T) {
+	p := Publisher{CollapseTools: true}
+	for _, tc := range []struct {
+		name     string
+		f        types.Fact
+		collapse bool
+	}{
+		{"hook call", types.Fact{Source: types.SourceTool, Content: "[Bash] ls\na\nb"}, true},
+		{"mcp call", types.Fact{Source: types.SourceTool, Content: "[mcp__srv__get] {\"id\": 1}\n{}"}, true},
+		{"imported paragraph", types.Fact{Source: types.SourceTool, Content: "[notes] A paragraph from a file.\nMore.",
+			Metadata: map[string]string{"source_file": "/home/user/notes.md"}}, false},
+		{"tool result, no call", types.Fact{Source: types.SourceTool, Content: "No results.\n/home/user/x"}, false},
+		{"agent prose", types.Fact{Source: types.SourceLLM, Content: "[Bash] is the tool I ran.\nIt passed."}, false},
+	} {
+		got := p.ShipContent(tc.f)
+		if collapsed := got != tc.f.Content; collapsed != tc.collapse {
+			t.Errorf("%s: ShipContent = %q, collapse %v, want %v", tc.name, got, collapsed, tc.collapse)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package sharing
 
 import (
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -40,11 +41,25 @@ func CollapseTool(content string) string {
 	return call + "\n" + ToolOutputOmitted
 }
 
+// toolCallRe matches a captured tool call's first line: the tool's
+// name in brackets ("[Bash]", "[mcp__server__tool]"), then its input.
+var toolCallRe = regexp.MustCompile(`^\[[^\]\s]+\]( |$)`)
+
+// isToolCall reports whether f is a captured tool call. Not every tool
+// fact is one: an imported file's paragraphs and a gateway's tool
+// results are stored as tool facts too, and are shipped whole.
+func isToolCall(f types.Fact) bool {
+	if f.Source != types.SourceTool || f.Metadata["source_file"] != "" {
+		return false
+	}
+	return toolCallRe.MatchString(strings.TrimSpace(f.Content))
+}
+
 // ShipContent is f's content as a share by p would ship it, before the
-// share filters run: a tool fact collapsed when p.CollapseTools is set,
+// share filters run: a tool call collapsed when p.CollapseTools is set,
 // otherwise the content as stored.
 func (p Publisher) ShipContent(f types.Fact) string {
-	if p.CollapseTools && f.Source == types.SourceTool {
+	if p.CollapseTools && isToolCall(f) {
 		return CollapseTool(f.Content)
 	}
 	return f.Content

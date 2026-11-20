@@ -47,8 +47,8 @@ func isOwnActivity(f types.Fact, selfUser string) bool {
 	if f.Metadata["kind"] == "share-event" {
 		return false
 	}
-	if f.Metadata["distilled_from"] != "" {
-		return false // pipeline outputs, not session activity
+	if f.Metadata["distilled_from"] != "" || f.Metadata["redacted_by"] != "" {
+		return false // pipeline outputs (and share stand-ins), not session activity
 	}
 	if f.Metadata["via"] != "" {
 		// Replicated bytes (sweep/pull/wire) are never this user's
