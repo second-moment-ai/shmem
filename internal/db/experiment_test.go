@@ -169,3 +169,19 @@ func TestRecallExperimentScoring(t *testing.T) {
 		t.Fatalf("rrf capped: combination %q recency %v", tr.Combination, tr.Recency != nil)
 	}
 }
+
+func TestRecallExperimentTemporalOverride(t *testing.T) {
+	q := "what did I fix yesterday"
+	if got := (*RecallExperiment)(nil).temporalHint(q); got != "yesterday" {
+		t.Fatalf("nil experiment: hint %q, want the regex's", got)
+	}
+	if got := (&RecallExperiment{NoRecency: true}).temporalHint(q); got != "yesterday" {
+		t.Fatalf("no override: hint %q", got)
+	}
+	if got := (&RecallExperiment{TemporalOverride: true}).temporalHint(q); got != "" {
+		t.Fatalf("override off: hint %q", got)
+	}
+	if got := (&RecallExperiment{TemporalOverride: true, TemporalHint: "embed:temporal"}).temporalHint("what is my cat called"); got != "embed:temporal" {
+		t.Fatalf("override on: hint %q", got)
+	}
+}

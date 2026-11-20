@@ -26,6 +26,12 @@ type AskTrace struct {
 	Now          time.Time     `json:"now"`
 	QuestionType QuestionType  `json:"question_type"`
 	Classify     ClassifyTrace `json:"classify"`
+	// Classifier and EmbedClassify are set only under the embedding router
+	// (Experiment.Classifier "embed"): Classifier is "embed", or
+	// "embed-fallback-regex" when the model could not be loaded, and
+	// EmbedClassify the router's decision (nil on the fallback).
+	Classifier    string              `json:"classifier,omitempty"`
+	EmbedClassify *EmbedClassifyTrace `json:"embed_classify,omitempty"`
 
 	// Budget routing: the caller's maxFacts and whether they chose it, the
 	// raw SHMEM_QA_MAX_FACTS value if set, the budget used, and which of

@@ -5,8 +5,9 @@ package benchmarks
 // TestBEAM with BEAM_ARM=ask): the retrieval arm, a question-id filter,
 // turn-keyed fact ids, and a token meter.
 //
-//	SHMEM_TEST_RETRIEVAL_ARM  baseline (default), narrow, narrow+session or
-//	                          regex-remove:
+//	SHMEM_TEST_RETRIEVAL_ARM  baseline (default), narrow, narrow+session,
+//	                          regex-remove, embed-router and the others
+//	                          retrievalArmExperiment lists:
 //	                          the qa.Experiment every Ask call gets (see
 //	                          retrievalArmExperiment). baseline is a nil
 //	                          Experiment, production retrieval exactly.
@@ -62,6 +63,9 @@ const (
 //	regex-remove    the reduced question-reading pattern lists
 //	                (RegexSet "reduced"): the classifier and the temporal
 //	                hint without the patterns judged too rigid or too loose.
+//	embed-router    the embedding question router in place of the regex
+//	                classifier (qa.Experiment.Classifier "embed"); it also
+//	                sets Recall's temporal hint.
 func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 	switch name {
 	case "", "baseline":
@@ -91,8 +95,10 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		// Reduced lists for retrieval only; the reader prompt and the
 		// answer extraction keep the production question type.
 		return &qa.Experiment{RegexSet: "reduced", KeepPrompts: true}, nil
+	case "embed-router":
+		return &qa.Experiment{Classifier: "embed"}, nil
 	}
-	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal or model-prompt", retrievalArmEnv, name)
+	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal, no-does-say, model-prompt or embed-router", retrievalArmEnv, name)
 }
 
 // retrievalArm reads the arm from the environment. The older
@@ -144,6 +150,9 @@ type askRun struct {
 	Budget       int
 	TimeFiltered bool
 	Arm          string
+	// Classifier names what chose Res.QuestionType: "regex", or under the
+	// embed-router arm "embed" ("embed-fallback-regex" without the model).
+	Classifier string
 }
 
 // promptRecorder passes calls through to the reader and keeps the last
@@ -199,14 +208,18 @@ func askProduction(memDB *db.MemoryDB, reader llm.LLM, question string, now time
 	tr := &qa.AskTrace{}
 	res, askErr := p.Ask(question, 0, nil, qa.AskOptions{Now: now, SkipTrimWarning: true, Trace: tr, Experiment: exp})
 	out := askRun{
-		Res:    res,
-		Answer: stripAskNotes(res.Answer, res),
-		Raw:    stripAskNotes(res.RawResponse, res),
-		Prompt: rec.prompt,
-		Budget: tr.ResolvedBudget,
-		Arm:    name,
+		Res:        res,
+		Answer:     stripAskNotes(res.Answer, res),
+		Raw:        stripAskNotes(res.RawResponse, res),
+		Prompt:     rec.prompt,
+		Budget:     tr.ResolvedBudget,
+		Arm:        name,
+		Classifier: "regex",
 		TimeFiltered: len(tr.Recalls) > 0 && tr.Recalls[0].Label == "windowed" &&
 			tr.FallbackReason == "",
+	}
+	if tr.Classifier != "" {
+		out.Classifier = tr.Classifier
 	}
 	return out, askErr
 }
@@ -431,6 +444,7 @@ func TestRetrievalArmExperiment(t *testing.T) {
 		{"narrow", &qa.Experiment{TimeFilter: "narrow"}},
 		{"narrow+session", &qa.Experiment{TimeFilter: "narrow", Neighbours: "session", NeighbourTop: 10, NeighbourSpan: 1}},
 		{"regex-remove", &qa.Experiment{RegexSet: "reduced"}},
+		{"embed-router", &qa.Experiment{Classifier: "embed"}},
 	} {
 		got, err := retrievalArmExperiment(c.name)
 		if err != nil {
@@ -500,7 +514,7 @@ func TestE2EAskMatchesReplay(t *testing.T) {
 		t.Skip("set SHMEM_TEST_E2E_CHECK=1 to compare the ask harnesses' retrieval with the replay's")
 	}
 	ids := loadQuestionIDs(t)
-	arms := []string{"baseline", "narrow", "narrow+session", "regex-remove"}
+	arms := []string{"baseline", "narrow", "narrow+session", "regex-remove", "embed-router"}
 	pick := func() func(string) bool {
 		n := 0
 		return func(id string) bool {
@@ -532,6 +546,9 @@ func TestE2EAskMatchesReplay(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s %s %s: replay ask: %v", bench, id, arm, err)
 				continue
+			}
+			if a.Res.QuestionType != want.QuestionType {
+				t.Errorf("%s %s %s: harness typed %s, replay %s", bench, id, arm, a.Res.QuestionType, want.QuestionType)
 			}
 			if strings.Join(a.Res.FactIDs, ",") != strings.Join(want.FactIDs, ",") {
 				t.Errorf("%s %s %s: harness and replay retrieved different facts (%d vs %d)",
@@ -645,6 +662,6 @@ func TestE2EAskMatchesReplay(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no question checked; set LONGMEMEVAL_PATH, LOCOMO_PATH or BEAM_PATH")
 	}
-	t.Logf("checked %d questions x %d arms; retrieval differs from baseline: narrow %d, narrow+session %d, regex-remove %d",
-		checked, len(arms), differs["narrow"], differs["narrow+session"], differs["regex-remove"])
+	t.Logf("checked %d questions x %d arms; retrieval differs from baseline: narrow %d, narrow+session %d, regex-remove %d, embed-router %d",
+		checked, len(arms), differs["narrow"], differs["narrow+session"], differs["regex-remove"], differs["embed-router"])
 }

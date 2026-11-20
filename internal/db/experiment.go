@@ -61,6 +61,22 @@ type RecallExperiment struct {
 	//	           (yesterday, last week/month/year/weekday, a bare
 	//	           before/after/since, a bare ago).
 	RegexSet string `json:"regex_set,omitempty"`
+
+	// TemporalOverride replaces the temporal hint Recall reads from the
+	// query (classifyTemporalRegex: it turns on the recency candidates and
+	// temporal expansion) with TemporalHint, "" meaning not temporal. The
+	// caller's own question classifier sets it (qa's embedding router).
+	TemporalOverride bool   `json:"temporal_override,omitempty"`
+	TemporalHint     string `json:"temporal_hint,omitempty"`
+}
+
+// temporalHint is Recall's temporal hint for query: the override when x
+// sets one, else classifyTemporalRegexWith over x's temporalPatterns.
+func (x *RecallExperiment) temporalHint(query string) string {
+	if x != nil && x.TemporalOverride {
+		return x.TemporalHint
+	}
+	return classifyTemporalRegexWith(x.temporalPatterns(), query)
 }
 
 // temporalPatterns returns the temporal-hint pattern list for x. A nil x is
