@@ -3,17 +3,19 @@
 A test set for question routers. Every LongMemEval, LoCoMo and BEAM question
 carries the type today's regex classifier gives it (`qa.DefaultRouter`), and
 a stratified sample of 600 (200 per benchmark) carries hand labels: which of
-eight question templates it matches, and the time window it states. These
+eight question templates it matches, the time window it states, and whether
+it holds several questions (`compound`). These
 are test items only; none of them may be used as a router exemplar.
 
 ## Files
 
 | file | what it holds |
 |---|---|
-| `questions.jsonl` | one record per question: `id`, `benchmark`, `category` (the benchmark's own), `regex_type`, `sampled`, `dup_of` (when the text repeats an earlier question of the same benchmark); sampled records add `templates` and `time_window` |
-| `labels.jsonl` | the hand labels for the 600, by id (the source `questions.jsonl` merges in) |
-| `labels_relabel60.jsonl` | the second, blind labelling of 60 of them, for the self-agreement check |
-| `GUIDELINE.md` | the template definitions and tie rules the labels follow |
+| `questions.jsonl` | one record per question: `id`, `benchmark`, `category` (the benchmark's own), `regex_type`, `sampled`, `dup_of` (when the text repeats an earlier question of the same benchmark); sampled records add `templates`, `time_window` and `compound` |
+| `labels.jsonl` | the hand labels for the 600 under `GUIDELINE.md` (v1), by id (the source `questions.jsonl` merges in) |
+| `labels_v1_relabel60.jsonl` | the second, blind labelling of 60 of them under v1, for the self-agreement check |
+| `GUIDELINE.md` | the template definitions and tie rules the labels follow (v1) |
+| `labels_v0.jsonl`, `labels_v0_relabel60.jsonl`, `GUIDELINE_v0.md` | the first labels, their blind second pass, and the guideline they followed (v0, superseded); kept for diffing |
 | `../router_labels_test.go` | computes `regex_type`, draws the sample, merges the labels |
 
 Question text is not committed. The datasets are fetched by
@@ -81,66 +83,88 @@ Regex type, all questions and sample:
 | knowledge-update | 13 | 13 | 10 | 10 | 26 | 20 |
 | self | 0 | 0 | 0 | 0 | 0 | 0 |
 
-Templates in the sample (a question can have several):
+## Labels, v1
 
-| template | LME | LoCoMo | BEAM | all 600 |
-|---|---:|---:|---:|---:|
-| recent_activity | 0 | 0 | 1 | 1 |
-| keyword_lookup | 0 | 0 | 0 | 0 |
-| prior_decision | 1 | 3 | 6 | 10 |
-| procedure | 5 | 0 | 25 | 30 |
-| locate_artefact | 0 | 0 | 0 | 0 |
-| status_latest_wins | 39 | 24 | 31 | 94 |
-| by_person | 176 | 199 | 171 | 546 |
-| exact_identifier | 0 | 0 | 2 | 2 |
-| no template | 22 | 1 | 10 | 33 |
+The labels were made again under guideline v1, the current template rules.
+The v0 labels are kept. Main changes: multi-label is liberal (every template
+whose plan would help); `keyword-lookup` is the plan for a topical question
+that no intent template covers, not only a bare keyword string;
+`recent-activity` covers activity in a stated or recent window even with a
+topic; `prior-decision` covers plans, settings and findings; `time_window` is
+`{phrase, explicit}` and vague words such as "recently" and, for a present
+state, "currently" are windows. `GUIDELINE.md` lists every change.
 
-33 of 600 (5.5%) match no template. 463 (77%) match none or only
-`by_person`, because both LongMemEval and BEAM are written in the first
-person and every LoCoMo question names a speaker. 137 (23%) match a
-template other than `by_person`: 45 in LongMemEval, 27 in LoCoMo, 65 in
-BEAM. `keyword_lookup` and `locate_artefact` never occur, and
-`recent_activity` and `exact_identifier` almost never: the benchmarks do
-not test those uses. A stated time window appears in 76 questions (31
-LongMemEval, 35 LoCoMo, 10 BEAM).
+Benchmark questions have no asking time in these labels, so `time_window`
+carries no `start`/`end`. LongMemEval gives each question a `question_date`
+and BEAM messages carry time anchors, so they could be computed; LoCoMo gives
+session dates only.
 
-Regex type against template, sample (rows are regex types, cells count
+Templates in the sample, v0 against v1 (a question can have several):
+
+| template | LME v0 | LME v1 | LoCoMo v0 | LoCoMo v1 | BEAM v0 | BEAM v1 | all v0 | all v1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `recent-activity` | 0 | 28 | 0 | 27 | 1 | 9 | 1 | 64 |
+| `keyword-lookup` | 0 | 22 | 0 | 1 | 0 | 3 | 0 | 26 |
+| `prior-decision` | 1 | 1 | 3 | 9 | 6 | 12 | 10 | 22 |
+| `procedure` | 5 | 5 | 0 | 0 | 25 | 25 | 30 | 30 |
+| `locate` | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 |
+| `status-latest` | 39 | 39 | 24 | 24 | 31 | 31 | 94 | 94 |
+| `by-person` | 176 | 176 | 199 | 199 | 171 | 171 | 546 | 546 |
+| `exact-identifier` | 0 | 0 | 0 | 0 | 2 | 2 | 2 | 2 |
+| no template | 22 | 0 | 1 | 0 | 10 | 6 | 33 | 6 |
+
+Under v1, 6 of 600 match no template (questions memory cannot answer, or
+broad summaries). 369 (62%) match only `by-person`, because LongMemEval and
+BEAM are written in the first person and every LoCoMo question names a
+speaker. 231 match a template other than `by-person`: 94 LongMemEval, 60
+LoCoMo, 77 BEAM. `keyword-lookup` is rare (26) because `by-person` is on
+nearly every question and, as in the source labels, `keyword-lookup` is left
+off when an intent template is present; this rule is the least stable one
+(see self-agreement). `locate` and `exact-identifier` remain almost absent.
+A time window appears in 115 questions (67 explicit), 7 are compound, and
+the median question carries one template.
+
+Regex type against template, sample, v1 (rows are regex types, cells count
 questions with that template):
 
 | regex_type (n) | recent | keyword | decision | procedure | locate | status | person | identifier | none |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| default (259) | 1 | 0 | 6 | 9 | 0 | 20 | 223 | 2 | 23 |
-| temporal (115) | 0 | 0 | 1 | 2 | 0 | 16 | 109 | 0 | 4 |
-| aggregative (106) | 0 | 0 | 1 | 2 | 0 | 22 | 99 | 0 | 6 |
-| preference (77) | 0 | 0 | 0 | 17 | 0 | 0 | 76 | 0 | 0 |
-| knowledge-update (43) | 0 | 0 | 2 | 0 | 0 | 36 | 39 | 0 | 0 |
+| default (259) | 37 | 19 | 14 | 9 | 1 | 20 | 223 | 1 | 3 |
+| temporal (115) | 5 | 3 | 3 | 2 | 0 | 16 | 109 | 0 | 1 |
+| aggregative (106) | 18 | 4 | 2 | 2 | 0 | 22 | 99 | 0 | 2 |
+| preference (77) | 3 | 0 | 1 | 17 | 0 | 0 | 76 | 1 | 0 |
+| knowledge-update (43) | 1 | 0 | 2 | 0 | 0 | 36 | 39 | 0 | 0 |
 
-`status_latest_wins` is spread over every regex type: 36 of its 94 are
-regex knowledge-update, and 58 are typed default, temporal or aggregative.
-Seven knowledge-update questions are not `status_latest_wins` (they ask
-for a past value, such as "before I changed it").
+`status-latest` is spread over every regex type: 36 of its 94 are regex
+knowledge-update. `recent-activity` is mostly typed default or aggregative,
+not temporal: the regex temporal type catches questions that ask *for* a
+time, which v1 does not count as a window.
 
-## Self-agreement
+## Self-agreement, v1
 
-60 of the 600 (drawn with Python `random.Random(60)`) were labelled a second
-time from the question text alone, without the first labels in view. The
-same labeller did both passes in one session, so this measures consistency
-with the guideline, not agreement between people.
+The same 60 questions as the v0 check were labelled a second time from the
+question text and `GUIDELINE.md` alone, by a fresh agent session of the same
+model with no view of the first labels. Both passes are one model's reading,
+so this measures how well the guideline pins the labels down, not agreement
+between people.
 
 | template | agreement | first pass positive | second pass positive |
 |---|---:|---:|---:|
-| recent_activity | 60/60 | 0 | 0 |
-| keyword_lookup | 60/60 | 0 | 0 |
-| prior_decision | 60/60 | 0 | 0 |
-| procedure | 60/60 | 2 | 2 |
-| locate_artefact | 60/60 | 0 | 0 |
-| status_latest_wins | 58/60 | 10 | 12 |
-| by_person | 60/60 | 59 | 59 |
-| exact_identifier | 60/60 | 0 | 0 |
+| `recent-activity` | 57/60 | 8 | 5 |
+| `keyword-lookup` | 15/60 | 1 | 46 |
+| `prior-decision` | 57/60 | 2 | 5 |
+| `procedure` | 59/60 | 2 | 3 |
+| `locate` | 60/60 | 0 | 0 |
+| `status-latest` | 58/60 | 10 | 12 |
+| `by-person` | 58/60 | 59 | 57 |
+| `exact-identifier` | 60/60 | 0 | 0 |
 
-The template set matched exactly on 58 of 60, and the time window on 60 of
-60. Both disagreements are `status_latest_wins` on present-tense questions
-about a changeable state that the first pass left unmarked:
-`locomo:conv-42:q130` and `beam:500K:18:q12`. The first labels are kept.
-Templates with few or no positives in the 60 have high agreement by
-construction; it says nothing about how reliably they would be spotted.
+The template set matched exactly on 12 of 60; the time window's presence on
+55 of 60, and `compound` on 60 of 60. Nearly all the disagreement is
+`keyword-lookup`: the second pass added it to topical questions that carry
+`by-person`, reading the tie rule as "a person filter alone would miss the
+topic", where the first pass left it off. Leaving `keyword-lookup` aside, the
+sets matched on 49 of 60. The first labels are kept. Until the rule for
+`keyword-lookup` next to `by-person` is settled, results on that template
+should be read as resting on one choice. Templates with few or no positives
+in the 60 agree by construction.

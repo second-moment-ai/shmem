@@ -38,10 +38,26 @@ const (
 	routerLabelsRareFloor = 20
 )
 
-// routerLabelTemplates are the template names a label may use.
+// routerLabelTemplates are the template names a label may use
+// (router_labels/GUIDELINE.md).
 var routerLabelTemplates = []string{
+	"recent-activity", "keyword-lookup", "prior-decision", "procedure",
+	"locate", "status-latest", "by-person", "exact-identifier",
+}
+
+// routerLabelTemplatesV0 are the names under the superseded guideline
+// (router_labels/GUIDELINE_v0.md), which labels_v0.jsonl uses.
+var routerLabelTemplatesV0 = []string{
 	"recent_activity", "keyword_lookup", "prior_decision", "procedure",
 	"locate_artefact", "status_latest_wins", "by_person", "exact_identifier",
+}
+
+// routerTimeWindow is a time span the question states: the phrase as
+// written, and whether it is explicit (a number and unit, a named calendar
+// span, or a date) rather than vague.
+type routerTimeWindow struct {
+	Phrase   string `json:"phrase"`
+	Explicit bool   `json:"explicit"`
 }
 
 // routerLabelRareTypes are the regex types the sample over-represents, in
@@ -58,7 +74,8 @@ type routerLabelItem struct {
 	Templates []string `json:"templates,omitempty"`
 	// TimeWindow is a pointer so a sampled question with no stated window
 	// records null rather than omitting the field.
-	TimeWindow *string `json:"time_window,omitempty"`
+	TimeWindow *routerTimeWindow `json:"time_window,omitempty"`
+	Compound   bool              `json:"compound,omitempty"`
 
 	text  string
 	order int
@@ -75,22 +92,26 @@ func (it routerLabelItem) MarshalJSON() ([]byte, error) {
 		tpl = []string{}
 	}
 	return json.Marshal(struct {
-		ID         string   `json:"id"`
-		Benchmark  string   `json:"benchmark"`
-		Category   string   `json:"category"`
-		RegexType  string   `json:"regex_type"`
-		DupOf      string   `json:"dup_of,omitempty"`
-		Sampled    bool     `json:"sampled"`
-		Templates  []string `json:"templates"`
-		TimeWindow *string  `json:"time_window"`
-	}{it.ID, it.Benchmark, it.Category, it.RegexType, it.DupOf, true, tpl, it.TimeWindow})
+		ID         string            `json:"id"`
+		Benchmark  string            `json:"benchmark"`
+		Category   string            `json:"category"`
+		RegexType  string            `json:"regex_type"`
+		DupOf      string            `json:"dup_of,omitempty"`
+		Sampled    bool              `json:"sampled"`
+		Templates  []string          `json:"templates"`
+		TimeWindow *routerTimeWindow `json:"time_window"`
+		Compound   bool              `json:"compound"`
+	}{it.ID, it.Benchmark, it.Category, it.RegexType, it.DupOf, true, tpl, it.TimeWindow, it.Compound})
 }
 
-// routerLabel is one hand label in router_labels/labels.jsonl.
+// routerLabel is one hand label in router_labels/labels.jsonl. The v0
+// files carry the time window as a bare phrase and no compound flag; they
+// are read with templates only.
 type routerLabel struct {
-	ID         string   `json:"id"`
-	Templates  []string `json:"templates"`
-	TimeWindow *string  `json:"time_window"`
+	ID         string            `json:"id"`
+	Templates  []string          `json:"templates"`
+	TimeWindow *routerTimeWindow `json:"time_window"`
+	Compound   bool              `json:"compound"`
 }
 
 func routerLabelsDataDir() string {
@@ -292,7 +313,9 @@ func drawRouterLabelSample(items []*routerLabelItem, benchIdx uint64) map[string
 	return picked
 }
 
-func readRouterLabels(t *testing.T, path string) map[string]routerLabel {
+// readRouterLabels reads a labels file whose templates must come from names.
+// A v0 file is read for its ids and templates only.
+func readRouterLabels(t *testing.T, path string, names []string, v0 bool) map[string]routerLabel {
 	t.Helper()
 	out := map[string]routerLabel{}
 	f, err := os.Open(path)
@@ -304,7 +327,7 @@ func readRouterLabels(t *testing.T, path string) map[string]routerLabel {
 	}
 	defer f.Close()
 	valid := map[string]bool{}
-	for _, n := range routerLabelTemplates {
+	for _, n := range names {
 		valid[n] = true
 	}
 	sc := bufio.NewScanner(f)
@@ -313,7 +336,16 @@ func readRouterLabels(t *testing.T, path string) map[string]routerLabel {
 			continue
 		}
 		var l routerLabel
-		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
+		if v0 {
+			var raw struct {
+				ID        string   `json:"id"`
+				Templates []string `json:"templates"`
+			}
+			if err := json.Unmarshal(sc.Bytes(), &raw); err != nil {
+				t.Fatalf("%s:%d: %v", path, line, err)
+			}
+			l = routerLabel{ID: raw.ID, Templates: raw.Templates}
+		} else if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
 			t.Fatalf("%s:%d: %v", path, line, err)
 		}
 		for _, tp := range l.Templates {
@@ -341,7 +373,16 @@ func TestRouterLabels(t *testing.T) {
 	for i := range items {
 		byBench[items[i].Benchmark] = append(byBench[items[i].Benchmark], &items[i])
 	}
-	labels := readRouterLabels(t, filepath.Join(routerLabelsDir, "labels.jsonl"))
+	labels := readRouterLabels(t, filepath.Join(routerLabelsDir, "labels.jsonl"), routerLabelTemplates, false)
+	v0 := readRouterLabels(t, filepath.Join(routerLabelsDir, "labels_v0.jsonl"), routerLabelTemplatesV0, true)
+	if len(v0) > 0 && len(v0) != len(labels) {
+		t.Errorf("labels_v0.jsonl has %d labels, labels.jsonl %d", len(v0), len(labels))
+	}
+	for id := range v0 {
+		if _, ok := labels[id]; !ok {
+			t.Errorf("%s is in labels_v0.jsonl but not labels.jsonl", id)
+		}
+	}
 	for bi, bench := range []string{"longmemeval", "locomo", "beam"} {
 		drawn := drawRouterLabelSample(byBench[bench], uint64(bi))
 		for _, it := range byBench[bench] {
@@ -366,6 +407,7 @@ func TestRouterLabels(t *testing.T) {
 		}
 		it.Templates = l.Templates
 		it.TimeWindow = l.TimeWindow
+		it.Compound = l.Compound
 	}
 	if len(labels) > 0 && len(labels) != len(sampled) {
 		t.Errorf("%d labels for %d sampled questions", len(labels), len(sampled))
@@ -403,13 +445,14 @@ func TestRouterLabels(t *testing.T) {
 				continue
 			}
 			b, _ := json.Marshal(struct {
-				ID         string   `json:"id"`
-				Category   string   `json:"category"`
-				RegexType  string   `json:"regex_type"`
-				Question   string   `json:"question"`
-				Templates  []string `json:"templates,omitempty"`
-				TimeWindow *string  `json:"time_window,omitempty"`
-			}{it.ID, it.Category, it.RegexType, it.text, it.Templates, it.TimeWindow})
+				ID         string            `json:"id"`
+				Category   string            `json:"category"`
+				RegexType  string            `json:"regex_type"`
+				Question   string            `json:"question"`
+				Templates  []string          `json:"templates"`
+				TimeWindow *routerTimeWindow `json:"time_window"`
+				Compound   bool              `json:"compound"`
+			}{it.ID, it.Category, it.RegexType, it.text, it.Templates, it.TimeWindow, it.Compound})
 			tb.Write(b)
 			tb.WriteByte('\n')
 		}

@@ -1,0 +1,60 @@
+{"id": "longmemeval:d01c6aa8", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:3a704032", "templates": ["by-person", "keyword-lookup", "recent-activity"], "time_window": {"phrase": "in the last month", "explicit": true}, "compound": false}
+{"id": "longmemeval:gpt4_2f8be40d", "templates": ["by-person", "keyword-lookup", "recent-activity"], "time_window": {"phrase": "in this year", "explicit": true}, "compound": false}
+{"id": "longmemeval:9d25d4e0", "templates": ["by-person", "keyword-lookup", "recent-activity"], "time_window": {"phrase": "in the last two months", "explicit": true}, "compound": false}
+{"id": "longmemeval:1a8a66a6", "templates": ["by-person", "status-latest"], "time_window": {"phrase": "currently", "explicit": false}, "compound": false}
+{"id": "longmemeval:184da446", "templates": ["by-person", "status-latest"], "time_window": {"phrase": "so far", "explicit": false}, "compound": false}
+{"id": "longmemeval:f9e8c073", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:69fee5aa", "templates": ["by-person", "status-latest"], "time_window": null, "compound": false}
+{"id": "longmemeval:32260d93", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:1a1907b4", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:75f70248", "templates": ["by-person", "keyword-lookup"], "time_window": {"phrase": "lately", "explicit": false}, "compound": false}
+{"id": "longmemeval:d6233ab6", "templates": ["by-person", "keyword-lookup"], "time_window": {"phrase": "lately", "explicit": false}, "compound": false}
+{"id": "longmemeval:07b6f563", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:8464fc84", "templates": ["keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:6f9b354f", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:75499fd8", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:25e5aa4f", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:gpt4_f49edff3", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:0bc8ad92", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:gpt4_18c2b244", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:gpt4_98f46fc6", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:f35224e0", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "longmemeval:bc149d6b", "templates": ["by-person", "keyword-lookup", "recent-activity"], "time_window": {"phrase": "in the past two months", "explicit": true}, "compound": false}
+{"id": "locomo:conv-26:q4", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-26:q71", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-30:q18", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-30:q53", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-30:q99", "templates": ["by-person", "status-latest"], "time_window": {"phrase": "currently", "explicit": false}, "compound": false}
+{"id": "locomo:conv-41:q132", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-41:q149", "templates": ["by-person", "status-latest"], "time_window": {"phrase": "in August 2023", "explicit": true}, "compound": false}
+{"id": "locomo:conv-42:q62", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-42:q130", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-42:q249", "templates": ["by-person", "status-latest"], "time_window": {"phrase": "on November 7, 2022", "explicit": true}, "compound": false}
+{"id": "locomo:conv-43:q134", "templates": ["by-person", "keyword-lookup"], "time_window": {"phrase": "on November 11, 2023", "explicit": true}, "compound": false}
+{"id": "locomo:conv-44:q46", "templates": ["by-person", "status-latest"], "time_window": {"phrase": "as of September 2023", "explicit": true}, "compound": false}
+{"id": "locomo:conv-47:q20", "templates": ["by-person", "keyword-lookup", "status-latest"], "time_window": {"phrase": "till date", "explicit": false}, "compound": false}
+{"id": "locomo:conv-47:q96", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-47:q105", "templates": ["by-person", "prior-decision"], "time_window": null, "compound": false}
+{"id": "locomo:conv-47:q169", "templates": ["by-person", "prior-decision"], "time_window": null, "compound": false}
+{"id": "locomo:conv-48:q39", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-48:q165", "templates": ["by-person", "keyword-lookup", "recent-activity"], "time_window": {"phrase": "on 30 August, 2023", "explicit": true}, "compound": false}
+{"id": "locomo:conv-50:q29", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-50:q77", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "locomo:conv-50:q190", "templates": ["by-person", "keyword-lookup"], "time_window": {"phrase": "last year", "explicit": true}, "compound": false}
+{"id": "locomo:conv-50:q191", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "beam:100K:12:q7", "templates": ["procedure"], "time_window": null, "compound": false}
+{"id": "beam:500K:10:q0", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "beam:500K:18:q12", "templates": ["by-person", "prior-decision", "status-latest"], "time_window": null, "compound": false}
+{"id": "beam:500K:21:q11", "templates": ["by-person", "status-latest"], "time_window": null, "compound": false}
+{"id": "beam:500K:23:q11", "templates": ["by-person", "status-latest"], "time_window": null, "compound": false}
+{"id": "beam:500K:28:q14", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "beam:1M:4:q18", "templates": ["by-person", "keyword-lookup", "prior-decision"], "time_window": null, "compound": false}
+{"id": "beam:1M:17:q4", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "beam:1M:21:q19", "templates": ["by-person", "keyword-lookup", "prior-decision"], "time_window": null, "compound": false}
+{"id": "beam:1M:22:q9", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
+{"id": "beam:1M:22:q17", "templates": ["by-person", "keyword-lookup", "procedure"], "time_window": null, "compound": false}
+{"id": "beam:1M:23:q12", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": true}
+{"id": "beam:1M:25:q14", "templates": ["procedure"], "time_window": null, "compound": false}
+{"id": "beam:1M:32:q6", "templates": ["by-person", "keyword-lookup", "status-latest"], "time_window": null, "compound": false}
+{"id": "beam:1M:33:q6", "templates": ["by-person", "keyword-lookup"], "time_window": null, "compound": false}
