@@ -49,7 +49,8 @@ that works:
 3. **Narrated**: when too little would be left, one new fact recording
    what happened as one line per step in reported speech, labeled
    `User` or `Agent` (`User asked…`, `Agent ran…`, `User decided…`),
-   with the protected content left out. Tool calls appear only as the
+   with the protected content left out. It opens with what the person
+   asked for, when the span records it. Tool calls appear only as the
    action in an Agent step; routine reads and listings are left out.
 
 A moment that matches rules aimed at different targets is nominated
