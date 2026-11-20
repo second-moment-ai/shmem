@@ -1,0 +1,222 @@
+package qa
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/warn"
+)
+
+// A Router reads a question and decides how Ask handles it: the
+// QuestionTarget. Every stage of Ask that depends on what kind of question
+// it is reads the target, never the question type directly, so a router can
+// change one stage without the others.
+type Router interface {
+	Route(question string) QuestionTarget
+}
+
+// ExtractRule is how Ask post-processes the reader's reply into
+// Result.Answer.
+type ExtractRule string
+
+const (
+	// ExtractByType is ExtractAnswer under QuestionTarget.ExtractType.
+	ExtractByType ExtractRule = "by-type"
+	// ExtractWhole is the whole reply, trimmed of surrounding space.
+	ExtractWhole ExtractRule = "whole"
+)
+
+// QuestionTarget is a router's decision for one question, one field per
+// stage of Ask that reads it:
+//
+//   - RetrievalType sets the fact budget (routeMaxFacts), the tool-output
+//     demotion (buildDownweight), and Result.QuestionType.
+//   - AskerSample puts a sample of the asker's own facts ahead of the
+//     recalled ones (when the asker is known).
+//   - TemporalOverride, when set, replaces the temporal hint Recall reads
+//     from the question with TemporalHint ("" = not temporal).
+//   - PromptType picks the reader prompt (BuildPrompt).
+//   - Extract and ExtractType pick the answer post-processing.
+//
+// Router names the router that decided, for diagnostics. Templates lists
+// the question templates the router matched; no router fills it yet.
+type QuestionTarget struct {
+	Router           string       `json:"router"`
+	RetrievalType    QuestionType `json:"retrieval_type"`
+	AskerSample      bool         `json:"asker_sample"`
+	TemporalOverride bool         `json:"temporal_override,omitempty"`
+	TemporalHint     string       `json:"temporal_hint,omitempty"`
+	PromptType       QuestionType `json:"prompt_type"`
+	Extract          ExtractRule  `json:"extract"`
+	ExtractType      QuestionType `json:"extract_type"`
+	Templates        []string     `json:"templates,omitempty"`
+
+	// Classify and Embed record how the retrieval type was decided; Ask
+	// copies them into AskTrace.Classify and AskTrace.EmbedClassify.
+	Classify ClassifyTrace       `json:"-"`
+	Embed    *EmbedClassifyTrace `json:"-"`
+}
+
+// targetForType is the target every stage of which follows the one type
+// qt, as Ask behaved before routers: the type sets the budget, the
+// demotion, the prompt and the extraction, and a self question samples the
+// asker's facts.
+func targetForType(router string, qt QuestionType) QuestionTarget {
+	return QuestionTarget{
+		Router:        router,
+		RetrievalType: qt,
+		AskerSample:   qt == QuestionSelf,
+		PromptType:    qt,
+		Extract:       ExtractByType,
+		ExtractType:   qt,
+	}
+}
+
+// extractAnswer post-processes the reader's reply under t's rule.
+func (t QuestionTarget) extractAnswer(response string) string {
+	if t.Extract == ExtractWhole {
+		return strings.TrimSpace(response)
+	}
+	return ExtractAnswer(response, t.ExtractType)
+}
+
+// Summary is a short description of t for a one-line diagnostic: the
+// router's name, followed by each stage that does not follow the retrieval
+// type.
+func (t QuestionTarget) Summary() string {
+	s := t.Router
+	if t.PromptType != t.RetrievalType {
+		s += fmt.Sprintf(" prompt=%s", t.PromptType)
+	}
+	if t.Extract == ExtractWhole {
+		s += " extract=whole"
+	} else if t.ExtractType != t.PromptType {
+		s += fmt.Sprintf(" extract=%s", t.ExtractType)
+	}
+	if t.AskerSample != (t.RetrievalType == QuestionSelf) {
+		s += fmt.Sprintf(" asker_sample=%t", t.AskerSample)
+	}
+	return s
+}
+
+// DefaultRouter is the production router: ClassifyQuestion's regex lists,
+// with every stage following the type they pick.
+var DefaultRouter Router = regexRouter{name: classifierRegex, set: productionClassifier}
+
+// regexRouter routes by one set of the classifier's regex lists.
+type regexRouter struct {
+	name string
+	set  classifierSet
+}
+
+func (r regexRouter) Route(question string) QuestionTarget {
+	t := targetForType(r.name, classifyWith(r.set, question))
+	t.Classify = explainClassifyWith(r.set, question)
+	return t
+}
+
+// embedRouter routes by the embedding classifier (embed_classify.go). Its
+// type also sets Recall's temporal hint, on exactly when the type is
+// temporal. When the model cannot be loaded it warns and routes by
+// fallback, named "embed-fallback-regex", with no temporal override.
+type embedRouter struct {
+	fallback regexRouter
+}
+
+func (r embedRouter) Route(question string) QuestionTarget {
+	qt, tr, err := routerClassifier.classify(question)
+	if err != nil {
+		warn.Warnf("retrieval", "embedding question router unavailable (%v); using the regex classifier", err)
+		t := r.fallback.Route(question)
+		t.Router = classifierEmbedFallback
+		return t
+	}
+	t := targetForType(classifierEmbed, qt)
+	t.Embed = &tr
+	t.Classify = ClassifyTrace{Type: qt, PatternIndex: -1, Matched: tr.BestExemplar}
+	if tr.Abstain == "" {
+		t.Classify.List = classifierEmbed
+	}
+	t.TemporalOverride = true
+	if qt == QuestionTemporal {
+		t.TemporalHint = embedTemporalHint
+	}
+	return t
+}
+
+// promptsFromRouter takes retrieval from one router and the reader prompt
+// and answer extraction from another (Experiment.KeepPrompts).
+type promptsFromRouter struct {
+	retrieval, prompts Router
+}
+
+func (r promptsFromRouter) Route(question string) QuestionTarget {
+	t := r.retrieval.Route(question)
+	p := r.prompts.Route(question)
+	t.PromptType = p.PromptType
+	t.Extract = p.Extract
+	t.ExtractType = p.ExtractType
+	return t
+}
+
+// extractModeRouter applies Experiment.Extract to another router's
+// targets: "off" extracts nothing for any question, and "full-default"
+// returns the whole reply unless the prompt type is preference, temporal
+// or aggregative.
+type extractModeRouter struct {
+	inner Router
+	mode  string
+}
+
+func (r extractModeRouter) Route(question string) QuestionTarget {
+	t := r.inner.Route(question)
+	switch {
+	case r.mode == ExtractOff,
+		r.mode == ExtractFullDefault && t.PromptType != QuestionPreference && t.PromptType != QuestionTemporal && t.PromptType != QuestionAggregative:
+		t.Extract = ExtractWhole
+	}
+	return t
+}
+
+// router returns the Router the experiment selects. A nil or zero
+// Experiment is DefaultRouter. Classifier "embed" is the embedding router
+// (falling back to the RegexSet lists); otherwise RegexSet picks the regex
+// lists. KeepPrompts then takes the prompt and extraction from
+// DefaultRouter, and Extract changes the extraction rule.
+func (e *Experiment) router() Router {
+	if e == nil {
+		return DefaultRouter
+	}
+	base := regexRouter{name: classifierRegex, set: e.classifier()}
+	if e.RegexSet == db.RegexSetReduced {
+		base.name = classifierRegex + "-" + db.RegexSetReduced
+	}
+	var r Router = base
+	if e.embedRouter() {
+		r = embedRouter{fallback: base}
+	}
+	if e.KeepPrompts {
+		r = promptsFromRouter{retrieval: r, prompts: DefaultRouter}
+	}
+	if e.Extract == ExtractOff || e.Extract == ExtractFullDefault {
+		r = extractModeRouter{inner: r, mode: e.Extract}
+	}
+	return r
+}
+
+// recallForTarget returns the db.RecallExperiment for e and a question
+// routed to t: e's recall fields, plus t's temporal-hint override. nil when
+// nothing differs from production.
+func (e *Experiment) recallForTarget(t QuestionTarget) *db.RecallExperiment {
+	rx := e.recall()
+	if !t.TemporalOverride {
+		return rx
+	}
+	if rx == nil {
+		rx = &db.RecallExperiment{}
+	}
+	rx.TemporalOverride = true
+	rx.TemporalHint = t.TemporalHint
+	return rx
+}

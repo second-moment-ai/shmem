@@ -270,6 +270,8 @@ func (e *Experiment) embedRouter() bool {
 // ClassifyQuestion ("regex"). With it on it is the router ("embed"), and
 // the trace of its decision; when the embedder is unavailable it warns
 // once and falls back to ClassifyQuestion ("embed-fallback-regex").
+// Ask now reads Experiment.router instead; this is kept as the reference
+// the router parity tests (router_test.go) hold the router to.
 func (e *Experiment) classifyQuestion(question string) (QuestionType, *EmbedClassifyTrace, string) {
 	if !e.embedRouter() {
 		return classifyWith(e.classifier(), question), nil, classifierRegex
@@ -285,6 +287,8 @@ func (e *Experiment) classifyQuestion(question string) (QuestionType, *EmbedClas
 // classifyTrace is AskTrace.Classify for a decision classifyQuestion made:
 // explainClassify for the regex, and for the router the list "embed" with
 // the nearest exemplar as the match ("" list when it abstained).
+// Ask now reads Experiment.router instead; this is kept as the reference
+// the router parity tests (router_test.go) hold the router to.
 func (e *Experiment) classifyTrace(question string, qt QuestionType, et *EmbedClassifyTrace) ClassifyTrace {
 	if et == nil {
 		return explainClassifyWith(e.classifier(), question)

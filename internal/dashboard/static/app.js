@@ -440,7 +440,7 @@
         } else {
           resultDiv.innerHTML = `
             <div class="answer-box">${renderMarkdown(data.answer)}</div>
-            <div class="answer-meta">
+            <div class="answer-meta"${targetTitle(data.question_target)}>
               ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
               retrieval ${Math.round(data.retrieval_ms)}ms &middot; synthesis ${Math.round(data.synthesis_ms)}ms
             </div>`;
@@ -1107,6 +1107,15 @@
     const div = document.createElement('div');
     div.textContent = s;
     return div.innerHTML;
+  }
+
+  // targetTitle is a title attribute describing the ask's question target
+  // (qa.QuestionTarget): the router that read the question and the type
+  // each stage used. Empty when the response has none.
+  function targetTitle(t) {
+    if (!t || !t.router) return '';
+    const text = `router ${t.router}; retrieval ${t.retrieval_type}; prompt ${t.prompt_type}; extract ${t.extract === 'whole' ? 'whole reply' : t.extract_type}`;
+    return ` title="${esc(text).replace(/"/g, '&quot;')}"`;
   }
 
   function escRegex(s) {

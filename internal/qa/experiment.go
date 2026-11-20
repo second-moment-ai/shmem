@@ -166,6 +166,8 @@ const (
 const PromptWriterReader = "reader"
 
 // extractAnswer is ExtractAnswer under the experiment's Extract setting.
+// Ask now reads Experiment.router instead; this is kept as the reference
+// the router parity tests (router_test.go) hold the router to.
 func (e *Experiment) extractAnswer(response string, qt QuestionType) string {
 	if e != nil {
 		switch {
@@ -222,6 +224,8 @@ Answer:`, attributionClause, irrelevanceClause, dateLine, instructions, antiRefu
 // promptType returns the question type that picks the reader prompt and the
 // answer extraction: the production classifier's under KeepPrompts,
 // otherwise the retrieval type.
+// Ask now reads Experiment.router instead; this is kept as the reference
+// the router parity tests (router_test.go) hold the router to.
 func (e *Experiment) promptType(question string, retrievalType QuestionType) QuestionType {
 	if e != nil && e.KeepPrompts {
 		return ClassifyQuestion(question)
@@ -233,6 +237,8 @@ func (e *Experiment) promptType(question string, retrievalType QuestionType) Que
 // classifier named classifier typed qt: recall's, plus, when the embedding
 // router decided the type, a temporal hint override that is on exactly
 // when qt is temporal. nil when nothing differs from production.
+// Ask now reads Experiment.router instead; this is kept as the reference
+// the router parity tests (router_test.go) hold the router to.
 func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExperiment {
 	rx := e.recall()
 	if classifier != classifierEmbed {

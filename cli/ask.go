@@ -314,12 +314,18 @@ otherwise fails with setup instructions.`,
 				if result.FactsDropped > 0 || result.FactsExcerpted > 0 {
 					trim = fmt.Sprintf(", dropped=%d, excerpted=%d", result.FactsDropped, result.FactsExcerpted)
 				}
+				// target= is the router's decision (qa.QuestionTarget):
+				// its name, then any stage that does not follow the type.
+				target := ""
+				if result.Target.Router != "" {
+					target = ", target=" + result.Target.Summary()
+				}
 				if len(active) == 0 {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs)
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms%s]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs, target)
 				} else {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs,
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms%s, filters=%s]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs, target,
 						strings.Join(active, ","))
 				}
 			}

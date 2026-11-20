@@ -433,6 +433,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		"answer":           result.RawResponse,
 		"answer_extracted": result.Answer,
 		"question_type":    string(result.QuestionType),
+		"question_target":  result.Target,
 		"facts_consulted":  result.FactsConsulted,
 		"facts_dropped":    result.FactsDropped,
 		"facts_excerpted":  result.FactsExcerpted,

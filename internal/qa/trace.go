@@ -32,6 +32,9 @@ type AskTrace struct {
 	// EmbedClassify the router's decision (nil on the fallback).
 	Classifier    string              `json:"classifier,omitempty"`
 	EmbedClassify *EmbedClassifyTrace `json:"embed_classify,omitempty"`
+	// Target is the router's decision (QuestionTarget); QuestionType is
+	// its RetrievalType.
+	Target *QuestionTarget `json:"target,omitempty"`
 
 	// Budget routing: the caller's maxFacts and whether they chose it, the
 	// raw SHMEM_QA_MAX_FACTS value if set, the budget used, and which of

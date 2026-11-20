@@ -117,9 +117,12 @@ func normalizeForPromptMatch(s string) string {
 
 // Result holds the output of a grounded QA query.
 type Result struct {
-	Answer         string
-	RawResponse    string // unprocessed LLM output (preserves formatting)
-	QuestionType   QuestionType
+	Answer       string
+	RawResponse  string // unprocessed LLM output (preserves formatting)
+	QuestionType QuestionType
+	// Target is the router's full decision for the question (QuestionType
+	// is its RetrievalType).
+	Target         QuestionTarget
 	FactsConsulted int
 	// FactIDs lists the IDs of the facts that were actually fed to the
 	// LLM (post-filter, post-context-budget trim). Populated so callers
@@ -403,8 +406,10 @@ type AskOptions struct {
 // Ask answers a question grounded in memory.
 //
 // Pipeline:
-//  1. Classify question type (regex, no LLM; Experiment.Classifier
-//     "embed" swaps in the embedding router)
+//  1. Route the question to a QuestionTarget (DefaultRouter: the regex
+//     classifier, no LLM; the Experiment can select another Router).
+//     Every later step that depends on the kind of question reads the
+//     target.
 //  2. Class-aware retrieval routing — pick the fact-budget (8 for
 //     memory-needed / 50 for memory-helpful / skip for memory-irrelevant)
 //     or fall through to the caller arg. See routeMaxFacts.
@@ -439,14 +444,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 	timePatterns := exp.timePatterns()
 
-	questionType, embedTrace, classifier := exp.classifyQuestion(question)
+	target := exp.router().Route(question)
+	questionType := target.RetrievalType
 	if trace != nil {
 		*trace = AskTrace{
 			TopK:           trace.TopK,
 			Question:       question,
 			Now:            now,
 			QuestionType:   questionType,
-			Classify:       exp.classifyTrace(question, questionType, embedTrace),
+			Classify:       target.Classify,
 			CallerMaxFacts: maxFacts,
 			Explicit:       explicitMaxFacts,
 			TimeFilter:     explainTimeFilterWith(timePatterns, question, now),
@@ -459,15 +465,17 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			trace.Experiment = &e
 		}
 		if exp.embedRouter() {
-			trace.Classifier = classifier
-			trace.EmbedClassify = embedTrace
+			trace.Classifier = target.Router
+			trace.EmbedClassify = target.Embed
 		}
+		t := target
+		trace.Target = &t
 	}
 
 	// Retrieval budget: an operator override, an explicitly-supplied
 	// caller value, or the question's answer shape. Local and
 	// deterministic.
-	resolvedMaxFacts := p.routeMaxFacts(questionType, maxFacts, explicitMaxFacts)
+	resolvedMaxFacts := p.routeMaxFacts(target.RetrievalType, maxFacts, explicitMaxFacts)
 	if os.Getenv(envVerbose) != "" {
 		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d\n", questionType, resolvedMaxFacts)
 	}
@@ -481,9 +489,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// outputs, past-answer echoes, harness boilerplate) for this question type
 	// so substantive facts rank into the top-N. nil when the kill switch is
 	// set; benchmark callers (direct Recall, no option) are unaffected.
-	timeFilter.Downweight = buildDownweight(questionType)
+	timeFilter.Downweight = buildDownweight(target.RetrievalType)
 	timeFilter.Meta = meta
-	timeFilter.Experiment = exp.recallFor(questionType, classifier)
+	timeFilter.Experiment = exp.recallForTarget(target)
 	if trace != nil {
 		trace.ResolvedBudget = resolvedMaxFacts
 		trace.DownweightEnabled = timeFilter.Downweight != nil
@@ -563,7 +571,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
-			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
+			return Result{QuestionType: questionType, Target: target, RetrievalMs: retrievalMs},
 				fmt.Errorf("recall: %w", err2)
 		}
 	}
@@ -634,7 +642,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// with the asker's own facts, so keyword recall surfaces little of
 	// them. Sample the asker's facts by author and put them ahead of the
 	// keyword-ranked set, which backfills.
-	if questionType == QuestionSelf && len(asker) > 0 {
+	if target.AskerSample && len(asker) > 0 {
 		t := time.Now()
 		mine, fellBack, err := askerFacts(p.DB.Store, asker, resolvedMaxFacts, timeFilter, tracedKeep("self sample"))
 		if err != nil {
@@ -655,6 +663,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			Answer:       "No relevant memories found.",
 			RawResponse:  "No relevant memories found.",
 			QuestionType: questionType,
+			Target:       target,
 			RetrievalMs:  retrievalMs,
 		}, nil
 	}
@@ -709,7 +718,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
-	prompt := exp.stripAntiRefusal(BuildPrompt(question, context, exp.promptType(question, questionType), today, false))
+	prompt := exp.stripAntiRefusal(BuildPrompt(question, context, target.PromptType, today, false))
 	if exp != nil && exp.PromptWriter == PromptWriterReader {
 		if w, werr := llm.CompleteOrGenerate(p.LLM, instructionWriterPrompt(question, today)); werr == nil {
 			if ins := strings.TrimSpace(w.Text); ins != "" {
@@ -737,6 +746,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if err != nil {
 		return Result{
 			QuestionType:   questionType,
+			Target:         target,
 			FactsConsulted: len(recallResult.Facts),
 			FactIDs:        factIDs,
 			RetrievalMs:    retrievalMs,
@@ -747,7 +757,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	// Extract answer
-	answer := exp.extractAnswer(rawResponse, exp.promptType(question, questionType))
+	answer := target.extractAnswer(rawResponse)
 	if note := completion.TruncationNote(); note != "" {
 		answer += note
 		rawResponse += note
@@ -758,6 +768,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		RawResponse:    rawResponse,
 		Truncated:      completion.Truncated,
 		QuestionType:   questionType,
+		Target:         target,
 		FactsConsulted: len(recallResult.Facts),
 		FactIDs:        factIDs,
 		RetrievalMs:    retrievalMs,
