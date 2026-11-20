@@ -268,7 +268,9 @@ The server scans after your writes reach it, once a scan is due
 (enough new facts and the cooldown passed, or an hour for a few facts).
 It reads facts by when it received them, so what a client captured
 offline and pushed later is still scanned; a backlog older than a week,
-such as a new client's first push, is not. What a scan nominates or
+such as a new client's first push, is not. A scan reads as many facts
+as one evaluation holds; when more are waiting, the next scan starts
+right away, without waiting out the cooldown. What a scan nominates or
 auto-shares reaches your agent with your next message (through the
 hooks), in the next tool response for an MCP-only client, or from
 `share_updates`. `SHMEM_SCAN=off` silences that delivery on your

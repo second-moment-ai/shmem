@@ -410,6 +410,9 @@ type refreshState struct {
 	// ByArrival marks a state the arrival cursor wrote; without it, a
 	// LastEval is a fact-time cursor from before the arrival cursor.
 	ByArrival bool `json:"by_arrival,omitempty"`
+	// Backlog marks facts waiting past the last window: more arrived
+	// than one window holds. The next scan is due at once.
+	Backlog bool `json:"backlog,omitempty"`
 }
 
 func statePath(root string) string { return filepath.Join(root, "staging-state.json") }

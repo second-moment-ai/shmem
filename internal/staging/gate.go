@@ -124,8 +124,11 @@ func InCooldown(root string) bool {
 			cooldown = d
 		}
 	}
-	last := LastEval(root)
-	return !last.IsZero() && time.Since(last) < cooldown
+	st := loadScanState(root)
+	if st.Backlog {
+		return false // a backlog is worked through without pause
+	}
+	return !st.LastEval.IsZero() && time.Since(st.LastEval) < cooldown
 }
 
 // Ambient scan tunables.
@@ -158,6 +161,11 @@ func ShouldScan(root, dbPath, selfUser string) bool {
 func ScanDue(root, dbPath, selfUser string, flush bool) bool {
 	if InCooldown(root) {
 		return false
+	}
+	if loadScanState(root).Backlog {
+		// Due even when the next window holds none of this user's
+		// facts: the scan moves the cursor past it.
+		return true
 	}
 
 	minFacts := scanDefaultMinFacts

@@ -1,6 +1,8 @@
 package staging
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,5 +111,66 @@ func TestScanWindowSurvivesRowidReuse(t *testing.T) {
 	insertAt(t, dbPath, "reuses the rowid", time.Now())
 	if res, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test"); err != nil || res.Evaluated != 1 {
 		t.Fatalf("second scan: evaluated %d, %v; want the fact on the reused rowid", res.Evaluated, err)
+	}
+}
+
+// A window larger than one evaluator prompt holds stops at the last fact
+// the prompt holds: the rest lead the next scan, which is due at once,
+// so every fact is evaluated exactly once.
+func TestScanWindowStopsAtTheEvaluatorBudget(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	t.Setenv("SHMEM_SCAN_MIN_FACTS", "1000")
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	l := scanLLM{nomination: `[]`}
+	const n = 150
+	long := strings.Repeat("tool output ", 300) // clipped to the per-fact cap
+	for i := 0; i < n; i++ {
+		insertAt(t, dbPath, fmt.Sprintf("%d %s", i, long), time.Now().Add(-time.Hour))
+	}
+
+	total, passes := 0, 0
+	for {
+		res, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		passes++
+		total += res.Evaluated
+		if !res.More {
+			break
+		}
+		if res.Evaluated >= n {
+			t.Fatalf("pass %d evaluated %d; want the window cut at the prompt budget", passes, res.Evaluated)
+		}
+		if !ScanDue(root, dbPath, "dan", false) {
+			t.Fatalf("pass %d left a backlog; want the next scan due at once", passes)
+		}
+		if passes > 10 {
+			t.Fatal("the backlog never drains")
+		}
+	}
+	if passes < 2 || total != n {
+		t.Fatalf("%d passes evaluated %d facts; want %d over several passes", passes, total, n)
+	}
+	if loadScanState(root).Backlog {
+		t.Error("a drained backlog should clear")
+	}
+	if !InCooldown(root) {
+		t.Error("the cooldown should apply once the backlog is drained")
+	}
+}
+
+func TestEvaluatorFitStaysWithinTheBudget(t *testing.T) {
+	long := types.Fact{Content: strings.Repeat("x", 3*evaluatorBudget)}
+	facts := make([]types.Fact, 200)
+	for i := range facts {
+		facts[i] = long
+	}
+	n := evaluatorFit(facts)
+	if n == 0 || n == len(facts) || len(formatNumberedFacts(facts[:n])) > evaluatorBudget {
+		t.Fatalf("fit = %d of %d; want a prefix within the budget", n, len(facts))
+	}
+	if got := evaluatorFit(facts[:1]); got != 1 {
+		t.Fatalf("fit = %d; want a lone fact kept", got)
 	}
 }

@@ -59,6 +59,9 @@ type ScanResult struct {
 	// Blocked lists nomination IDs whose auto-share failed closed; they
 	// stay pending with a note for review.
 	Blocked []string `json:"blocked,omitempty"`
+	// More says facts are waiting past this pass's window, for the
+	// next scan to take up.
+	More bool `json:"more,omitempty"`
 	// Warnings surfaces rule problems the scan routed around — e.g. a
 	// rule aiming at a target the remote doesn't know, whose
 	// nominations were staged unaimed instead of dead on arrival.
@@ -150,10 +153,14 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		facts, next, err = gatherWindow(root, dbPath, scanWindow, project, actorUser)
 	} else {
 		facts, err = GatherFacts(dbPath, since, scanWindow, project, actorUser)
+		if err == nil {
+			facts = facts[:evaluatorFit(facts)]
+		}
 	}
 	if err != nil {
 		return res, err
 	}
+	res.More = next.Backlog
 	advance := func() {
 		if byArrival {
 			saveScanState(root, next)

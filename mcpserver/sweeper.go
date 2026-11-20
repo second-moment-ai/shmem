@@ -185,9 +185,12 @@ func (s *sweeper) sweep(a *sweepAccount, ws sharingWorkspace, started time.Time)
 		log.Printf("shmem: background share scan for %s: %v", a.scope.User, err)
 		return
 	}
-	if !res.Empty() {
+	if !res.Empty() || res.Evaluated > 0 {
 		log.Printf("shmem: background share scan for %s: %d evaluated, %d nominated, %d auto-shared",
 			a.scope.User, res.Evaluated, len(res.Nominations), len(res.AutoShared))
+	}
+	if res.More {
+		return // more is waiting: the next tick scans it (staging.ScanDue)
 	}
 	s.forget(a, started)
 }

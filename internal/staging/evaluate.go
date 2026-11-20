@@ -161,17 +161,35 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 	return valid, nil
 }
 
-// formatNumberedFacts renders facts with [N] index markers the model
-// cites back. Reuses the distillation clipping budgets.
+// evaluatorBudget caps the facts text in one evaluator prompt.
+const evaluatorBudget = 120000
+
+// numberedFact renders the fact at index i with the [i] marker the
+// model cites back. Reuses the distillation clipping budgets.
+func numberedFact(i int, f types.Fact) string {
+	return fmt.Sprintf("[%d] %s", i, distill.FormatFactsForDistill([]types.Fact{f}))
+}
+
+// evaluatorFit is how many of facts, from the first, one evaluator
+// prompt holds: at least one, then each that keeps the text within
+// evaluatorBudget.
+func evaluatorFit(facts []types.Fact) int {
+	total := 0
+	for i, f := range facts {
+		total += len(numberedFact(i, f))
+		if i > 0 && total > evaluatorBudget {
+			return i
+		}
+	}
+	return len(facts)
+}
+
+// formatNumberedFacts renders the facts one evaluator prompt holds;
+// callers pass at most evaluatorFit of them, so none is cut.
 func formatNumberedFacts(facts []types.Fact) string {
 	var b strings.Builder
-	for i, f := range facts {
-		single := distill.FormatFactsForDistill([]types.Fact{f})
-		fmt.Fprintf(&b, "[%d] %s", i, single)
-		if b.Len() > 120000 {
-			b.WriteString("…[budget reached]\n")
-			break
-		}
+	for i, f := range facts[:evaluatorFit(facts)] {
+		b.WriteString(numberedFact(i, f))
 	}
 	return b.String()
 }

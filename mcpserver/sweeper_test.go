@@ -159,3 +159,27 @@ func TestSweeperKeepsAccountsWaitingOutTheCooldown(t *testing.T) {
 		t.Fatalf("scans %d, still dirty %v; want the account kept until the cooldown ends", scans.Load(), still)
 	}
 }
+
+// A sweep that leaves facts waiting keeps the account, and the next tick
+// takes them up.
+func TestSweeperWorksThroughABacklog(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	t.Setenv("SHMEM_SCAN_MIN_FACTS", "1")
+	var scans atomic.Int32
+	s := testSweeper(&scans)
+	s.scan = func(sharingWorkspace, llm.LLM) (staging.ScanResult, error) {
+		return staging.ScanResult{Evaluated: 1, More: scans.Add(1) == 1}, nil
+	}
+	addTestFact(t, alice.Scope, "alice one", "alice")
+	s.markDirty(alice.Scope)
+	for range 3 {
+		s.tick(time.Now())
+		s.wg.Wait()
+	}
+	s.mu.Lock()
+	_, still := s.accounts[alice.Root()]
+	s.mu.Unlock()
+	if scans.Load() != 2 || still {
+		t.Fatalf("scans %d, still dirty %v; want a second sweep for the backlog, then none", scans.Load(), still)
+	}
+}
