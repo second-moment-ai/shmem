@@ -59,6 +59,8 @@ func newDashboardCmd() *cobra.Command {
 				label = "all"
 			}
 			fmt.Printf("shmem dashboard: %s (project: %s)\n", url, label)
+			// Recorded so shmem ask can link its citations here.
+			defer dashboard.RecordRunning(url)()
 
 			if openInBrowser {
 				reportBrowserOpen(url)

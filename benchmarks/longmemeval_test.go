@@ -332,7 +332,7 @@ func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 	}
 
 	// Extract answer
-	answer := qa.ExtractAnswer(rawResponse, questionType)
+	answer := qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
 	return answer, latencyMs, nil
 }
 

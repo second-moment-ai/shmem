@@ -136,7 +136,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		&mcp.Tool{
 			Name:        "ask_memory",
 			Annotations: annReadOnly,
-			Description: "Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over recall_memory for most questions.\n\nArgs:\n    question: Natural language question about past conversations or stored information\n    caller_user: Filter context to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter context to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only draw the answer from facts whose metadata matches, e.g. {\"branch\": \"dev\"}",
+			Description: "Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over recall_memory for most questions. The answer cites the facts it relies on with [n] markers, listed under Sources with their fact ids; share_show previews one by id.\n\nArgs:\n    question: Natural language question about past conversations or stored information\n    caller_user: Filter context to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter context to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only draw the answer from facts whose metadata matches, e.g. {\"branch\": \"dev\"}",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input AskInput) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
@@ -150,12 +150,13 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			syncBeforeRead(scope)
-			result, err := AskMemory(l, scope, input.Question, input.Now, input.CallerUser, input.CallerAgent)
+			result, out, err := askMemory(l, scope, input.Question, input.Now, input.CallerUser, input.CallerAgent)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
+				Content:           []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
+				StructuredContent: out,
 			}, nil, nil
 		},
 	)

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,5 +65,35 @@ func TestAskAdoptsLLMSetUpSinceInstall(t *testing.T) {
 	env, _ := os.ReadFile(filepath.Join(root, ".env"))
 	if !strings.Contains(string(env), "SHMEM_QA_PROVIDER=claude-cli") {
 		t.Errorf(".env should record the provider it found; got:\n%s", env)
+	}
+}
+
+// --json on an empty store still prints a JSON document; the hints stay
+// on stderr.
+func TestAskEmptyStoreJSON(t *testing.T) {
+	installSandbox(t)
+	var stderr string
+	stdout := captureStdout(t, func() {
+		stderr = captureStderr(t, func() {
+			cmd := newAskCmd()
+			cmd.SetArgs([]string{"--json", "what did I work on?"})
+			if err := cmd.Execute(); err != nil {
+				t.Errorf("ask --json on an empty store should not fail: %v", err)
+			}
+		})
+	})
+	var got struct {
+		Answer         string `json:"answer"`
+		FactsConsulted *int   `json:"facts_consulted"`
+		Citations      []any  `json:"citations"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%q", err, stdout)
+	}
+	if got.Answer != "No memories found." || got.FactsConsulted == nil || *got.FactsConsulted != 0 || got.Citations == nil {
+		t.Errorf("json = %s", stdout)
+	}
+	if !strings.Contains(stderr, "No memories found.") {
+		t.Errorf("the hint should stay on stderr; got:\n%s", stderr)
 	}
 }
