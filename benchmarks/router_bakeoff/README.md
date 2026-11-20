@@ -143,3 +143,70 @@ regex map (0.53) is ahead of every embedding arm. The masked text scores
 higher than the raw text mainly through `by-person`, because masking turns
 "I" and names into the same `<PERSON>` token. The benchmarks do not exercise
 `locate` or `exact-identifier` (1 and 2 positives).
+
+## Round 2: automatic masking and parity-preserving designs
+
+`designs.py` keeps the regex six-type decision as it is, so six-type
+behaviour on the benchmarks is unchanged by construction, and studies a
+template router as a layer on top. A template that fires on a benchmark
+question would change that question's retrieval plan, so every design is
+reported with two numbers: template micro F1 on the private real-ask test
+split (kept private), and the **fire rate**, the share of the 4,273
+distinct benchmark questions on which at least one template other than
+`keyword-lookup` (the default plan) fires. Everything is fitted inside the
+private set's exemplar split; benchmark questions are only scored.
+
+- `automask.py`: a deterministic masker (regexes and cheap heuristics) for
+  URLs, paths, PR/issue numbers, hashes, versions, plan codes, code symbols,
+  time phrases, numbers, a short list of public products and model names,
+  and optionally capitalised mid-sentence words as people. First-person
+  words are kept.
+- `prep_texts.py`: writes raw, hand-masked and auto-masked text for the
+  real asks and the benchmark questions, for `./embed`.
+- Designs: the learned arms unconstrained; per-template precision targets
+  on out-of-fold scores (confidence gating); out-of-distribution gates that
+  silence the whole router (mean cosine to the 5 nearest exemplar-split
+  records, cosine to their centroid, and an abstain classifier of real asks
+  against the hand-written exemplar table in `internal/qa`), each at a
+  quantile of the exemplar records' own out-of-fold scores; templates only
+  when the regex type is `default`; a lexical gate (a template fires only
+  when a cue word or placeholder for it is present); and combinations.
+
+```bash
+python3 prep_texts.py --release "$RELEASE" --bench "$WORK/bench_all.jsonl" --out "$WORK"
+for m in potion-base-32m potion-base-8m; do
+  go run -tags sqlite_fts5 ./benchmarks/router_bakeoff/embed -model $m -in "$WORK/real_texts.jsonl" \
+      -fields question,masked,masked_prev,auto,autonames -regex-field question -out "$WORK/vec_$m-real.jsonl"
+  go run -tags sqlite_fts5 ./benchmarks/router_bakeoff/embed -model $m -in "$WORK/bench_texts.jsonl" \
+      -fields question,auto,autonames -regex-field question -out "$WORK/vec_$m-bench.jsonl"
+  go run -tags sqlite_fts5 ./benchmarks/router_bakeoff/embed -model $m -in "$WORK/router_table_texts.jsonl" \
+      -fields question,auto,autonames -regex-field question -out "$WORK/vec_$m-routertable.jsonl"
+done
+python3 designs.py --work "$WORK" --release "$RELEASE" --bench "$WORK/bench_all.jsonl" --out "$WORK/results"
+```
+
+(`router_table_texts.jsonl` holds the `internal/qa` exemplar table, one
+`{id, type, question, auto, autonames}` per line.)
+
+### Benchmark fire rates (potion-base-32m, raw text)
+
+Share of the 4,273 distinct benchmark questions whose plan a design would
+change (n = 500 / 1,974 / 1,799):
+
+| design | pooled | LongMemEval | LoCoMo | BEAM |
+|---|---:|---:|---:|---:|
+| logistic regression, unconstrained | 78.2% | 74.8% | 84.8% | 72.0% |
+| centroid, unconstrained | 88.3% | 89.2% | 92.8% | 83.0% |
+| kNN k=10, unconstrained | 92.8% | 96.6% | 93.0% | 91.4% |
+| logistic, templates only when regex type is default | 53.9% | 36.0% | 61.8% | 50.1% |
+| logistic + lexical gate | 50.2% | 31.0% | 77.7% | 25.5% |
+| logistic + nearest-exemplar distance gate (keeps 95% of exemplars) | 9.0% | 3.8% | 3.4% | 16.7% |
+| logistic + distance gate 95% + lexical gate + regex default | 3.3% | 1.2% | 2.9% | 4.4% |
+| logistic + abstain classifier 95% + lexical gate + regex default | 2.0% | 0.6% | 0.7% | 3.8% |
+
+`by-person` is what fires most on the benchmarks (their questions are
+about "I"); unconstrained routers fire on most benchmark questions, and
+only the out-of-distribution gates bring the rate to a few percent.
+Masking benchmark text automatically makes it look more like the real asks
+to these gates (the same distance gate fires on 35% of auto-masked
+benchmark questions), so the gate should read raw text.
