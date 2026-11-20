@@ -106,6 +106,10 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// empty result if it loses it, which happens when the server's
 			// sweep of this account is running. Don't report a false
 			// "nothing to share": point the agent at share_status.
+			if staging.Backlog(ws.Root()) {
+				// More is waiting: the server's sweeps take it up.
+				noteWrite(scopeFromRequest(request))
+			}
 			if res.Empty() && sweeps.busy(ws.Root()) {
 				return text("A share scan is already running (it started automatically after recent writes). Its nominations will land shortly — call share_status in a moment to see them.")
 			}

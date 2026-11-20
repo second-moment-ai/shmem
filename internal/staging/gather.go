@@ -101,7 +101,7 @@ func gatherWindow(root, dbPath string, limit int, project, selfUser string) (fac
 	if st.ByArrival {
 		receivedSince = st.LastEval
 	}
-	raw, seqs, seq, err := memDB.Store.FactsReceivedAfter(st.Seq, receivedSince, floor, limit, project)
+	raw, seqs, seq, err := memDB.Store.FactsReceivedAfter(st.Seq, st.ReReadAfter, receivedSince, floor, limit, project)
 	if err != nil {
 		return nil, st, err
 	}
@@ -114,11 +114,17 @@ func gatherWindow(root, dbPath string, limit int, project, selfUser string) (fac
 		}
 	}
 	if n := evaluatorFit(facts); n < len(facts) {
-		// The rest lead the next window. A row read again for its
-		// receipt time can sit below the old cursor; never move back.
+		// The rest lead the next window.
 		facts = facts[:n]
-		next.Seq = max(st.Seq, own[n-1])
 		next.Backlog = true
+		if cut := own[n-1]; cut > st.Seq {
+			next.Seq = cut
+		} else {
+			// Cut among rows read again for their receipt time (reused
+			// rowids, below the cursor): keep the cursor and the receipt
+			// time, and resume those rows past the cut.
+			next.Seq, next.LastEval, next.ReReadAfter = st.Seq, st.LastEval, cut
+		}
 	}
 	return facts, next, nil
 }

@@ -1853,12 +1853,15 @@ func (s *FactStore) LastReceived() (int64, error) {
 // in a later second, oldest first, whose timestamp is at or after
 // notBefore — a cursor by arrival rather than by fact time, so a fact
 // that arrives late (queued offline, pushed later) is still seen.
-// seqs holds each returned fact's own place in that order, for a caller
-// that stops short of the last one. next is the cursor to resume from:
+// A row read for its receipt time sits at or below seq only when its
+// rowid was reused; reReadAfter resumes those past a rowid, for a
+// caller that stopped among them. seqs holds each returned fact's own
+// place in the insertion order, for a caller that stops short of the
+// last one. next is the cursor to resume from:
 // past every row read, or, when fewer than limit matched, past every
 // row in the store, so rows the notBefore floor skipped are not read
 // again.
-func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, seqs []int64, next int64, err error) {
+func (s *FactStore) FactsReceivedAfter(seq, reReadAfter int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, seqs []int64, next int64, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1874,8 +1877,8 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	} else {
 		// created_at has whole seconds: from the second after
 		// receivedSince (rows within its second have rowids past seq).
-		query += ` AND (facts.rowid > ? OR created_at > ?)`
-		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"))
+		query += ` AND (facts.rowid > ? OR (created_at > ? AND facts.rowid > ?))`
+		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"), reReadAfter)
 	}
 	if project != "" {
 		cond, condArgs := projectCondition(project)

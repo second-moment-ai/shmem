@@ -413,6 +413,9 @@ type refreshState struct {
 	// Backlog marks facts waiting past the last window: more arrived
 	// than one window holds. The next scan is due at once.
 	Backlog bool `json:"backlog,omitempty"`
+	// ReReadAfter resumes rows read for their receipt time past this
+	// rowid, when the last window was cut among them.
+	ReReadAfter int64 `json:"reread_after,omitempty"`
 }
 
 func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
@@ -429,6 +432,11 @@ func saveScanState(root string, st refreshState) error {
 	st.LastEval = st.LastEval.UTC()
 	data, _ := json.Marshal(st)
 	return os.WriteFile(statePath(root), data, 0600)
+}
+
+// Backlog reports whether facts are waiting past the last scan's window.
+func Backlog(root string) bool {
+	return loadScanState(root).Backlog
 }
 
 // LastEval returns the last evaluation time (zero when never evaluated).

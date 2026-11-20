@@ -174,3 +174,53 @@ func TestEvaluatorFitStaysWithinTheBudget(t *testing.T) {
 		t.Fatalf("fit = %d; want a lone fact kept", got)
 	}
 }
+
+// A window cut among rows read again for their receipt time (reused
+// rowids, below the cursor) leaves the rest readable by the next scan.
+func TestBudgetCutAmongReusedRowids(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	t.Setenv("SHMEM_SCAN_MIN_FACTS", "1000")
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	l := scanLLM{nomination: `[]`}
+	long := strings.Repeat("tool output ", 300)
+	const n = 150
+	insertAt(t, dbPath, "kept", time.Now())
+	var ids []types.FactID
+	for i := 0; i < n; i++ {
+		ids = append(ids, insertAt(t, dbPath, fmt.Sprintf("old %d %s", i, long), time.Now()))
+	}
+	drain := func() int {
+		total := 0
+		for pass := 0; pass < 20; pass++ {
+			res, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += res.Evaluated
+			if !res.More {
+				return total
+			}
+		}
+		t.Fatal("the backlog never drains")
+		return 0
+	}
+	if got := drain(); got != n+1 {
+		t.Fatalf("first drain evaluated %d; want %d", got, n+1)
+	}
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		memDB.Delete(id)
+	}
+	memDB.Save()
+	memDB.Close()
+	time.Sleep(1100 * time.Millisecond) // created_at has whole seconds
+	for i := 0; i < n; i++ {
+		insertAt(t, dbPath, fmt.Sprintf("new %d %s", i, long), time.Now())
+	}
+	if got := drain(); got < n {
+		t.Fatalf("second drain evaluated %d; want all %d facts on reused rowids", got, n)
+	}
+}
