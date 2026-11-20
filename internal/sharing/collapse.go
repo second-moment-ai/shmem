@@ -45,11 +45,12 @@ func CollapseTool(content string) string {
 // name in brackets ("[Bash]", "[mcp__server__tool]"), then its input.
 var toolCallRe = regexp.MustCompile(`^\[[^\]\s]+\]( |$)`)
 
-// isToolCall reports whether f is a captured tool call. Not every tool
-// fact is one: an imported file's paragraphs and a gateway's tool
-// results are stored as tool facts too, and are shipped whole.
+// isToolCall reports whether f is a captured tool call whose output
+// can be left out. Not every tool fact is one: an imported file's
+// paragraphs and a gateway's tool results are stored as tool facts too,
+// and a subagent's report is the agent speaking; all ship whole.
 func isToolCall(f types.Fact) bool {
-	if f.Source != types.SourceTool || f.Metadata["source_file"] != "" {
+	if f.Source != types.SourceTool || f.Metadata["source_file"] != "" || types.IsSubagentReport(f) {
 		return false
 	}
 	return toolCallRe.MatchString(strings.TrimSpace(f.Content))

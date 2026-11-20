@@ -113,6 +113,7 @@ func TestShipContentCollapsesOnlyToolCalls(t *testing.T) {
 		{"mcp call", types.Fact{Source: types.SourceTool, Content: "[mcp__srv__get] {\"id\": 1}\n{}"}, true},
 		{"imported paragraph", types.Fact{Source: types.SourceTool, Content: "[notes] A paragraph from a file.\nMore.",
 			Metadata: map[string]string{"source_file": "/home/user/notes.md"}}, false},
+		{"subagent report", types.Fact{Source: types.SourceTool, Content: "[Agent] Find the flake\nIt is a shared temp dir."}, false},
 		{"tool result, no call", types.Fact{Source: types.SourceTool, Content: "No results.\n/home/user/x"}, false},
 		{"agent prose", types.Fact{Source: types.SourceLLM, Content: "[Bash] is the tool I ran.\nIt passed."}, false},
 	} {
