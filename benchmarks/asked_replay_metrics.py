@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Metrics for TestAskedReplay output (benchmarks/asked_replay_test.go).
+
+    python3 -I benchmarks/asked_replay_metrics.py replay.jsonl [--json summary.json]
+        [--boot 2000] [--seed 1]
+
+Prints, per arm, retrieval metrics over the records the arm is defined on,
+with percentile bootstrap 95% intervals over records, and for every arm but
+baseline the paired difference from baseline on the same records.
+
+Per-record metrics (each a mean over records):
+  mrr_cand     1/rank of the first evidence fact in the candidate list
+               (relevance order, before the budget cut); 0 when none was
+               retrieved. Padded candidates (no index matched) count as not
+               retrieved.
+  mrr_display  1/rank of the first evidence fact in the order the reader sees
+               the facts (the prompt's date/session grouping); 0 when none
+               reached the reader.
+  ev_recall    share of the record's evidence facts that reach the reader.
+  hit          1 when at least one evidence fact reaches the reader.
+  r@k          share of evidence facts in the first k candidates.
+
+Splits: all, compound / not compound, and each label template (a record
+counts under every template it carries; [] counts as keyword-lookup).
+
+Nothing here reads question text; the output names records by id only.
+"""
+
+import argparse
+import json
+import random
+import statistics
+import sys
+from collections import Counter, defaultdict
+
+METRICS = ["mrr_cand", "mrr_display", "ev_recall", "hit", "r@5", "r@10", "r@20"]
+
+
+def record_metrics(r):
+    ev = r["evidence"]
+    n = len(ev)
+
+    def cand_rank(e):
+        if e["rank_candidates"] is None or e.get("padded"):
+            return None
+        return e["rank_candidates"]
+
+    cr = [cand_rank(e) for e in ev]
+    dr = [e["rank_reader_display"] for e in ev]
+    rr = [e["rank_reader"] for e in ev]
+    first_c = min([x for x in cr if x is not None], default=None)
+    first_d = min([x for x in dr if x is not None], default=None)
+    m = {
+        "mrr_cand": 1.0 / first_c if first_c else 0.0,
+        "mrr_display": 1.0 / first_d if first_d else 0.0,
+        "ev_recall": sum(x is not None for x in rr) / n,
+        "hit": 1.0 if any(x is not None for x in rr) else 0.0,
+    }
+    for k in (5, 10, 20):
+        m[f"r@{k}"] = sum(1 for x in cr if x is not None and x <= k) / n
+    return m
+
+
+def boot_ci(values, boot, rng):
+    n = len(values)
+    if n == 0:
+        return None, None, None
+    mean = sum(values) / n
+    means = []
+    for _ in range(boot):
+        s = 0.0
+        for _ in range(n):
+            s += values[rng.randrange(n)]
+        means.append(s / n)
+    means.sort()
+    return mean, means[int(0.025 * boot)], means[int(0.975 * boot) - 1]
+
+
+def groups(r):
+    g = ["all", "compound" if r["compound"] else "not-compound"]
+    for tpl in r["templates"] or ["keyword-lookup"]:
+        g.append("tpl:" + tpl)
+    return g
+
+
+def fmt(mean, lo, hi, pct=True):
+    if mean is None:
+        return "-"
+    if pct:
+        return f"{100*mean:5.1f} [{100*lo:5.1f}, {100*hi:5.1f}]"
+    return f"{mean:.3f} [{lo:.3f}, {hi:.3f}]"
+
+
+def evidence_fate(r):
+    """Fate of each evidence fact under one replay."""
+    out = []
+    for e in r["evidence"]:
+        if not e["visible"]:
+            out.append("not visible")
+        elif not e["in_scope"]:
+            out.append("out of scope")
+        elif e["rank_reader"] is not None:
+            out.append("inside budget")
+        elif e["rank_candidates"] is not None and not e.get("padded"):
+            out.append("cut by budget")
+        else:
+            out.append("not retrieved")
+    return out
+
+
+def rank_bucket(x):
+    if x is None:
+        return "not retrieved"
+    for hi, name in [(1, "1"), (5, "2-5"), (10, "6-10"), (20, "11-20"), (50, "21-50"),
+                     (120, "51-120"), (500, "121-500")]:
+        if x <= hi:
+            return name
+    return ">500"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("replay")
+    ap.add_argument("--json")
+    ap.add_argument("--boot", type=int, default=2000)
+    ap.add_argument("--seed", type=int, default=1)
+    a = ap.parse_args()
+
+    by_arm = defaultdict(dict)
+    for line in open(a.replay):
+        r = json.loads(line)
+        by_arm[r["arm"]][r["id"]] = r
+    if "baseline" not in by_arm:
+        sys.exit("no baseline arm in the replay")
+    base = by_arm["baseline"]
+    summary = {"arms": {}}
+
+    for arm, recs in by_arm.items():
+        rng = random.Random(a.seed)
+        defined = {i: r for i, r in recs.items() if r["arm_defined"] and not r.get("error")}
+        per = {i: record_metrics(r) for i, r in defined.items()}
+        out = {"n_records": len(defined), "n_undefined": len(recs) - len(defined), "groups": {}}
+        print(f"\n=== arm {arm}: {len(defined)} records defined ({len(recs) - len(defined)} undefined) ===")
+        gids = defaultdict(list)
+        for i, r in defined.items():
+            for g in groups(r):
+                gids[g].append(i)
+        order = ["all", "not-compound", "compound"] + sorted(g for g in gids if g.startswith("tpl:"))
+        print(f"{'group':28s} {'n':>4s}  " + "  ".join(f"{m:>22s}" for m in METRICS))
+        for g in order:
+            ids = sorted(gids.get(g, []))
+            if not ids:
+                continue
+            row = {}
+            cells = []
+            for m in METRICS:
+                mean, lo, hi = boot_ci([per[i][m] for i in ids], a.boot, rng)
+                row[m] = [mean, lo, hi]
+                cells.append(fmt(mean, lo, hi, pct=not m.startswith("mrr")))
+            out["groups"][g] = {"n": len(ids), **row}
+            print(f"{g:28s} {len(ids):4d}  " + "  ".join(f"{c:>22s}" for c in cells))
+
+        # Store shrink and evidence excluded by the arm's own filter.
+        shrink = [r["arm_facts"] / r["store_facts"] for r in defined.values() if r["store_facts"]]
+        excl = [sum(1 for e in r["evidence"] if not e["visible"]) for r in defined.values()]
+        excl_base = {i: sum(1 for e in base[i]["evidence"] if not e["visible"]) for i in defined if i in base}
+        excl_arm = sum(1 for i, r in defined.items() if sum(1 for e in r["evidence"] if not e["visible"]) > excl_base.get(i, 0))
+        if shrink:
+            out["store_kept_median"] = statistics.median(shrink)
+            out["store_kept_q"] = statistics.quantiles(shrink, n=4) if len(shrink) > 1 else shrink
+            print(f"store kept: median {100*statistics.median(shrink):.1f}% of the as-of store"
+                  + (f" (quartiles {', '.join(f'{100*q:.1f}%' for q in statistics.quantiles(shrink, n=4))})" if len(shrink) > 1 else ""))
+        out["records_arm_excludes_evidence"] = excl_arm
+        out["evidence_excluded"] = sum(excl) - sum(excl_base.values())
+        if arm != "baseline":
+            print(f"records where the arm's filter excludes an evidence fact: {excl_arm}; evidence facts excluded: {out['evidence_excluded']}")
+
+        # Fates and first-rank distribution.
+        fates = Counter(f for r in defined.values() for f in evidence_fate(r))
+        out["evidence_fates"] = dict(fates)
+        tot = sum(fates.values())
+        print("evidence fates (pooled over evidence facts, n=%d): " % tot
+              + ", ".join(f"{k} {v} ({100*v/tot:.1f}%)" for k, v in fates.most_common()))
+        rec_fate = Counter()
+        for r in defined.values():
+            f = set(evidence_fate(r))
+            rec_fate["inside budget" if "inside budget" in f else "cut by budget" if "cut by budget" in f
+                     else "out of scope" if "out of scope" in f else "not retrieved"] += 1
+        out["record_best_fate"] = dict(rec_fate)
+        print("best evidence fate per record: " + ", ".join(f"{k} {v}" for k, v in rec_fate.most_common()))
+        first = Counter()
+        for r in defined.values():
+            cr = [e["rank_candidates"] for e in r["evidence"] if e["rank_candidates"] is not None and not e.get("padded")]
+            first[rank_bucket(min(cr) if cr else None)] += 1
+        buckets = ["1", "2-5", "6-10", "11-20", "21-50", "51-120", "121-500", ">500", "not retrieved"]
+        out["first_rank_buckets"] = {b: first[b] for b in buckets}
+        print("first evidence candidate rank: " + ", ".join(f"{b}: {first[b]}" for b in buckets))
+        budgets = Counter((r["regex_type"], r["budget"]) for r in defined.values())
+        out["budgets"] = {f"{k[0]}:{k[1]}": v for k, v in budgets.items()}
+        print("regex type:budget " + ", ".join(f"{k[0]}:{k[1]} {v}" for k, v in budgets.most_common()))
+        print("full-scan path %d, time window %d, broadened %d, scope %s" % (
+            sum(r["full_scan"] for r in defined.values()), sum(r["time_window"] for r in defined.values()),
+            sum(r["broadened"] for r in defined.values()),
+            dict(Counter(("global" if r["scope"]["global"] else "scoped") + "/" + r["scope"]["mode"] for r in defined.values()))))
+
+        if arm == "baseline":
+            lg = [r["logged"] for r in defined.values() if r.get("logged")]
+            if lg:
+                share = [x["in_reader"] / x["present"] for x in lg if x["present"]]
+                out["logged"] = {"n": len(lg), "median_share_of_logged_in_reader": statistics.median(share)}
+                print(f"original call logged for {len(lg)} records; median share of its (still present) facts that this replay also sends: {100*statistics.median(share):.1f}%")
+        else:
+            # Paired difference from baseline on the records this arm defines.
+            ids = sorted(i for i in defined if i in base and base[i]["arm_defined"])
+            pb = {i: record_metrics(base[i]) for i in ids}
+            out["paired"] = {}
+            print(f"paired vs baseline (arm - baseline), n={len(ids)}:")
+            for g in ["all", "not-compound", "compound"]:
+                gi = [i for i in ids if g in groups(defined[i])]
+                if not gi:
+                    continue
+                cells = []
+                out["paired"][g] = {"n": len(gi)}
+                for m in METRICS:
+                    d = [per[i][m] - pb[i][m] for i in gi]
+                    mean, lo, hi = boot_ci(d, a.boot, rng)
+                    out["paired"][g][m] = [mean, lo, hi]
+                    cells.append(fmt(mean, lo, hi, pct=not m.startswith("mrr")))
+                print(f"  {g:26s} {len(gi):4d}  " + "  ".join(f"{c:>22s}" for c in cells))
+        summary["arms"][arm] = out
+
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(summary, f, indent=1)
+
+
+if __name__ == "__main__":
+    main()
