@@ -1,0 +1,600 @@
+{"id": "longmemeval:gpt4_2312f94c", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:2c63a862", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:bbf86515", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_5dcc0aab", "templates": ["by_person"], "time_window": "last month"}
+{"id": "longmemeval:982b5123", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:e4e14d04", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:c9f37c46", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_b4a80587", "templates": [], "time_window": null}
+{"id": "longmemeval:gpt4_d9af6064", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:d01c6aa8", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_d31cdae3", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_93f6379c", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:b29f3365", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:6613b389", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_78cf46a3", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_1a1dc16d", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_2f584639", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8c18457d", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_70e84552_abs", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:b5ef892d", "templates": ["by_person"], "time_window": "this year"}
+{"id": "longmemeval:3a704032", "templates": ["by_person"], "time_window": "in the last month"}
+{"id": "longmemeval:aae3761f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:c4a1ceb8", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:6cb6f249", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:46a3abf7", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_2f8be40d", "templates": ["by_person"], "time_window": "in this year"}
+{"id": "longmemeval:88432d0a", "templates": ["by_person"], "time_window": "in the past two weeks"}
+{"id": "longmemeval:gpt4_7fce9456", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:7024f17c", "templates": ["by_person"], "time_window": "last week"}
+{"id": "longmemeval:gpt4_2ba83207", "templates": ["by_person"], "time_window": "in the past month"}
+{"id": "longmemeval:2318644b", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:00ca467f", "templates": ["by_person"], "time_window": "in March"}
+{"id": "longmemeval:b3c15d39", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_31ff4165", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:9d25d4e0", "templates": ["by_person"], "time_window": "in the last two months"}
+{"id": "longmemeval:a9f6b44c", "templates": ["by_person"], "time_window": "in March"}
+{"id": "longmemeval:5a7937c8", "templates": ["by_person"], "time_window": "in December"}
+{"id": "longmemeval:gpt4_ab202e7f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_e05b82a6", "templates": ["by_person"], "time_window": "from July to October"}
+{"id": "longmemeval:gpt4_731e37d7", "templates": ["by_person"], "time_window": "in the last four months"}
+{"id": "longmemeval:e3038f8c", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:2b8f3739", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:1a8a66a6", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_372c3eed_abs", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:d7c942c3", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:ce6d2d27", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:07741c44", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:184da446", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:0f05491a", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:f9e8c073", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:45dc21b6", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:5a4f22c0", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:e493bb7c", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "longmemeval:72e3ee87", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:6a27ffc2", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:2133c1b5", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:18bc8abd", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:7a87bd0c", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:8fb83627", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:22d2cb42", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0e4e4c46", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:7e974930", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:603deb26", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:5831f84d", "templates": ["by_person"], "time_window": "in the past few weeks"}
+{"id": "longmemeval:50635ada", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0ddfec37", "templates": ["by_person"], "time_window": "in the first three months of collection"}
+{"id": "longmemeval:cc5ded98", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:69fee5aa", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:a2f3aa27", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:c7dc5443", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:3ba21379", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:9bbe84a2", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:dad224aa", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:42ec0761", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:5c40ec5b", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0977f2af", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:2698e78f_abs", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:2133c1b5_abs", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:89941a94", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:07741c45", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:8a2466db", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:06878be2", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0edc2aef", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:32260d93", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:195a1a1b", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:afdc33df", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "longmemeval:caf03d32", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "longmemeval:54026fce", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:06f04340", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:1a1907b4", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:09d032c9", "templates": ["procedure", "by_person"], "time_window": "lately"}
+{"id": "longmemeval:d24813b1", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:57f827a0", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "longmemeval:75f70248", "templates": ["by_person"], "time_window": "lately"}
+{"id": "longmemeval:d6233ab6", "templates": ["by_person"], "time_window": "lately"}
+{"id": "longmemeval:fca70973", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:a89d7624", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:1d4e3b97", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:07b6f563", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:1c0ddc50", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0a34ad58", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "longmemeval:89527b6b", "templates": [], "time_window": null}
+{"id": "longmemeval:e9327a54", "templates": [], "time_window": null}
+{"id": "longmemeval:6ae235be", "templates": [], "time_window": null}
+{"id": "longmemeval:7e00a6cb", "templates": [], "time_window": null}
+{"id": "longmemeval:0e5e2d1a", "templates": [], "time_window": null}
+{"id": "longmemeval:18dcd5a5", "templates": [], "time_window": null}
+{"id": "longmemeval:58470ed2", "templates": [], "time_window": null}
+{"id": "longmemeval:8cf51dda", "templates": [], "time_window": null}
+{"id": "longmemeval:1d4da289", "templates": [], "time_window": null}
+{"id": "longmemeval:8464fc84", "templates": [], "time_window": null}
+{"id": "longmemeval:71a3fd6b", "templates": [], "time_window": null}
+{"id": "longmemeval:e8a79c70", "templates": [], "time_window": null}
+{"id": "longmemeval:d596882b", "templates": [], "time_window": null}
+{"id": "longmemeval:51b23612", "templates": [], "time_window": null}
+{"id": "longmemeval:352ab8bd", "templates": [], "time_window": null}
+{"id": "longmemeval:7a8d0b71", "templates": [], "time_window": null}
+{"id": "longmemeval:4baee567", "templates": [], "time_window": null}
+{"id": "longmemeval:561fabcd", "templates": ["prior_decision"], "time_window": null}
+{"id": "longmemeval:16c90bf4", "templates": [], "time_window": null}
+{"id": "longmemeval:eaca4986", "templates": [], "time_window": null}
+{"id": "longmemeval:c7cf7dfd", "templates": [], "time_window": null}
+{"id": "longmemeval:65240037", "templates": [], "time_window": null}
+{"id": "longmemeval:51a45a95", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:6f9b354f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:58ef2f1c", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:f8c5f88b", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:c960da58", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:726462e0", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:c8c3f81d", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8ebdbe50", "templates": ["by_person"], "time_window": "last month"}
+{"id": "longmemeval:75499fd8", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:95bcc1c8", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:25e5aa4f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8550ddae", "templates": ["by_person"], "time_window": "last weekend"}
+{"id": "longmemeval:60d45044", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:86b68151", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:577d4d32", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:ec81a493", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:ccb36322", "templates": ["status_latest_wins", "by_person"], "time_window": "lately"}
+{"id": "longmemeval:001be529", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:4fd1909e", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8a137a7f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:86f00804", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:8e9d538c", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:311778f1", "templates": ["by_person"], "time_window": "last month"}
+{"id": "longmemeval:c19f7a0b", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:4100d0a0", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:c14c00dd", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:3d86fd0a", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:29f2956b_abs", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:f4f1d8a4_abs", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_f49edff3", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0bc8ad92", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:9a707b81", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_e072b769", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0db4c65d", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_18c2b244", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_1916e0ea", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_7abb270c", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:4dfccbf7", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_61e13b3c", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_45189cb4", "templates": ["by_person"], "time_window": "in January"}
+{"id": "longmemeval:gpt4_e061b84f", "templates": ["by_person"], "time_window": "during the past month"}
+{"id": "longmemeval:370a8ff4", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_d6585ce8", "templates": ["by_person"], "time_window": "in the past two months"}
+{"id": "longmemeval:6e984301", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8077ef71", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:bcbe585f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_21adecb5", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_98f46fc6", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:eac54adc", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_b0863698", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_7bc6cf22", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_1e4a8aec", "templates": ["by_person"], "time_window": "two weeks ago"}
+{"id": "longmemeval:gpt4_e414231f", "templates": ["by_person"], "time_window": "the past weekend"}
+{"id": "longmemeval:gpt4_b5700ca0", "templates": ["by_person"], "time_window": "last week"}
+{"id": "longmemeval:2311e44b", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:d905b33f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:f35224e0", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:a4996e51", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:4bc144e2", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:5025383b", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:3fdac837", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:27016adc", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8979f9ec", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:92a0aa75", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:6c49646a", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:bb7c3b45", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:bc149d6b", "templates": ["by_person"], "time_window": "in the past two months"}
+{"id": "longmemeval:c18a7dc8", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:a08a253f", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:f0e564bc", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8cf4d046", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:37f165cf", "templates": ["by_person"], "time_window": "in January and March"}
+{"id": "longmemeval:8e91e7d9", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:87f22b4a", "templates": ["by_person"], "time_window": "this month"}
+{"id": "longmemeval:efc3f7c2", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:2311e44b_abs", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:a96c20ee_abs", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q4", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q10", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-26:q20", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q37", "templates": ["by_person"], "time_window": "recently"}
+{"id": "locomo:conv-26:q58", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q61", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q63", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q70", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q71", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q76", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q79", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q86", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q87", "templates": ["prior_decision", "by_person"], "time_window": null}
+{"id": "locomo:conv-26:q104", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q112", "templates": ["by_person"], "time_window": "in July 2023"}
+{"id": "locomo:conv-26:q117", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-26:q140", "templates": [], "time_window": null}
+{"id": "locomo:conv-26:q145", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q147", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q151", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q164", "templates": ["by_person"], "time_window": "recently"}
+{"id": "locomo:conv-26:q182", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q193", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q195", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q18", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q21", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q31", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q53", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q62", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q65", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-30:q67", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q71", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q79", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q83", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q85", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q99", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-41:q8", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q14", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q31", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q37", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q58", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q74", "templates": ["by_person"], "time_window": "in February 2023"}
+{"id": "locomo:conv-41:q105", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q111", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-41:q122", "templates": ["by_person"], "time_window": "on 7 July, 2023"}
+{"id": "locomo:conv-41:q132", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q147", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q149", "templates": ["status_latest_wins", "by_person"], "time_window": "in August 2023"}
+{"id": "locomo:conv-41:q160", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q165", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-41:q170", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q180", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q182", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q8", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q13", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q15", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q17", "templates": ["by_person"], "time_window": "on 1 May, 2022"}
+{"id": "locomo:conv-42:q19", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q22", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q30", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q51", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q60", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-42:q62", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q68", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q69", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-42:q70", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q75", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q85", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q96", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q117", "templates": ["by_person"], "time_window": "recently in May 2022"}
+{"id": "locomo:conv-42:q120", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q130", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q147", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q166", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q183", "templates": ["status_latest_wins", "by_person"], "time_window": "on November 7, 2022"}
+{"id": "locomo:conv-42:q217", "templates": ["by_person"], "time_window": "in June 2022"}
+{"id": "locomo:conv-42:q227", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q228", "templates": ["by_person"], "time_window": "in August 2022"}
+{"id": "locomo:conv-42:q231", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q236", "templates": ["by_person"], "time_window": "on October 6, 2022"}
+{"id": "locomo:conv-42:q243", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q249", "templates": ["status_latest_wins", "by_person"], "time_window": "on November 7, 2022"}
+{"id": "locomo:conv-43:q6", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q27", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q29", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q36", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q44", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q89", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q128", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q129", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q134", "templates": ["by_person"], "time_window": "on November 11, 2023"}
+{"id": "locomo:conv-43:q145", "templates": ["by_person"], "time_window": "on December 1,2023"}
+{"id": "locomo:conv-43:q149", "templates": ["by_person"], "time_window": "on 8th December, 2023"}
+{"id": "locomo:conv-43:q174", "templates": ["by_person"], "time_window": "recently in 2024"}
+{"id": "locomo:conv-43:q182", "templates": ["by_person"], "time_window": "recently"}
+{"id": "locomo:conv-43:q184", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q217", "templates": ["by_person"], "time_window": "on November 11, 2023"}
+{"id": "locomo:conv-43:q235", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-43:q236", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-44:q27", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-44:q45", "templates": ["status_latest_wins", "by_person"], "time_window": "as of December 2023"}
+{"id": "locomo:conv-44:q46", "templates": ["status_latest_wins", "by_person"], "time_window": "as of September 2023"}
+{"id": "locomo:conv-44:q53", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-44:q90", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-44:q91", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-44:q94", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-44:q98", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-44:q149", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q5", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q20", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-47:q24", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q25", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q94", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-47:q96", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q103", "templates": ["by_person"], "time_window": "on 9 July, 2022"}
+{"id": "locomo:conv-47:q105", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q125", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q139", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q155", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q162", "templates": ["by_person"], "time_window": "on 9 July, 2022"}
+{"id": "locomo:conv-47:q165", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q167", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q169", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q5", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q21", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q27", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q39", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q42", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q43", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q45", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q62", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q83", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q88", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q109", "templates": ["by_person"], "time_window": "on 9 February, 2023"}
+{"id": "locomo:conv-48:q122", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q133", "templates": ["status_latest_wins", "by_person"], "time_window": "in June 2023"}
+{"id": "locomo:conv-48:q141", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q142", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q146", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q148", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-48:q165", "templates": ["by_person"], "time_window": "on 30 August, 2023"}
+{"id": "locomo:conv-48:q180", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q183", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q192", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q198", "templates": ["by_person"], "time_window": "on 4 February, 2023"}
+{"id": "locomo:conv-48:q214", "templates": ["prior_decision", "by_person"], "time_window": null}
+{"id": "locomo:conv-48:q217", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-48:q218", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q8", "templates": ["by_person"], "time_window": "a few years ago"}
+{"id": "locomo:conv-49:q15", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q16", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q18", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q27", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q43", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-49:q44", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q53", "templates": ["prior_decision", "by_person"], "time_window": null}
+{"id": "locomo:conv-49:q66", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q77", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q114", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q126", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q130", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q131", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q132", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q139", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q143", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q147", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q160", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q167", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q171", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q181", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q192", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-49:q193", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q8", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q10", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q15", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q29", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q36", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q39", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q44", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q46", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q55", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q57", "templates": ["by_person"], "time_window": "in October 2023"}
+{"id": "locomo:conv-50:q67", "templates": ["by_person"], "time_window": "in the last week of October 2023"}
+{"id": "locomo:conv-50:q73", "templates": ["by_person"], "time_window": "in April 2023"}
+{"id": "locomo:conv-50:q75", "templates": ["status_latest_wins", "by_person"], "time_window": "as of 1 May, 2023"}
+{"id": "locomo:conv-50:q77", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q92", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-50:q102", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q109", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q111", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q125", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q128", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q147", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q148", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q160", "templates": ["status_latest_wins", "by_person"], "time_window": "as of 1 May, 2023"}
+{"id": "locomo:conv-50:q166", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q175", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q177", "templates": ["by_person"], "time_window": "on 1st September 2023"}
+{"id": "locomo:conv-50:q190", "templates": ["by_person"], "time_window": "last year"}
+{"id": "locomo:conv-50:q191", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:1:q0", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:1:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:1:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:2:q7", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:100K:2:q13", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:100K:3:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:3:q7", "templates": ["procedure"], "time_window": null}
+{"id": "beam:100K:3:q15", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:100K:3:q17", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:4:q15", "templates": ["procedure"], "time_window": null}
+{"id": "beam:100K:4:q16", "templates": [], "time_window": null}
+{"id": "beam:100K:4:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:5:q0", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:5:q7", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:5:q10", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:5:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:6:q3", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:7:q3", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:7:q13", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:9:q0", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:11:q13", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:12:q1", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:12:q7", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:100K:12:q8", "templates": [], "time_window": null}
+{"id": "beam:100K:12:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:12:q13", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:12:q14", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:100K:13:q0", "templates": ["by_person"], "time_window": "February 20"}
+{"id": "beam:100K:13:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:13:q13", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:13:q16", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:14:q9", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:14:q11", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:15:q17", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:16:q6", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:100K:16:q9", "templates": ["status_latest_wins", "by_person"], "time_window": "this year"}
+{"id": "beam:100K:16:q15", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:17:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:100K:18:q9", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:19:q1", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:19:q6", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:19:q13", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:19:q15", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:19:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:20:q5", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:20:q7", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:500K:1:q0", "templates": [], "time_window": "on January 5, 2024"}
+{"id": "beam:500K:1:q6", "templates": ["prior_decision", "by_person"], "time_window": null}
+{"id": "beam:500K:1:q9", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "beam:500K:1:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:1:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:2:q10", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "beam:500K:3:q1", "templates": ["prior_decision", "by_person"], "time_window": null}
+{"id": "beam:500K:3:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:3:q13", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:500K:4:q1", "templates": [], "time_window": null}
+{"id": "beam:500K:4:q5", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:4:q6", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:500K:4:q7", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:4:q8", "templates": [], "time_window": null}
+{"id": "beam:500K:4:q9", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:500K:4:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:5:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:5:q8", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:5:q10", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "beam:500K:5:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:6:q8", "templates": ["procedure"], "time_window": null}
+{"id": "beam:500K:6:q9", "templates": ["procedure"], "time_window": null}
+{"id": "beam:500K:6:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:7:q10", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:7:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:8:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:8:q3", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:9:q3", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:9:q9", "templates": ["procedure"], "time_window": null}
+{"id": "beam:500K:9:q11", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:9:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:9:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:10:q0", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:10:q16", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:12:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:12:q11", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:14:q6", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:14:q7", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:14:q15", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:15:q1", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:15:q8", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:15:q17", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:16:q3", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:16:q6", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:16:q9", "templates": [], "time_window": null}
+{"id": "beam:500K:17:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:17:q10", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:17:q16", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:17:q19", "templates": ["by_person"], "time_window": "through May 10 and in November"}
+{"id": "beam:500K:18:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:19:q1", "templates": ["prior_decision"], "time_window": null}
+{"id": "beam:500K:19:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:19:q10", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:20:q3", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:20:q7", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:20:q11", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "beam:500K:20:q17", "templates": ["recent_activity", "by_person"], "time_window": null}
+{"id": "beam:500K:20:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:21:q8", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:21:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:21:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:21:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:22:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:22:q9", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:23:q6", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:23:q10", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:23:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:23:q16", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:23:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:24:q0", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:24:q14", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:25:q1", "templates": ["by_person"], "time_window": "on March 28, 2024"}
+{"id": "beam:500K:25:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:27:q6", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:27:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:28:q5", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:28:q8", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:28:q10", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:28:q14", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:30:q6", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:31:q8", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:32:q8", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "beam:500K:32:q13", "templates": ["by_person"], "time_window": "before July"}
+{"id": "beam:500K:35:q6", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:35:q8", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:35:q11", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:2:q8", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "beam:1M:3:q0", "templates": ["exact_identifier"], "time_window": "by March 12, 2024"}
+{"id": "beam:1M:3:q9", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:1M:3:q15", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:4:q14", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:4:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:5:q1", "templates": ["exact_identifier"], "time_window": null}
+{"id": "beam:1M:5:q5", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:5:q7", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:5:q14", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:5:q15", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:6:q15", "templates": [], "time_window": null}
+{"id": "beam:1M:6:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:7:q15", "templates": ["procedure"], "time_window": null}
+{"id": "beam:1M:8:q6", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:8:q15", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:10:q1", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:11:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:13:q7", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:13:q9", "templates": ["status_latest_wins"], "time_window": null}
+{"id": "beam:1M:13:q10", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:1M:14:q9", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:14:q13", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:15:q1", "templates": ["procedure"], "time_window": null}
+{"id": "beam:1M:15:q13", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:15:q16", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:16:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:17:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:17:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:18:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:18:q9", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:1M:18:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:18:q15", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:20:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:20:q6", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:1M:20:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:21:q8", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:21:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:22:q0", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:1M:22:q9", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:22:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:1M:22:q14", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:22:q17", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:23:q9", "templates": [], "time_window": null}
+{"id": "beam:1M:23:q12", "templates": ["by_person"], "time_window": "the first three months"}
+{"id": "beam:1M:24:q1", "templates": ["by_person"], "time_window": "on April 10"}
+{"id": "beam:1M:24:q15", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:25:q10", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:25:q14", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:27:q0", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:27:q7", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:27:q12", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:27:q14", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:27:q16", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:28:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:28:q5", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:29:q5", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:29:q7", "templates": ["prior_decision", "by_person"], "time_window": null}
+{"id": "beam:1M:30:q0", "templates": ["prior_decision"], "time_window": null}
+{"id": "beam:1M:32:q6", "templates": ["by_person"], "time_window": "on March 22"}
+{"id": "beam:1M:33:q6", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:33:q7", "templates": ["procedure"], "time_window": null}
+{"id": "beam:1M:34:q11", "templates": [], "time_window": null}
+{"id": "beam:1M:35:q2", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:35:q7", "templates": ["prior_decision", "by_person"], "time_window": null}
+{"id": "beam:1M:35:q8", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:35:q14", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:35:q17", "templates": [], "time_window": null}

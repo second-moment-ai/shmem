@@ -1,0 +1,60 @@
+{"id": "longmemeval:d01c6aa8", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:3a704032", "templates": ["by_person"], "time_window": "in the last month"}
+{"id": "longmemeval:gpt4_2f8be40d", "templates": ["by_person"], "time_window": "in this year"}
+{"id": "longmemeval:9d25d4e0", "templates": ["by_person"], "time_window": "in the last two months"}
+{"id": "longmemeval:1a8a66a6", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:184da446", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:f9e8c073", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:69fee5aa", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "longmemeval:32260d93", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:1a1907b4", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:75f70248", "templates": ["by_person"], "time_window": "lately"}
+{"id": "longmemeval:d6233ab6", "templates": ["by_person"], "time_window": "lately"}
+{"id": "longmemeval:07b6f563", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:8464fc84", "templates": [], "time_window": null}
+{"id": "longmemeval:6f9b354f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:75499fd8", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:25e5aa4f", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_f49edff3", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:0bc8ad92", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_18c2b244", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:gpt4_98f46fc6", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:f35224e0", "templates": ["by_person"], "time_window": null}
+{"id": "longmemeval:bc149d6b", "templates": ["by_person"], "time_window": "in the past two months"}
+{"id": "locomo:conv-26:q4", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-26:q71", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q18", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q53", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-30:q99", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-41:q132", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-41:q149", "templates": ["status_latest_wins", "by_person"], "time_window": "in August 2023"}
+{"id": "locomo:conv-42:q62", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-42:q130", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-42:q249", "templates": ["status_latest_wins", "by_person"], "time_window": "on November 7, 2022"}
+{"id": "locomo:conv-43:q134", "templates": ["by_person"], "time_window": "on November 11, 2023"}
+{"id": "locomo:conv-44:q46", "templates": ["status_latest_wins", "by_person"], "time_window": "as of September 2023"}
+{"id": "locomo:conv-47:q20", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "locomo:conv-47:q96", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q105", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-47:q169", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q39", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-48:q165", "templates": ["by_person"], "time_window": "on 30 August, 2023"}
+{"id": "locomo:conv-50:q29", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q77", "templates": ["by_person"], "time_window": null}
+{"id": "locomo:conv-50:q190", "templates": ["by_person"], "time_window": "last year"}
+{"id": "locomo:conv-50:q191", "templates": ["by_person"], "time_window": null}
+{"id": "beam:100K:12:q7", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:500K:10:q0", "templates": ["by_person"], "time_window": null}
+{"id": "beam:500K:18:q12", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:21:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:23:q11", "templates": ["status_latest_wins", "by_person"], "time_window": null}
+{"id": "beam:500K:28:q14", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:4:q18", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:17:q4", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:21:q19", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:22:q9", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:22:q17", "templates": ["by_person"], "time_window": null}
+{"id": "beam:1M:23:q12", "templates": ["by_person"], "time_window": "the first three months"}
+{"id": "beam:1M:25:q14", "templates": ["procedure", "by_person"], "time_window": null}
+{"id": "beam:1M:32:q6", "templates": ["by_person"], "time_window": "on March 22"}
+{"id": "beam:1M:33:q6", "templates": ["by_person"], "time_window": null}
