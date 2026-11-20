@@ -1,9 +1,11 @@
 package qa
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -73,13 +75,152 @@ type Experiment struct {
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
+
+	// RegexSet picks the pattern lists that read the question, both the
+	// question-type classifier here (which sets the fact budget, the
+	// down-weighting, and the reader prompt) and the temporal hint in
+	// db.Recall (recency candidates and temporal expansion):
+	//
+	//	""         the production lists.
+	//	"reduced"  the production lists without the patterns judged too
+	//	           rigid or too loose (reducedClassifier here,
+	//	           db.RecallExperiment.RegexSet for the hint).
+	RegexSet string `json:"regex_set,omitempty"`
+
+	// KeepPrompts, with a non-production RegexSet, limits that set to
+	// retrieval (the fact budget, the down-weighting, the self sample, and
+	// the temporal hint). The reader prompt and the answer extraction use
+	// the production classifier's type, as without an experiment.
+	KeepPrompts bool `json:"keep_prompts,omitempty"`
+
+	// Extract changes the answer extraction after the reader replies:
+	//
+	//	""              ExtractAnswer, as in production.
+	//	"full-default"  the default and knowledge-update types return the
+	//	                whole reply; the other types are unchanged.
+	//	"off"           every type returns the whole reply.
+	Extract string `json:"extract,omitempty"`
+
+	// PromptWriter "reader" replaces the type-specific reader prompt: the
+	// reader model first writes instructions for the question (one extra
+	// call that sees the question, not the context), and the answering
+	// prompt carries them. An empty or failed first call falls back to
+	// the production prompt.
+	PromptWriter string `json:"prompt_writer,omitempty"`
+
+	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
+	// reader prompt. Nothing else in the prompt changes.
+	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`
+
+	// NoDoesSay removes one sentence from antiRefusalClause: the part of
+	// the unsupported-premise exception that asks the reader to list what
+	// the context does say about the topic after saying the detail was not
+	// mentioned. The reader still says the detail was not mentioned.
+	NoDoesSay bool `json:"no_does_say,omitempty"`
+}
+
+// doesSaySentence and doesSayReplacement are the text NoDoesSay swaps.
+const (
+	doesSaySentence    = "Say plainly that the information was not mentioned, then state what the context DOES say about the topic."
+	doesSayReplacement = "Say plainly that the information was not mentioned."
+)
+
+// stripAntiRefusal returns the reader prompt without antiRefusalClause
+// under NoAntiRefusal, without the DOES-say sentence under NoDoesSay, and
+// the prompt unchanged otherwise.
+func (e *Experiment) stripAntiRefusal(prompt string) string {
+	if e != nil && e.NoDoesSay {
+		prompt = strings.Replace(prompt, doesSaySentence, doesSayReplacement, 1)
+	}
+	if e == nil || !e.NoAntiRefusal {
+		return prompt
+	}
+	if strings.Contains(prompt, antiRefusalClause+"\n") {
+		return strings.Replace(prompt, antiRefusalClause+"\n", "", 1)
+	}
+	return strings.Replace(prompt, antiRefusalClause, "", 1)
+}
+
+// Extract values. ExtractFullDefault changes only the default rule, which
+// keeps one line of a multi-line answer; ExtractOff skips extraction for
+// every type.
+const (
+	ExtractFullDefault = "full-default"
+	ExtractOff         = "off"
+)
+
+// PromptWriterReader has the reader model write its own instructions.
+const PromptWriterReader = "reader"
+
+// extractAnswer is ExtractAnswer under the experiment's Extract setting.
+func (e *Experiment) extractAnswer(response string, qt QuestionType) string {
+	if e != nil {
+		switch {
+		case e.Extract == ExtractOff,
+			e.Extract == ExtractFullDefault && qt != QuestionPreference && qt != QuestionTemporal && qt != QuestionAggregative:
+			return strings.TrimSpace(response)
+		}
+	}
+	return ExtractAnswer(response, qt)
+}
+
+// instructionWriterPrompt asks the reader model for instructions fitted to
+// one question. It sees the question and the date, not the context.
+func instructionWriterPrompt(question, today string) string {
+	dateLine := ""
+	if today != "" {
+		dateLine = "Today's date is " + today + ".\n"
+	}
+	return `An assistant will answer the question below from records retrieved out of a user's stored conversation history. Each record carries a date; the records may come from many conversations, and some may be outdated, repeated, or unrelated.
+
+Write the instructions the assistant should follow to answer THIS question well. Cover only what matters for this question: what kind of answer it needs, what to look for across the records, how to treat dates, later updates, counts, or conflicting statements if they matter here, and the form the final answer should take.
+
+Do not answer the question. Do not ask for clarification. Reply with the instructions only, as a short numbered list of at most 8 items.
+
+` + dateLine + `Question: ` + question + `
+Instructions:`
+}
+
+const maxWrittenInstructions = 3000
+
+// buildWrittenPrompt is the default reader prompt with the type-specific
+// guidance replaced by instructions the reader model wrote for the question.
+func buildWrittenPrompt(question, context, instructions, today string) string {
+	dateLine := "\n"
+	if today != "" {
+		dateLine = fmt.Sprintf("\nToday's date is %s.\n", today)
+	}
+	return fmt.Sprintf(`Answer the question using the retrieved context below.
+%s
+%s
+%s
+Follow these instructions, written for this question:
+%s
+
+%s
+
+Context:
+%s
+
+Question: %s
+Answer:`, attributionClause, irrelevanceClause, dateLine, instructions, antiRefusalClause, context, question)
+}
+
+// promptType returns the question type that picks the reader prompt and the
+// answer extraction: the production classifier's under KeepPrompts,
+// otherwise the retrieval type.
+func (e *Experiment) promptType(question string, retrievalType QuestionType) QuestionType {
+	if e != nil && e.KeepPrompts {
+		return ClassifyQuestion(question)
+	}
+	return retrievalType
 }
 
 // recall returns the db.RecallExperiment for e, or nil when none of its
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.Fusion == "") {
+		!e.NoUserBoost && e.Fusion == "" && e.RegexSet == "") {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -90,6 +231,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		DropCommonFraction: e.DropCommonFraction,
 		NoUserBoost:        e.NoUserBoost,
 		Fusion:             e.Fusion,
+		RegexSet:           e.RegexSet,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {
@@ -97,6 +239,79 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		}
 	}
 	return rx
+}
+
+// classifier returns the question-type pattern lists for the experiment's
+// RegexSet.
+func (e *Experiment) classifier() classifierSet {
+	if e != nil && e.RegexSet == db.RegexSetReduced {
+		return reducedClassifier
+	}
+	return productionClassifier
+}
+
+// classifierRemoved are the sources of the production classifier patterns
+// the "reduced" set leaves out, per list. Everything else, including the
+// list order and the "how many days" rule, is unchanged.
+var classifierRemoved = struct {
+	aggregative, temporal, preference, knowledgeUpdate []string
+}{
+	aggregative: []string{
+		`(?i)\bcount\b`,
+		`(?i)\ball\s+(?:the|of the)\s+(?:times|things|items|places|books|movies|restaurants)\b`,
+		`(?i)^what (?:\w+ )*(?:activities|books|items|events|cities|countries|sports|things|types|symbols|pets|hobbies|martial arts|brands|collectibles?|paintings?|gifts?|places|movies?|restaurants?|songs?|instruments?|classes|subjects|recipes|projects|scripts?|screenplays?)\b`,
+		`(?i)^what (?:\w+ ){0,4}has \w+ (?:done|made|bought|read|visited|seen|attended|painted|written|adopted|tried|played|watched|cooked|created|built|planted|sold|collected)\b`,
+		`(?i)^which (?:of )?\w+'s\b`,
+	},
+	temporal: []string{
+		`(?i)\b(?:before|after) (?:did|was|were|has|had|I|we|the)\b`,
+	},
+	preference: []string{
+		`(?i)\brecommend\b`,
+		`(?i)\bsuggest(?:ion)?s?\b`,
+		`(?i)\bfavorite\b`,
+		`(?i)\bwhat gift\b`,
+		`(?i)\bdo you (?:think|have any)\b`,
+		`(?i)\bwhat do you think\b`,
+		`(?i)\bany (?:\w+ )?recommendations\b`,
+	},
+	knowledgeUpdate: []string{
+		`(?i)\bcurrent(?:ly)?\b`,
+		`(?i)\blatest\b`,
+		`(?i)\bstill (?:live|work|use|have|go|do|play|study)\b`,
+	},
+}
+
+// reducedClassifier is the "reduced" RegexSet: the production lists without
+// classifierRemoved. Building it panics at init if a removed source is not
+// in its production list, so the two cannot drift apart silently.
+var reducedClassifier = classifierSet{
+	self:            selfPatterns,
+	aggregative:     withoutPatterns(aggregativePatterns, classifierRemoved.aggregative),
+	temporal:        withoutPatterns(temporalPatterns, classifierRemoved.temporal),
+	preference:      withoutPatterns(preferencePatterns, classifierRemoved.preference),
+	knowledgeUpdate: withoutPatterns(knowledgeUpdatePatterns, classifierRemoved.knowledgeUpdate),
+}
+
+// withoutPatterns returns list without the patterns whose sources are in
+// remove, in order; every source in remove must be present.
+func withoutPatterns(list []*regexp.Regexp, remove []string) []*regexp.Regexp {
+	drop := make(map[string]bool, len(remove))
+	for _, r := range remove {
+		drop[r] = true
+	}
+	var out []*regexp.Regexp
+	for _, p := range list {
+		if drop[p.String()] {
+			delete(drop, p.String())
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(drop) > 0 {
+		panic(fmt.Sprintf("withoutPatterns: %d sources not in the list: %v", len(drop), drop))
+	}
+	return out
 }
 
 const (
