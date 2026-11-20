@@ -46,7 +46,8 @@ import (
 //   - Many concurrent readers: Get() takes a read lock for the fast
 //     path (cached, data_version unchanged). The MemoryDB returned is
 //     safe to use concurrently because *MemoryDB itself uses sync.RWMutex
-//     internally for its own operations.
+//     internally for its own operations, and it stays open until the
+//     borrower releases it, even if a reload replaces it meanwhile.
 //   - At most one reloader: a stale data_version triggers a reload
 //     under the write lock so only one goroutine pays the Open() cost.
 //   - DoWrite() serializes write callbacks under the write lock to keep
@@ -59,6 +60,15 @@ type Cache struct {
 	db          *MemoryDB
 	dataVersion int64
 	dirty       bool
+
+	// refs counts the borrowers of each handle Get has handed out, and
+	// retired holds handles a reload or Close replaced while they were
+	// still borrowed; the last release closes them. Guarded by refMu,
+	// not mu, because the fast path hands out handles under mu's read
+	// lock, which many goroutines hold at once.
+	refMu   sync.Mutex
+	refs    map[*MemoryDB]int
+	retired map[*MemoryDB]bool
 
 	// loadCount is bumped every time Open() is invoked to fill the
 	// cache. Tests assert on it to confirm the hit path doesn't
@@ -110,7 +120,7 @@ func (c *Cache) load() error {
 	d, err := Open(c.path, c.llm, nil)
 	if err != nil {
 		if c.db != nil {
-			_ = c.db.Close()
+			_ = c.retire(c.db)
 			c.db = nil
 		}
 		return fmt.Errorf("cache load %s: %w", c.path, err)
@@ -119,7 +129,7 @@ func (c *Cache) load() error {
 	if err != nil {
 		_ = d.Close()
 		if c.db != nil {
-			_ = c.db.Close()
+			_ = c.retire(c.db)
 			c.db = nil
 		}
 		return fmt.Errorf("cache load %s: read data_version: %w", c.path, err)
@@ -130,7 +140,7 @@ func (c *Cache) load() error {
 	if c.db != nil {
 		d.adoptIndexes(c.db)
 		// Best-effort — a Close error shouldn't block the new load.
-		_ = c.db.Close()
+		_ = c.retire(c.db)
 	}
 	c.db = d
 	c.dataVersion = dv
@@ -142,24 +152,21 @@ func (c *Cache) load() error {
 // Get returns the cached MemoryDB if the on-disk state hasn't changed,
 // otherwise reloads from disk before returning.
 //
-// The returned *MemoryDB is safe to use concurrently with other Get
-// callers but the cache may reload it under another caller's feet. In
-// practice that's fine: MemoryDB's own RWMutex serializes reads against
-// the reload (which goes through Close() on the old handle), and the
-// reload only happens while c.mu is held exclusively. A reader that
-// captures the *MemoryDB pointer and lets its lock go before using it
-// could in principle race with a concurrent reload that closes the
-// handle. Callers in this codebase always use the result synchronously
-// within the request scope, so that pattern is fine.
-func (c *Cache) Get() (*MemoryDB, error) {
+// The caller borrows the returned *MemoryDB and must call release when
+// done with it, typically with defer. A reload may replace the handle
+// while it is borrowed; the replaced handle stays open until its last
+// borrower releases it, so a request never sees its DB closed under it.
+// release is safe to call more than once.
+func (c *Cache) Get() (d *MemoryDB, release func(), err error) {
 	// Fast path: read lock, check data_version, return cached.
 	c.mu.RLock()
 	if c.db != nil && !c.dirty {
 		dv, err := c.db.Store.DataVersion()
 		if err == nil && dv == c.dataVersion {
 			d := c.db
+			release := c.borrow(d)
 			c.mu.RUnlock()
-			return d, nil
+			return d, release, nil
 		}
 		// Either the pragma read failed or another process wrote.
 		// Fall through to the reload path.
@@ -174,14 +181,60 @@ func (c *Cache) Get() (*MemoryDB, error) {
 	if c.db != nil && !c.dirty {
 		dv, err := c.db.Store.DataVersion()
 		if err == nil && dv == c.dataVersion {
-			return c.db, nil
+			return c.db, c.borrow(c.db), nil
 		}
 	}
 
 	if err := c.load(); err != nil {
-		return nil, err
+		return nil, func() {}, err
 	}
-	return c.db, nil
+	return c.db, c.borrow(c.db), nil
+}
+
+// borrow records a borrower of d and returns its release func. Callers
+// hold mu (read or write), so a reload cannot retire d in between.
+func (c *Cache) borrow(d *MemoryDB) func() {
+	c.refMu.Lock()
+	if c.refs == nil {
+		c.refs = make(map[*MemoryDB]int)
+	}
+	c.refs[d]++
+	c.refMu.Unlock()
+	return sync.OnceFunc(func() { c.release(d) })
+}
+
+// release drops one borrower of d, closing d if a reload or Close
+// already replaced it and this was the last borrower.
+func (c *Cache) release(d *MemoryDB) {
+	c.refMu.Lock()
+	c.refs[d]--
+	if c.refs[d] > 0 {
+		c.refMu.Unlock()
+		return
+	}
+	delete(c.refs, d)
+	closeNow := c.retired[d]
+	delete(c.retired, d)
+	c.refMu.Unlock()
+	if closeNow {
+		_ = d.Close()
+	}
+}
+
+// retire closes d once nobody borrows it: now if it is idle, otherwise
+// at its last release. Callers hold mu exclusively.
+func (c *Cache) retire(d *MemoryDB) error {
+	c.refMu.Lock()
+	if c.refs[d] > 0 {
+		if c.retired == nil {
+			c.retired = make(map[*MemoryDB]bool)
+		}
+		c.retired[d] = true
+		c.refMu.Unlock()
+		return nil
+	}
+	c.refMu.Unlock()
+	return d.Close()
 }
 
 // MarkDirty forces the next Get() to reload the DB from disk.
@@ -189,8 +242,8 @@ func (c *Cache) Get() (*MemoryDB, error) {
 // Use this after a same-connection write that won't bump
 // PRAGMA data_version (any write through the *MemoryDB this cache
 // is currently holding). DoWrite() calls MarkDirty for you; this
-// entry point exists for code paths that take *MemoryDB directly
-// from Get() and then mutate it.
+// entry point exists for code paths that borrow a *MemoryDB from
+// Get() and then mutate it.
 func (c *Cache) MarkDirty() {
 	c.mu.Lock()
 	c.dirty = true
@@ -245,7 +298,8 @@ func (c *Cache) Path() string {
 	return c.path
 }
 
-// Close releases the underlying MemoryDB. Idempotent; safe to call
+// Close releases the underlying MemoryDB, or leaves it to its last
+// borrower's release if Get handed it out. Idempotent; safe to call
 // multiple times.
 func (c *Cache) Close() error {
 	c.mu.Lock()
@@ -253,7 +307,7 @@ func (c *Cache) Close() error {
 	if c.db == nil {
 		return nil
 	}
-	err := c.db.Close()
+	err := c.retire(c.db)
 	c.db = nil
 	return err
 }

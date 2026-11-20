@@ -484,10 +484,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// Read path — borrow the cached *MemoryDB. Do NOT Close it (the
 	// cache owns its lifecycle). External writers bump
 	// PRAGMA data_version, which Get() observes and reloads on.
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	// Activity logging via defer: every recall_memory call gets
 	// logged, regardless of outcome. Mirrors the CLI fix —
@@ -740,10 +741,11 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		// Write path — borrow the cached DB and mark dirty on return
 		// so the next read reloads. Same-connection writes don't bump
 		// PRAGMA data_version, so the explicit MarkDirty is required.
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		// Idempotency check: if a fact with this dedup_key already
@@ -872,10 +874,11 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 
 	var queued bool
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 		insert := memDB.InsertFact
 		if synced, closeSync := queueLocalWrites(scope, memDB); synced != nil {
@@ -1034,10 +1037,11 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 		limit = 5000
 	}
 
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 
 	// Sync-pull semantics: empty Project means "all projects for
 	// this user" (the user is implied by the auth scope). The
@@ -1107,10 +1111,11 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		ids := make([]types.FactID, len(factIDs))
@@ -1305,10 +1310,11 @@ func GetQALLM() llm.LLM {
 
 // AskMemory answers a question using the grounded QA pipeline.
 func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	// Activity logging via defer: every ask_memory call gets recorded,
 	// regardless of outcome. Mirrors the CLI fix.
@@ -1533,10 +1539,11 @@ func legacyMigrationNotice(factCount int) string {
 
 // GetStats returns memory statistics.
 func GetStats(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, path, err := cachedDB(l, scope)
+	memDB, path, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {
@@ -1599,10 +1606,11 @@ func updateNotice(version string) string {
 
 // ListSources counts memories by source type.
 func ListSources(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {

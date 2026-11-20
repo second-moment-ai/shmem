@@ -147,10 +147,11 @@ type serverHost struct {
 
 func (h serverHost) InsertFact(f types.Fact) error {
 	return withWriteLockScoped(h.scope, func() error {
-		memDB, path, err := cachedDB(llm.NewMockLLM(), h.scope)
+		memDB, path, release, err := cachedDB(llm.NewMockLLM(), h.scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 		if _, err := memDB.InsertFact(f); err != nil {
 			return err
@@ -229,10 +230,11 @@ func (h serverHost) HasMembership(factID types.FactID, project string) (bool, er
 	if err := checkPermission(&scope, permissions.PermRead); err != nil {
 		return false, err
 	}
-	memDB, _, err := cachedDB(llm.NewMockLLM(), scope)
+	memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	ms, err := memDB.Store.MembershipsOf(factID)
 	if err != nil {
 		return false, err
