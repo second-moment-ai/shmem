@@ -1791,6 +1791,10 @@ type AddInput struct {
 	// Identity keys are ignored — the server stamps
 	// caller_user/caller_agent from the bearer token.
 	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored"`
+
+	// AppProject is the Claude app project the agent is working in, as
+	// the agent reports it; recorded as stamp_app_project.
+	AppProject string `json:"app_project,omitempty" jsonschema:"Name of the Claude app project this conversation belongs to, when you are working inside one; omit otherwise"`
 }
 
 // DeleteInput is the input schema for delete_memory.

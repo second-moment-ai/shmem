@@ -165,7 +165,7 @@ Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=AL
 | `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
 | `--mine` | Restrict to facts the calling user authored (uses `SHMEM_CALLER_USER`) | `false` |
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
-| `--meta KEY=VALUE` | Only consider facts whose metadata matches (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
+| `--meta KEY=VALUE` | Only consider facts whose metadata matches, e.g. `stamp_repo=github.com/acme/billing` (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
 
 Requires an LLM provider for answer synthesis. Set `SHMEM_PROVIDER` (covers both roles), or `SHMEM_QA_PROVIDER` for synthesis alone.
 
@@ -193,7 +193,7 @@ shmem query --ids secret | shmem delete --stdin
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
 | `--since` | Only include facts after this time (RFC3339 or relative: `1h`, `30m`, `7d`, `2w`) | — |
 | `--before` | Only include facts before this time | — |
-| `--meta KEY=VALUE` | Only include facts whose metadata matches (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
+| `--meta KEY=VALUE` | Only include facts whose metadata matches, e.g. `stamp_branch=main` (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
 | `--full` | Show full fact content | Truncated |
 | `--ids` | Output only fact IDs, one per line | `false` |
 
@@ -214,7 +214,7 @@ shmem add -s llm "Suggested using connection pooling for the DB layer"
 | `-t, --tree` | Path to MemoryDB directory | Active project |
 | `-s, --source` | Source type (`user`, `llm`, `tool`) | `user` |
 
-Caller identity is stamped from `SHMEM_CALLER_USER` and an agent label: `SHMEM_CALLER_AGENT` if set, otherwise the agent running the command (`claude-code` under Claude Code, `codex-cli` under Codex), otherwise `cli`.
+Caller identity is stamped from `SHMEM_CALLER_USER` and an agent label: `SHMEM_CALLER_AGENT` if set, otherwise the agent running the command (`claude-code` under Claude Code, `codex-cli` under Codex, `gemini-cli` under Gemini CLI, `pi` under Pi), otherwise `cli`.
 
 ## shmem whoami
 

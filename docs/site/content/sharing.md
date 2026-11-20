@@ -28,7 +28,9 @@ per fact, ever**. What replicates between machines is:
    new membership; fact-time cursors would miss it).
 2. **Fact bytes** — fetched only when a membership references a fact the
    local database lacks, stored under the fact's own id with its
-   original author preserved.
+   original author preserved. Its [provenance stamps](../how-it-works/#provenance-stamps)
+   (repository, branch, directory, machine) stay with the owner and are
+   never part of a shared copy.
 
 Foreign facts are **refcounted by membership**: when the last membership
 that brought a teammate's fact to your machine is retracted, the bytes
