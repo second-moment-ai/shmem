@@ -173,7 +173,10 @@ private set's exemplar split; benchmark questions are only scored.
   when a cue word or placeholder for it is present); and combinations.
 
 ```bash
-python3 prep_texts.py --release "$RELEASE" --bench "$WORK/bench_all.jsonl" --out "$WORK"
+go run -tags sqlite_fts5 ./benchmarks/router_bakeoff/embed -model potion-base-32m \
+    -exemplars internal/qa/embed_exemplars.go -out "$WORK/vec_potion-base-32m-exemplars.jsonl"
+python3 prep_texts.py --release "$RELEASE" --bench "$WORK/bench_all.jsonl" --out "$WORK" \
+    --router-table "$WORK/vec_potion-base-32m-exemplars.jsonl"
 for m in potion-base-32m potion-base-8m; do
   go run -tags sqlite_fts5 ./benchmarks/router_bakeoff/embed -model $m -in "$WORK/real_texts.jsonl" \
       -fields question,masked,masked_prev,auto,autonames -regex-field question -out "$WORK/vec_$m-real.jsonl"
@@ -184,9 +187,6 @@ for m in potion-base-32m potion-base-8m; do
 done
 python3 designs.py --work "$WORK" --release "$RELEASE" --bench "$WORK/bench_all.jsonl" --out "$WORK/results"
 ```
-
-(`router_table_texts.jsonl` holds the `internal/qa` exemplar table, one
-`{id, type, question, auto, autonames}` per line.)
 
 ### Benchmark fire rates (potion-base-32m, raw text)
 
