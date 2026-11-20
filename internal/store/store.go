@@ -1853,16 +1853,21 @@ func (s *FactStore) LastReceived() (int64, error) {
 // in a later second, oldest first, whose timestamp is at or after
 // notBefore — a cursor by arrival rather than by fact time, so a fact
 // that arrives late (queued offline, pushed later) is still seen.
-// next is the cursor to resume from: past every row read, or, when
-// fewer than limit matched, past every row in the store, so rows the
-// notBefore floor skipped are not read again.
-func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, next int64, err error) {
+// A row read for its receipt time sits at or below seq only when its
+// rowid was reused; reReadAfter resumes those past a rowid, for a
+// caller that stopped among them. seqs holds each returned fact's own
+// place in the insertion order, for a caller that stops short of the
+// last one. next is the cursor to resume from:
+// past every row read, or, when fewer than limit matched, past every
+// row in the store, so rows the notBefore floor skipped are not read
+// again.
+func (s *FactStore) FactsReceivedAfter(seq, reReadAfter int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, seqs []int64, next int64, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	var top sql.NullInt64
 	if err := s.db.QueryRow(`SELECT MAX(rowid) FROM facts`).Scan(&top); err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	query := `SELECT facts.rowid, ` + factColumns + ` FROM facts WHERE facts.rowid <= ? AND datetime(timestamp) >= datetime(?)`
 	args := []any{top.Int64, notBefore.UTC().Format(time.RFC3339Nano)}
@@ -1872,8 +1877,8 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	} else {
 		// created_at has whole seconds: from the second after
 		// receivedSince (rows within its second have rowids past seq).
-		query += ` AND (facts.rowid > ? OR created_at > ?)`
-		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"))
+		query += ` AND (facts.rowid > ? OR (created_at > ? AND facts.rowid > ?))`
+		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"), reReadAfter)
 	}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
@@ -1887,7 +1892,7 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	defer rows.Close()
 	next = seq
@@ -1895,18 +1900,19 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 		var rowid int64
 		f, err := scanFact(prefixScanner{rows, []any{&rowid}})
 		if err != nil {
-			return nil, seq, err
+			return nil, nil, seq, err
 		}
 		facts = append(facts, *f)
+		seqs = append(seqs, rowid)
 		next = rowid
 	}
 	if err := rows.Err(); err != nil {
-		return nil, seq, err
+		return nil, nil, seq, err
 	}
 	if limit <= 0 || len(facts) < limit {
 		next = max(next, top.Int64)
 	}
-	return facts, next, nil
+	return facts, seqs, next, nil
 }
 
 // Len returns the number of facts.

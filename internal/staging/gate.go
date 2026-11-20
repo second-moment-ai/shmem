@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -61,6 +63,10 @@ var ErrAccountSharingOff = errors.New("sharing is off for your account on this s
 type accountSharing struct {
 	Enabled bool      `json:"enabled"`
 	Changed time.Time `json:"changed"`
+	// Previous is the setting this one replaced, nil when the account
+	// had none, so the file alone says what it was before.
+	Previous        *bool     `json:"previous,omitempty"`
+	PreviousChanged time.Time `json:"previous_changed,omitzero"`
 }
 
 func accountSharingPath(root string) string { return filepath.Join(root, "sharing.json") }
@@ -83,13 +89,27 @@ func AccountSharing(root string) (enabled, set bool) {
 		return accountSharingDefault(), false
 	}
 	if err != nil {
+		logUnreadableSharing(root, err)
 		return false, true
 	}
 	var s accountSharing
-	if json.Unmarshal(data, &s) != nil {
+	if err := json.Unmarshal(data, &s); err != nil {
+		logUnreadableSharing(root, err)
 		return false, true
 	}
 	return s.Enabled, true
+}
+
+// unreadableSharingLogged holds the roots whose unreadable sharing.json
+// has been logged, so a file read on every tick is logged once.
+var unreadableSharingLogged sync.Map
+
+// logUnreadableSharing records a sharing.json that counts as off only
+// because it can't be read or parsed.
+func logUnreadableSharing(root string, err error) {
+	if _, seen := unreadableSharingLogged.LoadOrStore(root, true); !seen {
+		log.Printf("shmem: %s is unreadable, so sharing counts as off for that account: %v", accountSharingPath(root), err)
+	}
 }
 
 // accountSharingDefault is the setting of an account that has never
@@ -107,7 +127,14 @@ func SetAccountSharing(root string, enabled bool) error {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
-	data, _ := json.Marshal(accountSharing{Enabled: enabled, Changed: time.Now().UTC()})
+	next := accountSharing{Enabled: enabled, Changed: time.Now().UTC()}
+	if data, err := os.ReadFile(accountSharingPath(root)); err == nil {
+		var prev accountSharing
+		if json.Unmarshal(data, &prev) == nil {
+			next.Previous, next.PreviousChanged = &prev.Enabled, prev.Changed
+		}
+	}
+	data, _ := json.Marshal(next)
 	tmp := accountSharingPath(root) + ".tmp"
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return err
@@ -124,8 +151,11 @@ func InCooldown(root string) bool {
 			cooldown = d
 		}
 	}
-	last := LastEval(root)
-	return !last.IsZero() && time.Since(last) < cooldown
+	st := loadScanState(root)
+	if st.Backlog {
+		return false // a backlog is worked through without pause
+	}
+	return !st.LastEval.IsZero() && time.Since(st.LastEval) < cooldown
 }
 
 // Ambient scan tunables.
@@ -158,6 +188,11 @@ func ShouldScan(root, dbPath, selfUser string) bool {
 func ScanDue(root, dbPath, selfUser string, flush bool) bool {
 	if InCooldown(root) {
 		return false
+	}
+	if loadScanState(root).Backlog {
+		// Due even when the next window holds none of this user's
+		// facts: the scan moves the cursor past it.
+		return true
 	}
 
 	minFacts := scanDefaultMinFacts
