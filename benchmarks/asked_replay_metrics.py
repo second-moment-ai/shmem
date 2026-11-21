@@ -3,10 +3,15 @@
 
     python3 -I benchmarks/asked_replay_metrics.py replay.jsonl [--json summary.json]
         [--boot 2000] [--seed 1] [--dup-groups groups.json]
+        [--baseline other.jsonl [--label NAME]]
 
 Prints, per arm, retrieval metrics over the records the arm is defined on,
 with percentile bootstrap 95% intervals over records, and for every arm but
 baseline the paired difference from baseline on the same records.
+
+--baseline reads the baseline from another replay (its "baseline" arm): this
+replay's own "baseline" arm, run with some setting changed, is then reported
+as arm NAME (default "changed") and paired against the other file's.
 
 Per-record metrics (each a mean over records):
   mrr_cand     1/rank of the first evidence fact in the candidate list
@@ -19,6 +24,10 @@ Per-record metrics (each a mean over records):
   ev_recall    share of the record's evidence facts that reach the reader.
   hit          1 when at least one evidence fact reaches the reader.
   r@k          share of evidence facts in the first k candidates.
+  top10        share of the record's evidence facts among the first 10 facts
+               sent to the reader in retrieval rank order (rank_reader <= 10),
+               not the prompt's display order.
+  top10_n      the same as a count of evidence facts.
 
 Splits: all, compound / not compound, and each label template (a record
 counts under every template it carries; [] counts as keyword-lookup).
@@ -49,7 +58,9 @@ import statistics
 import sys
 from collections import Counter, defaultdict
 
-METRICS = ["mrr_cand", "mrr_display", "ev_recall", "hit", "r@5", "r@10", "r@20"]
+METRICS = ["mrr_cand", "mrr_display", "ev_recall", "hit", "r@5", "r@10", "r@20", "top10", "top10_n"]
+# Printed as plain numbers rather than percentages.
+UNSCALED = {"mrr_cand", "mrr_display", "top10_n"}
 
 
 def record_metrics(r):
@@ -74,6 +85,8 @@ def record_metrics(r):
     }
     for k in (5, 10, 20):
         m[f"r@{k}"] = sum(1 for x in cr if x is not None and x <= k) / n
+    m["top10_n"] = float(sum(1 for x in rr if x is not None and x <= 10))
+    m["top10"] = m["top10_n"] / n
     return m
 
 
@@ -158,16 +171,31 @@ def main():
     ap.add_argument("--boot", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--dup-groups", default=os.environ.get("ASKED_DUP_GROUPS"))
+    ap.add_argument("--baseline", help="replay whose baseline arm is the baseline")
+    ap.add_argument("--label", default="changed", help="name for this replay's baseline arm under --baseline")
     a = ap.parse_args()
 
     by_arm = defaultdict(dict)
     for line in open(a.replay):
         r = json.loads(line)
-        by_arm[r["arm"]][r["id"]] = r
+        arm = r["arm"]
+        if a.baseline and arm == "baseline":
+            arm = r["arm"] = a.label
+        by_arm[arm][r["id"]] = r
+    if a.baseline:
+        if "baseline" in by_arm:
+            sys.exit("--label must not be baseline")
+        for line in open(a.baseline):
+            r = json.loads(line)
+            if r["arm"] == "baseline":
+                by_arm["baseline"][r["id"]] = r
+        by_arm = {"baseline": by_arm.pop("baseline"), **by_arm}
     if "baseline" not in by_arm:
         sys.exit("no baseline arm in the replay")
     base = by_arm["baseline"]
     summary = {"arms": {}}
+    if a.baseline:
+        summary["baseline_file"] = os.path.basename(a.baseline)
 
     if a.dup_groups:
         drop = set()
@@ -203,7 +231,7 @@ def main():
             for m in METRICS:
                 mean, lo, hi = boot_ci([per[i][m] for i in ids], a.boot, rng)
                 row[m] = [mean, lo, hi]
-                cells.append(fmt(mean, lo, hi, pct=not m.startswith("mrr")))
+                cells.append(fmt(mean, lo, hi, pct=m not in UNSCALED))
             out["groups"][g] = {"n": len(ids), **row}
             print(f"{g:28s} {len(ids):4d}  " + "  ".join(f"{c:>22s}" for c in cells))
 
@@ -266,7 +294,8 @@ def main():
             pb = {i: record_metrics(base[i]) for i in ids}
             out["paired"] = {}
             print(f"paired vs baseline (arm - baseline), n={len(ids)}:")
-            for g in ["all", "not-compound", "compound"]:
+            tpls = sorted({g for i in ids for g in groups(defined[i]) if g.startswith("tpl:")})
+            for g in ["all", "not-compound", "compound"] + tpls:
                 gi = [i for i in ids if g in groups(defined[i])]
                 if not gi:
                     continue
@@ -276,7 +305,7 @@ def main():
                     d = [per[i][m] - pb[i][m] for i in gi]
                     mean, lo, hi = boot_ci(d, a.boot, rng)
                     out["paired"][g][m] = [mean, lo, hi]
-                    cells.append(fmt(mean, lo, hi, pct=not m.startswith("mrr")))
+                    cells.append(fmt(mean, lo, hi, pct=m not in UNSCALED))
                 print(f"  {g:26s} {len(gi):4d}  " + "  ".join(f"{c:>22s}" for c in cells))
         summary["arms"][arm] = out
 
