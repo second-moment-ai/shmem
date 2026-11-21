@@ -403,20 +403,9 @@ func TestStart_CodeMode(t *testing.T) {
 		t.Errorf("grant %+v, err %v, verifier %q", g, err, verifierSeen)
 	}
 
-	// Without a callback page, browserless falls back to a loopback
-	// redirect whose address is pasted back.
+	// Without a callback page, a browserless sign-in can't finish.
 	p.CallbackPage = ""
-	b, err := p.Start(context.Background(), nil, Options{Browserless: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-	if b.Mode != ModePasteURL || !strings.HasPrefix(b.Redirect, "http://127.0.0.1:") {
-		t.Errorf("fallback: mode %v, redirect %s", b.Mode, b.Redirect)
-	}
-	short, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if _, err := b.Wait(short); !errors.Is(err, context.DeadlineExceeded) || b.Done() {
-		t.Errorf("an unfinished sign-in: err = %v, done = %v", err, b.Done())
+	if _, err := p.Start(context.Background(), nil, Options{Browserless: true}); !errors.Is(err, ErrNoCodePage) {
+		t.Errorf("browserless without a callback page: err = %v, want ErrNoCodePage", err)
 	}
 }

@@ -28,11 +28,6 @@ const (
 	// ModeBrowser redirects to a loopback port this process listens
 	// on: a browser on this machine hands the result back by itself.
 	ModeBrowser Mode = iota
-	// ModePasteURL redirects to the loopback port too, but the browser
-	// may be on another machine, where that page won't load: the person
-	// pastes the address it landed on. A browser on this machine still
-	// completes it by itself.
-	ModePasteURL
 	// ModeCode redirects to the server's callback page, which shows a
 	// code for the person to paste back.
 	ModeCode
@@ -41,11 +36,8 @@ const (
 // Options says how to sign in.
 type Options struct {
 	// Browserless means no browser can reach this machine's loopback
-	// port (over SSH, say): use the server's callback page when it has
-	// one, else ask for the address the browser lands on.
+	// port (over SSH, say): use the server's callback page.
 	Browserless bool
-	// Port is the loopback port to listen on; 0 picks a free one.
-	Port int
 }
 
 // Attempt is one sign-in in progress: the authorization-code grant
@@ -100,6 +92,11 @@ func (e *DeniedError) Error() string {
 // sign-in than the one waiting.
 var ErrWrongSignIn = errors.New("that code is from a different sign-in; use the link this sign-in printed")
 
+// ErrNoCodePage means the server has no callback page (oidcauth.CallbackPath)
+// to show a sign-in code on, so a machine no browser can reach can't sign
+// in to it.
+var ErrNoCodePage = errors.New("this server has no sign-in page for a machine without a browser")
+
 // ErrNotACode means pasted text is neither a sign-in code nor an
 // address with one.
 var ErrNotACode = errors.New("that isn't a sign-in code or a sign-in address")
@@ -130,19 +127,15 @@ func (p *Plan) Start(ctx context.Context, hc *http.Client, o Options) (*Attempt,
 	var redirect string
 	var ln net.Listener
 	switch {
-	case o.Browserless && p.CallbackPage != "":
+	case o.Browserless && p.CallbackPage == "":
+		return nil, ErrNoCodePage
+	case o.Browserless:
 		a.Mode, redirect = ModeCode, p.CallbackPage
 	default:
 		a.Mode = ModeBrowser
-		if o.Browserless {
-			a.Mode = ModePasteURL
-		}
 		var err error
-		ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", o.Port))
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			if o.Port != 0 {
-				return nil, fmt.Errorf("listening for the sign-in on port %d: %w", o.Port, err)
-			}
 			return nil, fmt.Errorf("listening for the sign-in redirect: %w", err)
 		}
 		redirect = fmt.Sprintf("http://127.0.0.1:%d/callback", ln.Addr().(*net.TCPAddr).Port)
@@ -158,14 +151,6 @@ func (p *Plan) Start(ctx context.Context, hc *http.Client, o Options) (*Attempt,
 	}
 	go a.run(ctx)
 	return a, nil
-}
-
-// RedirectHost is the host (and port) of Redirect.
-func (a *Attempt) RedirectHost() string {
-	if u, err := url.Parse(a.Redirect); err == nil {
-		return u.Host
-	}
-	return a.Redirect
 }
 
 // serveLoopback answers the browser's redirect to the loopback port.

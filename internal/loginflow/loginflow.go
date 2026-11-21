@@ -487,6 +487,13 @@ func NoSignInError(server string) error {
 	return fmt.Errorf("%s doesn't offer sign-in. If its operator gave you a token:\n  shmem login --remote %s --token <token>", login.HostOf(server), server)
 }
 
+// NoCodePageError is the error for signing in, from a machine no browser
+// can reach, to a server with no sign-in code page (login.ErrNoCodePage).
+func NoCodePageError(plan *login.Plan) error {
+	return fmt.Errorf("%s has no sign-in page for a machine without a browser, so it can't sign in over SSH.\n"+
+		"Sign in on a machine with a browser, or use a token from its operator:\n  shmem login --remote %s --token <token>", plan.Host(), plan.MCPURL)
+}
+
 // DeniedText is what a sign-in the identity provider ended with an
 // error says, and that nothing changed. A refusal (access_denied) shows
 // the server's access note, when it has one, in place of the

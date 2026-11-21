@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -302,23 +301,21 @@ type cliAppProvider struct{ oidcauth.Standard }
 
 func (cliAppProvider) CLIClientID() string { return "cli-app" }
 
-// A server without the callback page still signs in a browserless
-// machine: the person pastes the address the browser landed on.
-func TestLogin_Browserless_PasteAddress(t *testing.T) {
+// A browserless machine can't sign in to a server without the callback
+// page; login says how to sign in instead and changes nothing.
+func TestLogin_Browserless_NoCodePage(t *testing.T) {
 	iss := oidctest.New(t)
 	mcpserver.SetOIDCProvider(cliAppProvider{})
 	t.Cleanup(func() { mcpserver.SetOIDCProvider(nil) })
 	base := loginServer(t, iss, nil)
-	pasteBack(t, func(final *url.URL) string { return final.String() })
-	approveWhenAsked(t, iss, "dana@example.com")
-
-	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", NoBrowser: true, Port: freePort(t)}); err != nil {
-			t.Errorf("login: %v", err)
+	err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", NoBrowser: true})
+	if err == nil || !strings.Contains(err.Error(), "no sign-in page for a machine without a browser") || !strings.Contains(err.Error(), "--token") {
+		t.Errorf("err = %v", err)
+	}
+	if s, _ := remotes.Load(); s != nil {
+		if _, ok := s.DefaultRemote(); ok {
+			t.Error("a failed sign-in saved a remote")
 		}
-	})
-	if !strings.Contains(out, "a page that won't load (127.0.0.1:") || !strings.Contains(out, "✓ signed in as dana@example.com") {
-		t.Errorf("output:\n%s", out)
 	}
 }
 
@@ -339,16 +336,6 @@ func TestLogin_DeniedShowsAccessNote(t *testing.T) {
 		!strings.Contains(msg, "Nothing changed") || strings.Contains(msg, "access_denied") {
 		t.Errorf("err = %q", msg)
 	}
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port
 }
 
 // The detached first sync the MCP tool starts is a real command.

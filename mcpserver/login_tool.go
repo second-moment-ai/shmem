@@ -61,7 +61,7 @@ var loginState loginSession
 type loginInput struct {
 	Server        string `json:"server,omitempty" jsonschema:"The server's MCP URL, when the user named one. The tool signs in only to the server this machine already syncs with (else the default one); for any other it says how the user can sign in there themselves."`
 	SwitchAccount *bool  `json:"switch_account,omitempty" jsonschema:"The user's answer to switching accounts: true only after they said yes, false after they said no. true also signs in again on a machine that is signed in."`
-	Code          string `json:"code,omitempty" jsonschema:"The sign-in code (or the full browser address) the user pasted back, for a sign-in that asked for one."`
+	Code          string `json:"code,omitempty" jsonschema:"The sign-in code the user pasted back, for a sign-in that asked for one."`
 }
 
 func (in loginInput) yes() bool { return in.SwitchAccount != nil && *in.SwitchAccount }
@@ -83,7 +83,7 @@ func registerLoginTool(server *mcp.Server) {
 				"With no arguments on a machine that is signed in, it says who it is signed in as. " +
 				"It signs in only to the server this machine already syncs with (else the default one); for another server, the user runs shmem login in a terminal.\n\n" +
 				"Args:\n    server: the server's URL, when the user named one (optional)\n    switch_account: the user's answer to switching accounts\n" +
-				"    code: the code or address the user pasted back",
+				"    code: the sign-in code the user pasted back",
 			Annotations: &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(false), OpenWorldHint: annBoolPtr(true)},
 		},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in loginInput) (*mcp.CallToolResult, any, error) {
@@ -153,6 +153,9 @@ func (s *loginSession) call(ctx context.Context, in loginInput) string {
 	// The attempt outlives this call: the person may finish signing in
 	// after it returns, and the next call picks it up.
 	a, err := plan.Start(context.Background(), nil, login.Options{Browserless: browserless})
+	if errors.Is(err, login.ErrNoCodePage) {
+		return loginflow.NoCodePageError(plan).Error()
+	}
 	if err != nil {
 		return "Couldn't sign in: " + err.Error()
 	}
@@ -198,14 +201,9 @@ func (s *loginSession) waitingText() string {
 		}
 		fmt.Fprintf(&b, "Sign-in to %s is waiting for the user. Show the user this link in your reply, and say to open it to sign in%s:\n  %s%s\n\n"+
 			"Only after that reply, call login again to keep waiting.", plan.Host(), maybe, a.URL, note)
-	case login.ModeCode:
-		fmt.Fprintf(&b, "Sign-in started. No browser here%s.\nLink: %s%s\n\n"+
-			"Ask the user to open it on any computer and paste back the sign-in code the page shows. Then call login with code.", whyText(s.why), a.URL, note)
 	default:
 		fmt.Fprintf(&b, "Sign-in started. No browser here%s.\nLink: %s%s\n\n"+
-			"Ask the user to open it on any computer. After they sign in, the browser goes to a page that won't load (%s); that's expected. "+
-			"Ask them to copy the full address from the address bar and paste it here, then call login with code set to that address.",
-			whyText(s.why), a.URL, note, a.RedirectHost())
+			"Ask the user to open it on any computer and paste back the sign-in code the page shows. Then call login with code.", whyText(s.why), a.URL, note)
 	}
 	return b.String()
 }
@@ -223,7 +221,7 @@ func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.T
 	a := s.attempt
 	if in.Code != "" {
 		if err := a.Submit(in.Code); err != nil {
-			return "That didn't work: " + err.Error() + ". Ask the user to paste the code (or address) again, then call login with it."
+			return "That didn't work: " + err.Error() + ". Ask the user to paste the code again, then call login with it."
 		}
 	}
 	wctx, cancel := context.WithDeadline(ctx, deadline)

@@ -83,7 +83,6 @@ type loginOptions struct {
 	SwitchAccount bool
 	SwitchServer  bool
 	NoBrowser     bool
-	Port          int
 	Verbose       bool
 	// again signs in even when the session works, without the yes to
 	// another account that --switch-account also gives.
@@ -120,9 +119,7 @@ account than the one this machine syncs as does the same on one server;
 Where no browser can reach this machine (over SSH, or on Linux with no
 display), and with --no-browser, shmem prints the sign-in link to open
 in a browser on any computer, then asks for the code the server's sign-in
-page shows. A server without that page sends the browser to a local
-address that won't load there; paste that address instead. --port fixes
-the local port, e.g. for an SSH tunnel.`,
+page shows.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -138,7 +135,6 @@ the local port, e.g. for an SSH tunnel.`,
 	cmd.Flags().BoolVar(&o.SwitchAccount, "switch-account", false, "Sign in again, and switch this machine to the account you sign in as without asking")
 	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
 	cmd.Flags().BoolVar(&o.NoBrowser, "no-browser", false, "Don't open a browser: print the link, and paste back the code it shows")
-	cmd.Flags().IntVar(&o.Port, "port", 0, "Local port for the browser's sign-in redirect (default: any free port)")
 	return cmd
 }
 
@@ -220,7 +216,10 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 	if !browserless {
 		browserless, why = loginBrowserless()
 	}
-	a, err := plan.Start(ctx, nil, login.Options{Browserless: browserless, Port: o.Port})
+	a, err := plan.Start(ctx, nil, login.Options{Browserless: browserless})
+	if errors.Is(err, login.ErrNoCodePage) {
+		return nil, loginflow.NoCodePageError(plan)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -244,16 +243,11 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 		fmt.Printf("Open this link in a browser on any computer to sign in to %s:\n  %s\n", plan.Host(), a.URL)
 		note()
 		fmt.Println()
-		if a.Mode == login.ModeCode {
-			fmt.Println("Then paste the sign-in code it shows you.")
-		} else {
-			fmt.Printf("After you sign in, the browser goes to a page that won't load (%s).\n"+
-				"That's expected: copy the full address from the address bar and paste it here.\n", a.RedirectHost())
-		}
+		fmt.Println("Then paste the sign-in code it shows you.")
 		loginLinkPrinted(a.URL)
 		stop := make(chan struct{})
 		defer close(stop)
-		go readPasted(a, a.Mode == login.ModeCode, stop)
+		go readPasted(a, stop)
 	}
 	g, err := a.Wait(ctx)
 	var denied *login.DeniedError
@@ -263,18 +257,13 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 	return g, err
 }
 
-// readPasted reads pasted codes or addresses into a until one is
-// accepted, input ends, or stop closes (the sign-in finished another
-// way), leaving later lines to whatever asks next. With only a code to
-// wait for, input ending abandons the sign-in.
-func readPasted(a *login.Attempt, codeOnly bool, stop <-chan struct{}) {
-	prompt := "Address: "
-	if codeOnly {
-		prompt = "Code: "
-	}
+// readPasted reads pasted codes into a until one is accepted, input
+// ends (which abandons the sign-in), or stop closes (the sign-in
+// finished another way), leaving later lines to whatever asks next.
+func readPasted(a *login.Attempt, stop <-chan struct{}) {
 	lines := inputLines()
 	for {
-		fmt.Print(prompt)
+		fmt.Print("Code: ")
 		var text string
 		var ok bool
 		select {
@@ -283,7 +272,7 @@ func readPasted(a *login.Attempt, codeOnly bool, stop <-chan struct{}) {
 		case text, ok = <-lines:
 		}
 		if !ok {
-			if codeOnly && !a.Done() {
+			if !a.Done() {
 				fmt.Println()
 				a.Close()
 			}
