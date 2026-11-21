@@ -825,16 +825,26 @@ func guardRecords(facts []types.Fact, sent, redacted []string) ([]string, error)
 		if strings.TrimSpace(out[i]) != distill.Omitted || strings.TrimSpace(sent[i]) == omittedMark {
 			continue
 		}
-		call, _, _ := strings.Cut(strings.TrimSpace(sent[i]), "\n")
-		own, _, _ := strings.Cut(strings.TrimSpace(f.Content), "\n")
 		switch {
-		case sharing.IsToolCall(f) && strings.TrimSpace(call) == strings.TrimSpace(own):
+		case sharing.IsToolCall(f) && sentCall(f, sent[i]):
 			out[i] = sharing.CollapseTool(sent[i])
 		case trimmed && types.Speaker(f) != types.SourceTool && len(sent[i]) > minKeptRecord:
 			return nil, fmt.Errorf("%w: a %d-character record was dropped to fit the raw cap", distill.ErrCannotRedact, len(sent[i]))
 		}
 	}
 	return out, nil
+}
+
+// sentCall reports whether sent, the record a redaction was given for
+// the tool call f, opens with f's call line: as stored, or as
+// collapsing clips it.
+func sentCall(f types.Fact, sent string) bool {
+	first := func(s string) string {
+		line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+		return strings.TrimSpace(line)
+	}
+	line := first(sent)
+	return line == first(f.Content) || line == first(sharing.CollapseTool(f.Content))
 }
 
 // standIns is the stand-ins among a redacted item's ship ids: the ones

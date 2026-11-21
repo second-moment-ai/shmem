@@ -3,6 +3,7 @@ package staging
 import (
 	"errors"
 	"github.com/second-moment-ai/shmem/internal/distill"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"slices"
 	"strings"
 	"sync"
@@ -746,6 +747,13 @@ func TestGuardRecords(t *testing.T) {
 	got, err = guardRecords([]types.Fact{call}, []string{"[Bash] make test\n[output omitted]"}, []string{"[omitted]"})
 	if err != nil || got[0] != "[Bash] make test\n[output omitted]" {
 		t.Errorf("dropped call = %q, %v; want its call line", got, err)
+	}
+	// A long call line goes to the redaction clipped, as collapsing
+	// leaves it; it is still recognized.
+	long := types.Fact{Source: types.SourceTool, Content: "[mcp__x__run] " + strings.Repeat("arg ", 120) + "\n{}"}
+	clipped := sharing.CollapseTool(long.Content)
+	if got, err := guardRecords([]types.Fact{long}, []string{clipped}, []string{"[omitted]"}); err != nil || got[0] != clipped {
+		t.Errorf("dropped long call = %.60q, %v; want its clipped call line", got, err)
 	}
 	// Under the raw cap, a long report may be dropped (a rule can cover
 	// all of it); over it, dropping it whole is refused.
