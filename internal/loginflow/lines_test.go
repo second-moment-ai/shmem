@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/login"
-	"github.com/second-moment-ai/shmem/internal/store"
-	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 func TestCountAndThousands(t *testing.T) {
@@ -68,22 +66,6 @@ func TestResultLines(t *testing.T) {
 	}
 	if c := Closing(&Result{}, false); strings.Contains(c, "Claude app") || strings.Contains(c, "now lives") {
 		t.Errorf("Closing without a connector or upload = %q", c)
-	}
-}
-
-func TestMachine(t *testing.T) {
-	for _, tc := range []struct {
-		f    types.Fact
-		want string
-	}{
-		{types.Fact{Metadata: map[string]string{store.AuthorStampKey: "dana@laptop"}, CallerUser: "dana@example.com"}, "laptop"},
-		{types.Fact{CallerUser: "dana@desktop"}, "desktop"},
-		{types.Fact{CallerUser: "dana@example.com"}, ""},
-		{types.Fact{CallerUser: "dana"}, ""},
-	} {
-		if got := Machine(tc.f); got != tc.want {
-			t.Errorf("Machine(%+v) = %q, want %q", tc.f, got, tc.want)
-		}
 	}
 }
 

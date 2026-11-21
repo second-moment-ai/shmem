@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -37,21 +38,8 @@ type Target struct {
 	Server    string // the server URL to sign in to
 }
 
-// LoginServerEnv names the server a machine with no remote signs in to
-// by default, for installers that set up machines for one server.
-const LoginServerEnv = "SHMEM_LOGIN_SERVER"
-
-// DefaultServer is the server a machine with no remote signs in to:
-// $SHMEM_LOGIN_SERVER, else the hosted server.
-func DefaultServer() string {
-	if s := strings.TrimSpace(os.Getenv(LoginServerEnv)); s != "" {
-		return s
-	}
-	return login.DefaultServer
-}
-
 // Resolve picks the server: the one given, else the one this machine
-// already syncs with, else DefaultServer.
+// already syncs with, else account.LoginServer.
 func Resolve(server string) (*Target, error) {
 	store, err := remotes.Load()
 	if err != nil {
@@ -63,7 +51,7 @@ func Resolve(server string) (*Target, error) {
 		t.Name = t.Current.Name
 	}
 	if t.Server == "" {
-		t.Server = DefaultServer()
+		t.Server = account.LoginServer()
 		if t.HasRemote {
 			t.Server = t.Current.URL
 		}
@@ -128,32 +116,14 @@ func (t *Target) AlreadySignedIn(ctx context.Context) (*SignedIn, bool) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	account, err := Whoami(ctx, c)
+	name, err := Whoami(ctx, c)
 	if err != nil {
 		return nil, false
 	}
-	if account == "" {
-		account = shsync.CachedAccount(t.Name)
+	if name == "" {
+		name = shsync.CachedAccount(t.Name)
 	}
-	return &SignedIn{Account: account, Host: login.HostOf(c.URL), LastSynced: LastSynced(t.Name)}, true
-}
-
-// LastSynced is when this machine last caught up with the named remote
-// ("" = default); zero when it never has.
-func LastSynced(remoteName string) time.Time {
-	s, err := remotes.Load()
-	if err != nil {
-		return time.Time{}
-	}
-	r, ok := s.Get(remoteName)
-	if !ok {
-		return time.Time{}
-	}
-	st, err := shsync.LoadState(filepath.Join(projects.GetShmemRoot(), ".sync"), r.URL)
-	if err != nil {
-		return time.Time{}
-	}
-	return st.PulledAt
+	return &SignedIn{Account: name, Host: login.HostOf(c.URL), LastSynced: account.Load().PulledAt}, true
 }
 
 // Question is something only the person can answer before login goes
@@ -436,13 +406,9 @@ func span(first, last, t time.Time) (time.Time, time.Time) {
 	return first, last
 }
 
-// Machine is the machine a pulled memory was written on, from the
-// author stamp it carries (user@host), or "" when it doesn't say.
-func Machine(f types.Fact) string { return f.Machine() }
-
 // ThisMachine is this machine's name as its author stamp gives it.
 func ThisMachine() string {
-	return Machine(types.Fact{CallerUser: os.Getenv("SHMEM_CALLER_USER")})
+	return types.Fact{CallerUser: os.Getenv("SHMEM_CALLER_USER")}.Machine()
 }
 
 // EndSession ends a sign-in session this machine no longer uses: it

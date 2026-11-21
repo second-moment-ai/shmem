@@ -15,9 +15,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -26,7 +28,7 @@ const loginPullTimeout = 10 * time.Minute
 
 // loginOpenBrowser opens the sign-in page; a var so tests don't launch
 // a browser.
-var loginOpenBrowser = openBrowser
+var loginOpenBrowser = loginflow.OpenBrowser
 
 // loginConfirm asks a yes/no question login can't answer itself:
 // switching servers or accounts. A var so tests can answer. Without a
@@ -104,7 +106,7 @@ When it ends, memory keeps saving here and syncs after the next login.
 While the session works, login says who you're signed in as and stops.
 
 With no flags, signs in to the server this machine already syncs with,
-or to $` + loginflow.LoginServerEnv + ` when set, else the hosted server
+or to $` + account.LoginServerEnv + ` when set, else the hosted server
 (` + login.DefaultServer + `). --remote picks
 another server, e.g. a self-hosted one. --token skips the browser and
 uses a token the server's operator gave you.
@@ -131,7 +133,7 @@ the local port, e.g. for an SSH tunnel.`,
 			return runLogin(ctx, o)
 		},
 	}
-	cmd.Flags().StringVar(&o.Server, "remote", "", "Server MCP URL (default: this machine's server, else $"+loginflow.LoginServerEnv+", else "+login.DefaultServer+")")
+	cmd.Flags().StringVar(&o.Server, "remote", "", "Server MCP URL (default: this machine's server, else $"+account.LoginServerEnv+", else "+login.DefaultServer+")")
 	cmd.Flags().StringVar(&o.Token, "token", "", "Use a token from the server's operator instead of signing in")
 	cmd.Flags().BoolVar(&o.SwitchAccount, "switch-account", false, "Sign in again, and switch this machine to the account you sign in as without asking")
 	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
@@ -338,7 +340,7 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 			po := pushAllOutput{verbose: out.verbose}
 			if out.progress {
 				po.progress = func(done, total int) {
-					fmt.Printf("\r\033[K  uploading %s / %s memories…", loginflow.Thousands(done), loginflow.Thousands(total))
+					fmt.Printf("\r\033[K  uploading %s / %s memories…", shsync.FormatCount(done), shsync.FormatCount(total))
 				}
 			}
 			st, err := pushAll(res.Name, 100, 4, po)
@@ -384,7 +386,7 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		fmt.Print("\r\033[K" + loginflow.DownloadProgress(0, res.FirstSync))
 	}
 	imported, err := pullSinceCursor(res.Name, loginPullTimeout, out.verbose, func(f types.Fact) {
-		if m := loginflow.Machine(f); m != "" && m != me && !seen[m] {
+		if m := f.Machine(); m != "" && m != me && !seen[m] {
 			seen[m] = true
 			machines = append(machines, m)
 		}
@@ -454,7 +456,7 @@ func runLogout(ctx context.Context) error {
 		endSession(ctx, r)
 	}
 	claudeAppSignedOut()
-	fmt.Printf("Signed out of %s. Memory stays on this machine and keeps saving; it no longer syncs.\n", remotes.Host(r.URL))
+	fmt.Printf("Signed out of %s. Memory stays on this machine and keeps saving; it no longer syncs.\n", login.HostOf(r.URL))
 	printUnsent(unsentCount())
 	return nil
 }
@@ -478,7 +480,7 @@ func signedOutNotice(signIn string) string {
 	if !ok || !r.SignedOut() {
 		return ""
 	}
-	return fmt.Sprintf("shmem is signed out of %s: memory is saving on this machine but not syncing. Tell the user briefly, and offer to sign in again %s.", remotes.Host(r.URL), signIn)
+	return fmt.Sprintf("shmem is signed out of %s: memory is saving on this machine but not syncing. Tell the user briefly, and offer to sign in again %s.", login.HostOf(r.URL), signIn)
 }
 
 // confirmOnTerminal asks q on the terminal, defaulting to no. Ctrl-C

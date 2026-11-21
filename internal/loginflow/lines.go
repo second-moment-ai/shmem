@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/account"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // The words login uses, for the CLI and the MCP tool alike. They talk
@@ -14,19 +17,7 @@ func Count(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
 	}
-	return Thousands(n) + " " + many
-}
-
-// Thousands writes n with comma separators.
-func Thousands(n int) string {
-	s := fmt.Sprint(n)
-	if n < 0 {
-		return "-" + Thousands(-n)
-	}
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "," + s[i:]
-	}
-	return s
+	return shsync.FormatCount(n) + " " + many
 }
 
 // Span is a date range as people say it: "Mar 3 – today",
@@ -54,24 +45,6 @@ func Span(first, last, now time.Time) string {
 	return a + " – " + b
 }
 
-// Ago is a time as "2 min ago", "3 hours ago", "Nov 3".
-func Ago(t, now time.Time) string {
-	d := now.Sub(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%d min ago", int(d/time.Minute))
-	case d < 2*time.Hour:
-		return "1 hour ago"
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%d hours ago", int(d/time.Hour))
-	case d < 48*time.Hour:
-		return "yesterday"
-	}
-	return t.Local().Format("Jan 2")
-}
-
 // Text says this machine is already signed in. switchHint is how
 // to use another account: a CLI flag or the tool argument.
 func (s *SignedIn) Text(now time.Time, switchHint string) string {
@@ -82,7 +55,7 @@ func (s *SignedIn) Text(now time.Time, switchHint string) string {
 	}
 	b.WriteString(" on " + s.Host)
 	if !s.LastSynced.IsZero() {
-		b.WriteString(", last synced " + Ago(s.LastSynced, now))
+		b.WriteString(", last synced " + account.Ago(now.Sub(s.LastSynced)))
 	}
 	b.WriteString(".\nTo use a different account: " + switchHint)
 	return b.String()
@@ -193,7 +166,7 @@ const DownloadingLine = "  · downloading from your account…"
 // DownloadProgress is the terminal's progress line for a download.
 func DownloadProgress(n int, first bool) string {
 	if first {
-		return "  downloading the last 30 days… " + Thousands(n)
+		return "  downloading the last 30 days… " + shsync.FormatCount(n)
 	}
-	return "  downloading… " + Thousands(n)
+	return "  downloading… " + shsync.FormatCount(n)
 }

@@ -88,6 +88,8 @@ func TestFactMachine(t *testing.T) {
 	}{
 		{Fact{CallerUser: "dan@laptop"}, "laptop"},
 		{Fact{CallerUser: "dan@example.com"}, ""},
+		{Fact{CallerUser: "dan"}, ""},
+		{Fact{CallerUser: "dan@"}, ""},
 		{Fact{CallerUser: "dan@example.com", Metadata: map[string]string{AuthorStampKey: "dan@desktop"}}, "desktop"},
 		{Fact{}, ""},
 	} {

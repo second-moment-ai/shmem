@@ -9,10 +9,10 @@ import (
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/caller"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/store"
-	"github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // openActiveFactStore opens the fact store of the active database. The
@@ -82,29 +82,15 @@ func resolveIdentity(ctx context.Context) identityReport {
 }
 
 // cacheAccountIdentity stores a freshly-learned account identity in the
-// sync state (URL-keyed, so a remote change drops it). Best-effort.
+// default remote's sync state (loginflow.CacheAccount). Best-effort.
 func cacheAccountIdentity(account string) {
-	if account == "" {
-		return
-	}
 	store, err := remotes.Load()
 	if err != nil {
 		return
 	}
-	r, ok := store.DefaultRemote()
-	if !ok {
-		return
+	if r, ok := store.DefaultRemote(); ok {
+		loginflow.CacheAccount(r.Name, r.URL, account)
 	}
-	syncDir, err := hostedDir(".sync")
-	if err != nil {
-		return
-	}
-	state, err := sync.LoadState(syncDir, r.URL)
-	if err != nil || state.Account == account {
-		return
-	}
-	state.Account = account
-	_ = state.Save()
 }
 
 // isUnknownToolErr matches the SDK's untyped "tool doesn't exist" error

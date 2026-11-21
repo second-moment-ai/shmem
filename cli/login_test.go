@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
@@ -45,7 +46,7 @@ func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.En
 		}()
 		return nil
 	}
-	t.Cleanup(func() { loginOpenBrowser = openBrowser })
+	t.Cleanup(func() { loginOpenBrowser = loginflow.OpenBrowser })
 	// Tests run over SSH and on headless CI too; sign-in there is a
 	// test's choice.
 	loginBrowserless = func() (bool, string) { return false, "" }
@@ -199,7 +200,7 @@ func TestLogin_SessionEndedAtProvider(t *testing.T) {
 	if !r.SignedOut() || !strings.Contains(r.RedactedToken(), "signed out") {
 		t.Errorf("remote not marked signed out: %+v", r.Session)
 	}
-	if !strings.Contains(signedOutNotice("by running `shmem login`"), remotes.Host(base)) {
+	if !strings.Contains(signedOutNotice("by running `shmem login`"), login.HostOf(base)) {
 		t.Errorf("no signed-out notice for the agent")
 	}
 

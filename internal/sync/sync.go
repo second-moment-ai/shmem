@@ -330,7 +330,7 @@ type PullPageStats struct {
 	Cursor   time.Time // newest fact timestamp seen after this page
 	HasMore  bool      // server indicated more pages remain
 	// Machines names the machines the page's facts were written on
-	// (see MachineOf), in first-seen order.
+	// (types.Fact.Machine), in first-seen order.
 	Machines []string
 }
 

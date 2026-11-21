@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
@@ -34,7 +35,7 @@ func signInServer(t *testing.T, iss *oidctest.Issuer) string {
 	t.Setenv("SHMEM_OAUTH_ISSUER", iss.URL)
 	t.Setenv("SHMEM_SERVER_DOMAIN", srv.URL)
 	// This machine's default server, which the tool signs in to.
-	t.Setenv(loginflow.LoginServerEnv, srv.URL+"/mcp")
+	t.Setenv(account.LoginServerEnv, srv.URL+"/mcp")
 	prevRoot := serverRoot
 	SetServerRoot(t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
