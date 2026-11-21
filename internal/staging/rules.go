@@ -25,7 +25,18 @@ type Rule struct {
 	Criteria string `yaml:"criteria"`
 	Mode     string `yaml:"mode,omitempty"`   // draft (default) | share
 	Target   string `yaml:"target,omitempty"` // target project, for share mode (default: settings.default-target)
+	// ToolOutput is what a nominated span keeps of each tool call:
+	// "collapse" (the default) ships the call line alone, "keep" ships
+	// what the tool returned as well, for a rule whose shares are about
+	// that output (a bug report quoting a command's exact output).
+	ToolOutput string `yaml:"tool-output,omitempty"`
 }
+
+// Tool-output values for a rule. Anything but ToolOutputKeep collapses.
+const (
+	ToolOutputCollapse = "collapse"
+	ToolOutputKeep     = "keep"
+)
 
 // ProjectRule configures one TARGET project: a default mode for
 // nominations aimed at it, optional rules evaluated for it, and
@@ -343,6 +354,19 @@ func (c RulesConfig) StatusWindow() time.Duration {
 		}
 	}
 	return 7 * 24 * time.Hour
+}
+
+// CollapseTools reports whether a nomination under ruleTitle, from
+// project, ships its tool calls without their output: true unless that
+// rule sets tool-output: keep. The rule is matched as ModeFor matches
+// it; a title no rule has (a rule since renamed) collapses.
+func (c RulesConfig) CollapseTools(ruleTitle, project string) bool {
+	for _, r := range c.RulesFor(project) {
+		if r.Title == ruleTitle {
+			return r.ToolOutput != ToolOutputKeep
+		}
+	}
+	return true
 }
 
 func (c RulesConfig) allRules() []Rule {

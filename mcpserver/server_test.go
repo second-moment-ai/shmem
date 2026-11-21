@@ -481,10 +481,11 @@ func TestRecallMemoryAutoScopeIncludesTeammateFacts(t *testing.T) {
 	}
 	l := newTestLLM()
 
-	memDB, path, err := cachedDB(l, RequestScope{})
+	memDB, path, release, err := cachedDB(l, RequestScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	add := func(content, project, owner string) {
 		f := types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceUser,
 			Timestamp: time.Now(), Project: project, CallerUser: owner, OwnerUser: owner}
@@ -529,10 +530,11 @@ func TestRecallMemoryAutoScopeIncludesJoinedSpaces(t *testing.T) {
 	t.Setenv("SHMEM_DEFAULT_PROJECT", "myapp")
 	l := newTestLLM()
 
-	memDB, path, err := cachedDB(l, RequestScope{})
+	memDB, path, release, err := cachedDB(l, RequestScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	add := func(content, project string) types.Fact {
 		f := types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceUser,
 			Timestamp: time.Now(), Project: project}

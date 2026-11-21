@@ -28,7 +28,9 @@ per fact, ever**. What replicates between machines is:
    new membership; fact-time cursors would miss it).
 2. **Fact bytes** — fetched only when a membership references a fact the
    local database lacks, stored under the fact's own id with its
-   original author preserved.
+   original author preserved. Its [provenance stamps](../how-it-works/#provenance-stamps)
+   (repository, branch, directory, machine) stay with the owner and are
+   never part of a shared copy.
 
 Foreign facts are **refcounted by membership**: when the last membership
 that brought a teammate's fact to your machine is retracted, the bytes
@@ -77,6 +79,21 @@ leaves no residue of its content in the history the audience can see.
 Your **private ledger** (`shares.db`, in your account on the server and
 never replicated) keeps snippets, provenance, and your discard
 decisions.
+
+A shared fact carries only the metadata that says what it is: the
+space log's ids and counts, a title, and an imported record's own
+fields (repository, number, type, url, state, author, labels,
+reviewers), plus any key whose name starts with `shared.`. How you
+captured it stays with you: session and import bookkeeping, capture
+stamps (`stamp_*`), what a distilled fact was made from, the share
+filters' redaction mark, local markers, and any other key you set. The
+same allowlist applies to a fact written straight into someone else's
+project and to what a reader in another account sees.
+
+To give your audience a key of your own, name it under `shared.`: a
+fact written with `{"shared.branch": "release-2"}` carries it to every
+account it is shared with, and readers there can filter on it. A bare
+`branch` stays with you.
 
 Unshare events double as **tombstones**: when a syncing client pulls an
 unshare event, it removes its local membership and refcount-deletes
@@ -253,7 +270,9 @@ The server scans after your writes reach it, once a scan is due
 (enough new facts and the cooldown passed, or an hour for a few facts).
 It reads facts by when it received them, so what a client captured
 offline and pushed later is still scanned; a backlog older than a week,
-such as a new client's first push, is not. What a scan nominates or
+such as a new client's first push, is not. A scan reads as many facts
+as one evaluation holds; when more are waiting, the next scan starts
+right away, without waiting out the cooldown. What a scan nominates or
 auto-shares reaches your agent with your next message (through the
 hooks), in the next tool response for an MCP-only client, or from
 `share_updates`. `SHMEM_SCAN=off` silences that delivery on your

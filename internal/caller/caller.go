@@ -12,6 +12,8 @@ import (
 const (
 	ClaudeCode = "claude-code"
 	Codex      = "codex-cli"
+	Gemini     = "gemini-cli"
+	Pi         = "pi"
 	CLI        = "cli"
 )
 
@@ -25,10 +27,16 @@ const LegacyEnvDefault = ClaudeCode
 // in, from the variables agents set on the commands they run, or returns ""
 // when there is none.
 func DetectAgent(getenv func(string) string) string {
-	// Codex first: a Codex started inside a Claude Code session inherits
-	// Claude's variables, but only Codex sets its own.
+	// The other agents before Claude Code: one started inside a Claude
+	// Code session inherits Claude's variables, but only it sets its own.
 	if getenv("CODEX_THREAD_ID") != "" || getenv("CODEX_SESSION_ID") != "" {
 		return Codex
+	}
+	if getenv("GEMINI_CLI") == "1" {
+		return Gemini
+	}
+	if getenv("PI_CODING_AGENT") == "true" {
+		return Pi
 	}
 	if getenv("CLAUDECODE") == "1" || strings.HasPrefix(getenv("AI_AGENT"), "claude-code") {
 		return ClaudeCode

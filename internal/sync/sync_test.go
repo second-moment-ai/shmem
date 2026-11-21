@@ -254,6 +254,9 @@ func TestPullThenRead_ImportsRemoteFacts(t *testing.T) {
 	if s.state.LastSync.IsZero() {
 		t.Errorf("LastSync should be advanced after a successful pull")
 	}
+	if time.Since(s.state.PulledAt) > time.Minute {
+		t.Errorf("PulledAt = %v, want the time the pull finished", s.state.PulledAt)
+	}
 	if s.state.PullSeq != nil {
 		t.Errorf("PullSeq = %d against a server without arrival paging, want unset", *s.state.PullSeq)
 	}
