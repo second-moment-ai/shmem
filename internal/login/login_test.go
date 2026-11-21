@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -136,6 +137,25 @@ func TestRefresh(t *testing.T) {
 
 // Sign-in sends credentials, so everything it talks to must be https,
 // loopback aside.
+// A server that doesn't answer is named by host in a sentence, not a
+// raw dial error.
+func TestDiscover_Unreachable(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	_, err = Discover(context.Background(), nil, "http://"+addr+"/mcp")
+	var u *UnreachableError
+	if !errors.As(err, &u) || u.Host != addr {
+		t.Fatalf("err = %v, want UnreachableError for %s", err, addr)
+	}
+	if msg := err.Error(); !strings.HasPrefix(msg, "can't reach "+addr+".") || strings.Contains(msg, "dial tcp") {
+		t.Errorf("message = %q", msg)
+	}
+}
+
 func TestDiscover_RequiresHTTPS(t *testing.T) {
 	if _, err := Discover(context.Background(), nil, "http://shmem.example.com/mcp"); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Errorf("plain-http server: err = %v, want an https error", err)
@@ -317,11 +337,11 @@ func TestDiscover_ServerDisplay(t *testing.T) {
 
 func TestParsePasted(t *testing.T) {
 	for in, want := range map[string]callback{
-		"shm1.st4te.c0de.with.dots": {code: "c0de.with.dots", state: "st4te"},
-		"  'shm1.s.c'  ":            {code: "c", state: "s"},
+		"shm1.st4te.c0de.with.dots":                                 {code: "c0de.with.dots", state: "st4te"},
+		"  'shm1.s.c'  ":                                            {code: "c", state: "s"},
 		"http://127.0.0.1:53412/callback?code=abc&state=xyz":        {code: "abc", state: "xyz"},
 		"https://m.example.com/auth/callback?state=xyz&code=a%2Bb#": {code: "a+b", state: "xyz"},
-		"code=abc&state=xyz": {code: "abc", state: "xyz"},
+		"code=abc&state=xyz":                                        {code: "abc", state: "xyz"},
 	} {
 		got, err := ParsePasted(in)
 		if err != nil || got.code != want.code || got.state != want.state {

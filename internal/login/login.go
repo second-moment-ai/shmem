@@ -137,6 +137,33 @@ func secureEndpoint(what, raw string) error {
 	return nil
 }
 
+// UnreachableError is a server that didn't answer at all: refused,
+// unresolvable, timed out. It says so in a sentence naming the host;
+// the network error stays reachable through Unwrap.
+type UnreachableError struct {
+	Host string
+	Err  error
+}
+
+func (e *UnreachableError) Error() string {
+	return "can't reach " + e.Host + ". Check that the server is running and this machine is online, then try again"
+}
+
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// unreachable reports whether err is the network failing to reach the
+// server (a refused or failed dial, a name that doesn't resolve, a
+// timeout), not the caller giving up or the server answering badly.
+func unreachable(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var op *net.OpError
+	var dns *net.DNSError
+	var uerr *url.Error
+	return errors.As(err, &op) || errors.As(err, &dns) || (errors.As(err, &uerr) && uerr.Timeout())
+}
+
 // Discover finds how to sign in to the server at mcpURL.
 func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error) {
 	hc = client(hc)
@@ -159,6 +186,9 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	found := false
 	for _, c := range candidates {
 		ok, err := getJSON(ctx, hc, c, &prm)
+		if unreachable(ctx, err) {
+			return nil, &UnreachableError{Host: HostOf(mcpURL), Err: err}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", c, err)
 		}
