@@ -381,29 +381,7 @@ func LocalMemories(account string) (n int, first, last time.Time, err error) {
 		return 0, first, last, err
 	}
 	defer s.Close()
-	facts, err := s.All()
-	if err != nil {
-		return 0, first, last, err
-	}
-	stamp := os.Getenv("SHMEM_CALLER_USER")
-	for _, f := range facts {
-		if !shsync.OwnFact(f, account, stamp) {
-			continue
-		}
-		n++
-		first, last = span(first, last, f.Timestamp)
-	}
-	return n, first, last, nil
-}
-
-func span(first, last, t time.Time) (time.Time, time.Time) {
-	if first.IsZero() || t.Before(first) {
-		first = t
-	}
-	if t.After(last) {
-		last = t
-	}
-	return first, last
+	return s.OwnSpan(account, os.Getenv("SHMEM_CALLER_USER"))
 }
 
 // ThisMachine is this machine's name as its author stamp gives it.

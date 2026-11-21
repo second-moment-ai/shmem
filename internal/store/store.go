@@ -2337,6 +2337,45 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 	return local, replica, rows.Err()
 }
 
+// OwnSpan counts the facts this root's own user wrote, and the span of
+// their timestamps, reading only the columns that decide it, never fact
+// content. It is sync.OwnFact in SQL: no via marker, and owned by
+// account, by the author stamp, or by no one.
+func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	// The CASE keeps json_type off malformed metadata, which it rejects;
+	// such a fact has no via marker, as scanFact reads it.
+	rows, err := s.db.Query(`SELECT timestamp FROM facts
+		WHERE CASE WHEN json_valid(metadata)
+			THEN COALESCE(json_type(metadata, '$.`+ViaKey+`') = 'text' AND json_extract(metadata, '$.`+ViaKey+`') != '', 0)
+			ELSE 0 END = 0
+		AND owner_user IN ('', ?, ?)`, account, stamp)
+	if err != nil {
+		return 0, first, last, fmt.Errorf("own span: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return 0, first, last, fmt.Errorf("own span: %w", err)
+		}
+		t, err := parseTimestamp(raw)
+		if err != nil {
+			return 0, first, last, fmt.Errorf("own span: parse timestamp %q: %w", raw, err)
+		}
+		n++
+		if first.IsZero() || t.Before(first) {
+			first = t
+		}
+		if t.After(last) {
+			last = t
+		}
+	}
+	return n, first, last, rows.Err()
+}
+
 // RenameOwner repoints owner_user from one identity to another on
 // LOCALLY-AUTHORED facts, leaving caller_user (authorship) untouched.
 // This is the backfill for a store written before the account identity
