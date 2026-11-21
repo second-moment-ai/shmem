@@ -445,6 +445,13 @@ func createTables(db *sql.DB) error {
 		-- Listing all three columns makes it index-only: no table pages read.
 		CREATE INDEX IF NOT EXISTS idx_facts_created_ts ON facts(created_at, timestamp, id);
 		CREATE INDEX IF NOT EXISTS idx_facts_source ON facts(source);
+		-- Share events (share, unshare and delete bookkeeping) are not
+		-- memories, and the counts that leave them out subtract them from
+		-- index-only totals. This partial index holds only them, so
+		-- finding them never reads a fact row: its WHERE must match
+		-- isShareEvent exactly for SQLite to use it.
+		CREATE INDEX IF NOT EXISTS idx_facts_share_events ON facts(source, timestamp, id)
+			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event';
 
 		-- Memberships: which projects a fact belongs to. Projects are
 		-- SETS of facts; the fact table carries no project column. A
@@ -1516,32 +1523,65 @@ func (s *FactStore) RenameProject(from, to string) (int, error) {
 }
 
 // FactCountsByProject returns a map of project tag → fact count for every
-// distinct project tag present in the store. Tags that have never been
-// used (registered in projects.json but with zero facts) are not in the
-// returned map; callers can union with the registry to show those.
+// distinct project tag present in the store, with "" counting the facts in
+// no project. Tags that have never been used (registered in projects.json
+// but with zero facts) are not in the returned map; callers can union with
+// the registry to show those.
+//
+// Share events (kind=share-event: share, unshare and delete bookkeeping)
+// are not counted. Each share places one in its target, so counting them
+// reported a one-fact share as two facts.
 func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`SELECT project, COUNT(*) FROM memberships GROUP BY project
-		UNION ALL
-		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`)
-	if err != nil {
-		return nil, fmt.Errorf("count facts by project: %w", err)
-	}
-	defer rows.Close()
-
+	// Index-only totals, then the share events among them (from their
+	// partial index) taken off. A project whose rows are all share events
+	// stays listed, with 0.
 	out := make(map[string]int)
-	for rows.Next() {
-		var project string
-		var count int
-		if err := rows.Scan(&project, &count); err != nil {
-			return nil, err
+	add := func(q string, sign int) error {
+		rows, err := s.db.Query(q)
+		if err != nil {
+			return fmt.Errorf("count facts by project: %w", err)
 		}
-		out[project] = count
+		defer rows.Close()
+		for rows.Next() {
+			var project string
+			var count int
+			if err := rows.Scan(&project, &count); err != nil {
+				return err
+			}
+			out[project] += sign * count
+		}
+		return rows.Err()
 	}
-	return out, rows.Err()
+	if err := add(`SELECT project, COUNT(*) FROM memberships GROUP BY project
+		UNION ALL
+		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`, 1); err != nil {
+		return nil, err
+	}
+	if err := add(`SELECT project, COUNT(*) FROM memberships
+		WHERE fact_id IN (SELECT id FROM facts WHERE `+isShareEvent+`) GROUP BY project
+		UNION ALL
+		SELECT '', COUNT(*) FROM facts WHERE `+isShareEvent+` AND id NOT IN (SELECT fact_id FROM memberships)
+		HAVING COUNT(*) > 0`, -1); err != nil {
+		return nil, err
+	}
+	if out[""] <= 0 {
+		delete(out, "") // no facts in no project
+	}
+	return out, nil
 }
+
+// isShareEvent is a WHERE condition on facts that holds for share events
+// (kind=share-event: share, unshare and delete bookkeeping), which are not
+// memories. It matches idx_facts_share_events' WHERE exactly, so queries
+// that use it read only that index. Use it on the unaliased facts table.
+const isShareEvent = `json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event'`
+
+// notShareEvent leaves share events out, for queries that read fact rows
+// anyway. Metadata that is NULL or not JSON is not a share event.
+const notShareEvent = `IFNULL(CASE WHEN json_valid(facts.metadata) THEN json_extract(facts.metadata, '$.kind') END, '') != 'share-event'`
 
 // Delete removes a fact by ID. Returns true if the fact existed.
 func (s *FactStore) Delete(id types.FactID) (bool, error) {
@@ -1810,16 +1850,21 @@ func (s *FactStore) LastReceived() (int64, error) {
 // in a later second, oldest first, whose timestamp is at or after
 // notBefore — a cursor by arrival rather than by fact time, so a fact
 // that arrives late (queued offline, pushed later) is still seen.
-// next is the cursor to resume from: past every row read, or, when
-// fewer than limit matched, past every row in the store, so rows the
-// notBefore floor skipped are not read again.
-func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, next int64, err error) {
+// A row read for its receipt time sits at or below seq only when its
+// rowid was reused; reReadAfter resumes those past a rowid, for a
+// caller that stopped among them. seqs holds each returned fact's own
+// place in the insertion order, for a caller that stops short of the
+// last one. next is the cursor to resume from:
+// past every row read, or, when fewer than limit matched, past every
+// row in the store, so rows the notBefore floor skipped are not read
+// again.
+func (s *FactStore) FactsReceivedAfter(seq, reReadAfter int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, seqs []int64, next int64, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	var top sql.NullInt64
 	if err := s.db.QueryRow(`SELECT MAX(rowid) FROM facts`).Scan(&top); err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	query := `SELECT facts.rowid, ` + factColumns + ` FROM facts WHERE facts.rowid <= ? AND datetime(timestamp) >= datetime(?)`
 	args := []any{top.Int64, notBefore.UTC().Format(time.RFC3339Nano)}
@@ -1829,8 +1874,8 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	} else {
 		// created_at has whole seconds: from the second after
 		// receivedSince (rows within its second have rowids past seq).
-		query += ` AND (facts.rowid > ? OR created_at > ?)`
-		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"))
+		query += ` AND (facts.rowid > ? OR (created_at > ? AND facts.rowid > ?))`
+		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"), reReadAfter)
 	}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
@@ -1844,7 +1889,7 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	defer rows.Close()
 	next = seq
@@ -1852,18 +1897,19 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 		var rowid int64
 		f, err := scanFact(prefixScanner{rows, []any{&rowid}})
 		if err != nil {
-			return nil, seq, err
+			return nil, nil, seq, err
 		}
 		facts = append(facts, *f)
+		seqs = append(seqs, rowid)
 		next = rowid
 	}
 	if err := rows.Err(); err != nil {
-		return nil, seq, err
+		return nil, nil, seq, err
 	}
 	if limit <= 0 || len(facts) < limit {
 		next = max(next, top.Int64)
 	}
-	return facts, next, nil
+	return facts, seqs, next, nil
 }
 
 // Len returns the number of facts.
@@ -2120,37 +2166,58 @@ func (s *FactStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 	return result, nil
 }
 
-// Stats returns counts by source. Pass project="" for the whole store;
-// non-empty filters to facts tagged with that project.
+// Stats returns counts by source, leaving out share events. Pass
+// project="" for the whole store; non-empty filters to facts tagged with
+// that project.
 func (s *FactStore) Stats(project string) (map[types.Source]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT source, COUNT(*) FROM facts`
-	args := []any{}
-	if project != "" {
-		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
-		args = append(args, condArgs...)
-	}
-	q += ` GROUP BY source`
-
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	stats := make(map[types.Source]int)
-	for rows.Next() {
-		var source string
-		var count int
-		if err := rows.Scan(&source, &count); err != nil {
+	// Totals by source (index-only for the whole store), then the share
+	// events among them taken off.
+	for _, pass := range []struct {
+		where string
+		sign  int
+	}{{"1", 1}, {isShareEvent, -1}} {
+		q := `SELECT source, COUNT(*) FROM facts WHERE ` + pass.where
+		args := []any{}
+		if project != "" {
+			cond, condArgs := projectCondition(project)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
+		}
+		q += ` GROUP BY source`
+		if err := scanCounts(s.db, q, args, func(source string, n int) {
+			stats[types.Source(source)] += pass.sign * n
+		}); err != nil {
 			return nil, err
 		}
-		stats[types.Source(source)] = count
 	}
-	return stats, rows.Err()
+	for src, n := range stats {
+		if n <= 0 {
+			delete(stats, src)
+		}
+	}
+	return stats, nil
+}
+
+// scanCounts runs a (key, count) query, handing each row to add.
+func scanCounts(db *sql.DB, q string, args []any, add func(string, int)) error {
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var n int
+		if err := rows.Scan(&key, &n); err != nil {
+			return err
+		}
+		add(key, n)
+	}
+	return rows.Err()
 }
 
 // UserStat holds per-user aggregate statistics.
@@ -2281,41 +2348,43 @@ func (s *FactStore) RenameOwner(from, to string) (int, error) {
 	return int(rows), nil
 }
 
-// FactsByDay returns fact counts per day for the last N days.
-// FactsByDay returns daily fact counts for the last N days, optionally
-// scoped to a project. Pass project="" for the whole store.
+// FactsByDay returns daily fact counts for the last N days, leaving out
+// share events, optionally scoped to a project. Pass project="" for the
+// whole store.
 func (s *FactStore) FactsByDay(days int, project string) ([]DayCount, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
-	q := `
-		SELECT date(timestamp) as d, COUNT(*) as c
-		FROM facts
-		WHERE date(timestamp) >= ?`
-	args := []any{since}
-	if project != "" {
-		cond, condArgs := projectCondition(project)
-		q += ` AND ` + cond
-		args = append(args, condArgs...)
-	}
-	q += ` GROUP BY d ORDER BY d`
-
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var counts []DayCount
-	for rows.Next() {
-		var dc DayCount
-		if err := rows.Scan(&dc.Date, &dc.Count); err != nil {
+	byDay := make(map[string]int)
+	// Daily totals, then the share events among them taken off.
+	for _, pass := range []struct {
+		where string
+		sign  int
+	}{{"1", 1}, {isShareEvent, -1}} {
+		q := `SELECT date(timestamp) as d, COUNT(*) as c FROM facts
+			WHERE date(timestamp) >= ? AND ` + pass.where
+		args := []any{since}
+		if project != "" {
+			cond, condArgs := projectCondition(project)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
+		}
+		q += ` GROUP BY d`
+		if err := scanCounts(s.db, q, args, func(day string, n int) {
+			byDay[day] += pass.sign * n
+		}); err != nil {
 			return nil, err
 		}
-		counts = append(counts, dc)
 	}
-	return counts, rows.Err()
+	var counts []DayCount
+	for day, n := range byDay {
+		if n > 0 {
+			counts = append(counts, DayCount{Date: day, Count: n})
+		}
+	}
+	sort.Slice(counts, func(i, j int) bool { return counts[i].Date < counts[j].Date })
+	return counts, nil
 }
 
 // UserStats returns aggregate statistics per (caller_user, caller_agent)
@@ -2367,17 +2436,17 @@ func (s *FactStore) UserStats(project string) ([]UserStat, error) {
 }
 
 // RecentFacts returns the most recent N facts ordered by timestamp
-// descending. Pass project="" for the whole store; non-empty filters to
-// facts tagged with that project.
+// descending, leaving out share events. Pass project="" for the whole
+// store; non-empty filters to facts tagged with that project.
 func (s *FactStore) RecentFacts(limit int, project string) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT ` + factColumns + ` FROM facts`
+	q := `SELECT ` + factColumns + ` FROM facts WHERE ` + notShareEvent
 	args := []any{}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
+		q += ` AND ` + cond
 		args = append(args, condArgs...)
 	}
 	q += ` ORDER BY timestamp DESC LIMIT ?`

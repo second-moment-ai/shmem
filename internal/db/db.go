@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/index"
@@ -182,7 +183,9 @@ type MemoryDB struct {
 	stats struct {
 		Inserts int `json:"inserts"`
 		Deletes int `json:"deletes"`
-		Recalls int `json:"recalls"`
+		// Recall runs under the read lock, so concurrent recalls bump
+		// this counter together.
+		Recalls atomic.Int64
 	}
 }
 
@@ -520,7 +523,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	if maxFacts <= 0 {
 		maxFacts = db.config.DefaultMaxFacts
 	}
-	db.stats.Recalls++
+	db.stats.Recalls.Add(1)
 
 	storeLen, err := db.Store.Len()
 	if err != nil {
@@ -987,7 +990,7 @@ func (db *MemoryDB) Save() error {
 		"stats": map[string]int{
 			"inserts": db.stats.Inserts,
 			"deletes": db.stats.Deletes,
-			"recalls": db.stats.Recalls,
+			"recalls": int(db.stats.Recalls.Load()),
 		},
 		"saved_at": time.Now().Format(time.RFC3339Nano),
 	}
@@ -1056,7 +1059,7 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	}
 	db.stats.Inserts = statsInserts
 	db.stats.Deletes = statsDeletes
-	db.stats.Recalls = statsRecalls
+	db.stats.Recalls.Store(int64(statsRecalls))
 
 	// The keyword index is persisted in SQLite (FTS5) and maintained at write
 	// time, so it needs no build here. The temporal (and opt-in embedding)
@@ -1165,7 +1168,7 @@ func (db *MemoryDB) Stats() (MemoryStats, error) {
 		SourceCounts: sourceCounts,
 		Inserts:      db.stats.Inserts,
 		Deletes:      db.stats.Deletes,
-		Recalls:      db.stats.Recalls,
+		Recalls:      int(db.stats.Recalls.Load()),
 	}
 	if db.keywordIndex != nil {
 		ms.KeywordIndexSize = db.keywordIndex.Len()

@@ -21,6 +21,12 @@
 
   function route() {
     const hash = location.hash.replace('#/', '') || 'overview';
+    // #/fact/<id> is a fact's permalink: it opens that fact on its own.
+    if (hash.startsWith('fact/')) {
+      $$('.nav-link').forEach(a => a.classList.remove('active'));
+      factPage(decodeURIComponent(hash.slice('fact/'.length)));
+      return;
+    }
     const page = Object.hasOwn(pages, hash) ? pages[hash] : overview;
     $$('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.page === hash));
     page();
@@ -438,12 +444,24 @@
         if (data.error) {
           resultDiv.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
         } else {
+          const cites = data.citations || [];
           resultDiv.innerHTML = `
-            <div class="answer-box">${renderMarkdown(data.answer)}</div>
+            <div class="answer-box">${renderMarkdown(data.answer_marked || data.answer)}</div>
+            ${renderSources(cites)}
             <div class="answer-meta">
               ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
+              ${cites.length} cited &middot;
               retrieval ${Math.round(data.retrieval_ms)}ms &middot; synthesis ${Math.round(data.synthesis_ms)}ms
-            </div>`;
+            </div>
+            <div id="fact-detail"></div>`;
+          linkCitations($('.answer-box', resultDiv), cites);
+          resultDiv.onclick = e => {
+            const a = e.target.closest('[data-cite]');
+            if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            const c = cites.find(c => String(c.n) === a.dataset.cite);
+            if (c) openFact(c);
+          };
         }
       } catch (e) {
         resultDiv.innerHTML = `<div class="warning">Request failed: ${esc(e.message)}</div>`;
@@ -849,6 +867,137 @@
       <div class="seg-llm" style="width:${pL}px"></div>
       <div class="seg-tool" style="flex:1"></div>
     </div>`;
+  }
+
+  // --- Citations ---
+
+  // Turn the answer's ⟦n⟧ citations (answer_marked) into links to the
+  // cited facts, shown as [n]. Plain [n] in the text is left alone.
+  function linkCitations(box, cites) {
+    if (!box) return;
+    const byN = new Map(cites.map(c => [String(c.n), c]));
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(node => {
+      const text = node.nodeValue;
+      const re = /⟦(\d+)⟧/g;
+      let m, last = 0, changed = false;
+      const frag = document.createDocumentFragment();
+      while ((m = re.exec(text))) {
+        const c = byN.get(m[1]);
+        // Markers render as superscripts, which sit flush with the word.
+        frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, '')));
+        if (c) {
+          const a = document.createElement('a');
+          a.href = factHref(c.fact_id);
+          a.className = 'cite';
+          a.dataset.cite = m[1];
+          a.textContent = m[1];
+          a.title = c.title || '';
+          frag.appendChild(a);
+        } else {
+          frag.appendChild(document.createTextNode(` [${m[1]}]`));
+        }
+        last = re.lastIndex;
+        changed = true;
+      }
+      if (!changed) return;
+      frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+
+  function citationDetail(c) {
+    const parts = [];
+    if (c.created) parts.push(new Date(c.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    if (c.project && c.project !== 'default') parts.push(c.project);
+    if (c.from) parts.push('from ' + c.from);
+    else if (c.repo) parts.push(c.repo);
+    return parts.map(esc).join(' &middot; ');
+  }
+
+  function renderSources(cites) {
+    if (!cites.length) return '';
+    const items = cites.map(c => `
+      <li>
+        <a href="${factHref(c.fact_id)}" class="source-link" data-cite="${c.n}">
+          <span class="source-n">${c.n}</span>
+          <span class="source-title">${esc(c.title || c.fact_id)}</span>
+        </a>
+        <span class="source-detail">${citationDetail(c)}</span>
+      </li>`).join('');
+    return `<div class="sources"><div class="sources-label">Sources</div><ol class="source-list">${items}</ol></div>`;
+  }
+
+  // A fact's permalink, relative to the dashboard.
+  function factHref(id) {
+    return `#/fact/${encodeURIComponent(id)}`;
+  }
+
+  // Show a cited fact in the ask page's panel.
+  async function openFact(c) {
+    const panel = $('#fact-detail');
+    if (!panel) return;
+    $$('.source-link').forEach(a => a.classList.toggle('active', a.dataset.cite === String(c.n)));
+    const shown = await showFact(panel, c.fact_id, String(c.n));
+    if (!shown) return;
+    const close = $('.fact-detail-close', panel);
+    close.hidden = false;
+    close.addEventListener('click', () => {
+      panel.innerHTML = '';
+      $$('.source-link').forEach(a => a.classList.remove('active'));
+    });
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  // The permalink page: one fact, on its own.
+  async function factPage(id) {
+    const app = $('#app');
+    app.innerHTML = `
+      <div class="section">
+        <h2>Fact</h2>
+        <div id="fact-page"></div>
+      </div>`;
+    await showFact($('#fact-page'), id, '');
+  }
+
+  // Render a fact in full into container: content, when and where it came
+  // from, its permalink, and every metadata field. Reports whether it was
+  // found.
+  async function showFact(container, id, label) {
+    container.innerHTML = '<div class="spinner"></div>';
+    let f;
+    try {
+      f = await api(`/api/facts/${encodeURIComponent(id)}`);
+    } catch (e) {
+      f = { error: e.message };
+    }
+    if (f.error) {
+      container.innerHTML = `<div class="warning">${label ? `[${esc(label)}] ` : ''}${esc(f.error)}</div>`;
+      return false;
+    }
+    const meta = Object.keys(f.metadata || {}).sort()
+      .map(k => `<tr><th>${esc(k)}</th><td>${esc(f.metadata[k])}</td></tr>`).join('');
+    const who = f.owner_user || f.caller_user || '';
+    container.innerHTML = `
+      <div class="fact-detail">
+        <div class="fact-detail-head">
+          ${label ? `<span class="source-n">${esc(label)}</span>` : ''}
+          <a class="fact-detail-id" href="${factHref(f.id)}" title="Permalink to this fact">${esc(f.id)}</a>
+          <button class="fact-detail-close" title="Close" aria-label="Close" hidden>&times;</button>
+        </div>
+        <div class="fact-meta">
+          <span>${new Date(f.timestamp).toLocaleString()}</span>
+          <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
+          ${f.project ? `<span>${esc(f.project)}</span>` : ''}
+          ${who ? `<span>${esc(who)}</span>` : ''}
+          ${f.caller_agent ? `<span>${esc(f.caller_agent)}</span>` : ''}
+        </div>
+        <div class="fact-content">${esc(f.content)}</div>
+        ${meta ? `<table class="fact-detail-meta">${meta}</table>` : ''}
+      </div>`;
+    return true;
   }
 
   // --- Markdown-lite renderer ---

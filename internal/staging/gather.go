@@ -35,25 +35,32 @@ func GatherFacts(dbPath string, since time.Time, limit int, project, selfUser st
 func ownActivity(facts []types.Fact, selfUser string) []types.Fact {
 	out := facts[:0]
 	for _, f := range facts {
-		if f.Metadata["kind"] == "share-event" {
-			continue
+		if isOwnActivity(f, selfUser) {
+			out = append(out, f)
 		}
-		if f.Metadata["distilled_from"] != "" {
-			continue // pipeline outputs, not session activity
-		}
-		if f.Metadata["via"] != "" {
-			// Replicated bytes (sweep/pull/wire) are never this user's
-			// own session activity — and the marker is local trust
-			// state, so a spoofed author field can't smuggle foreign
-			// content into the nomination window.
-			continue
-		}
-		if selfUser != "" && f.CallerUser != "" && f.CallerUser != selfUser && f.OwnerUser != selfUser {
-			continue // a teammate's replica, not this user's work
-		}
-		out = append(out, f)
 	}
 	return out
+}
+
+// isOwnActivity reports whether f is selfUser's own session activity.
+func isOwnActivity(f types.Fact, selfUser string) bool {
+	if f.Metadata["kind"] == "share-event" {
+		return false
+	}
+	if f.Metadata["distilled_from"] != "" || f.Metadata["redacted_by"] != "" {
+		return false // pipeline outputs (and share stand-ins), not session activity
+	}
+	if f.Metadata["via"] != "" {
+		// Replicated bytes (sweep/pull/wire) are never this user's
+		// own session activity — and the marker is local trust
+		// state, so a spoofed author field can't smuggle foreign
+		// content into the nomination window.
+		return false
+	}
+	if selfUser != "" && f.CallerUser != "" && f.CallerUser != selfUser && f.OwnerUser != selfUser {
+		return false // a teammate's replica, not this user's work
+	}
+	return true
 }
 
 // lateGrace is how long before the last scan a fact may be stamped and
@@ -66,7 +73,10 @@ const lateGrace = 7 * 24 * time.Hour
 // gatherWindow is the next scan's facts, by arrival: what the store
 // received since the last scan, stamped no earlier than the floor (24h
 // back on a first scan, lateGrace before the last scan after that).
-// next is the state to record once the window has been evaluated.
+// The window ends at the last fact the evaluator's prompt holds
+// (evaluatorFit), so a fact is never stepped past unseen. next is the
+// state to record once the window has been evaluated; its Backlog says
+// facts are waiting past it.
 func gatherWindow(root, dbPath string, limit int, project, selfUser string) (facts []types.Fact, next refreshState, err error) {
 	st := loadScanState(root)
 	now := time.Now()
@@ -91,11 +101,32 @@ func gatherWindow(root, dbPath string, limit int, project, selfUser string) (fac
 	if st.ByArrival {
 		receivedSince = st.LastEval
 	}
-	raw, seq, err := memDB.Store.FactsReceivedAfter(st.Seq, receivedSince, floor, limit, project)
+	raw, seqs, seq, err := memDB.Store.FactsReceivedAfter(st.Seq, st.ReReadAfter, receivedSince, floor, limit, project)
 	if err != nil {
 		return nil, st, err
 	}
-	return ownActivity(raw, selfUser), refreshState{LastEval: now, Seq: seq, ByArrival: true}, nil
+	next = refreshState{LastEval: now, Seq: seq, ByArrival: true, Backlog: limit > 0 && len(raw) >= limit}
+	var own []int64
+	for i, f := range raw {
+		if isOwnActivity(f, selfUser) {
+			facts = append(facts, f)
+			own = append(own, seqs[i])
+		}
+	}
+	if n := evaluatorFit(facts); n < len(facts) {
+		// The rest lead the next window.
+		facts = facts[:n]
+		next.Backlog = true
+		if cut := own[n-1]; cut > st.Seq {
+			next.Seq = cut
+		} else {
+			// Cut among rows read again for their receipt time (reused
+			// rowids, below the cursor): keep the cursor and the receipt
+			// time, and resume those rows past the cut.
+			next.Seq, next.LastEval, next.ReReadAfter = st.Seq, st.LastEval, cut
+		}
+	}
+	return facts, next, nil
 }
 
 // --- Agent delivery cursor ---

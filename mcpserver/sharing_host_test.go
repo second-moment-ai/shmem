@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,13 +175,13 @@ func TestAccountSharesIntoCoWritableSpace(t *testing.T) {
 func TestOptOutHoldsWhileTheServerIsOff(t *testing.T) {
 	alice, _ := sharingAccounts(t)
 	t.Setenv("SHMEM_SHARING", "")
-	if _, err := setSharing(alice.Scope, false, false); err != nil {
+	if _, err := setSharing(alice.Scope, "test", false, false); err != nil {
 		t.Fatalf("opting out with the server off: %v", err)
 	}
 	if staging.AccountSharingEnabled(alice.Root()) {
 		t.Fatal("the opt-out should be recorded")
 	}
-	if _, err := setSharing(alice.Scope, true, false); !errors.Is(err, errServerSharingOff) {
+	if _, err := setSharing(alice.Scope, "test", true, false); !errors.Is(err, errServerSharingOff) {
 		t.Fatalf("opting in with the server off: err = %v", err)
 	}
 }
@@ -190,13 +192,13 @@ func TestSetSharingIfUnset(t *testing.T) {
 	sharingAccounts(t)
 	t.Setenv("SHMEM_ROOT", t.TempDir())
 	solo := RequestScope{User: "solo"}
-	if res, err := setSharing(solo, true, true); err != nil || !res.Enabled || !res.Changed {
+	if res, err := setSharing(solo, "test", true, true); err != nil || !res.Enabled || !res.Changed {
 		t.Fatalf("unset account: %+v, %v; want turned on", res, err)
 	}
-	if _, err := setSharing(solo, false, false); err != nil {
+	if _, err := setSharing(solo, "test", false, false); err != nil {
 		t.Fatal(err)
 	}
-	res, err := setSharing(solo, true, true)
+	res, err := setSharing(solo, "test", true, true)
 	if err != nil || res.Enabled || res.Changed {
 		t.Fatalf("after the user turned it off: %+v, %v; want left off", res, err)
 	}
@@ -205,11 +207,11 @@ func TestSetSharingIfUnset(t *testing.T) {
 	}
 
 	// On for the account while the operator has sharing off: not "on".
-	if _, err := setSharing(solo, true, false); err != nil {
+	if _, err := setSharing(solo, "test", true, false); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHMEM_SHARING", "")
-	if _, err := setSharing(solo, true, true); !errors.Is(err, errServerSharingOff) {
+	if _, err := setSharing(solo, "test", true, true); !errors.Is(err, errServerSharingOff) {
 		t.Errorf("if_unset with the server off: err = %v; want errServerSharingOff", err)
 	}
 }
@@ -230,7 +232,7 @@ func TestOperatorStartsAccountsWithSharingOn(t *testing.T) {
 	if _, err := workspaceForScope(solo, "test"); err != nil {
 		t.Fatalf("sharing workspace for a defaulted account: %v", err)
 	}
-	if _, err := setSharing(solo, false, false); err != nil {
+	if _, err := setSharing(solo, "test", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if staging.AccountSharingEnabled(rootOf(solo)) {
@@ -253,7 +255,7 @@ func TestAccountWithoutARootUsesTheServers(t *testing.T) {
 	sharingAccounts(t)
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
-	if _, err := setSharing(RequestScope{User: "solo"}, true, false); err != nil {
+	if _, err := setSharing(RequestScope{User: "solo"}, "test", true, false); err != nil {
 		t.Fatal(err)
 	}
 	ws, err := workspaceForScope(RequestScope{User: "solo"}, "")
@@ -415,5 +417,38 @@ func TestRelayedNoticeDeliversTheInbox(t *testing.T) {
 	t.Setenv("SHMEM_SCAN", "")
 	if got := relayedNotice(); !strings.Contains(got, "NOTICE for the user") || !strings.Contains(got, "now on for your account") {
 		t.Errorf("relayedNotice = %q; want the notice", got)
+	}
+}
+
+// A change to the setting is logged with who made it, and the file keeps
+// the setting it replaced.
+func TestSetSharingLeavesATrace(t *testing.T) {
+	sharingAccounts(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	solo := RequestScope{User: "solo"}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	if _, err := setSharing(solo, "cli", true, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setSharing(solo, "claude.ai", false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`sharing for solo set on (was unset (default off)) by agent "cli", carried over (if_unset)`,
+		`sharing for solo set off (was on) by agent "claude.ai"`,
+	} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("log %q; want a line containing %q", logged.String(), want)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(rootOf(solo), "sharing.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"previous":true`) {
+		t.Errorf("sharing.json = %s; want the replaced setting kept", data)
 	}
 }

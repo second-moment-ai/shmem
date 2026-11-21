@@ -8,14 +8,12 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/login"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
@@ -161,6 +159,7 @@ func runLogin(ctx context.Context, server, token string, switchAccount, noBrowse
 	}
 	// Hooks stamp owner_user from the cached account.
 	cacheAccountIdentity(account)
+	claudeAppSignedIn()
 
 	// End the session this replaced, so a machine never piles up live
 	// sign-ins. A token the server's operator issued isn't ours to
@@ -233,7 +232,9 @@ func runLogout(ctx context.Context) error {
 	} else {
 		endSession(ctx, r)
 	}
-	fmt.Printf("Signed out of %s. Memory on this machine stays; it no longer syncs.\n", r.URL)
+	claudeAppSignedOut()
+	fmt.Printf("Signed out of %s. Memory stays on this machine and keeps saving; it no longer syncs.\n", remotes.Host(r.URL))
+	printUnsent(unsentCount())
 	return nil
 }
 
@@ -290,8 +291,9 @@ func endSession(ctx context.Context, r remotes.Remote) {
 
 // signedOutNotice tells the agent that this machine's sign-in has
 // ended ("" while it hasn't). Memory still saves locally and syncs
-// after the next login, so it is a nudge, not an error.
-func signedOutNotice() string {
+// after the next login, so it is a nudge, not an error. signIn says how
+// the agent can sign the user back in (signInHow).
+func signedOutNotice(signIn string) string {
 	s, err := remotes.Load()
 	if err != nil {
 		return ""
@@ -300,27 +302,7 @@ func signedOutNotice() string {
 	if !ok || !r.SignedOut() {
 		return ""
 	}
-	return fmt.Sprintf("shmem is signed out of %s: memory is saving on this machine but not syncing. Tell the user, briefly, to run `shmem login` to sign in again.", r.URL)
-}
-
-// signedOutReminderEvery spaces out the signed-out notice, so the agent
-// isn't told on every prompt.
-const signedOutReminderEvery = time.Hour
-
-// signedOutReminder is signedOutNotice at most once per
-// signedOutReminderEvery.
-func signedOutReminder() string {
-	msg := signedOutNotice()
-	if msg == "" {
-		return ""
-	}
-	stamp := filepath.Join(projects.GetShmemRoot(), ".signed-out-notice")
-	if fi, err := os.Stat(stamp); err == nil && time.Since(fi.ModTime()) < signedOutReminderEvery {
-		return ""
-	}
-	_ = os.WriteFile(stamp, nil, 0o600)
-	_ = os.Chtimes(stamp, time.Now(), time.Now())
-	return msg
+	return fmt.Sprintf("shmem is signed out of %s: memory is saving on this machine but not syncing. Tell the user briefly, and offer to sign in again %s.", remotes.Host(r.URL), signIn)
 }
 
 // confirmSwitchOnTerminal asks on the terminal whether to move this

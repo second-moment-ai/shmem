@@ -32,9 +32,11 @@ captures since the last scan, evaluates them against your rules, and
 produces **nominations**. Each one ships in the first of three forms
 that works:
 
-1. **Raw**: the span of existing facts, shared as-is. This is the
-   default whenever nothing in the span breaks a `never` rule and the
-   span is under 8,000 characters.
+1. **Raw**: the span of existing facts, shared as-is, except that
+   each tool call ships as its call line, its output left out (unless
+   the rule sets `tool-output: keep`). This is the default whenever
+   nothing in the span breaks a `never` rule and the span is under
+   8,000 characters.
 2. **Redacted**: when some parts can't go but the rest can, one new
    fact holding the span's text with just those parts replaced: a name
    or figure by a placeholder such as `[client]`, `[amount]`, or
@@ -151,6 +153,7 @@ projects:                        # per-project configuration
 | `criteria` | Natural language: what the rule matches. The evaluator reads this verbatim. |
 | `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
 | `target` | Where the rule's matches go. On a `share` rule: where it shares. On a `draft` rule: pre-aims the nomination — approving it shares there without `--to`. |
+| `tool-output` | What a nomination keeps of each tool call. `collapse` (default): the call line alone (`[Bash] go test ./...`), with `[output omitted]` where its output was. `keep`: the output too, for a rule whose shares are about what a tool printed, such as bug reports quoting a command's exact output. Facts you share by id always ship as written. |
 
 ### `never` (global) and `projects[].never`
 

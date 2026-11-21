@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"fmt"
 
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -38,4 +39,22 @@ func ParseMetaFilter(raw map[string]any) (types.MetaFilter, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// fenceMetaFilter limits a filter from a reader in another account to the
+// keys that reader can see (store.Visible). A key it can't see keeps no
+// values, so it matches no fact, as if none carried it: whether results
+// come back can't reveal the author's private values.
+func fenceMetaFilter(m types.MetaFilter) types.MetaFilter {
+	if m.IsZero() {
+		return m
+	}
+	out := make(types.MetaFilter, len(m))
+	for k, vs := range m {
+		if !store.Visible(k) {
+			vs = nil
+		}
+		out[k] = vs
+	}
+	return out
 }

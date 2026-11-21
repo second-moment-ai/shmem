@@ -126,9 +126,17 @@ type Result struct {
 	// can log per-fact retrieval telemetry without having to re-run the
 	// recall. Order matches the order facts were inserted into the
 	// prompt (relevance-ordered from Recall).
-	FactIDs     []string
-	RetrievalMs float64
-	SynthesisMs float64
+	FactIDs []string
+	// Citations lists the facts the answer cites, numbered as the
+	// answer's [n] markers number them (1..n, in order of first
+	// appearance). A subset of FactIDs; empty when nothing was cited.
+	Citations []Citation
+	// MarkedResponse is RawResponse with its citations as ⟦n⟧ rather
+	// than [n], for renderers that link them: unlike [n], ⟦n⟧ never
+	// occurs in ordinary answer text.
+	MarkedResponse string
+	RetrievalMs    float64
+	SynthesisMs    float64
 	// Truncated reports that synthesis stopped at the QA LLM's
 	// output-token limit. Answer and RawResponse then end with
 	// Completion.TruncationNote, so the cut is visible wherever they are
@@ -342,6 +350,14 @@ type AskOptions struct {
 	// matching candidates rather than whatever survives of the global top-N.
 	Meta types.MetaFilter
 
+	// TrustOwner says facts' OwnerUser is authoritative, as on a server,
+	// where it comes from the writer's credentials. A fact another account
+	// owns is then a teammate's: its citation names them and its capture
+	// provenance stays out of the prompt. Locally only replicas of someone
+	// else's space count as a teammate's, since a local OwnerUser is copied
+	// from a per-machine author stamp.
+	TrustOwner bool
+
 	// SkipTrimWarning leaves out the stderr warning when facts are trimmed
 	// to fit the context budget. For callers that print the answer to the
 	// same terminal: the answer already ends with Result.TrimNote.
@@ -370,7 +386,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	var names func(string) string
 	var meta types.MetaFilter
 	skipTrimWarning := false
+	trustOwner := false
 	if len(opts) > 0 {
+		trustOwner = opts[0].TrustOwner
 		names = opts[0].Names
 		if !opts[0].Now.IsZero() {
 			now = opts[0].Now
@@ -501,13 +519,16 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 	}
 
-	// Format context
-	context := FormatContextNamed(recallResult.Facts, 0, asker, names)
+	// Format context, labeling the records so the answer can cite them.
+	// A teammate's capture provenance never reaches the model.
+	own := newOwnership(asker, trustOwner)
+	recallResult.Facts = stripForeignStamps(recallResult.Facts, own)
+	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true)
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
-	prompt := BuildPrompt(question, context, questionType, today, false)
+	prompt := BuildCitedPrompt(question, context, questionType, today, false)
 
 	t1 := time.Now()
 	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
@@ -531,20 +552,26 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}, fmt.Errorf("synthesis: %w", err)
 	}
 
-	// Extract answer
+	// Renumber the citation markers 1..n by first appearance, dropping
+	// any that name no record, then extract the answer from the result.
+	marked, cited := resolveCitations(rawResponse, records)
+	rawResponse = RenderCitations(marked)
 	answer := ExtractAnswer(rawResponse, questionType)
 	if note := completion.TruncationNote(); note != "" {
 		answer += note
 		rawResponse += note
+		marked += note
 	}
 
 	result := Result{
 		Answer:         answer,
 		RawResponse:    rawResponse,
+		MarkedResponse: marked,
 		Truncated:      completion.Truncated,
 		QuestionType:   questionType,
 		FactsConsulted: len(recallResult.Facts),
 		FactIDs:        factIDs,
+		Citations:      buildCitations(cited, own, names),
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
 		FactsDropped:   factsDropped,
@@ -553,6 +580,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if note := result.TrimNote(); note != "" {
 		result.Answer += note
 		result.RawResponse += note
+		result.MarkedResponse += note
 	}
 	return result, nil
 }
