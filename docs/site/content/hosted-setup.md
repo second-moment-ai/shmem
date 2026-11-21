@@ -1,99 +1,115 @@
-# Hosted setup
+# Signing in
 
-Connect to a remote shmem server — no local API key needed. The host provides QA synthesis, and your memory is shared across all your AI clients (Claude Code, Antigravity, Claude Desktop, ChatGPT).
+Signing in connects this machine to your shmem account. Memory stays on the machine, where it's still what answers; the account keeps a private copy, and every machine signed in to it stays in sync. With no LLM on the machine, `shmem ask` answers through the server's QA.
 
-## Quickstart
+## Sign in
+
+```bash
+shmem login
+```
+
+```
+Opening your browser to sign in to shmem.secondmoment.ai.
+If it didn't open: https://shmem.secondmoment.ai/auth/…
+No account yet? shmem.secondmoment.ai is invite-only
+for now. Request access: https://secondmoment.ai/shmem
+
+Waiting for you to finish in the browser…
+
+  ✓ signed in as you@example.com
+  ✓ uploaded 9,412 memories from this machine (Mar 3 – today)
+  · nothing to download: no other machines on this account yet
+
+Your memory now lives in your account as well as on this machine.
+It's private to you, and it stays in sync from here on.
+
+On another machine: install shmem, then shmem login.
+In the Claude app: add the connector
+  https://shmem.secondmoment.ai/mcp
+```
+
+The lines about access and the Claude app come from the server, so a self-hosted server shows its own (or none). Check where you stand any time with `shmem status`:
+
+```
+Account:  you@example.com on shmem.secondmoment.ai
+          synced 2 min ago · 2 machines
+```
+
+Running `shmem login` again while signed in just says so; `shmem login --switch-account` signs in as someone else.
+
+Agents sign in the same way, through the `login` tool on shmem's local MCP server: ask yours to *"sign me in to shmem"*, and it relays the link and waits for you to finish.
+
+## A new machine
+
+Install shmem, then sign in with the same email:
 
 ```bash
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
-shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-...
+shmem login
 ```
 
-`shmem remote add` registers the server in `~/.shmem/remotes.json` (file mode 0600). Once a default remote is configured, all subsequent writes and reads automatically sync against it — local SQLite stays canonical, writes push async, and reads pull first (CLI reads, a local `shmem-mcp`'s read tools, plus a background pull on each prompt). With no local LLM, `shmem ask` answers through the server's QA. Verify:
+```
+  ✓ signed in as you@example.com
+  ✓ downloaded 2,140 memories from the last 30 days, from your-laptop
+  · downloading older memories in the background; shmem status shows when it's done
+
+Ready: shmem ask "what was I working on last week?"
+```
+
+The last 30 days arrive first, so `shmem ask` works within seconds; the rest of the account's history then downloads in the background, and `shmem status` shows `older memories: downloading` until it finishes. Or tell the new machine's agent: *"set up shmem, I already use it on my laptop"*.
+
+## Signing in over SSH, or with no browser
+
+Over SSH (or with `--no-browser`, or on Linux with no display), shmem doesn't open a browser. It prints a link to open on any computer; after you sign in there, the page shows a sign-in code with a Copy button. Paste it back into the terminal:
+
+```
+$ shmem login
+(SSH session detected, so no browser is opened)
+
+Open this link in a browser on any computer to sign in to shmem.secondmoment.ai:
+  https://shmem.secondmoment.ai/auth/…
+
+Then paste the sign-in code it shows you.
+
+Code: shm1.…
+
+  ✓ signed in as you@example.com
+```
+
+The code works only on the machine that started the sign-in, once, for 10 minutes. An agent asks you for the code and passes it to the `login` tool.
+
+A server without that page (an older or minimal self-hosted one) can't sign in a machine no browser can reach: sign in on one that has a browser, or use a token from the server's operator (`shmem login --remote <url> --token <token>`).
+
+## Other servers
+
+`shmem login` signs in to the server this machine already syncs with; on a machine that has never signed in, it uses `SHMEM_LOGIN_SERVER` if set (for installers that point a company's machines at its own server), and the hosted server otherwise. `--remote` picks any other:
 
 ```bash
-shmem admin status
-shmem ask "what was the last thing we discussed?"
+shmem login --remote https://memory.example.com
 ```
 
-Already have data on this machine you want on the server? Push it:
+Moving a machine that already syncs with one server to another asks first, since it uploads this machine's memory there; `--switch-server` answers yes. A server without sign-in needs a token from its operator: `shmem login --remote https://memory.example.com/mcp --token sk-...` (see [Reference](../cli/#shmem-login--shmem-logout)).
 
-```bash
-shmem push --all
-```
+## Signing out, and deletes
 
-It's idempotent (server dedups by `dedup_key`) so re-running after a crash continues where the previous run left off.
+`shmem logout` signs this machine out. Its memory stays here and keeps saving; it just stops syncing, and anything not yet uploaded uploads if you sign in again. If the server ends the session (it expired, or your access was removed), shmem says `signed out of <server>` and keeps answering from this machine until you run `shmem login` again.
 
-## How it works
+Deleting a memory (`shmem delete`, or an agent's `delete_memory`) removes it from your account, and your other signed-in machines drop their copies on their next sync.
 
-A hosted `shmem-mcp` server runs on a remote machine. Each user authenticates with a bearer token, which maps to an isolated database. The host provides QA synthesis (typically Claude Sonnet or Haiku) — users don't need their own API keys.
+## Clients
 
-```
-Your machine                          Server
-┌──────────────┐                    ┌───────────────────┐
-│ Claude Code  │──── Bearer ────────│                   │
-│ Antigravity  │──── Token  ────────│   shmem-mcp       │
-│ Claude Desk  │──── Auth   ────────│   (streamable-http│
-│ ChatGPT      │────────────────────│    + keys.json)   │
-└──────────────┘                    └───────────────────┘
-```
+Every machine with shmem installed uses local shmem, signed in with `shmem login`: capture hooks save every turn, and the agents' shmem MCP server is the local one. Surfaces without a local install reach the account directly:
 
-## Per-client setup
+| Client | How it reaches your account | Capture |
+|--------|------------------------------|---------|
+| Claude Code, Codex, Antigravity, OpenCode (shmem installed) | Local shmem, signed in with `shmem login` | Guaranteed (every turn, by hooks) |
+| Claude app (web, desktop, mobile), Cowork | The [shmem connector](../claude-app/) | Model-dependent: what the model saves |
+| Claude Code without shmem installed | `claude mcp add --transport http shmem https://shmem.secondmoment.ai/mcp` (OAuth) | Model-dependent |
+| ChatGPT | Developer Mode → add an MCP server with the URL | Model-dependent |
 
-If you prefer to configure things by hand, or are using a client other than Claude Code:
+On a machine where shmem is installed and signed in, a claude.ai shmem connector is turned off in Claude Code automatically, since local shmem covers the same account. See [The Claude app](../claude-app/#on-a-computer-with-shmem-installed).
 
-### Claude Code
-
-Full hook support — conversations captured automatically.
-
-`.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "shmem": {
-      "type": "streamable-http",
-      "url": "https://shmem.example.com/mcp",
-      "headers": {
-        "Authorization": "Bearer sk-your-token"
-      }
-    }
-  }
-}
-```
-
-`.claude/settings.json` needs hook entries for `UserPromptSubmit` and `Stop` that call `shmem hook user-message` and `shmem hook response` respectively. `shmem install` writes these at the user level for you (and the hooks automatically push to your configured remote, if any).
-
-### Antigravity
-
-`~/.gemini/config/mcp_config.json` (Antigravity's remote servers must use streamable HTTP):
-
-```json
-{
-  "mcpServers": {
-    "shmem": {
-      "serverUrl": "https://shmem.example.com/mcp",
-      "headers": { "Authorization": "Bearer sk-your-token" }
-    }
-  }
-}
-```
-
-`~/.gemini/config/hooks.json` captures each turn:
-
-```json
-{
-  "shmem": {
-    "Stop": [{ "type": "command", "command": "shmem hook antigravity-stop", "timeout": 10 }]
-  }
-}
-```
-
-### Claude Desktop
-
-Supports remote MCP servers natively via streamable-http. Go to **Settings → Connectors** and add a remote MCP server with your server URL and bearer token. (Remote servers must be added through the Settings UI, not `claude_desktop_config.json`.)
-
-Claude Desktop has no hooks, so capture relies on the model following a system-prompt instruction:
+Without hooks, capture relies on the model saving what matters. The hosted server's instructions ask it to; for a client that ignores server instructions, add something like this to its system prompt:
 
 ```
 When the user shares important decisions, preferences, or context that would be
@@ -101,16 +117,3 @@ useful in future conversations, use add_memory — one self-contained fact per
 call, never several packed into one paragraph. Use ask_memory at the start of
 conversations to check for relevant context.
 ```
-
-### ChatGPT
-
-Supports MCP servers in Developer Mode (Pro, Plus, Team plans). Settings → Developer Mode → add an MCP server with the remote URL and bearer token. Like Claude Desktop: no hooks, capture relies on the model.
-
-## Client comparison
-
-| Client | MCP transport | Hooks | Capture |
-|--------|---------------|-------|---------|
-| Claude Code | streamable-http | UserPromptSubmit + Stop | Guaranteed (every message) |
-| Antigravity | streamable-http | Stop (reads the transcript) | Guaranteed (every turn) |
-| Claude Desktop | streamable-http (via Connectors) | None | Model-dependent (prompt) |
-| ChatGPT | streamable-http | None | Model-dependent (prompt) |

@@ -36,26 +36,44 @@ It changes nothing else in the repo; hooks, the memory note and the MCP server a
 
 ## shmem login / shmem logout
 
-Sign this machine in to a shmem server so its memory syncs with your account across machines.
+Sign this machine in to your shmem account, so its memory syncs with the account and every other machine signed in to it.
 
 ```bash
-shmem login                                      # the server this machine syncs with, else the hosted one
-shmem login --remote https://shmem.example.com/mcp
+shmem login                                       # the server this machine syncs with, else SHMEM_LOGIN_SERVER, else hosted
+shmem login --remote https://shmem.example.com    # another server
+shmem login --no-browser                          # print a link to open anywhere, then paste the code it shows
 shmem login --remote https://shmem.example.com/mcp --token sk-...   # operator-issued token, no browser
 shmem logout
 ```
 
-`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. On the first sign-in to a server, existing local memory is uploaded; every sign-in then pulls what your other machines wrote. Signing in again replaces this machine's session and ends the old one.
+| Flag | What it does |
+|------|--------------|
+| `--remote <url>` | Sign in to this server instead. A URL without `/mcp` resolves to the address the server publishes for itself. |
+| `--no-browser` | Don't open a browser: print a link to open on any computer, then read the sign-in code its page shows. Automatic over SSH (`SSH_CONNECTION` set) and on Linux with no display. |
+| `--switch-account` | Sign in as a different account than this machine's, without asking. |
+| `--switch-server` | Move this machine to a different server than the one it syncs with, without asking. |
+| `--token <token>` | Use a token from the server's operator (its `keys.json`) instead of signing in. |
+| `--verbose` | Show the sync statistics behind the result lines. |
 
-The machine stays signed in until `shmem logout`, or until the provider ends the session: it expires, it is revoked, or the account is deactivated. Then shmem reports the remote as signed out (in `shmem remote list`, in errors, and once an hour to your agent through the prompt hook); memory keeps saving locally and syncs after the next `shmem login`.
+`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. The output is a few result lines: who you're signed in as, how many memories uploaded from this machine (on the first sign-in to an account), what arrived from your other machines, and where else to use the account. Any line about access (such as an invite-only notice with a request-access link) or about the Claude app connector comes from the server, so another server shows its own or none. While a session works, running `shmem login` again prints the account, server and last sync instead of signing in again.
 
-Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. A URL typed without `/mcp` resolves to the address the server publishes for itself. Signing in as a different account on the same server starts that account's sync over, and this machine's local memory uploads to it. For a server without it, `--token` uses a token from its `keys.json`, like `shmem remote add`.
+**Which server.** With no `--remote`, login uses the server this machine already syncs with; on a machine that has never signed in, `SHMEM_LOGIN_SERVER` if set; otherwise hosted (`https://shmem.secondmoment.ai/mcp`). Signing in to a different server than the one this machine syncs with, or as a different account, asks first, since it moves syncing there and uploads this machine's memory to it; `--switch-server` and `--switch-account` answer yes.
 
-`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays. A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
+**New machines get everything.** The first sync downloads the last 30 days, so answers work within seconds, then the rest of the account's history in the background; `shmem status` shows `older memories: downloading` until it's done.
+
+**Without a browser on this machine** (SSH, headless), sign-in uses the server's callback page: open the printed link on any computer, sign in, and paste the code the page shows. The code works only on the machine that started the sign-in, once, within 10 minutes; the PKCE verifier never leaves the machine. A server without the callback page can't sign in a machine no browser can reach; sign in elsewhere, or use `--token`.
+
+**In Claude Code**, a signed-in machine turns off a claude.ai shmem connector (any connector whose name contains `shmem`) by adding a permissions deny rule for its tools, such as `mcp__claude_ai_shmem__*`, to `~/.claude/settings.json`: local shmem already covers the same account. `shmem logout` removes the rule. See [The Claude app](../claude-app/#on-a-computer-with-shmem-installed).
+
+The machine stays signed in until `shmem logout`, or until the provider ends the session: it expires, it is revoked, or the account is deactivated. Then shmem says `signed out of <server>` (in `shmem status`, after commands that would have synced, and once an hour to your agent through the prompt hook); memory keeps saving locally and syncs after the next `shmem login`. A server that refuses this machine's credentials is reported the same way.
+
+Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. For a server without it, `--token` uses a token from its `keys.json`.
+
+`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays and keeps saving; it no longer syncs, and logout says how many recent memories hadn't uploaded yet (they upload if you sign in again). A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
 
 ## `shmem remote add | list | remove | show | set-default | set-token`
 
-Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.
+Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). To connect a machine to a server, use `shmem login`; these commands are for inspecting remotes and for advanced setups with more than one. The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.
 
 ```bash
 shmem remote add origin https://shmem.example.com/mcp --token sk-...

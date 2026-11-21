@@ -1,6 +1,6 @@
 # Get Started
 
-shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` puts the same memory on your other machines and shares it with teammates. (Already have a bearer token for a hosted server? Jump to [Hosted](../hosted-setup/).)
+shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` signs you in to an account, which puts the same memory on your other machines and in the Claude app, and lets you share it with teammates. (Already have an account? Jump to [signing in](../hosted-setup/).)
 
 ## Install
 
@@ -115,23 +115,19 @@ Installing locally gives you the "it already knows my work" moment immediately �
 
 New sessions in every wired agent are captured from here on. When you want this memory on another machine, or shared with teammates, the next step is `shmem login`.
 
-### Go hosted when you need to
+### Sign in when you need to
 
-You've got shmem working locally. Reach for [hosted](../hosted/) when you want to:
+You've got shmem working locally. Sign in to a [hosted](../hosted/) account when you want to:
 
-1. **Share memory with your team** — teammates' agents draw on the same context.
-2. **Use one memory across machines** — laptop, desktop, cloud dev box, all in sync.
-3. **Run where you can't install a binary** — sandboxed agents, hosted IDEs, CI.
-
-[Request access](../signup/) — you'll get an MCP URL and bearer token by email. Then point your agent at it (Claude Code shown):
+1. **Use one memory across machines** — laptop, desktop, cloud dev box, all in sync.
+2. **Use it in the Claude app** — the [shmem connector](../claude-app/) answers from the same account.
+3. **Share memory with your team** — teammates' agents draw on the same context.
 
 ```bash
-claude mcp add --transport http shmem \
-  https://shmem.secondmoment.ai/mcp \
-  --header "Authorization: Bearer <your-token>"
+shmem login
 ```
 
-No binary, no config file, no API key of your own — we run the server and cover the LLM synthesis cost. Works in any MCP-capable agent, including sandboxed environments. See [Hosted shmem](../hosted/) for the full picture.
+It opens your browser to sign in and uploads this machine's memory to your account. Hosted access is invite-only for now: [request access](../signup/), then sign in with that email. See [Signing in](../hosted-setup/) for new machines, SSH, and other servers.
 
 ### Optional: per-repo projects with `shmem init`
 
@@ -146,7 +142,7 @@ shmem init my-app       # or name it
 
 It writes `.shmem/project` and nothing else: no hooks, agent docs or MCP config in the repo, since `shmem install` already set those up for your user. Commit the file and teammates' sessions in the repo land in the same project. On a machine where shmem isn't set up yet, `init` runs `shmem install` first.
 
-**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined and what teammates wrote into projects you've shared; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
+**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined, what teammates wrote into projects you've shared, and memory saved with no project, such as what the Claude app saves; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
 
 ### Verify
 
@@ -171,6 +167,6 @@ See the [Reference](../reference/) page for the full CLI, MCP tool, environment 
 - [LLM providers](../llm-providers/) — how shmem picks a model, local models, your own keys
 - [Projects](../projects/) and [projects across repos](../cross-repo/) — scoping memory per repository
 - [Filtering what gets captured](../shmemignore/) — keep secrets and noise out of memory
-- [Hosted shmem](../hosted/) and [hosted setup](../hosted-setup/) — one memory across machines and teammates
+- [Hosted shmem](../hosted/) and [signing in](../hosted-setup/) — one memory across machines and teammates
 - [Team setup (self-hosted)](../team-setup/) — run the server yourself
 - [Reference](../reference/) — CLI, MCP tools, transports, environment variables

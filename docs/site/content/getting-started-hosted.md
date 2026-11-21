@@ -1,3 +1,3 @@
 <!-- redirect: /hosted-setup/ -->
 
-This page moved to [Hosted setup](/hosted-setup/).
+This page moved to [Signing in](/hosted-setup/).

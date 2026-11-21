@@ -19,7 +19,7 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 | `project` | string | no | Project name or cross-user reference like "alice/my-app". When omitted, uses the effective-project default (see below). |
 | `metadata` | object | no | Only include facts whose metadata matches, e.g. `{"branch": "dev", "thread": ["t1", "t2"]}` (see [Metadata filters](#metadata-filters)) |
 
-**Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely.
+**Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely. Any project scope, explicit or resolved, also includes your account-wide memory: your own memories with no project, such as what the Claude app saves (see [Projects](../projects/)). Reading another user's project never includes theirs.
 
 Uses multi-index retrieval (keyword BM25 + temporal recency, plus an opt-in dense-embedding index).
 
@@ -77,6 +77,8 @@ Returns the facts written after a timestamp, oldest first, as structured content
 
 The response holds `facts`, `has_more`, and `next_since`. Pass `next_since` as the next call's `since` to read the following page. Filters apply before `limit`, so each page and its cursor cover matching facts only.
 
+On an authenticated server, an account that holds no memory at all gets, from `ask_memory` and `recall_memory`: "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (`<install URL>`) and sign in with this same email." The install URL is `SHMEM_INSTALL_URL`, or the published install guide.
+
 ## add_memory
 
 Preserve information across sessions. Usually saved automatically by hooks; call directly only when the user explicitly asks to remember something.
@@ -118,6 +120,18 @@ Available projects with fact counts, descriptions, and a marker for the current 
 ## current_project
 
 The active project name and path for this session. No parameters.
+
+## login
+
+Signs this machine in to a shmem account: the agent's way to run `shmem login`. **Local (stdio) server only**; the hosted server doesn't list it, since a connector signs in through its own OAuth. Call it only when the user asks to sign in or agrees to it.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `server` | string | no | This machine's server; any other server needs `shmem login --remote <url>` typed by the user |
+| `code` | string | no | The sign-in code the user pasted back, when signing in without a browser on this machine (SSH) |
+| `switch_account` | bool | no | The user's answer to switching accounts: `true` to switch, `false` to stay (ends the new sign-in) |
+
+The first call starts sign-in, opens the browser where there is one, and waits up to 45 seconds: it returns the result lines, or the link to show the user before calling again. Over SSH it returns the link at once; ask the user for the code the page shows and call again with `code`. A question the user must answer (switching account) comes back as text to ask, never as a default yes. With no arguments on a machine already signed in, it says who you're signed in as. The first upload and catch-up run in the background, so they finish even if the agent session ends.
 
 ## whoami
 

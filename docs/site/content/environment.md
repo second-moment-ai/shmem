@@ -68,6 +68,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports, every caller getting `SHMEM_CALLER_USER`'s identity. Use a one-entry `keys.json` | — |
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
+| `SHMEM_INSTALL_URL` | Where the server's empty-account answer tells people to install shmem | `https://shmem.secondmoment.ai/docs/latest/install/` |
+| `SHMEM_AUTH_ACCESS_NOTE` | One line of plain text `shmem login` shows under the sign-in link and in place of an identity-provider error, such as how to get access to this server. Unset shows nothing | — |
+| `SHMEM_LOGIN_SERVER` | Client side: the server `shmem login` signs in to on a machine that has never signed in, for installers that point a company's machines at its own server | hosted |
 | `SHMEM_OAUTH_ALLOWED_DOMAINS` | Comma-separated email domains allowed to sign in over OIDC; unset or `*` allows any verified email the issuer vouches for | — |
 | `SHMEM_AUTH_DISPLAY_NAME` | The server's name as `shmem login` and the sign-in code page show it | the server's host |
 | `SHMEM_AUTH_CONNECTOR_URL` | The Claude app connector address for this server's accounts, which `shmem login` offers after signing in | — |

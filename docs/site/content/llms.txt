@@ -10,6 +10,14 @@ Then verify: `shmem ask "what was I working on last week?"`, and relay the answe
 Without a shell, give the user that command to run in a terminal.
 Full agent guide: https://shmem.secondmoment.ai/docs/latest/install/
 
+## Signing in, for agents
+
+Memory stays on the machine until the user signs in to a shmem account (it then syncs with their other machines and the Claude app). Offer sign-in only when the user asks for it or agrees to it.
+Use shmem's MCP `login` tool first: it opens the browser and waits up to 45 seconds, then returns the result lines, or a link to show the user before calling it again. Over SSH, ask the user for the code the sign-in page shows and call `login` with `code`. A question it returns (switching account) goes to the user; pass `switch_account` with their answer. For another server, the user runs `shmem login --remote <url>` themselves.
+Without the MCP tools, run `shmem login` in the background or with your longest timeout, relay the link, then relay the result lines.
+New machine ("set up shmem, I already use it on my laptop"): install, sign in as above, then verify with ask_memory and relay the answer.
+Details: https://shmem.secondmoment.ai/docs/latest/install/#signing-in-only-when-the-user-asks
+
 ## Docs
 
 Each page is short and covers one topic. Everything in one file: https://shmem.secondmoment.ai/docs/latest/llms-full.txt
@@ -31,8 +39,9 @@ Each page is short and covers one topic. Everything in one file: https://shmem.s
 
 ### Hosted and teams
 
-- [Hosted](https://shmem.secondmoment.ai/docs/latest/hosted/): Hosted mode — a shared shmem-mcp server your machines and teammates sync against, with bearer-token auth and per-user roots.
-- [Hosted setup](https://shmem.secondmoment.ai/docs/latest/hosted-setup/): Connecting Claude Code, Antigravity, Claude Desktop and ChatGPT to a hosted server.
+- [Hosted](https://shmem.secondmoment.ai/docs/latest/hosted/): A shmem account on our server: machines sign in with `shmem login` and stay in sync, with full history on new machines; isolated per user, shared per project.
+- [The Claude app](https://shmem.secondmoment.ai/docs/latest/claude-app/): The shmem connector for claude.ai, Claude Desktop and mobile, for one person or a whole organization; same account as `shmem login`, and turned off in Claude Code where local shmem is signed in.
+- [Signing in](https://shmem.secondmoment.ai/docs/latest/hosted-setup/): `shmem login` on a first machine, a new machine, over SSH, and to other servers; signing out; which clients reach the account and how.
 - [Team setup (self-hosted)](https://shmem.secondmoment.ai/docs/latest/team-setup/): Deploy the server, create API keys, configure each developer's client, query across the team.
 - [Embedding shmem](https://shmem.secondmoment.ai/docs/latest/embedded/): For apps with their own agents — provision a private shmem account per end user, mint short-lived per-user session keys, and run shmem as remote MCP or bundled local.
 

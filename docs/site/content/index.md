@@ -29,7 +29,7 @@ That installs shmem, wires every agent it finds, imports their past sessions, an
 ## Hosted and teams
 
 - [Hosted shmem](hosted/) — what changes when we run the server
-- [Hosted setup](hosted-setup/) — connect each client to a hosted server
+- [Signing in](hosted-setup/) — `shmem login` on each machine, and which clients reach your account
 - [Team setup (self-hosted)](team-setup/) — run the server for your team
 - [Embedding shmem in your app](embedded/) — per-user memory for your own agents
 

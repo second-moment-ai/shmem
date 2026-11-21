@@ -205,10 +205,11 @@ Other filters:
 			facts = applyPrivateExclusion(facts)
 
 			// Auto-broaden: if the user didn't explicitly choose a project
-			// scope, we filtered to the cwd-walked project. If that empty,
-			// re-apply with the project filter dropped and note it.
+			// scope, we filtered to the cwd-walked project. If nothing kept
+			// is from the project itself (only account-wide memory, or
+			// nothing), re-apply with the project filter dropped and note it.
 			broadenedFrom := ""
-			if len(facts) == 0 && scope.autoScoped() {
+			if scope.shouldBroaden(facts) {
 				broadenedFrom = scope.defaultProject()
 				scope.Global = true
 				facts = applyPrivateExclusion(applySourceFilter(scope.apply(result.Facts)))
