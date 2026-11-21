@@ -130,6 +130,15 @@ type Experiment struct {
 	// the context does say about the topic after saying the detail was not
 	// mentioned. The reader still says the detail was not mentioned.
 	NoDoesSay bool `json:"no_does_say,omitempty"`
+
+	// ScopeInIndex, when non-nil, is the caller's project scope applied
+	// inside retrieval: every Recall Ask makes takes its candidates and its
+	// top-N cut from facts with a membership in one of these projects only
+	// (db.RecallExperiment.Scope), instead of from the whole store with
+	// the caller's filter dropping out-of-scope facts afterwards. The
+	// caller's filter still runs. It should name the same projects that
+	// filter keeps; nothing checks that. nil is production.
+	ScopeInIndex []string `json:"scope_in_index,omitempty"`
 }
 
 // doesSaySentence and doesSayReplacement are the text NoDoesSay swaps.
@@ -258,7 +267,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.Fusion == "" && e.RegexSet == "") {
+		!e.NoUserBoost && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil) {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -270,6 +279,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		NoUserBoost:        e.NoUserBoost,
 		Fusion:             e.Fusion,
 		RegexSet:           e.RegexSet,
+		Scope:              e.ScopeInIndex,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {

@@ -60,6 +60,13 @@ package benchmarks
 //	                         embed-router arm). Its model is read from the
 //	                         go-potion cache (GO_POTION_HOME); records then
 //	                         carry "classifier" and "embed_classify".
+//	REPLAY_SCOPE_IN_INDEX    1: put every fact of a store in one project
+//	                         (replayScopeProject) and apply that project as
+//	                         the scope inside retrieval
+//	                         (qa.Experiment.ScopeInIndex). A store holds one
+//	                         project, so this should change nothing; it
+//	                         checks that the scoped search paths rank as
+//	                         the unscoped ones do.
 //
 // Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
@@ -182,7 +189,12 @@ type replayArm struct {
 	Fusion             string  `json:"fusion,omitempty"`
 	RegexSet           string  `json:"regex_set,omitempty"`
 	Classifier         string  `json:"classifier,omitempty"`
+	ScopeInIndex       bool    `json:"scope_in_index,omitempty"`
 }
+
+// replayScopeProject is the one project every fact joins under
+// REPLAY_SCOPE_IN_INDEX.
+const replayScopeProject = "replay"
 
 // replayExperiment reads the REPLAY_* arm variables. It returns a nil
 // Experiment when none is set, so a default run takes Ask's production
@@ -269,6 +281,9 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_CLASSIFIER=%q: want embed or unset", v)
 		}
 		e.Classifier, arm.Classifier, set = v, v, true
+	}
+	if flag("REPLAY_SCOPE_IN_INDEX") {
+		e.ScopeInIndex, arm.ScopeInIndex = []string{replayScopeProject}, true
 	}
 	if v := os.Getenv("REPLAY_DROP_COMMON"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
@@ -364,6 +379,11 @@ func buildReplayStore(t *testing.T, bench, scope string, facts []types.Fact, tur
 	// is a second fact, as in the benchmark harness, so it gets its own id;
 	// both copies map back to the same turn.
 	s.turnOf, s.turns, s.duplicates = assignTurnIDs(bench, scope, facts, turnKey)
+	if os.Getenv("REPLAY_SCOPE_IN_INDEX") == "1" {
+		for i := range facts {
+			facts[i].Project = replayScopeProject
+		}
+	}
 	start := time.Now()
 	s.db, err = db.NewMemoryDB(dir, llm.NewMockLLM(), benchMemoryConfig())
 	if err != nil {

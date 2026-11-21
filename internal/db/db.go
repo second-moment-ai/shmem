@@ -579,8 +579,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// and filtering after would leave low-IDF queries (terms in nearly
 	// every fact, tie-broken by fact ID) with no in-window candidates at
 	// all. The exact filter further down still runs as the final word.
-	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before, Meta: recallOpts.Meta}
-	filtered := !window.IsZero() || !window.Meta.IsZero()
+	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before, Meta: recallOpts.Meta,
+		Projects: recallOpts.Experiment.scope()}
+	filtered := !window.IsZero() || !window.Meta.IsZero() || window.Projects != nil
 
 	indexLimit := maxFacts * 2
 	// A read-time down-weighter needs a wider candidate pool than the final
@@ -704,7 +705,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	if db.embeddingIndex != nil {
-		embResults := db.embeddingIndex.QueryFiltered(query, perIndexLimit, window.Since, window.Before, window.Meta)
+		embResults := db.embeddingIndex.QueryScoped(query, perIndexLimit, window.Since, window.Before, window.Meta, window.Projects)
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
 			order := make([]types.FactID, 0, len(embResults))
@@ -1000,6 +1001,29 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		rankedList = kept
 		if tr != nil {
 			tr.DroppedByMeta = traceDropped(ids, rankedList, topK)
+		}
+	}
+
+	// Exact project scope (the scope-in-index experiment), for the same
+	// reasons again.
+	if window.Projects != nil {
+		ids := make([]types.FactID, len(rankedList))
+		for i, r := range rankedList {
+			ids[i] = r.factID
+		}
+		in, err := db.Store.FactIDsInProjects(window.Projects)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+		kept := rankedList[:0]
+		for _, r := range rankedList {
+			if in[r.factID] {
+				kept = append(kept, r)
+			}
+		}
+		rankedList = kept
+		if tr != nil {
+			tr.DroppedByScope = traceDropped(ids, rankedList, topK)
 		}
 	}
 

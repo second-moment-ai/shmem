@@ -68,6 +68,25 @@ type RecallExperiment struct {
 	// caller's own question classifier sets it (qa's embedding router).
 	TemporalOverride bool   `json:"temporal_override,omitempty"`
 	TemporalHint     string `json:"temporal_hint,omitempty"`
+
+	// Scope, when non-nil, restricts recall to facts with a membership in
+	// one of these projects, the way RecallOptions.Meta restricts it to
+	// matching metadata: inside each index before its top-N cut (keyword,
+	// recency and the stored embedding vectors), and again exactly on the
+	// final list. So the candidates and the cut are taken from in-scope
+	// facts only, rather than from the whole store with out-of-scope facts
+	// dropped afterwards by the caller's filter. Like Meta it marks the
+	// recall filtered, which raises the per-index limit on the capped path
+	// to windowCandidatePool. An empty non-nil list matches nothing.
+	Scope []string `json:"scope,omitempty"`
+}
+
+// scope returns x's project scope, nil when there is none.
+func (x *RecallExperiment) scope() []string {
+	if x == nil {
+		return nil
+	}
+	return x.Scope
 }
 
 // temporalHint is Recall's temporal hint for query: the override when x

@@ -45,6 +45,12 @@ package benchmarks
 //	                     directory under the OS temp dir, removed at the end).
 //	ASKED_WINDOW_TZ      IANA zone the label_window arm reads label.time_window
 //	                     in (default UTC); the labels carry no zone.
+//	ASKED_SCOPE_IN_INDEX 1: apply each record's scope inside retrieval
+//	                     (qa.Experiment.ScopeInIndex), so candidates and the
+//	                     top-N cut come from in-scope facts only; the
+//	                     after-recall filter still runs. Records then carry
+//	                     scope_in_index. A broadened (unscoped) retry runs
+//	                     without it.
 //
 // As-of store. A record is replayed against a copy of the store holding only
 // the facts with created_at before its cutoff and a timestamp no later than
@@ -206,6 +212,9 @@ type askedOut struct {
 
 	RetrievalMs float64 `json:"retrieval_ms"`
 	Error       string  `json:"error,omitempty"`
+
+	// Settings that change retrieval (unset in production runs).
+	ScopeInIndex bool `json:"scope_in_index,omitempty"`
 }
 
 type askedCandidate struct {
@@ -1106,12 +1115,18 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		filter = func(f types.Fact) bool { return allowed[f.ID] }
 	}
+	scopeInIndex := os.Getenv("ASKED_SCOPE_IN_INDEX") == "1"
+	o.ScopeInIndex = scopeInIndex
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
 		tr := &qa.AskTrace{TopK: 1 << 30}
+		var exp *qa.Experiment
+		if scopeInIndex && filter != nil {
+			exp = &qa.Experiment{ScopeInIndex: append([]string{}, scope.Projects...)}
+		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
 		res, err := p.Ask(rec.Question, 150, filter, qa.AskOptions{
-			Now: rec.cutoff, Asker: asker, SkipTrimWarning: true, Trace: tr,
+			Now: rec.cutoff, Asker: asker, SkipTrimWarning: true, Trace: tr, Experiment: exp,
 		})
 		return res, tr, err
 	}

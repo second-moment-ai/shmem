@@ -98,6 +98,9 @@ type RecallTrace struct {
 	// and metadata filters removed, in ranked order.
 	DroppedByWindow *IDListTrace `json:"dropped_by_window,omitempty"`
 	DroppedByMeta   *IDListTrace `json:"dropped_by_meta,omitempty"`
+	// DroppedByScope is what the exact project-scope filter removed
+	// (RecallExperiment.Scope).
+	DroppedByScope *IDListTrace `json:"dropped_by_scope,omitempty"`
 
 	// Final is the ranking after every filter, best first. Cut is where
 	// maxFacts cuts it: Final.Items[:Cut] (when the list is that long) are

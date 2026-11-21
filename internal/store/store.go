@@ -577,24 +577,63 @@ func migrateFactTimes(db *sql.DB) error {
 // whose metadata matches it. It rides along with the window because it is
 // applied at the same points, inside each search before its limit, but it is
 // independent of the bounds: IsZero, Contains and InWindow concern time only.
+//
+// Projects, when non-nil, restricts the same searches, at the same points, to
+// facts with a membership in one of the listed projects (an empty non-nil
+// list matches nothing). Only the scope-in-index experiment sets it
+// (db.RecallExperiment.Scope); nil is production.
 type TimeWindow struct {
-	Since  time.Time
-	Before time.Time
-	Meta   types.MetaFilter
+	Since    time.Time
+	Before   time.Time
+	Meta     types.MetaFilter
+	Projects []string
 }
 
 // IsZero reports whether the window has no time bounds. It ignores Meta.
 func (w TimeWindow) IsZero() bool { return w.Since.IsZero() && w.Before.IsZero() }
 
 // metaRowIDs returns a subquery selecting the rowids of facts that match
-// w.Meta, with its arguments, or "" when there is no metadata filter.
+// w.Meta and w.Projects, with its arguments, or "" when neither is set.
 func (w TimeWindow) metaRowIDs() (string, []any) {
-	if w.Meta.IsZero() {
+	cond, args := w.filterCond()
+	if cond == "" {
 		return "", nil
 	}
-	cond, args := w.Meta.SQL("metadata")
 	return "SELECT rowid FROM facts WHERE " + cond, args
 }
+
+// filterCond is the condition on facts columns for w.Meta and w.Projects,
+// or "" when neither is set.
+func (w TimeWindow) filterCond() (string, []any) {
+	var conds []string
+	var args []any
+	if !w.Meta.IsZero() {
+		c, a := w.Meta.SQL("metadata")
+		conds = append(conds, c)
+		args = append(args, a...)
+	}
+	if w.Projects != nil {
+		if len(w.Projects) == 0 {
+			conds = append(conds, "0")
+		} else {
+			conds = append(conds, "id IN (SELECT fact_id FROM memberships WHERE project IN ("+
+				strings.TrimSuffix(strings.Repeat("?,", len(w.Projects)), ",")+"))")
+			for _, p := range w.Projects {
+				args = append(args, p)
+			}
+		}
+	}
+	switch len(conds) {
+	case 0:
+		return "", nil
+	case 1:
+		return conds[0], args
+	}
+	return "(" + strings.Join(conds, ") AND (") + ")", args
+}
+
+// hasFilter reports whether w restricts by metadata or project.
+func (w TimeWindow) hasFilter() bool { return !w.Meta.IsZero() || w.Projects != nil }
 
 // Contains reports whether ts falls inside the window.
 func (w TimeWindow) Contains(ts time.Time) bool {
@@ -632,8 +671,8 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 			return nil, err
 		}
 		var match map[types.FactID]bool
-		if !w.Meta.IsZero() {
-			if match, err = s.metaIDSet(w.Meta); err != nil {
+		if w.hasFilter() {
+			if match, err = s.filterIDSet(w); err != nil {
 				return nil, err
 			}
 		}
@@ -720,9 +759,10 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 	return scanIDs(rows)
 }
 
-// metaIDSet returns the ids of every fact whose metadata matches m.
-func (s *FactStore) metaIDSet(m types.MetaFilter) (map[types.FactID]bool, error) {
-	cond, args := m.SQL("metadata")
+// filterIDSet returns the ids of every fact that passes w's metadata and
+// project filters.
+func (s *FactStore) filterIDSet(w TimeWindow) (map[types.FactID]bool, error) {
+	cond, args := w.filterCond()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.db.Query(`SELECT id FROM facts WHERE `+cond, args...)
@@ -1018,7 +1058,7 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 		// No fact_times to filter by: search unwindowed and as wide as the
 		// default allows, and let the caller's exact filter apply the window.
 		// The metadata filter doesn't need fact_times, so it stays.
-		w, limit = TimeWindow{Meta: w.Meta}, 0
+		w, limit = TimeWindow{Meta: w.Meta, Projects: w.Projects}, 0
 	}
 	if limit <= 0 {
 		limit = 1000

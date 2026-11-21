@@ -391,6 +391,21 @@ func (e *EmbeddingIndex) QueryWindow(query string, limit int, since, before time
 // facts whose metadata matches meta. Vectors held only in memory carry no
 // metadata and are not filtered here; callers apply meta exactly afterwards.
 func (e *EmbeddingIndex) QueryFiltered(query string, limit int, since, before time.Time, meta types.MetaFilter) []types.ScoredFact {
+	return e.QueryScoped(query, limit, since, before, meta, nil)
+}
+
+// scopedVectorStore is a VectorStore that can also restrict a search to
+// facts in a set of projects (store.FactStore.NearestVectorsScoped).
+type scopedVectorStore interface {
+	NearestVectorsScoped(model string, q []float32, k int, since, before time.Time, meta types.MetaFilter, projects []string) ([]types.ScoredFact, error)
+}
+
+// QueryScoped is QueryFiltered further restricted, when projects is
+// non-nil, to facts with a membership in one of them, inside the store's
+// search. A store that cannot restrict by project, and vectors held only in
+// memory, are searched unrestricted; callers apply the scope exactly
+// afterwards.
+func (e *EmbeddingIndex) QueryScoped(query string, limit int, since, before time.Time, meta types.MetaFilter, projects []string) []types.ScoredFact {
 	if !e.built.Load() {
 		return nil
 	}
@@ -410,7 +425,12 @@ func (e *EmbeddingIndex) QueryFiltered(query string, limit int, since, before ti
 			k, err = vs.CountVectors(e.model)
 		}
 		if err == nil && k > 0 {
-			hits, err := vs.NearestVectors(e.model, q, k, since, before, meta)
+			var hits []types.ScoredFact
+			if svs, ok := vs.(scopedVectorStore); ok && projects != nil {
+				hits, err = svs.NearestVectorsScoped(e.model, q, k, since, before, meta, projects)
+			} else {
+				hits, err = vs.NearestVectors(e.model, q, k, since, before, meta)
+			}
 			if err != nil {
 				warn.Warnf("embedding", "vector search failed: %v", err)
 			}

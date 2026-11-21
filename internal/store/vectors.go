@@ -785,6 +785,14 @@ func (s *FactStore) rowTimesLocked(ids []types.FactID) (map[types.FactID]rowTime
 // sqlite-vec's KNN query can only constrain its own columns, so a metadata
 // filter always takes the scan form, which scores just the matching rows.
 func (s *FactStore) NearestVectors(model string, q []float32, k int, since, before time.Time, meta types.MetaFilter) ([]types.ScoredFact, error) {
+	return s.NearestVectorsScoped(model, q, k, since, before, meta, nil)
+}
+
+// NearestVectorsScoped is NearestVectors further restricted, when projects
+// is non-nil, to facts with a membership in one of them (see
+// TimeWindow.Projects). A project restriction takes the scan form, as a
+// metadata filter does.
+func (s *FactStore) NearestVectorsScoped(model string, q []float32, k int, since, before time.Time, meta types.MetaFilter, projects []string) ([]types.ScoredFact, error) {
 	if k <= 0 {
 		return nil, nil
 	}
@@ -806,7 +814,7 @@ func (s *FactStore) NearestVectors(model string, q []float32, k int, since, befo
 
 	var query string
 	var args []any
-	if k <= vecMaxK && meta.IsZero() {
+	if k <= vecMaxK && meta.IsZero() && projects == nil {
 		query = fmt.Sprintf(`SELECT fact_id, distance FROM %s WHERE embedding MATCH ? AND k = ?`, t.name)
 		args = []any{qb, k}
 		if !since.IsZero() {
@@ -823,7 +831,7 @@ func (s *FactStore) NearestVectors(model string, q []float32, k int, since, befo
 		// every row in the window that passes the filter.
 		where := `ts_ms BETWEEN ? AND ?`
 		args = []any{qb, lo, hi}
-		if sub, metaArgs := (TimeWindow{Meta: meta}).metaRowIDs(); sub != "" {
+		if sub, metaArgs := (TimeWindow{Meta: meta, Projects: projects}).metaRowIDs(); sub != "" {
 			where += ` AND rid IN (` + sub + `)`
 			args = append(args, metaArgs...)
 		}
