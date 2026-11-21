@@ -844,3 +844,39 @@ func TestScanRedactedSpanLeavesOutWhatTheTargetHolds(t *testing.T) {
 		t.Errorf("sharing the redacted span: %v", err)
 	}
 }
+
+// A nomination that falls inside a minted item mints it again only for
+// a stricter form, never for a hide list worded anew.
+func TestScanContainedNominationMintsOnlyWhenStricter(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n")
+	if _, err := Scan(root, dbPath, newFormLLM(redactNom, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	reworded := newFormLLM(strings.Replace(redactNom, "the client's name", "who the customer is", 1), hideAcme)
+	if _, err := Scan(root, dbPath, reworded, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reworded.called(); len(got) != 0 {
+		t.Errorf("a reworded hide list: calls = %q, want none", got)
+	}
+
+	stricter := newFormLLM(strings.Replace(redactNom, `"form": "redact"`, `"form": "narrate"`, 1), hideAcme)
+	if _, err := Scan(root, dbPath, stricter, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := stricter.called(); len(got) != 1 || got[0] != "narrate" {
+		t.Errorf("a narrate nomination inside a redacted item: calls = %q, want one narration", got)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Form != FormNarrate || !slices.Equal(pending[0].Hide, []string{"the client's name"}) {
+		t.Fatalf("want the item narrated, keeping its hide list: %+v", pending)
+	}
+	if stands := standInsIn(t, dbPath); len(stands) != 0 {
+		t.Errorf("the redaction's stand-ins survived: %q", stands)
+	}
+}

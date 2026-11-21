@@ -97,6 +97,19 @@ type Sibling struct {
 // or an older nomination's one distilled fact.
 func (it Item) Narrated() bool { return it.DistilledID != "" || it.Form == FormNarrate }
 
+// shipForm is how the item ships: FormNarrate for a narration (an older
+// nomination's one distilled fact included), FormRedact for a redacted
+// span, FormRaw for its span as-is.
+func (it Item) shipForm() string {
+	switch {
+	case it.Narrated():
+		return FormNarrate
+	case it.Form != "":
+		return it.Form
+	}
+	return FormRaw
+}
+
 // Minted reports whether the item ships facts the scan minted (a
 // redaction or a narration) rather than its span as-is.
 func (it Item) Minted() bool { return it.DistilledID != "" || len(it.ShipIDs) > 0 }

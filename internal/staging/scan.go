@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -274,7 +275,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// nomination overlapping the same item unions against the GROWN
 		// span, not a stale snapshot.
 		sibs := siblings.scope(cfg, span, target)
-		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, target, sibs, sharedSources, pending)
+		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, target, sibs, siblings, sharedSources, pending)
 		if err != nil {
 			// A persist or re-distill failure on an overlapping item:
 			// skip, don't fall through and create a duplicate nomination
@@ -544,8 +545,17 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 //
 // sharedSources is what each target already holds (see sharedState): a
 // raw or redacted union leaves out what the item's target does, since
-// it ships each fact it leaves as it was under its own id.
-func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, sibs []Sibling, sharedSources map[string]map[string]string, pending []Item) (*NomInfo, error) {
+// it ships each fact it leaves as it was under its own id. parts
+// remembers the scan's partitions.
+//
+// A nomination that falls inside the item adds no facts. It is minted
+// again only when it brings a stricter form or a sibling the item
+// didn't have. A hide list alone doesn't: the evaluator restates the
+// same moment's hide list in new words on each scan that sees it, and
+// re-minting for every rewording would spend model calls and churn the
+// item's stand-ins for nothing new. Its entries join the item's hide
+// list only when this merge mints the item again.
+func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, sibs []Sibling, parts *siblingGroups, sharedSources map[string]map[string]string, pending []Item) (*NomInfo, error) {
 	for idx := range pending {
 		it := &pending[idx]
 		if it.Status != StatusStaged || (target != "" && it.Target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
@@ -555,11 +565,14 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// The merged span ships under the pending item's rule.
 		pub := pub
 		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
-		mintedItem := it.Minted()
-		if len(merged) == len(it.SourceIDs) && (mintedItem || nom.Form == FormRaw) {
-			// Fully contained: nothing new to persist. (A raw item that
-			// a redact or narrate nomination falls inside is minted
-			// below, so it doesn't ship raw.)
+		chars := sync.OnceValue(func() int { return spanChars(pub, dbPath, merged) })
+		form := mergedForm(*it, nom.Form, chars)
+		newSibs := unionSiblings(it.Target, it.Siblings, sibs)
+		if len(merged) == len(it.SourceIDs) && form == it.shipForm() && len(newSibs) == len(it.Siblings) {
+			// Fully contained, with nothing stricter to apply: nothing
+			// new to persist. (A raw item that a redact or narrate
+			// nomination falls inside is minted below, so it doesn't
+			// ship raw.)
 			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Target: it.Target}, nil
 		}
 
@@ -571,8 +584,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		next := *it
 		next.SourceIDs = merged
 		next.Hide = unionIDs(it.Hide, nom.Redact)
-		next.Siblings = unionSiblings(it.Target, it.Siblings, sibs)
-		form := mergedForm(*it, nom.Form, spanChars(pub, dbPath, merged))
+		next.Siblings = newSibs
 		mintTarget := it.Target
 		if mintTarget == "" {
 			mintTarget = cfg.DefaultTarget()
@@ -585,7 +597,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		if t := cmp.Or(it.Target, target); t != "" {
 			shared = sharedSources[t]
 		}
-		c, group, split := splitMerged(l, dbPath, cfg, next)
+		c, group, split := splitMerged(l, dbPath, cfg, parts, next)
 		switch {
 		case split:
 			// Another target's parts are in the union: this target gets
@@ -643,7 +655,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 // the group. split is false when the item has no siblings, the
 // partition failed, or all of the span is its target's: it then ships
 // as if it had none.
-func splitMerged(l llm.LLM, dbPath string, cfg RulesConfig, it Item) (c targetCopy, group []Nomination, split bool) {
+func splitMerged(l llm.LLM, dbPath string, cfg RulesConfig, parts *siblingGroups, it Item) (c targetCopy, group []Nomination, split bool) {
 	if it.Target == "" || len(it.Siblings) == 0 {
 		return c, nil, false
 	}
@@ -653,7 +665,7 @@ func splitMerged(l llm.LLM, dbPath string, cfg RulesConfig, it Item) (c targetCo
 		group = append(group, Nomination{Rule: s.Rule, Project: it.Project, SourceIDs: it.SourceIDs})
 		targets = append(targets, s.Target)
 	}
-	copies, ok := partitionSiblings(l, dbPath, cfg, group, targets)
+	copies, ok := parts.partition(l, dbPath, cfg, group, targets)
 	if !ok {
 		return c, nil, false
 	}
@@ -677,16 +689,15 @@ func unionSiblings(own string, a, b []Sibling) []Sibling {
 }
 
 // mergedForm is the form a pending item it ships in once a nomination
-// of form merges into it, for a union of chars characters: the stricter
-// of the two (raw, then redact, then narrate), so neither side ships in
-// a form that keeps more than it allowed. An older nomination's one
-// distilled fact counts as narrated. A raw union over the raw cap is
+// of form merges into it: the stricter of the two (raw, then redact,
+// then narrate), so neither side ships in a form that keeps more than
+// it allowed. A raw union over the raw cap (chars, asked only then) is
 // trimmed by a redaction.
-func mergedForm(it Item, form string, chars int) string {
-	switch {
-	case it.DistilledID != "" || it.Form == FormNarrate || form == FormNarrate:
+func mergedForm(it Item, form string, chars func() int) string {
+	switch own := it.shipForm(); {
+	case own == FormNarrate || form == FormNarrate:
 		return FormNarrate
-	case it.Form == FormRedact || form == FormRedact || chars > maxRawChars:
+	case own == FormRedact || form == FormRedact || chars() > maxRawChars:
 		return FormRedact
 	}
 	return FormRaw

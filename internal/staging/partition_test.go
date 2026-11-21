@@ -462,3 +462,53 @@ func TestScanMergeTakesTheNominationsSiblings(t *testing.T) {
 		t.Errorf("eng copy = %q, want billing's part of the second fact left out", c)
 	}
 }
+
+// A nomination that falls inside an item but brings a sibling it didn't
+// have partitions the item's span among them.
+func TestScanContainedNominationWithNewSiblingSplits(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", siblingSpan)
+	writeRules(t, root, siblingRules)
+	first := newPartLLM("", hideAcme)
+	first.nomination = `[{"title": "Northwind Postgres", "summary": "s", "rule": "eng", "fact_indices": [0], "form": "raw"}]`
+	if _, err := Scan(root, dbPath, first, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l := newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, hideAcme)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	eng := stagedByTarget(t, root)["eng-team"]
+	if eng.Form != FormRedact || len(eng.Siblings) != 1 {
+		t.Fatalf("eng should take billing as a sibling and ship its copy: %+v", eng)
+	}
+	if c := shipped(t, dbPath, eng); len(c) != 1 || !strings.HasPrefix(c[0], "[omitted] Once that payment clears") {
+		t.Errorf("eng copy = %q", c)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+		t.Errorf("calls = %q, want one partition shared by the merge and billing's fresh copy", got)
+	}
+}
+
+// Two sibling items widened in one scan share one partition of the
+// union.
+func TestScanSiblingMergesSharePartition(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", siblingSpan, "The second Northwind invoice goes out next month. Their replica moves to us-west-2.")
+	writeRules(t, root, siblingRules)
+	if _, err := Scan(root, dbPath, newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l := newPartLLM(`{"billing": [1, 5], "eng": ["2-3", 6]}`, hideAcme)
+	l.nomination = strings.ReplaceAll(siblingNoms, `"fact_indices": [0]`, `"fact_indices": [0, 1]`)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+		t.Errorf("calls = %q, want both merges to share one partition", got)
+	}
+	items := stagedByTarget(t, root)
+	if len(items["billing-team"].SourceIDs) != 2 || len(items["eng-team"].SourceIDs) != 2 {
+		t.Errorf("want both items widened: %+v", items)
+	}
+}

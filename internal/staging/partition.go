@@ -554,6 +554,9 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 
 // siblingGroups finds the nominations that share a span but aim at
 // different targets, and partitions each such span once, on first use.
+// A merge's partition of a widened span among an item's siblings goes
+// through it too (see partition), so one scan labels each span and set
+// of rules once.
 type siblingGroups struct {
 	groups map[string][]Nomination // by span hash
 	copies map[string]map[string]targetCopy
@@ -607,22 +610,42 @@ func (g *siblingGroups) scope(cfg RulesConfig, span, target string) []Sibling {
 // any trimming the scan did for this target.
 func (g *siblingGroups) copyFor(l llm.LLM, dbPath string, cfg RulesConfig, span string, target string) (targetCopy, []Nomination, bool) {
 	group := g.groups[span]
-	if group == nil || target == "" || g.failed[span] {
+	if group == nil || target == "" {
 		return targetCopy{}, nil, false
 	}
-	copies, done := g.copies[span]
-	if !done {
-		targets := make([]string, len(group))
-		for i, n := range group {
-			_, targets[i] = cfg.ModeFor(n.Rule, n.Project)
-		}
-		var ok bool
-		if copies, ok = partitionSiblings(l, dbPath, cfg, group, targets); !ok {
-			g.failed[span] = true
-			return targetCopy{}, nil, false
-		}
-		g.copies[span] = copies
+	targets := make([]string, len(group))
+	for i, n := range group {
+		_, targets[i] = cfg.ModeFor(n.Rule, n.Project)
+	}
+	copies, ok := g.partition(l, dbPath, cfg, group, targets)
+	if !ok {
+		return targetCopy{}, nil, false
 	}
 	c, ok := copies[target]
 	return c, group, ok
+}
+
+// partition is partitionSiblings for group (sharing group[0]'s span,
+// aimed at targets), remembered by span and rules for the rest of the
+// scan, a failure too.
+func (g *siblingGroups) partition(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomination, targets []string) (map[string]targetCopy, bool) {
+	pairs := make([]string, len(group))
+	for i, n := range group {
+		pairs[i] = n.Project + "\x00" + n.Rule + "\x00" + targets[i]
+	}
+	sort.Strings(pairs)
+	key := spanHash(group[0].SourceIDs) + "\x00" + strings.Join(pairs, "\x01")
+	if g.failed[key] {
+		return nil, false
+	}
+	if copies, ok := g.copies[key]; ok {
+		return copies, true
+	}
+	copies, ok := partitionSiblings(l, dbPath, cfg, group, targets)
+	if !ok {
+		g.failed[key] = true
+		return nil, false
+	}
+	g.copies[key] = copies
+	return copies, true
 }
