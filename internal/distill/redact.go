@@ -33,8 +33,8 @@ const (
 )
 
 // Omitted is the placeholder for one or more whole sentences or
-// paragraphs left out: a proposed fix the rules keep back, an offer to
-// do more, a tool-output dump.
+// paragraphs left out: one that holds what the rules keep back, an
+// offer to do more, a tool-output dump.
 const Omitted = "[omitted]"
 
 // Placeholders are the stand-ins a redaction may put where something
