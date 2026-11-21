@@ -87,6 +87,9 @@ type NomInfo struct {
 	Facts     int    `json:"facts"`
 	Distilled bool   `json:"distilled"`
 	Target    string `json:"target,omitempty"` // pre-aimed by the rule
+	// Narrated says why a narrated nomination is narrated rather than
+	// shared as its span or a redaction of it ("" when it isn't).
+	Narrated string `json:"narrated,omitempty"`
 }
 
 // AutoShare reports one nomination a share rule shared.
@@ -96,7 +99,16 @@ type AutoShare struct {
 	Target  string   `json:"target"`
 	Rule    string   `json:"rule"`
 	FactIDs []string `json:"fact_ids"`
+	// Narrated says why, for a narration (see NomInfo.Narrated).
+	Narrated string `json:"narrated,omitempty"`
 }
+
+// Why a nomination ships narrated.
+const (
+	narratedByEvaluator = "the evaluator chose narration"
+	narratedCopyTooThin = "this target's share of the moment kept too little to redact"
+	narratedByCheck     = "the share check flagged what would ship"
+)
 
 // Empty reports whether the scan changed nothing.
 func (r ScanResult) Empty() bool {
@@ -312,6 +324,10 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 		// A moment nominated for several targets: this target gets the
 		// parts its rule covers.
+		why := "" // why it ships narrated, if it does
+		if nom.Form == FormNarrate {
+			why = narratedByEvaluator
+		}
 		if c, group, ok := siblings.copyFor(l, dbPath, cfg, span, target); ok && (c.omitted || c.neverHit) {
 			// A narration covers the whole evaluated span, even where
 			// part of it already reached this target; a copy leaves that
@@ -325,6 +341,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			case nom.Form == FormNarrate || c.kept < minCopyChars:
 				// The evaluator's narrate stands; the copy only adds what
 				// to leave out.
+				if nom.Form != FormNarrate {
+					why = narratedCopyTooThin
+				}
 				nom.Form = FormNarrate
 			default:
 				cc := c.unshared(sharedSources[target])
@@ -334,6 +353,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 					it.SourceIDs, it.ShipIDs, it.Form, it.Title = nom.SourceIDs, m.ShipIDs, m.Form, m.Title
 				} else {
 					nom.Form = FormNarrate
+					why = "this target's share of the moment couldn't be redacted: " + merr.Error()
 				}
 			}
 		}
@@ -355,6 +375,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			}
 			nom.Form = m.Form
 			it.ShipIDs, it.Form = m.ShipIDs, m.Form
+			if m.Why != "" {
+				why = m.Why
+			}
 			// A narrated item is named for what ships: the narration's
 			// own title, not the scan's summary of the span, which a
 			// separate model call wrote and which can say something
@@ -373,6 +396,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			// never-rules first. A flagged draft gets one redraft; one
 			// still flagged is held for review with the reason.
 			checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
+			if checked.Narrated() && !it.Narrated() {
+				why = narratedByCheck
+			}
 			if !slices.Equal(checked.Shipping(), it.Shipping()) {
 				// Point the item at the redraft before dropping the
 				// rejected draft; if that fails, drop the redraft and
@@ -394,11 +420,14 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 				ib.SetNote(it.ID, held)
 				res.Blocked = append(res.Blocked, it.ID)
 				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-					Facts: len(it.SourceIDs), Distilled: it.Narrated(), Target: target})
+					Facts: len(it.SourceIDs), Distilled: it.Narrated(), Target: target, Narrated: narratedWhy(it, why)})
 				continue
 			}
 			var status string
 			res, status = autoShare(res, pub, ib, it, target)
+			if status == StatusAutoShared {
+				res.AutoShared[len(res.AutoShared)-1].Narrated = narratedWhy(it, why)
+			}
 			if status == StatusAutoShared {
 				// Shared: no longer a merge candidate, and its span now
 				// counts as shared to target for later nominations.
@@ -408,11 +437,19 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue // auto-shared items report under shared:, not nominated:
 		}
 		res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Target: target})
+			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Target: target, Narrated: narratedWhy(it, why)})
 	}
 
 	advance()
 	return res, nil
+}
+
+// narratedWhy is why for a narrated item, "" for any other.
+func narratedWhy(it Item, why string) string {
+	if !it.Narrated() {
+		return ""
+	}
+	return why
 }
 
 // newTargetResolver is swapped in tests; the default consults the
@@ -711,6 +748,8 @@ type minted struct {
 	ShipIDs []string
 	Title   string
 	Form    string
+	// Why is set when a redaction asked for was narrated instead.
+	Why string
 }
 
 // mintShareable mints what a redact or narrate nomination ships, as a
@@ -733,6 +772,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	omissions := append(neverOmissions(cfg, target), nom.omit...)
 
+	why := ""
 	if form == FormRedact {
 		records := make([]string, len(facts))
 		for i, f := range facts {
@@ -750,6 +790,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 			}
 			return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
 		}
+		why = "the redaction failed: " + rerr.Error()
 	}
 
 	title, lines, err := distill.DistillLines(l, facts, nom.Summary, append(omissions, nom.Redact...))
@@ -760,7 +801,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 	if err != nil {
 		return minted{}, err
 	}
-	return minted{ShipIDs: ship, Title: title, Form: FormNarrate}, nil
+	return minted{ShipIDs: ship, Title: title, Form: FormNarrate, Why: why}, nil
 }
 
 // mintNarration ships a narration as a span: each line a fact in the

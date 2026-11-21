@@ -204,8 +204,12 @@ func TestScanRedactionThatRewritesFallsBackToNarration(t *testing.T) {
 	l := newFormLLM(redactNom, func(s string) string {
 		return strings.Replace(hideAcme(s), "today", "this morning", 1)
 	})
-	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || !strings.HasPrefix(res.Nominations[0].Narrated, "the redaction failed: ") {
+		t.Errorf("narrated because %+v, want the failed redaction", res.Nominations)
 	}
 	if got := l.called(); len(got) != 2 || got[0] != "redact" || got[1] != "narrate" {
 		t.Errorf("calls = %q, want a redaction then a narration", got)
@@ -361,6 +365,9 @@ func TestScanFlaggedRedactionFallsBackToNarration(t *testing.T) {
 			res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(res.AutoShared) == 1 && res.AutoShared[0].Narrated != narratedByCheck {
+				t.Errorf("narrated because %q, want %q", res.AutoShared[0].Narrated, narratedByCheck)
 			}
 			if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Narrated account" {
 				t.Fatalf("want the narrated redraft shared: %+v", res)
@@ -656,8 +663,12 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	writeRules(t, root, clientRules)
 	l := newFormLLM(`[{"title": "Importer", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "narrate"}]`, hideAcme)
 	l.narrated = "TITLE: Importer rows\n\n[0] User asked why the importer drops rows.\n[1] Agent raised the batch size; no change.\nAgent kept looking."
-	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || res.Nominations[0].Narrated != narratedByEvaluator {
+		t.Errorf("narrated because %+v, want %q", res.Nominations, narratedByEvaluator)
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)

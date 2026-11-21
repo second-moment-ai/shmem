@@ -281,13 +281,20 @@ func printScanResult(res staging.ScanResult) {
 		if n.Target != "" {
 			detail += " · → " + n.Target
 		}
+		if n.Narrated != "" {
+			detail += " · narrated: " + n.Narrated
+		}
 		fmt.Printf("  nominated:  %s  (%s)\n", truncateMiddle(n.Title, 44), detail)
 	}
 	for _, n := range res.Updated {
 		fmt.Printf("  updated:    %s  (%s — new facts merged in)\n", truncateMiddle(n.Title, 44), n.ID)
 	}
 	for _, a := range res.AutoShared {
-		fmt.Printf("  shared:     %s  → %s  (%s · rule: %s)\n", truncateMiddle(a.Title, 44), a.Target, a.ID, a.Rule)
+		detail := fmt.Sprintf("%s · rule: %s", a.ID, a.Rule)
+		if a.Narrated != "" {
+			detail += " · narrated: " + a.Narrated
+		}
+		fmt.Printf("  shared:     %s  → %s  (%s)\n", truncateMiddle(a.Title, 44), a.Target, detail)
 	}
 	for _, id := range res.Blocked {
 		fmt.Printf("  held:       %s  (not auto-shared; the note says why — see: shmem share)\n", id)
