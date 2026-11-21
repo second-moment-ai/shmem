@@ -197,6 +197,20 @@ type Experiment struct {
 	// caller budget and SHMEM_QA_MAX_FACTS still win.
 	OneBudget bool `json:"one_budget,omitempty"`
 
+	// ToolFactor, in (0, 1], replaces the read-time factor 0.25 that
+	// buildDownweight gives tool-output facts for synthesis-type
+	// questions; types that do not demote tool output keep 1, and
+	// NoToolDemotion still wins. 0 is production. Under WeightedPool the
+	// same factor also chooses which facts enter the candidate pool.
+	ToolFactor float64 `json:"tool_factor,omitempty"`
+
+	// FactTokenCap (> 0) caps the estimated tokens one fact may take in
+	// the reader's context, in place of half the context budget (the
+	// smaller of the two applies). A longer fact is cut to its
+	// question-relevant passages (SelectRelevantSlice), as an oversized
+	// fact is today. 0 is production.
+	FactTokenCap int `json:"fact_token_cap,omitempty"`
+
 	// Recency favours newer facts, for the questions RecencyDetect selects
 	// (every question when it is false):
 	//
@@ -352,10 +366,11 @@ func (e *Experiment) Ablate(list string) error {
 }
 
 // downweight is buildDownweight(qt) with the demotions e switches off
-// set to 1, and nil when both are off.
+// set to 1, the tool demotion set to ToolFactor when given, and nil when
+// both demotions are off.
 func (e *Experiment) downweight(qt QuestionType) func(types.Fact) float64 {
 	dw := buildDownweight(qt)
-	if e == nil || dw == nil || (!e.NoToolDemotion && !e.NoEchoDemotion) {
+	if e == nil || dw == nil || (!e.NoToolDemotion && !e.NoEchoDemotion && e.ToolFactor <= 0) {
 		return dw
 	}
 	if e.NoToolDemotion && e.NoEchoDemotion {
@@ -367,6 +382,9 @@ func (e *Experiment) downweight(qt QuestionType) func(types.Fact) float64 {
 			if e.NoToolDemotion {
 				return 1
 			}
+			if w := dw(f); e.ToolFactor > 0 && w < 1 {
+				return e.ToolFactor
+			}
 		case signalSelfAnswer, signalBoilerplate:
 			if e.NoEchoDemotion {
 				return 1
@@ -374,6 +392,17 @@ func (e *Experiment) downweight(qt QuestionType) func(types.Fact) float64 {
 		}
 		return dw(f)
 	}
+}
+
+// perFactTokens is the most estimated tokens one fact may take in a
+// context budget of budget tokens: half the budget, or FactTokenCap when
+// that is smaller.
+func (e *Experiment) perFactTokens(budget int) int {
+	n := budget / 2
+	if e != nil && e.FactTokenCap > 0 && e.FactTokenCap < n {
+		n = e.FactTokenCap
+	}
+	return n
 }
 
 // budgetType is the question type that sets the fact budget: qt, or the

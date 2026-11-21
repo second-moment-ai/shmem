@@ -531,12 +531,19 @@ func TestFitContextBudget(t *testing.T) {
 	cases := []struct {
 		name          string
 		tokens        []int
+		budget        int
+		perFact       int
 		wantKept      int
 		wantExcerpted int
 	}{
-		{"all fit", []int{20, 20, 20}, 3, 0},
-		{"tail dropped", []int{50, 50, 50, 50}, 2, 0},
-		{"oversized excerpted", []int{80, 10}, 2, 1},
+		{"all fit", []int{20, 20, 20}, 100, 50, 3, 0},
+		{"tail dropped", []int{50, 50, 50, 50}, 100, 50, 2, 0},
+		{"oversized excerpted", []int{80, 10}, 100, 50, 2, 1},
+		// Under half the budget per fact three long facts fit and the
+		// fourth is cut to the rest; a smaller per-fact cap excerpts all
+		// four, and all four fit.
+		{"half the budget", []int{3000, 3000, 3000, 3000}, 10000, 5000, 4, 1},
+		{"smaller cap", []int{3000, 3000, 3000, 3000}, 10000, 1000, 4, 4},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -544,9 +551,16 @@ func TestFitContextBudget(t *testing.T) {
 			for i, n := range tc.tokens {
 				facts = append(facts, fact(fmt.Sprint(i), n))
 			}
-			kept, excerpted := fitContextBudget("deploy", facts, 100)
+			kept, excerpted := fitContextBudget("deploy", facts, tc.budget, tc.perFact)
 			if len(kept) != tc.wantKept || excerpted != tc.wantExcerpted {
 				t.Errorf("kept %d, excerpted %d; want %d, %d", len(kept), excerpted, tc.wantKept, tc.wantExcerpted)
+			}
+			for _, f := range kept {
+				// An excerpt is whole passage windows, so it may run a
+				// window (200 tokens) past the cap.
+				if n := types.EstimateTokens(f.Content); n > tc.perFact+200 {
+					t.Errorf("%s: %d tokens, over the per-fact cap %d", f.ID, n, tc.perFact)
+				}
 			}
 			for i, f := range kept {
 				if f.ID != facts[i].ID {

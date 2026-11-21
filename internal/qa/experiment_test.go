@@ -437,6 +437,10 @@ func TestExperimentDownweightAndBudget(t *testing.T) {
 		{&Experiment{NoToolDemotion: true}, QuestionDefault, []float64{1, 0.1, 1}},
 		{&Experiment{NoEchoDemotion: true}, QuestionDefault, []float64{0.25, 1, 1}},
 		{&Experiment{NoToolDemotion: true, NoEchoDemotion: true}, QuestionDefault, nil},
+		{&Experiment{ToolFactor: 0.55}, QuestionDefault, []float64{0.55, 0.1, 1}},
+		{&Experiment{ToolFactor: 0.55}, QuestionTemporal, []float64{1, 0.1, 1}},
+		{&Experiment{ToolFactor: 0.55, NoToolDemotion: true}, QuestionDefault, []float64{1, 0.1, 1}},
+		{&Experiment{ToolFactor: 0.55, NoEchoDemotion: true}, QuestionDefault, []float64{0.55, 1, 1}},
 	}
 	for i, c := range cases {
 		if got := weights(c.e, c.qt); !slices.Equal(got, c.want) {
@@ -449,6 +453,26 @@ func TestExperimentDownweightAndBudget(t *testing.T) {
 		}
 		if got := budgetForQuestionType((&Experiment{OneBudget: true}).budgetType(qt)); got != maxFactsSynthesis {
 			t.Errorf("one budget: %d for %s", got, qt)
+		}
+	}
+}
+
+// FactTokenCap lowers the per-fact share of the context budget, never
+// raises it above half the budget; unset it is half the budget.
+func TestExperimentPerFactTokens(t *testing.T) {
+	cases := []struct {
+		e      *Experiment
+		budget int
+		want   int
+	}{
+		{nil, 1000, 500},
+		{&Experiment{}, 1000, 500},
+		{&Experiment{FactTokenCap: 200}, 1000, 200},
+		{&Experiment{FactTokenCap: 800}, 1000, 500},
+	}
+	for i, c := range cases {
+		if got := c.e.perFactTokens(c.budget); got != c.want {
+			t.Errorf("case %d: %d, want %d", i, got, c.want)
 		}
 	}
 }

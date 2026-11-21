@@ -69,6 +69,9 @@ type AskTrace struct {
 	ContextBudget    int            `json:"context_budget,omitempty"`
 	ContextDropped   []types.FactID `json:"context_dropped,omitempty"`
 	ContextExcerpted []types.FactID `json:"context_excerpted,omitempty"`
+	// ContextFacts are the facts kept, as the reader gets them (an
+	// excerpted fact's content is its excerpt). Not in the JSON form.
+	ContextFacts []types.Fact `json:"-"`
 
 	// FactIDs are the facts in the prompt, in prompt order (Result.FactIDs).
 	FactIDs []string `json:"fact_ids"`

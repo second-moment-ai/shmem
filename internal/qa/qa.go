@@ -736,10 +736,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if len(recallResult.Facts) > 0 {
 		originalCount := len(recallResult.Facts)
 		beforeFit := recallResult.Facts
-		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget)
+		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget, exp.perFactTokens(contextTokenBudget))
 		factsDropped = originalCount - len(recallResult.Facts)
 		if trace != nil {
 			trace.ContextBudget = contextTokenBudget
+			trace.ContextFacts = recallResult.Facts
 			// fitContextBudget keeps a prefix, so the dropped facts are the
 			// tail, and an excerpted fact is a kept one whose content changed.
 			for i, f := range recallResult.Facts {
@@ -840,14 +841,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 // fill budget, and returns them with the number it cut to excerpts.
 // Facts arrive relevance-ordered from Recall, so dropping from the tail
 // keeps the highest-signal context. No single fact may consume more than
-// half the budget: one oversized fact can't starve the rest, and a
-// top-ranked oversized fact can't blow the model's hard context limit.
+// maxPerFact tokens (half the budget in production): one oversized fact
+// can't starve the rest, and a top-ranked oversized fact can't blow the
+// model's hard context limit.
 // Oversized facts are reduced to their question-relevant slice
 // (SelectRelevantSlice) rather than dropped whole or passed through whole;
 // the first fact gets no exemption, or a single 225K-token fact would make
 // a 225K-token prompt and a deterministic 400.
-func fitContextBudget(question string, facts []types.Fact, budget int) (kept []types.Fact, excerpted int) {
-	maxPerFactTokens := budget / 2
+func fitContextBudget(question string, facts []types.Fact, budget, maxPerFact int) (kept []types.Fact, excerpted int) {
+	maxPerFactTokens := maxPerFact
 	budgetUsed := 0
 	kept = facts[:0:0]
 	for _, f := range facts {

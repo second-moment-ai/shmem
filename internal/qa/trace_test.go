@@ -399,3 +399,55 @@ func TestAskTraceContextTrim(t *testing.T) {
 		}
 	}
 }
+
+// Experiment.FactTokenCap cuts long facts to a smaller share of the
+// context, so more of them fit; the trace's ContextFacts are the facts
+// sent, excerpts as cut.
+func TestAskFactTokenCap(t *testing.T) {
+	// A large output limit shrinks the fact budget to about 2,100 tokens.
+	t.Setenv("SHMEM_QA_MAX_TOKENS", "149948")
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	var facts []types.Fact
+	for i := range 6 {
+		facts = append(facts, types.Fact{
+			ID:        types.FactID(fmt.Sprint(i + 1)),
+			Content:   strings.Repeat(fmt.Sprintf("the deploy pipeline step %d runs checks. ", i), 90*(i%2+1)),
+			Source:    types.SourceLLM,
+			Timestamp: ts.Add(time.Duration(i) * time.Minute),
+			Metadata:  map[string]string{},
+		})
+	}
+	p, _ := newTestPipeline(t, facts, "the pipeline runs checks")
+	ask := func(exp *Experiment) (Result, *AskTrace) {
+		tr := &AskTrace{}
+		res, err := p.Ask("what does the deploy pipeline run?", 10, nil, AskOptions{MaxFactsExplicit: true, SkipTrimWarning: true, Trace: tr, Experiment: exp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, tr
+	}
+	off, offTr := ask(nil)
+	on, onTr := ask(&Experiment{FactTokenCap: 300})
+	if len(on.FactIDs) <= len(off.FactIDs) || on.FactsExcerpted <= off.FactsExcerpted {
+		t.Fatalf("cap 300: %d facts, %d excerpted; off: %d, %d", len(on.FactIDs), on.FactsExcerpted, len(off.FactIDs), off.FactsExcerpted)
+	}
+	for _, c := range []struct {
+		res Result
+		tr  *AskTrace
+		cap int
+	}{{off, offTr, offTr.ContextBudget / 2}, {on, onTr, 300}} {
+		if len(c.tr.ContextFacts) != len(c.res.FactIDs) {
+			t.Fatalf("ContextFacts %d, prompt %d", len(c.tr.ContextFacts), len(c.res.FactIDs))
+		}
+		for i, f := range c.tr.ContextFacts {
+			if string(f.ID) != c.res.FactIDs[i] {
+				t.Errorf("ContextFacts[%d] = %s, prompt has %s", i, f.ID, c.res.FactIDs[i])
+			}
+			// An excerpt is whole passage windows, so it may run a window
+			// (200 tokens) past the cap.
+			if n := types.EstimateTokens(f.Content); n > c.cap+200 {
+				t.Errorf("%s: %d tokens, over the cap %d", f.ID, n, c.cap)
+			}
+		}
+	}
+}
