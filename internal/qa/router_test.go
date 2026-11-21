@@ -240,8 +240,8 @@ func TestDefaultRouterParity(t *testing.T) {
 			if got, want := downweightOutputs(buildDownweight(tg.RetrievalType)), downweightOutputs(buildDownweight(old)); !reflect.DeepEqual(got, want) {
 				t.Fatalf("%q: downweight %v, want %v", q, got, want)
 			}
-			if e.recallForTarget(tg) != nil {
-				t.Fatalf("%q: production recall experiment %+v", q, e.recallForTarget(tg))
+			if e.recallForTarget(tg, time.Time{}) != nil {
+				t.Fatalf("%q: production recall experiment %+v", q, e.recallForTarget(tg, time.Time{}))
 			}
 			for _, concise := range []bool{false, true} {
 				got := e.stripAntiRefusal(BuildPrompt(q, parityContext, tg.PromptType, parityToday, concise))
@@ -318,7 +318,7 @@ func checkArmParity(t *testing.T, arm string, e *Experiment, r Router, q string)
 	if e.embedRouter() && tg.Router != name {
 		t.Fatalf("%s %q: router %s, want classifier %s", arm, q, tg.Router, name)
 	}
-	if got, want := e.recallForTarget(tg), e.recallFor(qt, name); !reflect.DeepEqual(got, want) {
+	if got, want := e.recallForTarget(tg, time.Time{}), e.recallFor(qt, name); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s %q: recall %+v, want %+v", arm, q, got, want)
 	}
 	if tg.AskerSample != (qt == QuestionSelf) {

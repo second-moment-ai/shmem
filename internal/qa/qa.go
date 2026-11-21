@@ -491,7 +491,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// set; benchmark callers (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = exp.downweight(target.RetrievalType)
 	timeFilter.Meta = meta
-	timeFilter.Experiment = exp.recallForTarget(target)
+	timeFilter.Experiment = exp.recallForTarget(target, now)
 	if trace != nil {
 		trace.ResolvedBudget = resolvedMaxFacts
 		trace.DownweightEnabled = timeFilter.Downweight != nil
@@ -554,6 +554,24 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 	}
 
+	// Experiment.Recency "expand": the newest windows first, each adding
+	// the facts it matched, until they fill the budget; the unfiltered
+	// recall below fills what they leave.
+	var expanded []types.Fact
+	if len(recallResult.Facts) == 0 && exp.recencyFor(target) == RecencyExpand {
+		var full bool
+		expanded, full = p.expandingRecall(question, resolvedMaxFacts, now, timeFilter, func(f types.Fact) bool {
+			return (filter == nil || filter(f)) && (meta.IsZero() || meta.Matches(f.Metadata))
+		}, trace)
+		if full {
+			recallResult = types.RecallResult{Query: question, Facts: expanded}
+			backfillWindow = true // cut to the budget after the caller's filter
+			if trace != nil {
+				trace.FallbackReason = "expanded"
+			}
+		}
+	}
+
 	if len(recallResult.Facts) == 0 {
 		var unfilteredTrace *db.RecallTrace
 		if trace != nil {
@@ -562,6 +580,12 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 		var err2 error
 		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace, Experiment: timeFilter.Experiment})
+		if err2 == nil && len(expanded) > 0 {
+			// The windows' facts first, then the unfiltered ranking, cut
+			// to the budget after the caller's filter (below).
+			recallResult.Facts = mergeWindowFirst(expanded, recallResult.Facts)
+			backfillWindow = true
+		}
 		if trace != nil {
 			rec := AskRecall{Label: "unfiltered", Facts: len(recallResult.Facts), Trace: unfilteredTrace}
 			if err2 != nil {
@@ -813,6 +837,60 @@ func fitContextBudget(question string, facts []types.Fact, budget int) (kept []t
 		budgetUsed += cost
 	}
 	return kept, excerpted
+}
+
+// expandingRecall is Experiment.Recency "expand": one recall per window
+// of RecencyWindows ending at now, newest first, each limited to
+// [now - window, now]. Each window adds, in its own rank order, the facts
+// the narrower windows did not return. It stops after the first window
+// whose running total holds maxFacts facts that keep accepts, and reports
+// whether one did (full); otherwise the caller backfills from the
+// unfiltered recall. The window recalls take the caller's Downweight, Meta
+// and recall experiment, without the full-scan floor and the recency
+// candidates, so each counts only facts an index matched (or temporal
+// expansion added), not the floor's padding or the newest facts as such.
+// A window recall that errors adds nothing.
+func (p *Pipeline) expandingRecall(question string, maxFacts int, now time.Time, base db.RecallOptions, keep func(types.Fact) bool, trace *AskTrace) (facts []types.Fact, full bool) {
+	rx := db.RecallExperiment{}
+	if base.Experiment != nil {
+		rx = *base.Experiment
+	}
+	rx.NoFloorPad, rx.NoRecency = true, true
+	seen := map[types.FactID]bool{}
+	kept := 0
+	for _, w := range RecencyWindows {
+		opts := db.RecallOptions{Since: now.Add(-w), Downweight: base.Downweight, Meta: base.Meta, Experiment: &rx}
+		var rec *AskRecall
+		if trace != nil {
+			trace.Recalls = append(trace.Recalls, AskRecall{Label: "expand " + w.String(), Trace: &db.RecallTrace{TopK: trace.TopK}})
+			rec = &trace.Recalls[len(trace.Recalls)-1]
+			opts.Trace = rec.Trace
+		}
+		res, err := p.DB.Recall(question, maxFacts, 0, opts)
+		if rec != nil {
+			rec.Facts = len(res.Facts)
+			if err != nil {
+				rec.Error = err.Error()
+			}
+		}
+		if err != nil {
+			continue
+		}
+		for _, f := range res.Facts {
+			if seen[f.ID] {
+				continue
+			}
+			seen[f.ID] = true
+			facts = append(facts, f)
+			if keep(f) {
+				kept++
+			}
+		}
+		if kept >= maxFacts {
+			return facts, true
+		}
+	}
+	return facts, false
 }
 
 // keepFacts returns the facts for which keep is true, in order.

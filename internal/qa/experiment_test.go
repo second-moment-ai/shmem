@@ -345,7 +345,7 @@ func TestExperimentUserBoostTypes(t *testing.T) {
 	}
 	e := &Experiment{UserBoostTypes: ruleA}
 	for _, qt := range embedRouterTypes {
-		rx := e.recallForTarget(targetForType(classifierRegex, qt))
+		rx := e.recallForTarget(targetForType(classifierRegex, qt), time.Time{})
 		keep := qt == QuestionSelf || qt == QuestionPreference
 		if keep && rx != nil {
 			t.Fatalf("%s: listed type should keep production recall, got %+v", qt, rx)
@@ -355,10 +355,10 @@ func TestExperimentUserBoostTypes(t *testing.T) {
 		}
 	}
 	// A listed type keeps a non-default UserBoost; nil keeps the boost.
-	if rx := (&Experiment{UserBoost: 1.25, UserBoostTypes: ruleA}).recallForTarget(targetForType(classifierRegex, QuestionSelf)); rx == nil || rx.NoUserBoost || rx.UserBoost != 1.25 {
+	if rx := (&Experiment{UserBoost: 1.25, UserBoostTypes: ruleA}).recallForTarget(targetForType(classifierRegex, QuestionSelf), time.Time{}); rx == nil || rx.NoUserBoost || rx.UserBoost != 1.25 {
 		t.Fatalf("listed type with UserBoost: %+v", rx)
 	}
-	if (&Experiment{}).recallForTarget(targetForType(classifierRegex, QuestionDefault)) != nil {
+	if (&Experiment{}).recallForTarget(targetForType(classifierRegex, QuestionDefault), time.Time{}) != nil {
 		t.Fatal("nil UserBoostTypes should be production")
 	}
 

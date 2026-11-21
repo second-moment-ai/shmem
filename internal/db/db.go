@@ -799,6 +799,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// floor has to sit under the smallest score any fusion scheme can
 	// produce, which for RRF is weight/(k+storeLen) and shrinks as the store
 	// grows; a fixed 0.001 would outrank genuine matches in a large store.
+	// padFloor is the score the full-scan floor gave unmatched facts, 0
+	// when it padded none.
+	var padFloor float64
 	if fullScan && !fallbackScored && db.keywordIndex != nil && rx.floorPads() {
 		floor := floorScore
 		if combination == "rrf" {
@@ -816,6 +819,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				}
 			}
 		}
+		padFloor = floor
 		if tr != nil {
 			tr.Floor = floor
 		}
@@ -854,7 +858,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		downweight = nil
 	}
 	boostFused := fusionWeights == FusionWeightsFused && userBoost != 1
-	if (downweight != nil || boostFused) && len(allResults) > 0 {
+	// RecallExperiment.RecencyHalfLife lifts newer facts in the same pass.
+	halfLife, recencyNow, lift := rx.recencyLifts()
+	if (downweight != nil || boostFused || lift) && len(allResults) > 0 {
 		ids := make([]types.FactID, 0, len(allResults))
 		for fid := range allResults {
 			ids = append(ids, fid)
@@ -873,6 +879,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				}
 				if boostFused && isUserFact(cands[i], provenance) {
 					w *= userBoost
+				}
+				if lift && allResults[cands[i].ID] > padFloor {
+					w *= RecencyLift(recencyNow.Sub(cands[i].Timestamp), halfLife)
 				}
 				if w != 1.0 {
 					if dt != nil {

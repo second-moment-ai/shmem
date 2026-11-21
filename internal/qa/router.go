@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -52,6 +53,10 @@ type QuestionTarget struct {
 	Extract          ExtractRule  `json:"extract"`
 	ExtractType      QuestionType `json:"extract_type"`
 	Templates        []string     `json:"templates,omitempty"`
+	// RecentWork marks a question about recent work (DetectRecentWork).
+	// Only the Experiment.RecencyDetect router sets it; it gates
+	// Experiment.Recency.
+	RecentWork bool `json:"recent_work,omitempty"`
 
 	// Classify and Embed record how the retrieval type was decided; Ask
 	// copies them into AskTrace.Classify and AskTrace.EmbedClassify.
@@ -180,6 +185,18 @@ func (r extractModeRouter) Route(question string) QuestionTarget {
 	return t
 }
 
+// recentWorkRouter marks another router's targets with RecentWork
+// (Experiment.RecencyDetect).
+type recentWorkRouter struct {
+	inner Router
+}
+
+func (r recentWorkRouter) Route(question string) QuestionTarget {
+	t := r.inner.Route(question)
+	t.RecentWork = DetectRecentWork(question)
+	return t
+}
+
 // router returns the Router the experiment selects. A nil or zero
 // Experiment is DefaultRouter. Classifier "embed" is the embedding router
 // (falling back to the RegexSet lists); otherwise RegexSet picks the regex
@@ -203,15 +220,25 @@ func (e *Experiment) router() Router {
 	if e.Extract == ExtractOff || e.Extract == ExtractFullDefault {
 		r = extractModeRouter{inner: r, mode: e.Extract}
 	}
+	if e.RecencyDetect {
+		r = recentWorkRouter{inner: r}
+	}
 	return r
 }
 
 // recallForTarget returns the db.RecallExperiment for e and a question
-// routed to t: e's recall fields, plus t's temporal-hint override, and no
-// user boost when e.UserBoostTypes leaves t's retrieval type out. nil when
+// routed to t and asked at now: e's recall fields, plus t's temporal-hint
+// override, no user boost when e.UserBoostTypes leaves t's retrieval type
+// out, and the recency lift when e's Recency is "lift" for t. nil when
 // nothing differs from production.
-func (e *Experiment) recallForTarget(t QuestionTarget) *db.RecallExperiment {
+func (e *Experiment) recallForTarget(t QuestionTarget, now time.Time) *db.RecallExperiment {
 	rx := e.recall()
+	if e.recencyFor(t) == RecencyLift && e.RecencyHalfLife > 0 {
+		if rx == nil {
+			rx = &db.RecallExperiment{}
+		}
+		rx.RecencyHalfLife, rx.RecencyNow = e.RecencyHalfLife, now
+	}
 	if !e.userBoostFor(t.RetrievalType) {
 		if rx == nil {
 			rx = &db.RecallExperiment{}

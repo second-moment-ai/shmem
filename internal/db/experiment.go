@@ -2,10 +2,12 @@ package db
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -143,6 +145,47 @@ type RecallExperiment struct {
 	// with fewer matches than maxFacts is filled up with unmatched facts.
 	// Without it the ranking holds the matched facts only.
 	NoFloorPad bool `json:"no_floor_pad,omitempty"`
+
+	// RecencyHalfLife, when > 0, lifts newer facts. After the index scores
+	// are fused and the caller's Downweight is applied, and before the
+	// ranking is sorted, each candidate's score is multiplied by
+	// RecencyLift(age, RecencyHalfLife): 2 for a fact written at
+	// RecencyNow, 1.5 one half-life earlier, falling towards 1 for old
+	// facts. The candidate pool is unchanged, so the lift only reorders
+	// what the indexes (and the recency candidates, when the query's
+	// temporal hint turns them on) already found. Facts the full-scan floor
+	// padded in are not lifted, so they stay below every matched fact.
+	// 0 is production.
+	RecencyHalfLife time.Duration `json:"recency_half_life,omitempty"`
+	// RecencyNow is the time a fact's age is measured from (the question's
+	// time); zero means the time of the recall.
+	RecencyNow time.Time `json:"recency_now,omitempty"`
+}
+
+// RecencyLift is the factor RecencyHalfLife multiplies a fact's score by:
+// 1 + 2^(-age/halfLife), with a negative age (a fact stamped after the
+// question) read as 0. 1 when halfLife <= 0.
+func RecencyLift(age, halfLife time.Duration) float64 {
+	if halfLife <= 0 {
+		return 1
+	}
+	if age < 0 {
+		age = 0
+	}
+	return 1 + math.Exp2(-float64(age)/float64(halfLife))
+}
+
+// recencyLifts reports whether Recall lifts newer facts under x, and the
+// time ages are measured from.
+func (x *RecallExperiment) recencyLifts() (time.Duration, time.Time, bool) {
+	if x == nil || x.RecencyHalfLife <= 0 {
+		return 0, time.Time{}, false
+	}
+	now := x.RecencyNow
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return x.RecencyHalfLife, now, true
 }
 
 // expands reports whether Recall runs temporal expansion under x.

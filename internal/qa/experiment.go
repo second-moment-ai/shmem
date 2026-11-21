@@ -191,6 +191,72 @@ type Experiment struct {
 	// (maxFactsSynthesis) in place of the per-type budgets. An explicit
 	// caller budget and SHMEM_QA_MAX_FACTS still win.
 	OneBudget bool `json:"one_budget,omitempty"`
+
+	// Recency favours newer facts, for the questions RecencyDetect selects
+	// (every question when it is false):
+	//
+	//	""        off (production).
+	//	"lift"    every Recall multiplies each candidate's score by
+	//	          db.RecencyLift(age, RecencyHalfLife), the age measured
+	//	          from the question's time (db.RecallExperiment.
+	//	          RecencyHalfLife).
+	//	"expand"  the unfiltered recall becomes a search that starts in the
+	//	          newest stretch of time and widens (expandingRecall): one
+	//	          recall per window in RecencyWindows, newest window first,
+	//	          each adding the facts it matched that the narrower ones did
+	//	          not, until they fill the fact budget; then the unfiltered
+	//	          recall fills what is left. A question that carries its own
+	//	          time window keeps it.
+	Recency string `json:"recency,omitempty"`
+	// RecencyHalfLife is the "lift" half-life; it must be > 0 under
+	// "lift".
+	RecencyHalfLife time.Duration `json:"recency_half_life,omitempty"`
+	// RecencyDetect limits Recency to questions about recent work, as
+	// DetectRecentWork reads them; the router records the decision in
+	// QuestionTarget.RecentWork.
+	RecencyDetect bool `json:"recency_detect,omitempty"`
+}
+
+// Recency values.
+const (
+	RecencyLift   = "lift"
+	RecencyExpand = "expand"
+)
+
+// RecencyWindows are the "expand" windows, newest stretch first. The last
+// recall, over everything, is the unfiltered one.
+var RecencyWindows = []time.Duration{
+	time.Hour, 6 * time.Hour, 24 * time.Hour, 3 * 24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour,
+}
+
+// recencyFor returns e's Recency mode for a question routed to t: "" when
+// e sets none, or when RecencyDetect is set and t is not about recent work.
+func (e *Experiment) recencyFor(t QuestionTarget) string {
+	if e == nil || (e.RecencyDetect && !t.RecentWork) {
+		return ""
+	}
+	return e.Recency
+}
+
+// recentWorkCues are the phrases DetectRecentWork looks for: a question
+// that asks what was done last, rather than about a named topic.
+var recentWorkCues = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\blast thing\b`),
+	regexp.MustCompile(`(?i)\bwhat was the last\b`),
+	regexp.MustCompile(`(?i)\b(?:worked|working) on\b`),
+}
+
+// DetectRecentWork reports whether question asks about recent work ("what
+// was the last thing we worked on"), by recentWorkCues. It is the gate
+// Experiment.RecencyDetect applies; exported so harnesses can report how
+// often it fires.
+func DetectRecentWork(question string) bool {
+	for _, re := range recentWorkCues {
+		if re.MatchString(question) {
+			return true
+		}
+	}
+	return false
 }
 
 // Ablation names, for Ablate.
