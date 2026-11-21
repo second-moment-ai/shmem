@@ -10,7 +10,9 @@ package staging
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 
@@ -85,25 +87,42 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 	prompt := fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(),
 		material, subject, leakNote, target)
 	// An unreadable answer is asked for once more; a second miss comes
-	// back unjudged, which holds the nomination for review.
+	// back unjudged, which holds the nomination for review. The hold
+	// note and the log say why each answer couldn't be read (never the
+	// answer itself, which quotes the draft), so the cause can be told
+	// apart: a cut-off answer, prose with no JSON, or malformed JSON.
+	var why []string
 	for attempt := 0; attempt < 2; attempt++ {
-		out, err := l.Generate(prompt)
+		c, err := llm.CompleteOrGenerate(l, prompt)
 		if err != nil {
 			return Signals{Reason: "share check failed: " + err.Error()}
 		}
-		if sig, ok := parseCheck(out); ok {
+		sig, perr := parseCheck(c.Text)
+		if perr == nil {
 			return sig
 		}
+		why = append(why, unreadable(c, perr))
 		prompt += "\nYour previous answer could not be read. Respond with ONLY the JSON object, no prose or code fences.\n"
 	}
-	return Signals{Reason: "share check answer did not parse"}
+	log.Printf("shmem: share check for %q held a nomination: answer unreadable twice: %s", target, strings.Join(why, "; then "))
+	return Signals{Reason: "share check answer did not parse (" + strings.Join(why, "; then ") + ")"}
+}
+
+var errNoJSON = errors.New("no JSON object in the answer")
+
+// unreadable says why answer c couldn't be read, without quoting it.
+func unreadable(c llm.Completion, err error) string {
+	if c.Truncated {
+		return fmt.Sprintf("cut off at the %d-token output limit after %d characters", c.MaxTokens, len(c.Text))
+	}
+	return fmt.Sprintf("%v, in a %d-character answer", err, len(c.Text))
 }
 
 // parseCheck reads the share check's JSON verdict out of its answer.
-func parseCheck(out string) (Signals, bool) {
+func parseCheck(out string) (Signals, error) {
 	start, end := strings.Index(out, "{"), strings.LastIndex(out, "}")
 	if start < 0 || end <= start {
-		return Signals{}, false
+		return Signals{}, errNoJSON
 	}
 	var raw struct {
 		Rule       string   `json:"rule"`
@@ -111,11 +130,11 @@ func parseCheck(out string) (Signals, bool) {
 		Confidence float64  `json:"confidence"`
 		Reason     string   `json:"reason"`
 	}
-	if json.Unmarshal([]byte(out[start:end+1]), &raw) != nil {
-		return Signals{}, false
+	if err := json.Unmarshal([]byte(out[start:end+1]), &raw); err != nil {
+		return Signals{}, fmt.Errorf("malformed JSON (%w)", err)
 	}
 	raw.Confidence = min(max(raw.Confidence, 0), 1)
-	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, true
+	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, nil
 }
 
 // expandedNever is target's never-rules with each "<rule>-only" rule

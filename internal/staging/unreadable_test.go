@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
 )
 
 // answersLLM answers each evaluator call with the next scripted answer
@@ -107,9 +109,42 @@ func TestCheckRetriesUnreadableAnswer(t *testing.T) {
 
 	calls = 0
 	sig = CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
-	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse" {
+	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse (no JSON object in the answer, in a 13-character answer; then no JSON object in the answer, in a 13-character answer)" {
 		t.Fatalf("two unreadable answers must come back unjudged after one retry: %+v after %d calls", sig, calls)
 	}
+}
+
+// The hold note says why each answer couldn't be read, so a cut-off
+// answer and malformed JSON can be told apart, and never quotes it.
+func TestUnreadableCheckSaysWhy(t *testing.T) {
+	var calls int
+	sig := CheckRaw(checkAnswersLLM{answers: []string{`{"rule": "r", "reason": "says "secret" here"}`}, calls: &calls},
+		testFacts(1), "r", "team", nil, nil)
+	if sig.Judged || !strings.Contains(sig.Reason, "malformed JSON (invalid character 's' after object key:value pair)") {
+		t.Fatalf("malformed JSON should be named: %q", sig.Reason)
+	}
+	if strings.Contains(sig.Reason, "secret") {
+		t.Fatalf("the hold note must not quote the answer: %q", sig.Reason)
+	}
+
+	calls = 0
+	sig = CheckRaw(truncatingLLM{checkAnswersLLM{calls: &calls}}, testFacts(1), "r", "team", nil, nil)
+	if sig.Judged || !strings.Contains(sig.Reason, "cut off at the 64-token output limit after 14 characters") {
+		t.Fatalf("a cut-off answer should be named: %q", sig.Reason)
+	}
+}
+
+// truncatingLLM answers every prompt with JSON cut off at its limit.
+type truncatingLLM struct{ checkAnswersLLM }
+
+func (t truncatingLLM) Generate(p string) (string, error) {
+	c, err := t.Complete(p)
+	return c.Text, err
+}
+
+func (t truncatingLLM) Complete(string) (llm.Completion, error) {
+	*t.calls++
+	return llm.Completion{Text: `{"rule": "r", `, Truncated: true, MaxTokens: 64}, nil
 }
 
 // A model that never answers readably skips only a few windows in a
