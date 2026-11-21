@@ -886,7 +886,8 @@
       const frag = document.createDocumentFragment();
       while ((m = re.exec(text))) {
         const c = byN.get(m[1]);
-        frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+        // A no-break space keeps the marker on the line of the claim it cites.
+        frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, ' ')));
         if (c) {
           const a = document.createElement('a');
           a.href = factHref(c.fact_id);
@@ -896,7 +897,7 @@
           a.title = c.title || '';
           frag.appendChild(a);
         } else {
-          frag.appendChild(document.createTextNode(` [${m[1]}]`));
+          frag.appendChild(document.createTextNode(`[${m[1]}]`));
         }
         last = re.lastIndex;
         changed = true;

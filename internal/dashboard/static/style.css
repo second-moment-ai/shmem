@@ -507,7 +507,8 @@ main {
   color: var(--fg);
   text-decoration: none;
 }
-.answer-box a.cite { margin: 0 1px; vertical-align: 1px; }
+/* Plain inline, not a box, so the punctuation after a marker can't wrap away from it. */
+.answer-box a.cite { display: inline; margin: 0 1px; vertical-align: 1px; }
 .answer-box a.cite:hover, .answer-box a.cite.active,
 .source-link:hover .source-n, .source-link.active .source-n { background: var(--accent); color: var(--ink); }
 .sources { margin-bottom: 4px; }
