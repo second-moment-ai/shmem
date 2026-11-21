@@ -486,16 +486,28 @@ func writeBody(b *strings.Builder, content string) {
 }
 
 func printShareResult(res shareResult) {
-	fmt.Printf("Shared %d fact(s) → %s\n", len(res.FactIDs), res.Target)
-	if len(res.FactIDs) > 0 {
-		fmt.Printf("  %q (%s)\n", res.Snippet, res.FactIDs[0])
-	}
+	fmt.Print(shareResultHead(res))
 	for _, note := range res.RedactionNotes {
 		fmt.Printf("  note: %s\n", note)
 	}
 	if res.GrantWarning != "" {
 		fmt.Printf("  note: %s\n", res.GrantWarning)
 	}
+}
+
+// shareResultHead says what a share placed. Several facts ship as one
+// span, titled by its first fact, so the count says so rather than
+// promising a title for each.
+func shareResultHead(res shareResult) string {
+	n := len(res.FactIDs)
+	switch n {
+	case 0:
+		return fmt.Sprintf("Shared nothing → %s\n", res.Target)
+	case 1:
+		return fmt.Sprintf("Shared 1 fact → %s\n  %q (%s)\n", res.Target, res.Snippet, res.FactIDs[0])
+	}
+	return fmt.Sprintf("Shared %d facts as one span → %s\n  %q (%s, and %d more)\n",
+		n, res.Target, res.Snippet, res.FactIDs[0], n-1)
 }
 
 func newShareProjectCmd() *cobra.Command {

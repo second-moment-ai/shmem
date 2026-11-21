@@ -21,3 +21,14 @@ func TestTruncateTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestShareResultHead(t *testing.T) {
+	one := shareResult{FactIDs: []string{"f1"}, Snippet: "Deploy notes", Target: "team"}
+	if got, want := shareResultHead(one), "Shared 1 fact → team\n  \"Deploy notes\" (f1)\n"; got != want {
+		t.Errorf("one fact: %q, want %q", got, want)
+	}
+	two := shareResult{FactIDs: []string{"f1", "f2"}, Snippet: "Deploy notes", Target: "team"}
+	if got, want := shareResultHead(two), "Shared 2 facts as one span → team\n  \"Deploy notes\" (f1, and 1 more)\n"; got != want {
+		t.Errorf("two facts: %q, want %q", got, want)
+	}
+}
