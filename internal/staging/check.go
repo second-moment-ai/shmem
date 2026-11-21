@@ -222,11 +222,12 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		return it, nil, "auto-share held: " + sig.Reason
 	}
 
-	// One redraft, told what the check objected to. A redacted span is
-	// redacted again, record by record, if that satisfies the check; a
-	// narration, or a redaction that can't be redone or is still
-	// flagged, is redrafted as a narrated record.
-	omissions := append(neverOmissions(cfg, target), nom.omit...)
+	// One redraft, told what the check objected to. A raw or redacted
+	// span is redacted (again), record by record, if that satisfies the
+	// check; a narration, or a redaction that can't be done or is still
+	// flagged, is redrafted as a narrated record. Both leave out what
+	// the item's hide list names.
+	omissions := append(append(neverOmissions(cfg, target), nom.omit...), it.Hide...)
 	var flag []string
 	if len(sig.Leaks) > 0 {
 		flag = []string{"A reviewer flagged the previous draft for breaking " +
@@ -234,11 +235,18 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		omissions = append(omissions, flag...)
 	}
 	var redone []string // stand-ins a re-redaction minted, if it fell through
-	if it.Form == FormRedact && len(it.ShipIDs) > 0 {
-		hide := append(append(append([]string{}, nom.Redact...), neverOmissions(cfg, target)...), flag...)
-		if ship, rerr := reredact(pub, l, dbPath, facts, it, hide); rerr == nil {
+	if !written {
+		ship := it.ShipIDs
+		if len(ship) == 0 { // a raw span: each fact as itself
+			for _, f := range facts {
+				ship = append(ship, string(f.ID))
+			}
+		}
+		hide := append(append(append([]string{}, it.Hide...), neverOmissions(cfg, target)...), flag...)
+		if fresh, rerr := reredact(pub, l, dbPath, facts, ship, hide); rerr == nil {
+			ship = fresh
 			again := it
-			again.ShipIDs, again.Hide = ship, unionIDs(it.Hide, flag)
+			again.ShipIDs, again.Form, again.Hide = ship, FormRedact, unionIDs(it.Hide, flag)
 			second := Signals{Reason: "could not load the redacted span to check"}
 			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
 				second = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
@@ -288,18 +296,18 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	return it, rejected, heldNote(cfg, it, target, second, nt, nb)
 }
 
-// reredact redacts a redacted span again, record by record, with hide
-// naming what must not be shared: what each record ships now (facts,
-// in order, are its sources) goes through the same redaction and
-// guards as the first time, so the parts a per-target copy left out
-// stay out. A record the redaction leaves as it was keeps what it
-// ships; a changed one ships as a new stand-in. Returns the new ship
-// ids; on an error nothing new is left behind.
-func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fact, it Item, hide []string) ([]string, error) {
-	if len(it.ShipIDs) != len(facts) {
-		return nil, fmt.Errorf("the redacted span has %d records for %d facts", len(it.ShipIDs), len(facts))
+// reredact redacts a raw or redacted span (again), record by record,
+// with hide naming what must not be shared: what each record ships now
+// (ship, one per fact; facts, in order, are its sources) goes through
+// the same redaction and guards as a first redaction, so the parts a
+// per-target copy left out stay out. A record the redaction leaves as
+// it was keeps what it ships; a changed one ships as a new stand-in.
+// Returns the new ship ids; on an error nothing new is left behind.
+func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fact, ship []string, hide []string) ([]string, error) {
+	if len(ship) != len(facts) {
+		return nil, fmt.Errorf("the span ships %d records for %d facts", len(ship), len(facts))
 	}
-	shipped, err := loadFacts(dbPath, it.ShipIDs)
+	shipped, err := loadFacts(dbPath, ship)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +325,7 @@ func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fac
 	if err != nil {
 		return nil, err
 	}
-	ship := append([]string{}, it.ShipIDs...)
+	ship = append([]string{}, ship...)
 	var made []string
 	for i, f := range facts {
 		if strings.Join(strings.Fields(records[i]), " ") == strings.Join(strings.Fields(redacted[i]), " ") {

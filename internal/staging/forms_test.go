@@ -880,3 +880,28 @@ func TestScanContainedNominationMintsOnlyWhenStricter(t *testing.T) {
 		t.Errorf("the redaction's stand-ins survived: %q", stands)
 	}
 }
+
+// A raw span the share check flags is redacted, record by record, told
+// what the check objected to, before falling back to a narration.
+func TestScanFlaggedRawSpanIsRedacted(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    mode: share\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
+	flagged := `{"rule": "wins", "leaks": ["clients"], "confidence": 0.3, "reason": "names the client"}`
+	l := newFormLLM(`[{"title": "Pilot closed", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "raw"}]`, hideAcme, flagged, cleanCheck)
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := l.called()
+	if len(calls) != 3 || calls[1] != "redact" || !strings.Contains(calls[2], "[client]") {
+		t.Fatalf("calls = %q, want check, redact, check of the redaction", calls)
+	}
+	if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Pilot closed" {
+		t.Fatalf("want the redaction shared: %+v", res)
+	}
+	got := res.AutoShared[0].FactIDs
+	if len(got) != 2 || got[1] != string(ids[1]) || standInsIn(t, dbPath)[got[0]] != "Closed the pilot with [client] today." {
+		t.Errorf("shared %v, want a stand-in for the first fact and the second as itself", got)
+	}
+}
