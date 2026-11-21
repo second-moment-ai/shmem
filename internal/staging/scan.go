@@ -710,7 +710,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 		hide := append(append([]string{}, nom.Redact...), omissions...)
 		redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars)
 		if rerr == nil {
-			redacted, rerr = guardRecords(facts, records, redacted)
+			redacted, rerr = guardRecords(facts, records, redacted, len(hide) > 0)
 		}
 		if rerr == nil {
 			ship, merr := mintStandIns(pub, facts, records, redacted)
@@ -807,29 +807,47 @@ const minKeptRecord = 1000
 
 // guardRecords holds a redaction to what it may drop. sent is what each
 // record was before it (just omittedMark for a record a per-target copy
-// already left out), redacted what came back. A tool call that came back
-// as just [omitted] keeps its call line, with its output left out: the
-// call is what shows what the agent did, and the share check (or the
-// author, for a draft) still reads it as shipped. When the span was
-// over the raw cap, a long message or report that came back as just
-// [omitted] was dropped to fit rather than shortened, and the
-// redaction is refused (the caller narrates instead).
-func guardRecords(facts []types.Fact, sent, redacted []string) ([]string, error) {
+// already left out), redacted what came back, and hiding whether the
+// redaction was told anything must not be shared. A tool call that came
+// back as just [omitted] loses what shows what the agent did: when
+// nothing was named to hide, it was dropped as noise, and it keeps its
+// call line, with its output left out, as long as the span still fits
+// the raw cap. When something was, the call line itself may hold it,
+// and nothing checks a restored line again, so the redaction is
+// refused (the caller narrates, leaving it out). When the span was over
+// the raw cap, a long message or report that came back as just
+// [omitted] was dropped to fit rather than shortened, and the redaction
+// is refused too.
+func guardRecords(facts []types.Fact, sent, redacted []string, hiding bool) ([]string, error) {
 	total := 0
 	for _, s := range sent {
 		total += len(s)
 	}
 	trimmed := total > maxRawChars
 	out := append([]string{}, redacted...)
+	restored := false
 	for i, f := range facts {
 		if strings.TrimSpace(out[i]) != distill.Omitted || strings.TrimSpace(sent[i]) == omittedMark {
 			continue
 		}
 		switch {
 		case sharing.IsToolCall(f) && sentCall(f, sent[i]):
+			if hiding {
+				return nil, fmt.Errorf("%w: a tool call was left out whole, and its call line may hold what must not be shared", distill.ErrCannotRedact)
+			}
 			out[i] = sharing.CollapseTool(sent[i])
+			restored = true
 		case trimmed && types.Speaker(f) != types.SourceTool && len(sent[i]) > minKeptRecord:
 			return nil, fmt.Errorf("%w: a %d-character record was dropped to fit the raw cap", distill.ErrCannotRedact, len(sent[i]))
+		}
+	}
+	if restored && trimmed {
+		n := 0
+		for _, o := range out {
+			n += len(o)
+		}
+		if n > maxRawChars {
+			return nil, fmt.Errorf("%w: the restored call lines put the span over the raw cap", distill.ErrCannotRedact)
 		}
 	}
 	return out, nil

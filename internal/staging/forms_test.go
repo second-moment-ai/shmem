@@ -685,16 +685,18 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	}
 }
 
-// A redaction may not drop a tool call's call line: one that comes back
-// as just [omitted] ships as its call with the output left out.
+// A span trimmed to the raw cap with nothing named to hide keeps a tool
+// call's line when the redaction drops the call as noise.
 func TestScanRedactionKeepsToolCallLines(t *testing.T) {
 	root, dbPath := scanEnv(t)
-	ids := seedSourced(t, dbPath, "proj", []types.Source{types.SourceLLM, types.SourceTool},
-		clientSpan, "[Bash] grep -c rows import.log\n412")
-	writeRules(t, root, clientRules)
+	finding, dump := longSpan()
+	ids := seedSourced(t, dbPath, "proj", []types.Source{types.SourceLLM, types.SourceTool, types.SourceTool},
+		finding, dump, "[Bash] grep -c rows import.log\n412")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n")
 	// The call goes to the redaction collapsed, and comes back omitted.
-	l := newFormLLM(redactNom, func(s string) string {
-		return strings.Replace(hideAcme(s), "[Bash] grep -c rows import.log\n[output omitted]", "[omitted]", 1)
+	l := newFormLLM(`[{"title": "Cause found", "summary": "s", "rule": "wins", "fact_indices": [0, 1, 2], "form": "raw"}]`, func(s string) string {
+		s = strings.Replace(s, strings.TrimSpace(dump), "[omitted]", 1)
+		return strings.Replace(s, "[Bash] grep -c rows import.log\n[output omitted]", "[omitted]", 1)
 	})
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
@@ -703,16 +705,46 @@ func TestScanRedactionKeepsToolCallLines(t *testing.T) {
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
 	if len(pending) != 1 || pending[0].Form != FormRedact {
-		t.Fatalf("want a redacted span: %+v", pending)
+		t.Fatalf("want a redacted span: %+v (calls %q)", pending, l.called())
 	}
 	// Restored, the call is what was sent, so the fact ships as itself
 	// (collapsed at share time), not as an [omitted] stand-in.
-	if ship := pending[0].ShipIDs; len(ship) != 2 || ship[1] != string(ids[1]) {
-		t.Errorf("ship ids %v, want the tool call shipped as itself (%s)", ship, ids[1])
+	if ship := pending[0].ShipIDs; len(ship) != 3 || ship[2] != string(ids[2]) {
+		t.Errorf("ship ids %v, want the tool call shipped as itself (%s)", ship, ids[2])
 	}
 	p, err := PreviewNomination(root, dbPath, pending[0].ID, "dan", "test")
-	if err != nil || len(p.Facts) != 2 || p.Facts[1].Content != "[Bash] grep -c rows import.log\n[output omitted]" {
+	if err != nil || len(p.Facts) != 3 || p.Facts[2].Content != "[Bash] grep -c rows import.log\n[output omitted]" {
 		t.Errorf("preview = %+v, %v; want the call line with its output omitted", p.Facts, err)
+	}
+}
+
+// A tool call the redaction drops while hiding something is never put
+// back: its call line may be what must not be shared. The moment is
+// narrated, told what to leave out, instead.
+func TestScanRedactionNeverRestoresAHiddenCallLine(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedSourced(t, dbPath, "proj", []types.Source{types.SourceUser, types.SourceTool},
+		"Pull up the deal terms.", "[Bash] cat ~/deals/falcon-acquisition-terms.md\nPrice: $40M")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals\nnever:\n  - title: falcon\n    criteria: nothing about the Falcon acquisition\n")
+	l := newFormLLM(`[{"title": "Deal terms", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "redact"}]`, func(s string) string {
+		return strings.Replace(s, "[Bash] cat ~/deals/falcon-acquisition-terms.md\n[output omitted]", "[omitted]", 1)
+	})
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 2 || got[1] != "narrate" {
+		t.Errorf("calls = %q, want the redaction refused and a narration", got)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Form != FormNarrate {
+		t.Fatalf("want a narrated item: %+v", pending)
+	}
+	for _, c := range shipped(t, dbPath, pending[0]) {
+		if strings.Contains(c, "falcon") {
+			t.Errorf("shipped %q", c)
+		}
 	}
 }
 
@@ -739,29 +771,39 @@ func TestGuardRecords(t *testing.T) {
 	call := types.Fact{Source: types.SourceTool, Content: "[Bash] make test\nok"}
 	agent := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("A long report sentence. ", 100)}
 	// A call another target's copy left out stays out.
-	got, err := guardRecords([]types.Fact{call}, []string{omittedMark}, []string{"[omitted]"})
+	got, err := guardRecords([]types.Fact{call}, []string{omittedMark}, []string{"[omitted]"}, true)
 	if err != nil || got[0] != "[omitted]" {
 		t.Errorf("another target's call = %q, %v; want it left out", got, err)
 	}
-	// A call the redaction dropped keeps its call line.
-	got, err = guardRecords([]types.Fact{call}, []string{"[Bash] make test\n[output omitted]"}, []string{"[omitted]"})
+	// A call the redaction dropped as noise keeps its call line.
+	got, err = guardRecords([]types.Fact{call}, []string{"[Bash] make test\n[output omitted]"}, []string{"[omitted]"}, false)
 	if err != nil || got[0] != "[Bash] make test\n[output omitted]" {
 		t.Errorf("dropped call = %q, %v; want its call line", got, err)
+	}
+	// One it dropped while hiding something may hold it: refused.
+	falcon := types.Fact{Source: types.SourceTool, Content: "[Bash] cat ~/deals/falcon-acquisition-terms.md\nterms"}
+	if _, err := guardRecords([]types.Fact{falcon}, []string{"[Bash] cat ~/deals/falcon-acquisition-terms.md\n[output omitted]"}, []string{"[omitted]"}, true); !errors.Is(err, distill.ErrCannotRedact) {
+		t.Errorf("a call dropped while hiding: err = %v, want ErrCannotRedact", err)
+	}
+	// A restored call line may not put a trimmed span back over the cap.
+	near := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("y", maxRawChars)}
+	if _, err := guardRecords([]types.Fact{near, call}, []string{near.Content, "[Bash] make test\n" + strings.Repeat("z", 200)}, []string{near.Content, "[omitted]"}, false); !errors.Is(err, distill.ErrCannotRedact) {
+		t.Errorf("a restored call over the cap: err = %v, want ErrCannotRedact", err)
 	}
 	// A long call line goes to the redaction clipped, as collapsing
 	// leaves it; it is still recognized.
 	long := types.Fact{Source: types.SourceTool, Content: "[mcp__x__run] " + strings.Repeat("arg ", 120) + "\n{}"}
 	clipped := sharing.CollapseTool(long.Content)
-	if got, err := guardRecords([]types.Fact{long}, []string{clipped}, []string{"[omitted]"}); err != nil || got[0] != clipped {
+	if got, err := guardRecords([]types.Fact{long}, []string{clipped}, []string{"[omitted]"}, false); err != nil || got[0] != clipped {
 		t.Errorf("dropped long call = %.60q, %v; want its clipped call line", got, err)
 	}
 	// Under the raw cap, a long report may be dropped (a rule can cover
 	// all of it); over it, dropping it whole is refused.
-	if _, err := guardRecords([]types.Fact{agent}, []string{agent.Content}, []string{"[omitted]"}); err != nil {
+	if _, err := guardRecords([]types.Fact{agent}, []string{agent.Content}, []string{"[omitted]"}, true); err != nil {
 		t.Errorf("under the cap: %v", err)
 	}
 	big := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("x", maxRawChars+1)}
-	if _, err := guardRecords([]types.Fact{agent, big}, []string{agent.Content, big.Content}, []string{"[omitted]", big.Content}); !errors.Is(err, distill.ErrCannotRedact) {
+	if _, err := guardRecords([]types.Fact{agent, big}, []string{agent.Content, big.Content}, []string{"[omitted]", big.Content}, false); !errors.Is(err, distill.ErrCannotRedact) {
 		t.Errorf("over the cap, a dropped report: err = %v, want ErrCannotRedact", err)
 	}
 }

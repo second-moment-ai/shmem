@@ -102,7 +102,7 @@ func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]
 	}
 	extra := "- Each line of the form <<record N>> marks where a record starts. Copy every one of them exactly, on its own line; never let " +
 		Omitted + " stand for one. A record with nothing left that can be shared becomes just " + Omitted + ".\n" +
-		"- Keep each message the person wrote, and the first line of each tool call (the call itself, such as [Bash] go test ./...), unless it holds something that must not be shared. Only output, logs, long diffs and offers to do more work are noise.\n"
+		"- Keep each message the person wrote, and the first line of each tool call (the call itself, such as [Bash] go test ./...), unless it holds something that must not be shared; in a call line, replace just that part with a placeholder where you can. Only output, logs, long diffs and offers to do more work are noise.\n"
 	if maxChars > 0 && b.Len() > maxChars {
 		extra += "- To fit, shorten a long message or report by leaving out sentences inside it, keeping its conclusion, rather than dropping it whole.\n"
 	}
