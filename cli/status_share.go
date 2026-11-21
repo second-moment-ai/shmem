@@ -96,8 +96,11 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 		for _, it := range sum.Nominations {
 			label := "span"
-			if it.DistilledID != "" {
+			switch {
+			case it.DistilledID != "":
 				label = "distilled"
+			case len(it.ShipIDs) > 0:
+				label = "redacted"
 			}
 			detail := fmt.Sprintf("(%s · %d facts", it.ID, len(it.SourceIDs))
 			if it.Rule != "" {

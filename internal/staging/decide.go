@@ -94,10 +94,7 @@ func ResolveNominationID(root, id string) (factIDs []string, target string, err 
 	if it.Status != StatusStaged {
 		return nil, "", fmt.Errorf("%s is already %s", id, it.Status)
 	}
-	if it.DistilledID != "" {
-		return []string{it.DistilledID}, it.Target, nil
-	}
-	return it.SourceIDs, it.Target, nil
+	return it.Shipping(), it.Target, nil
 }
 
 // NominationCollapsesTools reports whether sharing nomination id ships

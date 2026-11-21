@@ -209,3 +209,49 @@ func TestVerifyRedactionOmittedAfterClosers(t *testing.T) {
 		t.Error("a bracket with no sentence punctuation counted as a boundary")
 	}
 }
+
+func TestRedactRecords(t *testing.T) {
+	records := []string{
+		"Can you check the Acme Corp contract?",
+		"The contract with Acme Corp is $40,000 a year. Want me to draft a reply?",
+		"[Bash] grep -n total contract.txt\n[output omitted]",
+	}
+	answer := "<<record 1>>\nCan you check the [client] contract?\n\n" +
+		"<<record 2>>\nThe contract with [client] is [amount] a year. [omitted]\n\n" +
+		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
+	l := newFake(answer)
+	got, err := RedactRecords(l, records, []string{"client names", "amounts"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"Can you check the [client] contract?",
+		"The contract with [client] is [amount] a year. [omitted]",
+		records[2],
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("record %d = %q, want %q", i+1, got[i], want[i])
+		}
+	}
+	if p := (*l.prompts)[0]; !strings.Contains(p, "<<record 2>>\nThe contract") || !strings.Contains(p, "Copy every one of them exactly") {
+		t.Errorf("prompt lacks the marked records or the marker rule: %q", p)
+	}
+
+	// A record left with nothing becomes [omitted], and keeps its place.
+	l = newFake("<<record 1>>\nCan you check the [client] contract?\n\n<<record 2>>\n[omitted]\n\n" +
+		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]")
+	if got, err := RedactRecords(l, records, []string{"client names", "the contract's terms"}, 0); err != nil || got[1] != Omitted {
+		t.Errorf("an emptied record = %q, %v; want %q", got, err, Omitted)
+	}
+
+	for name, out := range map[string]string{
+		"marker swallowed": "<<record 1>>\nCan you check the [client] contract?\n\n[omitted]\n\n" +
+			"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]",
+		"rewritten": "<<record 1>>\nPlease check a contract.\n\n<<record 2>>\n[omitted]\n\n<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]",
+	} {
+		if _, err := RedactRecords(newFake(out), records, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
+			t.Errorf("%s: err = %v, want ErrCannotRedact", name, err)
+		}
+	}
+}

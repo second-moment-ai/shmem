@@ -37,13 +37,16 @@ that works:
    the rule sets `tool-output: keep`). This is the default whenever
    nothing in the span breaks a `never` rule and the span is under
    8,000 characters.
-2. **Redacted**: when some parts can't go but the rest can, one new
-   fact holding the span's text with just those parts replaced: a name
-   or figure by a placeholder such as `[client]`, `[amount]`, or
-   `[person]`, a whole sentence or paragraph (a proposed fix, an offer
-   to do more, a tool-output dump) by `[omitted]`. A span over the raw
-   limit is trimmed the same way, leaving its noise out until it fits.
-   Your original facts are never edited. shmem accepts the model's
+2. **Redacted**: when some parts can't go but the rest can, the span
+   itself with just those parts replaced: a name or figure by a
+   placeholder such as `[client]`, `[amount]`, or `[person]`, a whole
+   sentence or paragraph (a proposed fix, an offer to do more, a
+   tool-output dump) by `[omitted]`. It ships fact by fact, so readers
+   still see who said what and when: a fact the redaction changed ships
+   as a new fact with its redacted text, in its place and under its
+   speaker, and a fact with nothing shareable left ships as `[omitted]`.
+   A span over the raw limit is trimmed the same way, leaving its noise
+   out until it fits. Your original facts are never edited. shmem accepts the model's
    redaction only if, whitespace aside, it is the original text with
    short parts swapped for placeholders and whole sentences or lines
    left out, keeping at least 30% of the text (or 2,000 characters);

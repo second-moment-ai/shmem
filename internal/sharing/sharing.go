@@ -901,25 +901,9 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			outgoing = append(outgoing, f)
 			continue
 		}
-		// The stand-in keeps the source's place in its session (time,
-		// session, turn, agent), so a reader sees it where the original
-		// happened, among the span's other facts, not at share time.
-		redacted := types.Fact{
-			ID:          types.NewFactID(),
-			Content:     filtered[i],
-			Source:      f.Source,
-			Timestamp:   f.Timestamp,
-			CallerUser:  p.ActorUser,
-			CallerAgent: f.CallerAgent,
-			Metadata:    map[string]string{redactedByKey: "share-filter"},
-		}
-		if redacted.Timestamp.IsZero() {
-			redacted.Timestamp = time.Now()
-		}
-		for _, k := range []string{"distilled_from", "session_id", "turn_idx"} {
-			if v := f.Metadata[k]; v != "" {
-				redacted.Metadata[k] = v
-			}
+		redacted := p.standIn(f, filtered[i], "share-filter")
+		if df := f.Metadata["distilled_from"]; df != "" {
+			redacted.Metadata["distilled_from"] = df
 		}
 		if err := p.insertLocal(redacted); err != nil {
 			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)
@@ -929,6 +913,45 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 		outgoing = append(outgoing, redacted)
 	}
 	return outgoing, redactedFrom, notes, nil
+}
+
+// standIn is a new private fact holding content in place of f. It
+// keeps f's place in its session (speaker, time, session, turn, agent),
+// so a reader sees it where the original happened, among the span's
+// other facts, and by whom. by names what made it (redacted_by).
+func (p Publisher) standIn(f types.Fact, content, by string) types.Fact {
+	s := types.Fact{
+		ID:          types.NewFactID(),
+		Content:     content,
+		Source:      f.Source,
+		Timestamp:   f.Timestamp,
+		CallerUser:  p.ActorUser,
+		CallerAgent: f.CallerAgent,
+		Metadata:    map[string]string{redactedByKey: by},
+	}
+	if s.Timestamp.IsZero() {
+		s.Timestamp = time.Now()
+	}
+	for _, k := range []string{"session_id", "turn_idx"} {
+		if v := f.Metadata[k]; v != "" {
+			s.Metadata[k] = v
+		}
+	}
+	return s
+}
+
+// MintStandIn writes a stand-in for src holding content (see standIn),
+// with src as its provenance (distilled_from), in src's project. A
+// redacted nomination ships these in place of the facts it changed.
+func (p Publisher) MintStandIn(src types.Fact, content string) (types.FactID, error) {
+	s := p.standIn(src, content, "share-redaction")
+	s.Metadata["distilled_from"] = string(src.ID)
+	s.OwnerUser = p.Account
+	s.Project = src.Project
+	if err := p.insertLocal(s); err != nil {
+		return "", err
+	}
+	return s.ID, nil
 }
 
 // checkRedactedConflict rejects re-sharing a source fact whose cleaned

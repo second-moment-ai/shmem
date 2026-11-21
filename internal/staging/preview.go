@@ -45,11 +45,7 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 		return Preview{}, err
 	}
 
-	ids := it.SourceIDs
-	if it.DistilledID != "" {
-		ids = []string{it.DistilledID}
-	}
-	facts, err := pub.LoadFacts(ids)
+	facts, err := pub.LoadFacts(it.Shipping())
 	if err != nil {
 		return Preview{}, fmt.Errorf("loading nomination content: %w", err)
 	}

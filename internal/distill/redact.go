@@ -77,6 +77,57 @@ Respond with ONLY the redacted text (or CANNOT REDACT), no prose or code fences.
 // originals are never touched: the caller mints the result as a new
 // fact.
 func Redact(l llm.LLM, text string, hide []string, maxChars int) (string, error) {
+	return redact(l, text, hide, maxChars, "")
+}
+
+// recordMarker opens each record in the text RedactRecords redacts. It
+// sits on a line of its own, so the verifier sees a line break on each
+// side and an Omitted can stop at it.
+func recordMarker(i int) string { return fmt.Sprintf("<<record %d>>", i+1) }
+
+var recordMarkerRe = regexp.MustCompile(`(?m)^<<record (\d+)>>[ \t]*$`)
+
+// RedactRecords is Redact for a span of records (a person's messages,
+// an agent's replies, tool calls), redacted together in one call so the
+// model sees their context, and returned one by one so each can ship as
+// its own record. A record with nothing left is Omitted. The limits
+// apply to the span as a whole.
+func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]string, error) {
+	var b strings.Builder
+	for i, r := range records {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(recordMarker(i) + "\n" + strings.TrimSpace(r))
+	}
+	extra := "- Each line of the form <<record N>> marks where a record starts. Copy every one of them exactly, on its own line; never let " +
+		Omitted + " stand for one. A record with nothing left that can be shared becomes just " + Omitted + ".\n"
+	out, err := redact(l, b.String(), hide, maxChars, extra)
+	if err != nil {
+		return nil, err
+	}
+	locs := recordMarkerRe.FindAllStringSubmatchIndex(out, -1)
+	if len(locs) != len(records) {
+		return nil, fmt.Errorf("%w: the answer has %d of the %d record markers", ErrCannotRedact, len(locs), len(records))
+	}
+	got := make([]string, len(records))
+	for i, loc := range locs {
+		if out[loc[2]:loc[3]] != fmt.Sprint(i+1) {
+			return nil, fmt.Errorf("%w: the record markers are out of order", ErrCannotRedact)
+		}
+		end := len(out)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		got[i] = strings.TrimSpace(out[loc[1]:end])
+		if got[i] == "" {
+			got[i] = Omitted
+		}
+	}
+	return got, nil
+}
+
+func redact(l llm.LLM, text string, hide []string, maxChars int, extraRule string) (string, error) {
 	trim := maxChars > 0 && len(text) > maxChars
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%w: nothing to redact", ErrCannotRedact)
@@ -103,7 +154,7 @@ func Redact(l llm.LLM, text string, hide []string, maxChars int) (string, error)
 			len(text), maxChars, Omitted)
 	}
 	words := strings.Join(Placeholders[:len(Placeholders)-1], " ")
-	out, err := l.Generate(fmt.Sprintf(redactPromptTemplate, words, Omitted, Omitted, trimNote, hb.String(), text))
+	out, err := l.Generate(fmt.Sprintf(redactPromptTemplate, words, Omitted, Omitted, trimNote+extraRule, hb.String(), text))
 	if err != nil {
 		return "", fmt.Errorf("redact: %w", err)
 	}

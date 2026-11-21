@@ -69,8 +69,11 @@ func shareUpdatesNotice(d staging.Delta) string {
 				b.WriteString("; ")
 			}
 			kind := fmt.Sprintf("span of %d fact(s)", len(it.SourceIDs))
-			if it.DistilledID != "" {
+			switch {
+			case it.DistilledID != "":
 				kind = "distilled fact"
+			case len(it.ShipIDs) > 0:
+				kind = fmt.Sprintf("redacted span of %d fact(s)", len(it.ShipIDs))
 			}
 			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, kind)
 		}

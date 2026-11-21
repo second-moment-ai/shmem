@@ -3,6 +3,8 @@ package staging
 import (
 	"database/sql"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -197,4 +199,52 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// A store from before ship_ids gains the column, and an item's ship ids
+// round-trip.
+func TestStagingShipIDs(t *testing.T) {
+	root := t.TempDir()
+	conn, err := sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The v2 schema: the current one without its ship_ids line.
+	var lines []string
+	for _, line := range strings.Split(schema, "\n") {
+		if strings.Contains(line, "ship_ids") {
+			continue
+		}
+		if strings.Contains(line, "placed_id") {
+			line = "\tplaced_id  TEXT NOT NULL DEFAULT ''"
+		}
+		lines = append(lines, line)
+	}
+	old := strings.Join(lines, "\n")
+	if strings.Contains(old, "ship_ids") {
+		t.Fatal("test setup: the pre-v3 schema still has ship_ids")
+	}
+	if _, err := conn.Exec(old + "PRAGMA user_version = 2;"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+
+	d, err := Open(root)
+	if err != nil {
+		t.Fatalf("open a v2 store: %v", err)
+	}
+	defer d.Close()
+	if _, err := d.Add(Item{ID: "n-1", Title: "t", SourceIDs: []string{"a", "b"}, ShipIDs: []string{"a", "b2"}}); err != nil {
+		t.Fatal(err)
+	}
+	it, err := d.Get("n-1")
+	if err != nil || !slices.Equal(it.ShipIDs, []string{"a", "b2"}) || !slices.Equal(it.Shipping(), it.ShipIDs) {
+		t.Fatalf("ship ids = %v (%v), want [a b2]", it.ShipIDs, err)
+	}
+	if err := d.UpdateSpanDistilled("n-1", []string{"a", "b"}, "d", nil, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if it, _ := d.Get("n-1"); it.ShipIDs != nil || !slices.Equal(it.Shipping(), []string{"d"}) {
+		t.Fatalf("after a narrated redraft: ship %v, shipping %v; want none and the distilled fact", it.ShipIDs, it.Shipping())
+	}
 }

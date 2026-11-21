@@ -357,6 +357,9 @@ func TestImportPendingNominations(t *testing.T) {
 	items := []staging.Item{
 		{ID: "n-0000000a", Title: "held", SourceIDs: []string{held, "not-here"}, DistilledID: "not-here-either", Target: "team"},
 		{ID: "n-0000000b", Title: "nothing held", SourceIDs: []string{"not-here"}},
+		// A redacted span whose stand-in isn't here must not ship its
+		// span instead.
+		{ID: "n-0000000c", Title: "redacted elsewhere", SourceIDs: []string{held}, ShipIDs: []string{"stand-in-not-here"}},
 	}
 	got, err := heldHere(alice, items)
 	if err != nil {

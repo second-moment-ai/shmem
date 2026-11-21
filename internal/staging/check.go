@@ -155,13 +155,14 @@ func emptyDraft(title, body string) bool {
 
 // checkAutoShare runs the share check on a fresh nomination a share
 // rule is about to ship. It returns the item to share (possibly
-// redrafted), the id of a rejected draft the caller deletes once the
-// item points at the redraft, and, when the nomination must be held
-// for review instead, a note saying why.
-func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (checked Item, rejected, note string) {
+// redrafted), the ids of a rejected draft the caller deletes once the
+// item points at the redraft (a narrated fact, or a redacted span's
+// stand-ins), and, when the nomination must be held for review
+// instead, a note saying why.
+func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (checked Item, rejected []string, note string) {
 	facts, err := loadFacts(dbPath, it.SourceIDs)
 	if err != nil || len(facts) == 0 {
-		return it, "", "auto-share held: could not load the facts to check"
+		return it, nil, "auto-share held: could not load the facts to check"
 	}
 	rules := cfg.aimedRulesFor(it.Project)
 	never := expandedNever(cfg, target)
@@ -171,10 +172,18 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	if drafted {
 		minted, err := loadFacts(dbPath, []string{it.DistilledID})
 		if err != nil || len(minted) == 0 {
-			return it, "", "auto-share held: could not load the draft to check"
+			return it, nil, "auto-share held: could not load the draft to check"
 		}
 		title, body = splitMinted(minted[0].Content, it.Title)
 		sig = CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
+	} else if len(it.ShipIDs) > 0 {
+		// A redacted span is shipped fact by fact, so it is read as
+		// shipped, like a raw one.
+		shipped, err := loadFacts(dbPath, it.ShipIDs)
+		if err != nil || len(shipped) == 0 {
+			return it, nil, "auto-share held: could not load the redacted span to check"
+		}
+		sig = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
 	} else {
 		sig = CheckRaw(l, shipView(pub, facts), it.Rule, target, rules, never)
 	}
@@ -182,10 +191,10 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	// drafter's words, so the refusal test doesn't apply to it.
 	written := drafted && nom.Form != FormRedact
 	if sig.Clean() && !(written && emptyDraft(title, body)) {
-		return it, "", ""
+		return it, nil, ""
 	}
 	if !sig.Judged {
-		return it, "", "auto-share held: " + sig.Reason
+		return it, nil, "auto-share held: " + sig.Reason
 	}
 
 	// One redraft, told what the check objected to. It is always a
@@ -197,17 +206,21 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	}
 	nt, nb, err := distill.Distill(l, facts, nom.Summary, omissions)
 	if err != nil {
-		return it, "", "auto-share held: redraft failed: " + err.Error()
+		return it, nil, "auto-share held: redraft failed: " + err.Error()
 	}
 	second := CheckDraft(l, facts, nt, nb, it.Rule, target, rules, never)
 
 	meta := map[string]string{"distilled_from": strings.Join(it.SourceIDs, ",")}
 	minted, err := pub.MintFact("# "+nt+"\n\n"+nb, it.Project, meta)
 	if err != nil {
-		return it, "", "auto-share held: " + err.Error()
+		return it, nil, "auto-share held: " + err.Error()
 	}
-	rejected = it.DistilledID
-	it.DistilledID, it.Title = string(minted), nt
+	if it.DistilledID != "" {
+		rejected = []string{it.DistilledID}
+	} else {
+		rejected = standIns(it)
+	}
+	it.DistilledID, it.ShipIDs, it.Title = string(minted), nil, nt
 
 	if second.Clean() && !emptyDraft(nt, nb) {
 		return it, rejected, ""

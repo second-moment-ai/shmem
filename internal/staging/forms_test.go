@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +42,10 @@ func (f formLLM) Generate(prompt string) (string, error) {
 	case strings.Contains(prompt, "ACTIVITY LOG"):
 		return f.nomination, nil
 	case strings.Contains(prompt, checkPrompt):
-		_, draft, _ := strings.Cut(prompt, "\nDRAFT:\n")
+		_, draft, ok := strings.Cut(prompt, "\nDRAFT:\n")
+		if !ok { // a span checked as shipped: raw, or redacted fact by fact
+			_, draft, _ = strings.Cut(prompt, "shared verbatim):\n")
+		}
 		*f.calls = append(*f.calls, "check:"+draft)
 		if len(*f.checks) == 0 {
 			return cleanCheck, nil
@@ -126,8 +130,9 @@ func TestParseNominationsForm(t *testing.T) {
 	}
 }
 
-// A redact nomination ships the span's own text as one new fact, with
-// only the excluded parts replaced; the originals are untouched.
+// A redact nomination ships the span fact by fact: a fact the
+// redaction changed as a stand-in with its redacted text, keeping who
+// said it and when; the rest as themselves. The originals are untouched.
 func TestScanRedactsWhenAsked(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
@@ -138,8 +143,8 @@ func TestScanRedactsWhenAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Nominations) != 1 || !res.Nominations[0].Distilled || res.Nominations[0].Title != "Pilot closed" {
-		t.Fatalf("want one minted nomination titled by the scan: %+v", res)
+	if len(res.Nominations) != 1 || res.Nominations[0].Distilled || res.Nominations[0].Title != "Pilot closed" {
+		t.Fatalf("want one redacted span nomination titled by the scan: %+v", res)
 	}
 	if got := l.called(); len(got) != 1 || got[0] != "redact" {
 		t.Errorf("calls = %q, want one redaction and no narration", got)
@@ -147,18 +152,21 @@ func TestScanRedactsWhenAsked(t *testing.T) {
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	minted := getFact(t, dbPath, pending[0].DistilledID)
-	want := "# Pilot closed\n\nClosed the pilot with [client] today.\n\nNext step: send the invoice."
-	if minted.Content != want {
-		t.Errorf("redacted fact = %q, want %q", minted.Content, want)
+	ship := pending[0].ShipIDs
+	if pending[0].DistilledID != "" || len(ship) != 2 || ship[0] == string(ids[0]) || ship[1] != string(ids[1]) {
+		t.Fatalf("want a stand-in for the first fact and the second as itself: %+v", pending[0])
 	}
-	if minted.Metadata["distilled_from"] != string(ids[0])+","+string(ids[1]) {
-		t.Errorf("redacted fact provenance = %q", minted.Metadata["distilled_from"])
+	orig, stand := getFact(t, dbPath, string(ids[0])), getFact(t, dbPath, ship[0])
+	if stand.Content != "Closed the pilot with [client] today." {
+		t.Errorf("stand-in = %q", stand.Content)
 	}
-	if len(minted.Metadata) != 1 {
-		t.Errorf("redacted fact carries metadata beyond its provenance: %v", minted.Metadata)
+	if stand.Source != orig.Source || !stand.Timestamp.Equal(orig.Timestamp) || stand.Project != "proj" {
+		t.Errorf("stand-in lost its place: source %q at %v in %q, want %q at %v in proj", stand.Source, stand.Timestamp, stand.Project, orig.Source, orig.Timestamp)
 	}
-	if orig := getFact(t, dbPath, string(ids[0])); orig.Content != clientSpan {
+	if stand.Metadata["distilled_from"] != string(ids[0]) || stand.Metadata["redacted_by"] != "share-redaction" {
+		t.Errorf("stand-in provenance = %v", stand.Metadata)
+	}
+	if orig.Content != clientSpan {
 		t.Errorf("original edited: %q", orig.Content)
 	}
 }
@@ -207,27 +215,25 @@ func TestScanRedactedAutoShareIsCheckedAndFiltered(t *testing.T) {
 		t.Fatalf("want the redaction auto-shared: %+v", res)
 	}
 	calls := l.called()
-	if len(calls) != 2 || !strings.HasPrefix(calls[1], "check:# Pilot closed\n\nClosed the pilot with [client] today.") {
+	if len(calls) != 2 || !strings.Contains(calls[1], "Closed the pilot with [client] today.") || strings.Contains(calls[1], "Acme") {
 		t.Errorf("the share check didn't read the redacted text: %q", calls)
 	}
 	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
 	space, _ := memDB.Store.AllByProject("team-notes")
 	memDB.Close()
-	shipped := 0
+	var shipped []string
 	for _, f := range space {
 		if f.Metadata["kind"] == "share-event" {
 			continue
 		}
-		shipped++
+		shipped = append(shipped, f.Content)
 		if strings.Contains(f.Content, "Acme") || strings.Contains(f.Content, "AKIA") {
 			t.Errorf("shared fact leaks: %q", f.Content)
 		}
-		if !strings.Contains(f.Content, "[client]") || !strings.Contains(f.Content, "[REDACTED-AWS-KEY-ID]") {
-			t.Errorf("shared fact = %q, want the redaction with the key filtered", f.Content)
-		}
 	}
-	if shipped != 1 {
-		t.Errorf("want one shared fact, got %d: %+v", shipped, space)
+	joined := strings.Join(shipped, "\n")
+	if len(shipped) != 2 || !strings.Contains(joined, "[client]") || !strings.Contains(joined, "[REDACTED-AWS-KEY-ID]") {
+		t.Errorf("want the two facts shared, redacted and with the key filtered: %q", shipped)
 	}
 }
 
@@ -250,6 +256,15 @@ func TestScanFlaggedRedactionIsNarrated(t *testing.T) {
 	if len(calls) != 4 || calls[0] != "redact" || calls[2] != "narrate" {
 		t.Errorf("calls = %q, want redact, check, narrate, check", calls)
 	}
+	// The rejected redaction's stand-in is deleted.
+	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+	all, _ := memDB.Store.All()
+	memDB.Close()
+	for _, f := range all {
+		if f.Metadata["redacted_by"] == "share-redaction" {
+			t.Errorf("the rejected redaction's stand-in survived: %q", f.Content)
+		}
+	}
 }
 
 // A nomination that needs hiding, merged into a raw pending span, makes
@@ -268,15 +283,21 @@ func TestScanMergeIntoRawSpanMints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Updated) != 1 || !res.Updated[0].Distilled || res.Updated[0].Facts != 3 {
-		t.Fatalf("want the raw span widened and minted: %+v", res)
+	if len(res.Updated) != 1 || res.Updated[0].Facts != 3 {
+		t.Fatalf("want the raw span widened: %+v", res)
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	c := getFact(t, dbPath, pending[0].DistilledID).Content
-	if c != "# Pilot plan\n\nPilot plan drafted.\n\nClosed the pilot with [client] today.\n\nNext step: send the invoice." {
-		t.Errorf("merged redaction = %q", c)
+	if len(pending[0].ShipIDs) != 3 {
+		t.Fatalf("want the widened span redacted fact by fact: %+v", pending[0])
+	}
+	var got []string
+	for _, id := range pending[0].ShipIDs {
+		got = append(got, getFact(t, dbPath, id).Content)
+	}
+	if strings.Join(got, "|") != "Pilot plan drafted.|Closed the pilot with [client] today.|Next step: send the invoice." {
+		t.Errorf("merged redaction = %q", got)
 	}
 }
 
@@ -334,12 +355,12 @@ func TestScanTrimsSpanOverRawCap(t *testing.T) {
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	if len(pending) != 1 || pending[0].DistilledID == "" {
-		t.Fatalf("want a minted nomination: %+v", pending)
+	if len(pending) != 1 || len(pending[0].ShipIDs) != 2 {
+		t.Fatalf("want a redacted span: %+v", pending)
 	}
-	c := getFact(t, dbPath, pending[0].DistilledID).Content
-	if c != "# Cause found\n\n"+strings.TrimSpace(finding)+"\n\n[omitted]" || len(c) > maxRawChars {
-		t.Errorf("trimmed fact = %d chars: %.120q", len(c), c)
+	first, second := getFact(t, dbPath, pending[0].ShipIDs[0]).Content, getFact(t, dbPath, pending[0].ShipIDs[1]).Content
+	if first != finding || second != "[omitted]" {
+		t.Errorf("trimmed span = %.80q, %.80q; want the finding as is and the dump omitted", first, second)
 	}
 }
 
@@ -408,24 +429,6 @@ projects:
 	}
 }
 
-// A redaction that loses the heading is refused: the scan's own title
-// could restore what the redaction hid.
-func TestScanRedactionThatDropsTheHeadingNarrates(t *testing.T) {
-	root, dbPath := scanEnv(t)
-	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
-	writeRules(t, root, clientRules)
-
-	l := newFormLLM(redactNom, func(s string) string {
-		return strings.Replace(hideAcme(s), "# Pilot closed", "[redacted]", 1)
-	})
-	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
-		t.Fatal(err)
-	}
-	if got := l.called(); len(got) != 2 || got[1] != "narrate" {
-		t.Errorf("calls = %q, want the redaction refused and a narration", got)
-	}
-}
-
 // A redact nomination that falls inside a raw pending item mints it.
 func TestScanContainedRedactMintsRawPending(t *testing.T) {
 	root, dbPath := scanEnv(t)
@@ -442,11 +445,13 @@ func TestScanContainedRedactMintsRawPending(t *testing.T) {
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	if len(pending) != 1 || pending[0].DistilledID == "" {
-		t.Fatalf("the raw item should now ship a minted fact: %+v", pending)
+	if len(pending) != 1 || len(pending[0].Shipping()) != 3 || slices.Equal(pending[0].Shipping(), pending[0].SourceIDs) {
+		t.Fatalf("the raw item should now ship a redacted span: %+v", pending)
 	}
-	if c := getFact(t, dbPath, pending[0].DistilledID).Content; strings.Contains(c, "Acme") {
-		t.Errorf("minted fact still names the client: %q", c)
+	for _, id := range pending[0].Shipping() {
+		if c := getFact(t, dbPath, id).Content; strings.Contains(c, "Acme") {
+			t.Errorf("shipped fact still names the client: %q", c)
+		}
 	}
 }
 
