@@ -92,6 +92,16 @@ func seedContents(t *testing.T, dbPath, project string, contents ...string) []ty
 	return ids
 }
 
+// shipped is what sharing it would place, fact by fact, as its contents.
+func shipped(t *testing.T, dbPath string, it Item) []string {
+	t.Helper()
+	var out []string
+	for _, id := range it.Shipping() {
+		out = append(out, getFact(t, dbPath, id).Content)
+	}
+	return out
+}
+
 func getFact(t *testing.T, dbPath, id string) *types.Fact {
 	t.Helper()
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
@@ -193,8 +203,8 @@ func TestScanRedactionThatRewritesFallsBackToNarration(t *testing.T) {
 	if len(pending) != 1 || pending[0].Title != "Narrated account" {
 		t.Fatalf("want the narrated record staged: %+v", pending)
 	}
-	if c := getFact(t, dbPath, pending[0].DistilledID).Content; strings.Contains(c, "this morning") {
-		t.Errorf("the rejected redaction shipped: %q", c)
+	if c := strings.Join(shipped(t, dbPath, pending[0]), "\n"); !pending[0].Narrated() || strings.Contains(c, "this morning") {
+		t.Errorf("want the narration shipped, not the rejected redaction: %q", c)
 	}
 }
 
@@ -471,5 +481,43 @@ func TestScanMergeIntoMintedPendingNarrates(t *testing.T) {
 	}
 	if got := l.called(); len(got) != 1 || got[0] != "narrate" {
 		t.Errorf("calls = %q, want one narration over the union", got)
+	}
+}
+
+// A narrated nomination ships one fact per step, each in its record's
+// place: the line's speaker, the record's time and session, marked
+// narrated, the first carrying the narration's title.
+func TestScanNarrationShipsLinesInPlace(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", "Why does the importer drop rows?", "Raised the batch size; no change.")
+	writeRules(t, root, clientRules)
+	l := newFormLLM(`[{"title": "Importer", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "narrate"}]`, hideAcme)
+	l.narrated = "TITLE: Importer rows\n\n[0] User asked why the importer drops rows.\n[1] Agent raised the batch size; no change.\nAgent kept looking."
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Form != FormNarrate || len(pending[0].ShipIDs) != 3 {
+		t.Fatalf("want a 3-line narration: %+v", pending)
+	}
+	src := []*types.Fact{getFact(t, dbPath, string(ids[0])), getFact(t, dbPath, string(ids[1]))}
+	var prev time.Time
+	for i, wantSrc := range []struct {
+		speaker types.Source
+		record  int
+	}{{types.SourceUser, 0}, {types.SourceLLM, 1}, {types.SourceLLM, 1}} {
+		f := getFact(t, dbPath, pending[0].ShipIDs[i])
+		if f.Source != wantSrc.speaker || !types.IsNarrated(*f) || f.Project != "proj" {
+			t.Errorf("line %d: source %q narrated %v project %q", i, f.Source, types.IsNarrated(*f), f.Project)
+		}
+		if at := f.Timestamp; at.Before(src[wantSrc.record].Timestamp) || at.Sub(src[wantSrc.record].Timestamp) > time.Second || !at.After(prev) {
+			t.Errorf("line %d at %v: want its record's time (%v), in order", i, at, src[wantSrc.record].Timestamp)
+		}
+		prev = f.Timestamp
+	}
+	if f := getFact(t, dbPath, pending[0].ShipIDs[0]); f.Metadata["narration_title"] != "Importer rows" {
+		t.Errorf("first line's title = %q", f.Metadata["narration_title"])
 	}
 }

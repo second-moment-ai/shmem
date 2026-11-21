@@ -954,6 +954,31 @@ func (p Publisher) MintStandIn(src types.Fact, content string) (types.FactID, er
 	return s.ID, nil
 }
 
+// MintNarrated writes one line of a narrated record as a fact in the
+// place of src, the record it reports: speaker as narrated, time at
+// (src's, nudged to keep the lines in order), src's session, turn,
+// agent and project. It is marked narrated, so no surface takes it for
+// anyone's own words, and carries span, the facts the narration was
+// drafted from, as provenance (distilled_from). extra adds metadata.
+func (p Publisher) MintNarrated(src types.Fact, speaker types.Source, content string, at time.Time, span []string, extra map[string]string) (types.FactID, error) {
+	s := p.standIn(src, content, "narration")
+	for k, v := range extra {
+		s.Metadata[k] = v
+	}
+	s.Source = speaker
+	if !at.IsZero() {
+		s.Timestamp = at
+	}
+	s.Metadata[types.MetaNarrated] = "true"
+	s.Metadata["distilled_from"] = strings.Join(span, ",")
+	s.OwnerUser = p.Account
+	s.Project = src.Project
+	if err := p.insertLocal(s); err != nil {
+		return "", err
+	}
+	return s.ID, nil
+}
+
 // checkRedactedConflict rejects re-sharing a source fact whose cleaned
 // stand-in is already actively shared to the target. Redacted shares
 // mint a fresh id per share, so the source id never gains a membership —

@@ -255,3 +255,42 @@ func TestRedactRecords(t *testing.T) {
 		}
 	}
 }
+
+// Each narrated line cites the record it reports; a missing or
+// out-of-range citation takes the line before's, and the label sets
+// the speaker.
+func TestDistillLines(t *testing.T) {
+	facts := sessionFacts()
+	l := newFake("TITLE: Importer switched to streaming\n\n" +
+		"[0] User asked why the importer drops rows.\n" +
+		"[1] Agent tried raising the batch size; no change.\n" +
+		"Agent checked the logs too.\n" +
+		"[9] User decided to switch to streaming.")
+	title, lines, err := DistillLines(l, facts, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Line{
+		{0, types.SourceUser, "User asked why the importer drops rows."},
+		{1, types.SourceLLM, "Agent tried raising the batch size; no change."},
+		{1, types.SourceLLM, "Agent checked the logs too."},
+		{1, types.SourceUser, "User decided to switch to streaming."},
+	}
+	if title != "Importer switched to streaming" || len(lines) != len(want) {
+		t.Fatalf("title %q, %d lines: %+v", title, len(lines), lines)
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Errorf("line %d = %+v, want %+v", i, lines[i], want[i])
+		}
+	}
+	if p := (*l.prompts)[0]; !strings.Contains(p, "[2] [") || !strings.Contains(p, "number of the record it reports") {
+		t.Errorf("prompt lacks numbered records or the citation rule: %q", p)
+	}
+
+	// Distill renders the same lines as one text, without citations.
+	_, body, err := Distill(newFake("TITLE: T\n\n[0] User asked.\n[1] Agent answered."), facts, "", nil)
+	if err != nil || body != "User asked.\nAgent answered." {
+		t.Errorf("Distill body = %q, %v", body, err)
+	}
+}

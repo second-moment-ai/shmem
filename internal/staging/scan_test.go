@@ -120,15 +120,15 @@ func TestScanDistillsWhenAsked(t *testing.T) {
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	if len(pending) != 1 || pending[0].DistilledID == "" {
-		t.Fatalf("nomination must carry the distilled fact: %+v", pending)
+	if len(pending) != 1 || !pending[0].Narrated() || len(pending[0].ShipIDs) == 0 {
+		t.Fatalf("nomination must carry its narrated lines: %+v", pending)
 	}
-	// The distilled fact exists locally with provenance.
+	// Each line exists locally, marked narrated, with provenance.
 	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
-	f, gerr := memDB.Get(types.FactID(pending[0].DistilledID))
+	f, gerr := memDB.Get(types.FactID(pending[0].ShipIDs[0]))
 	memDB.Close()
-	if gerr != nil || f == nil || f.Metadata["distilled_from"] == "" {
-		t.Fatalf("distilled fact missing provenance: %+v %v", f, gerr)
+	if gerr != nil || f == nil || f.Metadata["distilled_from"] == "" || !types.IsNarrated(*f) {
+		t.Fatalf("narrated line missing its mark or provenance: %+v %v", f, gerr)
 	}
 }
 
@@ -459,10 +459,10 @@ func TestScanDistilledItemTakesTheDistilledTitle(t *testing.T) {
 		t.Fatalf("notice title = %+v, want the distilled title %q", delta.Drafts, l.distilledTitle)
 	}
 	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
-	f, _ := memDB.Get(types.FactID(delta.Drafts[0].DistilledID))
+	f, _ := memDB.Get(types.FactID(delta.Drafts[0].ShipIDs[0]))
 	memDB.Close()
-	if f == nil || !strings.HasPrefix(f.Content, "# "+l.distilledTitle+"\n") {
-		t.Fatalf("shipped fact heading doesn't match the item title: %+v", f)
+	if f == nil || f.Metadata["narration_title"] != l.distilledTitle {
+		t.Fatalf("the shipped narration's title doesn't match the item title: %+v", f)
 	}
 
 	// A merge re-distills over the widened span; the item takes the new

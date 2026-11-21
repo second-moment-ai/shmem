@@ -43,6 +43,13 @@ var structuralMeta = map[string]bool{
 	"via":          true, // replica-arrival marker (sweep/pull/wire); local trust state
 	"author_stamp": true, // device-qualified author (alice@laptop); caller_user's twin
 
+	// Share pipeline bookkeeping. A narrated line says so in its own
+	// label (see the session formatter), and its provenance would repeat
+	// the whole span's fact ids on every line.
+	types.MetaNarrated: true,
+	"redacted_by":      true,
+	"distilled_from":   true,
+
 	// Capture provenance. It reaches the model only as an own fact's
 	// stamp line (see stampLine), never as attribution: as attribution it
 	// would also flip the context to "Records from" framing, and a
@@ -530,8 +537,16 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 				// A person's own words carry their name, not just the group
 				// header: in a long session the header is far from the line,
 				// and a quote read alone is otherwise credited to the asker.
-				if labels != nil && fact.Source == types.SourceUser {
+				// A narrated line is shmem's paraphrase of what happened, so
+				// it says so: still the speaker's turn, not their words.
+				narrated := types.IsNarrated(fact)
+				switch {
+				case labels != nil && fact.Source == types.SourceUser && narrated:
+					content = labels.name(sess.person) + " [narrated]: " + content
+				case labels != nil && fact.Source == types.SourceUser:
 					content = labels.name(sess.person) + ": " + content
+				case narrated:
+					content = "[narrated] " + content
 				}
 				head := "[" + ts + "]"
 				if numbered {

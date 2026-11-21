@@ -78,7 +78,7 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 		Rule:        it.Rule,
 		Target:      it.Target,
 		Status:      it.Status,
-		Distilled:   it.DistilledID != "",
+		Distilled:   it.Narrated(),
 		SourceCount: len(it.SourceIDs),
 		Facts:       facts,
 		Dropped:     dropped,

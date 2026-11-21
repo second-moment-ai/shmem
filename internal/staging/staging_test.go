@@ -241,7 +241,7 @@ func TestStagingShipIDs(t *testing.T) {
 	if err != nil || !slices.Equal(it.ShipIDs, []string{"a", "b2"}) || !slices.Equal(it.Shipping(), it.ShipIDs) {
 		t.Fatalf("ship ids = %v (%v), want [a b2]", it.ShipIDs, err)
 	}
-	if err := d.UpdateSpanDistilled("n-1", []string{"a", "b"}, "d", nil, "t"); err != nil {
+	if err := d.UpdateSpanDistilled("n-1", []string{"a", "b"}, "d", nil, "", "t"); err != nil {
 		t.Fatal(err)
 	}
 	if it, _ := d.Get("n-1"); it.ShipIDs != nil || !slices.Equal(it.Shipping(), []string{"d"}) {

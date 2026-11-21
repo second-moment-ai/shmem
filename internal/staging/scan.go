@@ -2,6 +2,7 @@ package staging
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -297,9 +298,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 				// to leave out.
 				nom.Form = FormNarrate
 			default:
-				if mintID, title, merr := mintCopy(pub, l, nom, cfg, target, c); merr == nil {
+				if m, merr := mintCopy(pub, l, nom, cfg, target, c); merr == nil {
 					nom.Form = FormRedact
-					it.DistilledID, it.Title = mintID, title
+					it.ShipIDs, it.Form, it.Title = m.ShipIDs, m.Form, m.Title
 				} else {
 					nom.Form = FormNarrate
 				}
@@ -312,7 +313,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		if nom.Form == FormRaw && spanChars(pub, dbPath, nom.SourceIDs) > maxRawChars {
 			nom.Form = FormRedact
 		}
-		if nom.Form != FormRaw && it.DistilledID == "" {
+		if nom.Form != FormRaw && !it.Minted() {
 			mintTarget := target
 			if mintTarget == "" {
 				mintTarget = cfg.DefaultTarget()
@@ -322,8 +323,8 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 				continue
 			}
 			nom.Form = m.Form
-			it.DistilledID, it.ShipIDs = m.DistilledID, m.ShipIDs
-			// A narrated item is named for what ships: the minted fact's
+			it.ShipIDs, it.Form = m.ShipIDs, m.Form
+			// A narrated item is named for what ships: the narration's
 			// own title, not the scan's summary of the span, which a
 			// separate model call wrote and which can say something
 			// different.
@@ -341,18 +342,18 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			// never-rules first. A flagged draft gets one redraft; one
 			// still flagged is held for review with the reason.
 			checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
-			if checked.DistilledID != it.DistilledID {
+			if !slices.Equal(checked.Shipping(), it.Shipping()) {
 				// Point the item at the redraft before dropping the
 				// rejected draft; if that fails, drop the redraft and
 				// keep what the item points at.
-				if err := ib.UpdateSpanDistilled(it.ID, it.SourceIDs, checked.DistilledID, checked.ShipIDs, checked.Title); err == nil {
+				if err := ib.UpdateSpanDistilled(it.ID, it.SourceIDs, checked.DistilledID, checked.ShipIDs, checked.Form, checked.Title); err == nil {
 					it = checked
 					pending[len(pending)-1] = it
 					if len(rejected) > 0 {
 						_, _ = pub.Delete(rejected)
 					}
 				} else {
-					_, _ = pub.Delete([]string{checked.DistilledID})
+					_, _ = pub.Delete(standIns(checked))
 					held = "auto-share held: " + err.Error()
 				}
 			}
@@ -360,7 +361,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 				ib.SetNote(it.ID, held)
 				res.Blocked = append(res.Blocked, it.ID)
 				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-					Facts: len(it.SourceIDs), Distilled: it.DistilledID != "", Target: target})
+					Facts: len(it.SourceIDs), Distilled: it.Narrated(), Target: target})
 				continue
 			}
 			var status string
@@ -374,7 +375,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue // auto-shared items report under shared:, not nominated:
 		}
 		res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-			Facts: len(it.SourceIDs), Distilled: it.DistilledID != "", Target: target})
+			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Target: target})
 	}
 
 	advance()
@@ -516,12 +517,12 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// The merged span ships under the pending item's rule.
 		pub := pub
 		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
-		mintedItem := it.DistilledID != "" || len(it.ShipIDs) > 0
+		mintedItem := it.Minted()
 		if len(merged) == len(it.SourceIDs) && (mintedItem || nom.Form == FormRaw) {
 			// Fully contained: nothing new to persist. (A raw item that
 			// a redact or narrate nomination falls inside is minted
 			// below, so it doesn't ship raw.)
-			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.DistilledID != "", Target: it.Target}, nil
+			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Target: it.Target}, nil
 		}
 
 		// Mint over the widened span BEFORE persisting anything: a
@@ -529,7 +530,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// would report the full count but still ship the stale, narrower
 		// fact. Mint first; commit the span and the new minted id
 		// atomically only on success.
-		newDistilledID, newShip, newTitle := it.DistilledID, it.ShipIDs, it.Title
+		newDistilledID, newShip, newForm, newTitle := it.DistilledID, it.ShipIDs, it.Form, it.Title
 		if mintedItem || nom.Form != FormRaw || spanChars(pub, dbPath, merged) > maxRawChars {
 			mintTarget := it.Target
 			if mintTarget == "" {
@@ -554,11 +555,11 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 				// Leave the item untouched and skip; a later scan retries.
 				return nil, derr
 			}
-			newDistilledID, newShip, newTitle = m.DistilledID, m.ShipIDs, m.Title
+			newDistilledID, newShip, newForm, newTitle = "", m.ShipIDs, m.Form, m.Title
 		}
 
 		stale := standIns(*it)
-		if err := ib.UpdateSpanDistilled(it.ID, merged, newDistilledID, newShip, newTitle); err != nil {
+		if err := ib.UpdateSpanDistilled(it.ID, merged, newDistilledID, newShip, newForm, newTitle); err != nil {
 			return nil, err
 		}
 		// What the item shipped before is replaced: drop its old
@@ -575,31 +576,30 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		}
 		it.SourceIDs = merged // keep the caller's snapshot current
 		it.DistilledID = newDistilledID
-		it.ShipIDs = newShip
+		it.ShipIDs, it.Form = newShip, newForm
 		it.Title = newTitle
-		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: newDistilledID != "", Target: it.Target}, nil
+		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Target: it.Target}, nil
 	}
 	return nil, nil
 }
 
 // minted is what mintShareable made for a nomination to ship: a
-// redacted span (ShipIDs) or a narrated record (DistilledID).
+// redacted or narrated span.
 type minted struct {
-	DistilledID string
-	ShipIDs     []string
-	Title       string
-	Form        string
+	ShipIDs []string
+	Title   string
+	Form    string
 }
 
-// mintShareable mints what a redact or narrate nomination ships.
-// FormRedact redacts the span record by record and ships it as a span:
-// each fact as itself, or a stand-in with its redacted text that keeps
-// who said it and when. It falls back to a narrated record (one new
-// fact, carrying the span as distilled_from provenance, owner-side)
-// when the redaction can't be verified or, for a span over
-// maxRawChars, can't trim it under the cap. The never-criteria
-// protecting the TARGET project (global + target-scoped) ride into both
-// as what must be left out.
+// mintShareable mints what a redact or narrate nomination ships, as a
+// span either way, so readers keep who said what and when. FormRedact
+// redacts the span record by record: each fact ships as itself, or as a
+// stand-in with its redacted text. A narration ships one fact per step,
+// each in the place of the record it reports and marked narrated (see
+// mintNarration). A redaction falls back to a narration when it can't
+// be verified or, for a span over maxRawChars, can't trim it under the
+// cap. The never-criteria protecting the TARGET project (global +
+// target-scoped) ride into both as what must be left out.
 func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string, nom Nomination, cfg RulesConfig, target, form string) (minted, error) {
 	facts, err := loadFacts(dbPath, ids)
 	if err != nil {
@@ -610,7 +610,6 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 	}
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	omissions := append(neverOmissions(cfg, target), nom.omit...)
-	meta := map[string]string{"distilled_from": strings.Join(ids, ",")}
 
 	if form == FormRedact {
 		records := make([]string, len(facts))
@@ -627,12 +626,58 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 		}
 	}
 
-	title, body, err := distill.Distill(l, facts, nom.Summary, omissions)
+	title, lines, err := distill.DistillLines(l, facts, nom.Summary, omissions)
 	if err != nil {
 		return minted{}, err
 	}
-	id, err := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
-	return minted{DistilledID: string(id), Title: title, Form: FormNarrate}, err
+	ship, err := mintNarration(pub, facts, title, lines, ids)
+	if err != nil {
+		return minted{}, err
+	}
+	return minted{ShipIDs: ship, Title: title, Form: FormNarrate}, nil
+}
+
+// mintNarration ships a narration as a span: each line a fact in the
+// place of the record it reports (facts, in order, are what it was
+// drafted from), under the line's speaker, at the record's time,
+// nudged forward where needed so the lines keep their order, marked
+// narrated (see Publisher.MintNarrated). The first line carries the
+// narration's title (narration_title), the headline a reader sees for
+// the whole record. On a failure the lines already minted are deleted.
+func mintNarration(pub sharing.Publisher, facts []types.Fact, title string, lines []distill.Line, span []string) ([]string, error) {
+	var ship []string
+	var prev time.Time
+	for i, ln := range lines {
+		var extra map[string]string
+		if i == 0 && title != "" {
+			extra = map[string]string{"narration_title": title}
+		}
+		src := facts[ln.Record]
+		at := src.Timestamp
+		if !prev.IsZero() && !at.After(prev) {
+			at = prev.Add(time.Millisecond)
+		}
+		prev = at
+		id, err := pub.MintNarrated(src, ln.Speaker, ln.Text, at, span, extra)
+		if err != nil {
+			if len(ship) > 0 {
+				_, _ = pub.Delete(ship)
+			}
+			return nil, err
+		}
+		ship = append(ship, string(id))
+	}
+	return ship, nil
+}
+
+// narrationText is a narrated span's lines as one text, for the share
+// check and the empty-draft test.
+func narrationText(facts []types.Fact) string {
+	lines := make([]string, len(facts))
+	for i, f := range facts {
+		lines[i] = f.Content
+	}
+	return strings.Join(lines, "\n")
 }
 
 // mintStandIns is what a redacted span ships: each fact whose record

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -164,32 +165,42 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	if err != nil || len(facts) == 0 {
 		return it, nil, "auto-share held: could not load the facts to check"
 	}
+
+	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	rules := cfg.aimedRulesFor(it.Project)
 	never := expandedNever(cfg, target)
 
-	title, body, drafted := it.Title, "", it.DistilledID != ""
+	// A narration is a drafter's words, read as a draft against the raw
+	// facts, and must say something. A redacted span is the author's own
+	// text with placeholders, read as shipped like a raw one.
+	title, body, written := it.Title, "", it.Narrated()
 	var sig Signals
-	if drafted {
-		minted, err := loadFacts(dbPath, []string{it.DistilledID})
-		if err != nil || len(minted) == 0 {
+	switch {
+	case written:
+		ids := it.ShipIDs
+		if it.DistilledID != "" {
+			ids = []string{it.DistilledID}
+		}
+		drafted, err := loadFacts(dbPath, ids)
+		if err != nil || len(drafted) == 0 {
 			return it, nil, "auto-share held: could not load the draft to check"
 		}
-		title, body = splitMinted(minted[0].Content, it.Title)
+		if it.DistilledID != "" {
+			title, body = splitMinted(drafted[0].Content, it.Title)
+		} else {
+			sort.SliceStable(drafted, func(i, j int) bool { return drafted[i].Timestamp.Before(drafted[j].Timestamp) })
+			body = narrationText(drafted)
+		}
 		sig = CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
-	} else if len(it.ShipIDs) > 0 {
-		// A redacted span is shipped fact by fact, so it is read as
-		// shipped, like a raw one.
+	case len(it.ShipIDs) > 0:
 		shipped, err := loadFacts(dbPath, it.ShipIDs)
 		if err != nil || len(shipped) == 0 {
 			return it, nil, "auto-share held: could not load the redacted span to check"
 		}
 		sig = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
-	} else {
+	default:
 		sig = CheckRaw(l, shipView(pub, facts), it.Rule, target, rules, never)
 	}
-	// A redaction is the author's own text with placeholders, not a
-	// drafter's words, so the refusal test doesn't apply to it.
-	written := drafted && nom.Form != FormRedact
 	if sig.Clean() && !(written && emptyDraft(title, body)) {
 		return it, nil, ""
 	}
@@ -204,14 +215,18 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		omissions = append(omissions, "A reviewer flagged the previous draft for breaking "+
 			strings.Join(sig.Leaks, ", ")+": "+sig.Reason+" Leave all of that out, including from the title.")
 	}
-	nt, nb, err := distill.Distill(l, facts, nom.Summary, omissions)
+	nt, lines, err := distill.DistillLines(l, facts, nom.Summary, omissions)
 	if err != nil {
 		return it, nil, "auto-share held: redraft failed: " + err.Error()
 	}
+	texts := make([]string, len(lines))
+	for i, ln := range lines {
+		texts[i] = ln.Text
+	}
+	nb := strings.Join(texts, "\n")
 	second := CheckDraft(l, facts, nt, nb, it.Rule, target, rules, never)
 
-	meta := map[string]string{"distilled_from": strings.Join(it.SourceIDs, ",")}
-	minted, err := pub.MintFact("# "+nt+"\n\n"+nb, it.Project, meta)
+	ship, err := mintNarration(pub, facts, nt, lines, it.SourceIDs)
 	if err != nil {
 		return it, nil, "auto-share held: " + err.Error()
 	}
@@ -220,7 +235,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	} else {
 		rejected = standIns(it)
 	}
-	it.DistilledID, it.ShipIDs, it.Title = string(minted), nil, nt
+	it.DistilledID, it.ShipIDs, it.Form, it.Title = "", ship, FormNarrate, nt
 
 	if second.Clean() && !emptyDraft(nt, nb) {
 		return it, rejected, ""

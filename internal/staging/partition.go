@@ -17,6 +17,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 const (
@@ -277,6 +278,12 @@ type targetCopy struct {
 	kept     int    // characters of the span's own text kept
 	omitted  bool   // some segment belongs only to other targets
 	neverHit bool   // a kept segment breaks one of the target's never rules
+	// records is the copy fact by fact, with omittedMark where segments
+	// were left out (just omittedMark for a fact that was all another
+	// target's); sources is each fact's text as partitioned, and facts
+	// the facts themselves, in order.
+	records, sources []string
+	facts            []types.Fact
 }
 
 // copyFor builds the copy of src for the sibling whose rule is own:
@@ -324,6 +331,60 @@ func copyFor(src string, segs []segment, labels [][]string, own string, siblings
 	return c
 }
 
+// recordsFor splits a copy of src, as copyFor builds it, back into its
+// facts: parts[i] starts at starts[i] in src. Each record keeps its own
+// segments, with omittedMark for a run of them left out; a run never
+// crosses into the next fact, and a fact left out entirely is just
+// omittedMark.
+func recordsFor(src string, starts []int, segs []segment, labels [][]string, own string, siblings map[string]bool) []string {
+	records := make([]strings.Builder, len(starts))
+	part := func(pos int) int {
+		k := 0
+		for k+1 < len(starts) && starts[k+1] <= pos {
+			k++
+		}
+		return k
+	}
+	inGap, prev, cur := false, 0, -1
+	for i, s := range segs {
+		k := part(s.start)
+		if k != cur {
+			cur, prev, inGap = k, starts[k], false
+		}
+		mine, ruled := false, false
+		for _, l := range labels[i] {
+			switch {
+			case l == own:
+				mine = true
+			case siblings[l]:
+				ruled = true
+			}
+		}
+		gap := src[prev:s.start]
+		prev = s.end
+		if !mine && ruled {
+			if !inGap {
+				if nl := strings.LastIndexByte(gap, '\n'); nl >= 0 {
+					gap = gap[:nl+1]
+				}
+				records[k].WriteString(gap + omittedMark)
+				inGap = true
+			}
+			continue
+		}
+		inGap = false
+		records[k].WriteString(gap + src[s.start:s.end])
+	}
+	out := make([]string, len(records))
+	for i := range records {
+		out[i] = strings.TrimSpace(records[i].String())
+		if out[i] == "" {
+			out[i] = omittedMark
+		}
+	}
+	return out
+}
+
 // partitionSiblings partitions the span a group of sibling nominations
 // share and returns each one's copy, by target. ok is false when the
 // partition failed; the siblings then take their own paths.
@@ -333,10 +394,21 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 		return nil, false
 	}
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
+	// Tool calls lose their output here when every sibling's rule
+	// collapses it, as each copy would at share time anyway.
+	collapse := sharing.Publisher{CollapseTools: true}
+	for _, nom := range group {
+		collapse.CollapseTools = collapse.CollapseTools && cfg.CollapseTools(nom.Rule, nom.Project)
+	}
 	var parts []string
+	var starts []int
+	at := 0
 	for _, f := range facts {
 		// Blank lines around a fact go; a first line's indentation stays.
-		parts = append(parts, strings.TrimRight(strings.TrimLeft(f.Content, "\r\n"), " \t\r\n"))
+		p := strings.TrimRight(strings.TrimLeft(collapse.ShipContent(f), "\r\n"), " \t\r\n")
+		parts = append(parts, p)
+		starts = append(starts, at)
+		at += len(p) + len("\n\n")
 	}
 	src := strings.Join(parts, "\n\n")
 	segs := splitSegments(src)
@@ -379,7 +451,10 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 				protects[n.rule.Title] = true
 			}
 		}
-		out[targets[i]] = copyFor(src, segs, labels, nom.Rule, siblings, protects)
+		c := copyFor(src, segs, labels, nom.Rule, siblings, protects)
+		c.records = recordsFor(src, starts, segs, labels, nom.Rule, siblings)
+		c.sources, c.facts = parts, facts
+		out[targets[i]] = c
 	}
 	return out, true
 }
@@ -411,31 +486,37 @@ func siblingOmissions(cfg RulesConfig, own string, group []Nomination) []string 
 	return out
 }
 
-// mintCopy mints a target's copy of a partitioned span as one new fact.
-// A copy whose kept segments break the target's never rules, that the
-// evaluator named parts of to hide, or that is over the raw cap goes
-// through word-level redaction first; if that fails, the copy can't
-// ship as text, and the caller narrates instead.
-func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig, target string, c targetCopy) (id, title string, err error) {
-	text := "# " + nom.Title + "\n\n" + c.text
-	if c.neverHit || len(nom.Redact) > 0 || len(text) > maxRawChars {
-		hide := append(append([]string{}, nom.Redact...), neverOmissions(cfg, target)...)
-		redacted, rerr := distill.Redact(l, text, hide, maxRawChars)
-		if rerr != nil {
-			return "", "", rerr
-		}
-		if !strings.HasPrefix(redacted, "# ") {
-			// The heading was redacted away; the scan's title could
-			// restore what it hid.
-			return "", "", fmt.Errorf("redaction lost the heading")
-		}
-		text = redacted
+// mintCopy mints a target's copy of a partitioned span as a redacted
+// span, fact by fact, like a redaction (see mintShareable): a fact the
+// copy keeps whole ships as itself, the others as stand-ins holding
+// their part of the copy, with [omitted] where the other targets' parts
+// were (and alone, for a fact that was all theirs). A copy whose kept
+// segments break the target's never rules, that the evaluator named
+// parts of to hide, or that is over the raw cap goes through word-level
+// redaction first; if that fails, the copy can't ship as text, and the
+// caller narrates instead.
+func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig, target string, c targetCopy) (minted, error) {
+	records := append([]string{}, c.records...)
+	total := 0
+	for _, r := range records {
+		total += len(r)
 	}
-	text = strings.ReplaceAll(text, omittedMark, distill.Omitted)
-	title, body := splitMinted(text, nom.Title)
-	meta := map[string]string{"distilled_from": strings.Join(nom.SourceIDs, ",")}
-	minted, err := pub.MintFact("# "+title+"\n\n"+body, nom.Project, meta)
-	return string(minted), title, err
+	if c.neverHit || len(nom.Redact) > 0 || total > maxRawChars {
+		hide := append(append([]string{}, nom.Redact...), neverOmissions(cfg, target)...)
+		redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars)
+		if rerr != nil {
+			return minted{}, rerr
+		}
+		records = redacted
+	}
+	for i := range records {
+		records[i] = strings.ReplaceAll(records[i], omittedMark, distill.Omitted)
+	}
+	ship, err := mintStandIns(pub, c.facts, c.sources, records)
+	if err != nil {
+		return minted{}, err
+	}
+	return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
 }
 
 // siblingGroups finds the nominations that share a span but aim at

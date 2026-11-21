@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -143,15 +144,15 @@ func TestScanSiblingsGetTheirOwnParts(t *testing.T) {
 	}
 	items := stagedByTarget(t, root)
 	billing, eng := items["billing-team"], items["eng-team"]
-	if billing.DistilledID == "" {
-		t.Fatalf("billing should get a minted copy: %+v", items)
+	if billing.Form != FormRedact {
+		t.Fatalf("billing should get a redacted copy: %+v", items)
 	}
-	want := "# Northwind annual plan\n\nMoved Northwind to the annual plan at $24k/yr; the first invoice goes out Friday. [omitted] Thanks all!"
-	if c := getFact(t, dbPath, billing.DistilledID).Content; c != want {
+	want := "Moved Northwind to the annual plan at $24k/yr; the first invoice goes out Friday. [omitted] Thanks all!"
+	if c := shipped(t, dbPath, billing); len(c) != 1 || c[0] != want {
 		t.Errorf("billing copy = %q\nwant %q", c, want)
 	}
 	// Every sentence belongs to eng: it ships the span itself.
-	if eng.DistilledID != "" || len(eng.SourceIDs) != 1 {
+	if eng.Minted() || len(eng.SourceIDs) != 1 {
 		t.Errorf("eng should ship the raw span: %+v", eng)
 	}
 	p := (*l.prompts)[1]
@@ -176,8 +177,8 @@ func TestScanSiblingCopyRedactsNeverContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	eng := stagedByTarget(t, root)["eng-team"]
-	c := getFact(t, dbPath, eng.DistilledID).Content
-	want := "# Northwind Postgres\n\n[omitted] Once that payment clears, we provision their dedicated Postgres instance in us-east-2. [person] will make the Terraform change. Thanks all!"
+	c := strings.Join(shipped(t, dbPath, eng), "\n\n")
+	want := "[omitted] Once that payment clears, we provision their dedicated Postgres instance in us-east-2. [person] will make the Terraform change. Thanks all!"
 	if c != want {
 		t.Errorf("eng copy = %q\nwant %q", c, want)
 	}
@@ -223,7 +224,7 @@ func TestScanSiblingPartitionFailureFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := stagedByTarget(t, root)
-	if len(items) != 2 || items["billing-team"].DistilledID != "" || items["eng-team"].DistilledID != "" {
+	if len(items) != 2 || items["billing-team"].Minted() || items["eng-team"].Minted() {
 		t.Errorf("want both raw after a failed partition: %+v", items)
 	}
 	if calls := l.called(); len(calls) != 1 {
@@ -278,11 +279,11 @@ func TestScanSiblingRedactionFloorIsAgainstTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	billing := stagedByTarget(t, root)["billing-team"]
-	if billing.DistilledID == "" || billing.Title == "Narrated account" {
+	if billing.Form != FormRedact {
 		t.Fatalf("billing's redacted copy should ship, not a narration: %+v", billing)
 	}
-	want := "# Northwind annual plan\n\nNorthwind moves to the annual plan at $24k/yr, said [person]. [omitted]"
-	if c := getFact(t, dbPath, billing.DistilledID).Content; c != want {
+	want := "Northwind moves to the annual plan at $24k/yr, said [person]. [omitted]"
+	if c := strings.Join(shipped(t, dbPath, billing), "\n\n"); c != want {
 		t.Errorf("billing copy = %q\nwant %q", c, want)
 	}
 }
@@ -364,11 +365,34 @@ func TestScanSiblingCopyCoversPartlySharedSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 	billing := stagedByTarget(t, root)["billing-team"]
-	if billing.DistilledID == "" || len(billing.SourceIDs) != 2 {
+	if billing.Form != FormRedact || len(billing.SourceIDs) != 2 {
 		t.Fatalf("billing should get a copy over the whole span: %+v", billing)
 	}
-	want := "# Northwind annual plan\n\nNorthwind moved to the annual plan at $24k/yr.\n\n" + omittedMark + " The first invoice goes out Friday."
-	if c := getFact(t, dbPath, billing.DistilledID).Content; c != strings.ReplaceAll(want, omittedMark, "[omitted]") {
+	// The first fact is billing's whole and ships as itself; the second
+	// ships as a stand-in with eng's part omitted.
+	if billing.ShipIDs[0] != string(ids[0]) {
+		t.Errorf("billing's own fact should ship as itself: %v", billing.ShipIDs)
+	}
+	if c := shipped(t, dbPath, billing); len(c) != 2 || c[1] != "[omitted] The first invoice goes out Friday." {
 		t.Errorf("billing copy = %q", c)
+	}
+}
+
+// A target's copy splits back into its facts: a run left out never
+// crosses into the next fact, and a fact that is all another target's
+// is just the mark, keeping its place.
+func TestRecordsFor(t *testing.T) {
+	parts := []string{"Billing one. Shared.", "Eng only. Eng too.", "Thanks all."}
+	src := strings.Join(parts, "\n\n")
+	starts := []int{0, len(parts[0]) + 2, len(parts[0]) + len(parts[1]) + 4}
+	segs := splitSegments(src)
+	labels := [][]string{{"billing"}, nil, {"eng"}, {"eng"}, nil}
+	if len(segs) != len(labels) {
+		t.Fatalf("test setup: %d segments", len(segs))
+	}
+	got := recordsFor(src, starts, segs, labels, "billing", map[string]bool{"billing": true, "eng": true})
+	want := []string{"Billing one. Shared.", omittedMark, "Thanks all."}
+	if !slices.Equal(got, want) {
+		t.Errorf("records = %q, want %q", got, want)
 	}
 }

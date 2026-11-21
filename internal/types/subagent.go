@@ -30,3 +30,10 @@ func Speaker(f Fact) Source {
 	}
 	return f.Source
 }
+
+// MetaNarrated marks a fact that paraphrases what happened (a line of a
+// narrated record shmem drafted), as opposed to anyone's own words.
+const MetaNarrated = "narrated"
+
+// IsNarrated reports whether f is marked MetaNarrated.
+func IsNarrated(f Fact) bool { return f.Metadata[MetaNarrated] == "true" }

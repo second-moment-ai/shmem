@@ -97,8 +97,8 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		for _, it := range sum.Nominations {
 			label := "span"
 			switch {
-			case it.DistilledID != "":
-				label = "distilled"
+			case it.Narrated():
+				label = "narrated"
 			case len(it.ShipIDs) > 0:
 				label = "redacted"
 			}

@@ -51,11 +51,16 @@ that works:
    short parts swapped for placeholders and whole sentences or lines
    left out, keeping at least 30% of the text (or 2,000 characters);
    otherwise it falls back to a narrated record.
-3. **Narrated**: when too little would be left, one new fact recording
-   what happened as one line per step in reported speech, labeled
-   `User` or `Agent` (`User asked…`, `Agent ran…`, `User decided…`),
-   with the protected content left out. Tool calls appear only as the
-   action in an Agent step; routine reads and listings are left out.
+3. **Narrated**: when too little would be left, a record of what
+   happened in reported speech, one line per step, labeled `User` or
+   `Agent` (`User asked…`, `Agent ran…`, `User decided…`), with the
+   protected content left out. Tool calls appear only as the action in
+   an Agent step; routine reads and listings are left out. Each line
+   ships as its own fact in the place of the step it reports: under
+   its speaker, at that step's time, in its session. Every line is
+   marked `narrated`, so readers know it paraphrases rather than quotes,
+   and `ask` shows it as such (`Dan [narrated]: User asked…`). The first
+   line carries the record's title as `narration_title`.
 
 A moment that matches rules aimed at different targets is nominated
 once per target, and each target gets the parts its rule covers. One
@@ -63,10 +68,11 @@ model call labels every sentence of the span with the rules it
 belongs to (a sentence both audiences need, such as a shared cause,
 belongs to both; thanks and scheduling belong to neither and go to
 everyone) and with the `never` rules it breaks, including each
-target's own. Each target's copy is then built from those labels:
-sentences that only concern another target become `[omitted]`, and a
-kept sentence that breaks one of the target's `never` rules gets the
-word-level redaction above. A target whose copy keeps almost nothing,
+target's own. Each target's copy is then built from those labels, fact
+by fact like a redaction: sentences that only concern another target
+become `[omitted]` (a fact that is all another target's ships as just
+`[omitted]`), and a kept sentence that breaks one of the target's
+`never` rules gets the word-level redaction above. A target whose copy keeps almost nothing,
 or whose redaction fails, gets a narrated record that leaves the
 other target's part out. If nothing needs leaving out for a target, it
 gets the moment as it would alone.

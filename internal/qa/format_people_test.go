@@ -230,3 +230,30 @@ func TestFormatContextNamed_UsesDisplayNames(t *testing.T) {
 		}
 	}
 }
+
+// A narrated line is shmem's paraphrase, not anyone's words: it keeps
+// its speaker's name, marked [narrated], and its bookkeeping metadata
+// stays out of the context.
+func TestFormatContextFor_NarratedLines(t *testing.T) {
+	narrated := func(f types.Fact) types.Fact {
+		f.Metadata = map[string]string{types.MetaNarrated: "true", "distilled_from": "a,b,c", "redacted_by": "narration"}
+		return f
+	}
+	agent := narrated(types.Fact{Content: "Agent raised the batch size.", Source: types.SourceLLM, Timestamp: ts(t, "2026/09/01 14:01"), OwnerUser: "evan", CallerUser: "evan"})
+	facts := []types.Fact{
+		personFact(t, "2026/09/01 10:00", "dan@example.com", "dan@laptop", "shipping the wiki"),
+		narrated(personFact(t, "2026/09/01 14:00", "evan", "evan", "User asked why the importer drops rows.")),
+		agent,
+	}
+	got := FormatContextFor(facts, 0, []string{"dan@laptop", "dan@example.com"})
+	for _, want := range []string{"evan [narrated]: User asked why the importer drops rows.", "[narrated] Agent raised the batch size."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("context lacks %q:\n%s", want, got)
+		}
+	}
+	for _, leak := range []string{"distilled_from", "redacted_by", "narrated=true"} {
+		if strings.Contains(got, leak) {
+			t.Errorf("context carries %q:\n%s", leak, got)
+		}
+	}
+}
