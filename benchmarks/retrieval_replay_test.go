@@ -50,6 +50,8 @@ package benchmarks
 //	REPLAY_DROP_COMMON       fraction in (0, 1): drop keyword tokens matching
 //	                         more than this fraction of the store's facts.
 //	REPLAY_NO_USER_BOOST     1: no user boost on keyword hits.
+//	REPLAY_USER_BOOST        factor > 0 in place of the keyword index's
+//	                         user boost of 2 (qa.Experiment.UserBoost).
 //	REPLAY_REGEX_SET         reduced: the reduced question-reading pattern
 //	                         lists (classifier and temporal hint; the
 //	                         end-to-end arm regex-remove).
@@ -189,6 +191,7 @@ type replayArm struct {
 	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
+	UserBoost          float64 `json:"user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 	RegexSet           string  `json:"regex_set,omitempty"`
 	Classifier         string  `json:"classifier,omitempty"`
@@ -268,6 +271,13 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	e.DropTimeWords = flag("REPLAY_DROP_TIME_WORDS")
 	e.NoUserBoost = flag("REPLAY_NO_USER_BOOST")
 	arm.NoRecency, arm.CappedPath, arm.DropTimeWords, arm.NoUserBoost = e.NoRecency, e.CappedPath, e.DropTimeWords, e.NoUserBoost
+	if v := os.Getenv("REPLAY_USER_BOOST"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 {
+			t.Fatalf("REPLAY_USER_BOOST=%q: want a factor > 0", v)
+		}
+		e.UserBoost, arm.UserBoost, set = f, f, true
+	}
 	if v := os.Getenv("REPLAY_FUSION"); v != "" {
 		if v != "rrf" {
 			t.Fatalf("REPLAY_FUSION=%q: want rrf or unset", v)
