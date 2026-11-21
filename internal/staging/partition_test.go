@@ -349,9 +349,10 @@ func TestScanSiblingRedraftKeepsTheSplit(t *testing.T) {
 	}
 }
 
-// A target that already holds part of the span still gets its own copy
-// of the whole evaluated span, not the raw rest.
-func TestScanSiblingCopyCoversPartlySharedSpan(t *testing.T) {
+// A target that already holds part of the span gets a copy of the rest:
+// sharing refuses a fact the target holds, which a copy would ship
+// under its own id.
+func TestScanSiblingCopyLeavesOutWhatTheTargetHolds(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	ids := seedContents(t, dbPath, "proj", "Northwind moved to the annual plan at $24k/yr.", "We provision their Postgres instance next. The first invoice goes out Friday.")
 	writeRules(t, root, siblingRules)
@@ -366,16 +367,14 @@ func TestScanSiblingCopyCoversPartlySharedSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 	billing := stagedByTarget(t, root)["billing-team"]
-	if billing.Form != FormRedact || len(billing.SourceIDs) != 2 {
-		t.Fatalf("billing should get a copy over the whole span: %+v", billing)
+	if billing.Form != FormRedact || !slices.Equal(billing.SourceIDs, []string{string(ids[1])}) {
+		t.Fatalf("billing should get a copy of the fact it doesn't hold: %+v", billing)
 	}
-	// The first fact is billing's whole and ships as itself; the second
-	// ships as a stand-in with eng's part omitted.
-	if billing.ShipIDs[0] != string(ids[0]) {
-		t.Errorf("billing's own fact should ship as itself: %v", billing.ShipIDs)
-	}
-	if c := shipped(t, dbPath, billing); len(c) != 2 || c[1] != "[omitted] The first invoice goes out Friday." {
+	if c := shipped(t, dbPath, billing); len(c) != 1 || c[0] != "[omitted] The first invoice goes out Friday." {
 		t.Errorf("billing copy = %q", c)
+	}
+	if _, err := pub.Share(billing.Shipping(), "billing-team"); err != nil {
+		t.Errorf("sharing billing's copy: %v", err)
 	}
 }
 

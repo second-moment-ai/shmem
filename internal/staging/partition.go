@@ -385,6 +385,36 @@ func recordsFor(src string, starts []int, segs []segment, labels [][]string, own
 	return out
 }
 
+// unshared is c without the facts already shared to its target
+// (shared, see unshared): a copy ships each fact it keeps whole under
+// its own id, which sharing refuses for a fact the target holds. All of
+// c when every fact is.
+func (c targetCopy) unshared(shared map[string]string) targetCopy {
+	out := c
+	out.records, out.sources, out.facts = nil, nil, nil
+	for i, f := range c.facts {
+		if _, ok := shared[string(f.ID)]; ok {
+			continue
+		}
+		out.records = append(out.records, c.records[i])
+		out.sources = append(out.sources, c.sources[i])
+		out.facts = append(out.facts, f)
+	}
+	if len(out.facts) == 0 {
+		return c
+	}
+	return out
+}
+
+// ids is the copy's facts' ids, in order.
+func (c targetCopy) ids() []string {
+	out := make([]string, len(c.facts))
+	for i, f := range c.facts {
+		out[i] = string(f.ID)
+	}
+	return out
+}
+
 // partitionSiblings partitions the span a group of sibling nominations
 // share and returns each one's copy, by target. ok is false when the
 // partition failed; the siblings then take their own paths.

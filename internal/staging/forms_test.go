@@ -807,3 +807,40 @@ func TestGuardRecords(t *testing.T) {
 		t.Errorf("over the cap, a dropped report: err = %v, want ErrCannotRedact", err)
 	}
 }
+
+// A redacted span ships each fact it leaves as it was under its own id,
+// so a fact the target already holds is left out of it, as from a raw
+// span; otherwise sharing would refuse the whole span. A merge into a
+// redacted item does the same.
+func TestScanRedactedSpanLeavesOutWhatTheTargetHolds(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.", "Invoice sent.", "Paid in full.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan"}
+	if _, err := pub.Share([]string{string(ids[1]), string(ids[2])}, "team-notes"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Scan(root, dbPath, newFormLLM(redactNom, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || !slices.Equal(pending[0].SourceIDs, []string{string(ids[0])}) {
+		t.Fatalf("want the redaction over the fact the target doesn't hold: %+v", pending)
+	}
+	l := newFormLLM(`[{"title": "Paid", "summary": "s", "rule": "wins", "fact_indices": [0, 2, 3], "form": "raw"}]`, hideAcme)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ = Open(root)
+	pending, _ = ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || !slices.Equal(pending[0].SourceIDs, []string{string(ids[0]), string(ids[3])}) {
+		t.Fatalf("want the merged redaction over the facts the target doesn't hold: %+v", pending)
+	}
+	if _, err := pub.Share(pending[0].Shipping(), "team-notes"); err != nil {
+		t.Errorf("sharing the redacted span: %v", err)
+	}
+}

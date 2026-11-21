@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -273,7 +274,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// nomination overlapping the same item unions against the GROWN
 		// span, not a stale snapshot.
 		sibs := siblings.scope(cfg, span, target)
-		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, target, sibs, pending)
+		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, target, sibs, sharedSources, pending)
 		if err != nil {
 			// A persist or re-distill failure on an overlapping item:
 			// skip, don't fall through and create a duplicate nomination
@@ -287,14 +288,12 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		}
 
 		// A span partly shared to this target already: nominate only the
-		// rest. Sharing refuses a fact the target already holds, so the
-		// shared part would block the whole span. (A redacted or
-		// narrated nomination ships one new fact, so it keeps its whole
-		// span.)
-		if nom.Form == FormRaw && target != "" {
-			if rest := notIn(nom.SourceIDs, sharedSources[target]); len(rest) > 0 {
-				nom.SourceIDs = rest
-			}
+		// rest. Sharing refuses a fact the target already holds, and a
+		// raw or redacted span ships each fact it leaves as it was under
+		// its own id, so the shared part would block the whole span. (A
+		// narration ships new facts, so it keeps its whole span.)
+		if nom.Form != FormNarrate && target != "" {
+			nom.SourceIDs = unshared(nom.SourceIDs, sharedSources[target])
 		}
 
 		// Everything already shared to this target, nothing new →
@@ -311,8 +310,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// A moment nominated for several targets: this target gets the
 		// parts its rule covers.
 		if c, group, ok := siblings.copyFor(l, dbPath, cfg, span, target); ok && (c.omitted || c.neverHit) {
-			// A copy or narration covers the whole evaluated span, even
-			// where part of it already reached this target.
+			// A narration covers the whole evaluated span, even where
+			// part of it already reached this target; a copy leaves that
+			// part out, as a raw span would.
 			nom.SourceIDs, it.SourceIDs = evaluated, evaluated
 			if c.omitted {
 				// Also tells a later redraft by the share check.
@@ -324,9 +324,11 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 				// to leave out.
 				nom.Form = FormNarrate
 			default:
-				if m, merr := mintCopy(pub, l, nom, cfg, target, c); merr == nil {
+				cc := c.unshared(sharedSources[target])
+				if m, merr := mintCopy(pub, l, nom, cfg, target, cc); merr == nil {
 					nom.Form = FormRedact
-					it.ShipIDs, it.Form, it.Title = m.ShipIDs, m.Form, m.Title
+					nom.SourceIDs = cc.ids()
+					it.SourceIDs, it.ShipIDs, it.Form, it.Title = nom.SourceIDs, m.ShipIDs, m.Form, m.Title
 				} else {
 					nom.Form = FormNarrate
 				}
@@ -539,7 +541,11 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 // nomination's siblings (see Item.Siblings): with the item's own, the
 // union is partitioned among them again, and the item ships its
 // target's copy, as a fresh nomination with siblings would.
-func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, sibs []Sibling, pending []Item) (*NomInfo, error) {
+//
+// sharedSources is what each target already holds (see sharedState): a
+// raw or redacted union leaves out what the item's target does, since
+// it ships each fact it leaves as it was under its own id.
+func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, sibs []Sibling, sharedSources map[string]map[string]string, pending []Item) (*NomInfo, error) {
 	for idx := range pending {
 		it := &pending[idx]
 		if it.Status != StatusStaged || (target != "" && it.Target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
@@ -575,6 +581,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// what either side had to.
 		named := nom
 		named.Title, named.Redact, named.SourceIDs = it.Title, next.Hide, merged
+		var shared map[string]string
+		if t := cmp.Or(it.Target, target); t != "" {
+			shared = sharedSources[t]
+		}
 		c, group, split := splitMerged(l, dbPath, cfg, next)
 		switch {
 		case split:
@@ -586,8 +596,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			var m minted
 			copied := false
 			if form != FormNarrate && c.kept >= minCopyChars {
-				if cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, c); cerr == nil {
+				cc := c.unshared(shared)
+				if cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, cc); cerr == nil {
 					m, copied = cm, true
+					next.SourceIDs = cc.ids()
 				}
 			}
 			if !copied {
@@ -597,8 +609,14 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 				}
 			}
 			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
-		case form != FormRaw:
-			m, derr := mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, form)
+		case form == FormRaw:
+			next.SourceIDs = unshared(merged, shared)
+		default:
+			if form == FormRedact {
+				next.SourceIDs = unshared(merged, shared)
+				named.SourceIDs = next.SourceIDs
+			}
+			m, derr := mintShareable(pub, l, dbPath, named.SourceIDs, named, cfg, mintTarget, form)
 			if derr != nil {
 				// Leave the item untouched and skip; a later scan retries.
 				return nil, derr
@@ -918,6 +936,16 @@ func allIn(ids []string, sharedSources map[string]string) bool {
 		}
 	}
 	return len(ids) > 0
+}
+
+// unshared is ids without those already shared to a target (shared, a
+// target's entry in sharedSources), in order; all of ids when every one
+// is.
+func unshared(ids []string, shared map[string]string) []string {
+	if rest := notIn(ids, shared); len(rest) > 0 {
+		return rest
+	}
+	return ids
 }
 
 // notIn returns the ids not in sharedSources, in order.
