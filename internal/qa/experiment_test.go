@@ -309,6 +309,9 @@ func TestExperimentRecallFields(t *testing.T) {
 	if (&Experiment{NoUserBoost: true}).recall() == nil {
 		t.Fatal("recall() should carry NoUserBoost")
 	}
+	if rx := (&Experiment{UserBoost: 1.25}).recall(); rx == nil || rx.UserBoost != 1.25 {
+		t.Fatal("recall() should carry UserBoost")
+	}
 	if rx := (&Experiment{FusionWeights: db.FusionWeightsLists}).recall(); rx == nil || rx.FusionWeights != db.FusionWeightsLists {
 		t.Fatal("recall() should carry FusionWeights")
 	}

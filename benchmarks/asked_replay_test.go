@@ -56,6 +56,10 @@ package benchmarks
 //	                     by rank (qa.Experiment.FusionWeights); it applies
 //	                     to a broadened retry too. Records then carry
 //	                     fusion_weights.
+//	ASKED_USER_BOOST     A factor > 0 that replaces the keyword index's
+//	                     user boost of 2 (qa.Experiment.UserBoost; 1 turns
+//	                     it off); it applies to a broadened retry too.
+//	                     Records then carry user_boost.
 //	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
 //	                     Recall fuses keyword and embedding rankings (RRF).
 //	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
@@ -235,9 +239,10 @@ type askedOut struct {
 	Error       string  `json:"error,omitempty"`
 
 	// Settings that change retrieval (unset in production runs).
-	ScopeInIndex  bool   `json:"scope_in_index,omitempty"`
-	FusionWeights string `json:"fusion_weights,omitempty"`
-	EmbedModel    string `json:"embed_model,omitempty"`
+	ScopeInIndex  bool    `json:"scope_in_index,omitempty"`
+	FusionWeights string  `json:"fusion_weights,omitempty"`
+	UserBoost     float64 `json:"user_boost,omitempty"`
+	EmbedModel    string  `json:"embed_model,omitempty"`
 }
 
 type askedCandidate struct {
@@ -1164,6 +1169,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		t.Fatalf("ASKED_FUSION_WEIGHTS=%q: want lists, fused or unset", fusionWeights)
 	}
 	o.FusionWeights = fusionWeights
+	var userBoost float64
+	if v := os.Getenv("ASKED_USER_BOOST"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 {
+			t.Fatalf("ASKED_USER_BOOST=%q: want a factor > 0", v)
+		}
+		userBoost = f
+	}
+	o.UserBoost = userBoost
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
 		tr := &qa.AskTrace{TopK: 1 << 30}
 		var exp *qa.Experiment
@@ -1175,6 +1189,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				exp = &qa.Experiment{}
 			}
 			exp.FusionWeights = fusionWeights
+		}
+		if userBoost > 0 {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.UserBoost = userBoost
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.

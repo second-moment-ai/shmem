@@ -49,6 +49,12 @@ type RecallExperiment struct {
 	// effect under rank fusion.
 	NoUserBoost bool `json:"no_user_boost,omitempty"`
 
+	// UserBoost, when > 0, replaces the keyword index's user boost (2) with
+	// this factor; 1 is the same as NoUserBoost, which wins when both are
+	// set. Like NoUserBoost it changes keyword scores only, so it has no
+	// effect under rank fusion unless FusionWeights restores the boost.
+	UserBoost float64 `json:"user_boost,omitempty"`
+
 	// Fusion, when "rrf", fuses the index rankings by reciprocal rank (the
 	// fusion Recall uses when the embedding index contributed) even when
 	// no embedding ranking is present. "" leaves the choice to
@@ -198,15 +204,18 @@ func withoutPatterns(list []*regexp.Regexp, remove []string) []*regexp.Regexp {
 	return out
 }
 
-// keywordIndex returns idx, or a copy of it without the user boost when x
-// asks for that.
+// keywordIndex returns idx, or a copy of it with x's user boost when x
+// sets one (NoUserBoost or UserBoost).
 func (x *RecallExperiment) keywordIndex(idx keywordIndexer) keywordIndexer {
-	if x == nil || !x.NoUserBoost {
+	if x == nil || (!x.NoUserBoost && x.UserBoost <= 0) {
 		return idx
 	}
 	if f, ok := idx.(*ftsKeywordIndex); ok {
 		c := *f
-		c.userBoost = 1
+		c.userBoost = x.UserBoost
+		if x.NoUserBoost {
+			c.userBoost = 1
+		}
 		return &c
 	}
 	return idx

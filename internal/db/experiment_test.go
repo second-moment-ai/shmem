@@ -162,6 +162,24 @@ func TestRecallExperimentScoring(t *testing.T) {
 	if boosted == 0 {
 		t.Fatal("seed store has no user-boosted hit for the query")
 	}
+	// UserBoost replaces the factor; NoUserBoost wins over it.
+	mild := run(&RecallExperiment{UserBoost: 1.25})
+	both := run(&RecallExperiment{UserBoost: 1.25, NoUserBoost: true})
+	for i, h := range off.Keyword.Hits {
+		want := h.Score
+		if h.UserBoosted {
+			want = h.Score * 1.25
+		}
+		if got := mild.Keyword.Hits[i].Score; got != want {
+			t.Fatalf("hit %d: user boost 1.25 score %v, want %v", i, got, want)
+		}
+		if got := both.Keyword.Hits[i].Score; got != h.Score {
+			t.Fatalf("hit %d: no user boost with 1.25 score %v, want %v", i, got, h.Score)
+		}
+	}
+	if one := run(&RecallExperiment{UserBoost: 1}); !slices.EqualFunc(one.Keyword.Hits, off.Keyword.Hits, func(a, b KeywordTraceHit) bool { return a.ID == b.ID && a.Score == b.Score }) {
+		t.Fatal("user boost 1 should score as no user boost")
+	}
 	if tr := run(&RecallExperiment{Fusion: "rrf"}); tr.Combination != "rrf" || tr.RRFK != defaultRRFK {
 		t.Fatalf("rrf: combination %q k %d", tr.Combination, tr.RRFK)
 	}

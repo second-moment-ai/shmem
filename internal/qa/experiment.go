@@ -79,7 +79,8 @@ type Experiment struct {
 	// hint patterns and this package's relative-time table) from the
 	// keyword query; DropCommonFraction (> 0) removes tokens matching more
 	// than that fraction of the store's facts. NoUserBoost scores
-	// user-written keyword hits like any other; Fusion "rrf" fuses the
+	// user-written keyword hits like any other, and UserBoost (> 0)
+	// replaces their boost of 2 with its own factor; Fusion "rrf" fuses the
 	// index rankings by reciprocal rank even without an embedding index.
 	CandidateLimit     int     `json:"candidate_limit,omitempty"`
 	NoRecency          bool    `json:"no_recency,omitempty"`
@@ -87,6 +88,7 @@ type Experiment struct {
 	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
+	UserBoost          float64 `json:"user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 
 	// RegexSet picks the pattern lists that read the question, both the
@@ -275,7 +277,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "") {
+		!e.NoUserBoost && e.UserBoost <= 0 && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "") {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -285,6 +287,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		DropTimeWords:      e.DropTimeWords,
 		DropCommonFraction: e.DropCommonFraction,
 		NoUserBoost:        e.NoUserBoost,
+		UserBoost:          e.UserBoost,
 		Fusion:             e.Fusion,
 		RegexSet:           e.RegexSet,
 		Scope:              e.ScopeInIndex,
