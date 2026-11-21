@@ -4,6 +4,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -126,6 +127,30 @@ func (f Fact) Person() string {
 		return f.CallerUser
 	}
 	return f.Metadata["caller_user"]
+}
+
+// AuthorStampKey is the metadata key holding the writer's device stamp
+// (user@host) when caller_user was canonicalized to an account.
+const AuthorStampKey = "author_stamp"
+
+// Machine is the machine a fact was written on, from its author stamp
+// (user@host), or "" when it doesn't say: an account's email, or a write
+// with no device behind it, names no machine.
+func (f Fact) Machine() string {
+	stamp := f.Metadata[AuthorStampKey]
+	if stamp == "" {
+		stamp = f.CallerUser
+	}
+	i := strings.LastIndexByte(stamp, '@')
+	if i < 0 || i == len(stamp)-1 {
+		return ""
+	}
+	host := stamp[i+1:]
+	// An email's domain is not a machine.
+	if strings.Contains(host, ".") {
+		return ""
+	}
+	return host
 }
 
 // SizeBytes returns the approximate size of fact content in bytes.

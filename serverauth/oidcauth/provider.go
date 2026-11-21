@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Provider adapts sign-in to one identity provider's behavior where it
@@ -84,19 +87,104 @@ type CLIConfig struct {
 	ClientID string `json:"client_id"`
 	// Logout is the URL of the server's logout endpoint.
 	Logout string `json:"logout_endpoint"`
+
+	// The rest is optional, and the CLI shows only what a server sets:
+	// it never claims anything about a server the server didn't say.
+	// Each is plain text (CleanText), never a link the CLI opens.
+
+	// Name is how the CLI names this server; empty means its host.
+	Name string `json:"name,omitempty"`
+	// AccessNote says who may sign in and how to get access, e.g. an
+	// invite-only server's request-access link. The CLI prints it under
+	// the sign-in link, and in place of a sign-in the provider refused.
+	AccessNote string `json:"access_note,omitempty"`
+	// ConnectorURL is the address to add as a connector in the Claude
+	// app for this server's accounts; the CLI offers it after sign-in.
+	ConnectorURL string `json:"connector_url,omitempty"`
+	// CallbackPage is the URL of the page that shows a sign-in code to
+	// paste back into a terminal with no browser (CallbackPath). Set
+	// only when the CLI's client may redirect there.
+	CallbackPage string `json:"callback_page,omitempty"`
+}
+
+// Length caps for the server-supplied lines in CLIConfig.
+const (
+	MaxNameLen       = 64
+	MaxAccessNoteLen = 300
+	MaxURLLen        = 512
+)
+
+// CleanText makes a server-supplied line safe to print in a terminal:
+// control and formatting characters (escape sequences, bidi overrides)
+// are dropped, whitespace runs become one space, and the result is cut
+// to max runes. Both sides apply it, so neither a misconfigured server
+// nor a hostile one can paint the terminal.
+func CleanText(s string, max int) string {
+	var b strings.Builder
+	space := false
+	n := 0
+	for _, r := range s {
+		if n >= max {
+			break
+		}
+		switch {
+		case unicode.IsSpace(r):
+			space = b.Len() > 0
+			continue
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r), r == utf8.RuneError:
+			continue
+		}
+		if space {
+			b.WriteByte(' ')
+			n++
+			space = false
+			if n >= max {
+				break
+			}
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
+// CleanURL returns raw when it is an absolute http(s) URL with no
+// credentials, at most MaxURLLen long, else "".
+func CleanURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > MaxURLLen || CleanText(raw, MaxURLLen) != raw {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	return raw
 }
 
 // CLIConfig returns what the CLI needs to sign in to this server.
 func (v *Verifier) CLIConfig() CLIConfig {
-	id := v.cfg.provider().CLIClientID()
+	p := v.cfg.provider()
+	id := p.CLIClientID()
 	if id == "" {
 		id = v.ClientID()
 	}
 	u, _ := url.Parse(v.cfg.Resource) // validated in New
-	return CLIConfig{
-		ClientID: id,
-		Logout:   (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: LogoutPath}).String(),
+	c := CLIConfig{
+		ClientID:     id,
+		Logout:       (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: LogoutPath}).String(),
+		Name:         CleanText(v.cfg.Display.Name, MaxNameLen),
+		AccessNote:   CleanText(v.cfg.Display.AccessNote, MaxAccessNoteLen),
+		ConnectorURL: CleanURL(v.cfg.Display.ConnectorURL),
 	}
+	// The callback page is a redirect URI. The client metadata document
+	// lists it, so a client that is that document may use it; a client
+	// registered at the provider may only once the operator has
+	// registered the page there too, and says so.
+	if p.CLIClientID() == "" || v.cfg.Display.CallbackRegistered {
+		c.CallbackPage = v.CallbackURL()
+	}
+	return c
 }
 
 // CLIConfigHandler serves CLIConfig, publicly: the CLI reads it before

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/serverauth"
@@ -118,7 +119,8 @@ func TestLogoutHandler(t *testing.T) {
 }
 
 // The client metadata document lets the CLI sign in through the
-// browser, to a loopback redirect.
+// browser, to a loopback redirect or, with no browser on its machine,
+// to the callback page.
 func TestClientMetadataDocument(t *testing.T) {
 	v := newWithProvider(t, oidctest.New(t), nil)
 	rec := httptest.NewRecorder()
@@ -128,7 +130,8 @@ func TestClientMetadataDocument(t *testing.T) {
 		RedirectURIs []string `json:"redirect_uris"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &doc)
-	if len(doc.RedirectURIs) != 1 || doc.RedirectURIs[0] != LoopbackRedirect || len(doc.GrantTypes) != 2 {
+	if len(doc.RedirectURIs) != 2 || doc.RedirectURIs[0] != LoopbackRedirect ||
+		doc.RedirectURIs[1] != "https://memory.example.com/auth/callback" || len(doc.GrantTypes) != 2 {
 		t.Errorf("client metadata = %+v", doc)
 	}
 }
@@ -204,3 +207,100 @@ type orgQuirky struct {
 }
 
 func (o *orgQuirky) CheckToken(c Claims) error { return orgOnly{org: o.org}.CheckToken(c) }
+
+// The server-supplied lines are optional, cleaned, and the callback page
+// is announced only where the CLI's client may redirect to it.
+func TestCLIConfig_Display(t *testing.T) {
+	idp := oidctest.New(t)
+	get := func(p Provider, d Display) CLIConfig {
+		v, err := New(context.Background(), Config{Issuer: idp.URL, Resource: testAud, Provider: p, Display: d}, &fakeAccounts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		v.CLIConfigHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, CLIConfigPath, nil))
+		var got CLIConfig
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	got := get(nil, Display{})
+	if got.Name != "" || got.AccessNote != "" || got.ConnectorURL != "" {
+		t.Errorf("unset display fields were published: %+v", got)
+	}
+	if got.CallbackPage != "https://memory.example.com/auth/callback" {
+		t.Errorf("standard client: callback_page = %q", got.CallbackPage)
+	}
+
+	got = get(nil, Display{
+		Name:         "Memory\x1b[31m  Server",
+		AccessNote:   "Ask   IT.\nThen retry.\u202e" + strings.Repeat("x", 400),
+		ConnectorURL: "javascript:alert(1)",
+	})
+	if got.Name != "Memory[31m Server" {
+		t.Errorf("name = %q", got.Name)
+	}
+	if !strings.HasPrefix(got.AccessNote, "Ask IT. Then retry.x") || len([]rune(got.AccessNote)) != MaxAccessNoteLen {
+		t.Errorf("access note = %q", got.AccessNote)
+	}
+	if got.ConnectorURL != "" {
+		t.Errorf("non-http connector URL published: %q", got.ConnectorURL)
+	}
+	if got := get(nil, Display{ConnectorURL: "https://memory.example.com/mcp"}); got.ConnectorURL != "https://memory.example.com/mcp" {
+		t.Errorf("connector_url = %q", got.ConnectorURL)
+	}
+
+	// A client registered at the provider takes the page only once the
+	// operator says it is registered there.
+	if got := get(&quirky{}, Display{}); got.CallbackPage != "" {
+		t.Errorf("provider client: callback_page = %q without registration", got.CallbackPage)
+	}
+	if got := get(&quirky{}, Display{CallbackRegistered: true}); got.CallbackPage != "https://memory.example.com/auth/callback" {
+		t.Errorf("provider client, registered: callback_page = %q", got.CallbackPage)
+	}
+}
+
+func TestDisplayFromEnv(t *testing.T) {
+	t.Setenv("SHMEM_AUTH_DISPLAY_NAME", "Acme memory")
+	t.Setenv("SHMEM_AUTH_ACCESS_NOTE", "Ask IT.")
+	t.Setenv("SHMEM_AUTH_CONNECTOR_URL", "https://memory.example.com/mcp")
+	t.Setenv("SHMEM_AUTH_CALLBACK_REGISTERED", "1")
+	want := Display{Name: "Acme memory", AccessNote: "Ask IT.", ConnectorURL: "https://memory.example.com/mcp", CallbackRegistered: true}
+	if got := DisplayFromEnv(); got != want {
+		t.Errorf("DisplayFromEnv = %+v", got)
+	}
+}
+
+// The callback page carries a live code in its address: never cached,
+// no referrer, nothing loaded from elsewhere, and the server's access
+// note on a refused sign-in.
+func TestCallbackPage(t *testing.T) {
+	v, err := New(context.Background(), Config{Issuer: oidctest.New(t).URL, Resource: testAud,
+		Display: Display{AccessNote: "Invite-only <for now>."}}, &fakeAccounts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	v.CallbackHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, CallbackPath+"?code=c&state=s", nil))
+	h := rec.Header()
+	if h.Get("Cache-Control") != "no-store" || h.Get("Referrer-Policy") != "no-referrer" ||
+		!strings.Contains(h.Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Errorf("headers = %v", h)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Copy code", "once, for the next 10 minutes", "Invite-only &lt;for now&gt;.", CallbackCodePrefix, "memory.example.com didn't let you in"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"src=\"http", "href=\"http", "<link"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("page loads from elsewhere: %q", bad)
+		}
+	}
+	if strings.Contains(body, "?code=c") {
+		t.Error("the server echoed the code into the page")
+	}
+}

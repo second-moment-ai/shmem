@@ -519,40 +519,13 @@ func FormatCount(n int) string {
 	return b.String()
 }
 
-// MachineOf returns the machine a fact's caller stamp names: the short
-// host after "@" in user@host, "" when there is none. A part with a dot
-// is an email's domain (a write through a hosted connector), not a
-// machine: capture stamps the short host name.
-func MachineOf(callerUser string) string {
-	i := strings.LastIndexByte(callerUser, '@')
-	if i < 0 || i == len(callerUser)-1 {
-		return ""
-	}
-	host := callerUser[i+1:]
-	if strings.Contains(host, ".") {
-		return ""
-	}
-	return host
-}
-
-// FactMachine is the machine a fact was written on. A pulled fact's
-// caller_user is the account (the server stamps it from the sign-in),
-// so the device stamp it was pushed with, kept as its author stamp,
-// comes first. "" when neither names a machine.
-func FactMachine(f types.Fact) string {
-	if m := MachineOf(f.Metadata[store.AuthorStampKey]); m != "" {
-		return m
-	}
-	return MachineOf(f.CallerUser)
-}
-
 // machinesOf lists the distinct machines facts were written on, in
 // first-seen order.
 func machinesOf(facts []types.Fact) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, f := range facts {
-		m := FactMachine(f)
+		m := f.Machine()
 		if m == "" || seen[m] {
 			continue
 		}

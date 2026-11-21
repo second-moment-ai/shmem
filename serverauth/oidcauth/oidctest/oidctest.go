@@ -38,6 +38,7 @@ type Issuer struct {
 	accessTTL time.Duration
 
 	browserUser string                       // who is signed in at /authorize; see SignInBrowser
+	denyBrowser string                       // the error /authorize redirects with; see DenyBrowser
 	codes       map[string]*AuthorizeRequest // pending authorization codes
 	lastAuth    *AuthorizeRequest
 }
@@ -164,6 +165,17 @@ func New(t testing.TB) *Issuer {
 			Resource: q.Get("resource"), challenge: q.Get("code_challenge"), email: email,
 		}
 		iss.lastAuth = req
+		if deny := iss.denyBrowser; deny != "" {
+			iss.mu.Unlock()
+			u, _ := url.Parse(req.RedirectURI)
+			v := u.Query()
+			v.Set("error", deny)
+			v.Set("error_description", "The user is not a member of this organization.")
+			v.Set("state", q.Get("state"))
+			u.RawQuery = v.Encode()
+			http.Redirect(w, r, u.String(), http.StatusFound)
+			return
+		}
 		if email == "" || q.Get("code_challenge_method") != "S256" {
 			iss.mu.Unlock()
 			http.Error(w, "no one is signed in, or no PKCE", http.StatusBadRequest)
@@ -251,6 +263,14 @@ func (iss *Issuer) SignInBrowser(email string) {
 	iss.mu.Lock()
 	iss.browserUser = email
 	iss.mu.Unlock()
+}
+
+// DenyBrowser makes the issuer refuse browser sign-ins, redirecting
+// back with the OAuth error code given ("" to stop refusing).
+func (iss *Issuer) DenyBrowser(code string) {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+	iss.denyBrowser = code
 }
 
 // LastAuthorizeRequest returns the most recent browser authorization

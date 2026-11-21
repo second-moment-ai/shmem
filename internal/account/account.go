@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -66,7 +67,7 @@ func Load() Status {
 	if !ok {
 		return st
 	}
-	st.Server = remotes.Host(r.URL)
+	st.Server = login.HostOf(r.URL)
 	st.Kind = SignedIn
 	if r.SignedOut() {
 		st.Kind = SignedOut

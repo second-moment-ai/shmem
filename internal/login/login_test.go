@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -219,23 +220,25 @@ func TestDiscover_ServerCLIConfig(t *testing.T) {
 
 // A redirect with the wrong state is ignored (it isn't this sign-in's),
 // and a provider error ends the sign-in with that error.
-func TestSignInBrowser_Callback(t *testing.T) {
+func TestStart_BrowserCallback(t *testing.T) {
 	p := &Plan{AuthURL: "https://idp.example.com/authorize", TokenURL: "https://idp.example.com/token", ClientID: "c", MCPURL: "https://m.example.com/mcp"}
-	open := func(raw string) error {
-		u, _ := url.Parse(raw)
-		q := u.Query()
-		cb := q.Get("redirect_uri")
-		go func() {
-			if r, err := http.Get(cb + "?state=forged&code=stolen"); err == nil {
-				r.Body.Close()
-			}
-			if r, err := http.Get(cb + "?state=" + url.QueryEscape(q.Get("state")) + "&error=access_denied"); err == nil {
-				r.Body.Close()
-			}
-		}()
-		return nil
+	a, err := p.Start(context.Background(), nil, Options{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, err := p.SignInBrowser(context.Background(), nil, open, func(string) {})
+	defer a.Close()
+	u, _ := url.Parse(a.URL)
+	q := u.Query()
+	cb := q.Get("redirect_uri")
+	go func() {
+		if r, err := http.Get(cb + "?state=forged&code=stolen"); err == nil {
+			r.Body.Close()
+		}
+		if r, err := http.Get(cb + "?state=" + url.QueryEscape(q.Get("state")) + "&error=access_denied"); err == nil {
+			r.Body.Close()
+		}
+	}()
+	_, err = a.Wait(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "access_denied") {
 		t.Errorf("err = %v, want the provider's access_denied", err)
 	}
@@ -266,5 +269,156 @@ func TestDiscover_CLIConfigUnavailable(t *testing.T) {
 	}
 	if p.ClientID != base+"/oauth/shmem-cli.json" || p.LogoutURL != "" {
 		t.Errorf("plan = %+v; want the standard client", p)
+	}
+}
+
+// What the server says about itself is cleaned, and its callback page
+// is taken only on its own origin.
+func TestDiscover_ServerDisplay(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cli  func(b string) map[string]any
+		want func(b string) Plan
+	}{
+		"all set": {
+			func(b string) map[string]any {
+				return map[string]any{"name": "Acme\x1b[2J memory", "access_note": "Ask IT.\nThanks.",
+					"connector_url": b + "/mcp", "callback_page": b + "/auth/callback"}
+			},
+			func(b string) Plan {
+				return Plan{Name: "Acme[2J memory", AccessNote: "Ask IT. Thanks.", ConnectorURL: b + "/mcp", CallbackPage: b + "/auth/callback"}
+			},
+		},
+		"callback elsewhere": {
+			func(string) map[string]any {
+				return map[string]any{"callback_page": "https://evil.example.com/auth/callback", "connector_url": "javascript:x"}
+			},
+			func(string) Plan { return Plan{} },
+		},
+	} {
+		base := stub(t, func(b string) map[string]any {
+			return map[string]any{
+				"/.well-known/oauth-protected-resource": map[string]any{"authorization_servers": []string{b}},
+				"/.well-known/openid-configuration": map[string]any{"issuer": b, "authorization_endpoint": b + "/authorize",
+					"token_endpoint": b + "/token"},
+				"/auth/cli": tc.cli(b),
+			}
+		})
+		p, err := Discover(context.Background(), nil, base+"/mcp")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := tc.want(base)
+		got := Plan{Name: p.Name, AccessNote: p.AccessNote, ConnectorURL: p.ConnectorURL, CallbackPage: p.CallbackPage}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: display = %+v, want %+v", name, got, want)
+		}
+	}
+}
+
+func TestParsePasted(t *testing.T) {
+	for in, want := range map[string]callback{
+		"shm1.st4te.c0de.with.dots": {code: "c0de.with.dots", state: "st4te"},
+		"  'shm1.s.c'  ":            {code: "c", state: "s"},
+		"http://127.0.0.1:53412/callback?code=abc&state=xyz":        {code: "abc", state: "xyz"},
+		"https://m.example.com/auth/callback?state=xyz&code=a%2Bb#": {code: "a+b", state: "xyz"},
+		"code=abc&state=xyz": {code: "abc", state: "xyz"},
+	} {
+		got, err := ParsePasted(in)
+		if err != nil || got.code != want.code || got.state != want.state {
+			t.Errorf("ParsePasted(%q) = %+v, %v", in, got, err)
+		}
+	}
+	got, err := ParsePasted("http://127.0.0.1:1/callback?error=access_denied&error_description=no&state=s")
+	if err != nil || got.denied == nil || got.denied.Code != "access_denied" {
+		t.Errorf("error redirect = %+v, %v", got, err)
+	}
+	for _, bad := range []string{"", "hello", "shm1.", "shm1.nostate", "http://127.0.0.1/callback?code=c", "shm1.a b.c"} {
+		if _, err := ParsePasted(bad); !errors.Is(err, ErrNotACode) {
+			t.Errorf("ParsePasted(%q): err = %v, want ErrNotACode", bad, err)
+		}
+	}
+}
+
+func TestBrowserless(t *testing.T) {
+	env := func(kv ...string) func(string) string {
+		return func(k string) string {
+			for i := 0; i+1 < len(kv); i += 2 {
+				if kv[i] == k {
+					return kv[i+1]
+				}
+			}
+			return ""
+		}
+	}
+	for _, tc := range []struct {
+		env  func(string) string
+		goos string
+		want bool
+	}{
+		{env("SSH_CONNECTION", "1.2.3.4 5 6.7.8.9 22"), "darwin", true},
+		{env("SSH_TTY", "/dev/pts/1"), "linux", true},
+		{env(), "linux", true},
+		{env("DISPLAY", ":0"), "linux", false},
+		{env("WAYLAND_DISPLAY", "wayland-0"), "linux", false},
+		{env(), "darwin", false},
+		{env(), "windows", false},
+	} {
+		if got, why := Browserless(tc.env, tc.goos); got != tc.want || (got && why == "") {
+			t.Errorf("Browserless(%s) = %v, %q", tc.goos, got, why)
+		}
+	}
+}
+
+// Over the callback page, the pasted code completes the sign-in with
+// the PKCE verifier; a code for another sign-in is refused.
+func TestStart_CodeMode(t *testing.T) {
+	var verifierSeen string
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		verifierSeen = r.Form.Get("code_verifier")
+		if r.Form.Get("redirect_uri") != "https://m.example.com/auth/callback" || r.Form.Get("code") != "the-code" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"at","refresh_token":"rt","token_type":"Bearer","expires_in":300}`))
+	}))
+	defer idp.Close()
+	p := &Plan{AuthURL: "https://idp.example.com/authorize", TokenURL: idp.URL, ClientID: "c",
+		MCPURL: "https://m.example.com/mcp", CallbackPage: "https://m.example.com/auth/callback"}
+	a, err := p.Start(context.Background(), nil, Options{Browserless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	u, _ := url.Parse(a.URL)
+	if a.Mode != ModeCode || u.Query().Get("redirect_uri") != p.CallbackPage {
+		t.Fatalf("mode %v, link %s", a.Mode, a.URL)
+	}
+	if err := a.Submit("shm1.other-state.the-code"); !errors.Is(err, ErrWrongSignIn) {
+		t.Errorf("wrong state: err = %v", err)
+	}
+	if err := a.Submit("shm1." + u.Query().Get("state") + ".the-code"); err != nil {
+		t.Fatal(err)
+	}
+	g, err := a.Wait(context.Background())
+	if err != nil || g.RefreshToken != "rt" || verifierSeen == "" {
+		t.Errorf("grant %+v, err %v, verifier %q", g, err, verifierSeen)
+	}
+
+	// A browser sign-in takes no pasted code, even one with its state.
+	br, err := p.Start(context.Background(), nil, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := br.Submit(oidcauth.CallbackCodePrefix + br.state + ".someone-elses-code"); !errors.Is(err, ErrNoCodeExpected) {
+		t.Errorf("code pasted into a browser sign-in: err = %v, want ErrNoCodeExpected", err)
+	}
+	br.Close()
+
+	// Without a callback page, a browserless sign-in can't finish.
+	p.CallbackPage = ""
+	if _, err := p.Start(context.Background(), nil, Options{Browserless: true}); !errors.Is(err, ErrNoCodePage) {
+		t.Errorf("browserless without a callback page: err = %v, want ErrNoCodePage", err)
 	}
 }

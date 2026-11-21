@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
@@ -77,7 +78,7 @@ func TestPushPull_RemoteRefusesToken(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 			}
-			for _, want := range []string{"signed out of " + remotes.Host(url), "no longer accepts", "shmem login"} {
+			for _, want := range []string{"signed out of " + login.HostOf(url), "no longer accepts", "shmem login"} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("stderr missing %q:\n%s", want, stderr)
 				}

@@ -1948,6 +1948,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 		registerIgnoreRulesTools(server)
 	} else {
 		registerSetTelemetry(server)
+		registerLoginTool(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)
@@ -2121,6 +2122,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 				"GET " + oidcauth.ClientMetadataPath: ov.ClientMetadataHandler(),
 				"GET " + oidcauth.CLIConfigPath:      ov.CLIConfigHandler(),
 				"POST " + oidcauth.LogoutPath:        ov.LogoutHandler(),
+				"GET " + oidcauth.CallbackPath:       ov.CallbackHandler(),
 			}
 			for _, p := range ov.MetadataPaths() {
 				routes["GET "+p] = ov.MetadataHandler()

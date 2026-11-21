@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -230,7 +231,7 @@ func remoteRefusedError(remoteName string, err error) error {
 	where := "the server"
 	if s, lerr := remotes.Load(); lerr == nil {
 		if r, ok := s.Get(remoteName); ok {
-			where = remotes.Host(r.URL)
+			where = login.HostOf(r.URL)
 		}
 	}
 	return &refusedError{server: where}
