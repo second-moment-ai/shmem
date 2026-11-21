@@ -353,14 +353,17 @@ type observingWriter struct {
 	session *stdioSession
 }
 
+// Write records the message before sending it. Once a response leaves,
+// the client may send its next request at once, and the swap check on that
+// request must already see the answered one as done; recording afterwards
+// leaves a window where the swap is wrongly deferred. A failed write ends
+// the session anyway, so recording a message that never arrived is
+// harmless.
 func (w *observingWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	n, err := w.w.Write(p)
-	if err == nil {
-		w.session.observeOutgoing(p)
-	}
-	return n, err
+	w.session.observeOutgoing(p)
+	return w.w.Write(p)
 }
 
 func (w *observingWriter) Close() error { return nil }
@@ -435,7 +438,7 @@ func (r *replacer) maybeReplace(pending []byte) {
 	info, upgraded := r.exe.replaced()
 	if upgraded {
 		if r.exe.checked == nil || !os.SameFile(r.exe.checked, info) {
-			if err := checkReplacement(r.exe.path); err != nil {
+			if err := checkReplacement(r.exe.path, os.Args[1:]); err != nil {
 				log.Printf("%s was replaced, but the new binary can't take over this session (%v); staying on this one", r.exe.path, err)
 				r.exe.broken = info
 				return
@@ -489,11 +492,13 @@ func (r *replacer) maybeReplace(pending []byte) {
 }
 
 // checkReplacement confirms the binary at path can resume a handed-over
-// session.
-func checkReplacement(path string) error {
+// session started with args. The probe carries args too, since the
+// replacement is exec'd with them: a build that rejects one (an older one
+// without --root, say) fails here and leaves this process serving.
+func checkReplacement(path string, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), replaceCheckTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--"+SelfReplaceCheckFlag).Output()
+	out, err := exec.CommandContext(ctx, path, append([]string{"--" + SelfReplaceCheckFlag}, args...)...).Output()
 	if err != nil {
 		return err
 	}
@@ -503,10 +508,10 @@ func checkReplacement(path string) error {
 	return nil
 }
 
-// backgroundBusy reports whether a write's background push or share scan
-// is still running; a swap would cut it off mid-write.
+// backgroundBusy reports whether a write's background push is still
+// running; a swap would cut it off mid-write.
 func backgroundBusy() bool {
-	return drainsPending.Load() > 0 || scanInFlight.Load()
+	return drainsPending.Load() > 0
 }
 
 func writeReplaceState(st replaceState) (string, error) {

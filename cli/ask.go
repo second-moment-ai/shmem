@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -12,10 +14,13 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/dashboard"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -27,6 +32,8 @@ func newAskCmd() *cobra.Command {
 	var sinceFlag string
 	var project string
 	var here, global, mine, sharedOnly, privateOnly bool
+	var metaFlags []string
+	var jsonOut bool
 
 	cmd := &cobra.Command{
 		Use:   "ask <question>",
@@ -36,7 +43,8 @@ timestamps and session structure, and generates a synthesized answer.
 
 When you run ask from inside a project directory (one with a
 .shmem/project marker in the cwd walkup), retrieval defaults to that
-project's facts plus the facts in shared spaces you've joined. If that
+project's facts plus the facts in shared spaces you've joined and
+teammates' facts in your own projects you've shared. If that
 has zero matches, ask auto-broadens
 to all projects and notes that on stderr before answering.
 
@@ -50,8 +58,16 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --shared          only shared facts
   --private         only private facts (default mix is private + shared)
 
-Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
-(e.g. "anthropic" or "ollama") and appropriate credentials.`,
+The answer cites the facts it draws on with markers like [1], and a
+Sources block after it lists each cited fact: a short title, when it was
+written, its project and repo (or who shared it, for a teammate's fact),
+and its id prefix. --json prints the answer with a citations array
+instead.
+
+Requires an LLM: an API key, a local Ollama model, or a signed-in agent
+CLI (Claude Code or Codex), as configured by ` + "`shmem install`" + `. With
+none, ask uses the hosted server's QA when a remote is configured, and
+otherwise fails with setup instructions.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			question := strings.Join(args, " ")
@@ -66,6 +82,11 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			if err := scope.validate(); err != nil {
 				return err
 			}
+			meta, err := parseMetaFlags(metaFlags)
+			if err != nil {
+				return err
+			}
+			scope.Meta = meta
 
 			// Resolve path. Unified-memory model: reads target the unified DB
 			// at ~/.shmem/db by default; --tree (or SHMEM_DB_PATH) override
@@ -75,8 +96,17 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 				dbPath = projects.GetActiveDBPath()
 			}
 
-			// Open DB with routing LLM
-			routingLLM := getLLM()
+			// Open DB with routing LLM. Without any local LLM there is
+			// nothing to route with either; skip building one so the
+			// no-LLM note isn't preceded by a routing-fallback warning.
+			qaAvailable := llm.QAProviderAvailable()
+			if !qaAvailable && !remotedb.HasDefaultRemote() {
+				qaAvailable = adoptQAProvider()
+			}
+			var routingLLM llm.LLM = llm.NewMockLLM()
+			if qaAvailable {
+				routingLLM = getLLM()
+			}
 			memDB, err := db.Open(dbPath, routingLLM, nil)
 			if err != nil {
 				return fmt.Errorf("open MemoryDB: %w", err)
@@ -107,6 +137,9 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			defer func() {
 				_ = memDB.Store.LogActivityWithStatus("ask", status, callerUser, callerAgent)
 				if status == "succeeded" {
+					// Asked before the milestone, so an opt-in here
+					// counts this first read.
+					maybeOfferTelemetry(callerAgent, os.Stdin, os.Stderr)
 					telemetry.Activation(telemetry.MilestoneFirstRead)
 				}
 			}()
@@ -114,12 +147,39 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			// If the unified DB is empty, surface a hint about the migration if
 			// legacy per-project DBs are detected on disk. For users who have
 			// already migrated, the unified DB is the answer and there's no
-			// "other project" to point at.
+			// "other project" to point at. With nothing to answer with
+			// either, repeat the setup note: on a new machine this is often
+			// the first ask, and it should say how to make answers work.
 			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
 				status = "no_facts"
+				if jsonOut {
+					// --json always prints a document; the hints below
+					// stay on stderr.
+					zero := 0
+					if err := writeAskJSON(os.Stdout, askJSON{Answer: "No memories found.", FactsConsulted: &zero}); err != nil {
+						return err
+					}
+				}
 				fmt.Fprintln(os.Stderr, "No memories found.")
 				printLegacyMigrationHint(os.Stderr, stats.FactCount)
+				if !qaAvailable && !remotedb.HasDefaultRemote() {
+					fmt.Fprintf(os.Stderr, "\n%s\n", llm.NoQAProviderHelp(config.EnvFilePath()))
+				}
 				return nil
+			}
+
+			// With no local LLM, answer from the hosted server's QA when
+			// a remote is set up; otherwise fail with the same setup note
+			// `shmem install` shows, rather than guessing at an Ollama
+			// that isn't running.
+			if !qaAvailable {
+				answer, err := askWithoutLocalLLM(cmd.Context(), question, &scope)
+				if err != nil {
+					status = "llm_unavailable"
+					return err
+				}
+				status = "succeeded"
+				return printRemoteAnswer(os.Stdout, answer, jsonOut, time.Now())
 			}
 
 			// Get QA LLM (may be different from routing LLM)
@@ -201,6 +261,10 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			askOpts := []qa.AskOptions{{
 				MaxFactsExplicit: cmd.Flags().Changed("max-facts"),
 				Asker:            []string{scope.CallerUser, scope.Account},
+				Meta:             scope.Meta,
+				// The answer printed below ends with the trim note;
+				// the same news on stderr would say it twice.
+				SkipTrimWarning: true,
 			}}
 			if nowOverride != "" {
 				parsedNow := time.Time{}
@@ -249,7 +313,7 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 			// the user's read on failure.
 			_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
 
-			if broadenedFrom != "" {
+			if broadenedFrom != "" && !jsonOut {
 				fmt.Fprintf(os.Stderr, "(no facts in project=%s — broadened to all projects)\n\n", broadenedFrom)
 			}
 
@@ -262,21 +326,31 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 				if !sinceCutoff.IsZero() {
 					active = append(active, fmt.Sprintf("since=%s", sinceCutoff.Format(time.RFC3339)))
 				}
+				trim := ""
+				if result.FactsDropped > 0 || result.FactsExcerpted > 0 {
+					trim = fmt.Sprintf(", dropped=%d, excerpted=%d", result.FactsDropped, result.FactsExcerpted)
+				}
 				if len(active) == 0 {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs)
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs)
 				} else {
-					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d), retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
-						result.QuestionType, result.FactsConsulted, maxFacts, result.RetrievalMs, result.SynthesisMs,
+					fmt.Fprintf(os.Stderr, "[%s, %d facts (max=%d)%s, retrieval=%.0fms, synthesis=%.0fms, filters=%s]\n",
+						result.QuestionType, result.FactsConsulted, maxFacts, trim, result.RetrievalMs, result.SynthesisMs,
 						strings.Join(active, ","))
 				}
 			}
 
-			// Print the raw LLM response, not result.Answer — Answer
-			// goes through ExtractAnswer which is tuned for the
-			// LongMemEval judge (joins numbered lists with spaces, strips
-			// markdown). Chat users want the model's natural format.
-			fmt.Println(result.RawResponse)
+			linkCitations(result.Citations, dashboard.RunningURL())
+			if jsonOut {
+				return writeAskJSON(os.Stdout, askJSON{
+					Answer:         result.RawResponse,
+					QuestionType:   string(result.QuestionType),
+					FactsConsulted: &result.FactsConsulted,
+					Citations:      result.Citations,
+					BroadenedFrom:  broadenedFrom,
+				})
+			}
+			printAskAnswer(os.Stdout, result, time.Now())
 			return nil
 		},
 	}
@@ -291,8 +365,72 @@ Requires an LLM provider that supports generation. Set SHMEM_QA_PROVIDER
 	cmd.Flags().BoolVar(&mine, "mine", false, "Restrict to facts the calling user authored (uses SHMEM_CALLER_USER)")
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
 	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
+	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, metaFlagHelp)
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit the answer and its cited facts as JSON")
 
 	return cmd
+}
+
+// printAskAnswer prints an answer and, when it cites facts, the Sources
+// block that resolves its [n] markers.
+//
+// It prints the raw LLM response, not result.Answer — Answer goes
+// through ExtractAnswer, which is tuned for the LongMemEval judge (joins
+// numbered lists with spaces, strips markdown). Chat users want the
+// model's natural format.
+func printAskAnswer(w io.Writer, result qa.Result, now time.Time) {
+	fmt.Fprintln(w, result.RawResponse)
+	if sources := qa.FormatSources(result.Citations, now, false); sources != "" {
+		fmt.Fprintf(w, "\n%s\n", sources)
+	}
+}
+
+// printRemoteAnswer prints an answer from the remote server's QA. A
+// server that returns the structured result gets the same output as a
+// local answer; an older one's text is printed as it came.
+func printRemoteAnswer(w io.Writer, res remotedb.AskResult, jsonOut bool, now time.Time) error {
+	if !res.Structured {
+		if jsonOut {
+			return writeAskJSON(w, askJSON{Answer: res.Text})
+		}
+		_, err := fmt.Fprintln(w, res.Text)
+		return err
+	}
+	if jsonOut {
+		return writeAskJSON(w, askJSON{Answer: res.Answer, QuestionType: res.QuestionType, FactsConsulted: res.FactsConsulted, Citations: res.Citations})
+	}
+	printAskAnswer(w, qa.Result{RawResponse: res.Answer, Citations: res.Citations}, now)
+	return nil
+}
+
+// linkCitations sets each citation's permalink on the dashboard at base,
+// when one is running for this store ("" means none). Only answers from
+// the local store are linked: the dashboard shows local facts.
+func linkCitations(cites []qa.Citation, base string) {
+	if base == "" {
+		return
+	}
+	for i := range cites {
+		cites[i].URL = dashboard.FactURL(base, cites[i].FactID)
+	}
+}
+
+// askJSON is `shmem ask --json`'s output.
+type askJSON struct {
+	Answer         string        `json:"answer"`
+	QuestionType   string        `json:"question_type,omitempty"`
+	FactsConsulted *int          `json:"facts_consulted,omitempty"` // nil when a remote didn't report it
+	Citations      []qa.Citation `json:"citations"`
+	BroadenedFrom  string        `json:"broadened_from,omitempty"`
+}
+
+func writeAskJSON(w io.Writer, out askJSON) error {
+	if out.Citations == nil {
+		out.Citations = []qa.Citation{}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
 }
 
 // getQALLM returns the LLM to use for QA synthesis, falling back to the routing LLM.
@@ -327,17 +465,6 @@ func noteLocalQA(w io.Writer, now time.Time) {
 	}
 }
 
-// getScanLLM returns the LLM share scans and distillation run on
-// (SHMEM_SCAN_*, inheriting the QA model), or fallback.
-func getScanLLM(fallback llm.LLM) llm.LLM {
-	l, err := llm.NewScanLLMFromEnv()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: sweep LLM unavailable (%v), using routing LLM\n", err)
-		return fallback
-	}
-	return l
-}
-
 // buildAskPipeline constructs the QA pipeline for `shmem ask`.
 //
 // Factored out so the wiring stays testable without a full cobra
@@ -345,4 +472,39 @@ func getScanLLM(fallback llm.LLM) llm.LLM {
 // could skip retrieval entirely; that gate is gone.
 func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 	return qa.NewPipeline(memDB, qaLLM)
+}
+
+// askWithoutLocalLLM answers through the default remote's QA when one is
+// configured, and otherwise returns the no-LLM setup note. The remote's
+// ask_memory can narrow by project but not by ownership or sharing, so
+// --mine/--shared/--private are refused here rather than silently dropped.
+func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (remotedb.AskResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if scope.Mine || scope.Shared || scope.Private {
+		if remotedb.HasDefaultRemote() {
+			return remotedb.AskResult{}, fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
+		}
+		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
+	}
+	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta})
+	if !ok {
+		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
+	}
+	return answer, err
+}
+
+// adoptQAProvider looks for an LLM set up since install (a key, Ollama, a
+// Claude Code or Codex sign-in) and, when it finds one, saves it so the
+// check doesn't run again. It reports whether one was found.
+func adoptQAProvider() bool {
+	c, ok := qasetup.Adopt()
+	if !ok {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "Answering through %s, found just now; saved to %s.\n\n", c.Via, tildePath(config.EnvFilePath()))
+	return true
 }

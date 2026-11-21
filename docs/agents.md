@@ -24,7 +24,7 @@ The repo registers no capture hooks and no MCP server. Each harness gets them
 once, user-level, from shmem itself:
 
 ```bash
-shmem install --for claude-code   # or codex-cli, gemini-cli, opencode
+shmem install --for claude-code   # or codex-cli, antigravity, opencode
 ```
 
 If your harness doesn't have the shmem MCP server registered user-level yet,

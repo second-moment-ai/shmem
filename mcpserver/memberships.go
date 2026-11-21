@@ -76,10 +76,11 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 	}
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		// A cross-user caller may only attribute a pushed fact to
@@ -148,13 +149,18 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			// Replica marker: bytes that are someone else's fact are
 			// refcounted by membership in this root. Stamped
 			// server-side; a client-sent "via" is discarded.
+			// Someone else's fact keeps only what may cross accounts
+			// (store.Travels); the sharing client sends no more, and
+			// this covers clients that predate the allowlist.
+			own := ownFactPayload(scope, payload)
 			meta := make(map[string]string, len(payload.Metadata)+1)
 			for k, v := range payload.Metadata {
-				if k != store.ViaKey && k != store.ReplicaClaimKey {
-					meta[k] = v
+				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.Travels(k)) {
+					continue
 				}
+				meta[k] = v
 			}
-			if !ownFactPayload(scope, payload) {
+			if !own {
 				meta[store.ViaKey] = store.ViaWire
 			}
 			// OwnerUser is set explicitly from the token rather than
@@ -222,10 +228,11 @@ func RemoveMembershipSrv(l llm.LLM, scope RequestScope, factID, project string) 
 	}
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		removed, err := memDB.Store.RemoveMembership(types.FactID(factID), project)
@@ -276,10 +283,11 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 	if limit > 5000 {
 		limit = 5000
 	}
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 	// Request exactly `limit` and keep the store's full page: it
 	// tie-extends past the limit to include every row sharing the
 	// boundary timestamp, so re-truncating here (rows[:limit]) would
@@ -324,10 +332,11 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 	if len(factIDs) > 1000 {
 		return out, fmt.Errorf("too many fact IDs (%d; max 1000)", len(factIDs))
 	}
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 
 	var fence map[types.FactID]bool
 	if scope.CrossUser {
@@ -351,40 +360,34 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 		return out, err
 	}
 	if scope.CrossUser {
-		// Cross-user reads see only audience-safe metadata: provenance
-		// (distilled_from), sync internals (dedup_key, via), and other
-		// private markers stay author-side. Allowlist, not blocklist.
-		// Project is fenced to the granted project too: the computed
-		// value is the fact's OLDEST membership across ALL projects,
-		// which would otherwise leak the name of another (possibly
-		// private) project the fact also belongs to.
-		for i := range facts {
-			facts[i].Metadata = audienceMetadata(facts[i].Metadata)
-			facts[i].DedupKey = ""
-			facts[i].Project = scope.Project
-		}
+		fenceForAudience(facts, scope.Project)
 	}
 	out.Facts = facts
 	return out, nil
 }
 
+// fenceForAudience rewrites facts read across users so the reader sees
+// only what the grant covers. Metadata is cut to audience-safe keys:
+// provenance (distilled_from), sync internals (dedup_key, via), and
+// other private markers stay author-side. Allowlist, not blocklist.
+// Project is fenced to the granted project too: the computed value is
+// the fact's OLDEST membership across ALL projects, which would
+// otherwise leak the name of another (possibly private) project the
+// fact also belongs to.
+func fenceForAudience(facts []types.Fact, project string) {
+	for i := range facts {
+		facts[i].Metadata = audienceMetadata(facts[i].Metadata)
+		facts[i].DedupKey = ""
+		facts[i].Project = project
+	}
+}
+
 // audienceMetadata filters fact metadata down to the keys a cross-user
-// reader may see. Everything else — provenance ids, replica markers,
-// redaction trails — is private to the fact's home root.
+// reader may see (store.AudienceMetadata). Everything else — provenance
+// ids, replica markers, redaction trails, capture bookkeeping — is
+// private to the fact's home root.
 func audienceMetadata(meta map[string]string) map[string]string {
-	if len(meta) == 0 {
-		return nil
-	}
-	out := map[string]string{}
-	for _, k := range []string{"kind", "event", "fact_ids", "count", "actor", "title", "distilled_count"} {
-		if v, ok := meta[k]; ok {
-			out[k] = v
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return store.AudienceMetadata(meta)
 }
 
 // parseFlexTime parses RFC3339Nano falling back to RFC3339.

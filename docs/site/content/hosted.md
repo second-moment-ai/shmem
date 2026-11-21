@@ -16,7 +16,7 @@ If none of those apply yet, stay local — there's no benefit to hosting until y
 
 | | Local (start here) | Hosted (the upgrade) |
 |---|---|---|
-| Setup | Install the binary, `shmem init` | Paste one MCP URL — no binary |
+| Setup | One-line install (runs `shmem install`) | Paste one MCP URL — no binary |
 | Where memory lives | Your machine (`~/.shmem`) | Our server, isolated per user |
 | LLM API key | Yours | Ours — we cover the synthesis cost |
 | Capture | Local hooks on your machine | Your agent writes through the MCP URL |
@@ -31,6 +31,12 @@ claude mcp add --transport http shmem \
 ```
 
 That's the whole thing — no binary, no config file, no API key of your own. Then ask your agent *"do you remember what we worked on yesterday?"* and it answers from your stored history. Any MCP-capable agent works; for non–Claude Code clients, point the HTTP MCP config at the same URL and `Authorization` header.
+
+### Claude.ai and Cowork
+
+Add shmem as a custom connector with the URL `https://shmem.secondmoment.ai/mcp`, and sign in when asked.
+
+There are no hooks here, so the agent records your session itself with `session_digest`, usually once in each turn that settles a decision. Cowork asks you to approve each call. Choose **Allow for this task** on the first prompt so the rest of the session records without asking again; **Allow once** brings the prompt back on every call.
 
 ## What we store, and where
 

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -26,6 +28,11 @@ import (
 // share-mode rule the user wrote — the pipeline NOMINATES, it never
 // publishes on its own.
 
+// ErrNoServer is returned by sharing surfaces with no shmem server to
+// share through: sharing is how what you share reaches anyone else, so
+// it needs one.
+var ErrNoServer = errors.New("sharing needs a shmem server, which is how what you share reaches anyone else; sign in to one with: shmem login")
+
 // ErrSharingDisabled is returned by sharing surfaces when sharing has
 // not been enabled (or was explicitly switched off).
 var ErrSharingDisabled = errors.New("sharing is off on this machine (set SHMEM_SHARING=on in ~/.shmem/.env to enable it)")
@@ -43,7 +50,10 @@ func SharingDisabled() bool {
 // Accounts on a server opt in one by one. SHMEM_SHARING on the server
 // process is the operator's switch (this server offers sharing); each
 // account then turns sharing on for itself, recorded in its root, since
-// an MCP-only user has no environment of their own to set.
+// an MCP-only user has no environment of their own to set. An operator
+// who decides for its users up front (an app embedding shmem) sets
+// SHMEM_ACCOUNT_SHARING=on as well, and an account that has never chosen
+// starts with sharing on; turning it off still holds.
 
 // ErrAccountSharingOff is returned by the server's sharing tools for an
 // account that hasn't opted in.
@@ -53,6 +63,10 @@ var ErrAccountSharingOff = errors.New("sharing is off for your account on this s
 type accountSharing struct {
 	Enabled bool      `json:"enabled"`
 	Changed time.Time `json:"changed"`
+	// Previous is the setting this one replaced, nil when the account
+	// had none, so the file alone says what it was before.
+	Previous        *bool     `json:"previous,omitempty"`
+	PreviousChanged time.Time `json:"previous_changed,omitzero"`
 }
 
 func accountSharingPath(root string) string { return filepath.Join(root, "sharing.json") }
@@ -65,22 +79,47 @@ func AccountSharingEnabled(root string) bool {
 }
 
 // AccountSharing reports the account's sharing setting, and whether it
-// has ever set one. A file that exists but can't be read or parsed counts
-// as set and off, so nothing takes it for unset and overwrites an
-// opt-out.
+// has ever set one. An account that hasn't has the operator's default
+// (accountSharingDefault). A file that exists but can't be read or
+// parsed counts as set and off, so nothing takes it for unset and
+// overwrites an opt-out.
 func AccountSharing(root string) (enabled, set bool) {
 	data, err := os.ReadFile(accountSharingPath(root))
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, false
+		return accountSharingDefault(), false
 	}
 	if err != nil {
+		logUnreadableSharing(root, err)
 		return false, true
 	}
 	var s accountSharing
-	if json.Unmarshal(data, &s) != nil {
+	if err := json.Unmarshal(data, &s); err != nil {
+		logUnreadableSharing(root, err)
 		return false, true
 	}
 	return s.Enabled, true
+}
+
+// unreadableSharingLogged holds the roots whose unreadable sharing.json
+// has been logged, so a file read on every tick is logged once.
+var unreadableSharingLogged sync.Map
+
+// logUnreadableSharing records a sharing.json that counts as off only
+// because it can't be read or parsed.
+func logUnreadableSharing(root string, err error) {
+	if _, seen := unreadableSharingLogged.LoadOrStore(root, true); !seen {
+		log.Printf("shmem: %s is unreadable, so sharing counts as off for that account: %v", accountSharingPath(root), err)
+	}
+}
+
+// accountSharingDefault is the setting of an account that has never
+// chosen: on only with SHMEM_ACCOUNT_SHARING=on (or 1/true).
+func accountSharingDefault() bool {
+	switch os.Getenv("SHMEM_ACCOUNT_SHARING") {
+	case "on", "1", "true":
+		return true
+	}
+	return false
 }
 
 // SetAccountSharing records an account's sharing setting in its root.
@@ -88,7 +127,14 @@ func SetAccountSharing(root string, enabled bool) error {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
-	data, _ := json.Marshal(accountSharing{Enabled: enabled, Changed: time.Now().UTC()})
+	next := accountSharing{Enabled: enabled, Changed: time.Now().UTC()}
+	if data, err := os.ReadFile(accountSharingPath(root)); err == nil {
+		var prev accountSharing
+		if json.Unmarshal(data, &prev) == nil {
+			next.Previous, next.PreviousChanged = &prev.Enabled, prev.Changed
+		}
+	}
+	data, _ := json.Marshal(next)
 	tmp := accountSharingPath(root) + ".tmp"
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return err
@@ -105,8 +151,11 @@ func InCooldown(root string) bool {
 			cooldown = d
 		}
 	}
-	last := LastEval(root)
-	return !last.IsZero() && time.Since(last) < cooldown
+	st := loadScanState(root)
+	if st.Backlog {
+		return false // a backlog is worked through without pause
+	}
+	return !st.LastEval.IsZero() && time.Since(st.LastEval) < cooldown
 }
 
 // Ambient scan tunables.
@@ -139,6 +188,11 @@ func ShouldScan(root, dbPath, selfUser string) bool {
 func ScanDue(root, dbPath, selfUser string, flush bool) bool {
 	if InCooldown(root) {
 		return false
+	}
+	if loadScanState(root).Backlog {
+		// Due even when the next window holds none of this user's
+		// facts: the scan moves the cursor past it.
+		return true
 	}
 
 	minFacts := scanDefaultMinFacts

@@ -18,15 +18,29 @@ import (
 const (
 	// defaultVertexModel is used when SHMEM_QA_MODEL / SHMEM_LLM_MODEL is
 	// unset. Gemini is the natural default on Google's own platform, and it
-	// follows the Gemini API default; users wanting Claude-on-Vertex pin a
-	// claude* model via SHMEM_QA_MODEL.
+	// follows the Gemini API default; users wanting Claude-on-Vertex set
+	// the model to VertexClaudeModel, or pin a claude* model.
 	defaultVertexModel = DefaultGeminiModel
+
+	// VertexClaudeModel, as SHMEM_QA_MODEL / SHMEM_LLM_MODEL, picks shmem's
+	// default Claude on Vertex, as Bedrock's unset model does there:
+	// defaultVertexClaudeModel, falling back once to
+	// fallbackVertexClaudeModel if Vertex refuses it. Google serves Haiku
+	// 5.5 from fewer locations than Haiku 4.5, and a project enables each
+	// partner model separately, so a project or location without the newer
+	// model still gets a working default.
+	VertexClaudeModel         = "claude"
+	defaultVertexClaudeModel  = "claude-haiku-5-5"
+	fallbackVertexClaudeModel = "claude-haiku-4-5@20251001"
 
 	// defaultVertexLocation is the region used when SHMEM_VERTEX_LOCATION /
 	// GOOGLE_CLOUD_LOCATION is unset. Claude models are only served from a
-	// subset of regions (e.g. us-east5) — those users must set the location
-	// explicitly.
-	defaultVertexLocation = "us-central1"
+	// subset of regions (e.g. us-east5), so a named claude* model needs the
+	// location set explicitly. VertexClaudeModel instead defaults to
+	// defaultVertexClaudeLocation, the global endpoint, which serves both
+	// of its models.
+	defaultVertexLocation       = "us-central1"
+	defaultVertexClaudeLocation = "global"
 
 	// vertexCloudScope is the OAuth2 scope Vertex requires. External-account
 	// (workload identity federation) credentials fail to mint tokens without
@@ -54,7 +68,8 @@ func vertexFamily(model string) string {
 //
 // project resolves from the argument, then SHMEM_VERTEX_PROJECT, then
 // GOOGLE_CLOUD_PROJECT. location resolves from the argument, then
-// SHMEM_VERTEX_LOCATION, then GOOGLE_CLOUD_LOCATION, then us-central1.
+// SHMEM_VERTEX_LOCATION, then GOOGLE_CLOUD_LOCATION, then us-central1
+// (global for VertexClaudeModel).
 // Credentials come from Application Default Credentials:
 // GOOGLE_APPLICATION_CREDENTIALS (a service-account JSON), `gcloud auth
 // application-default login`, or GCE/GKE workload identity.
@@ -68,14 +83,31 @@ func NewVertexLLM(model string, maxTokens int, project, location string) (LLM, e
 	if project == "" {
 		return nil, fmt.Errorf("no GCP project for vertex provider: set SHMEM_VERTEX_PROJECT (and SHMEM_VERTEX_LOCATION)")
 	}
-	if location == "" {
-		location = firstNonEmpty(os.Getenv("SHMEM_VERTEX_LOCATION"), os.Getenv("GOOGLE_CLOUD_LOCATION"), defaultVertexLocation)
-	}
+	location = vertexLocation(model, location)
 
+	if strings.EqualFold(model, VertexClaudeModel) {
+		a, err := newVertexAnthropic(defaultVertexClaudeModel, maxTokens, project, location)
+		if err != nil {
+			return nil, err
+		}
+		a.fallbackModel = fallbackVertexClaudeModel
+		return a, nil
+	}
 	if vertexFamily(model) == "anthropic" {
 		return newVertexAnthropic(model, maxTokens, project, location)
 	}
 	return newVertexGemini(model, maxTokens, project, location)
+}
+
+// vertexLocation resolves the Vertex location for model: the argument,
+// then SHMEM_VERTEX_LOCATION, then GOOGLE_CLOUD_LOCATION, then the
+// default, which for VertexClaudeModel is the global endpoint.
+func vertexLocation(model, location string) string {
+	def := defaultVertexLocation
+	if strings.EqualFold(model, VertexClaudeModel) {
+		def = defaultVertexClaudeLocation
+	}
+	return firstNonEmpty(location, os.Getenv("SHMEM_VERTEX_LOCATION"), os.Getenv("GOOGLE_CLOUD_LOCATION"), def)
 }
 
 // newVertexAnthropic serves Claude models on Vertex. Vertex speaks the same

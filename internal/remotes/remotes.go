@@ -254,6 +254,37 @@ func Swap(r Remote) (prev Remote, replaced bool, err error) {
 	return prev, replaced, err
 }
 
+// SetToken replaces the bearer token of an existing remote in place,
+// keeping its URL, added_at and default status. A remote signed in
+// with `shmem login` stops renewing from its session: the new token is
+// used as given until it is replaced again, and the caller should end
+// the session of the remote it returns. Apps that hand shmem a
+// short-lived key per session install each new one this way.
+func SetToken(name, token string) (prev Remote, err error) {
+	if err := ValidateName(name); err != nil {
+		return Remote{}, err
+	}
+	if token == "" {
+		return Remote{}, fmt.Errorf("%w: token is required", ErrInvalidToken)
+	}
+	err = withLock(func() error {
+		s, err := Load()
+		if err != nil {
+			return err
+		}
+		r, exists := s.Remotes[name]
+		if !exists {
+			return fmt.Errorf("%w: %q", ErrNotFound, name)
+		}
+		prev = r
+		r.Token = token
+		r.Session = nil
+		s.Remotes[name] = r
+		return s.save()
+	})
+	return prev, err
+}
+
 // Remove deletes a remote. If it was the default and others remain,
 // promotes the lexically-first remaining remote to default — beats
 // silently leaving the system in a no-default state.

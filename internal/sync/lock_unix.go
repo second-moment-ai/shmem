@@ -13,3 +13,9 @@ import (
 func tryLock(dir, name string) func() {
 	return flock.TryLock(filepath.Join(dir, name))
 }
+
+// tryHistoryLock takes the history download's lock: an flock, which
+// already excludes other processes.
+func tryHistoryLock(dir string) func() {
+	return tryLock(dir, historyLockName)
+}

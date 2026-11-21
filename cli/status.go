@@ -3,25 +3,39 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
 
 func newStatusCmd() *cobra.Command {
+	return statusCmd(false)
+}
+
+// newPlainStatusCmd is the top-level `shmem status`: where things stand,
+// in plain words, with `shmem admin status`'s diagnostic view under -v.
+func newPlainStatusCmd() *cobra.Command {
+	return statusCmd(true)
+}
+
+func statusCmd(plain bool) *cobra.Command {
 	var jsonOut bool
 	var noProbe bool
 	cmd := &cobra.Command{
@@ -38,8 +52,19 @@ model is the failure that breaks reads while leaving writes working.
 			if jsonOut {
 				return emitStatusJSON(cmd.Root().Version, !noProbe)
 			}
+			if plain && !globalFlags.Verbose {
+				return runPlainStatus(cmd.Root().Version, !noProbe)
+			}
 			return runStatus(cmd.Root().Version, !noProbe)
 		},
+	}
+	if plain {
+		cmd.Long = `Says where things stand: whether agents are connected, how much memory
+this machine holds, what answers questions, and where it stands with a
+shmem account.
+
+  -v           the full diagnostic view (shmem admin status)
+  --no-probe   skip the network checks (offline, or when you want it fast)`
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit a machine-readable JSON probe (used by the install manifest's Step 0)")
 	cmd.Flags().BoolVar(&noProbe, "no-probe", false, "Skip the live provider/model verification (no network calls)")
@@ -70,6 +95,9 @@ func runStatus(version string, probe bool) error {
 	}
 
 	fmt.Printf("Facts:   %d\n", stats.FactCount)
+	if line := sync.HistoryStatusLine(""); line != "" {
+		fmt.Printf("         %s\n", line)
+	}
 
 	// Legacy-state notice — see legacyDirsNotice for why neither branch
 	// tells the user the old directories are safe to remove.
@@ -103,14 +131,15 @@ func runStatus(version string, probe bool) error {
 		lastFact := getLastFactTime(memDB)
 		if !lastFact.IsZero() {
 			ago := time.Since(lastFact)
-			fmt.Printf("Last:    %s (%s ago)\n", lastFact.Format("2006-01-02 15:04"), formatDuration(ago))
+			fmt.Printf("Last:    %s (%s ago)\n", lastFact.Local().Format("2006-01-02 15:04"), formatDuration(ago))
 		}
 	}
 
-	// WAW metrics
+	// Weekly use (WAW): weeks in which memory was read, by ask or search.
+	// Capture and imports don't count, so a fresh install reads none.
 	activeWeeks, err := memDB.Store.ActiveWeeks(4)
 	if err == nil {
-		fmt.Printf("WAW:     %d/4 active weeks (last 28 days)\n", activeWeeks)
+		fmt.Printf("Used:    %s\n", usageLine(activeWeeks))
 	}
 
 	// QA LLM provider + model.
@@ -119,24 +148,38 @@ func runStatus(version string, probe bool) error {
 	// configured" is what let a user's retired model print a green
 	// status page while every read 404'd, so when probing is on we ask
 	// the provider whether it still serves the configured model.
-	qaProvider, qaModel := resolveQAProviderModel()
-	providerLabel := qaProvider
-	if qaModel != "" {
-		providerLabel += "/" + qaModel
-	}
-	fmt.Printf("QA LLM:  %s", providerLabel)
-
+	//
+	// With nothing configured, say so rather than naming the Ollama
+	// default that ask no longer falls back to.
 	var health modelHealth
-	if probe {
-		health = checkModelHealth(llm.RoleQA, qaProvider, qaModel)
-		fmt.Printf(" (%s)", health.Summary)
-	} else if qaStatus := checkQAProvider(qaProvider); qaStatus != "" {
-		fmt.Printf(" (%s — model not verified, --no-probe)", qaStatus)
-	}
-	fmt.Println()
-	if llm.QAIsLocal() {
-		fmt.Printf("         ! %s.\n", llm.LocalQANote)
-		fmt.Printf("         %s\n", llm.LocalQAAdvice(config.EnvFilePath()))
+	noLLM := false
+	switch {
+	case llm.QAProviderAvailable():
+		qaProvider, qaModel := resolveQAProviderModel()
+		providerLabel := qaProvider
+		if qaModel != "" {
+			providerLabel += "/" + qaModel
+		}
+		fmt.Printf("QA LLM:  %s", providerLabel)
+		if probe {
+			health = checkModelHealth(llm.RoleQA, qaProvider, qaModel)
+			fmt.Printf(" (%s)", health.Summary)
+		} else if qaStatus := checkQAProvider(qaProvider); qaStatus != "" {
+			fmt.Printf(" (%s — model not verified, --no-probe)", qaStatus)
+		}
+		fmt.Println()
+		if llm.QAIsLocal() {
+			fmt.Printf("         ! %s.\n", llm.LocalQANote)
+			fmt.Printf("         %s\n", llm.LocalQAAdvice(tildePath(config.EnvFilePath())))
+		}
+	case remotedb.HasDefaultRemote():
+		fmt.Println("QA LLM:  none on this machine; ask answers through your remote")
+	default:
+		noLLM = true
+		fmt.Println("QA LLM:  none found")
+		fmt.Println()
+		fmt.Println(llm.NoQAProviderHelp(tildePath(config.EnvFilePath())))
+		fmt.Println()
 	}
 
 	// A dead model is the difference between "configured" and "works",
@@ -155,10 +198,19 @@ func runStatus(version string, probe bool) error {
 	// which then runs keyword-only, so status is the one place it shows.
 	fmt.Printf("Embeds:  %s\n", embedStatusLine(memDB.Store, stats.FactCount, probe))
 
+	// Where this machine stands with an account, from local state.
+	printAccountLines(os.Stdout, account.Load(), time.Now())
+
 	// Binary staleness. Agent-driven machines have sat five releases
 	// behind without anyone noticing (#389); status is the diagnostic
 	// surface, so it must say where the binary stands.
 	fmt.Printf("Update:  %s\n", updateStatusLine(version, probe))
+
+	// Capture failures an integration recorded because its host shows
+	// plugins' errors nowhere (OpenCode 2.x).
+	if line := hookFailuresLine(projects.GetShmemRoot(), time.Now()); line != "" {
+		fmt.Printf("Capture: %s\n", line)
+	}
 
 	// Env file
 	envPath := config.EnvFilePath()
@@ -185,20 +237,210 @@ func runStatus(version string, probe bool) error {
 		return nil
 	}
 
+	connected := connectedAgents(hooksOk, mcpOk)
 	switch {
-	case hooksOk && mcpOk:
-		fmt.Println("Setup: OK — hooks and MCP server configured")
-	case hooksOk:
-		fmt.Println("Setup: OK — CLI mode (hooks configured, no MCP server)")
+	case len(connected) > 0 && noLLM:
+		fmt.Printf("Setup: capturing from %s; answers need an LLM (see above)\n", strings.Join(connected, ", "))
+	case len(connected) > 0:
+		fmt.Printf("Setup: OK — capturing from %s\n", strings.Join(connected, ", "))
 	case mcpOk:
-		fmt.Println("Setup: MCP server configured, but hooks are missing")
-		fmt.Println("\nRun 'shmem init' to add hooks, or delete .mcp.json if you only want CLI mode.")
+		fmt.Println("Setup: Claude Code has the MCP server, but no capture hooks")
+		fmt.Println("\nRun 'shmem install' to add them.")
 	default:
-		fmt.Println("Setup: not configured")
-		fmt.Println("\nRun 'shmem init' to configure.")
+		fmt.Println("Setup: no agent connected")
+		fmt.Println("\nInstall Claude Code, Codex, Antigravity or OpenCode, then run 'shmem install'.")
 	}
 
 	return nil
+}
+
+// runPlainStatus is `shmem status`: setup, memory, the answering model
+// and the account, in plain words. Paths, project tags and per-source
+// counts are in runStatus (shmem admin status, or shmem status -v).
+func runPlainStatus(version string, probe bool) error {
+	cwd, _ := os.Getwd()
+	hooksOk := checkHooks(cwd)
+	mcpOk := checkMCP(cwd)
+
+	// The model is probed first: a dead one demotes the Setup verdict.
+	var health modelHealth
+	var qaLine []string
+	noLLM := false
+	switch {
+	case llm.QAProviderAvailable():
+		qaProvider, qaModel := resolveQAProviderModel()
+		label := qaProvider
+		if qaModel != "" {
+			label += " (" + qaModel + ")"
+		}
+		if probe {
+			health = checkModelHealth(llm.RoleQA, qaProvider, qaModel)
+			if health.Status != "ok" && health.Status != "skipped" {
+				label += " · " + health.Summary
+			}
+		} else if st := checkQAProvider(qaProvider); strings.HasPrefix(st, "NO") {
+			label += " · " + st
+		}
+		qaLine = append(qaLine, label)
+		if llm.QAIsLocal() {
+			qaLine = append(qaLine, "! "+llm.LocalQANote+".", llm.LocalQAAdvice(tildePath(config.EnvFilePath())))
+		}
+	case remotedb.HasDefaultRemote():
+		qaLine = append(qaLine, "none on this machine; your shmem account answers")
+	default:
+		noLLM = true
+		qaLine = append(qaLine, "none found")
+	}
+
+	connected := connectedAgents(hooksOk, mcpOk)
+	var setup, setupHelp string
+	switch {
+	case health.Broken():
+		setup = "DEGRADED · memory is saved, but questions can't be answered (see QA LLM)"
+	case len(connected) > 0 && noLLM:
+		setup = "capturing from " + strings.Join(connected, ", ") + "; answers need an LLM"
+	case len(connected) > 0:
+		setup = "OK · capturing from " + strings.Join(connected, ", ")
+	case mcpOk:
+		setup = "Claude Code has the MCP server, but no capture hooks"
+		setupHelp = "Run 'shmem install' to add them."
+	default:
+		setup = "no agent connected"
+		setupHelp = "Install Claude Code, Codex, Gemini CLI or OpenCode, then run 'shmem install'."
+	}
+	fmt.Printf("%-9s%s\n", "Setup:", setup)
+
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		fmt.Printf("%-9s%s\n", "Memory:", fmt.Sprintf("can't be read (%v)", err))
+		return nil
+	}
+	defer memDB.Close()
+	n, err := memDB.Len()
+	if err != nil {
+		fmt.Printf("%-9s%s\n", "Memory:", fmt.Sprintf("can't be read (%v)", err))
+		return nil
+	}
+	fmt.Printf("%-9s%s\n", "Memory:", memoryLine(n, earliestFactTime(memDB), time.Now()))
+
+	for i, l := range qaLine {
+		label := "QA LLM:"
+		if i > 0 {
+			label = ""
+		}
+		fmt.Printf("%-9s%s\n", label, l)
+	}
+
+	printAccountLines(os.Stdout, account.Load(), time.Now())
+
+	if u := updateStatusLine(version, probe); strings.Contains(u, "available") {
+		fmt.Printf("%-9s%s\n", "Update:", u)
+	}
+
+	if health.Broken() && health.Advice != "" {
+		fmt.Println()
+		fmt.Println(health.Advice)
+	}
+	if noLLM {
+		fmt.Println()
+		fmt.Println(llm.NoQAProviderHelp(tildePath(config.EnvFilePath())))
+	}
+	if setupHelp != "" {
+		fmt.Println()
+		fmt.Println(setupHelp)
+	}
+	if notice := sync.LostSpaceNotice(time.Now()); notice != "" {
+		fmt.Println()
+		fmt.Println(notice)
+	}
+	if notice := legacyDirsNotice(n); notice != "" {
+		fmt.Println()
+		fmt.Println(notice)
+	}
+	fmt.Println()
+	fmt.Println(dim("More detail: shmem status -v"))
+	return nil
+}
+
+// memoryLine is the Memory: line: how many memories this machine holds
+// and since when, e.g. "24,779 memories · since Mar 3".
+func memoryLine(n int, since, now time.Time) string {
+	switch n {
+	case 0:
+		return "none yet · saved as you work with your agents"
+	case 1:
+		return "1 memory" + sinceDate(since, now)
+	}
+	return groupThousands(n) + " memories" + sinceDate(since, now)
+}
+
+func sinceDate(t, now time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	t = t.Local()
+	if t.Year() == now.Local().Year() {
+		return " · since " + t.Format("Jan 2")
+	}
+	return " · since " + t.Format("Jan 2, 2006")
+}
+
+// groupThousands renders n with comma separators: 24779 → "24,779".
+func groupThousands(n int) string {
+	s := strconv.Itoa(n)
+	if n < 0 {
+		return "-" + groupThousands(-n)
+	}
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// earliestFactTime is when the oldest memory was made, zero if none.
+func earliestFactTime(memDB *db.MemoryDB) time.Time {
+	_, times, err := memDB.Store.AllTimestamps()
+	if err != nil {
+		return time.Time{}
+	}
+	var first time.Time
+	for _, t := range times {
+		if !t.IsZero() && (first.IsZero() || t.Before(first)) {
+			first = t
+		}
+	}
+	return first
+}
+
+// connectedAgents names the agents whose config carries shmem's capture
+// wiring, as `shmem install` writes it. Claude Code's comes from
+// checkHooks, which also covers project-level settings.
+func connectedAgents(claudeHooks, claudeMCP bool) []string {
+	var out []string
+	switch {
+	case claudeHooks && claudeMCP:
+		out = append(out, "Claude Code (hooks and MCP server)")
+	case claudeHooks:
+		out = append(out, "Claude Code")
+	}
+	if dir, err := codexHomeDir(); err == nil && fileMentions(filepath.Join(dir, "hooks.json"), "shmem hook") {
+		out = append(out, "Codex")
+	}
+	if dir := antigravityConfigDir(); dir != "" && fileMentions(filepath.Join(dir, "hooks.json"), "shmem hook") {
+		out = append(out, "Antigravity")
+	}
+	if dir := geminiConfigDir(); dir != "" && fileMentions(filepath.Join(dir, "settings.json"), "shmem hook") {
+		out = append(out, "Gemini CLI")
+	}
+	if dir := openCodeConfigDir(); dir != "" && fileMentions(filepath.Join(dir, "opencode.json"), "shmem") {
+		out = append(out, "OpenCode")
+	}
+	return out
+}
+
+func fileMentions(path, needle string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && strings.Contains(string(data), needle)
 }
 
 // detectProvider infers the provider from available API keys when no explicit
@@ -217,7 +459,7 @@ func checkQAProvider(provider string) string {
 		if os.Getenv("SHMEM_ANTHROPIC_KEY") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
 			return "API key configured"
 		}
-		return "NO API KEY — run 'shmem init' or add ANTHROPIC_API_KEY to ~/.shmem/.env"
+		return "NO API KEY — run 'shmem install' or add ANTHROPIC_API_KEY to ~/.shmem/.env"
 	case "openai":
 		if os.Getenv("SHMEM_OPENAI_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
 			return "API key configured"
@@ -265,11 +507,11 @@ func checkHooks(cwd string) bool {
 		hasShmemHooks(filepath.Join(cwd, ".claude", "settings.local.json")) {
 		return true
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	dir := claudeConfigDir()
+	if dir == "" {
 		return false
 	}
-	return hasShmemHooks(filepath.Join(home, ".claude", "settings.json"))
+	return hasShmemHooks(filepath.Join(dir, "settings.json"))
 }
 
 func hasShmemHooks(path string) bool {
@@ -315,11 +557,10 @@ const maxClaudeJSONSize = 32 << 20
 // so only a shmem server counts: one that runs shmem-mcp, or whose URL is a
 // configured shmem remote.
 func hasClaudeJSONShmemMCP(cwd string) bool {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	path := claudeJSONPath()
+	if path == "" {
 		return false
 	}
-	path := filepath.Join(home, ".claude.json")
 	if fi, err := os.Stat(path); err != nil || fi.Size() > maxClaudeJSONSize {
 		return false
 	}
@@ -361,6 +602,17 @@ func hasClaudeJSONShmemMCP(cwd string) bool {
 		}
 	}
 	return false
+}
+
+// usageLine describes how many of the last 4 weeks had an ask or search.
+// ActiveWeeks counts calendar weeks over 28 days, which can touch 5 of
+// them, so 4 is the most it reports.
+func usageLine(activeWeeks int) string {
+	activeWeeks = min(activeWeeks, 4)
+	if activeWeeks == 0 {
+		return "no asks or searches in the last 4 weeks"
+	}
+	return fmt.Sprintf("asked or searched in %d of the last 4 weeks", activeWeeks)
 }
 
 func getLastFactTime(memDB *db.MemoryDB) time.Time {
@@ -521,4 +773,16 @@ func updateStatusLine(currentVersion string, probe bool) string {
 		return fmt.Sprintf("%s installed, %s available — run 'shmem upgrade'", display, latest)
 	}
 	return fmt.Sprintf("%s (latest)", display)
+}
+
+// printAccountLines prints the Account: line, its details indented
+// under it.
+func printAccountLines(w io.Writer, st account.Status, now time.Time) {
+	for i, l := range st.Lines(now) {
+		label := "Account:"
+		if i > 0 {
+			label = ""
+		}
+		fmt.Fprintf(w, "%-9s%s\n", label, l)
+	}
 }

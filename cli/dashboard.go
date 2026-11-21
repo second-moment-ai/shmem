@@ -59,6 +59,8 @@ func newDashboardCmd() *cobra.Command {
 				label = "all"
 			}
 			fmt.Printf("shmem dashboard: %s (project: %s)\n", url, label)
+			// Recorded so shmem ask can link its citations here.
+			defer dashboard.RecordRunning(url)()
 
 			if openInBrowser {
 				reportBrowserOpen(url)
@@ -106,11 +108,12 @@ func startDashboardPull(cache *db.Cache, routingLLM llm.LLM) func() {
 
 	pull := func() {
 		if cache != nil {
-			memDB, err := cache.Get()
+			memDB, release, err := cache.Get()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "warning: dashboard hosted pull skipped (open DB: %v)\n", err)
 				return
 			}
+			defer release()
 			// memDB is owned by cache — do not Close it here.
 			pullIfHosted(memDB) // bounded timeout + silent local fallback inside
 			// PullThenRead writes through this same connection, which

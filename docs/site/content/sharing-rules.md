@@ -2,20 +2,19 @@
 
 The rules engine watches your captured facts and **nominates**
 share-worthy moments — or, where you've explicitly said so, shares them
-automatically. This page is the complete specification of
-`~/.shmem/share-rules.yml`. It is written to be sufficient for an agent
+automatically. This page is the complete specification of the rules
+file, `share-rules.yml`. It is written to be sufficient for an agent
 to set up or modify a user's rules correctly; the system overview lives
 at [sharing](../sharing/).
 
 ## Where the rules live
 
-With no remote, the rules are `~/.shmem/share-rules.yml` on your machine.
-With a remote, they live on the server, in your account, which is where
+The rules live on your shmem server, in your account, which is where
 they run: `shmem share rules` shows them and `shmem share rules --edit`
 edits them, and an agent reads and changes them with the
 `get_share_rules` and `set_share_rules` tools. Both refuse a write based
 on rules that changed in the meantime, so two edits can't clobber each
-other. The local file is kept as a copy of the server's.
+other. `~/.shmem/share-rules.yml` is kept as a copy of the server's.
 
 The first sharing command after you add a remote moves this machine's
 rules to the server, if you changed them from the starter rules and the
@@ -27,14 +26,70 @@ don't move; the server makes its own.
 
 ## How the scan works
 
-`shmem share scan` (run by hooks after sessions, by agents via
-`scan_shares`, or by hand) gathers your new captures since the last
-scan, evaluates them against your rules, and
-produces **nominations**: a span of existing facts to share as-is, or a
-distilled fact minted on the spot. Nominations share nothing — they wait
+The server's scan (run after your writes arrive, by agents via
+`scan_shares`, or by hand with `shmem share scan`) gathers your new
+captures since the last scan, evaluates them against your rules, and
+produces **nominations**. Each one ships in the first of three forms
+that works:
+
+1. **Raw**: the span of existing facts, shared as-is, except that
+   each tool call ships as its call line, its output left out (unless
+   the rule sets `tool-output: keep`). This is the default whenever
+   nothing in the span breaks a `never` rule and the span is under
+   8,000 characters.
+2. **Redacted**: when some parts can't go but the rest can, one new
+   fact holding the span's text with just those parts replaced: a name
+   or figure by a placeholder such as `[client]`, `[amount]`, or
+   `[person]`, a whole sentence or paragraph (a proposed fix, an offer
+   to do more, a tool-output dump) by `[omitted]`. A span over the raw
+   limit is trimmed the same way, leaving its noise out until it fits.
+   Your original facts are never edited. shmem accepts the model's
+   redaction only if, whitespace aside, it is the original text with
+   short parts swapped for placeholders and whole sentences or lines
+   left out, keeping at least 30% of the text (or 2,000 characters);
+   otherwise it falls back to a narrated record.
+3. **Narrated**: when too little would be left, one new fact recording
+   what happened as one line per step in reported speech, labeled
+   `User` or `Agent` (`User asked…`, `Agent ran…`, `User decided…`),
+   with the protected content left out. Tool calls appear only as the
+   action in an Agent step; routine reads and listings are left out.
+
+A moment that matches rules aimed at different targets is nominated
+once per target, and each target gets the parts its rule covers. One
+model call labels every sentence of the span with the rules it
+belongs to (a sentence both audiences need, such as a shared cause,
+belongs to both; thanks and scheduling belong to neither and go to
+everyone) and with the `never` rules it breaks, including each
+target's own. Each target's copy is then built from those labels:
+sentences that only concern another target become `[omitted]`, and a
+kept sentence that breaks one of the target's `never` rules gets the
+word-level redaction above. A target whose copy keeps almost nothing,
+or whose redaction fails, gets a narrated record that leaves the
+other target's part out. If nothing needs leaving out for a target, it
+gets the moment as it would alone.
+
+Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
 scan output, a line in status, an entry in the log.
+
+Before a `mode: share` rule ships anything, a second model call checks
+what would ship against the target's `never` rules. If it finds a
+problem, the nomination is redrafted once as a narrated record, with
+the objection added to what the draft must leave out. If the redraft is still flagged, or
+leaves nothing to share, or the check can't run, the nomination is
+**held**: it stays in `shmem share` as a draft, with a note saying what
+was flagged and, when the check thinks another rule fits better, a
+suggested target. Nothing is moved to another target on its own.
+
+A target `never` rule titled `<rule>-only` (say `team-only` on a public
+target) means "anything that rule covers"; the drafter is given that
+rule's criteria, so the omission is concrete.
+
+A nominated span starts with the request that set the work going: when
+the evaluator's pick begins at the agent's first step, the nearest
+earlier message from you in the same session is added, unless another
+nomination or share already holds it.
 
 Deduplication is built in: a span you discarded never re-nominates;
 overlapping nominations merge; already-shared content is skipped.
@@ -42,7 +97,7 @@ overlapping nominations merge; already-shared content is skipped.
 ## The file
 
 ```yaml
-# ~/.shmem/share-rules.yml
+# share-rules.yml
 
 settings:
   status-window: 7d              # the window status counts recent shares in
@@ -103,6 +158,7 @@ projects:                        # per-project configuration
 | `criteria` | Natural language: what the rule matches. The evaluator reads this verbatim. |
 | `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
 | `target` | Where the rule's matches go. On a `share` rule: where it shares. On a `draft` rule: pre-aims the nomination — approving it shares there without `--to`. |
+| `tool-output` | What a nomination keeps of each tool call. `collapse` (default): the call line alone (`[Bash] go test ./...`), with `[output omitted]` where its output was. `keep`: the output too, for a rule whose shares are about what a tool printed, such as bug reports quoting a command's exact output. Facts you share by id always ship as written. |
 
 ### `never` (global) and `projects[].never`
 
@@ -121,9 +177,9 @@ projects:                        # per-project configuration
   unrelated to performance") without touching global policy.
 
 Never rules act at two points: the evaluator skips matching moments (or
-marks them for distillation so the summary omits the protected content),
-and the merged never-criteria for the destination ride into every
-distillation prompt as **strict omissions**. They are a belt, not
+marks them to be redacted or narrated so the protected content is left
+out), and the merged never-criteria for the destination ride into every
+redaction and narration prompt as **strict omissions**. They are a belt, not
 suspenders — the deterministic `.shmemignore` filters (redact /
 substitute / drop) still run at the share boundary, fail-closed.
 
@@ -196,7 +252,7 @@ missing a nomination.
 
 ```console
 $ shmem share rules          # print the active file (--edit to open it)
-$ shmem share scan --since 4h  # dry-run the pipeline over recent work
+$ shmem share scan            # run the pipeline over what arrived since the last scan
 $ shmem share                # nominations waiting; footer shows
                              # "Rules: N draft · N share · N never."
 ```

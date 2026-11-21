@@ -2,79 +2,12 @@ package cli
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"net/http"
 	"os/exec"
-	"runtime"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 )
-
-// === Provider-required block ============================================
-//
-// When `shmem init` / `shmem install --auto` runs non-interactively with
-// no provider configured AND no Ollama daemon reachable, we print a
-// clearly-delimited block to STDOUT (not stderr) that an AI agent can
-// pattern-match on and relay verbatim to its user.
-//
-// The delimiters below are a stable contract for agents reading shmem's
-// output. They are exported (capital constants) so tests can pin against
-// the literal strings — if a refactor drifts the delimiters, the test
-// fails and the contract is preserved. Any change to ProviderRequiredOpen
-// or ProviderRequiredClose is a breaking change for downstream agents
-// and must be coordinated with docs/install.md.
-
-const (
-	// ProviderRequiredOpen is the opening delimiter of the structured
-	// "no provider configured" block printed on stdout. Agents grep on
-	// this exact line to detect the block and start relaying.
-	ProviderRequiredOpen = "=== shmem: PROVIDER_REQUIRED ==="
-
-	// ProviderRequiredClose is the closing delimiter. Agents read up to
-	// (and including) this line.
-	ProviderRequiredClose = "=== END shmem: PROVIDER_REQUIRED ==="
-)
-
-// providerRequiredBody is the human-readable middle of the block. The
-// content is plain prose with three numbered options (free local /
-// Anthropic key / hosted). Order reflects "cheapest first" because the
-// agent will relay this verbatim and most users will read top-to-bottom.
-const providerRequiredBody = `
-shmem needs an LLM provider configured to answer questions. Capture
-will still work (every conversation gets saved automatically), but
-` + "`shmem ask`" + ` won't return synthesis until a provider is set up.
-
-Pick one option below and re-run ` + "`shmem install --auto`" + `:
-
-  A. Free local inference:
-       brew install ollama && ollama pull qwen2.5:1.5b
-       (Linux: curl -fsSL https://ollama.com/install.sh | sh)
-     Then re-run ` + "`shmem install --auto`" + `.
-
-  B. Anthropic API key (recommended for best quality):
-       Sign up at https://console.anthropic.com, then:
-       echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.shmem/.env
-     Re-run ` + "`shmem install --auto`" + `.
-
-  C. Hosted shmem (no local LLM needed):
-       Contact hello@secondmoment.ai for an access token, then:
-       shmem remote add origin https://shmem.secondmoment.ai/mcp --token sk-shm-...
-     Re-run ` + "`shmem install --auto`" + `.
-
-`
-
-// printProviderRequiredBlock writes the structured "no provider
-// configured" block to w. Used by both `shmem init` (when
-// non-interactive with no fallback) and `shmem install --auto` (same
-// scenario). The delimiters bracket the body so agents can extract the
-// relevant span without confusing it with surrounding install logs.
-func printProviderRequiredBlock(w io.Writer) {
-	fmt.Fprintln(w, ProviderRequiredOpen)
-	fmt.Fprint(w, providerRequiredBody)
-	fmt.Fprintln(w, ProviderRequiredClose)
-}
 
 // === Ollama detection ===================================================
 
@@ -152,18 +85,3 @@ func ollamaDaemonReachable() bool {
 }
 
 // === Ollama install (interactive only) =================================
-
-// ollamaInstallCmd returns the shell command to install Ollama on the
-// current OS, or "" if no install command is known (e.g. Windows). The
-// returned command is shown to the user before running — they have to
-// explicitly consent.
-func ollamaInstallCmd() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "brew install ollama"
-	case "linux":
-		return "curl -fsSL https://ollama.com/install.sh | sh"
-	default:
-		return ""
-	}
-}

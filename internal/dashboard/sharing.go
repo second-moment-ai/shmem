@@ -1,24 +1,27 @@
 package dashboard
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
+	"time"
 
-	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/shares"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
+	"github.com/second-moment-ai/shmem/internal/sharestatus"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // Sharing surface: nominations awaiting a decision, actively-shared
-// facts, the space log, and the audit ledger. Reads are plain views
-// over the same stores the CLI uses; discard calls the same
-// internal/staging helper the CLI calls, so a decision made in either
-// surface is identical (ledger entry, never-re-nominate dedup).
+// facts, the space log, and the audit log. Sharing runs on the user's
+// shmem server, in their account, so these views are the server's
+// sharing tools (share_status, share_log) and discard is the same
+// discard_nomination an agent or the CLI calls: a decision made on any
+// surface is identical.
 
 func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging", s.gatedShare(s.handleStaging))
@@ -27,80 +30,111 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
 	s.mux.HandleFunc("/api/shares", s.gatedShare(s.handleShares))
 	s.mux.HandleFunc("/api/spacelog", s.gatedShare(s.handleSpaceLog))
+	// Not gated: a distilled fact's own sources resolve without a server.
+	s.mux.HandleFunc("/api/shares/sources", s.handleShareSources)
 }
 
-// gatedShare refuses a sharing route when the hard kill switch is set,
-// so the dashboard's Sharing page disables under SHMEM_SHARING=off
-// exactly like the MCP tools' localOnly and the CLI verbs — otherwise
-// the documented "disables ALL sharing surfaces" guarantee has a hole.
+// callShareTool is shareclient.Call; tests answer for the server.
+var callShareTool = shareclient.Call
+
+// shareCallBudget bounds one server call behind a sharing view.
+const shareCallBudget = 15 * time.Second
+
+// gatedShare refuses a sharing route with no server to share through.
 func (s *Server) gatedShare(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if staging.SharingDisabled() {
-			writeError(w, http.StatusForbidden, staging.ErrSharingDisabled.Error())
+		if _, ok := shareclient.Remote(); !ok {
+			writeError(w, http.StatusForbidden, staging.ErrNoServer.Error())
 			return
 		}
 		h(w, r)
 	}
 }
 
-func (s *Server) handleStaging(w http.ResponseWriter, r *http.Request) {
-	status := r.URL.Query().Get("status")
-	if status == "" {
-		status = staging.StatusStaged
-	}
-	ib, err := staging.Open(projects.GetShmemRoot())
+// shareCall calls a sharing tool, decoding its JSON text into dst.
+func shareCall(r *http.Request, tool string, args map[string]any, dst any) error {
+	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
+	defer cancel()
+	out, err := callShareTool(ctx, tool, args, nil)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer ib.Close()
-	items, err := ib.List(status)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	pending, _ := ib.StagedCount()
-	autoShared, _ := ib.List(staging.StatusAutoShared)
-	cfg, _ := staging.LoadRulesConfig(projects.GetShmemRoot())
-	autoProjects := map[string]string{}
-	for _, p := range cfg.Projects {
-		if p.Mode == staging.ModeShare {
-			target := p.Target
-			if target == "" {
-				target = cfg.DefaultTarget()
-			}
-			autoProjects[p.Project] = p.Mode + " → " + target
+		msg := err.Error()
+		if i := strings.Index(msg, " returned error: "); i >= 0 {
+			msg = msg[i+len(" returned error: "):]
 		}
+		return errors.New(msg)
+	}
+	if dst == nil {
+		return nil
+	}
+	return json.Unmarshal([]byte(out), dst)
+}
+
+// shareStatus is share_status' response.
+type shareStatus struct {
+	sharestatus.Summary
+	Rules         []staging.Rule `json:"rules"`
+	DefaultTarget string         `json:"default_target"`
+}
+
+func (s *Server) handleStaging(w http.ResponseWriter, r *http.Request) {
+	var st shareStatus
+	if err := shareCall(r, "share_status", nil, &st); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	items := st.Nominations
+	if items == nil {
+		items = []staging.Item{}
+	}
+	auto := st.AutoShared
+	if auto == nil {
+		auto = []staging.Item{}
 	}
 	writeJSON(w, map[string]any{
-		"items": items, "pending_count": pending,
-		"auto_shared": autoShared, "rules": cfg.Rules, "auto_projects": autoProjects,
+		"items": items, "pending_count": len(items),
+		"auto_shared": auto, "rules": st.Rules, "auto_projects": st.AutoProjects,
 	})
 }
 
-// handleSpaceLog renders the audience-visible log of a space: the
-// share-events replicated with it (works on pulled spaces too).
-func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
-	space := r.URL.Query().Get("space")
-	if space == "" {
-		// The frontend passes no space; default to the user's configured
-		// default-target, not a hardcoded name — otherwise the Space Log
-		// is always empty for anyone whose default-target isn't
-		// "team-memories".
-		space = "team-memories"
-		if cfg, err := staging.LoadRulesConfig(projects.GetShmemRoot()); err == nil {
-			space = cfg.DefaultTarget()
-		}
+// shareLog fetches the share history (with private judgments when
+// private is set).
+func shareLog(r *http.Request, project string, private bool) ([]sharing.LogEntry, error) {
+	args := map[string]any{}
+	if project != "" {
+		args["project"] = project
 	}
-	memDB, closeMemDB, err := s.openMemDB()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if private {
+		args["include_private"] = true
+	}
+	var got struct {
+		Log []sharing.LogEntry `json:"log"`
+	}
+	err := shareCall(r, "share_log", args, &got)
+	return got.Log, err
+}
+
+// handleSpaceLog renders the audience-visible log of a space: its share
+// and unshare events, titles joined to the live facts by the server.
+func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
+	var st shareStatus
+	if err := shareCall(r, "share_status", nil, &st); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	defer closeMemDB()
-	facts, err := memDB.Store.AllByProject(space)
+	space := r.URL.Query().Get("space")
+	if space == "" {
+		// The frontend passes no space: the user's default target.
+		space = st.DefaultTarget
+	}
+	held := 0
+	for _, sp := range st.Spaces {
+		if sp.Target == space {
+			held = sp.Shared
+		}
+	}
+	log, err := shareLog(r, space, false)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	type spaceEvent struct {
@@ -111,61 +145,13 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 		Count  string `json:"count,omitempty"`
 		Title  string `json:"title"` // joined from the live fact; "(retracted)" when gone
 	}
-	// Events carry ids only; titles join to the live fact at render
-	// time so a retracted fact leaves no residue in the log.
-	live := map[string]string{}
-	for _, f := range facts {
-		if f.Metadata["kind"] != "share-event" {
-			line := f.Content
-			if i := strings.IndexByte(line, '\n'); i >= 0 {
-				line = line[:i]
-			}
-			live[string(f.ID)] = strings.TrimSpace(strings.TrimLeft(line, "# "))
-		}
-	}
-	var events []spaceEvent
-	held := 0
-	for _, f := range facts {
-		if f.Metadata["kind"] != "share-event" {
-			held++
-			continue
-		}
-		// A share event names a whole span in fact_ids. Resolve status
-		// per member, not off the first id alone: a partially-retracted
-		// span (only some members unshared) must not read as fully
-		// "(retracted)" while its other members are still live.
-		var ids []string
-		for _, raw := range strings.Split(f.Metadata["fact_ids"], ",") {
-			if id := strings.TrimSpace(raw); id != "" {
-				ids = append(ids, id)
-			}
-		}
-		firstID, liveTitle, liveCount := "", "", 0
-		for _, id := range ids {
-			if firstID == "" {
-				firstID = id
-			}
-			if t := live[id]; t != "" {
-				liveCount++
-				if liveTitle == "" {
-					liveTitle = t
-				}
-			}
-		}
-		title := liveTitle
-		switch {
-		case liveCount == 0:
-			title = "(retracted)"
-		case liveCount < len(ids):
-			title = fmt.Sprintf("%s (%d of %d still shared)", liveTitle, liveCount, len(ids))
-		}
+	events := []spaceEvent{}
+	for _, e := range log {
 		events = append(events, spaceEvent{
-			When: f.Timestamp.Format("2006-01-02 15:04"), Actor: f.Metadata["actor"],
-			Event: f.Metadata["event"], FactID: firstID,
-			Count: f.Metadata["count"], Title: title,
+			When: e.When.Local().Format("2006-01-02 15:04"), Actor: e.Actor,
+			Event: e.Event, FactID: e.FactID, Count: e.Count, Title: e.Snippet,
 		})
 	}
-	sort.Slice(events, func(i, j int) bool { return events[i].When > events[j].When })
 	writeJSON(w, map[string]any{"space": space, "memories": held, "events": events})
 }
 
@@ -199,80 +185,117 @@ func (s *Server) handleStagingDiscard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "id required", http.StatusBadRequest)
 		return
 	}
-	if err := staging.Discard(projects.GetShmemRoot(), req.ID, os.Getenv("SHMEM_CALLER_USER"), "dashboard"); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := shareCall(r, "discard_nomination", map[string]any{"nomination_id": req.ID}, nil); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, map[string]any{"discarded": req.ID})
 }
 
-// handleMemories lists actively-shared facts (the /api/memories route
-// name is kept for the frontend; the unit is facts now).
-func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
-	ledger, err := shares.Open(projects.GetShmemRoot())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+// standing keeps the share events no later unshare in the same space
+// names. The log is newest first, so an unshare is seen before the share
+// it retracts.
+func standing(log []sharing.LogEntry) []sharing.LogEntry {
+	retracted := map[string]bool{}
+	var out []sharing.LogEntry
+	for _, e := range log {
+		key := e.Target + "\x00" + e.FactID
+		if e.Event == "unshare" {
+			retracted[key] = true
+			continue
+		}
+		if e.Event == "share" && !retracted[key] {
+			out = append(out, e)
+		}
 	}
-	active, err := ledger.ActiveShares()
-	ledger.Close()
+	return out
+}
+
+// handleMemories lists the shares still standing (the /api/memories
+// route name is kept for the frontend; the unit is facts now).
+func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
+	log, err := shareLog(r, "", false)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	type sharedView struct {
-		ID          string `json:"id"`
-		Created     string `json:"created"`
-		Status      string `json:"status"`
-		Targets     string `json:"targets"`
-		Body        string `json:"body"`
-		Title       string `json:"title"`
-		SourceCount int    `json:"source_count"`
+		ID      string `json:"id"`
+		Created string `json:"created"`
+		Status  string `json:"status"`
+		Targets string `json:"targets"`
+		Body    string `json:"body"`
+		Title   string `json:"title"`
+		// FactIDs is what the share placed; Person, whose share it is.
+		FactIDs []string `json:"fact_ids"`
+		Person  string   `json:"person,omitempty"`
+		// SharedBy names the teammate who shared it ("" for your own).
+		SharedBy string `json:"shared_by,omitempty"`
 	}
-	// Bodies join to the LIVE fact (events and ledger rows carry ids,
-	// not content); a fact since deleted renders an empty body.
-	memDB, closeMemDB, derr := s.openMemDB()
-	liveBody := func(id string) string { return "" }
-	if derr == nil {
+	// Bodies join to the local copy of the fact (the log carries ids, not
+	// content); one this machine doesn't hold renders an empty body.
+	body := func(string) string { return "" }
+	if memDB, closeMemDB, err := s.openMemDB(); err == nil {
 		defer closeMemDB()
-		liveBody = func(id string) string {
+		body = func(id string) string {
 			if f, err := memDB.Get(types.FactID(id)); err == nil && f != nil {
 				return f.Content
 			}
 			return ""
 		}
 	}
-	views := make([]sharedView, 0, len(active))
-	for _, e := range active {
-		if e.Unit != shares.UnitFact {
-			continue
+	views := []sharedView{}
+	for _, e := range standing(log) {
+		v := sharedView{
+			ID: e.FactID, Created: e.When.Local().Format("2006-01-02 15:04"),
+			Status: "shared", Targets: e.Target, Title: e.Snippet,
+			Body:    body(e.FactID),
+			FactIDs: e.FactIDs, Person: e.Person,
 		}
-		views = append(views, sharedView{
-			ID: e.Selector, Created: e.Timestamp.Format("2006-01-02 15:04"),
-			Status: "shared", Targets: e.Target, Title: e.Refs["snippet"],
-			Body: liveBody(e.Selector), SourceCount: len(e.SourceIDs),
-		})
+		if !isOwnPerson(e.Person) {
+			v.SharedBy = personName(e.Person)
+		}
+		views = append(views, v)
 	}
 	writeJSON(w, map[string]any{"memories": views})
 }
 
+// handleShares is the audit log: every share, unshare and private
+// judgment (discard), newest first, in the ledger's shape.
 func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
-	ledger, err := shares.Open(projects.GetShmemRoot())
+	log, err := shareLog(r, "", true)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	defer ledger.Close()
-
-	var entries []shares.Entry
+	type entry struct {
+		Timestamp time.Time `json:"timestamp"`
+		ActorUser string    `json:"actor_user"`
+		Action    string    `json:"action"`
+		Unit      string    `json:"unit"`
+		Selector  string    `json:"selector"`
+		Target    string    `json:"target,omitempty"`
+		// PlacedIDs is what the share placed: the span, or the one
+		// distilled or redacted fact. What that was made from is the
+		// Sources list's (/api/shares/sources), not this.
+		PlacedIDs []string          `json:"placed_ids,omitempty"`
+		Refs      map[string]string `json:"refs,omitempty"`
+	}
 	if r.URL.Query().Get("active") == "1" {
-		entries, err = ledger.ActiveShares()
-	} else {
-		entries, err = ledger.List(shares.Filter{Limit: 200})
+		log = standing(log)
 	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	entries := []entry{}
+	for _, e := range log {
+		action := e.Event
+		if action == "unshare" {
+			action = "revoke"
+		}
+		entries = append(entries, entry{
+			Timestamp: e.When, ActorUser: e.Actor, Action: action, Unit: "fact",
+			Selector: e.FactID, Target: e.Target, PlacedIDs: e.FactIDs,
+			Refs: map[string]string{"title": e.Snippet},
+		})
 	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Timestamp.After(entries[j].Timestamp) })
 	writeJSON(w, map[string]any{"entries": entries})
 }

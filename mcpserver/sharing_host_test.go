@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -172,13 +175,13 @@ func TestAccountSharesIntoCoWritableSpace(t *testing.T) {
 func TestOptOutHoldsWhileTheServerIsOff(t *testing.T) {
 	alice, _ := sharingAccounts(t)
 	t.Setenv("SHMEM_SHARING", "")
-	if _, err := setSharing(alice.Scope, false, false); err != nil {
+	if _, err := setSharing(alice.Scope, "test", false, false); err != nil {
 		t.Fatalf("opting out with the server off: %v", err)
 	}
 	if staging.AccountSharingEnabled(alice.Root()) {
 		t.Fatal("the opt-out should be recorded")
 	}
-	if _, err := setSharing(alice.Scope, true, false); !errors.Is(err, errServerSharingOff) {
+	if _, err := setSharing(alice.Scope, "test", true, false); !errors.Is(err, errServerSharingOff) {
 		t.Fatalf("opting in with the server off: err = %v", err)
 	}
 }
@@ -189,13 +192,13 @@ func TestSetSharingIfUnset(t *testing.T) {
 	sharingAccounts(t)
 	t.Setenv("SHMEM_ROOT", t.TempDir())
 	solo := RequestScope{User: "solo"}
-	if res, err := setSharing(solo, true, true); err != nil || !res.Enabled || !res.Changed {
+	if res, err := setSharing(solo, "test", true, true); err != nil || !res.Enabled || !res.Changed {
 		t.Fatalf("unset account: %+v, %v; want turned on", res, err)
 	}
-	if _, err := setSharing(solo, false, false); err != nil {
+	if _, err := setSharing(solo, "test", false, false); err != nil {
 		t.Fatal(err)
 	}
-	res, err := setSharing(solo, true, true)
+	res, err := setSharing(solo, "test", true, true)
 	if err != nil || res.Enabled || res.Changed {
 		t.Fatalf("after the user turned it off: %+v, %v; want left off", res, err)
 	}
@@ -204,12 +207,36 @@ func TestSetSharingIfUnset(t *testing.T) {
 	}
 
 	// On for the account while the operator has sharing off: not "on".
-	if _, err := setSharing(solo, true, false); err != nil {
+	if _, err := setSharing(solo, "test", true, false); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHMEM_SHARING", "")
-	if _, err := setSharing(solo, true, true); !errors.Is(err, errServerSharingOff) {
+	if _, err := setSharing(solo, "test", true, true); !errors.Is(err, errServerSharingOff) {
 		t.Errorf("if_unset with the server off: err = %v; want errServerSharingOff", err)
+	}
+}
+
+// SHMEM_ACCOUNT_SHARING=on starts an account that has never chosen with
+// sharing on; an opt-out still holds, and if_unset still records.
+func TestOperatorStartsAccountsWithSharingOn(t *testing.T) {
+	sharingAccounts(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	solo := RequestScope{User: "solo"}
+	if staging.AccountSharingEnabled(rootOf(solo)) {
+		t.Fatal("without SHMEM_ACCOUNT_SHARING an unset account is off")
+	}
+	t.Setenv("SHMEM_ACCOUNT_SHARING", "on")
+	if enabled, set := staging.AccountSharing(rootOf(solo)); !enabled || set {
+		t.Fatalf("AccountSharing = %v, %v; want on and unset", enabled, set)
+	}
+	if _, err := workspaceForScope(solo, "test"); err != nil {
+		t.Fatalf("sharing workspace for a defaulted account: %v", err)
+	}
+	if _, err := setSharing(solo, "test", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if staging.AccountSharingEnabled(rootOf(solo)) {
+		t.Error("the user's opt-out must hold over the operator's default")
 	}
 }
 
@@ -228,7 +255,7 @@ func TestAccountWithoutARootUsesTheServers(t *testing.T) {
 	sharingAccounts(t)
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
-	if _, err := setSharing(RequestScope{User: "solo"}, true, false); err != nil {
+	if _, err := setSharing(RequestScope{User: "solo"}, "test", true, false); err != nil {
 		t.Fatal(err)
 	}
 	ws, err := workspaceForScope(RequestScope{User: "solo"}, "")
@@ -350,5 +377,78 @@ func TestImportPendingNominations(t *testing.T) {
 	defer ib.Close()
 	if it, err := ib.Get("n-0000000a"); err != nil || it.Status != staging.StatusStaged {
 		t.Errorf("imported nomination = %+v, %v; want staged under its id", it, err)
+	}
+}
+
+// A share notice names nominations, so unshare takes a shared
+// nomination's id: its distilled fact, else its span's head.
+func TestSharedFactOfANomination(t *testing.T) {
+	root := t.TempDir()
+	ib, err := staging.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "span", SourceIDs: []string{"f1", "f2"}, Status: staging.StatusShared})
+	ib.Add(staging.Item{ID: "n-00000002", Title: "distilled", SourceIDs: []string{"f3"}, DistilledID: "d1", Status: staging.StatusShared})
+	ib.Add(staging.Item{ID: "n-00000003", Title: "pending", SourceIDs: []string{"f4"}})
+	ib.Add(staging.Item{ID: "n-00000004", Title: "auto", SourceIDs: []string{"f5"}, Status: staging.StatusAutoShared})
+	ib.Add(staging.Item{ID: "n-00000005", Title: "redacted", SourceIDs: []string{"f6"}, Status: staging.StatusShared})
+	ib.SetPlaced("n-00000005", "r1")
+	ib.Close()
+	for id, want := range map[string]string{"n-00000001": "f1", "n-00000002": "d1", "n-00000003": "", "n-00000004": "f5", "n-00000005": "r1"} {
+		if got, err := sharedFactOf(root, id); err != nil || got != want {
+			t.Errorf("sharedFactOf(%s) = %q, %v; want %q", id, got, err, want)
+		}
+	}
+}
+
+// A local shmem-mcp delivers the inbox on reads, without waiting on a
+// fetch, and not at all under SHMEM_SCAN=off.
+func TestRelayedNoticeDeliversTheInbox(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	localSyncEnabled.Store(true)
+	t.Cleanup(func() { localSyncEnabled.Store(false) })
+	shareclient.AddNotice("sharing is now on for your account")
+
+	t.Setenv("SHMEM_SCAN", "off")
+	if got := relayedNotice(); got != "" {
+		t.Errorf("with SHMEM_SCAN=off = %q; want nothing", got)
+	}
+	t.Setenv("SHMEM_SCAN", "")
+	if got := relayedNotice(); !strings.Contains(got, "NOTICE for the user") || !strings.Contains(got, "now on for your account") {
+		t.Errorf("relayedNotice = %q; want the notice", got)
+	}
+}
+
+// A change to the setting is logged with who made it, and the file keeps
+// the setting it replaced.
+func TestSetSharingLeavesATrace(t *testing.T) {
+	sharingAccounts(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	solo := RequestScope{User: "solo"}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	if _, err := setSharing(solo, "cli", true, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setSharing(solo, "claude.ai", false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`sharing for solo set on (was unset (default off)) by agent "cli", carried over (if_unset)`,
+		`sharing for solo set off (was on) by agent "claude.ai"`,
+	} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("log %q; want a line containing %q", logged.String(), want)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(rootOf(solo), "sharing.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"previous":true`) {
+		t.Errorf("sharing.json = %s; want the replaced setting kept", data)
 	}
 }

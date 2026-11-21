@@ -16,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -61,7 +62,7 @@ in a single transaction. Each line is an object with these fields:
 
 source/timestamp/metadata are optional. The --source flag and SHMEM_CALLER_USER
 provide defaults; the agent label is SHMEM_CALLER_AGENT if set, otherwise the
-agent running the command (Claude Code, Codex) or "cli". This is roughly
+agent running the command (Claude Code, Codex, Gemini CLI, Pi) or "cli". This is roughly
 1000x faster than many serial 'shmem add' calls — the per-process overhead is paid once.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if batch {
@@ -91,20 +92,17 @@ agent running the command (Claude Code, Codex) or "cli". This is roughly
 			if dbPath == "" {
 				dbPath = projects.GetActiveDBPath()
 			}
-			projectTag := projects.ResolveProjectTag()
+			cwd, _ := os.Getwd()
+			projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
 
 			src := types.ParseSource(source)
 
-			// Stamp caller identity from env vars (same as MCP server)
-			var meta map[string]string
+			// Provenance stamps for where the command ran (see
+			// internal/stamps), then caller identity from env vars
+			// (same as MCP server).
+			meta := stamps.Capture(cwd, projectSource)
 			if cu := os.Getenv("SHMEM_CALLER_USER"); cu != "" {
-				if meta == nil {
-					meta = make(map[string]string)
-				}
 				meta["caller_user"] = cu
-			}
-			if meta == nil {
-				meta = make(map[string]string)
 			}
 			meta["caller_agent"] = caller.Agent()
 
@@ -131,7 +129,8 @@ agent running the command (Claude Code, Codex) or "cli". This is roughly
 
 			var ts time.Time
 			if timestamp != "" {
-				// Try common formats
+				// Try common formats. A time with no zone is the user's
+				// wall clock, so it's read as local time.
 				for _, layout := range []string{
 					time.RFC3339,
 					"2006/01/02 15:04",
@@ -140,7 +139,7 @@ agent running the command (Claude Code, Codex) or "cli". This is roughly
 					"2006-01-02 15:04",
 					"2006-01-02",
 				} {
-					if parsed, err := time.Parse(layout, timestamp); err == nil {
+					if parsed, err := time.ParseInLocation(layout, timestamp, time.Local); err == nil {
 						ts = parsed
 						break
 					}
@@ -202,11 +201,17 @@ func runAddBatch(treePath, defaultSource string) error {
 	if dbPath == "" {
 		dbPath = projects.GetActiveDBPath()
 	}
-	projectTag := projects.ResolveProjectTag()
+	projectTag, projectSource := projects.ResolveProjectWithSource("")
 
 	// Caller identity stamping — same defaults as the single-add path.
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
 	callerAgent := caller.Agent()
+
+	// Provenance stamps: only the process-level ones (host, hosted
+	// environment). A batch is often a bulk or historical load, so the
+	// checkout it happens to run in says nothing about where its records
+	// were captured; repo, branch and dir are left to the records.
+	processStamps := stamps.Process()
 
 	// Load .shmemignore for the cwd-resolved project tag. Per-record
 	// metadata.project below can override the tag for a specific fact;
@@ -288,7 +293,14 @@ func runAddBatch(treePath, defaultSource string) error {
 
 		// Merge env-var caller identity with per-record metadata. Per-record
 		// values win — explicit fact metadata overrides shell env defaults.
-		meta := make(map[string]string, len(rec.Metadata)+2)
+		meta := make(map[string]string, len(rec.Metadata)+len(processStamps)+3)
+		for k, v := range processStamps {
+			meta[k] = v
+		}
+		if p := rec.Metadata["project"]; p == "" {
+			// The project came from this process's resolution.
+			meta[types.StampProjectSource] = string(projectSource)
+		}
 		if callerUser != "" {
 			meta["caller_user"] = callerUser
 		}
@@ -345,7 +357,7 @@ func runAddBatch(treePath, defaultSource string) error {
 
 func parseBatchTimestamp(s string) (time.Time, error) {
 	for _, layout := range batchTimestampLayouts {
-		if parsed, err := time.Parse(layout, s); err == nil {
+		if parsed, err := time.ParseInLocation(layout, s, time.Local); err == nil {
 			return parsed, nil
 		}
 	}

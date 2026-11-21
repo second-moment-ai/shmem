@@ -1,0 +1,55 @@
+package mcpserver
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// share_show tells a fact's owner what it was made from, and names the
+// teammate for a fact someone else wrote into their project — never
+// that teammate's provenance.
+func TestShareShowDerivation(t *testing.T) {
+	alice, bob, _ := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
+	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "rw"})
+
+	src := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "the runner storm capped retries at 3"}))
+	gone := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a source deleted after the share"}))
+	distilled := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+		"content":  "# Retry cap\n\nCapped at 3 after the runner storm.",
+		"metadata": map[string]string{"distilled_from": src + "," + gone},
+	}))
+	call(t, alice, "delete_memory", map[string]any{"fact_ids": []string{gone}})
+	plain := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a note shared as written"}))
+	bobs := factIDIn(t, call(t, bob, "add_memory", map[string]any{
+		"content": "bob's note in alice's project", "project": "alice/team",
+		"metadata": map[string]string{"distilled_from": "bob-private-1"},
+	}))
+
+	show := func(id string) map[string]any {
+		var out map[string]any
+		if err := json.Unmarshal([]byte(call(t, alice, "share_show", map[string]any{"fact_id": id})), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	got := show(distilled)
+	d, _ := got["derived"].(map[string]any)
+	if d["kind"] != "distilled" || len(d["source_ids"].([]any)) != 2 || d["source_ids"].([]any)[0] != src {
+		t.Errorf("distilled fact: derived = %v", got["derived"])
+	}
+	if del, _ := d["deleted"].([]any); len(del) != 1 || del[0] != gone {
+		t.Errorf("distilled fact: deleted = %v, want [%s]", d["deleted"], gone)
+	}
+	if got := show(plain); got["derived"] != nil || got["shared_by"] != nil {
+		t.Errorf("plain fact: %v / %v", got["derived"], got["shared_by"])
+	}
+	got = show(bobs)
+	if got["shared_by"] != "bob" || got["derived"] != nil {
+		t.Errorf("bob's fact: shared_by = %v, derived = %v", got["shared_by"], got["derived"])
+	}
+}

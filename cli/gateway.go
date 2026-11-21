@@ -259,14 +259,15 @@ func (i *ingestor) ingest(recs []otlp.Record) {
 		}
 		for _, f := range facts {
 			matcher, err := ignore.LoadForProjectTag(f.Project)
-			if err == nil {
-				content, err := matcher.Apply(f.Content)
-				if err != nil || strings.TrimSpace(content) == "" {
-					i.redacted++
-					continue
-				}
-				f.Content = content
+			if err != nil {
+				matcher = ignore.Builtin() // a broken file still gets the built-in rules
 			}
+			content, err := matcher.Apply(f.Content)
+			if err != nil || strings.TrimSpace(content) == "" {
+				i.redacted++
+				continue
+			}
+			f.Content = content
 			// dedup_key carries a unique partial index, so a repeat insert
 			// would fail the write rather than fold. Check first.
 			if existing, err := i.memDB.Store.FindByDedupKey(f.DedupKey); err == nil && existing != nil {

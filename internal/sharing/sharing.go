@@ -80,6 +80,11 @@ type Publisher struct {
 	// Account is the canonical account identity stamped as the owner of
 	// facts the flow writes. Empty means the account cached by sync.
 	Account string
+	// CollapseTools ships each tool fact as its call alone, its output
+	// left out (see CollapseTool), through the same stand-in a share
+	// filter's redaction uses. Set for a nominated span whose rule
+	// doesn't keep tool output; a fact shared by id ships as written.
+	CollapseTools bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has
@@ -668,7 +673,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	if p.Host != nil {
 		for i := range outgoing {
 			f := outgoing[i]
-			f.Metadata = wireMetadata(f.Metadata)
+			f.Metadata = wireFactMetadata(f.Metadata)
 			if err := p.Host.AddMembership(f.ID, target, &f); err != nil && !isAlreadyShared(err) {
 				return err
 			}
@@ -678,7 +683,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	}
 	r, ok := defaultRemote()
 	if !ok {
-		return fmt.Errorf("target %q lives in another user's root, which needs a configured remote (shmem remote add)", target)
+		return fmt.Errorf("target %q lives in another user's root, which needs this machine signed in to a shmem server (shmem login)", target)
 	}
 	conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 	if err != nil {
@@ -691,7 +696,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 		f := outgoing[i]
 		// Provenance stays author-side: distilled_from names private
 		// facts and never travels — only the count does.
-		f.Metadata = wireMetadata(f.Metadata)
+		f.Metadata = wireFactMetadata(f.Metadata)
 		// Tolerate an id this loop already placed on a prior attempt so a
 		// retry after a mid-loop failure can finish.
 		if err := conn.AddMembership(ctx, f.ID, target, &f); err != nil && !isAlreadyShared(err) {
@@ -738,19 +743,25 @@ func isTargetIdentityErr(err error) bool {
 }
 
 // wireMetadata renders the metadata that may accompany a fact into
-// ANOTHER user's root: private provenance (distilled_from) becomes a
-// count; local markers are dropped by the wire client's strip list.
+// ANOTHER user's root: an allowlist (store.WireMetadata), so capture
+// bookkeeping, provenance (distilled_from), the share filters' marker
+// (redacted_by) and local markers all stay with the author.
 func wireMetadata(meta map[string]string) map[string]string {
-	if len(meta) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(meta))
-	for k, v := range meta {
-		if k == "distilled_from" {
-			out["distilled_count"] = strconv.Itoa(len(strings.Split(v, ",")))
-			continue
+	return store.WireMetadata(meta)
+}
+
+// wireFactMetadata is what shareRemote hands the transport: the metadata
+// that travels, plus the fact's replica marker (store.ViaKey). The marker
+// never travels itself — both transports drop it — but they read it to
+// claim the bytes as a replica (store.ReplicaClaimKey) and to leave a
+// replica's author alone, so it must survive until they do.
+func wireFactMetadata(meta map[string]string) map[string]string {
+	out := wireMetadata(meta)
+	if via := meta[store.ViaKey]; via != "" {
+		if out == nil {
+			out = map[string]string{}
 		}
-		out[k] = v
+		out[store.ViaKey] = via
 	}
 	return out
 }
@@ -801,12 +812,13 @@ func (p Publisher) unshareRemote(target string, ids []string, eventFact types.Fa
 // picture.
 func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []types.Fact, dropped []string, err error) {
 	_, projectName, _ := permissions.ParseProjectRef(target)
-	matcher, err := p.shareFilters(projectName)
-	if err != nil {
-		return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
-	}
+	filters := p.shareFilterSet(projectName)
 	for _, f := range facts {
-		filtered, ferr := matcher.Apply(f.Content)
+		matcher, err := filters(f)
+		if err != nil {
+			return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
+		}
+		filtered, ferr := matcher.Apply(p.ShipContent(f))
 		if ferr != nil {
 			dropped = append(dropped, string(f.ID))
 			continue
@@ -824,13 +836,16 @@ func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []typ
 // does a failure to LOAD the rules: unreadable filters must never mean
 // unfiltered sharing.
 func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) ([]string, error) {
-	matcher, err := p.shareFilters(projectName)
-	if err != nil {
-		return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
-	}
+	filters := p.shareFilterSet(projectName)
 	out := make([]string, len(srcFacts))
 	for i, f := range srcFacts {
-		filtered, ferr := matcher.Apply(f.Content)
+		matcher, err := filters(f)
+		if err != nil {
+			return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
+		}
+		// Collapse first: the filters judge what would actually ship, so
+		// a drop rule that only matches left-out output doesn't block.
+		filtered, ferr := matcher.Apply(p.ShipContent(f))
 		if ferr != nil {
 			return nil, fmt.Errorf("share blocked by a drop rule (%v) on %s — nothing was shared", ferr, f.ID)
 		}
@@ -839,14 +854,38 @@ func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) (
 	return out, nil
 }
 
-// shareFilters loads the .shmemignore rules for facts shared into an
-// own project of the Publisher's root.
-func (p Publisher) shareFilters(projectName string) (*ignore.Matcher, error) {
-	if p.Root == "" {
-		return ignore.LoadForProjectTag(projectName)
+// shareFilterSet returns the .shmemignore rules for each fact shared
+// into projectName: the rules of the project the fact came from (its
+// primary membership), then the target project's, then the root's
+// global rules and the built-in credential rules. Rules added to the
+// source project after a fact was captured still apply when it is
+// shared. Matchers are cached per source project for one share.
+func (p Publisher) shareFilterSet(projectName string) func(types.Fact) (*ignore.Matcher, error) {
+	root := p.Root
+	if root == "" {
+		root = projects.GetShmemRoot()
 	}
-	return ignore.LoadForProjectTagIn(p.Root, projectName)
+	cache := map[string]*ignore.Matcher{}
+	return func(f types.Fact) (*ignore.Matcher, error) {
+		src := f.Project
+		if src == "default" || strings.Contains(src, "/") {
+			src = ""
+		}
+		if m, ok := cache[src]; ok {
+			return m, nil
+		}
+		m, err := ignore.LoadForTagsIn(root, src, projectName)
+		if err != nil {
+			return nil, err
+		}
+		cache[src] = m
+		return m, nil
+	}
 }
+
+// redactedByKey marks a fact the share filters minted. It is the
+// author's own bookkeeping and never travels with the fact.
+const redactedByKey = "redacted_by"
 
 // mintFiltered mints a NEW private fact for every source whose content
 // the filters changed — the cleaned fact is what's placed, the true
@@ -862,16 +901,25 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			outgoing = append(outgoing, f)
 			continue
 		}
+		// The stand-in keeps the source's place in its session (time,
+		// session, turn, agent), so a reader sees it where the original
+		// happened, among the span's other facts, not at share time.
 		redacted := types.Fact{
-			ID:         types.NewFactID(),
-			Content:    filtered[i],
-			Source:     f.Source,
-			Timestamp:  time.Now(),
-			CallerUser: p.ActorUser,
-			Metadata:   map[string]string{"redacted_by": "share-filter"},
+			ID:          types.NewFactID(),
+			Content:     filtered[i],
+			Source:      f.Source,
+			Timestamp:   f.Timestamp,
+			CallerUser:  p.ActorUser,
+			CallerAgent: f.CallerAgent,
+			Metadata:    map[string]string{redactedByKey: "share-filter"},
 		}
-		if df := f.Metadata["distilled_from"]; df != "" {
-			redacted.Metadata["distilled_from"] = df
+		if redacted.Timestamp.IsZero() {
+			redacted.Timestamp = time.Now()
+		}
+		for _, k := range []string{"distilled_from", "session_id", "turn_idx"} {
+			if v := f.Metadata[k]; v != "" {
+				redacted.Metadata[k] = v
+			}
 		}
 		if err := p.insertLocal(redacted); err != nil {
 			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)
@@ -959,6 +1007,22 @@ func EventFact(event, actor string, factIDs []string) types.Fact {
 		CallerUser: actor,
 		Metadata:   meta,
 	}
+}
+
+// DeleteEventFacts renders the delete events for facts just deleted
+// from a root (sync.DeleteEvent; see internal/sync/deletes.go): id-only
+// facts, one per deleteBatch ids, attributed to and owned by actor, the
+// root's owner. Written into the root the facts left, they reach the
+// owner's other machines through the own-root pull, which deletes
+// their copies.
+func DeleteEventFacts(actor string, factIDs []string) []types.Fact {
+	var out []types.Fact
+	for start := 0; start < len(factIDs); start += deleteBatch {
+		ev := EventFact(sync.DeleteEvent, actor, factIDs[start:min(start+deleteBatch, len(factIDs))])
+		ev.OwnerUser = actor
+		out = append(out, ev)
+	}
+	return out
 }
 
 // stampEventOwner sets the canonical owner on the locally-inserted
@@ -1264,7 +1328,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	var out []LogEntry
 	for _, f := range facts {
-		if f.Metadata["kind"] != "share-event" {
+		// A delete event is bookkeeping for the account's own machines,
+		// not sharing history, and names facts that were never shared.
+		if f.Metadata["kind"] != "share-event" || sync.IsDeleteEvent(f) {
 			continue
 		}
 		if project != "" && f.Project != project {

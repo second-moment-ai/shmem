@@ -42,13 +42,13 @@ func Discard(root, id, actorUser, actorAgent string) error {
 }
 
 // ResolveNomination marks a nomination shared after a manual share, so
-// status stops listing it. Accepts the nomination id, the distilled
-// fact id, or any span member id; missing rows are fine (facts shared
-// outside any nomination). A span member id resolves only a nomination
+// status stops listing it, recording placed, the fact the share placed.
+// Accepts the nomination id, the distilled fact id, or any span member
+// id; missing rows are fine (facts shared outside any nomination). A span member id resolves only a nomination
 // aimed at one of targets (or unaimed) when targets are given: the same
 // span may be staged once per target, and sharing it to one must not
 // close another's.
-func ResolveNomination(root, id string, targets ...string) {
+func ResolveNomination(root, id, placed string, targets ...string) {
 	ib, err := Open(root)
 	if err != nil {
 		return
@@ -61,6 +61,7 @@ func ResolveNomination(root, id string, targets ...string) {
 	for _, it := range items {
 		if it.ID == id || it.DistilledID == id {
 			ib.SetStatus(it.ID, StatusShared, it.DistilledID)
+			ib.SetPlaced(it.ID, placed)
 			return
 		}
 		if it.Target != "" && len(targets) > 0 && !slices.Contains(targets, it.Target) {
@@ -69,6 +70,7 @@ func ResolveNomination(root, id string, targets ...string) {
 		for _, src := range it.SourceIDs {
 			if src == id {
 				ib.SetStatus(it.ID, StatusShared, it.DistilledID)
+				ib.SetPlaced(it.ID, placed)
 				return
 			}
 		}
@@ -96,4 +98,25 @@ func ResolveNominationID(root, id string) (factIDs []string, target string, err 
 		return []string{it.DistilledID}, it.Target, nil
 	}
 	return it.SourceIDs, it.Target, nil
+}
+
+// NominationCollapsesTools reports whether sharing nomination id ships
+// its tool calls without their output, as its rule says (see
+// RulesConfig.CollapseTools). When the nomination or the rules can't be
+// read it collapses: leaving output out is the safe side.
+func NominationCollapsesTools(root, id string) bool {
+	ib, err := Open(root)
+	if err != nil {
+		return true
+	}
+	it, err := ib.Get(id)
+	ib.Close()
+	if err != nil {
+		return true
+	}
+	cfg, err := LoadRulesConfig(root)
+	if err != nil {
+		return true
+	}
+	return cfg.CollapseTools(it.Rule, it.Project)
 }

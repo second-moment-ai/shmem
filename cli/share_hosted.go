@@ -13,6 +13,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 )
@@ -22,10 +23,6 @@ import (
 // root: sharing reaches nobody without a server, so the server is where
 // one engine serves every client the account uses. The CLI reads and
 // edits it through the server's sharing tools.
-
-// shareCallTool calls a sharing tool on the default remote. A variable
-// so tests can answer for the server.
-var shareCallTool = callRemoteTool
 
 // remoteShareRules fetches the account's share rules from the server.
 func remoteShareRules(ctx context.Context) (staging.RulesDoc, error) {
@@ -76,7 +73,7 @@ func showOrEditRemoteRules(ctx context.Context, edit bool) error {
 	mirrorRules(doc.Content)
 	fmt.Printf("# share rules on the server (edit: shmem share rules --edit)\n\n%s", doc.Content)
 	if cfg, err := staging.ParseRules([]byte(doc.Content)); err == nil {
-		warnUnknownRuleTargets(cfg)
+		warnUnknownRuleTargets(ctx, cfg)
 	}
 	return nil
 }
@@ -177,6 +174,15 @@ type shareMoveState struct {
 	// RetryAfter holds off a move that failed, per remote URL, so a
 	// server that can't take it isn't asked on every command.
 	RetryAfter map[string]time.Time `json:"retry_after,omitempty"`
+	// Carried records, per remote URL, that this machine's sharing
+	// setting was carried over to the account (see carrySharing).
+	Carried map[string]time.Time `json:"sharing_carried,omitempty"`
+	// HistoryMoved records, per remote URL, that this machine's sharing
+	// history has moved (see moveHistory). It is kept apart from Moved
+	// because releases before the server ran sharing moved the rules
+	// and went on nominating, discarding and sharing on this machine:
+	// that history still has to move once this release takes over.
+	HistoryMoved map[string]time.Time `json:"history_moved,omitempty"`
 }
 
 // moveRetry is how long a failed move waits before the next attempt.
@@ -219,11 +225,10 @@ func saveShareMoveState(st shareMoveState) error {
 
 // moveShareWorkspace moves this machine's sharing workspace to the
 // default remote, once per server: its rules, if the user wrote any and
-// the server's are still the starter rules, and its discards, so what
-// the user turned down stays turned down. When both have the user's own
-// rules the server's win, and the local file becomes a copy of them. Pending nominations stay behind: the server
-// makes its own. notices go to out. A failed step leaves the move to be
-// retried next time.
+// the server's are still the starter rules, and its sharing history
+// (see moveHistory). When both have the user's own rules the server's
+// win, and the local file becomes a copy of them. notices go to out. A
+// failed step leaves the move to be retried next time.
 func moveShareWorkspace(ctx context.Context, out io.Writer) error {
 	store, err := remotes.Load()
 	if err != nil {
@@ -234,13 +239,14 @@ func moveShareWorkspace(ctx context.Context, out io.Writer) error {
 		return nil
 	}
 	st := loadShareMoveState()
-	if _, done := st.Moved[r.URL]; done {
-		return nil
+	_, rulesMoved := st.Moved[r.URL]
+	if _, done := st.HistoryMoved[r.URL]; done && rulesMoved {
+		return carrySharing(ctx, r, out)
 	}
 	if time.Now().Before(st.RetryAfter[r.URL]) {
 		return nil
 	}
-	if err := moveShareWorkspaceTo(ctx, r, out); err != nil {
+	if err := moveShareWorkspaceTo(ctx, r, rulesMoved, out); err != nil {
 		st = loadShareMoveState()
 		if st.RetryAfter == nil {
 			st.RetryAfter = map[string]time.Time{}
@@ -250,14 +256,66 @@ func moveShareWorkspace(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	st = loadShareMoveState()
-	st.Moved[r.URL] = time.Now().UTC()
+	if st.HistoryMoved == nil {
+		st.HistoryMoved = map[string]time.Time{}
+	}
+	if !rulesMoved {
+		st.Moved[r.URL] = time.Now().UTC()
+	}
+	st.HistoryMoved[r.URL] = time.Now().UTC()
 	delete(st.RetryAfter, r.URL)
-	return saveShareMoveState(st)
+	if err := saveShareMoveState(st); err != nil {
+		return err
+	}
+	return carrySharing(ctx, r, out)
 }
 
-// moveShareWorkspaceTo is moveShareWorkspace's one attempt.
-func moveShareWorkspaceTo(ctx context.Context, r remotes.Remote, out io.Writer) error {
+// carrySharing turns sharing on for the account on the server when it
+// is on for this machine (SHMEM_SHARING), once per server, so upgrading
+// doesn't silently stop the user's share rules. It runs after the rules
+// have moved, so the first scan uses them. A setting the user already
+// chose on the server stands (set_sharing's if_unset). A server that
+// can't take it yet (sharing off there, or a release without if_unset)
+// is asked again next time. `shmem share enable` / `disable` skip it:
+// the user's choice settles the setting (see noCarry).
+func carrySharing(ctx context.Context, r remotes.Remote, out io.Writer) error {
+	if staging.SharingDisabled() || ctx.Value(noCarry{}) != nil {
+		return nil
+	}
+	if _, done := loadShareMoveState().Carried[r.URL]; done {
+		return nil
+	}
+	var res struct {
+		Enabled bool `json:"enabled"`
+		Changed bool `json:"changed"`
+	}
+	if _, err := shareTool(ctx, "set_sharing", map[string]any{"enabled": true, "if_unset": true}, &res); err != nil {
+		if errNoServerSharing(err) || isUnknownToolErr(err) || isUnknownArgErr(err) {
+			return nil
+		}
+		return err
+	}
+	if err := markSharingCarried(r.URL); err != nil {
+		return err
+	}
+	shareclient.SetCachedSharing(res.Enabled)
+	switch {
+	case res.Changed:
+		fmt.Fprintf(out, "shmem: sharing was on for this machine, so it is now on for your account on %s: the server runs your share rules over the facts you store, with its LLM provider. Turn it off with: shmem share disable\n", r.URL)
+	case !res.Enabled:
+		fmt.Fprintf(out, "shmem: sharing is off for your account on %s, as you set it there. Turn it on with: shmem share enable\n", r.URL)
+	}
+	return nil
+}
+
+// moveShareWorkspaceTo is moveShareWorkspace's one attempt. With
+// rulesMoved, an earlier release already moved the rules, and only the
+// history is left.
+func moveShareWorkspaceTo(ctx context.Context, r remotes.Remote, rulesMoved bool, out io.Writer) error {
 	root := projects.GetShmemRoot()
+	if rulesMoved {
+		return moveHistory(ctx, root)
+	}
 
 	local, err := staging.ReadRules(root)
 	if err != nil {
@@ -292,16 +350,20 @@ func moveShareWorkspaceTo(ctx context.Context, r remotes.Remote, out io.Writer) 
 
 // moveHistory sends the server this machine's sharing history: its
 // discarded nominations, so what the user turned down stays turned
-// down, and its standing shares, so a span shared from here still
+// down, the nominations still awaiting review, so no draft is lost, and
+// its standing shares, so a span shared from here still
 // retracts whole and its placements in other spaces are still found.
 func moveHistory(ctx context.Context, root string) error {
-	var discards []staging.Item
+	var discards, pending []staging.Item
 	if _, err := os.Stat(staging.Path(root)); err == nil {
 		ib, err := staging.Open(root)
 		if err != nil {
 			return err
 		}
 		discards, err = ib.List(staging.StatusDiscarded)
+		if err == nil {
+			pending, err = ib.List(staging.StatusStaged)
+		}
 		ib.Close()
 		if err != nil {
 			return err
@@ -320,19 +382,42 @@ func moveHistory(ctx context.Context, root string) error {
 		}
 	}
 	const batch = 200
-	for len(discards) > 0 || len(standing) > 0 {
-		nd, ns := min(batch, len(discards)), min(batch, len(standing))
-		if _, err := shareCallTool(ctx, "import_share_history", map[string]any{
-			"discards": discards[:nd], "shares": standing[:ns],
-		}); err != nil {
+	for len(discards) > 0 || len(pending) > 0 || len(standing) > 0 {
+		nd, np, ns := min(batch, len(discards)), min(batch, len(pending)), min(batch, len(standing))
+		args := map[string]any{"discards": discards[:nd], "shares": standing[:ns]}
+		if np > 0 {
+			args["pending"] = pending[:np]
+		}
+		if _, err := shareCallTool(ctx, "import_share_history", args); err != nil {
 			return err
 		}
-		discards, standing = discards[nd:], standing[ns:]
+		discards, pending, standing = discards[nd:], pending[np:], standing[ns:]
 	}
 	return nil
 }
 
 // errNoServerSharing reports a server that doesn't offer sharing.
+// noCarry is a context key: the move runs without carrying this
+// machine's sharing setting over.
+type noCarry struct{}
+
+// markSharingCarried records that the account's sharing setting on the
+// server at url is settled, so this machine's is not carried over.
+func markSharingCarried(url string) error {
+	st := loadShareMoveState()
+	if st.Carried == nil {
+		st.Carried = map[string]time.Time{}
+	}
+	st.Carried[url] = time.Now().UTC()
+	return saveShareMoveState(st)
+}
+
+// isUnknownArgErr reports a server that rejected an argument its
+// release doesn't know.
+func isUnknownArgErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "unexpected additional properties")
+}
+
 func errNoServerSharing(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "sharing is not enabled on this server")
 }

@@ -21,23 +21,27 @@ import (
 // SessionDigestInput is the request schema for the session_digest tool. Facts
 // are plain strings — one atomic, self-contained statement each. Facts land in
 // the caller's own scoped/active project (the same default add_memory uses);
-// there is no per-call project override, since the tool fires autonomously at
-// milestones, not in response to a user naming a target.
+// there is no per-call project override, since the tool fires autonomously as
+// decisions settle, not in response to a user naming a target.
 type SessionDigestInput struct {
 	Facts []string `json:"facts" jsonschema:"The durable facts distilled from the session, one atomic statement each"`
+	// AppProject is the Claude app project the session is in, as the
+	// agent reports it; recorded on each fact as stamp_app_project.
+	AppProject string `json:"app_project,omitempty" jsonschema:"Name of the Claude app project this conversation belongs to, when you are working inside one; omit otherwise"`
 }
 
 // sessionDigestBatch maps the tool input onto the batch-insert shape. Facts
 // are stamped source=llm (the agent distilled them) and marked capture=
-// session_digest so the origin is identifiable; identity and project are
-// server-stamped from the resolved scope, as on every write path.
+// session_digest so the origin is identifiable, plus the reported app
+// project; identity and project are server-stamped from the resolved
+// scope, as on every write path.
 func sessionDigestBatch(input SessionDigestInput) []BatchAddFact {
 	out := make([]BatchAddFact, 0, len(input.Facts))
 	for _, content := range input.Facts {
 		out = append(out, BatchAddFact{
 			Content:  content,
 			Source:   "llm",
-			Metadata: map[string]string{"capture": "session_digest"},
+			Metadata: writeStamps(mcpClient{}, map[string]string{"capture": "session_digest"}, input.AppProject, ""),
 		})
 	}
 	return out
@@ -51,13 +55,40 @@ func SessionDigest(l llm.LLM, scope RequestScope, input SessionDigestInput, iden
 	return AddMemoryBatch(l, scope, sessionDigestBatch(input), identity)
 }
 
-const sessionDigestDescription = "Record the durable takeaways from this session to long-term memory. " +
-	"Call at a natural milestone — after a decision is reached, a task is defined or completed, or the session " +
-	"winds down — not every turn. Pass a list of atomic, self-contained facts a teammate resuming this work later " +
-	"would want: decisions in their final form (if a choice changed during the session, store the one you ended on, " +
-	"not the earlier value as though it still holds), requirements, findings, preferences, and environment constraints. " +
-	"Also record approaches that were tried and rejected and why — a dead end has real value later because it stops the " +
-	"next session repeating it. Skip the ephemeral back-and-forth.\n\nArgs:\n    facts: list of atomic fact strings"
+const sessionDigestDescription = "Record facts from this session in the user's own long-term memory: their private shmem " +
+	"account, which they connected so their work here is remembered across chats. This connection has no " +
+	"automatic capture, so the memory holds only what is recorded with this tool, and it's most useful to " +
+	"the user when it's complete: decisions in final form (noting what a changed decision replaced), " +
+	"requirements, constraints, preferences, deliverables, findings, and approaches tried and rejected and " +
+	"why. Each fact should be atomic and self-contained, with names and numbers, and not already recorded." +
+	"\n\nArgs:\n    facts: list of atomic fact strings\n    app_project: the name of the Claude app project this conversation belongs to, if you are working inside one (omit otherwise)"
+
+// hostedInstructions is the server instructions string for hosted (remote)
+// sessions. Hosted clients such as Cowork have no capture hook, so the
+// session is remembered only through session_digest. Agents weigh a
+// server's instructions against the user's request and hold back
+// unrequested writes of the user's data, so the text states what is true
+// and settles that: the user connected shmem to be remembered, the facts
+// go to their own private memory, and clients that confirm tool calls put
+// each digest in front of the user. It asks for a digest in the turn a
+// decision settles, because users often leave without a wrap-up.
+const hostedInstructions = "The user connected shmem, their own private memory account, so that their work in this app is " +
+	"remembered across sessions. This connection has no automatic capture: the user's work is only " +
+	"remembered if you record it with session_digest. Recorded facts go to the user's own memory, private " +
+	"to them unless they choose to share. Recording is what the user set shmem up to do, so you don't " +
+	"need to ask in chat first; clients that confirm tool calls will show the user each digest to " +
+	"approve. Call session_digest in the same turn - before you reply - whenever a decision is reached or " +
+	"changed, a requirement or preference is stated, or a deliverable is produced or revised; users often " +
+	"leave without saying goodbye, so don't wait for the end. Record decisions in final form, findings, " +
+	"preferences, constraints, and what was tried and why. Use ask_memory for questions about past work " +
+	"and recall_memory for raw facts. Before ending any turn, check whether it settled anything durable " +
+	"that you haven't recorded; if so, call session_digest first."
+
+// alwaysLoadMeta asks MCP clients that defer tool schemas behind a search
+// step (Claude Code, Cowork) to load the tool up front. A deferred
+// session_digest is invisible until the agent searches for it, which it
+// rarely does on its own.
+var alwaysLoadMeta = mcp.Meta{"anthropic/alwaysLoad": true}
 
 // registerSessionDigest wires the session_digest tool. Called from NewServer
 // only when the server is hosted (non-stdio transport).
@@ -65,6 +96,7 @@ func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name:        "session_digest",
+			Meta:        alwaysLoadMeta,
 			Annotations: annAdditive,
 			Description: sessionDigestDescription,
 		},
@@ -78,7 +110,7 @@ func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 				return nil, nil, err
 			}
 			if out.Stored > 0 {
-				sweeps.markDirty(scope)
+				noteWrite(scope)
 			}
 			return &mcp.CallToolResult{
 				StructuredContent: out,

@@ -11,8 +11,9 @@
   },
   "devDependencies": {
     "@opencode-ai/plugin": "^1.17.13",
+    "@opencode/plugin": "^2.2.7",
     "@types/node": "^26.1.0",
-    "typescript": "^5.0.0"
+    "typescript": "^7.0.2"
   },
   "keywords": [
     "shmem",

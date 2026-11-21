@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -37,6 +38,13 @@ import (
 // exec reaches only the single connection it happened to run on.
 const busyTimeoutPragma = "_pragma=busy_timeout(5000)"
 
+// synchronousPragma relaxes fsync to WAL commits' safe level: a commit
+// survives a process crash, and only an OS crash or power loss can roll
+// back the last ones. Per-connection like busy_timeout, so it too goes in
+// the DSN; set by exec, it reached one pooled connection and the rest
+// kept the default FULL.
+const synchronousPragma = "_pragma=synchronous(NORMAL)"
+
 // The project a fact displays under is its PRIMARY MEMBERSHIP (oldest
 // membership row), computed at read time — facts have no project column.
 // A fact with no memberships lives in the default project (absence means
@@ -68,6 +76,11 @@ type FactStore struct {
 	// migration never ran. Windowed reads then fall back to scanning
 	// timestamps in Go.
 	noFactTimes bool
+
+	// noArrivals records that fact_arrivals is missing, for the same
+	// reason: FactsArrivedAfter then answers ErrNoArrivals and callers
+	// page by timestamp.
+	noArrivals bool
 
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
@@ -243,7 +256,7 @@ func Open(dir string) (*FactStore, error) {
 	}
 
 	dbPath := filepath.Join(dir, "shmem.db")
-	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&"+busyTimeoutPragma)
+	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&"+busyTimeoutPragma+"&"+synchronousPragma)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -298,16 +311,6 @@ func Open(dir string) (*FactStore, error) {
 			return nil, fmt.Errorf("set WAL mode: %w", err)
 		}
 		readOnly = true
-	}
-	if !readOnly {
-		// NORMAL sync is safe with WAL (data survives process crash, not OS crash)
-		if _, err := db.Exec("PRAGMA synchronous=NORMAL"); err != nil {
-			if !isReadOnlyErr(err) {
-				db.Close()
-				return nil, fmt.Errorf("set synchronous: %w", err)
-			}
-			readOnly = true
-		}
 	}
 
 	// Tighten the file modes SQLite just created. SQLite makes shmem.db and
@@ -412,12 +415,13 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		var hasTimes int
+		var hasTimes, hasArrivals int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -442,6 +446,13 @@ func createTables(db *sql.DB) error {
 		-- Listing all three columns makes it index-only: no table pages read.
 		CREATE INDEX IF NOT EXISTS idx_facts_created_ts ON facts(created_at, timestamp, id);
 		CREATE INDEX IF NOT EXISTS idx_facts_source ON facts(source);
+		-- Share events (share, unshare and delete bookkeeping) are not
+		-- memories, and the counts that leave them out subtract them from
+		-- index-only totals. This partial index holds only them, so
+		-- finding them never reads a fact row: its WHERE must match
+		-- isShareEvent exactly for SQLite to use it.
+		CREATE INDEX IF NOT EXISTS idx_facts_share_events ON facts(source, timestamp, id)
+			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event';
 
 		-- Memberships: which projects a fact belongs to. Projects are
 		-- SETS of facts; the fact table carries no project column. A
@@ -492,6 +503,9 @@ func createTables(db *sql.DB) error {
 	if err := migrateFactTimes(db); err != nil {
 		return err
 	}
+	if err := migrateFactArrivals(db); err != nil {
+		return err
+	}
 	if err := migrateEmbeddings(db); err != nil {
 		return err
 	}
@@ -515,70 +529,105 @@ func createTables(db *sql.DB) error {
 // every format parseTimestamp accepts. Idempotent; the backfill runs only
 // when the table is first created.
 func migrateFactTimes(db *sql.DB) error {
+	// Probe before taking any lock, so every open after the first only
+	// reads here.
+	need, err := factTimesMissing(db)
+	if err != nil || !need {
+		return err
+	}
 	// One transaction, so the table never commits without its backfill: the
 	// backfill runs only when the table is new, and a table left empty by an
-	// interrupted first open would never be filled.
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("migrate fact_times: begin: %w", err)
-	}
-	defer tx.Rollback()
-
-	var existed int
-	if err := tx.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
-	).Scan(&existed); err != nil {
-		return fmt.Errorf("migrate fact_times: probe: %w", err)
-	}
-	const tsMs = `CAST(round(unixepoch(%s, 'subsec') * 1000) AS INTEGER)`
-	newTs := fmt.Sprintf(tsMs, "new.timestamp")
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS fact_times (
-			rid   INTEGER PRIMARY KEY,
-			ts_ms INTEGER NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_fact_times_ts ON fact_times(ts_ms)`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_ai AFTER INSERT ON facts
-			WHEN unixepoch(new.timestamp) IS NOT NULL BEGIN
-			INSERT OR REPLACE INTO fact_times(rid, ts_ms) VALUES (new.rowid, ` + newTs + `);
-		END`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_ad AFTER DELETE ON facts BEGIN
-			DELETE FROM fact_times WHERE rid = old.rowid;
-		END`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_au AFTER UPDATE OF timestamp ON facts BEGIN
-			DELETE FROM fact_times WHERE rid = old.rowid;
-			INSERT INTO fact_times(rid, ts_ms) SELECT new.rowid, ` + newTs + `
-				WHERE unixepoch(new.timestamp) IS NOT NULL;
-		END`,
-	}
-	if existed == 0 {
-		// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
-		// timestamp sits after content in each row, so a table scan would
-		// read every fact's content to reach it.
-		stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
-			SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
-			WHERE unixepoch(timestamp) IS NOT NULL`)
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate fact_times: %w", err)
+	// interrupted first open would never be filled. BEGIN IMMEDIATE takes
+	// the write lock up front, so a process opening the store at the same
+	// moment waits out busy_timeout rather than failing at the upgrade from
+	// read to write (see withImmediateTx).
+	return withImmediateTx(db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var existed int
+		if err := c.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
+		).Scan(&existed); err != nil {
+			return fmt.Errorf("migrate fact_times: probe: %w", err)
 		}
+		const tsMs = `CAST(round(unixepoch(%s, 'subsec') * 1000) AS INTEGER)`
+		newTs := fmt.Sprintf(tsMs, "new.timestamp")
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS fact_times (
+				rid   INTEGER PRIMARY KEY,
+				ts_ms INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_fact_times_ts ON fact_times(ts_ms)`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_ai AFTER INSERT ON facts
+				WHEN unixepoch(new.timestamp) IS NOT NULL BEGIN
+				INSERT OR REPLACE INTO fact_times(rid, ts_ms) VALUES (new.rowid, ` + newTs + `);
+			END`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_ad AFTER DELETE ON facts BEGIN
+				DELETE FROM fact_times WHERE rid = old.rowid;
+			END`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_au AFTER UPDATE OF timestamp ON facts BEGIN
+				DELETE FROM fact_times WHERE rid = old.rowid;
+				INSERT INTO fact_times(rid, ts_ms) SELECT new.rowid, ` + newTs + `
+					WHERE unixepoch(new.timestamp) IS NOT NULL;
+			END`,
+		}
+		// Another process may have created the table while this one waited
+		// for the lock; the backfill runs only with the table it creates.
+		if existed == 0 {
+			// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
+			// timestamp sits after content in each row, so a table scan would
+			// read every fact's content to reach it.
+			stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
+				SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
+				WHERE unixepoch(timestamp) IS NOT NULL`)
+		}
+		for _, stmt := range stmts {
+			if _, err := c.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migrate fact_times: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// factTimesMissing reports whether the store lacks fact_times, its index,
+// or any of its triggers, reading only.
+func factTimesMissing(db *sql.DB) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
+		(type='table' AND name='fact_times') OR
+		(type='index' AND name='idx_fact_times_ts') OR
+		(type='trigger' AND name IN ('fact_times_ai', 'fact_times_ad', 'fact_times_au'))`,
+	).Scan(&n); err != nil {
+		return false, fmt.Errorf("migrate fact_times: probe: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("migrate fact_times: commit: %w", err)
-	}
-	return nil
+	return n < 5, nil
 }
 
 // TimeWindow bounds facts by timestamp, inclusive at both ends. A zero
 // bound is open.
+//
+// Meta, when set, further restricts the searches that take a window to facts
+// whose metadata matches it. It rides along with the window because it is
+// applied at the same points, inside each search before its limit, but it is
+// independent of the bounds: IsZero, Contains and InWindow concern time only.
 type TimeWindow struct {
 	Since  time.Time
 	Before time.Time
+	Meta   types.MetaFilter
 }
 
-// IsZero reports whether the window has no bounds.
+// IsZero reports whether the window has no time bounds. It ignores Meta.
 func (w TimeWindow) IsZero() bool { return w.Since.IsZero() && w.Before.IsZero() }
+
+// metaRowIDs returns a subquery selecting the rowids of facts that match
+// w.Meta, with its arguments, or "" when there is no metadata filter.
+func (w TimeWindow) metaRowIDs() (string, []any) {
+	if w.Meta.IsZero() {
+		return "", nil
+	}
+	cond, args := w.Meta.SQL("metadata")
+	return "SELECT rowid FROM facts WHERE " + cond, args
+}
 
 // Contains reports whether ts falls inside the window.
 func (w TimeWindow) Contains(ts time.Time) bool {
@@ -615,9 +664,15 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		if err != nil {
 			return nil, err
 		}
+		var match map[types.FactID]bool
+		if !w.Meta.IsZero() {
+			if match, err = s.metaIDSet(w.Meta); err != nil {
+				return nil, err
+			}
+		}
 		var out []types.FactID
 		for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
-			if w.Contains(all[i].ts) {
+			if w.Contains(all[i].ts) && (match == nil || match[all[i].id]) {
 				out = append(out, all[i].id)
 			}
 		}
@@ -630,11 +685,18 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		limit = -1
 	}
 	lo, hi := w.msBounds()
+	args := []any{lo, hi}
+	meta := ""
+	if sub, metaArgs := w.metaRowIDs(); sub != "" {
+		meta = "AND rid IN (" + sub + ")"
+		args = append(args, metaArgs...)
+	}
+	args = append(args, limit)
 	rows, err := s.db.Query(`
 		SELECT f.id FROM (
-			SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?
+			SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ? `+meta+`
 			ORDER BY ts_ms DESC, rid DESC LIMIT ?
-		) t JOIN facts f ON f.rowid = t.rid`, lo, hi, limit)
+		) t JOIN facts f ON f.rowid = t.rid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("recent ids: %w", err)
 	}
@@ -689,6 +751,57 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 		return nil, fmt.Errorf("neighbors: %w", err)
 	}
 	return scanIDs(rows)
+}
+
+// metaIDSet returns the ids of every fact whose metadata matches m.
+func (s *FactStore) metaIDSet(m types.MetaFilter) (map[types.FactID]bool, error) {
+	cond, args := m.SQL("metadata")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT id FROM facts WHERE `+cond, args...)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	ids, err := scanIDs(rows)
+	if err != nil {
+		return nil, fmt.Errorf("facts matching meta: %w", err)
+	}
+	out := make(map[types.FactID]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// MatchingMeta returns which of ids are facts whose metadata matches m.
+func (s *FactStore) MatchingMeta(ids []types.FactID, m types.MetaFilter) (map[types.FactID]bool, error) {
+	out := make(map[types.FactID]bool, len(ids))
+	cond, condArgs := m.SQL("metadata")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := 0; i < len(ids); i += 500 {
+		batch := ids[i:min(i+500, len(ids))]
+		placeholders := make([]string, len(batch))
+		args := make([]any, 0, len(batch)+len(condArgs))
+		for j, id := range batch {
+			placeholders[j] = "?"
+			args = append(args, string(id))
+		}
+		args = append(args, condArgs...)
+		rows, err := s.db.Query(fmt.Sprintf(`SELECT id FROM facts WHERE id IN (%s) AND %s`,
+			joinStrings(placeholders, ","), cond), args...)
+		if err != nil {
+			return nil, fmt.Errorf("matching meta: %w", err)
+		}
+		got, err := scanIDs(rows)
+		if err != nil {
+			return nil, fmt.Errorf("matching meta: %w", err)
+		}
+		for _, id := range got {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 // InWindow returns which of ids are facts timestamped within w, exactly.
@@ -937,7 +1050,8 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 	if !w.IsZero() && s.noFactTimes {
 		// No fact_times to filter by: search unwindowed and as wide as the
 		// default allows, and let the caller's exact filter apply the window.
-		w, limit = TimeWindow{}, 0
+		// The metadata filter doesn't need fact_times, so it stays.
+		w, limit = TimeWindow{Meta: w.Meta}, 0
 	}
 	if limit <= 0 {
 		limit = 1000
@@ -968,8 +1082,10 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 		lo, hi := w.msBounds()
 		args = append(args, lo, hi)
 	}
+	metaSub, metaArgs := w.metaRowIDs()
+	args = append(args, metaArgs...)
 	args = append(args, limit)
-	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero()), args...)
+	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero(), metaSub), args...)
 	if err != nil {
 		return nil, fmt.Errorf("keyword search: %w", err)
 	}
@@ -994,10 +1110,16 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 // it SQLite hands the IN list to FTS5 as a rowid constraint, and FTS5 runs the
 // whole MATCH once per in-window rowid. Measured at 600k facts with a 7-day
 // window (~10k rowids): over 120s, against 0.2s with the plus.
-func keywordSearchSQL(windowed bool) string {
+//
+// metaSub, when non-empty, is a subquery of matching fact rowids (see
+// TimeWindow.metaRowIDs), applied the same way and with the same plus.
+func keywordSearchSQL(windowed bool, metaSub string) string {
 	window := ""
 	if windowed {
 		window = `AND +rowid IN (SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?)`
+	}
+	if metaSub != "" {
+		window += ` AND +rowid IN (` + metaSub + `)`
 	}
 	return `
 		SELECT f.id, f.content, f.source, ranked.score
@@ -1421,32 +1543,65 @@ func (s *FactStore) RenameProject(from, to string) (int, error) {
 }
 
 // FactCountsByProject returns a map of project tag → fact count for every
-// distinct project tag present in the store. Tags that have never been
-// used (registered in projects.json but with zero facts) are not in the
-// returned map; callers can union with the registry to show those.
+// distinct project tag present in the store, with "" counting the facts in
+// no project. Tags that have never been used (registered in projects.json
+// but with zero facts) are not in the returned map; callers can union with
+// the registry to show those.
+//
+// Share events (kind=share-event: share, unshare and delete bookkeeping)
+// are not counted. Each share places one in its target, so counting them
+// reported a one-fact share as two facts.
 func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`SELECT project, COUNT(*) FROM memberships GROUP BY project
-		UNION ALL
-		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`)
-	if err != nil {
-		return nil, fmt.Errorf("count facts by project: %w", err)
-	}
-	defer rows.Close()
-
+	// Index-only totals, then the share events among them (from their
+	// partial index) taken off. A project whose rows are all share events
+	// stays listed, with 0.
 	out := make(map[string]int)
-	for rows.Next() {
-		var project string
-		var count int
-		if err := rows.Scan(&project, &count); err != nil {
-			return nil, err
+	add := func(q string, sign int) error {
+		rows, err := s.db.Query(q)
+		if err != nil {
+			return fmt.Errorf("count facts by project: %w", err)
 		}
-		out[project] = count
+		defer rows.Close()
+		for rows.Next() {
+			var project string
+			var count int
+			if err := rows.Scan(&project, &count); err != nil {
+				return err
+			}
+			out[project] += sign * count
+		}
+		return rows.Err()
 	}
-	return out, rows.Err()
+	if err := add(`SELECT project, COUNT(*) FROM memberships GROUP BY project
+		UNION ALL
+		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`, 1); err != nil {
+		return nil, err
+	}
+	if err := add(`SELECT project, COUNT(*) FROM memberships
+		WHERE fact_id IN (SELECT id FROM facts WHERE `+isShareEvent+`) GROUP BY project
+		UNION ALL
+		SELECT '', COUNT(*) FROM facts WHERE `+isShareEvent+` AND id NOT IN (SELECT fact_id FROM memberships)
+		HAVING COUNT(*) > 0`, -1); err != nil {
+		return nil, err
+	}
+	if out[""] <= 0 {
+		delete(out, "") // no facts in no project
+	}
+	return out, nil
 }
+
+// isShareEvent is a WHERE condition on facts that holds for share events
+// (kind=share-event: share, unshare and delete bookkeeping), which are not
+// memories. It matches idx_facts_share_events' WHERE exactly, so queries
+// that use it read only that index. Use it on the unaliased facts table.
+const isShareEvent = `json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event'`
+
+// notShareEvent leaves share events out, for queries that read fact rows
+// anyway. Metadata that is NULL or not JSON is not a share event.
+const notShareEvent = `IFNULL(CASE WHEN json_valid(facts.metadata) THEN json_extract(facts.metadata, '$.kind') END, '') != 'share-event'`
 
 // Delete removes a fact by ID. Returns true if the fact existed.
 func (s *FactStore) Delete(id types.FactID) (bool, error) {
@@ -1620,6 +1775,15 @@ func (s *FactStore) MarkDedupKey(id types.FactID, key string) (bool, error) {
 // query against its FactStore and returns the result via the
 // list_facts_since MCP tool.
 func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]types.Fact, error) {
+	return s.FactsSinceMatching(since, limit, project, nil)
+}
+
+// FactsSinceMatching is FactsSince restricted to facts whose metadata matches
+// meta. The filter is applied before the limit, so a page holds up to limit
+// matching facts and a cursor taken from its last timestamp pages through the
+// matching set alone. A zero filter leaves the statement exactly as
+// FactsSince's. Call meta.Validate first (see types.MetaFilter.SQL).
+func (s *FactStore) FactsSinceMatching(since time.Time, limit int, project string, meta types.MetaFilter) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1627,26 +1791,68 @@ func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]ty
 	// mixed offsets ("…Z" from imports/seeds, "…-04:00" from live
 	// writes), and lexicographic comparison across offsets silently
 	// drops same-day facts (a scan cursor at 19:32Z excludes a fact
-	// written at 15:32-04:00). datetime() normalizes both sides.
-	query := `SELECT ` + factColumns + ` FROM facts WHERE datetime(timestamp) > datetime(?)`
-	args := []any{since.UTC().Format(time.RFC3339Nano)}
+	// written at 15:32-04:00). julianday() normalizes both sides and,
+	// unlike datetime(), keeps fractional seconds: datetime() truncates
+	// to the second, so a cursor inside a second skipped every later
+	// fact in it (see MembershipsSince for the same hazard).
+	var conds []string
+	var condArgs []any
 	if project != "" {
-		cond, condArgs := projectCondition(project)
-		query += ` AND ` + cond
-		args = append(args, condArgs...)
+		c, a := projectCondition(project)
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
 	}
-	query += ` ORDER BY datetime(timestamp) ASC`
-	if limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, limit)
+	if !meta.IsZero() {
+		c, a := meta.SQL("metadata")
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
+	}
+	filter := ""
+	for _, c := range conds {
+		filter += ` AND ` + c
+	}
+	order := ` ORDER BY julianday(timestamp) ASC, rowid` // rowid: ties keep arrival order
+
+	query := func(q string, args ...any) ([]types.Fact, error) {
+		rows, err := s.db.Query(q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("facts since: %w", err)
+		}
+		defer rows.Close()
+		return scanFacts(rows)
 	}
 
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("facts since: %w", err)
+	q := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) > julianday(?)` + filter + order
+	args := append([]any{since.UTC().Format(time.RFC3339Nano)}, condArgs...)
+	if limit <= 0 {
+		return query(q, args...)
 	}
-	defer rows.Close()
-	return scanFacts(rows)
+	out, err := query(q+` LIMIT ?`, append(args, limit)...)
+	if err != nil || len(out) < limit {
+		return out, err
+	}
+
+	// Tie-safe pagination: callers cursor on the last fact's timestamp
+	// with a strict > comparison, so facts sharing that timestamp beyond
+	// the limit would be skipped forever. Extend the page with every
+	// fact tying the boundary (at julianday precision, matching the
+	// cursor comparison) that didn't fit, so a page can exceed limit.
+	boundary := out[len(out)-1].Timestamp.UTC().Format(time.RFC3339Nano)
+	tq := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) = julianday(?)` + filter + order
+	ties, err := query(tq, append([]any{boundary}, condArgs...)...)
+	if err != nil {
+		return out, err
+	}
+	seen := make(map[types.FactID]bool, len(out))
+	for _, f := range out {
+		seen[f.ID] = true
+	}
+	for _, f := range ties {
+		if !seen[f.ID] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // LastReceived is the arrival cursor past every fact the store holds
@@ -1664,16 +1870,21 @@ func (s *FactStore) LastReceived() (int64, error) {
 // in a later second, oldest first, whose timestamp is at or after
 // notBefore — a cursor by arrival rather than by fact time, so a fact
 // that arrives late (queued offline, pushed later) is still seen.
-// next is the cursor to resume from: past every row read, or, when
-// fewer than limit matched, past every row in the store, so rows the
-// notBefore floor skipped are not read again.
-func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, next int64, err error) {
+// A row read for its receipt time sits at or below seq only when its
+// rowid was reused; reReadAfter resumes those past a rowid, for a
+// caller that stopped among them. seqs holds each returned fact's own
+// place in the insertion order, for a caller that stops short of the
+// last one. next is the cursor to resume from:
+// past every row read, or, when fewer than limit matched, past every
+// row in the store, so rows the notBefore floor skipped are not read
+// again.
+func (s *FactStore) FactsReceivedAfter(seq, reReadAfter int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, seqs []int64, next int64, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	var top sql.NullInt64
 	if err := s.db.QueryRow(`SELECT MAX(rowid) FROM facts`).Scan(&top); err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	query := `SELECT facts.rowid, ` + factColumns + ` FROM facts WHERE facts.rowid <= ? AND datetime(timestamp) >= datetime(?)`
 	args := []any{top.Int64, notBefore.UTC().Format(time.RFC3339Nano)}
@@ -1683,8 +1894,8 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	} else {
 		// created_at has whole seconds: from the second after
 		// receivedSince (rows within its second have rowids past seq).
-		query += ` AND (facts.rowid > ? OR created_at > ?)`
-		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"))
+		query += ` AND (facts.rowid > ? OR (created_at > ? AND facts.rowid > ?))`
+		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"), reReadAfter)
 	}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
@@ -1698,7 +1909,7 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	defer rows.Close()
 	next = seq
@@ -1706,18 +1917,19 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 		var rowid int64
 		f, err := scanFact(prefixScanner{rows, []any{&rowid}})
 		if err != nil {
-			return nil, seq, err
+			return nil, nil, seq, err
 		}
 		facts = append(facts, *f)
+		seqs = append(seqs, rowid)
 		next = rowid
 	}
 	if err := rows.Err(); err != nil {
-		return nil, seq, err
+		return nil, nil, seq, err
 	}
 	if limit <= 0 || len(facts) < limit {
 		next = max(next, top.Int64)
 	}
-	return facts, next, nil
+	return facts, seqs, next, nil
 }
 
 // Len returns the number of facts.
@@ -1794,6 +2006,28 @@ func (s *FactStore) All() ([]types.Fact, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query all facts: %w", err)
+	}
+	defer rows.Close()
+
+	return scanFacts(rows)
+}
+
+// AllMatchingMeta returns the facts whose metadata matches m, in the same
+// order as All. It is All for a filtered read: the cost is the size of the
+// matching set, not the store.
+func (s *FactStore) AllMatchingMeta(m types.MetaFilter) ([]types.Fact, error) {
+	if m.IsZero() {
+		return s.All()
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	cond, args := m.SQL("metadata")
+	rows, err := s.db.Query(
+		`SELECT `+factColumns+` FROM facts WHERE `+cond+` ORDER BY created_at, timestamp`, args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query facts matching metadata: %w", err)
 	}
 	defer rows.Close()
 
@@ -1952,37 +2186,58 @@ func (s *FactStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 	return result, nil
 }
 
-// Stats returns counts by source. Pass project="" for the whole store;
-// non-empty filters to facts tagged with that project.
+// Stats returns counts by source, leaving out share events. Pass
+// project="" for the whole store; non-empty filters to facts tagged with
+// that project.
 func (s *FactStore) Stats(project string) (map[types.Source]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT source, COUNT(*) FROM facts`
-	args := []any{}
-	if project != "" {
-		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
-		args = append(args, condArgs...)
-	}
-	q += ` GROUP BY source`
-
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	stats := make(map[types.Source]int)
-	for rows.Next() {
-		var source string
-		var count int
-		if err := rows.Scan(&source, &count); err != nil {
+	// Totals by source (index-only for the whole store), then the share
+	// events among them taken off.
+	for _, pass := range []struct {
+		where string
+		sign  int
+	}{{"1", 1}, {isShareEvent, -1}} {
+		q := `SELECT source, COUNT(*) FROM facts WHERE ` + pass.where
+		args := []any{}
+		if project != "" {
+			cond, condArgs := projectCondition(project)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
+		}
+		q += ` GROUP BY source`
+		if err := scanCounts(s.db, q, args, func(source string, n int) {
+			stats[types.Source(source)] += pass.sign * n
+		}); err != nil {
 			return nil, err
 		}
-		stats[types.Source(source)] = count
 	}
-	return stats, rows.Err()
+	for src, n := range stats {
+		if n <= 0 {
+			delete(stats, src)
+		}
+	}
+	return stats, nil
+}
+
+// scanCounts runs a (key, count) query, handing each row to add.
+func scanCounts(db *sql.DB, q string, args []any, add func(string, int)) error {
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var n int
+		if err := rows.Scan(&key, &n); err != nil {
+			return err
+		}
+		add(key, n)
+	}
+	return rows.Err()
 }
 
 // UserStat holds per-user aggregate statistics.
@@ -2113,41 +2368,43 @@ func (s *FactStore) RenameOwner(from, to string) (int, error) {
 	return int(rows), nil
 }
 
-// FactsByDay returns fact counts per day for the last N days.
-// FactsByDay returns daily fact counts for the last N days, optionally
-// scoped to a project. Pass project="" for the whole store.
+// FactsByDay returns daily fact counts for the last N days, leaving out
+// share events, optionally scoped to a project. Pass project="" for the
+// whole store.
 func (s *FactStore) FactsByDay(days int, project string) ([]DayCount, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
-	q := `
-		SELECT date(timestamp) as d, COUNT(*) as c
-		FROM facts
-		WHERE date(timestamp) >= ?`
-	args := []any{since}
-	if project != "" {
-		cond, condArgs := projectCondition(project)
-		q += ` AND ` + cond
-		args = append(args, condArgs...)
-	}
-	q += ` GROUP BY d ORDER BY d`
-
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var counts []DayCount
-	for rows.Next() {
-		var dc DayCount
-		if err := rows.Scan(&dc.Date, &dc.Count); err != nil {
+	byDay := make(map[string]int)
+	// Daily totals, then the share events among them taken off.
+	for _, pass := range []struct {
+		where string
+		sign  int
+	}{{"1", 1}, {isShareEvent, -1}} {
+		q := `SELECT date(timestamp) as d, COUNT(*) as c FROM facts
+			WHERE date(timestamp) >= ? AND ` + pass.where
+		args := []any{since}
+		if project != "" {
+			cond, condArgs := projectCondition(project)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
+		}
+		q += ` GROUP BY d`
+		if err := scanCounts(s.db, q, args, func(day string, n int) {
+			byDay[day] += pass.sign * n
+		}); err != nil {
 			return nil, err
 		}
-		counts = append(counts, dc)
 	}
-	return counts, rows.Err()
+	var counts []DayCount
+	for day, n := range byDay {
+		if n > 0 {
+			counts = append(counts, DayCount{Date: day, Count: n})
+		}
+	}
+	sort.Slice(counts, func(i, j int) bool { return counts[i].Date < counts[j].Date })
+	return counts, nil
 }
 
 // UserStats returns aggregate statistics per (caller_user, caller_agent)
@@ -2199,17 +2456,17 @@ func (s *FactStore) UserStats(project string) ([]UserStat, error) {
 }
 
 // RecentFacts returns the most recent N facts ordered by timestamp
-// descending. Pass project="" for the whole store; non-empty filters to
-// facts tagged with that project.
+// descending, leaving out share events. Pass project="" for the whole
+// store; non-empty filters to facts tagged with that project.
 func (s *FactStore) RecentFacts(limit int, project string) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT ` + factColumns + ` FROM facts`
+	q := `SELECT ` + factColumns + ` FROM facts WHERE ` + notShareEvent
 	args := []any{}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
+		q += ` AND ` + cond
 		args = append(args, condArgs...)
 	}
 	q += ` ORDER BY timestamp DESC LIMIT ?`

@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{.Title}}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{.Base}}css/style.css">
+  <link rel="icon" href="{{.Base}}img/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="{{.Base}}fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{.Base}}css/theme.css">
+  <link rel="stylesheet" href="{{.Base}}css/docs.css">
   <script>
     // Analytics consent. GA is not loaded until the visitor has either
     // opted in explicitly, or let the 15s grace period on the banner
@@ -81,30 +81,52 @@
   </script>
 </head>
 <body>
-  <nav class="navbar">
+  <nav class="navbar" aria-label="Main">
     <div class="nav-inner">
       <div class="nav-brand">
-        <a href="{{.Base}}" class="nav-logo">shmem</a>{{if version}}<span class="nav-version">{{version}}</span>{{end}}
+        <a href="{{.Base}}" class="nav-logo" aria-label="shmem docs home"><svg viewBox="10 7.5 71 71" aria-hidden="true"><path d="M27 20h17l-9 46H18z" fill="var(--mark-1)"/><path d="M56 20h17l-9 46H47z" fill="var(--accent)"/></svg><span class="wordmark">shmem</span></a>{{if version}}<span class="nav-version">{{version}}</span>{{end}}
       </div>
       <input type="checkbox" id="nav-toggle" class="nav-toggle-input" aria-label="Toggle navigation">
       <label for="nav-toggle" class="nav-hamburger"><span></span><span></span><span></span></label>
       <div class="nav-links">
-        {{range nav}}<a href="{{.Href}}" class="nav-link{{if eq .Slug $.Active}} active{{end}}">{{.Title}}</a>{{end}}
+        {{range nav}}<a href="{{.Href}}" class="nav-link{{if eq .Slug "docs"}} active{{end}}"{{if eq .Slug "docs"}} aria-current="true"{{end}}>{{.Title}}</a>{{end}}
       </div>
     </div>
   </nav>
-  <main>
-    {{template "content" .}}
-  </main>
+  <div class="docs-shell">
+    <aside class="docs-sidebar">
+      <details id="docs-menu">
+        <summary>Docs menu</summary>
+        <nav aria-label="Docs">
+          {{range sidebar}}<div class="sidebar-group">
+            <h2>{{.Title}}</h2>
+            <ul>
+              {{range .Links}}<li><a href="{{.Href}}"{{if eq .Slug $.Active}} class="active" aria-current="page"{{end}}>{{.Title}}</a></li>
+              {{end}}
+            </ul>
+          </div>
+          {{end}}
+        </nav>
+      </details>
+      <script>if (window.matchMedia('(min-width: 861px)').matches) document.getElementById('docs-menu').open = true;</script>
+    </aside>
+    <main class="docs-main">
+      {{template "content" .}}
+      <nav class="docs-toc" id="docs-toc" aria-label="On this page" hidden></nav>
+    </main>
+  </div>
   <footer class="site-footer">
     <div class="footer-inner">
       <div class="footer-links">
         {{range nav}}<a href="{{.Href}}">{{.Title}}</a>{{end}}
+        {{/* Interim: the repo is private until launch, so a GitHub link would 404
+             for readers. Restore when it is public:
+             <a href="https://github.com/second-moment-ai/shmem">GitHub</a> */}}
       </div>
       <div class="footer-links footer-legal">
-        <a href="/docs/privacy">Privacy</a>
-        <a href="/docs/self-hosted-terms">Software Terms</a>
-        <a href="/docs/hosted-terms">Hosted Terms</a>
+        <a href="{{.Base}}privacy/">Privacy</a>
+        <a href="{{.Base}}self-hosted-terms/">Software Terms</a>
+        <a href="{{.Base}}hosted-terms/">Hosted Terms</a>
         <a href="#" id="cookie-prefs">Cookie Preferences</a>
       </div>
       <p>shmem by <a href="https://secondmoment.ai">Second Moment AI, Inc.</a></p>
@@ -115,7 +137,7 @@
     <div class="consent-inner">
       <p class="consent-text">
         This website uses Google Analytics to count visitors. You may opt out if you like.
-        See our <a href="/docs/privacy#tracking-opt-out">privacy policy</a>.
+        See our <a href="{{.Base}}privacy/#tracking-opt-out">privacy policy</a>.
       </p>
       <div class="consent-actions">
         <button type="button" class="btn btn-secondary" id="consent-optout">Opt out</button>
@@ -123,16 +145,32 @@
       </div>
     </div>
   </div>
+  <script src="{{.Base}}js/site.js"></script>
   <script>
-    document.querySelectorAll('.prose h1[id], .prose h2[id], .prose h3[id]').forEach(function(h) {
-      var a = document.createElement('a');
-      a.href = '#' + h.id;
-      a.className = 'anchor-link';
-      a.textContent = '#';
-      a.setAttribute('aria-label', 'Link to this section');
-      h.appendChild(a);
-    });
+    // "On this page": built from the page's h2s when there are enough to be useful.
+    (function () {
+      var heads = document.querySelectorAll('.prose h2[id]');
+      var toc = document.getElementById('docs-toc');
+      if (heads.length < 3) return;
+      var html = '<h2>On this page</h2><ul>';
+      heads.forEach(function (h) {
+        var a = document.createElement('a');
+        a.href = '#' + h.id;
+        a.textContent = h.firstChild ? h.firstChild.textContent : h.textContent;
+        html += '<li>' + a.outerHTML + '</li>';
+      });
+      toc.innerHTML = html + '</ul>';
+      toc.hidden = false;
+    })();
   </script>
+  {{if .Moved}}<script>
+    // Sections that used to live on this page: send old #anchors to their new home.
+    (function () {
+      var moved = {{.Moved}};
+      var to = moved[decodeURIComponent(location.hash.slice(1))];
+      if (to) location.replace({{.Base}} + to);
+    })();
+  </script>{{end}}
   <script>
     (function () {
       var a = window.shmemAnalytics;

@@ -1,0 +1,181 @@
+package staging
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// askWindow is a window of two interleaved sessions:
+//
+//	0 user s1   1 llm s1   2 user s2   3 tool s1   4 llm s1   5 llm (no session)
+func askWindow() []types.Fact {
+	mk := func(id string, src types.Source, session string) types.Fact {
+		f := types.Fact{ID: types.FactID(id), Source: src, Project: "p", Content: id}
+		if session != "" {
+			f.Metadata = map[string]string{"session_id": session}
+		}
+		return f
+	}
+	return []types.Fact{
+		mk("ask", types.SourceUser, "s1"), mk("reply", types.SourceLLM, "s1"),
+		mk("other-ask", types.SourceUser, "s2"), mk("run", types.SourceTool, "s1"),
+		mk("done", types.SourceLLM, "s1"), mk("loose", types.SourceLLM, ""),
+	}
+}
+
+func nom(ids ...string) Nomination { return Nomination{SourceIDs: ids, Project: "p", Title: "t"} }
+
+func TestStartAtAsk(t *testing.T) {
+	facts := askWindow()
+	for _, tc := range []struct {
+		name    string
+		noms    []Nomination
+		claimed map[string]bool
+		want    [][]string
+	}{
+		{"extends to the same session's ask, past another session's",
+			[]Nomination{nom("run", "done")}, nil, [][]string{{"ask", "run", "done"}}},
+		{"already starts with the person",
+			[]Nomination{nom("ask", "done")}, nil, [][]string{{"ask", "done"}}},
+		{"no session id: nothing to match",
+			[]Nomination{nom("loose")}, nil, [][]string{{"loose"}}},
+		{"claimed by another nomination or share",
+			[]Nomination{nom("run", "done")}, map[string]bool{"ask": true}, [][]string{{"run", "done"}}},
+		{"part of another moment in this scan",
+			[]Nomination{nom("ask", "reply"), nom("run", "done")}, nil, [][]string{{"ask", "reply"}, {"run", "done"}}},
+		{"two moments after one ask: the first takes it",
+			[]Nomination{nom("reply"), nom("run", "done")}, nil, [][]string{{"ask", "reply"}, {"run", "done"}}},
+		{"one moment aimed at two targets: both extended",
+			[]Nomination{nom("run", "done"), nom("run", "done")}, nil, [][]string{{"ask", "run", "done"}, {"ask", "run", "done"}}},
+	} {
+		got := startAtAsk(tc.noms, facts, tc.claimed)
+		for i, want := range tc.want {
+			if !slices.Equal(got[i].SourceIDs, want) {
+				t.Errorf("%s: nomination %d = %v, want %v", tc.name, i, got[i].SourceIDs, want)
+			}
+		}
+	}
+
+	// A note an agent wrote with add_memory is the user's in source but
+	// not a prompt: it is passed over, even when the span starts with it.
+	withNote := append([]types.Fact{}, facts[:3]...)
+	withNote = append(withNote, types.Fact{ID: "note", Source: types.SourceUser, Project: "p",
+		Metadata: map[string]string{"session_id": "s1", "capture": "add_memory"}})
+	withNote = append(withNote, facts[3:]...)
+	for _, n := range [][]string{{"run", "done"}, {"note", "run"}} {
+		if got := startAtAsk([]Nomination{nom(n...)}, withNote, nil); got[0].SourceIDs[0] != "ask" {
+			t.Errorf("span %v: extended to %v, want the typed ask", n, got[0].SourceIDs)
+		}
+	}
+
+	// A span already part of a nomination or share is left alone, so the
+	// scan's duplicate checks still recognize it.
+	if got := startAtAsk([]Nomination{nom("run", "done")}, facts, map[string]bool{"done": true}); len(got[0].SourceIDs) != 2 {
+		t.Errorf("a claimed span was extended: %v", got[0].SourceIDs)
+	}
+
+	other := nom("run", "done")
+	other.Project = "q"
+	if got := startAtAsk([]Nomination{other}, facts, nil); len(got[0].SourceIDs) != 2 {
+		t.Errorf("an ask from another project must not be added: %v", got[0].SourceIDs)
+	}
+}
+
+// In a real scan, the nomination gains the ask, and an ask the user
+// already discarded (in another nomination) is left out without
+// dropping the nomination.
+func TestScanStartsSpanAtAsk(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i, src := range []types.Source{types.SourceUser, types.SourceLLM, types.SourceLLM} {
+		id, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: string(src) + " says something",
+			Source: src, Timestamp: time.Now().Add(time.Duration(i-60) * time.Minute), Project: "proj",
+			Metadata: map[string]string{"session_id": "s1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, string(id))
+	}
+	memDB.Save()
+	memDB.Close()
+
+	l := scanLLM{nomination: `[{"title": "The gotcha", "summary": "s", "rule": "gotchas", "fact_indices": [1, 2], "form": "raw"}]`}
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	if len(pending) != 1 || !slices.Equal(pending[0].SourceIDs, ids) {
+		ib.Close()
+		t.Fatalf("want one nomination spanning the ask and both replies %v, got %+v", ids, pending)
+	}
+
+	// Discard it, then scan a new moment after the same ask: the ask is
+	// the discarded item's, so the new nomination goes ahead without it.
+	if err := ib.SetStatus(pending[0].ID, StatusDiscarded, ""); err != nil {
+		t.Fatal(err)
+	}
+	ib.Close()
+	memDB, _ = db.Open(dbPath, llm.NewMockLLM(), nil)
+	late, _ := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: "llm follows up", Source: types.SourceLLM,
+		Timestamp: time.Now().Add(-50 * time.Minute), Project: "proj", Metadata: map[string]string{"session_id": "s1"}})
+	memDB.Save()
+	memDB.Close()
+	l = scanLLM{nomination: `[{"title": "Follow-up", "summary": "s", "rule": "gotchas", "fact_indices": [3], "form": "raw"}]`}
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ = Open(root)
+	pending, _ = ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || !slices.Equal(pending[0].SourceIDs, []string{string(late)}) {
+		t.Fatalf("want the follow-up nominated alone, got %+v", pending)
+	}
+}
+
+// A moment already shared without its ask, picked again by a later
+// scan, is still recognized as a duplicate: it isn't extended into a
+// new nomination.
+func TestScanSharedSpanIsNotExtended(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i, src := range []types.Source{types.SourceUser, types.SourceLLM, types.SourceLLM} {
+		id, _ := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: string(src) + " says something",
+			Source: src, Timestamp: time.Now().Add(time.Duration(i-60) * time.Minute), Project: "proj",
+			Metadata: map[string]string{"session_id": "s1"}})
+		ids = append(ids, string(id))
+	}
+	memDB.Save()
+	memDB.Close()
+	ib, _ := Open(root)
+	if _, err := ib.Add(Item{ID: "n-old", Title: "old", Rule: "gotchas", SourceIDs: ids[1:], Status: StatusShared}); err != nil {
+		t.Fatal(err)
+	}
+	ib.Close()
+
+	l := scanLLM{nomination: `[{"title": "Again", "summary": "s", "rule": "gotchas", "fact_indices": [1, 2], "form": "raw"}]`}
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ = Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 0 {
+		t.Fatalf("the shared moment came back as %+v", pending)
+	}
+}

@@ -28,6 +28,7 @@ func newQueryCmd() *cobra.Command {
 	var here, global, mine, sharedOnly, privateOnly bool
 	var since string
 	var before string
+	var metaFlags []string
 
 	cmd := &cobra.Command{
 		Use:   "query <search terms>",
@@ -37,7 +38,8 @@ Returns timestamped facts ranked by relevance.
 
 When you run query from inside a project directory (one with a
 .shmem/project marker in the cwd walkup), results default to that
-project's facts plus the facts in shared spaces you've joined. If that
+project's facts plus the facts in shared spaces you've joined and
+teammates' facts in your own projects you've shared. If that
 has zero matches, query auto-broadens
 to all projects and notes that on stderr.
 
@@ -75,6 +77,11 @@ Other filters:
 			if err := scope.validate(); err != nil {
 				return err
 			}
+			meta, err := parseMetaFlags(metaFlags)
+			if err != nil {
+				return err
+			}
+			scope.Meta = meta
 
 			dbPath := resolveQueryDBPath()
 
@@ -110,8 +117,8 @@ Other filters:
 
 			// Parse time filters
 			var recallOpts []db.RecallOptions
-			if since != "" || before != "" {
-				opts := db.RecallOptions{}
+			if since != "" || before != "" || !scope.Meta.IsZero() {
+				opts := db.RecallOptions{Meta: scope.Meta}
 				if since != "" {
 					t, err := parseTimeArg(since)
 					if err != nil {
@@ -299,6 +306,7 @@ Other filters:
 	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
 	cmd.Flags().StringVar(&since, "since", "", "Only include facts after this time (RFC3339 or relative: 1h, 7d, 2w)")
 	cmd.Flags().StringVar(&before, "before", "", "Only include facts before this time (RFC3339 or relative: 1h, 7d, 2w)")
+	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, metaFlagHelp)
 
 	return cmd
 }

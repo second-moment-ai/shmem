@@ -60,6 +60,11 @@ type Item struct {
 	// rule's target:). "" = the default target at share time.
 	Target string `json:"target,omitempty"`
 	Note   string `json:"note,omitempty"` // e.g. "blocked by rule" on a failed auto-share
+	// PlacedID names the fact a share of the nomination placed, the one
+	// to retract. It differs from the nomination's own fact when the
+	// share was edited or redacted. "" until shared, and for shares
+	// recorded before it existed.
+	PlacedID string `json:"placed_id,omitempty"`
 }
 
 // DB is an open staging.
@@ -132,6 +137,20 @@ func Open(root string) (*DB, error) {
 		}
 	}
 
+	// placed_id: an added column, which older binaries ignore. The
+	// schema above has it only on a fresh store.
+	var hasPlaced int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'placed_id'`).Scan(&hasPlaced); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("read staging columns: %w", err)
+	}
+	if hasPlaced == 0 {
+		if _, err := d.Exec(`ALTER TABLE items ADD COLUMN placed_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			d.Close()
+			return nil, fmt.Errorf("migrate staging placed_id: %w", err)
+		}
+	}
+
 	// Stamp only when it changed: PRAGMA user_version = N is a real write
 	// (it bumps data_version), so a store already at the current version
 	// is left untouched. A fresh store reads 0 and gets stamped here.
@@ -160,7 +179,8 @@ CREATE TABLE IF NOT EXISTS items (
 	status     TEXT NOT NULL DEFAULT 'staged',
 	memory_id  TEXT NOT NULL DEFAULT '', -- the distilled fact id ("" = span nomination)
 	note       TEXT NOT NULL DEFAULT '',
-	target     TEXT NOT NULL DEFAULT ''  -- pre-aimed target project from the matched rule
+	target     TEXT NOT NULL DEFAULT '', -- pre-aimed target project from the matched rule
+	placed_id  TEXT NOT NULL DEFAULT ''  -- the fact a share placed (see Item.PlacedID)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
@@ -233,7 +253,7 @@ func (d *DB) Add(it Item) (bool, error) {
 
 // List returns items, newest first. status "" = all.
 func (d *DB) List(status string) ([]Item, error) {
-	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target FROM items`
+	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id FROM items`
 	var args []any
 	if status != "" {
 		q += ` WHERE status = ?`
@@ -249,7 +269,7 @@ func (d *DB) List(status string) ([]Item, error) {
 	for rows.Next() {
 		var it Item
 		var created, modified, src string
-		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target); err != nil {
+		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID); err != nil {
 			return nil, err
 		}
 		it.Created, _ = time.Parse(time.RFC3339Nano, created)
@@ -340,11 +360,30 @@ func (d *DB) SetStatus(id, status, distilledID string) error {
 	return nil
 }
 
+// SetPlaced records the fact a share of the item placed.
+func (d *DB) SetPlaced(id, factID string) error {
+	_, err := d.db.Exec(`UPDATE items SET placed_id = ? WHERE id = ?`, factID, id)
+	return err
+}
+
 // discardSpan marks the staged item for a span and target discarded,
 // reporting whether there was one.
 func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
 	res, err := d.db.Exec(`UPDATE items SET status = ?, modified = ? WHERE span_hash = ? AND target = ? AND status = ?`,
 		StatusDiscarded, nowStamp(), spanHash(sourceIDs), target, StatusStaged)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// shareSpan marks shared the staged item for a span aimed at target, or
+// unaimed when target is the default target, recording distilledID and
+// the placed fact, and reports whether there was one.
+func (d *DB) shareSpan(sourceIDs []string, target, defaultTarget, distilledID, placedID string) (bool, error) {
+	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, placed_id = ?, modified = ? WHERE span_hash = ? AND (target = ? OR (target = '' AND ? = ?)) AND status = ?`,
+		StatusShared, distilledID, placedID, nowStamp(), spanHash(sourceIDs), target, target, defaultTarget, StatusStaged)
 	if err != nil {
 		return false, err
 	}
@@ -371,6 +410,20 @@ type refreshState struct {
 	// ByArrival marks a state the arrival cursor wrote; without it, a
 	// LastEval is a fact-time cursor from before the arrival cursor.
 	ByArrival bool `json:"by_arrival,omitempty"`
+	// Backlog marks facts waiting past the last window: more arrived
+	// than one window holds. The next scan is due at once.
+	Backlog bool `json:"backlog,omitempty"`
+	// ReReadAfter resumes rows read for their receipt time past this
+	// rowid, when the last window was cut among them.
+	ReReadAfter int64 `json:"reread_after,omitempty"`
+	// Unreadable counts facts a scan skipped because the model's answer
+	// for their window could not be read; UnreadableAt is the latest.
+	// Every save keeps them (see saveScanState).
+	Unreadable   int       `json:"unreadable,omitempty"`
+	UnreadableAt time.Time `json:"unreadable_at,omitempty"`
+	// UnreadableRun counts windows skipped in a row; any other save
+	// resets it.
+	UnreadableRun int `json:"unreadable_run,omitempty"`
 }
 
 func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
@@ -384,9 +437,36 @@ func loadScanState(root string) refreshState {
 }
 
 func saveScanState(root string, st refreshState) error {
+	if st.Unreadable == 0 {
+		// A cursor save carries the skip record forward.
+		prev := loadScanState(root)
+		st.Unreadable, st.UnreadableAt = prev.Unreadable, prev.UnreadableAt
+	}
 	st.LastEval = st.LastEval.UTC()
 	data, _ := json.Marshal(st)
 	return os.WriteFile(statePath(root), data, 0600)
+}
+
+// recordUnreadable adds n facts to the scan's skip record, as the
+// run'th window skipped in a row.
+func recordUnreadable(root string, n, run int) {
+	st := loadScanState(root)
+	st.Unreadable += n
+	st.UnreadableAt = time.Now().UTC()
+	st.UnreadableRun = run
+	saveScanState(root, st)
+}
+
+// Unreadable reports how many facts scans have skipped because the
+// model's answer could not be read, and when the latest was.
+func Unreadable(root string) (int, time.Time) {
+	st := loadScanState(root)
+	return st.Unreadable, st.UnreadableAt
+}
+
+// Backlog reports whether facts are waiting past the last scan's window.
+func Backlog(root string) bool {
+	return loadScanState(root).Backlog
 }
 
 // LastEval returns the last evaluation time (zero when never evaluated).

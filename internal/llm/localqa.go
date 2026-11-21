@@ -13,16 +13,14 @@ import (
 // is a legitimate choice for privacy or offline use.
 const LocalQANote = "answers come from a local model, which on most laptops is slow and noticeably worse than a cloud model"
 
-// QAIsLocal reports whether the configured QA provider resolves to
-// Ollama, explicitly or as the fallback when no provider or API key is
-// set. Surfaces that report configuration use it; surfaces that answer
+// QAIsLocal reports whether the configured QA provider is Ollama. With
+// nothing configured there is no implicit Ollama fallback: ask adopts a
+// provider in qasetup's order, answers through a remote, or says none was
+// found. Surfaces that report configuration use it; surfaces that answer
 // use IsLocal on the LLM they actually built.
 func QAIsLocal() bool {
 	p, _ := FirstEnv(QAProviderChain...)
-	if p == "" {
-		p = detectProvider()
-	}
-	return p == "" || strings.EqualFold(p, "ollama")
+	return strings.EqualFold(p, "ollama")
 }
 
 // IsLocal reports whether l answers with a local Ollama model. It

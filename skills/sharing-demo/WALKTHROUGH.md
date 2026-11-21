@@ -15,7 +15,7 @@ id. No copies, no origin pointers: the same fact id on every database
 it reaches. Your private stream is the facts with no memberships
 (absence = default project); capture into a marked directory is a
 share-to-self. **Rules** (plain YAML) nominate — a span to share
-verbatim, or a distilled fact the scan mints — and `never:` rules say
+verbatim, or a redacted or narrated fact the scan mints — and `never:` rules say
 what must not leave (global = content policy; per-project = protects
 that TARGET). **Targets are projects**: a bare name is yours,
 `owner/name` is a co-writable space. **Grants are the audience**:
@@ -53,7 +53,7 @@ D share                 # pure read: span:/distilled: nominations; footer counts
 ```
 
 The seeded investigation is nominated; the README chore is not. The
-evaluator chooses span-vs-distill per moment. Dedup is overlap-based:
+evaluator chooses raw, redacted, or narrated per moment, preferring raw. Dedup is overlap-based:
 re-scans never duplicate; discarded spans never return.
 
 ## Act 3 — share = a membership; grants = the audience

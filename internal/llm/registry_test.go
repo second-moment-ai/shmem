@@ -237,7 +237,7 @@ func TestDetectProvider_PriorityOrder(t *testing.T) {
 // provider also remembers to update this list.
 func TestKnownProviders(t *testing.T) {
 	got := KnownProviders()
-	want := []string{"ollama", "anthropic", "bedrock", "vertex", "openai", "gemini", "openrouter", "mock"}
+	want := []string{"ollama", "anthropic", "bedrock", "vertex", "openai", "gemini", "openrouter", "claude-cli", "codex-cli", "mock"}
 	if len(got) != len(want) {
 		t.Fatalf("got %d providers, want %d: %v", len(got), len(want), got)
 	}

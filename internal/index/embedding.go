@@ -40,7 +40,7 @@ type VectorStore interface {
 	PrepareVectors(model string, dim int) error
 	VectorDim(model string) (int, error)
 	ResetVectors(model string) error
-	NearestVectors(model string, q []float32, k int, since, before time.Time) ([]types.ScoredFact, error)
+	NearestVectors(model string, q []float32, k int, since, before time.Time, meta types.MetaFilter) ([]types.ScoredFact, error)
 	CountVectors(model string) (int, error)
 	// ReadOnly reports a store this process can't write. Vectors embedded
 	// for it are kept in memory, where they outlive the store handle.
@@ -384,6 +384,13 @@ func (e *EmbeddingIndex) Query(query string, limit int) []types.ScoredFact {
 // The store applies the bounds to the millisecond; callers needing the
 // exact window recheck.
 func (e *EmbeddingIndex) QueryWindow(query string, limit int, since, before time.Time) []types.ScoredFact {
+	return e.QueryFiltered(query, limit, since, before, nil)
+}
+
+// QueryFiltered is QueryWindow further restricted, in the store's search, to
+// facts whose metadata matches meta. Vectors held only in memory carry no
+// metadata and are not filtered here; callers apply meta exactly afterwards.
+func (e *EmbeddingIndex) QueryFiltered(query string, limit int, since, before time.Time, meta types.MetaFilter) []types.ScoredFact {
 	if !e.built.Load() {
 		return nil
 	}
@@ -403,7 +410,7 @@ func (e *EmbeddingIndex) QueryWindow(query string, limit int, since, before time
 			k, err = vs.CountVectors(e.model)
 		}
 		if err == nil && k > 0 {
-			hits, err := vs.NearestVectors(e.model, q, k, since, before)
+			hits, err := vs.NearestVectors(e.model, q, k, since, before, meta)
 			if err != nil {
 				warn.Warnf("embedding", "vector search failed: %v", err)
 			}

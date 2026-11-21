@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,11 +23,11 @@ import (
 )
 
 // The sharing workspace (staging.db, share-rules.yml, the private
-// shares.db ledger) lives in a root. A local caller's is the local
-// root; an authenticated caller's is their account root on this server,
-// so one sharing engine serves every account and the CLI, the agent
-// tools and an MCP-only client all reach the same rules, nominations and
-// ledger.
+// shares.db ledger) lives in the account's root on the server, so one
+// sharing engine serves every account and the CLI, the agent tools and
+// an MCP-only client all reach the same rules, nominations and ledger.
+// A local caller's sharing calls are relayed to their remote (see
+// forwardSharing).
 
 // errServerSharingOff is returned to authenticated callers when the
 // server's operator has not enabled sharing.
@@ -44,9 +45,6 @@ func (w sharingWorkspace) Root() string { return w.Pub.Root }
 // DBPath is the workspace's unified fact store.
 func (w sharingWorkspace) DBPath() string { return w.Pub.DBPath }
 
-// Hosted reports whether the workspace is an account root on this server.
-func (w sharingWorkspace) Hosted() bool { return w.Scope.User != "" }
-
 // sharingWorkspaceFor resolves the workspace for a sharing tool call,
 // refusing when sharing is off for the caller.
 func sharingWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error) {
@@ -57,12 +55,7 @@ func sharingWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error)
 // scope and agent label.
 func workspaceForScope(scope RequestScope, agent string) (sharingWorkspace, error) {
 	if scope.User == "" {
-		if staging.SharingDisabled() {
-			return sharingWorkspace{}, staging.ErrSharingDisabled
-		}
-		p := sharing.NewPublisher()
-		p.ActorAgent = agent
-		return sharingWorkspace{Scope: scope, Pub: p}, nil
+		return sharingWorkspace{}, staging.ErrNoServer
 	}
 	if staging.SharingDisabled() {
 		return sharingWorkspace{}, errServerSharingOff
@@ -84,9 +77,12 @@ type SetSharingResult struct {
 // only when the account has none yet. Turning sharing off is always
 // recorded: an opt-out must hold even while the operator has sharing
 // off, or it would lapse when they turn it back on.
-func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, error) {
+// Every change is logged with who made it: the file keeps only the
+// latest setting and the one before.
+func setSharing(scope RequestScope, agent string, enabled, ifUnset bool) (SetSharingResult, error) {
 	root := rootOf(scope)
-	if cur, set := staging.AccountSharing(root); ifUnset && set {
+	cur, set := staging.AccountSharing(root)
+	if ifUnset && set {
 		if cur && staging.SharingDisabled() {
 			return SetSharingResult{}, errServerSharingOff // on for the account, but not here
 		}
@@ -98,7 +94,23 @@ func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, er
 	if err := staging.SetAccountSharing(root, enabled); err != nil {
 		return SetSharingResult{}, err
 	}
+	was := onOff(cur)
+	if !set {
+		was = "unset (default " + was + ")"
+	}
+	via := ""
+	if ifUnset {
+		via = ", carried over (if_unset)"
+	}
+	log.Printf("shmem: sharing for %s set %s (was %s) by agent %q%s", scope.User, onOff(enabled), was, agent, via)
 	return SetSharingResult{Enabled: enabled, Changed: true}, nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // rootOf is the data root of an account's own (unresolved) scope. A
@@ -137,9 +149,13 @@ func accountRoot(scope RequestScope) string {
 		return rootOf(scope)
 	}
 	if reg := userRegistry.Load(); reg != nil {
-		return reg.LookupRoot(scope.User)
+		if root := reg.LookupRoot(scope.User); root != "" {
+			return root
+		}
 	}
-	return ""
+	// An account with no root of its own (a keys.json entry without
+	// one) is served from the server's root, as rootOf does.
+	return projects.GetShmemRoot()
 }
 
 // serverHost is the sharing.Host for an account's Publisher: the same
@@ -151,10 +167,11 @@ type serverHost struct {
 
 func (h serverHost) InsertFact(f types.Fact) error {
 	return withWriteLockScoped(h.scope, func() error {
-		memDB, path, err := cachedDB(llm.NewMockLLM(), h.scope)
+		memDB, path, release, err := cachedDB(llm.NewMockLLM(), h.scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 		if _, err := memDB.InsertFact(f); err != nil {
 			return err
@@ -233,10 +250,11 @@ func (h serverHost) HasMembership(factID types.FactID, project string) (bool, er
 	if err := checkPermission(&scope, permissions.PermRead); err != nil {
 		return false, err
 	}
-	memDB, _, err := cachedDB(llm.NewMockLLM(), scope)
+	memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	ms, err := memDB.Store.MembershipsOf(factID)
 	if err != nil {
 		return false, err
@@ -341,9 +359,6 @@ func (c serverRosterConn) Close() error { return nil }
 
 // shareStatusFor computes share_status for a workspace.
 func shareStatusFor(ws sharingWorkspace) (sharestatus.Summary, error) {
-	if !ws.Hosted() {
-		return sharestatus.Load()
-	}
 	you := []string{ws.Scope.User}
 	roster := sharestatus.NewRosterConn(you, serverRosterConn{scope: ws.Scope})
 	defer roster.Close()

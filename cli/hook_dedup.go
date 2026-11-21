@@ -42,11 +42,13 @@ const (
 	hookDedupDisableEnv = "SHMEM_HOOK_DEDUP"
 
 	// hookDedupTTL bounds how long a claim marker suppresses re-capture of
-	// an identical event key. Sibling hook invocations for one event run
-	// within seconds of each other — a capture realistically never takes
-	// a minute — so anything older is a stale marker from a previous
-	// event that happened to reuse the key.
-	hookDedupTTL = time.Minute
+	// an identical event key. Sibling hook invocations for one event start
+	// within moments of each other, so anything older is a stale marker
+	// from a previous event that happened to reuse the key. Keys for user
+	// prompts and replies are their text, and short ones ("yes", "no")
+	// repeat within a session; a wider window would drop the repeats. Too
+	// narrow a window costs a duplicate fact, which is the safe side.
+	hookDedupTTL = 10 * time.Second
 )
 
 // hookEventSubcommand maps a Claude Code settings hook event to the shmem
@@ -156,8 +158,8 @@ func hookSettingsLevels(cwd string) []string {
 		add(filepath.Join(root, ".claude", "settings.local.json"))
 		add(filepath.Join(root, ".claude", "settings.json"))
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		add(filepath.Join(home, ".claude", "settings.json"))
+	if dir := claudeConfigDir(); dir != "" {
+		add(filepath.Join(dir, "settings.json"))
 	}
 	return out
 }
@@ -187,7 +189,7 @@ func shmemHookCommandsForEvent(path, event string) [][]string {
 	var out [][]string
 	for _, group := range settings.Hooks[event] {
 		for _, h := range group.Hooks {
-			tokens := normalizeHookCommand(strings.Fields(h.Command))
+			tokens := normalizeHookCommand(shellFields(h.Command))
 			if tokens != nil && tokens[2] == sub {
 				out = append(out, tokens)
 			}
@@ -281,4 +283,54 @@ func cleanupStaleMarkers(dir string) {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
+}
+
+// shellFields splits a hook command into the arguments a POSIX shell would
+// pass, so a quoted argument (a --root with a space, say) compares equal to
+// its os.Args form. It handles single and double quotes and backslash
+// escapes, which is all install writes; anything fancier is compared as is.
+func shellFields(s string) []string {
+	var out []string
+	var cur strings.Builder
+	inWord := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\'':
+			inWord = true
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 { // unterminated: take the rest
+				cur.WriteString(s[i+1:])
+				i = len(s)
+				continue
+			}
+			cur.WriteString(s[i+1 : i+1+j])
+			i += j + 1
+		case c == '"':
+			inWord = true
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("\"\\$`", s[i+1]) >= 0 {
+					i++
+				}
+				cur.WriteByte(s[i])
+			}
+		case c == '\\' && i+1 < len(s):
+			inWord = true
+			i++
+			cur.WriteByte(s[i])
+		case c == ' ' || c == '\t' || c == '\n':
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			inWord = true
+			cur.WriteByte(c)
+		}
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out
 }

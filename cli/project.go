@@ -471,7 +471,7 @@ func newProjectShareCmd() *cobra.Command {
 					return err
 				}
 				printIfNonEmpty(out)
-				mirrorGrantLocally(args[0], group, perm)
+				projects.MirrorGrant(args[0], group, perm, getCallerUser())
 				return nil
 			}
 
@@ -524,7 +524,7 @@ func newProjectUnshareCmd() *cobra.Command {
 				// Keep the local grant mirror in sync — status and the
 				// scoping filters read it (project share's hosted path
 				// writes it, so unshare must clear it). Honors --group.
-				removeGrantMirror(args[0], group)
+				projects.RemoveGrantMirror(args[0], group)
 				return nil
 			}
 
@@ -653,64 +653,4 @@ func newProjectUnsetPrivateCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-// mirrorGrantLocally records a hosted-mode grant in the local project
-// directory too. Enforcement lives on the server; the local mirror is
-// what the scoping filters and status displays read. Best-effort — a
-// failed mirror never fails the grant.
-func mirrorGrantLocally(projectName, group, perm string) {
-	if _, err := projects.CreateProject(projectName, ""); err != nil &&
-		!strings.Contains(err.Error(), "already exists") {
-		return
-	}
-	projectPath, err := projects.GetProjectPath(projectName)
-	if err != nil {
-		return
-	}
-	perms, err := permissions.NormalizePerms(perm)
-	if err != nil {
-		return
-	}
-	pp, _ := permissions.LoadProjectPermissions(projectPath)
-	if pp == nil {
-		pp = &permissions.ProjectPermissions{Owner: getCallerUser()}
-	}
-	updated := false
-	for i := range pp.Grants {
-		if pp.Grants[i].Group == group {
-			pp.Grants[i].Perms = perms
-			updated = true
-			break
-		}
-	}
-	if !updated {
-		pp.Grants = append(pp.Grants, permissions.Grant{Group: group, Perms: perms})
-	}
-	_ = permissions.SaveProjectPermissions(projectPath, pp)
-}
-
-// removeGrantMirror drops a hosted-mode grant from the local mirror
-// (group "" = all grants). Best-effort, like mirrorGrantLocally.
-func removeGrantMirror(projectName, group string) {
-	projectPath, err := projects.GetProjectPath(projectName)
-	if err != nil {
-		return
-	}
-	pp, _ := permissions.LoadProjectPermissions(projectPath)
-	if pp == nil {
-		return
-	}
-	if group == "" {
-		pp.Grants = nil
-	} else {
-		kept := pp.Grants[:0]
-		for _, g := range pp.Grants {
-			if g.Group != group {
-				kept = append(kept, g)
-			}
-		}
-		pp.Grants = kept
-	}
-	_ = permissions.SaveProjectPermissions(projectPath, pp)
 }

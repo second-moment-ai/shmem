@@ -2,6 +2,7 @@ package remotedb
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -89,6 +90,38 @@ func (r *RemoteMemoryDB) ProjectGroups(ctx context.Context, project string) ([]s
 	var out []string
 	for _, m := range projectGrantRe.FindAllStringSubmatch(text, -1) {
 		out = append(out, m[1])
+	}
+	return out, nil
+}
+
+// People returns the display names the server knows for the
+// authenticated user and the people in their groups, by account. An
+// account without a name is left out. A server too old to have the
+// people tool answers with an error.
+func (r *RemoteMemoryDB) People(ctx context.Context) (map[string]string, error) {
+	text, err := r.CallTool(ctx, "people", nil)
+	if err != nil {
+		return nil, err
+	}
+	return parsePeople(text)
+}
+
+// parsePeople reads the people tool's JSON answer.
+func parsePeople(text string) (map[string]string, error) {
+	var resp struct {
+		People []struct {
+			Account string `json:"account"`
+			Name    string `json:"name"`
+		} `json:"people"`
+	}
+	if err := json.Unmarshal([]byte(text), &resp); err != nil {
+		return nil, fmt.Errorf("unrecognized people response: %.120q", strings.TrimSpace(text))
+	}
+	out := make(map[string]string, len(resp.People))
+	for _, p := range resp.People {
+		if p.Account != "" && p.Name != "" {
+			out[p.Account] = p.Name
+		}
 	}
 	return out, nil
 }

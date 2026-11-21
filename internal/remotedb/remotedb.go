@@ -32,6 +32,10 @@ type Config struct {
 
 	HTTPClient    *http.Client // override; nil → default with 30s timeout
 	ClientVersion string       // reported in initialize handshake
+	// ClientName is the client name reported in the handshake, which a
+	// server labels the caller's writes with when its token names no
+	// agent. Default "shmem-remotedb"; a relay passes on its caller's.
+	ClientName string
 
 	// AuthorStamp is this machine's local author identity
 	// (SHMEM_CALLER_USER). It is the ONLY value a push will canonicalize
@@ -62,6 +66,10 @@ type RemoteMemoryDB struct {
 	accountOnce sync.Once
 	account     string
 	accountErr  error
+
+	// noArrivalCursor records that the server rejected after_seq on
+	// list_facts_since: it predates paging by arrival.
+	noArrivalCursor atomic.Bool
 }
 
 // New opens an MCP session (full initialize handshake; 100–500ms WAN).
@@ -103,8 +111,12 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 		DisableStandaloneSSE: true,
 	}
 
+	name := cfg.ClientName
+	if name == "" {
+		name = "shmem-remotedb"
+	}
 	client := mcp.NewClient(&mcp.Implementation{
-		Name:    "shmem-remotedb",
+		Name:    name,
 		Version: version,
 	}, nil)
 
@@ -168,7 +180,7 @@ func (r *RemoteMemoryDB) Insert(content string, source types.Source, ts time.Tim
 	if id, ok := metadata["id"]; ok && id != "" {
 		args["id"] = id
 	}
-	if cleaned := cleanClientMetadata(metadata); len(cleaned) > 0 {
+	if cleaned := withAuthorStamp(cleanClientMetadata(metadata), metadata["caller_user"]); len(cleaned) > 0 {
 		args["metadata"] = cleaned
 	}
 
@@ -237,6 +249,82 @@ func (r *RemoteMemoryDB) ListFactsSince(ctx context.Context, since time.Time, li
 	return out.Facts, out.HasMore, nil
 }
 
+// ErrNoArrivalCursor is ListFactsArrivedAfter's error for a server too
+// old to page by arrival; the caller falls back to ListFactsSince.
+var ErrNoArrivalCursor = errors.New("remotedb: server does not page list_facts_since by arrival")
+
+// ListFactsArrivedAfter pulls facts the server received after the
+// arrival cursor seq (0 to start), in arrival order. floor, unless zero,
+// keeps only facts stamped in a later second than it. next is the cursor
+// to pass on the next call; epoch identifies the server store's arrival
+// sequence that cursor belongs to ("" from a server that does not say),
+// so a cursor saved with a different epoch is from a replaced store. A
+// server that predates the arrival cursor, or whose store records no
+// arrivals, yields ErrNoArrivalCursor, remembered for the rest of the
+// session.
+func (r *RemoteMemoryDB) ListFactsArrivedAfter(ctx context.Context, seq int64, floor time.Time, limit int, project string) (facts []types.Fact, next int64, epoch string, hasMore bool, err error) {
+	if r == nil || r.session == nil {
+		return nil, seq, "", false, fmt.Errorf("remotedb: ListFactsArrivedAfter on closed session")
+	}
+	if r.noArrivalCursor.Load() {
+		return nil, seq, "", false, ErrNoArrivalCursor
+	}
+	if floor.IsZero() {
+		floor = time.Unix(0, 0)
+	}
+	args := map[string]any{
+		"since":     floor.Format(time.RFC3339Nano),
+		"after_seq": seq,
+	}
+	if limit > 0 {
+		args["limit"] = limit
+	}
+	if project != "" {
+		args["project"] = project
+	}
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_facts_since",
+		Arguments: args,
+	})
+	if err != nil {
+		if rejectsArrivalCursor(err.Error()) {
+			r.noArrivalCursor.Store(true)
+			return nil, seq, "", false, ErrNoArrivalCursor
+		}
+		return nil, seq, "", false, fmt.Errorf("remotedb: list_facts_since: %w", err)
+	}
+	if result.IsError {
+		text := extractText(result)
+		if rejectsArrivalCursor(text) {
+			r.noArrivalCursor.Store(true)
+			return nil, seq, "", false, ErrNoArrivalCursor
+		}
+		return nil, seq, "", false, fmt.Errorf("remotedb: list_facts_since returned error: %s", text)
+	}
+	var out struct {
+		Facts    []types.Fact `json:"facts"`
+		HasMore  bool         `json:"has_more"`
+		NextSeq  *int64       `json:"next_seq,omitempty"`
+		SeqEpoch string       `json:"seq_epoch,omitempty"`
+	}
+	if err := decodeStructured(result.StructuredContent, &out); err != nil {
+		return nil, seq, "", false, fmt.Errorf("remotedb: decode list_facts_since response: %w", err)
+	}
+	if out.NextSeq == nil {
+		// Accepted the argument but answered by timestamp: no cursor
+		// to resume from.
+		r.noArrivalCursor.Store(true)
+		return nil, seq, "", false, ErrNoArrivalCursor
+	}
+	return out.Facts, *out.NextSeq, out.SeqEpoch, out.HasMore, nil
+}
+
+// rejectsArrivalCursor reports whether a list_facts_since failure is an
+// older server refusing the after_seq argument.
+func rejectsArrivalCursor(msg string) bool {
+	return strings.Contains(msg, "after_seq") && strings.Contains(msg, "additional properties")
+}
+
 // InsertFact mirrors db.MemoryDB.InsertFact, preserving the fact's id
 // and metadata across the wire.
 func (r *RemoteMemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
@@ -300,9 +388,9 @@ type BatchInsertResult struct {
 }
 
 // BatchInsert pushes many facts under one server-side transaction.
-// Per-fact behavior matches Insert (dedup_key, timestamp, project
-// propagate; caller_user / caller_agent stripped — server stamps from
-// auth). Use for bulk paths (migration, replay-large-queue); the
+// Per-fact behavior matches Insert (id, dedup_key, timestamp, project
+// and the rest of the metadata propagate; caller_user / caller_agent
+// stripped — server stamps from auth). Use for bulk paths (migration, replay-large-queue); the
 // per-call cost amortization is the difference between 30-minute and
 // 30-second migrations on a 14k-fact corpus.
 func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (BatchInsertResult, error) {
@@ -320,6 +408,10 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 			"content": f.Content,
 			"source":  string(f.Source),
 		}
+		// As in Insert: the server keeps the fact's own id.
+		if f.ID != "" {
+			entry["id"] = string(f.ID)
+		}
 		if f.Project != "" {
 			entry["project"] = f.Project
 		}
@@ -334,6 +426,13 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 		}
 		if !f.Timestamp.IsZero() {
 			entry["timestamp"] = f.Timestamp.Format(time.RFC3339Nano)
+		}
+		callerUser := f.CallerUser
+		if callerUser == "" {
+			callerUser = f.Metadata["caller_user"]
+		}
+		if m := withAuthorStamp(cleanClientMetadata(f.Metadata), callerUser); len(m) > 0 {
+			entry["metadata"] = m
 		}
 		payload = append(payload, entry)
 	}

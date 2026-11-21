@@ -662,3 +662,39 @@ func TestDeleteFacts_OneCallForMany(t *testing.T) {
 		t.Errorf("delete_memory calls = %v, want one call carrying all 3 ids", calls)
 	}
 }
+
+// The server replaces caller_user with the signed-in account, so a
+// push keeps the device stamp as the author stamp: the account's other
+// machines read which machine wrote the fact from it.
+func TestInsert_KeepsDeviceStampAsAuthorStamp(t *testing.T) {
+	ts, calls := stubServer(t, "sk-test")
+	r, err := New(context.Background(), Config{URL: ts.URL, Token: "sk-test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer r.Close()
+	if _, err := r.Insert("fact", types.SourceUser, time.Now(), map[string]string{"caller_user": "alice@laptop"}); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if got := (*calls)[0].Metadata[store.AuthorStampKey]; got != "alice@laptop" {
+		t.Errorf("author stamp = %q, want alice@laptop", got)
+	}
+}
+
+func TestWithAuthorStamp(t *testing.T) {
+	for _, c := range []struct {
+		meta       map[string]string
+		callerUser string
+		want       string
+	}{
+		{nil, "alice@laptop", "alice@laptop"},
+		{nil, "alice", ""},
+		{nil, "alice@example.com", ""},
+		{nil, "", ""},
+		{map[string]string{store.AuthorStampKey: "alice@desk"}, "alice@laptop", "alice@desk"},
+	} {
+		if got := withAuthorStamp(c.meta, c.callerUser)[store.AuthorStampKey]; got != c.want {
+			t.Errorf("withAuthorStamp(%v, %q) stamp = %q, want %q", c.meta, c.callerUser, got, c.want)
+		}
+	}
+}

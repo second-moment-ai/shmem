@@ -199,7 +199,14 @@ func (e *ProviderError) remediation() []string {
 		}
 		out = append(out, fmt.Sprintf("see the full live list: `shmem admin models %s`", e.Provider))
 	case KindAuth:
-		out = append(out, fmt.Sprintf("fix: check the %s API key in %s (rotated? truncated? wrong provider's key?)", e.Provider, envFileHint()))
+		switch e.Provider {
+		case "vertex":
+			out = append(out, "fix: sign in again with `gcloud auth application-default login`, and check that the account has the Vertex AI User role (roles/aiplatform.user) on SHMEM_VERTEX_PROJECT")
+		case "bedrock":
+			out = append(out, "fix: check the AWS credentials shmem uses (AWS_PROFILE; run `aws sso login` for an SSO profile), and that they may invoke the model")
+		default:
+			out = append(out, fmt.Sprintf("fix: check the %s API key in %s (rotated? truncated? wrong provider's key?)", e.Provider, envFileHint()))
+		}
 	case KindQuota:
 		out = append(out, fmt.Sprintf("fix: top up the %s account, or switch providers via SHMEM_QA_PROVIDER in %s", e.Provider, envFileHint()))
 	case KindEndpoint:
@@ -296,6 +303,7 @@ var modelNotFoundMarkers = []string{
 	"deprecated",
 	"has been retired",
 	"no longer available", // gemini, for a model withdrawn from new keys
+	"publisher model",     // vertex: "Publisher Model `…/claude-…` not found"
 }
 
 // classifyHTTP maps an HTTP status + response body to an ErrKind.

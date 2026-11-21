@@ -7,6 +7,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
@@ -30,6 +32,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ping"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -38,6 +42,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/update"
 	"github.com/second-moment-ai/shmem/serverauth"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
+	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 )
@@ -66,7 +71,7 @@ func ValidateLLMConfig() {
 		if os.Getenv("SHMEM_ANTHROPIC_KEY") == "" && os.Getenv("ANTHROPIC_API_KEY") == "" {
 			log.Printf("WARNING: QA provider is anthropic but no API key found")
 			log.Printf("  ask_memory will not work until a key is configured")
-			log.Printf("  Run 'shmem init' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
+			log.Printf("  Run 'shmem install' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
 		}
 	case "openai":
 		if os.Getenv("SHMEM_OPENAI_API_KEY") == "" && os.Getenv("OPENAI_API_KEY") == "" {
@@ -141,6 +146,9 @@ type RequestScope struct {
 	// writers race.
 	CrossUser bool
 	Owner     string // owner of the resolved root (= User when not cross-user)
+	// Meta is the per-request metadata filter (from the tool's metadata
+	// param): reads see only facts whose metadata matches it.
+	Meta types.MetaFilter
 }
 
 // scopeFromRequest builds a RequestScope from an MCP request's auth token.
@@ -188,6 +196,28 @@ var oidcProvider oidcauth.Provider
 // Builds of shmem-mcp for a specific identity provider set it from
 // their main; the default follows the standards.
 func SetOIDCProvider(p oidcauth.Provider) { oidcProvider = p }
+
+// bearerProvider accepts an identity provider's opaque bearer tokens
+// (API keys); nil means none. See SetBearerProvider.
+var bearerProvider bearerauth.Provider
+
+// SetBearerProvider has the HTTP transports accept p's tokens, each
+// resolved to an account in auth.db as an OIDC sign-in is. Call before
+// NewHTTPHandler.
+func SetBearerProvider(p bearerauth.Provider) { bearerProvider = p }
+
+// extraRoutes adds a build's own endpoints beside MCP. See
+// SetExtraRoutes.
+var extraRoutes func(accounts *accountdb.DB) map[string]http.Handler
+
+// SetExtraRoutes adds endpoints beside MCP (pattern → handler), each
+// enforcing its own auth. fn is called once, with the account database
+// when one is open (OIDC or a bearer provider is configured and auth.db
+// opened), else nil, which fn must handle.
+// Call before NewHTTPHandler.
+func SetExtraRoutes(fn func(accounts *accountdb.DB) map[string]http.Handler) {
+	extraRoutes = fn
+}
 
 func SetServerRoot(root string) {
 	serverRoot = root
@@ -276,6 +306,9 @@ func checkPermission(scope *RequestScope, requiredPerm string) error {
 	if err != nil {
 		return err
 	}
+	if scope.CrossUser {
+		scope.Meta = fenceMetaFilter(scope.Meta)
+	}
 	if !permissions.PermsAllow(granted, requiredPerm) {
 		if requiredPerm == permissions.PermWrite {
 			return permissions.ReadOnlyError(granted)
@@ -331,6 +364,25 @@ func GetDBPathScoped(scope RequestScope) (string, error) {
 // param) wins; otherwise falls back to the env-resolved tag (marker
 // walk-up → SHMEM_DEFAULT_PROJECT → SHMEM_PROJECT, which is the
 // canonical config mechanism for MCP server instances).
+// captureFilters is the .shmemignore matcher for a write in scope: the
+// writing account's own per-tag and global rules, then the built-in
+// credential rules. It reads the account's root, not the process's, so
+// on a multi-account server each account's rules apply to its own
+// writes. Rules that fail to load fall back to the built-in set alone,
+// so a broken file never means an unfiltered write.
+func captureFilters(scope RequestScope, projectTag string) *ignore.Matcher {
+	tag := projectTag
+	if scope.CrossUser {
+		tag = "" // the target project's name belongs to its owner
+	}
+	m, err := ignore.LoadForProjectTagIn(accountRoot(scope), tag)
+	if err != nil {
+		log.Printf("shmem: .shmemignore unavailable, applying built-in rules only: %v", err)
+		return ignore.Builtin()
+	}
+	return m
+}
+
 func ResolveProjectTagScoped(scope RequestScope) string {
 	if scope.Project != "" {
 		return scope.Project
@@ -432,10 +484,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// Read path — borrow the cached *MemoryDB. Do NOT Close it (the
 	// cache owns its lifecycle). External writers bump
 	// PRAGMA data_version, which Get() observes and reloads on.
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	// Activity logging via defer: every recall_memory call gets
 	// logged, regardless of outcome. Mirrors the CLI fix —
@@ -461,8 +514,8 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		status = "failed"
 		return "", err
 	}
-	if !sinceTime.IsZero() || !beforeTime.IsZero() {
-		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime})
+	if !sinceTime.IsZero() || !beforeTime.IsZero() || !scope.Meta.IsZero() {
+		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})
 	}
 
 	result, err := memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
@@ -478,7 +531,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store)
+		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
@@ -486,7 +539,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project && !spaces[f.ID] {
+			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -554,16 +607,53 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	}
 
 	maxFactChars := int(float64(maxFactTokens) * 3.5) // reverse of EstimateTokens
+	others := othersLabel(scope, namesFor(scope), result.Facts)
 	for i, fact := range result.Facts {
 		ts := fact.Timestamp.Format("2006-01-02 15:04")
 		content := fact.Content
 		if len(content) > maxFactChars {
 			content = content[:maxFactChars] + " ...[truncated]"
 		}
-		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, fact.Source, content))
+		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, others(fact), content))
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+// othersLabel returns how recall labels a fact: its source, plus whose
+// memory it is when that isn't the caller's. A shared fact's "the user"
+// otherwise reads as the caller: a teammate's "User leads the launch"
+// recalled as the caller's own. With no caller identity known, nothing
+// can be told apart, and facts carry their source alone. Names are
+// shown as qa.ShownNames shows them across the caller and everyone in
+// facts, so two people sharing a name, or one named like the caller,
+// stay apart.
+func othersLabel(scope RequestScope, names func(string) string, facts []types.Fact) func(types.Fact) string {
+	self := make(map[string]bool)
+	var people []string
+	for _, id := range askerIdentities(scope) {
+		if id != "" && !self[id] {
+			self[id] = true
+			people = append(people, id)
+		}
+	}
+	seen := make(map[string]bool)
+	for _, f := range facts {
+		if p := f.Person(); p != "" && !self[p] && !seen[p] {
+			seen[p] = true
+			people = append(people, p)
+		}
+	}
+	shown := qa.ShownNames(people, names)
+	return func(f types.Fact) string {
+		if p := f.Person(); len(self) > 0 && p != "" && !self[p] {
+			if n := shown[p]; n != "" {
+				p = n
+			}
+			return fmt.Sprintf("%s, from %s", f.Source, p)
+		}
+		return string(f.Source)
+	}
 }
 
 // MaxFactSize is the maximum allowed size for a single fact (1MB).
@@ -614,6 +704,9 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			case "caller_user", "caller_agent", store.ViaKey:
 				continue // identity + the replica marker are server-only, never client-asserted
 			}
+			if scope.CrossUser && !store.Travels(k) {
+				continue // the writer's bookkeeping stays out of another user's root
+			}
 			meta[k] = v
 		}
 	}
@@ -631,18 +724,16 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 
 	projectTag := ResolveProjectTagScoped(scope)
 
-	// Apply .shmemignore filtering — per-project tag rules
-	// (~/.shmem/projects/<tag>/.shmemignore) merged with global rules.
-	if matcher, mErr := ignore.LoadForProjectTag(projectTag); mErr == nil {
-		filtered, fErr := matcher.Apply(content)
-		if fErr != nil {
-			return "Fact rejected by .shmemignore rule.", nil
-		}
-		if strings.TrimSpace(filtered) == "" {
-			return "Fact empty after .shmemignore filtering.", nil
-		}
-		content = filtered
+	// Apply the writing account's .shmemignore rules plus the built-in
+	// credential rules.
+	filtered, fErr := captureFilters(scope, projectTag).Apply(content)
+	if fErr != nil {
+		return "Fact rejected by .shmemignore rule.", nil
 	}
+	if strings.TrimSpace(filtered) == "" {
+		return "Fact empty after .shmemignore filtering.", nil
+	}
+	content = filtered
 
 	var result string
 	var queued bool
@@ -650,10 +741,11 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		// Write path — borrow the cached DB and mark dirty on return
 		// so the next read reloads. Same-connection writes don't bump
 		// PRAGMA data_version, so the explicit MarkDirty is required.
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		// Idempotency check: if a fact with this dedup_key already
@@ -770,14 +862,23 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 	}
 
 	projectTag := ResolveProjectTagScoped(scope)
-	matcher, _ := ignore.LoadForProjectTag(projectTag)
+	matchers := map[string]*ignore.Matcher{}
+	filtersFor := func(project string) *ignore.Matcher {
+		m, ok := matchers[project]
+		if !ok {
+			m = captureFilters(scope, project)
+			matchers[project] = m
+		}
+		return m
+	}
 
 	var queued bool
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 		insert := memDB.InsertFact
 		if synced, closeSync := queueLocalWrites(scope, memDB); synced != nil {
@@ -795,14 +896,12 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 				out.Skipped++
 				continue
 			}
-			if matcher != nil {
-				filtered, fErr := matcher.Apply(content)
-				if fErr != nil || strings.TrimSpace(filtered) == "" {
-					out.Skipped++
-					continue
-				}
-				content = filtered
+			filtered, fErr := filtersFor(firstNonEmpty(in.Project, projectTag)).Apply(content)
+			if fErr != nil || strings.TrimSpace(filtered) == "" {
+				out.Skipped++
+				continue
 			}
+			content = filtered
 
 			// Idempotency: existing dedup_key wins. The whole point
 			// of the migration retry story rides on this branch.
@@ -844,6 +943,9 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					switch k {
 					case "caller_user", "caller_agent", store.ViaKey:
 						continue // identity + the replica marker are server-only, never client-asserted
+					}
+					if scope.CrossUser && !store.Travels(k) {
+						continue // the writer's bookkeeping stays out of another user's root
 					}
 					meta[k] = v
 				}
@@ -898,17 +1000,24 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// ListFactsSince returns facts whose timestamp is strictly after the
-// given cutoff. Hosted-mode clients call this on the sync-pull hot
-// path; the structured response (ListFactsSinceOutput) round-trips
-// through the MCP tool result's StructuredContent so clients get
-// typed Fact values without parsing free-form text.
+// ListFactsSince returns facts for a hosted-mode client's sync pull.
+// The structured response (ListFactsSinceOutput) round-trips through
+// the MCP tool result's StructuredContent so clients get typed Fact
+// values without parsing free-form text.
+//
+// With afterSeq nil it pages by fact timestamp: facts stamped in a
+// later second than since, NextSince echoing the last one's timestamp.
+// With afterSeq set it pages by arrival (FactStore.FactsArrivedAfter):
+// facts this server received after that cursor, in arrival order, with
+// since only a floor on their timestamps, and NextSeq the cursor for
+// the next call. Fact timestamps are set by the writing machine's
+// clock, so only the arrival cursor is safe against clock skew and
+// against facts that share a timestamp.
 //
 // limit caps the batch size — server-side hardcap is 5000, default
 // 1000. The HasMore flag signals there are more facts after the last
-// one returned; NextSince echoes the last-returned timestamp so
-// pagination cursors are obvious to clients.
-func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (ListFactsSinceOutput, error) {
+// one returned.
+func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64, limit int) (ListFactsSinceOutput, error) {
 	var out ListFactsSinceOutput
 	if strings.TrimSpace(since) == "" {
 		return out, fmt.Errorf("since timestamp required")
@@ -928,10 +1037,11 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 		limit = 5000
 	}
 
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 
 	// Sync-pull semantics: empty Project means "all projects for
 	// this user" (the user is implied by the auth scope). The
@@ -940,14 +1050,43 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 	// hosted-mode sync want their whole dataset, not just whatever
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
-	// Over-fetch by one to detect has_more cheaply.
-	facts, err := memDB.Store.FactsSince(cutoff, limit+1, projectFilter)
+	if afterSeq != nil {
+		// A store without an arrival record answers by timestamp, with
+		// no next_seq, which the client takes as "page by timestamp".
+		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter, scope.Meta)
+		if err == nil {
+			epoch, eerr := memDB.Store.ArrivalEpoch()
+			if eerr != nil {
+				return out, eerr
+			}
+			if facts == nil {
+				facts = []types.Fact{}
+			}
+			if scope.CrossUser {
+				fenceForAudience(facts, scope.Project)
+			}
+			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
+			return out, nil
+		}
+		if !errors.Is(err, store.ErrNoArrivals) {
+			return out, err
+		}
+	}
+	// Request exactly `limit` and keep the store's full page: it
+	// tie-extends past the limit to include every fact sharing the
+	// boundary timestamp, so truncating here would cut into that group
+	// and drop facts whose timestamp equals next_since (the next call's
+	// strict > excludes them forever). has_more is conservative: a full
+	// page means there may be more, and the worst case is one extra
+	// empty call, never a lost fact.
+	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
 	if err != nil {
 		return out, err
 	}
-	if len(facts) > limit {
-		out.HasMore = true
-		facts = facts[:limit]
+	out.HasMore = len(facts) >= limit
+	if scope.CrossUser {
+		// The same fence get_facts applies: a feed is no wider a read.
+		fenceForAudience(facts, scope.Project)
 	}
 	out.Facts = facts
 	if len(facts) > 0 {
@@ -962,7 +1101,9 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 // retracts from all of their shared projects; a cross-user caller only
 // from the one project their grant reaches. Retractions are planned
 // before the delete (it removes the memberships they are read from)
-// and published after it, only for ids actually removed.
+// and published after it, only for ids actually removed. The owner's
+// delete also writes delete events into their root, so their other
+// machines drop their copies on their next pull (publishOwnDeletes).
 func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
 	if len(factIDs) == 0 {
 		return "", fmt.Errorf("no fact IDs provided")
@@ -970,10 +1111,11 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		ids := make([]types.FactID, len(factIDs))
@@ -1040,6 +1182,9 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		retracted, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
+		}
+		if oerr := publishOwnDeletes(memDB, scope, ids, done); delErr == nil && oerr != nil {
+			delErr = fmt.Errorf("facts deleted, but %w — your other machines keep their copies", oerr)
 		}
 
 		if deleted > 0 || len(retracted) > 0 {
@@ -1120,14 +1265,6 @@ func callerFromRequest(request *mcp.CallToolRequest) types.CallerIdentity {
 	return id
 }
 
-// publisherFor is sharing.NewPublisher with the requesting client as the
-// actor agent, so share, unshare and retract events say which client acted.
-func publisherFor(request *mcp.CallToolRequest) sharing.Publisher {
-	p := sharing.NewPublisher()
-	p.ActorAgent = callerFromRequest(request).Agent
-	return p
-}
-
 // clientName is the name the MCP client reported for itself: from the
 // initialize handshake, or from the request's _meta when the client speaks
 // the stateless protocol and sends no handshake. "" when neither has one.
@@ -1173,10 +1310,30 @@ func GetQALLM() llm.LLM {
 
 // AskMemory answers a question using the grounded QA pipeline.
 func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	text, _, err := askMemory(l, scope, question, nowStr, callerUser, callerAgent)
+	return text, err
+}
+
+// AskOutput is ask_memory's structured result: the answer and the facts
+// its [n] markers cite, which get_facts or share_show can open by id.
+type AskOutput struct {
+	Answer    string        `json:"answer"`
+	Citations []qa.Citation `json:"citations"`
+	// QuestionType and FactsConsulted describe the synthesis; absent
+	// when it ran somewhere that didn't report them.
+	QuestionType   string `json:"question_type,omitempty"`
+	FactsConsulted *int   `json:"facts_consulted,omitempty"`
+}
+
+// askMemory is AskMemory with the structured result. Text answers from a
+// remote server carry their own Sources list and no structured
+// citations.
+func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, AskOutput, error) {
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
-		return "", err
+		return "", AskOutput{}, err
 	}
+	defer release()
 
 	// Activity logging via defer: every ask_memory call gets recorded,
 	// regardless of outcome. Mirrors the CLI fix.
@@ -1188,11 +1345,45 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		}
 	}()
 
+	// No local LLM: a local server answers through the default remote's
+	// QA when one is set up, and otherwise returns the setup note, so the
+	// calling agent always gets an answer or a reason, never raw facts.
+	// Authenticated (hosted) callers never take this path: the hosted
+	// server's own provider is the answer for them.
+	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() && !remotedb.HasDefaultRemote() {
+		// An LLM set up since install (a key, Ollama, a Claude Code or
+		// Codex sign-in) is found and saved here, so it works without
+		// rerunning install.
+		qasetup.Adopt()
+	}
+	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta})
+		if !ok {
+			status = "llm_unavailable"
+			return "", AskOutput{}, llm.NoQAProviderError(config.EnvFilePath())
+		}
+		if rerr != nil {
+			status = "llm_unavailable"
+			return "", AskOutput{}, rerr
+		}
+		status = "succeeded"
+		if !answer.Structured {
+			return answer.Text, AskOutput{Answer: answer.Text, Citations: []qa.Citation{}}, nil
+		}
+		cites := answer.Citations
+		if cites == nil {
+			cites = []qa.Citation{}
+		}
+		return answer.Text, AskOutput{Answer: answer.Answer, Citations: cites, QuestionType: answer.QuestionType, FactsConsulted: answer.FactsConsulted}, nil
+	}
+
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", err
+		return "", AskOutput{}, err
 	}
 
 	// Build a FactFilter combining caller identity with the effective
@@ -1202,21 +1393,32 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
 	var spaces map[types.FactID]bool
 	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store)
+		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project && !spaces[f.ID] {
+			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
 		}
 	}
 
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope)}}
+	// On a server (an authenticated caller), owner_user comes from each
+	// writer's credentials, so it says whose fact is a teammate's.
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta,
+		TrustOwner: scope.User != ""}}
+	if scope.CrossUser {
+		// Reading another account's project: its facts reach the model
+		// with only their audience metadata (store.AudienceMetadata, the
+		// cut get_facts and list_facts_since apply to this caller). In the
+		// caller's own root nothing is fenced beyond stamps: the caller
+		// already reads every fact there in full.
+		askOpts[0].ForeignMetadata = store.AudienceMetadata
+	}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {
@@ -1227,7 +1429,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	result, err := pipeline.Ask(question, 50, buildFilter(wantProject), askOpts...)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
+		return "", AskOutput{}, fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
 	}
 
 	// Auto-broaden if the cwd-driven default returned no facts. Worst
@@ -1240,7 +1442,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
 		if err != nil {
 			status = "llm_unavailable"
-			return "", fmt.Errorf("ask_memory broaden failed: %w", err)
+			return "", AskOutput{}, fmt.Errorf("ask_memory broaden failed: %w", err)
 		}
 	}
 
@@ -1264,16 +1466,32 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result.QuestionType, result.FactsConsulted, result.RetrievalMs, result.SynthesisMs)
 
 	body := result.RawResponse
+	if sources := qa.FormatSources(result.Citations, time.Now(), true); sources != "" {
+		body += "\n\n" + sources
+	}
 	if broadenedFrom != "" {
 		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
 	}
 	// Only a stdio server is one user's own session: an HTTP server's
 	// callers get the operator's model, which they can't change.
 	if stdioTransport.Load() && llm.IsLocal(qaLLM) && localQANoted.CompareAndSwap(false, true) {
-		body += fmt.Sprintf("\n\n(shmem note, shown once per session: %s. Tell the user once, briefly. %s)",
-			llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath()))
+		body = agentnote.Append(body, agentnote.Local(llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath())))
 	}
-	return fmt.Sprintf("%s\n\n%s", header, body), nil
+	// Once per machine, after an answer that drew on the user's facts:
+	// the agent is the only one who can put the usage-reporting question
+	// to someone who never opens a terminal.
+	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
+		body = agentnote.Append(body, agentnote.TelemetryOffer)
+	}
+	cites := result.Citations
+	if cites == nil {
+		cites = []qa.Citation{}
+	}
+	consulted := result.FactsConsulted
+	return fmt.Sprintf("%s\n\n%s", header, body), AskOutput{
+		Answer: result.RawResponse, Citations: cites,
+		QuestionType: string(result.QuestionType), FactsConsulted: &consulted,
+	}, nil
 }
 
 // stdioTransport is set when the server runs over stdio, where one
@@ -1304,20 +1522,26 @@ func resolveEffectiveProject(explicit string) (project string, autoScoped bool) 
 }
 
 // joinedSpaceMembers returns the facts in the shared spaces this store
-// mirrors. The auto-default project scope includes them: replicas carry
-// only the space's "owner/name" membership, so a project filter alone
-// would hide a teammate's shared facts. Mirrors cli/scoping.go's
-// LoadSets. nil when there are none or the lookup fails.
-func joinedSpaceMembers(st *store.FactStore) map[types.FactID]bool {
-	spaces, err := st.ForeignSpaces()
-	if err != nil || len(spaces) == 0 {
-		return nil
-	}
-	set, err := st.FactIDsInProjects(spaces)
-	if err != nil {
+// mirrors and the facts teammates placed in your other projects,
+// private ones excepted. The auto-default project scope
+// includes them: these replicas carry only the space's or project's
+// membership, so a project filter alone would hide a teammate's facts.
+// Mirrors cli/scoping.go's LoadSets. nil when there are none or the
+// lookup fails.
+func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bool {
+	_, set, err := st.ScopeSpaces(sync.CachedAccount(""), []string{os.Getenv("SHMEM_CALLER_USER")},
+		append(projects.PrivateProjectNames(), project))
+	if err != nil || len(set) == 0 {
 		return nil
 	}
 	return set
+}
+
+// inJoinedSpace reports whether the auto-default scope takes f in
+// through joinedSpaceMembers. Share-event records are the spaces'
+// ledger, not memory, and stay out.
+func inJoinedSpace(spaces map[types.FactID]bool, f types.Fact) bool {
+	return spaces[f.ID] && f.Metadata["kind"] != "share-event"
 }
 
 // temporalIndexStatus renders the temporal index size, distinguishing the
@@ -1363,10 +1587,11 @@ func legacyMigrationNotice(factCount int) string {
 
 // GetStats returns memory statistics.
 func GetStats(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, path, err := cachedDB(l, scope)
+	memDB, path, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {
@@ -1429,10 +1654,11 @@ func updateNotice(version string) string {
 
 // ListSources counts memories by source type.
 func ListSources(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {
@@ -1572,15 +1798,16 @@ const (
 
 // RecallInput is the input schema for recall_memory.
 type RecallInput struct {
-	Query         string `json:"query" jsonschema:"Natural language search query"`
-	MaxFacts      int    `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
-	TokenBudget   int    `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
-	MaxFactTokens int    `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
-	Since         string `json:"since,omitempty" jsonschema:"Only include facts after this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
-	Before        string `json:"before,omitempty" jsonschema:"Only include facts before this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
-	CallerUser    string `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
-	CallerAgent   string `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
-	Project       string `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Query         string         `json:"query" jsonschema:"Natural language search query"`
+	MaxFacts      int            `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
+	TokenBudget   int            `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
+	MaxFactTokens int            `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
+	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
+	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
+	CallerUser    string         `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
+	CallerAgent   string         `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
+	Project       string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Metadata      map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // AddInput is the input schema for add_memory.
@@ -1612,6 +1839,10 @@ type AddInput struct {
 	// Identity keys are ignored — the server stamps
 	// caller_user/caller_agent from the bearer token.
 	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored"`
+
+	// AppProject is the Claude app project the agent is working in, as
+	// the agent reports it; recorded as stamp_app_project.
+	AppProject string `json:"app_project,omitempty" jsonschema:"Name of the Claude app project this conversation belongs to, when you are working inside one; omit otherwise"`
 }
 
 // DeleteInput is the input schema for delete_memory.
@@ -1622,11 +1853,12 @@ type DeleteInput struct {
 
 // AskInput is the input schema for ask_memory.
 type AskInput struct {
-	Question    string `json:"question" jsonschema:"Natural language question about past conversations"`
-	Now         string `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning (RFC3339 or YYYY/MM/DD). Useful for debugging."`
-	CallerUser  string `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
-	CallerAgent string `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
-	Project     string `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Question    string         `json:"question" jsonschema:"Natural language question about past conversations"`
+	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning (RFC3339 or YYYY/MM/DD). Useful for debugging."`
+	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
+	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
+	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	Metadata    map[string]any `json:"metadata,omitempty" jsonschema:"Only draw the answer from facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // ListFactsSinceInput is the input schema for list_facts_since. Used by
@@ -1635,20 +1867,29 @@ type AskInput struct {
 // surface area is structured for client code, not natural-language
 // callers.
 type ListFactsSinceInput struct {
-	Since   string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
-	Project string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	Since    string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this (with after_seq, only a floor on fact timestamps)"`
+	AfterSeq *int64 `json:"after_seq,omitempty" jsonschema:"Arrival cursor from a previous next_seq (0 to start); pages by when the server received facts instead of by their timestamps"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
+	Project  string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	// Metadata has the same shape and semantics as RecallInput.Metadata.
+	Metadata map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Applied before limit, so pages and next_since cover matching facts only. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // ListFactsSinceOutput is the StructuredContent shape returned by
 // list_facts_since. Clients unmarshal CallToolResult.StructuredContent
-// into this type. The Facts slice is ordered by timestamp ascending so
-// the client can advance its last_sync cursor with Facts[len-1].Timestamp
-// for the next pull.
+// into this type. The Facts slice is in cursor order: by timestamp
+// ascending, or by arrival when the request passed after_seq.
 type ListFactsSinceOutput struct {
 	Facts     []types.Fact `json:"facts"`
 	HasMore   bool         `json:"has_more"`
 	NextSince string       `json:"next_since,omitempty"`
+	// NextSeq is the arrival cursor to pass as after_seq next; set only
+	// when the request paged by arrival.
+	NextSeq *int64 `json:"next_seq,omitempty"`
+	// SeqEpoch identifies the arrival sequence NextSeq belongs to. It
+	// changes only when the server's store is replaced, and a client
+	// whose saved cursor has another epoch starts its walk over.
+	SeqEpoch string `json:"seq_epoch,omitempty"`
 }
 
 // NewServer creates a configured MCP server with all shmem tools
@@ -1670,10 +1911,10 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	}
 	// Local stdio: hooks capture automatically, so steer add_memory to
 	// explicit "remember this". Hosted: no hook exists, so point the agent
-	// at session_digest for milestone capture instead.
+	// at session_digest (see hostedInstructions) instead.
 	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
 	if hosted {
-		instructions = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). This session has no automatic capture, so at natural milestones call session_digest with the durable facts worth remembering (decisions, findings, outcomes, preferences, constraints, and what was tried and why); use add_memory for one-off writes."
+		instructions = hostedInstructions
 	}
 	server := mcp.NewServer(
 		&mcp.Implementation{
@@ -1684,6 +1925,10 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 			Instructions: instructions,
 		},
 	)
+
+	if !hosted {
+		server.AddReceivingMiddleware(appendAccountNag)
+	}
 
 	addMembershipTools(server, l)
 
@@ -1700,6 +1945,9 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+		registerIgnoreRulesTools(server)
+	} else {
+		registerSetTelemetry(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)
@@ -1707,6 +1955,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 
 	// --- Group & sharing tools ---
 	addGroupTools(server, l)
+	registerPeopleTool(server)
 	addProjectAdminTools(server, l)
 
 	return server
@@ -1753,10 +2002,10 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		// that did exactly this SSE→JSON conversion; flipping the
 		// flag here makes the proxy unnecessary. Backward-compatible:
 		// the MCP spec mandates clients accept either content type.
-		handler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+		handler = legacyDiscover(mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
 			JSONResponse:               true,
 			DisableLocalhostProtection: authed,
-		})
+		}))
 	case "sse":
 		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: authed})
 	default:
@@ -1791,15 +2040,20 @@ var rejectAll = serverauth.VerifierFunc(func(context.Context, string) (serveraut
 //  1. Static bearer tokens: the keys.json registry (hot-reloaded) or,
 //     without one, the single shared SHMEM_API_KEY. Cheap and local,
 //     so they go first; they cover CLI and service callers.
-//  2. OIDC access tokens, when SHMEM_OAUTH_ISSUER is set: per-user
-//     login through an external authorization server, with accounts
-//     provisioned on first login into auth.db.
+//  2. An identity provider's opaque bearer tokens (API keys), when a
+//     build sets a bearer provider (SetBearerProvider). It skips tokens
+//     without its shape before any network call.
+//  3. OIDC access tokens, when SHMEM_OAUTH_ISSUER is set: per-user
+//     login through an external authorization server.
+//
+// Providers 2 and 3 share auth.db, where an account is provisioned the
+// first time its email is seen.
 //
 // A request is authenticated if any provider accepts it. The returned
-// routes maps the auth endpoints beside MCP (pattern → handler), each
-// enforcing its own auth: the public OAuth documents (discovery, the
-// CLI's client metadata and sign-in config) and the logout endpoint.
-// It is nil without OIDC. configured reports whether any provider was asked for,
+// routes maps the endpoints beside MCP (pattern → handler), each
+// enforcing its own auth: with OIDC, the public OAuth documents
+// (discovery, the CLI's client metadata and sign-in config) and the
+// logout endpoint; and any a build adds (SetExtraRoutes). configured reports whether any provider was asked for,
 // so the caller can fail closed when none came up.
 func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verifier, opts *auth.RequireBearerTokenOptions, routes map[string]http.Handler, configured bool) {
 	var verifiers []serverauth.Verifier
@@ -1828,21 +2082,40 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		log.Printf("Bearer token auth enabled. DEPRECATED: SHMEM_API_KEY will be removed; put the key in keys.json under the server root instead, with the identity it should map to")
 	}
 
-	if cfg, ok := oidcauth.ConfigFromEnv(); ok {
-		cfg.Provider = oidcProvider
+	// One account database serves every provider that maps a subject
+	// to an account: OIDC sign-in and bearer API keys.
+	cfg, oidcOn := oidcauth.ConfigFromEnv()
+	var accounts *accountdb.DB
+	if oidcOn || bearerProvider != nil {
 		configured = true
-		ov, accounts, err := setupOIDC(ctx, cfg)
+		db, err := openAccounts(ctx)
 		if err != nil {
-			log.Printf("WARNING: OIDC auth disabled (issuer %s): %v", cfg.Issuer, err)
+			log.Printf("WARNING: account database unavailable; sign-in and API keys disabled: %v", err)
 		} else {
+			accounts = db
+			accountNames.Store(db)
 			// A first sign-in whose email is already a keys.json account
 			// id keeps that account's data root.
 			if len(dirs) > 0 {
 				accounts.AdoptExisting(serverauth.MergeDirectories(dirs...))
 			}
-			verifiers = append(verifiers, ov)
 			dirs = append(dirs, accounts)
 			onChange = append(onChange, func(fn func()) { accounts.OnProvision(fn) })
+		}
+	}
+
+	if accounts != nil && bearerProvider != nil {
+		verifiers = append(verifiers, bearerauth.New(bearerProvider, accounts))
+		log.Printf("API-key auth enabled")
+	}
+
+	if oidcOn && accounts != nil {
+		cfg.Provider = oidcProvider
+		ov, err := oidcauth.New(ctx, cfg, accounts)
+		if err != nil {
+			log.Printf("WARNING: OIDC auth disabled (issuer %s): %v", cfg.Issuer, err)
+		} else {
+			verifiers = append(verifiers, ov)
 			opts = ov.BearerOptions()
 			routes = map[string]http.Handler{
 				"GET " + oidcauth.ClientMetadataPath: ov.ClientMetadataHandler(),
@@ -1860,6 +2133,15 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		}
 	}
 
+	if extraRoutes != nil {
+		for pattern, h := range extraRoutes(accounts) {
+			if routes == nil {
+				routes = map[string]http.Handler{}
+			}
+			routes[pattern] = h
+		}
+	}
+
 	if len(verifiers) == 0 {
 		return nil, opts, routes, configured
 	}
@@ -1872,27 +2154,22 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	return serverauth.Chain(verifiers...), opts, routes, configured
 }
 
-// setupOIDC opens the account database and performs OIDC discovery.
-// The database is <server root>/auth.db, and new accounts' data roots
-// go under <server root>/users.
-func setupOIDC(ctx context.Context, cfg oidcauth.Config) (*oidcauth.Verifier, *accountdb.DB, error) {
+// openAccounts opens the account database, <server root>/auth.db, with
+// new accounts' data roots under <server root>/users. It closes when ctx
+// ends.
+func openAccounts(ctx context.Context) (*accountdb.DB, error) {
 	if serverRoot == "" {
-		return nil, nil, fmt.Errorf("server root not set; cannot place auth.db or user data")
+		return nil, fmt.Errorf("server root not set; cannot place auth.db or user data")
 	}
 	accounts, err := accountdb.Open(filepath.Join(serverRoot, "auth.db"), filepath.Join(serverRoot, "users"))
 	if err != nil {
-		return nil, nil, err
-	}
-	v, err := oidcauth.New(ctx, cfg, accounts)
-	if err != nil {
-		accounts.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	go func() {
 		<-ctx.Done()
 		accounts.Close()
 	}()
-	return v, accounts, nil
+	return accounts, nil
 }
 
 // pingLatest is the release lookup /v1/ping answers with, or nil when

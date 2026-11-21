@@ -16,13 +16,16 @@ import (
 // ownership, scope — and are AND'd together as post-retrieval filters
 // over the unified DB result set. See unified-memory-model.md §6.
 type scopingFlags struct {
-	Project    string // --project NAME
-	Here       bool   // --here  (walk up for .shmem/project, scope to that tag)
-	Global     bool   // --global (opt out of the auto-project default)
-	Mine       bool   // --mine  (only facts the calling user authored)
-	Shared     bool   // --shared
-	Private    bool   // --private
-	NoSpaces   bool   // keep the auto-default to the project alone (query --ids)
+	Project  string // --project NAME
+	Here     bool   // --here  (walk up for .shmem/project, scope to that tag)
+	Global   bool   // --global (opt out of the auto-project default)
+	Mine     bool   // --mine  (only facts the calling user authored)
+	Shared   bool   // --shared
+	Private  bool   // --private
+	NoSpaces bool   // keep the auto-default to the project alone (query --ids)
+	// Meta is the --meta filter: only facts whose metadata matches. It is
+	// applied inside retrieval, not as a post-filter.
+	Meta       types.MetaFilter
 	CallerUser string // resolved at use time from SHMEM_CALLER_USER
 	// Account is the cached account identity (sync state; "" when
 	// unknown). owner_user is stamped from it at write time once known,
@@ -33,8 +36,8 @@ type scopingFlags struct {
 	// are sets of facts (memberships), so project scoping and the
 	// shared/private split are set lookups, not per-fact fields.
 	memberSet map[types.FactID]bool // members of effectiveProject (nil = not loaded)
-	spaceSet  map[types.FactID]bool // members of joined shared spaces; auto-default scope only
-	spaces    []string              // the joined spaces spaceSet was built from
+	spaceSet  map[types.FactID]bool // members of joined shared spaces, and teammates' facts in own projects; auto-default scope only
+	spaces    []string              // the spaces and own projects spaceSet was built from
 	sharedSet map[types.FactID]bool // members of any grant-bearing project
 	setsReady bool
 }
@@ -59,12 +62,12 @@ func (s *scopingFlags) LoadSets(st *store.FactStore) {
 	// membership, never the local project's, so without this a teammate's
 	// shared facts never answer a question asked from the project dir.
 	// Joining a space is the opt-in; an explicit --project/--here stays
-	// exact.
+	// exact. So do teammates' writes into your own shared projects, which
+	// carry only that project's membership; private projects stay out.
 	if s.autoScoped() && !s.NoSpaces {
-		if spaces, err := st.ForeignSpaces(); err == nil && len(spaces) > 0 {
-			if set, err := st.FactIDsInProjects(spaces); err == nil {
-				s.spaces, s.spaceSet = spaces, set
-			}
+		skip := append(projects.PrivateProjectNames(), s.defaultProject())
+		if spaces, set, err := st.ScopeSpaces(s.Account, []string{s.CallerUser}, skip); err == nil && len(spaces) > 0 {
+			s.spaces, s.spaceSet = spaces, set
 		}
 	}
 	if s.Shared || s.Private {
@@ -114,7 +117,7 @@ func (s *scopingFlags) isShared(f types.Fact) bool {
 // set (correct under multi-membership) over the primary-project field.
 // Under the auto-default, a fact in a joined shared space counts as in.
 func (s *scopingFlags) inProject(f types.Fact, project string) bool {
-	if s.spaceSet[f.ID] && project == s.defaultProject() {
+	if s.spaceSet[f.ID] && project == s.defaultProject() && f.Metadata["kind"] != "share-event" {
 		return true
 	}
 	if project == "default" {

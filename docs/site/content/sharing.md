@@ -28,7 +28,9 @@ per fact, ever**. What replicates between machines is:
    new membership; fact-time cursors would miss it).
 2. **Fact bytes** — fetched only when a membership references a fact the
    local database lacks, stored under the fact's own id with its
-   original author preserved.
+   original author preserved. Its [provenance stamps](../how-it-works/#provenance-stamps)
+   (repository, branch, directory, machine) stay with the owner and are
+   never part of a shared copy.
 
 Foreign facts are **refcounted by membership**: when the last membership
 that brought a teammate's fact to your machine is retracted, the bytes
@@ -57,12 +59,13 @@ from the act of sharing into it.
 | Verb | What it does |
 |---|---|
 | `shmem share <ids> [--to <target>]` | Adds memberships placing the facts in the target. A span of ids shares together and is remembered as a span. |
-| `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact (provenance stays private) and shares that. |
+| `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact, a step-by-step record of what happened in reported speech (`User asked…`, `Agent ran…`; provenance stays private), and shares that. |
 | `shmem share <id> --edit` | Opens $EDITOR; the saved revision is minted as a new fact and that is what ships. |
 | `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. |
 | `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
 | `shmem unshare <id>` | Removes the membership. Retracts the whole span by default (`--only` for one fact); `--from` picks a space, `--everywhere` retracts from all. Warns when other granted spaces still hold the fact. |
 | `shmem share log [--since 7d]` | The audience-visible history: share/unshare events across every space you can see. `--since` narrows it to a window. |
+| `shmem share enable` / `disable` | Turns sharing on or off for your account on the server. Off, nothing new is nominated or shared; status, log, show, discard and unshare still work on what sharing already did. |
 | `shmem share` (bare) | Status: one block per space you share into (who can read it, the rules aimed at it, its never rules, and how much has been shared, by whom and recently), then the nominations awaiting review. Same as `shmem share status`. |
 
 ## Events carry no content
@@ -73,13 +76,35 @@ actor only — never content snippets**. The log renders titles by joining
 each event to the *live* fact; when the fact has been retracted, the log
 shows `(retracted)`. That closes the redaction hole: pulling a fact back
 leaves no residue of its content in the history the audience can see.
-Your **private ledger** (`shares.db`, never replicated) keeps snippets,
-provenance, and your discard decisions.
+Your **private ledger** (`shares.db`, in your account on the server and
+never replicated) keeps snippets, provenance, and your discard
+decisions.
+
+A shared fact carries only the metadata that says what it is: the
+space log's ids and counts, a title, and an imported record's own
+fields (repository, number, type, url, state, author, labels,
+reviewers), plus any key whose name starts with `shared.`. How you
+captured it stays with you: session and import bookkeeping, capture
+stamps (`stamp_*`), what a distilled fact was made from, the share
+filters' redaction mark, local markers, and any other key you set. The
+same allowlist applies to a fact written straight into someone else's
+project and to what a reader in another account sees.
+
+To give your audience a key of your own, name it under `shared.`: a
+fact written with `{"shared.branch": "release-2"}` carries it to every
+account it is shared with, and readers there can filter on it. A bare
+`branch` stays with you.
 
 Unshare events double as **tombstones**: when a syncing client pulls an
 unshare event, it removes its local membership and refcount-deletes
 foreign orphans. Retraction propagates at sync speed; bytes a machine
 never re-syncs are, honestly, already theirs.
+
+Deleting your own fact works the same way across your machines, shared
+or not: the server records the delete as an id-only event
+(`event=delete`) in your own memory, and each of your other machines
+deletes its copy when it next pulls. Events are bookkeeping, not
+memories: `ask`, `query`, and `recall_memory` never return them.
 
 ### When a machine syncs
 
@@ -104,6 +129,29 @@ The shared-space sweep runs at most once per `SHMEM_SWEEP_INTERVAL`
 a read that finds another sync in progress answers from local data,
 and an explicit `shmem pull` waits for it. The hosted server itself
 never syncs from anywhere.
+
+## Where a share came from
+
+What a share was made from is the sharer's alone. A distilled share
+records its source facts (`distilled_from`), and a copy that share
+filters redacted is tied to its original in the ledger; neither travels
+with the share, so readers see the shared fact and who shared it, never
+its sources.
+
+The sharer sees them. On the dashboard's Sharing tab, each shared fact
+and nomination has a **sources** list, shaped like the Sources under an
+`ask` answer: a fact shared as written is its own source, a distilled
+one lists the facts it was written from, a redacted copy names its
+original. Clicking a source opens it in full, and every fact id on the
+tab links to the fact's page (`#/fact/<id>`), which for a distilled
+fact lists its sources too. Sources are your own facts, so they reach
+each of your machines through the normal sync, and deletes do too: a
+source deleted since the share reads "source no longer available", and
+one this machine hasn't pulled yet reads "not on this machine yet". The
+dashboard never fetches a source on its own. A teammate's share says who
+shared it, and nothing more. `share_show` reports the same for agents:
+`derived` (kind, source ids, and any deleted since) for your own fact,
+`shared_by` for anyone else's.
 
 ## Deleting a shared fact
 
@@ -188,13 +236,16 @@ still hold the fact, and `--everywhere` retracts from all of them.
 1. **Never rules** (natural language, in `share-rules.yml`): what must
    not be shared. Global rules are content-sensitivity policy;
    per-project `never:` rules protect a *target* — they apply to
-   everything shared INTO that project. The scan skips matching moments
-   or distills a version that omits the protected content; never
-   criteria ride into every distillation as strict omissions. A manual
+   everything shared INTO that project. The scan skips matching moments,
+   or ships a version that leaves the protected content out: the span
+   with those parts replaced by placeholders, or, when that won't do, a
+   narrated record; never criteria ride into both as strict omissions. A manual
    single-fact share deliberately bypasses this screening — you named
    the fact; the system doesn't second-guess you.
 2. **Deterministic share filters** (`.shmemignore`: redact / substitute /
-   drop) run at the boundary on every share, fail closed. A
+   drop) run at the boundary on every share, fail closed: the rules of
+   the project each fact came from, then the project it's shared into,
+   then your global rules and shmem's built-in credential rules. A
    redact/substitute hit mints the cleaned content as a new private fact
    and ships that — every shared fact is byte-identical to a fact in
    your store. A drop hit blocks the share loudly.
@@ -203,59 +254,63 @@ still hold the fact, and `--everywhere` retracts from all of them.
 
 ## Turning sharing on
 
-Sharing is **off by default** (opt-in): until you enable it, every
-sharing surface — verbs, agent tools, ambient scans, notices — refuses
-with a clear error, and nothing about your capture-only workflow
-changes. To enable it:
+Sharing needs a shmem server: it is how what you share reaches anyone
+else. With no remote, the sharing verbs and tools say so and nothing
+scans. Connect one with `shmem login` (or `shmem remote add`); the
+hosted one, or your own, which is the same `shmem-mcp`.
+
+Your sharing workspace lives on the server, in your account: your share
+rules, your nominations, and your private ledger. Every client you use
+reaches the same one. The CLI's verbs call the server's sharing tools,
+a local `shmem-mcp` relays its sharing tools to your remote, and an
+MCP-only client (one with no `shmem` binary, such as a claude.ai
+connector) calls them directly.
+
+Sharing is **off** until you turn it on for your account:
 
 ```bash
-# ~/.shmem/.env (or your shell)
-SHMEM_SHARING=on       # enable sharing (verbs, tools, scans, notices)
-# once on, to keep the verbs but silence the ambient scan/nudges:
-SHMEM_SCAN=off
+shmem share enable     # or ask your agent to turn sharing on (set_sharing)
+shmem share disable    # stops the scans and the verbs; nothing shared is retracted
 ```
 
-Once sharing is on, its *nomination* machinery runs without further
-setup: after a working session, a background scan proposes share-worthy
-moments and your agent may offer them. It only ever NOMINATES — nothing
-leaves the machine without an explicit share or a share-mode rule you
-wrote — but it does spend an LLM call per scan. `SHMEM_SCAN=off` is the
-narrower dial that silences just the ambient scan and its notices while
-leaving the explicit verbs working.
+With it on, the server runs your share rules over the facts you store,
+which sends those facts to the server's LLM provider. It only ever
+NOMINATES: nothing is shared without an explicit share or a share-mode
+rule you wrote. The server's operator offers sharing by setting
+`SHMEM_SHARING=on` on the server. An operator that decides for its
+users, such as an app built on shmem, also sets
+`SHMEM_ACCOUNT_SHARING=on`, and accounts start with sharing on; turning
+it off still holds.
 
-### On a shmem server
+If sharing was on for your machine (`SHMEM_SHARING=on` in its
+environment) before sharing moved to the server, the first sharing
+command or hook run against the server moves your share rules and
+history there and turns sharing on for your account, so your rules keep
+running; it says so once. A setting you already chose on the server
+stands.
 
-Sharing needs a server: it is how what you share reaches anyone else.
-An account on a shmem server has its sharing workspace there, in its
-own data root: its share rules, its nominations, and its private
-ledger. The sharing tools then work for an MCP-only client (one with no
-`shmem` binary of its own) exactly as they do for a local agent.
+The server scans after your writes reach it, once a scan is due
+(enough new facts and the cooldown passed, or an hour for a few facts).
+It reads facts by when it received them, so what a client captured
+offline and pushed later is still scanned; a backlog older than a week,
+such as a new client's first push, is not. A scan reads as many facts
+as one evaluation holds; when more are waiting, the next scan starts
+right away, without waiting out the cooldown. What a scan nominates or
+auto-shares reaches your agent with your next message (through the
+hooks), in the next tool response for an MCP-only client, or from
+`share_updates`. `SHMEM_SCAN=off` silences that delivery on your
+machine. `shmem share scan` asks for a scan now.
 
-The server's operator offers sharing by setting `SHMEM_SHARING=on` on
-the server. Each account then turns it on for itself, since an MCP-only
-user has no environment of their own to set: ask your agent to turn
-sharing on, and it calls `set_sharing`. With it on, the server runs your
-share rules over the facts you store, which sends those facts to the
-server's LLM provider. Turning it off stops that; nothing you already
-shared is retracted.
-
-The server runs the scan itself, so an account gets nominations without
-a hook: after writes, once the same gate the local scan uses says a scan
-is due (enough new facts, the cooldown passed), or after an hour for a
-few facts. The scan reads facts by when the server received them, so
-facts a client captured offline and pushed later are still scanned; a
-backlog older than a week, such as a new client's first push, is not.
-What a scan nominates or auto-shares is announced in the next tool
-response, or by `share_updates`. Scans run on the server's QA model
-unless its operator sets `SHMEM_SCAN_PROVIDER` / `SHMEM_SCAN_MODEL`,
-and at most `SHMEM_SCAN_WORKERS` (default 2) run at once.
-`SHMEM_SCAN=off` on the server turns them off.
+For a server's operator: scans run on the server's QA model unless
+`SHMEM_SCAN_PROVIDER` / `SHMEM_SCAN_MODEL` say otherwise, at most
+`SHMEM_SCAN_WORKERS` (default 2) run at once, and `SHMEM_SCAN=off` on
+the server turns them off.
 
 ## For agents
 
 The MCP server exposes the same flows, so an agent never needs the
-shell: `scan_shares` and `distill_facts` are always safe (nothing leaves
-the machine); `share_status` shows what's waiting, `share_log` is the
+shell: `scan_shares` and `distill_facts` are always safe (nothing is
+shared); `share_status` shows what's waiting, `share_log` is the
 shared history, and `share_show <fact-id>` digs into where one fact is
 visible right now; `share_facts` requires the user's explicit agreement
 in conversation (or a share-mode rule); `unshare_facts` pulls things

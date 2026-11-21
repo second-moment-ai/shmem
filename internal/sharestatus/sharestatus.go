@@ -15,21 +15,26 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
-	"github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // Summary is the whole status view.
 type Summary struct {
 	Spaces      []Space        `json:"spaces"`
 	Nominations []staging.Item `json:"nominations"`
+	// AutoShared lists the nominations share-mode rules published inside
+	// the window, newest first.
+	AutoShared []staging.Item `json:"auto_shared,omitempty"`
 	// Window bounds each space's Recent count: settings.status-window,
 	// 7d by default.
 	Window       string            `json:"window"`
 	AutoProjects map[string]string `json:"auto_projects,omitempty"`
 	LastScan     time.Time         `json:"last_scan,omitempty"`
+	// Unreadable counts facts scans skipped because the model's answer
+	// could not be read; UnreadableAt is the latest skip.
+	Unreadable   int       `json:"unreadable,omitempty"`
+	UnreadableAt time.Time `json:"unreadable_at,omitempty"`
 }
 
 // Space is one target the user shares into.
@@ -84,9 +89,10 @@ type Roster interface {
 
 // Input is everything Compute needs, gathered by Load (or a test).
 type Input struct {
-	Config  staging.RulesConfig
-	Pending []staging.Item
-	Log     []sharing.LogEntry
+	Config     staging.RulesConfig
+	Pending    []staging.Item
+	AutoShared []staging.Item
+	Log        []sharing.LogEntry
 	// Granted lists own projects carrying a group grant.
 	Granted []string
 	// You lists the spellings of the current user: the author stamp and
@@ -95,21 +101,14 @@ type Input struct {
 	Roster   Roster
 	Now      time.Time
 	LastScan time.Time
+	// Unreadable and UnreadableAt are the scans' skip record.
+	Unreadable   int
+	UnreadableAt time.Time
 }
 
-// Load gathers the Input from the local store and computes the summary.
-// The only network use is the roster: members of the groups granted
-// access to each space.
-func Load() (Summary, error) {
-	you := youSpellings()
-	roster := NewRoster(projects.GetShmemRoot(), you)
-	defer roster.Close()
-	return LoadFor(sharing.NewPublisher(), you, roster)
-}
-
-// LoadFor is Load for the workspace pub names, with you as the current
-// user's spellings and roster answering who reads each space. The server
-// calls it on an account's root with its own roster.
+// LoadFor gathers the Input from the workspace pub names and computes the
+// summary, with you as the current user's spellings and roster answering
+// who reads each space.
 func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error) {
 	root := pub.Root
 	if err := staging.EnsureRulesFile(root); err != nil {
@@ -121,28 +120,19 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 		return Summary{}, err
 	}
 	pending, _ := ib.List(staging.StatusStaged)
+	autoShared, _ := ib.List(staging.StatusAutoShared)
 	ib.Close()
 
 	log, err := pub.ShareLog("", time.Time{}, false)
 	if err != nil {
 		return Summary{}, err
 	}
+	unreadable, unreadableAt := staging.Unreadable(root)
 	return Compute(Input{
-		Config: cfg, Pending: pending, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
+		Config: cfg, Pending: pending, AutoShared: autoShared, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
 		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root),
+		Unreadable: unreadable, UnreadableAt: unreadableAt,
 	}), nil
-}
-
-// youSpellings is the author stamp and the cached account — the same
-// pair QA treats as the asker.
-func youSpellings() []string {
-	var out []string
-	for _, s := range []string{os.Getenv("SHMEM_CALLER_USER"), sync.CachedAccount("")} {
-		if s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // grantedProjects lists own projects carrying at least one group grant,
@@ -255,9 +245,17 @@ func Compute(in Input) Summary {
 		return out[i].Target < out[j].Target
 	})
 
+	var auto []staging.Item
+	for _, it := range in.AutoShared {
+		if it.Touched().After(in.Now.Add(-window)) {
+			auto = append(auto, it)
+		}
+	}
+
 	return Summary{
-		Spaces: out, Nominations: in.Pending, Window: formatWindow(cfg.Settings.StatusWindow, window),
+		Spaces: out, Nominations: in.Pending, AutoShared: auto, Window: formatWindow(cfg.Settings.StatusWindow, window),
 		AutoProjects: autoProjects(cfg), LastScan: in.LastScan,
+		Unreadable: in.Unreadable, UnreadableAt: in.UnreadableAt,
 	}
 }
 

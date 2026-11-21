@@ -1,3 +1,3 @@
-<!-- redirect: /get-started/#hosted -->
+<!-- redirect: /hosted-setup/ -->
 
-This page moved to [Get Started — Hosted](/get-started/#hosted).
+This page moved to [Hosted setup](/hosted-setup/).

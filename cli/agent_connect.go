@@ -1,0 +1,317 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
+)
+
+// Agents installed after shmem are connected the next time shmem runs, so
+// nobody has to remember to rerun `shmem install`. Install records every
+// agent it saw; later runs wire and import any agent that has appeared
+// since. Only agents that are new since the last look are touched: one
+// that was present and left unwired (install --for another agent, or
+// hooks the user removed) stays as the user left it.
+
+// agentsSeenFile records which agents shmem has already accounted for.
+type agentsSeenFile struct {
+	Seen      map[string]time.Time `json:"seen"`
+	CheckedAt time.Time            `json:"checked_at"`
+	// NoImport carries `install --no-import` forward: agents connected
+	// later are wired, but their history isn't imported.
+	NoImport bool `json:"no_import,omitempty"`
+	// Hosts are the agents shmem could wire when the file was written. An
+	// agent a later release learns to wire may have been on the machine
+	// all along, so it is not "installed since setup": it is recorded and
+	// suggested, never wired unasked. Files from before this field get
+	// legacyKnownHosts.
+	Hosts []string `json:"hosts,omitempty"`
+}
+
+// legacyKnownHosts are the agents shmem could wire before agents.json
+// recorded Hosts.
+var legacyKnownHosts = []string{"claude-code", "codex-cli", "gemini-cli", "opencode"}
+
+// knownHosts is the set of agents f was written with.
+func (f agentsSeenFile) knownHosts() map[string]bool {
+	hosts := f.Hosts
+	if len(hosts) == 0 {
+		hosts = legacyKnownHosts
+	}
+	out := map[string]bool{}
+	for _, h := range hosts {
+		out[h] = true
+	}
+	return out
+}
+
+func installHostNames() []string {
+	var out []string
+	for _, h := range installHosts() {
+		out = append(out, h.name)
+	}
+	return out
+}
+
+// hookConnectInterval spaces out the check when a hook runs it: hooks fire
+// on every agent turn, and a new agent showing up within a day is soon
+// enough.
+const hookConnectInterval = 24 * time.Hour
+
+// agentConnectImports maps an agent to the importer for its history.
+var agentConnectImports = map[string]string{
+	"claude-code": "shmem import --from claude-code",
+	"codex-cli":   "shmem import --from codex-cli",
+	"opencode":    "shmem import --from opencode",
+}
+
+func agentsSeenPath() string {
+	return filepath.Join(projects.GetShmemRoot(), "agents.json")
+}
+
+func loadAgentsSeen() (agentsSeenFile, bool) {
+	var f agentsSeenFile
+	data, err := os.ReadFile(agentsSeenPath())
+	if err != nil || json.Unmarshal(data, &f) != nil {
+		return agentsSeenFile{Seen: map[string]time.Time{}}, false
+	}
+	if f.Seen == nil {
+		f.Seen = map[string]time.Time{}
+	}
+	return f, true
+}
+
+// saveAgentsSeen writes through a temp file and a rename, so a concurrent
+// reader never sees a half-written file.
+func saveAgentsSeen(f agentsSeenFile) {
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return
+	}
+	path := agentsSeenPath()
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agents.json.*")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(append(data, '\n'))
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil || os.Rename(tmp.Name(), path) != nil {
+		os.Remove(tmp.Name())
+	}
+}
+
+// lockAgentsSeen takes the lock that serializes connecting, so concurrent
+// hooks can't both claim the same agent. Nil when another process holds it.
+func lockAgentsSeen() func() {
+	return tryLockAgents(agentsSeenPath() + ".lock")
+}
+
+// recordPresentAgents marks every agent on this machine as seen, except
+// those in failed, whose wiring install couldn't finish: leaving them
+// unseen lets a later run retry once the user fixes what blocked it.
+// Install calls it after wiring, so later runs only act on agents
+// installed since.
+func recordPresentAgents(noImport bool, failed map[string]bool) {
+	unlock := lockAgentsSeen()
+	if unlock == nil {
+		return
+	}
+	defer unlock()
+	f, _ := loadAgentsSeen()
+	now := time.Now().UTC()
+	for _, h := range installHosts() {
+		if failed[h.name] {
+			delete(f.Seen, h.name)
+			continue
+		}
+		if _, ok := f.Seen[h.name]; !ok && h.present() {
+			f.Seen[h.name] = now
+		}
+	}
+	f.CheckedAt = now
+	f.NoImport = noImport
+	f.Hosts = installHostNames()
+	saveAgentsSeen(f)
+}
+
+// freshAgents are the agents present now that f hasn't seen, among those
+// shmem could already wire when f was written (see agentsSeenFile.Hosts).
+func freshAgents(f agentsSeenFile) []installHost {
+	known := f.knownHosts()
+	var out []installHost
+	for _, h := range installHosts() {
+		if _, ok := f.Seen[h.name]; !ok && known[h.name] && h.present() {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// connectNewAgents wires each agent that has appeared since shmem last
+// looked, imports its history, and reports each on out. Like install, it
+// then looks for an LLM to answer with when none is set up, so a new
+// agent's sign-in answers questions too. An agent is
+// recorded as seen only once it's wired, so a failure is retried (and
+// reported) on the next run. A machine shmem has never recorded (set up
+// before this existed) is only recorded: the agents on it were already
+// there, wired or not by the user's choice.
+func connectNewAgents(out io.Writer) {
+	unlock := lockAgentsSeen()
+	if unlock == nil {
+		return // another shmem process is connecting
+	}
+	defer unlock()
+
+	f, known := loadAgentsSeen()
+	now := time.Now().UTC()
+	if !known {
+		for _, h := range installHosts() {
+			if h.present() {
+				f.Seen[h.name] = now
+			}
+		}
+		f.CheckedAt = now
+		f.Hosts = installHostNames()
+		saveAgentsSeen(f)
+		return
+	}
+	f.CheckedAt = now
+	// Agents this release newly supports: record and suggest, don't wire.
+	supported := f.knownHosts()
+	for _, h := range installHosts() {
+		if supported[h.name] {
+			continue
+		}
+		if _, seen := f.Seen[h.name]; !seen && h.present() {
+			f.Seen[h.name] = now
+			fmt.Fprintf(out, "shmem: %s is now supported. To save its sessions to memory: shmem install --for %s\n", h.label, h.name)
+		}
+	}
+	fresh := freshAgents(f)
+	f.Hosts = installHostNames()
+	if len(fresh) == 0 {
+		saveAgentsSeen(f)
+		return
+	}
+
+	shmemCmd, shmemMCP := resolveBinaryPaths()
+	qaChecked := false
+	for _, h := range fresh {
+		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
+			fmt.Fprintf(out, "shmem: found %s, but couldn't connect it: %v\nRun `shmem install` to retry.\n", h.label, err)
+			continue
+		}
+		msg := fmt.Sprintf("shmem: connected %s, installed since setup", h.label)
+		if hint, ok := agentConnectImports[h.name]; ok && !f.NoImport {
+			before, _ := cheapFactCount()
+			if quietly(importersByHint[hint]) == nil {
+				if after, _ := cheapFactCount(); after > before {
+					msg += fmt.Sprintf("; imported %d memories from its past sessions", after-before)
+				}
+			}
+		}
+		if !qaChecked {
+			qaChecked = true
+			if !llm.QAProviderAvailable() && !remotedb.HasDefaultRemote() {
+				if c, ok := qasetup.Adopt(); ok {
+					msg += "; answering through " + c.Via
+				}
+			}
+		}
+		f.Seen[h.name] = time.Now().UTC()
+		saveAgentsSeen(f)
+		fmt.Fprintln(out, msg+".")
+	}
+	saveAgentsSeen(f)
+}
+
+// connectAgentsCmdName is the hidden command a hook spawns to connect
+// agents outside its own time budget.
+const connectAgentsCmdName = "connect-agents"
+
+func newConnectAgentsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    connectAgentsCmdName,
+		Short:  "Connect agents installed since setup (run by hooks)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			connectNewAgents(io.Discard)
+			return nil
+		},
+	}
+}
+
+// maybeConnectNewAgents runs connectNewAgents before a command, unless the
+// command is setup or plumbing (shell completion, connect-agents itself),
+// shmem isn't set up yet, the command targets another database, or the run is an agent
+// CLI answering for shmem. From a hook it checks at most daily, and hands
+// the work to a detached process: a first import can outlast the hook's
+// time budget.
+func maybeConnectNewAgents(cmd *cobra.Command) {
+	// Not cmd.Hidden: the top-level `status`, `project` and `group` aliases
+	// are hidden, and people type them.
+	if cmd == nil || strings.HasPrefix(cmd.Name(), "__") ||
+		os.Getenv("SHMEM_INCOGNITO") != "" || projects.DBPathOverride() != "" ||
+		!hasExistingShmemConfig() {
+		return
+	}
+	switch cmd.Name() {
+	case "install", "init", "uninstall", "upgrade", "help", "completion", "docs", "shmem", connectAgentsCmdName:
+		return
+	}
+	inHook := false
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Name() == "hook" {
+			inHook = true
+		}
+	}
+	if !inHook {
+		connectNewAgents(os.Stderr)
+		return
+	}
+
+	f, known := loadAgentsSeen()
+	if known && time.Since(f.CheckedAt) < hookConnectInterval {
+		return
+	}
+	if known && len(freshAgents(f)) == 0 {
+		if unlock := lockAgentsSeen(); unlock != nil {
+			f.CheckedAt = time.Now().UTC()
+			saveAgentsSeen(f)
+			unlock()
+		}
+		return
+	}
+	spawnConnectAgents()
+}
+
+// spawnConnectAgents starts `shmem admin connect-agents` detached, the
+// way the Stop hook starts its share scan.
+var spawnConnectAgents = func() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	c := exec.Command(exe, "admin", connectAgentsCmdName)
+	c.Stdout, c.Stderr, c.Stdin = nil, nil, nil
+	if err := c.Start(); err != nil {
+		return
+	}
+	c.Process.Release()
+}

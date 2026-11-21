@@ -46,6 +46,7 @@ def main():
     head = open(os.path.join(PROSE, "head.md")).read()
     analysis = open(os.path.join(PROSE, "analysis.md")).read()
     tail = open(os.path.join(PROSE, "tail.md")).read()
+    long_haystack = open(os.path.join(PROSE, "long_haystack.md")).read()
 
     leaderboard = next(v for k, v in s.items() if k.startswith("Leaderboard"))
     by_type = s["By question type"]
@@ -54,13 +55,27 @@ def main():
     analysis = analysis.replace("PLACEHOLDER_COST_FRONTIER", s["Cost frontier"])
     analysis = analysis.replace("PLACEHOLDER_LATENCY_FRONTIER", s["Latency frontier"])
 
+    s_board = next(v for k, v in s.items() if k.startswith("Long-haystack leaderboard"))
+    long_haystack = long_haystack.replace("PLACEHOLDER_S_LEADERBOARD", s_board)
+    long_haystack = long_haystack.replace(
+        "PLACEHOLDER_S_FRONTIERS",
+        "Cost frontier:\n\n%s\n\nLatency frontier:\n\n%s" % (
+            s["Long-haystack cost frontier"], s["Long-haystack latency frontier"]))
+
     body = io.StringIO()
     body.write(head.rstrip() + "\n\n")
     body.write(leaderboard + "\n\n")
     body.write("\\* latency sampled over 101 questions; see below.\n\n")
     body.write(analysis.rstrip() + "\n\n")
     body.write(by_type + "\n\n")
-    body.write(tail.rstrip() + "\n")
+    # The long-haystack section closes out LongMemEval, after the oracle
+    # limitations and before the rule that opens LoCoMo.
+    limitations, rule, rest = tail.partition("\n---\n")
+    if not rule:
+        sys.exit("tail.md has no --- rule to place the long-haystack section before")
+    body.write(limitations.rstrip() + "\n\n")
+    body.write(long_haystack.rstrip() + "\n\n---\n")
+    body.write(rest.rstrip() + "\n")
 
     text = body.getvalue()
     if "PLACEHOLDER" in text:

@@ -21,6 +21,12 @@
 
   function route() {
     const hash = location.hash.replace('#/', '') || 'overview';
+    // #/fact/<id> is a fact's permalink: it opens that fact on its own.
+    if (hash.startsWith('fact/')) {
+      $$('.nav-link').forEach(a => a.classList.remove('active'));
+      factPage(decodeURIComponent(hash.slice('fact/'.length)));
+      return;
+    }
     const page = Object.hasOwn(pages, hash) ? pages[hash] : overview;
     $$('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.page === hash));
     page();
@@ -253,23 +259,17 @@
 
   function renderToolUsage(container, tools) {
     if (!tools || tools.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No tool usage data.</div>';
+      container.innerHTML = '<div class="muted">No tool usage data.</div>';
       return;
     }
     const max = tools[0].count; // already sorted desc
-    const colors = {
-      Bash: 'var(--green)', Read: 'var(--accent)', Edit: 'var(--purple)',
-      Write: 'var(--purple)', Grep: 'var(--accent)', Glob: 'var(--accent)',
-      Agent: 'var(--red)', WebSearch: 'var(--red)', WebFetch: 'var(--red)',
-    };
     let html = '<div class="tool-bars">';
     tools.slice(0, 12).forEach(t => {
       const pct = Math.max(2, (t.count / max) * 100);
-      const color = colors[t.name] || 'var(--orange)';
       html += `<div class="tool-bar-row">
         <span class="tool-bar-label">${esc(t.name)}</span>
         <div class="tool-bar-track">
-          <div class="tool-bar-fill" style="width:${pct}%;background:${color}"></div>
+          <div class="tool-bar-fill" style="width:${pct}%"></div>
         </div>
         <span class="tool-bar-count">${t.count}</span>
       </div>`;
@@ -280,7 +280,7 @@
 
   function renderFactGrowth(container, growth) {
     if (!growth || growth.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No growth data.</div>';
+      container.innerHTML = '<div class="muted">No growth data.</div>';
       return;
     }
 
@@ -306,11 +306,12 @@
       const hUser = (d.user / maxDay) * 100;
       const hLLM = (d.llm / maxDay) * 100;
       const hTool = (d.tool / maxDay) * 100;
-      html += `<div class="growth-col" title="${d.date}: ${d.user} user, ${d.llm} llm, ${d.tool} tool (${total} total)">
-        <div class="growth-seg" style="height:${hTool}%;background:var(--orange)"></div>
-        <div class="growth-seg" style="height:${hLLM}%;background:var(--green)"></div>
-        <div class="growth-seg" style="height:${hUser}%;background:var(--accent)"></div>
-      </div>`;
+      // Only non-empty segments, so the column gap falls between two of them.
+      const segs = [['tool', d.tool, hTool], ['llm', d.llm, hLLM], ['user', d.user, hUser]]
+        .filter(([, n]) => n > 0)
+        .map(([src, , h]) => `<div class="growth-seg seg-${src}" style="height:${h}%"></div>`)
+        .join('');
+      html += `<div class="growth-col" title="${d.date}: ${d.user} user, ${d.llm} llm, ${d.tool} tool (${total} total)">${segs}</div>`;
     });
     html += '</div>';
 
@@ -319,16 +320,16 @@
     const step = Math.max(1, Math.floor(growth.length / (labelCount - 1)));
     html += '<div class="growth-x-axis">';
     for (let i = 0; i < growth.length; i += step) {
-      const pct = growth.length > 1 ? (i / (growth.length - 1)) * 100 : 50;
+      const pct = ((i + 0.5) / growth.length) * 100; // centered under column i
       html += `<span style="left:${pct}%">${growth[i].date.slice(5)}</span>`;
     }
     html += '</div>';
 
     // Legend
     html += `<div class="growth-legend">
-      <span><span class="leg-dot" style="background:var(--accent)"></span>user</span>
-      <span><span class="leg-dot" style="background:var(--green)"></span>llm</span>
-      <span><span class="leg-dot" style="background:var(--orange)"></span>tool</span>
+      <span><span class="leg-dot seg-user"></span>user</span>
+      <span><span class="leg-dot seg-llm"></span>llm</span>
+      <span><span class="leg-dot seg-tool"></span>tool</span>
     </div>`;
 
     container.innerHTML = html;
@@ -336,7 +337,7 @@
 
   function renderQuestions(container, questions) {
     if (!questions || questions.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No questions found.</div>';
+      container.innerHTML = '<div class="muted">No questions found.</div>';
       return;
     }
     let html = '<div class="question-list">';
@@ -373,10 +374,10 @@
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>${esc(u.caller_user)}</td>
-        <td><span style="color:var(--text-muted)">${esc(u.caller_agent)}</span></td>
+        <td><span class="muted">${esc(u.caller_agent)}</span></td>
         <td>${u.fact_count}</td>
         <td>${Math.round(u.avg_length)} ch</td>
-        <td><span style="color:var(--text-muted)">${ago}</span></td>
+        <td><span class="muted">${ago}</span></td>
         <td>${miniSourceBar(u.user_count, u.llm_count, u.tool_count, total)}</td>`;
       tbody.appendChild(tr);
     });
@@ -443,12 +444,24 @@
         if (data.error) {
           resultDiv.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
         } else {
+          const cites = data.citations || [];
           resultDiv.innerHTML = `
-            <div class="answer-box">${renderMarkdown(data.answer)}</div>
+            <div class="answer-box">${renderMarkdown(data.answer_marked || data.answer)}</div>
+            ${renderSources(cites)}
             <div class="answer-meta">
               ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
+              ${cites.length} cited &middot;
               retrieval ${Math.round(data.retrieval_ms)}ms &middot; synthesis ${Math.round(data.synthesis_ms)}ms
-            </div>`;
+            </div>
+            <div id="fact-detail"></div>`;
+          linkCitations($('.answer-box', resultDiv), cites);
+          resultDiv.onclick = e => {
+            const a = e.target.closest('[data-cite]');
+            if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            const c = cites.find(c => String(c.n) === a.dataset.cite);
+            if (c) openFact(c);
+          };
         }
       } catch (e) {
         resultDiv.innerHTML = `<div class="warning">Request failed: ${esc(e.message)}</div>`;
@@ -478,7 +491,7 @@
       card.className = 'project-card' + (p.is_current ? ' current' : '');
       const ago = timeAgo(p.created_at);
       card.innerHTML = `
-        <h3>${esc(p.name)}${p.is_current ? ' <span style="color:var(--green);font-size:12px">current</span>' : ''}</h3>
+        <h3>${esc(p.name)}${p.is_current ? ' <span class="tag-current">current</span>' : ''}</h3>
         <div class="meta">${p.fact_count} facts &middot; created ${ago}</div>
         <div class="meta">${esc(p.description)}</div>`;
       card.addEventListener('click', () => {
@@ -501,34 +514,34 @@
     app.innerHTML = `
       <div class="section">
         <h2>Prune facts</h2>
-        <p style="color:var(--text-muted);margin-bottom:16px">
+        <p class="muted prune-intro">
           Permanently delete facts by age or project. This cannot be undone.
         </p>
 
-        <div style="display:flex;flex-direction:column;gap:24px;max-width:520px">
+        <div class="prune-blocks">
           <div class="prune-block">
             <h3>Delete facts older than date</h3>
-            <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-              <input type="date" id="prune-date" value="${today}" max="${today}" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
-              <select id="prune-date-project" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
+            <div class="prune-controls">
+              <input type="date" id="prune-date" class="field" value="${today}" max="${today}">
+              <select id="prune-date-project" class="field">
                 <option value="">All projects</option>
                 ${projectOptions}
               </select>
               <button id="prune-date-btn" class="btn-danger">Delete</button>
             </div>
-            <div id="prune-date-result" style="margin-top:8px;color:var(--text-muted);font-size:13px"></div>
+            <div id="prune-date-result" class="prune-result"></div>
           </div>
 
           <div class="prune-block">
             <h3>Delete all facts for a project</h3>
-            <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-              <select id="prune-project-select" style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text)">
+            <div class="prune-controls">
+              <select id="prune-project-select" class="field">
                 <option value="">Select project…</option>
                 ${projectOptions}
               </select>
               <button id="prune-project-btn" class="btn-danger">Delete all</button>
             </div>
-            <div id="prune-project-result" style="margin-top:8px;color:var(--text-muted);font-size:13px"></div>
+            <div id="prune-project-result" class="prune-result"></div>
           </div>
         </div>
       </div>`;
@@ -549,10 +562,10 @@
       const el = $('#prune-date-result');
       if (data.deleted !== undefined) {
         el.textContent = pruneSummary(data);
-        el.style.color = data.kept ? 'var(--orange)' : 'var(--green)';
+        el.style.color = data.kept ? 'var(--warning)' : 'var(--ok)';
       } else {
         el.textContent = data.error || 'Error';
-        el.style.color = 'var(--red)';
+        el.style.color = 'var(--danger)';
       }
     });
 
@@ -569,10 +582,10 @@
       const el = $('#prune-project-result');
       if (data.deleted !== undefined) {
         el.textContent = pruneSummary(data);
-        el.style.color = data.kept ? 'var(--orange)' : 'var(--green)';
+        el.style.color = data.kept ? 'var(--warning)' : 'var(--ok)';
       } else {
         el.textContent = data.error || 'Error';
-        el.style.color = 'var(--red)';
+        el.style.color = 'var(--danger)';
       }
     });
   }
@@ -614,7 +627,7 @@
   function renderFactList(container, facts, highlightQuery) {
     container.innerHTML = '';
     if (!facts || facts.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted);padding:12px">No facts found.</div>';
+      container.innerHTML = '<div class="muted empty-pad">No facts found.</div>';
       return;
     }
     facts.forEach(f => {
@@ -671,7 +684,7 @@
           // "fact not found" means it is already gone (another tab, the
           // CLI): the row should go too. Any other error keeps the row.
           if (data.error && data.error !== 'fact not found') {
-            actionsDiv.innerHTML = `<span style="color: var(--red)">${esc(data.error)}</span>`;
+            actionsDiv.innerHTML = `<span class="text-danger">${esc(data.error)}</span>`;
             return;
           }
           item.remove();
@@ -780,7 +793,7 @@
 
   function renderBarChart(container, activity) {
     if (!activity || activity.length === 0) {
-      container.innerHTML = '<div style="color:var(--text-muted)">No activity data.</div>';
+      container.innerHTML = '<div class="muted">No activity data.</div>';
       return;
     }
     const max = Math.max(...activity.map(d => d.count), 1);
@@ -827,7 +840,7 @@
   }
 
   function sourceBar(src, total) {
-    if (!total) return '<div style="color:var(--text-muted)">No data</div>';
+    if (!total) return '<div class="muted">No data</div>';
     const pUser = ((src.user || 0) / total * 100).toFixed(1);
     const pLLM = ((src.llm || 0) / total * 100).toFixed(1);
     const pTool = ((src.tool || 0) / total * 100).toFixed(1);
@@ -849,11 +862,256 @@
     const w = 80;
     const pU = Math.round(user / total * w);
     const pL = Math.round(llm / total * w);
-    return `<div style="display:inline-flex;width:${w}px;height:6px;border-radius:3px;overflow:hidden;">
-      <div style="width:${pU}px;background:var(--accent)"></div>
-      <div style="width:${pL}px;background:var(--green)"></div>
-      <div style="flex:1;background:var(--orange)"></div>
+    return `<div class="mini-source-bar" style="width:${w}px">
+      <div class="seg-user" style="width:${pU}px"></div>
+      <div class="seg-llm" style="width:${pL}px"></div>
+      <div class="seg-tool" style="flex:1"></div>
     </div>`;
+  }
+
+  // --- Citations ---
+
+  // Turn the answer's ⟦n⟧ citations (answer_marked) into links to the
+  // cited facts, shown as [n]. Plain [n] in the text is left alone.
+  function linkCitations(box, cites) {
+    if (!box) return;
+    const byN = new Map(cites.map(c => [String(c.n), c]));
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(node => {
+      const text = node.nodeValue;
+      const re = /⟦(\d+)⟧/g;
+      let m, last = 0, changed = false;
+      const frag = document.createDocumentFragment();
+      while ((m = re.exec(text))) {
+        const c = byN.get(m[1]);
+        // Markers render as superscripts, which sit flush with the word.
+        frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, '')));
+        if (c) {
+          const a = document.createElement('a');
+          a.href = factHref(c.fact_id);
+          a.className = 'cite';
+          a.dataset.cite = m[1];
+          a.textContent = m[1];
+          a.title = c.title || '';
+          frag.appendChild(a);
+        } else {
+          frag.appendChild(document.createTextNode(` [${m[1]}]`));
+        }
+        last = re.lastIndex;
+        changed = true;
+      }
+      if (!changed) return;
+      frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+
+  function citationDetail(c) {
+    const parts = [];
+    if (c.created) parts.push(new Date(c.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    if (c.project && c.project !== 'default') parts.push(c.project);
+    if (c.from) parts.push('from ' + c.from);
+    else if (c.repo) parts.push(c.repo);
+    return parts.map(esc).join(' &middot; ');
+  }
+
+  function renderSources(cites) {
+    if (!cites.length) return '';
+    const items = cites.map(c => `
+      <li>
+        <a href="${factHref(c.fact_id)}" class="source-link" data-cite="${c.n}">
+          <span class="source-n">${c.n}</span>
+          <span class="source-title">${esc(c.title || c.fact_id)}</span>
+        </a>
+        <span class="source-detail">${citationDetail(c)}</span>
+      </li>`).join('');
+    return `<div class="sources"><div class="sources-label">Sources</div><ol class="source-list">${items}</ol></div>`;
+  }
+
+  // A fact's permalink, relative to the dashboard.
+  function factHref(id) {
+    return `#/fact/${encodeURIComponent(id)}`;
+  }
+
+  // Show a cited fact in the ask page's panel.
+  async function openFact(c) {
+    const panel = $('#fact-detail');
+    if (!panel) return;
+    $$('.source-link').forEach(a => a.classList.toggle('active', a.dataset.cite === String(c.n)));
+    const shown = await showFact(panel, c.fact_id, String(c.n));
+    if (!shown) return;
+    const close = $('.fact-detail-close', panel);
+    close.hidden = false;
+    close.addEventListener('click', () => {
+      panel.innerHTML = '';
+      $$('.source-link').forEach(a => a.classList.remove('active'));
+    });
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  // The permalink page: one fact, on its own.
+  async function factPage(id) {
+    const app = $('#app');
+    app.innerHTML = `
+      <div class="section">
+        <h2>Fact</h2>
+        <div id="fact-page"></div>
+      </div>`;
+    const f = await showFact($('#fact-page'), id, '');
+    // A distilled fact names its sources in distilled_from. Only its author
+    // sees them: for a teammate's fact the server (or, with none, this
+    // machine's copy) says who shared it instead.
+    const via = f && f.metadata && f.metadata.via;
+    const from = f && f.metadata && f.metadata.distilled_from;
+    if (from && via !== 'wire' && via !== 'sweep') {
+      const box = document.createElement('div');
+      box.className = 'share-sources';
+      $('#fact-page').appendChild(box);
+      // Through the server when there is one, which knows which sources
+      // were deleted since; else from this machine alone.
+      loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, 'distilled', `sources=${encodeURIComponent(from)}&of=${encodeURIComponent(f.id)}`);
+    }
+  }
+
+  // --- Share provenance ---
+
+  // A fact id links to its permalink; anything else (a nomination id) is
+  // shown as text.
+  function factLink(id, text) {
+    if (!id || id.startsWith('n-')) return `<code>${esc(text || id || '')}</code>`;
+    return `<a class="fact-link" href="${factHref(id)}"><code>${esc(text || id)}</code></a>`;
+  }
+
+  const missingText = {
+    deleted: 'source no longer available',
+    absent: 'not on this machine yet',
+    unrecorded: 'source not recorded on your server',
+    unasked: "your server couldn't say how this was made",
+  };
+
+  // Fetch a share's sources (query is /api/shares/sources' query) into
+  // box: a Sources list shaped like an answer's, each opening the fact in
+  // a panel below it. A teammate's share says who shared it instead.
+  // fallback is the query to use instead when there is no server.
+  async function loadShareSources(box, query, kind, fallback) {
+    box.innerHTML = '<div class="spinner"></div>';
+    let data;
+    try {
+      let res = await fetch(`/api/shares/sources?${query}`);
+      if (res.status === 403 && fallback) res = await fetch(`/api/shares/sources?${fallback}`);
+      data = await res.json();
+    } catch (e) {
+      data = { error: e.message };
+    }
+    if (data.error) {
+      box.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
+      return;
+    }
+    if (data.shared_by) {
+      box.innerHTML = `<p class="muted">Shared by ${esc(data.shared_by)}.</p>`;
+      return;
+    }
+    const srcs = data.sources || [];
+    if (!srcs.length) {
+      box.innerHTML = '<p class="muted">No sources.</p>';
+      return;
+    }
+    // kind says what a sources= list is; shared= lists get it from the server.
+    const how = {
+      distilled: 'Written from these facts',
+      redacted: 'A filtered copy of this fact',
+      nominated: 'The facts this nomination came from',
+    }[kind || data.derived] || 'Shared as written';
+    const items = srcs.map(c => c.missing ? `
+      <li>
+        <span class="source-n">${c.n}</span>
+        <span class="muted">${esc(missingText[c.missing] || c.missing)}</span>
+        ${c.fact_id ? `<code class="source-detail">${esc(c.fact_id.slice(0, 8))}…</code>` : ''}
+      </li>` : `
+      <li>
+        <a href="${factHref(c.fact_id)}" class="source-link" data-fact="${esc(c.fact_id)}" data-n="${c.n}">
+          <span class="source-n">${c.n}</span>
+          <span class="source-title">${esc(c.title || c.fact_id)}</span>
+        </a>
+        <span class="source-detail">${citationDetail(c)}</span>
+      </li>`).join('');
+    box.innerHTML = `
+      <div class="sources">
+        <div class="sources-label">Sources <span class="sources-how">${how}</span></div>
+        <ol class="source-list">${items}</ol>
+      </div>
+      <div class="share-source-detail"></div>`;
+    box.onclick = async e => {
+      const a = e.target.closest('.source-link[data-fact]');
+      if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      $$('.source-link', box).forEach(x => x.classList.toggle('active', x === a));
+      const panel = $('.share-source-detail', box);
+      if (await showFact(panel, a.dataset.fact, a.dataset.n)) {
+        const close = $('.fact-detail-close', panel);
+        close.hidden = false;
+        close.addEventListener('click', () => {
+          panel.innerHTML = '';
+          $$('.source-link', box).forEach(x => x.classList.remove('active'));
+        });
+      }
+    };
+  }
+
+  // A <details> that loads a share's sources the first time it opens.
+  function sourcesDetails(query, label, kind) {
+    return `<details class="share-sources-toggle" data-query="${esc(query)}" data-kind="${esc(kind || '')}"><summary class="muted">${esc(label)}</summary><div class="share-sources"></div></details>`;
+  }
+
+  function wireSourcesDetails(container) {
+    $$('details.share-sources-toggle', container).forEach(d => {
+      d.addEventListener('toggle', () => {
+        if (d.open && !d.dataset.loaded) {
+          d.dataset.loaded = '1';
+          loadShareSources($('.share-sources', d), d.dataset.query, d.dataset.kind);
+        }
+      });
+    });
+  }
+
+  // Render a fact in full into container: content, when and where it came
+  // from, its permalink, and every metadata field. Returns the fact, or
+  // null when it wasn't found.
+  async function showFact(container, id, label) {
+    container.innerHTML = '<div class="spinner"></div>';
+    let f;
+    try {
+      f = await api(`/api/facts/${encodeURIComponent(id)}`);
+    } catch (e) {
+      f = { error: e.message };
+    }
+    if (f.error) {
+      container.innerHTML = `<div class="warning">${label ? `[${esc(label)}] ` : ''}${esc(f.error)}</div>`;
+      return null;
+    }
+    const meta = Object.keys(f.metadata || {}).sort()
+      .map(k => `<tr><th>${esc(k)}</th><td>${esc(f.metadata[k])}</td></tr>`).join('');
+    const who = f.owner_user || f.caller_user || '';
+    container.innerHTML = `
+      <div class="fact-detail">
+        <div class="fact-detail-head">
+          ${label ? `<span class="source-n">${esc(label)}</span>` : ''}
+          <a class="fact-detail-id" href="${factHref(f.id)}" title="Permalink to this fact">${esc(f.id)}</a>
+          <button class="fact-detail-close" title="Close" aria-label="Close" hidden>&times;</button>
+        </div>
+        <div class="fact-meta">
+          <span>${new Date(f.timestamp).toLocaleString()}</span>
+          <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
+          ${f.project ? `<span>${esc(f.project)}</span>` : ''}
+          ${who ? `<span>${esc(who)}</span>` : ''}
+          ${f.caller_agent ? `<span>${esc(f.caller_agent)}</span>` : ''}
+        </div>
+        <div class="fact-content">${esc(f.content)}</div>
+        ${meta ? `<table class="fact-detail-meta">${meta}</table>` : ''}
+      </div>`;
+    return f;
   }
 
   // --- Markdown-lite renderer ---
@@ -962,7 +1220,7 @@
       </div>
       <div class="section">
         <h2>Private audit log</h2>
-        <p class="muted">Append-only ledger of every sharing action, including judgments that never leave this machine.</p>
+        <p class="muted">Every sharing action, including your private judgments (discards), which no one else sees.</p>
         <div id="shares-log"></div>
       </div>`;
 
@@ -976,17 +1234,20 @@
   function renderAutoShared(container, items) {
     if (!items.length) return;
     container.innerHTML = `
-      <h3 class="muted">Auto-shared (no review — retract with <code>shmem unshare &lt;fact-id&gt;</code>)</h3>
+      <h3 class="muted">Auto-shared (no review — retract with <code>shmem unshare &lt;n-id&gt;</code>)</h3>
       ${items.map(it => `
         <div class="fact-item">
           <div class="fact-meta">
             <span class="badge badge-published">auto-shared</span>
-            <span class="fact-source">${esc(it.distilled_id || (it.source_ids && it.source_ids[0]) || '')}</span>
+            <span class="fact-source">${esc(it.id)}</span>
+            ${(it.placed_id || it.distilled_id) ? factLink(it.placed_id || it.distilled_id) : ''}
             <span>${timeAgo(it.created)}</span>
             <span class="muted">${esc(it.note || '')}</span>
           </div>
           <div class="fact-content"><strong>${esc(it.title)}</strong></div>
+          ${(it.source_ids || []).length ? sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`, `${it.source_ids.length} source facts`, it.distilled_id ? 'distilled' : 'nominated') : ''}
         </div>`).join('')}`;
+    wireSourcesDetails(container);
   }
 
   function renderSpaceLog(container, data) {
@@ -1003,7 +1264,7 @@
           ${events.map(e => `
             <tr class="${e.event === 'revoke' ? 'row-revoke' : ''}">
               <td>${esc(e.when)}</td><td>${esc(e.actor)}</td><td>${esc(e.event)}</td>
-              <td><code>${esc((e.fact_id || '').slice(0, 12))}</code></td><td>${esc(e.title)}</td><td>${esc(e.count || '')}</td>
+              <td>${factLink(e.fact_id, (e.fact_id || '').slice(0, 12))}</td><td>${esc(e.title)}</td><td>${esc(e.count || '')}</td>
             </tr>`).join('')}
         </tbody>
       </table>`;
@@ -1011,7 +1272,7 @@
 
   function renderStagingItems(container, items) {
     if (!items.length) {
-      container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (<code>shmem share scan</code> evaluates new facts; hooks run it after sessions.)</p>';
+      container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
       return;
     }
     container.innerHTML = items.map(it => `
@@ -1024,11 +1285,13 @@
           ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
         </div>
         <div class="fact-content"><strong>${esc(it.title)}</strong> — ${esc(it.summary)}</div>
+        ${(it.source_ids || []).length ? sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`, 'sources', 'nominated') : ''}
         <div class="staging-actions">
           <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
           <button class="btn-discard" data-id="${esc(it.id)}">Discard</button>
         </div>
       </div>`).join('');
+    wireSourcesDetails(container);
 
     container.addEventListener('click', async e => {
       const discardBtn = e.target.closest('.btn-discard');
@@ -1055,17 +1318,19 @@
       return;
     }
     container.innerHTML = memories.map(m => `
-      <div class="fact-item">
+      <div class="fact-item share-item">
         <div class="fact-meta">
-          <span class="fact-source">${esc(m.id)}</span>
+          ${factLink(m.id)}
           <span class="badge ${m.status === 'published' ? 'badge-published' : ''}">${esc(m.status)}</span>
           <span>${esc(m.created)}</span>
-          <span class="muted">${m.source_count} source facts</span>
+          ${m.shared_by ? `<span class="muted">shared by ${esc(m.shared_by)}</span>` : ''}
           ${m.targets ? `<span class="muted">→ ${esc(m.targets)}</span>` : ''}
         </div>
         <div class="fact-content"><strong>${esc(m.title)}</strong></div>
         <details><summary class="muted">body</summary><div class="fact-content">${renderMarkdown(m.body || '')}</div></details>
+        ${m.shared_by ? '' : sourcesDetails(`shared=${encodeURIComponent((m.fact_ids && m.fact_ids.length ? m.fact_ids : [m.id]).join(','))}&by=${encodeURIComponent(m.person || '')}`, 'sources')}
       </div>`).join('');
+    wireSourcesDetails(container);
   }
 
   function renderSharesLog(container, entries) {
@@ -1083,9 +1348,9 @@
               <td>${esc(e.actor_user || '')}</td>
               <td>${esc(e.action)}</td>
               <td>${esc(e.unit)}</td>
-              <td><code>${esc(e.selector)}</code></td>
+              <td>${factLink(e.selector)}</td>
               <td>${esc(e.target || '')}</td>
-              <td class="muted">${esc((e.refs && e.refs.title) || e.note || '')}${(e.source_ids || []).length ? ` [${e.source_ids.length} source facts]` : ''}</td>
+              <td class="muted">${esc((e.refs && e.refs.title) || e.note || '')}${(e.placed_ids || []).length > 1 ? ` · ${e.placed_ids.length} facts placed` : ''}</td>
             </tr>`).join('')}
         </tbody>
       </table>`;

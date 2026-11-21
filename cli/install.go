@@ -4,173 +4,81 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
-// newInstallCmd is the agent-facing one-shot bootstrap. Detects the host
-// agent and an LLM provider from env, wires hooks accordingly, and exits
-// non-interactively. Designed for the install manifest's Step 3 (the
-// command an agent runs after fetching the binary).
+// newInstallCmd is the one setup command, for humans and agents alike:
+// create the memory store, wire every agent it detects, import their past
+// sessions, and find an LLM to answer with. It asks at most one question,
+// only on a terminal (signing in, for someone who already uses shmem in
+// the Claude app), so the same run works in a terminal, under
+// `curl | sh`, or from an agent following llms.txt; and it is idempotent, so re-running it is how a user picks up
+// a newly installed agent or a newly added API key.
 func newInstallCmd() *cobra.Command {
 	var (
 		auto     bool
 		hostFlag string
 		yes      bool
 		provider string
+		noImport bool
 	)
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Bootstrap shmem for the calling agent (host + LLM provider auto-detected)",
-		Long: `One-shot non-interactive bootstrap for AI agents installing shmem on
-behalf of a user. Detects the host agent (Claude Code / Gemini CLI /
-Codex CLI / etc.) and an LLM provider from environment markers, writes
-the right hooks, and exits cleanly.
+		Short: "Set up shmem: wire your agents, import their history, pick an LLM",
+		Long: `Sets up shmem on this machine in one non-interactive step:
 
-Designed for the install manifest's "Step 3: Wire your agent in" — the
-single command an agent runs after fetching the binary. Equivalent to:
+  - creates the memory store (~/.shmem, or $SHMEM_ROOT)
+  - wires every agent it detects — Claude Code, Codex CLI, Antigravity,
+    OpenCode — with capture hooks and a short note on recalling memory
+  - imports those agents' past sessions (Claude Code, Codex, Cursor,
+    Cline, OpenCode), printing progress as it goes
+  - finds an LLM for answering questions, in this order: an existing
+    SHMEM_QA_PROVIDER setting; an API key in the environment
+    (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
+    OPENROUTER_API_KEY); Claude Code's Bedrock or Vertex settings; a
+    signed-in Claude Code or Codex CLI, used headlessly (and said so);
+    and, only when none of those exists and this machine doesn't sync
+    with a server, a local Ollama with a model pulled (with a warning
+    that local answers are slower and weaker)
 
-  shmem install --auto --yes
+It is safe to re-run, and asks only one thing: when you already use
+shmem in the Claude app and this machine isn't signed in, it offers to
+sign it in to the same account (on a terminal and without --yes;
+otherwise it says how). On a signed-in machine it turns Claude Code's
+claude.ai shmem connector off, since local shmem covers the same
+account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
+Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 
-For explicit control:
-
-  shmem install --for gemini-cli --provider anthropic
-  shmem install --for claude-code --provider mock
-
-Host detection (--auto):
-  CLAUDECODE / CLAUDE_CODE, or ~/.claude exists  → claude-code (global hooks)
-  CODEX_HOME or ~/.codex/sessions exists         → codex-cli
-  GEMINI_CLI or ~/.gemini/settings.json exists   → gemini-cli
-  (none)                                         → error unless --for is given
-
-Provider detection (--provider auto):
-  ANTHROPIC_API_KEY → anthropic
-  OPENAI_API_KEY    → openai
-  GEMINI_API_KEY    → gemini
-  Ollama daemon at localhost:11434 → ollama
-  (none)            → prints a structured PROVIDER_REQUIRED block on
-                     stdout (see https://shmem.secondmoment.ai/docs/install/)
-                     for the agent to relay to its user; capture still works.
-
-This command never prompts the user. If a provider can't be determined
-non-interactively, it prints the PROVIDER_REQUIRED block on stdout and
-exits 0 — capture (hooks) is still configured, only synthesis is
-blocked until the user picks a provider.`,
+  shmem install                       # everything detected
+  shmem install --for codex-cli       # wire one agent only
+  shmem install --provider anthropic  # skip LLM detection`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// `shmem install` with no flags is treated as `--auto --yes`,
-			// matching the typical agent invocation pattern.
-			if !auto && hostFlag == "" {
-				auto = true
-				yes = true
+			_ = auto
+			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
+				return fmt.Errorf("unknown provider %q. Choose one of: auto, %s", provider, strings.Join(llm.KnownProviders(), ", "))
 			}
-			if !yes {
-				// non-interactive is the *only* mode this command supports;
-				// pretending otherwise would just confuse callers. Reject
-				// any future `--interactive` request explicitly rather than
-				// silently doing the wrong thing.
-				yes = true
-			}
-
-			host := hostFlag
-			if host == "" && auto {
-				host = detectHost()
-				if host == "" {
-					return fmt.Errorf("couldn't determine host agent from environment. Re-run with --for <host> (one of: claude-code, gemini-cli, codex-cli)")
-				}
-			}
-
-			// Provider configuration is delegated to the per-host wiring
-			// below. Each host calls ensureProviderConfigured, which
-			// runs the canonical detection order (env var → API keys →
-			// running Ollama daemon → fall through). When nothing is
-			// available AND we're non-interactive (the agent install
-			// path), ensureProviderConfigured prints the structured
-			// `=== shmem: PROVIDER_REQUIRED ===` block on STDOUT — a
-			// stable contract that AI agents grep for and relay
-			// verbatim to their user. See cli/provider_detect.go for
-			// the literal delimiters.
-			//
-			// If --provider was set explicitly (not auto), honor it
-			// here so the user's pick wins over auto-detection.
-			if provider != "" && provider != "auto" {
-				if provider != "mock" {
-					if err := writeProviderEnv(provider); err != nil {
-						return fmt.Errorf("write provider config: %w", err)
-					}
-				}
-				// Tell downstream ensureProviderConfigured to short-circuit.
-				_ = os.Setenv("SHMEM_QA_PROVIDER", provider)
-			}
-
-			resolvedProvider := provider
-			if resolvedProvider == "" || resolvedProvider == "auto" {
-				// Best-effort report only — actual writing happens in
-				// ensureProviderConfigured below.
-				resolvedProvider = detectProviderFromEnv()
-			}
-
-			fmt.Fprintf(os.Stderr, "shmem install: host=%s provider=%s\n", host, resolvedProvider)
-			fmt.Fprintln(os.Stderr)
-
-			// Dispatch to the per-host wiring. These functions are
-			// already non-interactive on the wiring side (no LLM-
-			// provider prompts) — they just write hook configs. Short
-			// host aliases ("gemini", "codex", "claude") are mapped to
-			// canonical names by normalizeHost (shared with `init --for`).
-			normalized, normErr := normalizeHost(host)
-			if normErr != nil {
-				return unsupportedHostErr(host)
-			}
-			switch normalized {
-			case "claude-code":
-				if err := runInitClaudeCodeGlobal(); err != nil {
-					return fmt.Errorf("claude-code wiring: %w", err)
-				}
-			case "gemini-cli":
-				if err := runInitGeminiGlobal(); err != nil {
-					return fmt.Errorf("gemini-cli wiring: %w", err)
-				}
-			case "codex-cli":
-				if err := runInitCodexGlobal(); err != nil {
-					return fmt.Errorf("codex-cli wiring: %w", err)
-				}
-			case "opencode":
-				// runInitOpenCodeGlobal has existed as long as the other
-				// three and `init --for opencode` has always used it —
-				// install just never dispatched to it, so normalizeHost
-				// accepted "opencode" and then this switch rejected it.
-				if err := runInitOpenCodeGlobal(); err != nil {
-					return fmt.Errorf("opencode wiring: %w", err)
-				}
-			default:
-				return unsupportedHostErr(normalized)
-			}
-
-			fmt.Fprintln(os.Stderr)
-			fmt.Fprintln(os.Stderr, "Verify with:  shmem status --json")
-			// The PROVIDER_REQUIRED block (when no provider could be
-			// detected) is printed by ensureProviderConfigured inside
-			// the per-host runner above, on STDOUT. Don't duplicate it
-			// here — agents grep stdout for the delimited block and
-			// would see it twice if we re-printed.
-			telemetry.Activation(telemetry.MilestoneConfigured)
-			return nil
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes})
 		},
 	}
 
-	cmd.Flags().BoolVar(&auto, "auto", false, "Auto-detect host and provider from environment (default when no other flags are given)")
+	cmd.Flags().BoolVar(&auto, "auto", false, "Accepted for compatibility; detection is always on")
+	_ = cmd.Flags().MarkHidden("auto")
 	cmd.Flags().StringVar(&hostFlag, "for", "",
-		"Explicit host: "+strings.Join(autoInstallableHosts, " | ")+
+		"Wire only this agent: "+strings.Join(autoInstallableHosts, " | ")+
 			" (cursor, cowork, nanoclaw and openclaw need manual wiring — see the install docs)")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Non-interactive (this command is always non-interactive; flag is accepted for compatibility with documentation)")
-	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | ollama | mock")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Never ask; print the sign-in suggestion instead")
+	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
+	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
 	return cmd
 }
 
@@ -179,7 +87,11 @@ blocked until the user picks a provider.`,
 // user is told cannot drift from the list the switch actually handles —
 // which is exactly what happened before: the docs advertised eight hosts,
 // normalizeHost accepted four, and the dispatch switch handled three.
-var autoInstallableHosts = []string{"claude-code", "gemini-cli", "codex-cli", "opencode"}
+//
+// Gemini CLI is deliberately absent: it is deprecated in favor of
+// Antigravity, so it is no longer advertised. normalizeHost and
+// installHosts still handle it, so existing setups keep working.
+var autoInstallableHosts = []string{"claude-code", "codex-cli", "antigravity", "opencode"}
 
 // manualHosts are recognized hosts that shmem cannot wire unattended —
 // either the harness has no public hooks API (cursor) or the config lives
@@ -210,42 +122,6 @@ func unsupportedHostErr(host string) error {
 		"host %q is not auto-installable. Supported: %s\n"+
 			"For other hosts, see https://shmem.secondmoment.ai/docs/install/",
 		host, strings.Join(autoInstallableHosts, ", "))
-}
-
-// detectHost returns the agent type calling shmem install, inferred from
-// environment markers, or "" if nothing matches confidently. Order
-// reflects observed reliability of each marker — anything with a
-// dedicated env var that the harness explicitly sets ranks above
-// filesystem signals that may exist for other reasons.
-func detectHost() string {
-	if os.Getenv("CLAUDECODE") == "1" || os.Getenv("CLAUDE_CODE") != "" {
-		return "claude-code"
-	}
-	if os.Getenv("GEMINI_CLI") != "" {
-		return "gemini-cli"
-	}
-	if os.Getenv("CODEX_HOME") != "" {
-		return "codex-cli"
-	}
-	// Filesystem fallbacks — less reliable (a user could have these
-	// directories without actively using the tool) but better than
-	// returning "" when the user runs `shmem install --auto` in their own
-	// terminal, where the agent's env vars (CLAUDECODE etc.) aren't set.
-	// Claude-code is checked first: it's the primary integration, and its
-	// env-only detection was the gap that made `install --auto` fail from a
-	// user shell.
-	if home, err := os.UserHomeDir(); err == nil {
-		if _, err := os.Stat(home + "/.claude"); err == nil {
-			return "claude-code"
-		}
-		if _, err := os.Stat(home + "/.codex/sessions"); err == nil {
-			return "codex-cli"
-		}
-		if _, err := os.Stat(home + "/.gemini/settings.json"); err == nil {
-			return "gemini-cli"
-		}
-	}
-	return ""
 }
 
 // detectProviderFromEnv picks the QA provider based on what's
@@ -297,6 +173,16 @@ type StatusJSON struct {
 	QAModel       string `json:"qa_model,omitempty"`
 	QAModelStatus string `json:"qa_model_status,omitempty"`
 	QAModelDetail string `json:"qa_model_detail,omitempty"`
+
+	// Account is where this machine stands with a shmem account, from
+	// local state: "signed_in", "signed_out" or "not_signed_in".
+	// AccountServer and AccountName are set once signed in, and
+	// ClaudeApp when a shmem connector is listed in Claude Code (the
+	// person has an account, whether or not this machine is in it).
+	Account       string `json:"account"`
+	AccountServer string `json:"account_server,omitempty"`
+	AccountName   string `json:"account_name,omitempty"`
+	ClaudeApp     bool   `json:"claude_app,omitempty"`
 }
 
 // emitStatusJSON gathers the lightweight install-state probe used by
@@ -336,6 +222,9 @@ func emitStatusJSON(version string, probe bool) error {
 
 	st.ConfiguredHosts = detectConfiguredHosts()
 
+	acct := account.Load()
+	st.Account, st.AccountServer, st.AccountName, st.ClaudeApp = acct.Kind.String(), acct.Server, acct.Account, acct.ClaudeApp
+
 	// Fact count is the cheap probe shmem status uses — open the unified
 	// DB read-only and ask. Failures here aren't fatal for the probe;
 	// the agent only needs to know shmem is installed and runnable.
@@ -355,18 +244,23 @@ func emitStatusJSON(version string, probe bool) error {
 // negatives are acceptable (user can re-run install harmlessly).
 func detectConfiguredHosts() []string {
 	var hosts []string
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
-	}
 	mark := func(path, label string) {
 		if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), "shmem hook") {
 			hosts = append(hosts, label)
 		}
 	}
-	mark(home+"/.claude/settings.json", "claude-code")
-	mark(home+"/.gemini/settings.json", "gemini-cli")
-	mark(home+"/.codex/hooks.json", "codex-cli")
+	if dir := claudeConfigDir(); dir != "" {
+		mark(filepath.Join(dir, "settings.json"), "claude-code")
+	}
+	if dir := geminiConfigDir(); dir != "" {
+		mark(filepath.Join(dir, "settings.json"), "gemini-cli")
+	}
+	if dir, err := codexHomeDir(); err == nil {
+		mark(filepath.Join(dir, "hooks.json"), "codex-cli")
+	}
+	if dir := antigravityConfigDir(); dir != "" {
+		mark(filepath.Join(dir, "hooks.json"), "antigravity")
+	}
 	return hosts
 }
 

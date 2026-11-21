@@ -129,9 +129,34 @@ func CachedAccount(remoteName string) string {
 	return state.Account
 }
 
+// CachedPeople returns the display names, by account, that the named
+// remote ("" = default) last reported (State.People), or nil when none
+// are cached.
+func CachedPeople(remoteName string) map[string]string {
+	store, err := remotes.Load()
+	if err != nil {
+		return nil
+	}
+	r, ok := store.Get(remoteName)
+	if !ok {
+		return nil
+	}
+	root, ok := hostedRoot()
+	if !ok {
+		return nil
+	}
+	state, err := LoadState(filepath.Join(root, ".sync"), r.URL)
+	if err != nil {
+		return nil
+	}
+	return state.People
+}
+
 // ResetAccountState starts the named remote's sync over for account:
-// every cursor is dropped, so the next pull reads that account's whole
-// history instead of resuming where another account's sync stopped.
+// every cursor is dropped, so the next pull catches up on that
+// account's last 30 days instead of resuming where another account's
+// sync stopped, and a fresh history download is recorded for the rest
+// of its history (see RequestHistoryDownload, DownloadHistory).
 func ResetAccountState(remoteName, account string) error {
 	store, err := remotes.Load()
 	if err != nil {
@@ -150,5 +175,8 @@ func ResetAccountState(remoteName, account string) error {
 		return err
 	}
 	st := &State{path: filepath.Join(dir, "state.json"), RemoteURL: r.URL, Account: account}
-	return st.Save()
+	if err := st.Save(); err != nil {
+		return err
+	}
+	return resetHistory(dir, r.URL, account)
 }

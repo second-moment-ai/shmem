@@ -100,7 +100,7 @@ func shareUpdatesOf(items []staging.Item) []shareUpdate {
 }
 
 func registerShareUpdatesTool(server *mcp.Server) {
-	mcp.AddTool(server,
+	addSharingTool(server,
 		&mcp.Tool{
 			Name: "share_updates",
 			Description: "What the user's share scans produced since the last check: auto_shared (already published by the user's share-mode rules — announce them, never ask approval) and nominations (offer them at a natural pause). " +

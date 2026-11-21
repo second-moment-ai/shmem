@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # Let a new release age a week first: a compromised version is usually
+    # caught and yanked within days.
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -14,6 +18,25 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # Let a new release age a week first: a compromised version is usually
+    # caught and yanked within days.
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 3
+  # The OpenCode plugin's typecheck dependencies. A bump of either plugin
+  # package that changes its API fails the opencode-plugin CI job on the PR.
+  - package-ecosystem: npm
+    directory: "/packages/shmem-opencode"
+    schedule:
+      interval: weekly
+      day: monday
+    # Let a new release age a week first: a compromised version is usually
+    # caught and yanked within days.
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types: [minor, patch]

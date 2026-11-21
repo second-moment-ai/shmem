@@ -19,6 +19,9 @@ type AuthorSample struct {
 	Since, Before time.Time
 	// N caps the number of facts returned. N <= 0 means no facts.
 	N int
+	// Meta, when set, restricts the sample to facts whose metadata matches,
+	// before the spread is taken, so a narrow filter still fills it.
+	Meta types.MetaFilter
 }
 
 // SampleByAuthor returns up to q.N facts authored or owned by any of
@@ -61,6 +64,11 @@ func (s *FactStore) SampleByAuthor(q AuthorSample) ([]types.Fact, error) {
 	if !q.Before.IsZero() {
 		conditions = append(conditions, "datetime(timestamp) < datetime(?)")
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
+	}
+	if !q.Meta.IsZero() {
+		cond, metaArgs := q.Meta.SQL("metadata")
+		conditions = append(conditions, cond)
+		args = append(args, metaArgs...)
 	}
 
 	// Row rn of cnt is kept when (rn*N) mod cnt < N, which keeps exactly N
