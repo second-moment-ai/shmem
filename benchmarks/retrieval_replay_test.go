@@ -93,6 +93,14 @@ package benchmarks
 //	REPLAY_FUSION_WEIGHTS    lists or fused: keep the user boost and the
 //	                         down-weighting under rank fusion
 //	                         (qa.Experiment.FusionWeights).
+//	REPLAY_RECENCY           lift-1d, lift-7d or expand: favour newer facts
+//	                         (qa.Experiment.Recency, "lift" with a half-life
+//	                         of one or seven days, or "expand").
+//	REPLAY_RECENCY_GATE      all (default) or detector: every question, or
+//	                         the ones qa.DetectRecentWork flags
+//	                         (qa.Experiment.RecencyDetect). Records carry
+//	                         recent_work (the detector's reading) whenever
+//	                         REPLAY_RECENCY is set.
 //	REPLAY_ABLATE            comma-separated rules to switch off
 //	                         (qa.Experiment.Ablate: tool-demotion,
 //	                         echo-demotion, expansion, floor-pad,
@@ -177,6 +185,9 @@ type replayRecord struct {
 	// and how many of its gold turns are user turns.
 	OracleBoost       *bool `json:"oracle_boost,omitempty"`
 	EvidenceUserTurns *int  `json:"evidence_user_turns,omitempty"`
+	// RecentWork is qa.DetectRecentWork's reading of the question, set
+	// under REPLAY_RECENCY.
+	RecentWork *bool `json:"recent_work,omitempty"`
 	// FactIDs and ReturnedTurns are the facts that reach the reader, in
 	// prompt order.
 	FactIDs       []string `json:"fact_ids"`
@@ -235,6 +246,8 @@ type replayArm struct {
 	ScopeInIndex       bool    `json:"scope_in_index,omitempty"`
 	FusionWeights      string  `json:"fusion_weights,omitempty"`
 	Ablate             string  `json:"ablate,omitempty"`
+	Recency            string  `json:"recency,omitempty"`
+	RecencyGate        string  `json:"recency_gate,omitempty"`
 }
 
 // replayScopeProject is the one project every fact joins under
@@ -381,6 +394,27 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			arm.TimeFilter = "default"
 		}
 		arm.NoRecency, arm.CappedPath = e.NoRecency, e.CappedPath
+	}
+	if v := os.Getenv("REPLAY_RECENCY"); v != "" {
+		switch v {
+		case "lift-1d":
+			e.Recency, e.RecencyHalfLife = qa.RecencyLift, 24*time.Hour
+		case "lift-7d":
+			e.Recency, e.RecencyHalfLife = qa.RecencyLift, 7*24*time.Hour
+		case "expand":
+			e.Recency = qa.RecencyExpand
+		default:
+			t.Fatalf("REPLAY_RECENCY=%q: want lift-1d, lift-7d or expand", v)
+		}
+		arm.Recency, set = v, true
+		switch g := envOr("REPLAY_RECENCY_GATE", "all"); g {
+		case "all":
+		case "detector":
+			e.RecencyDetect = true
+		default:
+			t.Fatalf("REPLAY_RECENCY_GATE=%q: want all or detector", g)
+		}
+		arm.RecencyGate = envOr("REPLAY_RECENCY_GATE", "all")
 	}
 	switch v := os.Getenv("REPLAY_USER_BOOST_ORACLE"); v {
 	case "":
@@ -542,6 +576,10 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 	}
 	opts := replayAskOptions(now, run.traceMode, replayOracleExperiment(run, s, rec))
 	rec.Arm = run.arm
+	if run.arm.Recency != "" {
+		rw := qa.DetectRecentWork(rec.Question)
+		rec.RecentWork = &rw
+	}
 	res, err := p.Ask(rec.Question, 0, nil, opts)
 	if err != nil {
 		rec.Error = err.Error()

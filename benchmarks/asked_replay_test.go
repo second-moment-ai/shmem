@@ -94,6 +94,18 @@ package benchmarks
 //	                     expansion, floor-pad, type-budgets, recency,
 //	                     time-filter, full-scan); it applies to a broadened
 //	                     retry too. Records then carry ablate.
+//	ASKED_RECENCY        lift-1d, lift-7d or expand: favour newer facts
+//	                     (qa.Experiment.Recency, "lift" with a half-life of
+//	                     one or seven days, or "expand"), for the records
+//	                     ASKED_RECENCY_GATE selects; it applies to a
+//	                     broadened retry too. Records then carry recency,
+//	                     recency_gate, recency_on (whether this record got
+//	                     it) and recent_work (qa.DetectRecentWork).
+//	ASKED_RECENCY_GATE   all (default): every record; detector: the records
+//	                     qa.DetectRecentWork flags (qa.Experiment.
+//	                     RecencyDetect); label: an answer-key upper bound,
+//	                     not a setting, the records whose label templates
+//	                     include recent-activity.
 //	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
 //	                     Recall fuses keyword and embedding rankings (RRF).
 //	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
@@ -179,6 +191,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -293,6 +306,35 @@ type askedOut struct {
 	UserBoostOracle     string `json:"user_boost_oracle,omitempty"`
 	OracleBoost         *bool  `json:"oracle_boost,omitempty"`
 	EvidencePersonTyped *int   `json:"evidence_person_typed,omitempty"`
+
+	// ASKED_RECENCY: the form, the gate, whether this record got the
+	// change, and whether the detector flags its question.
+	Recency     string `json:"recency,omitempty"`
+	RecencyGate string `json:"recency_gate,omitempty"`
+	RecencyOn   *bool  `json:"recency_on,omitempty"`
+	RecentWork  *bool  `json:"recent_work,omitempty"`
+}
+
+// askedRecencyLabel is the label template the ASKED_RECENCY_GATE=label
+// upper bound reads.
+const askedRecencyLabel = "recent-activity"
+
+// askedRecency reads ASKED_RECENCY into the experiment fields it sets
+// ("" when unset).
+func askedRecency(t *testing.T) (mode string, halfLife time.Duration, name string) {
+	switch v := os.Getenv("ASKED_RECENCY"); v {
+	case "":
+		return "", 0, ""
+	case "lift-1d":
+		return qa.RecencyLift, 24 * time.Hour, v
+	case "lift-7d":
+		return qa.RecencyLift, 7 * 24 * time.Hour, v
+	case "expand":
+		return qa.RecencyExpand, 0, v
+	default:
+		t.Fatalf("ASKED_RECENCY=%q: want lift-1d, lift-7d, expand or unset", v)
+	}
+	return "", 0, ""
 }
 
 type askedCandidate struct {
@@ -1320,11 +1362,36 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.Ablate = v
 	}
+	recency, halfLife, recencyName := askedRecency(t)
+	recencyGate := envOr("ASKED_RECENCY_GATE", "all")
+	recencyOn := false
+	if recency != "" {
+		detected := qa.DetectRecentWork(rec.Question)
+		switch recencyGate {
+		case "all":
+			recencyOn = true
+		case "detector":
+			recencyOn = detected
+		case "label":
+			recencyOn = slices.Contains(rec.Label.Templates, askedRecencyLabel)
+		default:
+			t.Fatalf("ASKED_RECENCY_GATE=%q: want all, detector or label", recencyGate)
+		}
+		o.Recency, o.RecencyGate, o.RecencyOn, o.RecentWork = recencyName, recencyGate, &recencyOn, &detected
+	}
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
 		tr := &qa.AskTrace{TopK: 1 << 30}
 		var exp *qa.Experiment
+		// Under the detector gate every record carries the setting and Ask
+		// decides; under the others the harness does.
+		if recency != "" && (recencyOn || recencyGate == "detector") {
+			exp = &qa.Experiment{Recency: recency, RecencyHalfLife: halfLife, RecencyDetect: recencyGate == "detector"}
+		}
 		if scopeInIndex && filter != nil {
-			exp = &qa.Experiment{ScopeInIndex: append([]string{}, scope.Projects...)}
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.ScopeInIndex = append([]string{}, scope.Projects...)
 		}
 		if fusionWeights != "" {
 			if exp == nil {
@@ -1388,13 +1455,20 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	o.RetrievalMs = res.RetrievalMs
 	o.ReaderIDs = append(o.ReaderIDs, res.FactIDs...)
 
-	// The served recall: the windowed one unless Ask fell back.
+	// The served recall: the windowed one unless Ask fell back. Under
+	// ASKED_RECENCY=expand the reader list joins several recalls; the
+	// candidates are then the widest one's (the unfiltered recall when it
+	// ran, else the last window's), so candidate ranks and the "cut by
+	// budget" fate describe that recall only.
 	var served *qa.AskRecall
 	for i := range tr.Recalls {
 		r := &tr.Recalls[i]
 		if (tr.FallbackReason == "" && r.Label == "windowed") || (tr.FallbackReason != "" && r.Label == "unfiltered") {
 			served = r
 		}
+	}
+	if served == nil && tr.FallbackReason == "expanded" && len(tr.Recalls) > 0 {
+		served = &tr.Recalls[len(tr.Recalls)-1]
 	}
 	echo := promptEchoIDs(t, filepath.Join(dir, "facts", "shmem.db"), rec.Question)
 	var cands []askedCandidate
