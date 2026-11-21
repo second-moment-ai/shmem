@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/index"
+	"github.com/second-moment-ai/shmem/internal/injected"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -85,8 +86,13 @@ func (f *ftsKeywordIndex) Query(query string, limit int, w store.TimeWindow) []t
 
 // isUser mirrors the in-memory index's "[user]" boost: a fact counts as a user
 // message if it's user-sourced or its content carries the "[user]" tag (the
-// benchmark/hook formatting).
+// benchmark/hook formatting). A turn the harness injected (another agent's
+// message, a notification) is not, even if an older capture stored it as
+// user: those facts open with the injected framing.
 func (f *ftsKeywordIndex) isUser(h store.KeywordHit) bool {
+	if injected.IsInjected(h.Content) {
+		return false
+	}
 	return h.Source == types.SourceUser || strings.Contains(strings.ToLower(h.Content), "[user]")
 }
 

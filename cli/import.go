@@ -16,6 +16,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/injected"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
@@ -636,6 +637,35 @@ type claudeRecord struct {
 	SessionID string          `json:"sessionId"`
 	PromptID  string          `json:"promptId"`
 	Message   json.RawMessage `json:"message"`
+
+	// Provenance markers on user records. Recent Claude Code writes
+	// origin.kind ("human", "peer", "task-notification") and promptSource
+	// ("typed", "sdk", "queued", "system"); isMeta marks harness-written
+	// turns such as skill expansions and command caveats. Older
+	// transcripts carry none of them.
+	IsMeta       bool   `json:"isMeta"`
+	PromptSource string `json:"promptSource"`
+	Origin       struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
+}
+
+// claudeUserOrigin says who wrote a Claude Code user record: the
+// transcript's own markers when present, else the content's framing.
+func claudeUserOrigin(rec claudeRecord, content string) injected.Kind {
+	switch rec.Origin.Kind {
+	case "human":
+		return injected.Human
+	case "task-notification":
+		return injected.Harness
+	case "":
+	default: // "peer" and any kind added later: not the person
+		return injected.Agent
+	}
+	if rec.IsMeta || rec.PromptSource == "system" {
+		return injected.Harness
+	}
+	return injected.Classify(content)
 }
 
 type claudeMessage struct {
@@ -671,6 +701,18 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 			if content == "" {
 				continue
 			}
+			// A turn the harness injected is not the user's words: drop
+			// notifications and harness framing, keep agent messages as llm.
+			origin := claudeUserOrigin(rec, content)
+			if origin == injected.Harness {
+				continue
+			}
+			source := types.SourceUser
+			meta := map[string]string{"imported_from": "claude", "session_id": sessionID}
+			if origin == injected.Agent {
+				source = types.SourceLLM
+				meta["origin"] = origin.String()
+			}
 			// Strip system injections
 			content = stripXMLBlocks(content, "system-reminder", "task-notification")
 			if len(strings.TrimSpace(content)) < 10 {
@@ -686,11 +728,11 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 			facts = append(facts, types.Fact{
 				ID:          types.NewFactID(),
 				Content:     strings.TrimSpace(content),
-				Source:      types.SourceUser,
+				Source:      source,
 				Timestamp:   ts,
 				CallerUser:  callerUser,
 				CallerAgent: "claude-code",
-				Metadata:    map[string]string{"imported_from": "claude", "session_id": sessionID},
+				Metadata:    meta,
 			})
 
 		case "assistant":
