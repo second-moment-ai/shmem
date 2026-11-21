@@ -232,7 +232,13 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 	var entries []shares.Entry
 	for i, id := range ids {
 		refs := map[string]string{"snippet": factSnippet(outgoing[i]), "span_head": ids[0], "event": string(eventFact.ID)}
-		if src := redactedFrom[id]; src != "" {
+		src := redactedFrom[id]
+		if from := standInSource(srcFacts[i]); from != "" {
+			// A nomination's redacted stand-in: the dedup anchor is the
+			// fact it stands in for, not the stand-in.
+			src = from
+		}
+		if src != "" {
 			// The dedup anchor for redacted shares: which SOURCE this
 			// minted fact stands in for (private, ledger-only).
 			refs["redacted_source"] = src
@@ -940,11 +946,23 @@ func (p Publisher) standIn(f types.Fact, content, by string) types.Fact {
 	return s
 }
 
+// standInSource is the fact f stands in for when f is a redacted
+// nomination's stand-in (see MintStandIn), else "".
+func standInSource(f types.Fact) string {
+	if f.Metadata[redactedByKey] != shareRedaction {
+		return ""
+	}
+	return f.Metadata["distilled_from"]
+}
+
+// shareRedaction marks a stand-in a redacted nomination ships.
+const shareRedaction = "share-redaction"
+
 // MintStandIn writes a stand-in for src holding content (see standIn),
 // with src as its provenance (distilled_from), in src's project. A
 // redacted nomination ships these in place of the facts it changed.
 func (p Publisher) MintStandIn(src types.Fact, content string) (types.FactID, error) {
-	s := p.standIn(src, content, "share-redaction")
+	s := p.standIn(src, content, shareRedaction)
 	s.Metadata["distilled_from"] = string(src.ID)
 	s.OwnerUser = p.Account
 	s.Project = src.Project
@@ -998,6 +1016,11 @@ func (p Publisher) checkRedactedConflict(srcFacts []types.Fact, target string) e
 	sources := make(map[string]bool, len(srcFacts))
 	for _, f := range srcFacts {
 		sources[string(f.ID)] = true
+		// A nomination's stand-in counts as its source: a second
+		// redaction of a fact the target holds one of is refused too.
+		if from := standInSource(f); from != "" {
+			sources[from] = true
+		}
 	}
 	ledger, err := shares.Open(p.Root)
 	if err != nil {
