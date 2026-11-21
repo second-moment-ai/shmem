@@ -43,8 +43,9 @@ func Discard(root, id, actorUser, actorAgent string) error {
 
 // ResolveNomination marks a nomination shared after a manual share, so
 // status stops listing it, recording placed, the fact the share placed.
-// Accepts the nomination id, the distilled fact id, or any span member
-// id; missing rows are fine (facts shared outside any nomination). A span member id resolves only a nomination
+// Accepts the nomination id, the distilled fact id, one of the facts a
+// redacted or narrated nomination minted to ship (a stand-in or a
+// narrated line), or any span member id; missing rows are fine (facts shared outside any nomination). A span member id resolves only a nomination
 // aimed at one of targets (or unaimed) when targets are given: the same
 // span may be staged once per target, and sharing it to one must not
 // close another's.
@@ -59,7 +60,7 @@ func ResolveNomination(root, id, placed string, targets ...string) {
 		return
 	}
 	for _, it := range items {
-		if it.ID == id || it.DistilledID == id {
+		if it.ID == id || it.DistilledID == id || slices.Contains(standIns(it), id) {
 			ib.SetStatus(it.ID, StatusShared, it.DistilledID)
 			ib.SetPlaced(it.ID, placed)
 			return
