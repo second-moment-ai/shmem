@@ -55,6 +55,12 @@ package benchmarks
 //	REPLAY_USER_BOOST_TYPES  comma-separated question types that keep the
 //	                         user boost; every other routed type gets none
 //	                         (qa.Experiment.UserBoostTypes).
+//	REPLAY_USER_BOOST_NO_TOOL_STORE  1: keep the user boost only while the
+//	                         store holds no tool-output facts
+//	                         (qa.Experiment.UserBoostNoToolStore). Benchmark
+//	                         stores hold user and assistant turns only, so
+//	                         the boost stays on; records carry
+//	                         store_has_tool (needs a trace).
 //	REPLAY_REGEX_SET         reduced: the reduced question-reading pattern
 //	                         lists (classifier and temporal hint; the
 //	                         end-to-end arm regex-remove).
@@ -147,6 +153,9 @@ type replayRecord struct {
 	FactsConsulted int                    `json:"facts_consulted"`
 	FactsDropped   int                    `json:"facts_dropped"`
 	FactsExcerpted int                    `json:"facts_excerpted"`
+	// StoreHasTool is set under REPLAY_USER_BOOST_NO_TOOL_STORE: whether
+	// the last recall found tool-output facts (and so dropped the boost).
+	StoreHasTool *bool `json:"store_has_tool,omitempty"`
 	// FactIDs and ReturnedTurns are the facts that reach the reader, in
 	// prompt order.
 	FactIDs       []string `json:"fact_ids"`
@@ -196,6 +205,7 @@ type replayArm struct {
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
 	UserBoost          float64 `json:"user_boost,omitempty"`
 	UserBoostTypes     string  `json:"user_boost_types,omitempty"`
+	UserBoostNoTool    bool    `json:"user_boost_no_tool_store,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 	RegexSet           string  `json:"regex_set,omitempty"`
 	Classifier         string  `json:"classifier,omitempty"`
@@ -288,6 +298,13 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_USER_BOOST_TYPES=%q: %v", v, err)
 		}
 		e.UserBoostTypes, arm.UserBoostTypes, set = qts, v, true
+	}
+	switch v := os.Getenv("REPLAY_USER_BOOST_NO_TOOL_STORE"); v {
+	case "":
+	case "1":
+		e.UserBoostNoToolStore, arm.UserBoostNoTool, set = true, true, true
+	default:
+		t.Fatalf("REPLAY_USER_BOOST_NO_TOOL_STORE=%q: want 1 or unset", v)
 	}
 	if v := os.Getenv("REPLAY_FUSION"); v != "" {
 		if v != "rrf" {
@@ -471,6 +488,9 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 	replayAttachTrace(rec, s, opts.Trace, run.traceMode)
 	if tr := opts.Trace; tr != nil {
 		rec.Classifier, rec.EmbedClassify = tr.Classifier, tr.EmbedClassify
+		if n := len(tr.Recalls); n > 0 && tr.Recalls[n-1].Trace != nil {
+			rec.StoreHasTool = tr.Recalls[n-1].Trace.StoreHasTool
+		}
 	}
 
 	if rec.Flags.Excluded == "" && len(rec.EvidenceTurns) == 0 {
