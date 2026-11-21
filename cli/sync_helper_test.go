@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
 func TestHostedDirHonorsShmemRoot(t *testing.T) {
@@ -31,5 +33,19 @@ func TestHostedDirDefaultsToHome(t *testing.T) {
 	}
 	if want := filepath.Join(home, ".shmem", ".sync"); dir != want {
 		t.Errorf("hostedDir = %s, want %s", dir, want)
+	}
+}
+
+func TestRemoteLabel(t *testing.T) {
+	for _, c := range []struct {
+		r    remotes.Remote
+		want string
+	}{
+		{remotes.Remote{Name: "memory.example.com", URL: "https://memory.example.com/mcp"}, "memory.example.com"},
+		{remotes.Remote{Name: "work", URL: "https://memory.example.com/mcp"}, "work (memory.example.com)"},
+	} {
+		if got := remoteLabel(c.r); got != c.want {
+			t.Errorf("remoteLabel(%+v) = %q, want %q", c.r, got, c.want)
+		}
 	}
 }

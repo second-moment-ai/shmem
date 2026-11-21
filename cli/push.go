@@ -352,7 +352,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		printf(" (%d replicas and other users' facts left out)", notOwn)
 	}
 	printf("\n")
-	printf("Remote:      %s (%s)\n", r.Name, r.URL)
+	printf("Remote:      %s\n", remoteLabel(r))
 	printf("Workers:     %d × batch %d\n", workers, batchSize)
 	printf("\n")
 

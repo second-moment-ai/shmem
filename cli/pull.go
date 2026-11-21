@@ -384,9 +384,9 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	}
 
 	if project != "" {
-		fmt.Printf("Pulling project %q from %s (%s)...\n", project, r.Name, r.URL)
+		fmt.Printf("Pulling project %q from %s...\n", project, remoteLabel(r))
 	} else {
-		fmt.Printf("Pulling everything from %s (%s)...\n", r.Name, r.URL)
+		fmt.Printf("Pulling everything from %s...\n", remoteLabel(r))
 	}
 	// Page by the server's arrival order; a server that predates it
 	// pages by fact timestamp.
