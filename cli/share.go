@@ -43,7 +43,7 @@ another user's project, which needs a write grant there.
 
 Examples:
   shmem share                                # status: nominations, auto-shares, config
-  shmem share n-1a2b3c4d                     # share a nomination (span or distilled fact)
+  shmem share n-1a2b3c4d                     # share a nomination (span or narration)
   shmem share 25c87a9d-…                     # share one fact → default target
   shmem share 25c87a9d-… eb4955b3-… --to dan/team-wiki   # a span, elsewhere
   shmem share --since 2h --about "flock bug" # distill a window into one fact, share it
@@ -452,7 +452,7 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 func renderNominationPreview(b *strings.Builder, v showView) {
 	kind := fmt.Sprintf("span of %d fact(s)", v.SourceCount)
 	if v.Distilled {
-		kind = "distilled fact"
+		kind = fmt.Sprintf("narrated from %d fact(s)", v.SourceCount)
 	}
 	target := v.Target
 	if target == "" {

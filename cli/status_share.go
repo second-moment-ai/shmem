@@ -273,11 +273,11 @@ func printScanResult(res staging.ScanResult) {
 	}
 	fmt.Printf("Scanned %d facts:\n", res.Evaluated)
 	for _, n := range res.Nominations {
-		kind := "span"
+		kind := fmt.Sprintf("span of %d fact(s)", n.Facts)
 		if n.Distilled {
-			kind = "distilled"
+			kind = fmt.Sprintf("narrated from %d fact(s)", n.Facts)
 		}
-		detail := fmt.Sprintf("%s · %s of %d fact(s) · rule: %s", n.ID, kind, n.Facts, n.Rule)
+		detail := fmt.Sprintf("%s · %s · rule: %s", n.ID, kind, n.Rule)
 		if n.Target != "" {
 			detail += " · → " + n.Target
 		}
