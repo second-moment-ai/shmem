@@ -46,6 +46,11 @@ package benchmarks
 //	REPLAY_WEIGHTED_POOL     1: cut each index's candidate pool by its score
 //	                         times the question type's down-weights, not by
 //	                         its score alone.
+//	REPLAY_TOOL_FACTOR       factor in (0, 1] in place of the 0.25 down-weight
+//	                         of tool output (qa.Experiment.ToolFactor).
+//	REPLAY_FACT_CAP          token count > 0 that caps one fact's share of the
+//	                         context in place of half the context budget
+//	                         (qa.Experiment.FactTokenCap).
 //	REPLAY_NO_RECENCY        1: no recency (newest-fact) candidates.
 //	REPLAY_CAPPED_PATH       1: take the capped path on every store (as if
 //	                         the full-scan threshold were 0).
@@ -237,6 +242,8 @@ type replayArm struct {
 
 	CandidateLimit     int     `json:"candidate_limit,omitempty"`
 	WeightedPool       bool    `json:"weighted_pool,omitempty"`
+	ToolFactor         float64 `json:"tool_factor,omitempty"`
+	FactTokenCap       int     `json:"fact_token_cap,omitempty"`
 	NoRecency          bool    `json:"no_recency,omitempty"`
 	CappedPath         bool    `json:"capped_path,omitempty"`
 	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
@@ -331,6 +338,20 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	e.WeightedPool = flag("REPLAY_WEIGHTED_POOL")
 	arm.WeightedPool = e.WeightedPool
 	arm.NoRecency, arm.CappedPath, arm.DropTimeWords, arm.NoUserBoost = e.NoRecency, e.CappedPath, e.DropTimeWords, e.NoUserBoost
+	if v := os.Getenv("REPLAY_TOOL_FACTOR"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 || f > 1 {
+			t.Fatalf("REPLAY_TOOL_FACTOR=%q: want a factor in (0, 1]", v)
+		}
+		e.ToolFactor, arm.ToolFactor, set = f, f, true
+	}
+	if v := os.Getenv("REPLAY_FACT_CAP"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			t.Fatalf("REPLAY_FACT_CAP=%q: want a token count > 0", v)
+		}
+		e.FactTokenCap, arm.FactTokenCap, set = n, n, true
+	}
 	if v := os.Getenv("REPLAY_USER_BOOST"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || f <= 0 {

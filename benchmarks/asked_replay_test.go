@@ -107,6 +107,16 @@ package benchmarks
 //	                     alone. It applies to a broadened retry too.
 //	                     Records then carry weighted_pool and
 //	                     keyword_depth.
+//	ASKED_TOOL_FACTOR    A factor in (0, 1] that replaces the 0.25
+//	                     down-weight of tool output for synthesis-type
+//	                     questions (qa.Experiment.ToolFactor); it applies
+//	                     to a broadened retry too. Records then carry
+//	                     tool_factor.
+//	ASKED_FACT_CAP       A token count > 0 that caps one fact's share of
+//	                     the reader's context in place of half the context
+//	                     budget (qa.Experiment.FactTokenCap); it applies to
+//	                     a broadened retry too. Records then carry
+//	                     fact_token_cap.
 //	ASKED_RECENCY      lift-1d, lift-7d, expand, expand-topic,
 //	                     expand-partial, expand-topic-partial or topic:
 //	                     favour newer facts (qa.Experiment.Recency, "lift"
@@ -289,7 +299,11 @@ type askedOut struct {
 	FullScan       bool   `json:"full_scan"`
 	TimeWindow     bool   `json:"time_window"`
 
-	ReaderIDs        []string         `json:"reader_ids"`
+	ReaderIDs []string `json:"reader_ids"`
+	// ReaderTokens is the estimated tokens of the facts sent, excerpts as
+	// cut; ReaderExcerpted the sent facts cut to an excerpt.
+	ReaderTokens     int              `json:"reader_tokens"`
+	ReaderExcerpted  []string         `json:"reader_excerpted,omitempty"`
 	ReaderDisplayIDs []string         `json:"reader_display_ids"`
 	ContextDropped   int              `json:"context_dropped"`
 	CandidateTotal   int              `json:"candidate_total"`
@@ -316,12 +330,14 @@ type askedOut struct {
 	UserBoostTypes string  `json:"user_boost_types,omitempty"`
 	EmbedModel     string  `json:"embed_model,omitempty"`
 
-	UserBoostNoTool bool   `json:"user_boost_no_tool_store,omitempty"`
-	UserBoostProv   string `json:"user_boost_provenance,omitempty"`
-	Ablate          string `json:"ablate,omitempty"`
-	CandidateLimit  int    `json:"candidate_limit,omitempty"`
-	WeightedPool    bool   `json:"weighted_pool,omitempty"`
-	StoreHasTool    *bool  `json:"store_has_tool,omitempty"`
+	UserBoostNoTool bool    `json:"user_boost_no_tool_store,omitempty"`
+	UserBoostProv   string  `json:"user_boost_provenance,omitempty"`
+	Ablate          string  `json:"ablate,omitempty"`
+	CandidateLimit  int     `json:"candidate_limit,omitempty"`
+	WeightedPool    bool    `json:"weighted_pool,omitempty"`
+	ToolFactor      float64 `json:"tool_factor,omitempty"`
+	FactTokenCap    int     `json:"fact_token_cap,omitempty"`
+	StoreHasTool    *bool   `json:"store_has_tool,omitempty"`
 
 	// ASKED_USER_BOOST_ORACLE: the mode, whether this record kept the
 	// boost, and how many of its evidence facts are person-typed.
@@ -378,6 +394,18 @@ type askedEvidence struct {
 	Twins    []string      `json:"twins,omitempty"`
 	TwinUsed bool          `json:"twin_used,omitempty"`
 	Own      *askedOutcome `json:"own,omitempty"`
+	// Excerpt is set when the copy of the fact the reader got (its own,
+	// or the twin credited) was cut to an excerpt.
+	Excerpt *askedExcerpt `json:"excerpt,omitempty"`
+}
+
+// askedExcerpt is a rough check of what slicing kept of one evidence fact:
+// Shared counts the question's keyword tokens (llm.FilterQueryTokens) the
+// whole fact contains, Kept how many of those the excerpt still contains.
+type askedExcerpt struct {
+	ID     string `json:"id"`
+	Shared int    `json:"shared"`
+	Kept   int    `json:"kept"`
 }
 
 // askedOutcome is where one fact landed. Ranks are 1-based, nil when
@@ -1398,6 +1426,20 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	default:
 		t.Fatalf("ASKED_WEIGHTED_POOL=%q: want 1 or unset", v)
 	}
+	if v := os.Getenv("ASKED_TOOL_FACTOR"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 || f > 1 {
+			t.Fatalf("ASKED_TOOL_FACTOR=%q: want a factor in (0, 1]", v)
+		}
+		o.ToolFactor = f
+	}
+	if v := os.Getenv("ASKED_FACT_CAP"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			t.Fatalf("ASKED_FACT_CAP=%q: want a token count > 0", v)
+		}
+		o.FactTokenCap = n
+	}
 	recency, halfLife, recencyName := askedRecency(t)
 	recencyGate := envOr("ASKED_RECENCY_GATE", "all")
 	recencyOn := false
@@ -1479,6 +1521,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.WeightedPool = true
 		}
+		if o.ToolFactor > 0 || o.FactTokenCap > 0 {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.ToolFactor, exp.FactTokenCap = o.ToolFactor, o.FactTokenCap
+		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
 		res, err := p.Ask(rec.Question, 150, filter, qa.AskOptions{
@@ -1502,6 +1550,19 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	o.ContextDropped = len(tr.ContextDropped)
 	o.RetrievalMs = res.RetrievalMs
 	o.ReaderIDs = append(o.ReaderIDs, res.FactIDs...)
+	excerpts := map[string]string{}
+	for _, id := range tr.ContextExcerpted {
+		excerpts[string(id)] = ""
+	}
+	for _, f := range tr.ContextFacts {
+		o.ReaderTokens += types.EstimateTokens(f.Content)
+		if _, ok := excerpts[string(f.ID)]; ok {
+			excerpts[string(f.ID)] = f.Content
+		}
+	}
+	for _, id := range tr.ContextExcerpted {
+		o.ReaderExcerpted = append(o.ReaderExcerpted, string(id))
+	}
 
 	// The served recall: the windowed one unless Ask fell back. Under
 	// ASKED_RECENCY=expand the reader list joins several recalls; the
@@ -1661,8 +1722,47 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				e.askedOutcome, e.TwinUsed, e.Own = best, true, &own
 			}
 		}
+		if e.RankReader != nil {
+			sent := id
+			for _, tw := range e.Twins {
+				if r := readerRank[tw]; r == *e.RankReader {
+					sent = tw
+				}
+			}
+			if cut, ok := excerpts[sent]; ok {
+				e.Excerpt = excerptCheck(t, mdb, rec.Question, sent, cut)
+			}
+		}
 		o.Evidence = append(o.Evidence, e)
 	}
+}
+
+// excerptCheck counts the question's keyword tokens fact id contains whole
+// and in its excerpt cut (askedExcerpt).
+func excerptCheck(t *testing.T, mdb *db.MemoryDB, question, id, cut string) *askedExcerpt {
+	t.Helper()
+	fs, err := mdb.Store.GetMany([]types.FactID{types.FactID(id)})
+	if err != nil || len(fs) == 0 {
+		t.Fatalf("excerpt check: read %s: %v", id, err)
+	}
+	whole := map[string]bool{}
+	for _, w := range llm.FilterQueryTokens(fs[0].Content) {
+		whole[w] = true
+	}
+	part := map[string]bool{}
+	for _, w := range llm.FilterQueryTokens(cut) {
+		part[w] = true
+	}
+	x := &askedExcerpt{ID: id}
+	for _, w := range llm.FilterQueryTokens(question) {
+		if whole[w] {
+			x.Shared++
+			if part[w] {
+				x.Kept++
+			}
+		}
+	}
+	return x
 }
 
 // embedAsOf rolls the work copy back to cutoff (the first record's, the
