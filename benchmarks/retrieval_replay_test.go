@@ -81,6 +81,10 @@ package benchmarks
 //	REPLAY_FUSION_WEIGHTS    lists or fused: keep the user boost and the
 //	                         down-weighting under rank fusion
 //	                         (qa.Experiment.FusionWeights).
+//	REPLAY_ABLATE            comma-separated rules to switch off
+//	                         (qa.Experiment.Ablate: tool-demotion,
+//	                         echo-demotion, expansion, floor-pad,
+//	                         type-budgets, recency, time-filter, full-scan).
 //
 // Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
@@ -211,6 +215,7 @@ type replayArm struct {
 	Classifier         string  `json:"classifier,omitempty"`
 	ScopeInIndex       bool    `json:"scope_in_index,omitempty"`
 	FusionWeights      string  `json:"fusion_weights,omitempty"`
+	Ablate             string  `json:"ablate,omitempty"`
 }
 
 // replayScopeProject is the one project every fact joins under
@@ -339,6 +344,17 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_DROP_COMMON=%q: want a fraction in (0, 1)", v)
 		}
 		e.DropCommonFraction, arm.DropCommonFraction, set = f, f, true
+	}
+	if v := os.Getenv("REPLAY_ABLATE"); v != "" {
+		if err := e.Ablate(v); err != nil {
+			t.Fatalf("REPLAY_ABLATE=%q: %v", v, err)
+		}
+		arm.Ablate, set = v, true
+		arm.TimeFilter = e.TimeFilter
+		if arm.TimeFilter == "" {
+			arm.TimeFilter = "default"
+		}
+		arm.NoRecency, arm.CappedPath = e.NoRecency, e.CappedPath
 	}
 	if !set {
 		return nil, arm

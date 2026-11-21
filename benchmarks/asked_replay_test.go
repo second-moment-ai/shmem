@@ -71,6 +71,11 @@ package benchmarks
 //	                     a broadened retry too. Records then carry
 //	                     user_boost_no_tool_store, and store_has_tool says
 //	                     whether the served recall dropped the boost.
+//	ASKED_ABLATE         Comma-separated rules to switch off
+//	                     (qa.Experiment.Ablate: tool-demotion, echo-demotion,
+//	                     expansion, floor-pad, type-budgets, recency,
+//	                     time-filter, full-scan); it applies to a broadened
+//	                     retry too. Records then carry ablate.
 //	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
 //	                     Recall fuses keyword and embedding rankings (RRF).
 //	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
@@ -256,8 +261,9 @@ type askedOut struct {
 	UserBoostTypes string  `json:"user_boost_types,omitempty"`
 	EmbedModel     string  `json:"embed_model,omitempty"`
 
-	UserBoostNoTool bool  `json:"user_boost_no_tool_store,omitempty"`
-	StoreHasTool    *bool `json:"store_has_tool,omitempty"`
+	UserBoostNoTool bool   `json:"user_boost_no_tool_store,omitempty"`
+	Ablate          string `json:"ablate,omitempty"`
+	StoreHasTool    *bool  `json:"store_has_tool,omitempty"`
 }
 
 type askedCandidate struct {
@@ -1207,6 +1213,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	default:
 		t.Fatalf("ASKED_USER_BOOST_NO_TOOL_STORE=%q: want 1 or unset", v)
 	}
+	if v := os.Getenv("ASKED_ABLATE"); v != "" {
+		if err := (&qa.Experiment{}).Ablate(v); err != nil {
+			t.Fatalf("ASKED_ABLATE=%q: %v", v, err)
+		}
+		o.Ablate = v
+	}
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
 		tr := &qa.AskTrace{TopK: 1 << 30}
 		var exp *qa.Experiment
@@ -1236,6 +1248,14 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				exp = &qa.Experiment{}
 			}
 			exp.UserBoostNoToolStore = true
+		}
+		if o.Ablate != "" {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			if err := exp.Ablate(o.Ablate); err != nil {
+				t.Fatal(err)
+			}
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
