@@ -28,6 +28,11 @@ Per-record metrics (each a mean over records):
                sent to the reader in retrieval rank order (rank_reader <= 10),
                not the prompt's display order.
   top10_n      the same as a count of evidence facts.
+  ndcg@10      NDCG over the first 10 facts sent to the reader in retrieval
+               rank order, binary relevance: DCG sums 1/log2(rank+1) over
+               the distinct reader ranks <= 10 the evidence facts hold (two
+               evidence facts credited through the same twin share one
+               rank); IDCG sums 1/log2(i+1) for i = 1..min(evidence, 10).
 
 Splits: all, compound / not compound, and each label template (a record
 counts under every template it carries; [] counts as keyword-lookup).
@@ -52,15 +57,16 @@ Nothing here reads question text; the output names records by id only.
 
 import argparse
 import json
+import math
 import os
 import random
 import statistics
 import sys
 from collections import Counter, defaultdict
 
-METRICS = ["mrr_cand", "mrr_display", "ev_recall", "hit", "r@5", "r@10", "r@20", "top10", "top10_n"]
+METRICS = ["mrr_cand", "mrr_display", "ev_recall", "hit", "r@5", "r@10", "r@20", "top10", "top10_n", "ndcg@10"]
 # Printed as plain numbers rather than percentages.
-UNSCALED = {"mrr_cand", "mrr_display", "top10_n"}
+UNSCALED = {"mrr_cand", "mrr_display", "top10_n", "ndcg@10"}
 
 
 def record_metrics(r):
@@ -87,6 +93,9 @@ def record_metrics(r):
         m[f"r@{k}"] = sum(1 for x in cr if x is not None and x <= k) / n
     m["top10_n"] = float(sum(1 for x in rr if x is not None and x <= 10))
     m["top10"] = m["top10_n"] / n
+    dcg = sum(1 / math.log2(x + 1) for x in {x for x in rr if x is not None and x <= 10})
+    idcg = sum(1 / math.log2(i + 1) for i in range(1, min(n, 10) + 1))
+    m["ndcg@10"] = dcg / idcg
     return m
 
 
