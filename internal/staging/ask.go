@@ -8,12 +8,18 @@ import "github.com/second-moment-ai/shmem/internal/types"
 // nominated span is extended back to that request: the nearest earlier
 // user message from the same session, when the window holds it.
 //
-// The request is added only when nothing else has a claim on it. A fact
-// that is part of another nomination (pending, shared, or discarded), or
-// already shared anywhere, is left where it is: adding it would merge
-// two moments, ship a fact twice, or reopen something the user
-// discarded. A nomination that can't be extended goes ahead as the
-// evaluator chose it.
+// Only a fresh moment is extended, and only with a request nothing else
+// has a claim on. A span any of whose facts is already part of a
+// nomination (pending, shared or discarded) or a share is left as the
+// evaluator chose it, so the scan's duplicate checks still recognize
+// it. A request that is part of another nomination or share is left
+// where it is: adding it would merge two moments, ship a fact twice, or
+// reopen something the user discarded. A nomination that can't be
+// extended goes ahead as the evaluator chose it.
+//
+// The request is a message the person typed. A note an agent wrote
+// with add_memory is stored as the user's too, but marked (capture), and
+// is passed over.
 
 // startAtAsk extends each nomination in noms (resolved against facts,
 // the window in order) back to the user message that began it. claimed
@@ -45,8 +51,8 @@ func startAtAsk(noms []Nomination, facts []types.Fact, claimed map[string]bool) 
 				first = p
 			}
 		}
-		if first < 0 || facts[first].Source == types.SourceUser {
-			continue // starts with the person already, or unresolvable
+		if first < 0 || isPrompt(facts[first]) || anyClaimed(n.SourceIDs, claimed) {
+			continue // starts with the person already, unresolvable, or not a fresh moment
 		}
 		ask := askBefore(facts, first)
 		if ask < 0 {
@@ -66,8 +72,8 @@ func startAtAsk(noms []Nomination, facts []types.Fact, claimed map[string]bool) 
 	return noms
 }
 
-// askBefore is the index of the nearest user fact before facts[first]
-// in the same session, or -1. A fact with no session id has no session
+// askBefore is the index of the nearest prompt before facts[first] in
+// the same session, or -1. A fact with no session id has no session
 // to match, so nothing is found for it.
 func askBefore(facts []types.Fact, first int) int {
 	session := facts[first].Metadata["session_id"]
@@ -78,11 +84,26 @@ func askBefore(facts []types.Fact, first int) int {
 		if facts[i].Metadata["session_id"] != session {
 			continue
 		}
-		if facts[i].Source == types.SourceUser {
+		if isPrompt(facts[i]) {
 			return i
 		}
 	}
 	return -1
+}
+
+// isPrompt reports whether f is a message the person typed: a user fact
+// that no tool wrote (see the package note above).
+func isPrompt(f types.Fact) bool {
+	return f.Source == types.SourceUser && f.Metadata["capture"] == ""
+}
+
+func anyClaimed(ids []string, claimed map[string]bool) bool {
+	for _, id := range ids {
+		if claimed[id] {
+			return true
+		}
+	}
+	return false
 }
 
 // claimedFacts is every fact id a nomination of any status, or a share

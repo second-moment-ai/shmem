@@ -61,6 +61,24 @@ func TestStartAtAsk(t *testing.T) {
 		}
 	}
 
+	// A note an agent wrote with add_memory is the user's in source but
+	// not a prompt: it is passed over, even when the span starts with it.
+	withNote := append([]types.Fact{}, facts[:3]...)
+	withNote = append(withNote, types.Fact{ID: "note", Source: types.SourceUser, Project: "p",
+		Metadata: map[string]string{"session_id": "s1", "capture": "add_memory"}})
+	withNote = append(withNote, facts[3:]...)
+	for _, n := range [][]string{{"run", "done"}, {"note", "run"}} {
+		if got := startAtAsk([]Nomination{nom(n...)}, withNote, nil); got[0].SourceIDs[0] != "ask" {
+			t.Errorf("span %v: extended to %v, want the typed ask", n, got[0].SourceIDs)
+		}
+	}
+
+	// A span already part of a nomination or share is left alone, so the
+	// scan's duplicate checks still recognize it.
+	if got := startAtAsk([]Nomination{nom("run", "done")}, facts, map[string]bool{"done": true}); len(got[0].SourceIDs) != 2 {
+		t.Errorf("a claimed span was extended: %v", got[0].SourceIDs)
+	}
+
 	other := nom("run", "done")
 	other.Project = "q"
 	if got := startAtAsk([]Nomination{other}, facts, nil); len(got[0].SourceIDs) != 2 {
@@ -122,5 +140,42 @@ func TestScanStartsSpanAtAsk(t *testing.T) {
 	ib.Close()
 	if len(pending) != 1 || !slices.Equal(pending[0].SourceIDs, []string{string(late)}) {
 		t.Fatalf("want the follow-up nominated alone, got %+v", pending)
+	}
+}
+
+// A moment already shared without its ask, picked again by a later
+// scan, is still recognized as a duplicate: it isn't extended into a
+// new nomination.
+func TestScanSharedSpanIsNotExtended(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i, src := range []types.Source{types.SourceUser, types.SourceLLM, types.SourceLLM} {
+		id, _ := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: string(src) + " says something",
+			Source: src, Timestamp: time.Now().Add(time.Duration(i-60) * time.Minute), Project: "proj",
+			Metadata: map[string]string{"session_id": "s1"}})
+		ids = append(ids, string(id))
+	}
+	memDB.Save()
+	memDB.Close()
+	ib, _ := Open(root)
+	if _, err := ib.Add(Item{ID: "n-old", Title: "old", Rule: "gotchas", SourceIDs: ids[1:], Status: StatusShared}); err != nil {
+		t.Fatal(err)
+	}
+	ib.Close()
+
+	l := scanLLM{nomination: `[{"title": "Again", "summary": "s", "rule": "gotchas", "fact_indices": [1, 2], "form": "raw"}]`}
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ = Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 0 {
+		t.Fatalf("the shared moment came back as %+v", pending)
 	}
 }
