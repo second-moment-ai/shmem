@@ -1260,7 +1260,7 @@
     container.innerHTML = `
       <p class="muted">${data.memories} memor${data.memories === 1 ? 'y' : 'ies'} currently shared</p>
       <table class="shares-table">
-        <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Sources</th></tr></thead>
+        <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Placed</th></tr></thead>
         <tbody>
           ${events.map(e => `
             <tr class="${e.event === 'revoke' ? 'row-revoke' : ''}">
