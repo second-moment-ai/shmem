@@ -71,6 +71,11 @@ package benchmarks
 //	                     a broadened retry too. Records then carry
 //	                     user_boost_no_tool_store, and store_has_tool says
 //	                     whether the served recall dropped the boost.
+//	ASKED_USER_BOOST_PROVENANCE  person or agent-message: boost only user
+//	                     turns of that origin, and not facts that merely
+//	                     carry "[user]" (qa.Experiment.UserBoostProvenance);
+//	                     it applies to a broadened retry too. Records then
+//	                     carry user_boost_provenance.
 //	ASKED_ABLATE         Comma-separated rules to switch off
 //	                     (qa.Experiment.Ablate: tool-demotion, echo-demotion,
 //	                     expansion, floor-pad, type-budgets, recency,
@@ -262,6 +267,7 @@ type askedOut struct {
 	EmbedModel     string  `json:"embed_model,omitempty"`
 
 	UserBoostNoTool bool   `json:"user_boost_no_tool_store,omitempty"`
+	UserBoostProv   string `json:"user_boost_provenance,omitempty"`
 	Ablate          string `json:"ablate,omitempty"`
 	StoreHasTool    *bool  `json:"store_has_tool,omitempty"`
 }
@@ -1213,6 +1219,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	default:
 		t.Fatalf("ASKED_USER_BOOST_NO_TOOL_STORE=%q: want 1 or unset", v)
 	}
+	switch v := os.Getenv("ASKED_USER_BOOST_PROVENANCE"); v {
+	case "", db.UserBoostPerson, db.UserBoostAgentMessage:
+		o.UserBoostProv = v
+	default:
+		t.Fatalf("ASKED_USER_BOOST_PROVENANCE=%q: want %s, %s or unset", v, db.UserBoostPerson, db.UserBoostAgentMessage)
+	}
 	if v := os.Getenv("ASKED_ABLATE"); v != "" {
 		if err := (&qa.Experiment{}).Ablate(v); err != nil {
 			t.Fatalf("ASKED_ABLATE=%q: %v", v, err)
@@ -1248,6 +1260,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				exp = &qa.Experiment{}
 			}
 			exp.UserBoostNoToolStore = true
+		}
+		if o.UserBoostProv != "" {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.UserBoostProvenance = o.UserBoostProv
 		}
 		if o.Ablate != "" {
 			if exp == nil {

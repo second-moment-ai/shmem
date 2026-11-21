@@ -61,6 +61,9 @@ package benchmarks
 //	                         stores hold user and assistant turns only, so
 //	                         the boost stays on; records carry
 //	                         store_has_tool (needs a trace).
+//	REPLAY_USER_BOOST_PROVENANCE  person or agent-message: boost only user
+//	                         turns of that origin, and not facts that merely
+//	                         carry "[user]" (qa.Experiment.UserBoostProvenance).
 //	REPLAY_REGEX_SET         reduced: the reduced question-reading pattern
 //	                         lists (classifier and temporal hint; the
 //	                         end-to-end arm regex-remove).
@@ -210,6 +213,7 @@ type replayArm struct {
 	UserBoost          float64 `json:"user_boost,omitempty"`
 	UserBoostTypes     string  `json:"user_boost_types,omitempty"`
 	UserBoostNoTool    bool    `json:"user_boost_no_tool_store,omitempty"`
+	UserBoostProv      string  `json:"user_boost_provenance,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 	RegexSet           string  `json:"regex_set,omitempty"`
 	Classifier         string  `json:"classifier,omitempty"`
@@ -310,6 +314,13 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		e.UserBoostNoToolStore, arm.UserBoostNoTool, set = true, true, true
 	default:
 		t.Fatalf("REPLAY_USER_BOOST_NO_TOOL_STORE=%q: want 1 or unset", v)
+	}
+	switch v := os.Getenv("REPLAY_USER_BOOST_PROVENANCE"); v {
+	case "":
+	case db.UserBoostPerson, db.UserBoostAgentMessage:
+		e.UserBoostProvenance, arm.UserBoostProv, set = v, v, true
+	default:
+		t.Fatalf("REPLAY_USER_BOOST_PROVENANCE=%q: want %s, %s or unset", v, db.UserBoostPerson, db.UserBoostAgentMessage)
 	}
 	if v := os.Getenv("REPLAY_FUSION"); v != "" {
 		if v != "rrf" {
