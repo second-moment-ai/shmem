@@ -97,7 +97,11 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		for _, it := range sum.Nominations {
 			label := "span"
 			switch {
-			case it.Narrated():
+			case it.DistilledID != "":
+				// An older nomination's one minted fact, redacted or
+				// narrated: which isn't recorded.
+				label = "distilled"
+			case it.Form == staging.FormNarrate:
 				label = "narrated"
 			case len(it.ShipIDs) > 0:
 				label = "redacted"

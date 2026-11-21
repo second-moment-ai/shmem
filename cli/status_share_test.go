@@ -64,6 +64,7 @@ func TestPrintShareStatusMultipleSpaces(t *testing.T) {
 		"never   credentials · personal · customer-names\n",
 		"1 shared since Sep 9 · all by you · none in the last 7d\n",
 		"Awaiting review (2):\n",
+		"distilled  Retry policy for the export job",
 		"→ team-notes",
 		"→ perf-notes",
 		"History: shmem share log --since 7d · last scan 15:22\n",
