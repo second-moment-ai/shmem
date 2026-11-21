@@ -238,7 +238,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		hide := append(append(append([]string{}, nom.Redact...), neverOmissions(cfg, target)...), flag...)
 		if ship, rerr := reredact(pub, l, dbPath, facts, it, hide); rerr == nil {
 			again := it
-			again.ShipIDs = ship
+			again.ShipIDs, again.Hide = ship, unionIDs(it.Hide, flag)
 			second := Signals{Reason: "could not load the redacted span to check"}
 			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
 				second = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
@@ -280,6 +280,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		rejected = append(standIns(it), redone...)
 	}
 	it.DistilledID, it.ShipIDs, it.Form, it.Title = "", ship, FormNarrate, nt
+	it.Hide = unionIDs(it.Hide, flag)
 
 	if second.Clean() && !emptyDraft(nt, nb) {
 		return it, rejected, ""

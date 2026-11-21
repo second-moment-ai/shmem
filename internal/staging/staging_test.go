@@ -202,18 +202,18 @@ func contains(s, sub string) bool {
 	return false
 }
 
-// A store from before ship_ids gains the column, and an item's ship ids
-// round-trip.
+// A store from before ship_ids gains the v3 columns, and an item's ship
+// ids, form and hide list round-trip.
 func TestStagingShipIDs(t *testing.T) {
 	root := t.TempDir()
 	conn, err := sql.Open("sqlite", Path(root))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The v2 schema: the current one without its ship_ids line.
+	// The v2 schema: the current one without the v3 columns.
 	var lines []string
 	for _, line := range strings.Split(schema, "\n") {
-		if strings.Contains(line, "ship_ids") {
+		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") {
 			continue
 		}
 		if strings.Contains(line, "placed_id") {
@@ -235,17 +235,20 @@ func TestStagingShipIDs(t *testing.T) {
 		t.Fatalf("open a v2 store: %v", err)
 	}
 	defer d.Close()
-	if _, err := d.Add(Item{ID: "n-1", Title: "t", SourceIDs: []string{"a", "b"}, ShipIDs: []string{"a", "b2"}}); err != nil {
+	if _, err := d.Add(Item{ID: "n-1", Title: "t", SourceIDs: []string{"a", "b"}, ShipIDs: []string{"a", "b2"}, Form: FormRedact, Hide: []string{"the client's name"}}); err != nil {
 		t.Fatal(err)
 	}
 	it, err := d.Get("n-1")
 	if err != nil || !slices.Equal(it.ShipIDs, []string{"a", "b2"}) || !slices.Equal(it.Shipping(), it.ShipIDs) {
 		t.Fatalf("ship ids = %v (%v), want [a b2]", it.ShipIDs, err)
 	}
-	if err := d.UpdateSpanDistilled("n-1", []string{"a", "b"}, "d", nil, "", "t"); err != nil {
+	if it.Form != FormRedact || !slices.Equal(it.Hide, []string{"the client's name"}) {
+		t.Fatalf("form %q, hide %q; want redact and the client's name", it.Form, it.Hide)
+	}
+	if err := d.UpdateSpanDistilled(Item{ID: "n-1", SourceIDs: []string{"a", "b"}, DistilledID: "d", Title: "t", Hide: []string{"x", "y"}}); err != nil {
 		t.Fatal(err)
 	}
-	if it, _ := d.Get("n-1"); it.ShipIDs != nil || !slices.Equal(it.Shipping(), []string{"d"}) {
-		t.Fatalf("after a narrated redraft: ship %v, shipping %v; want none and the distilled fact", it.ShipIDs, it.Shipping())
+	if it, _ := d.Get("n-1"); it.ShipIDs != nil || !slices.Equal(it.Shipping(), []string{"d"}) || !slices.Equal(it.Hide, []string{"x", "y"}) {
+		t.Fatalf("after a narrated redraft: ship %v, shipping %v, hide %q; want none, the distilled fact, [x y]", it.ShipIDs, it.Shipping(), it.Hide)
 	}
 }

@@ -66,6 +66,11 @@ type Item struct {
 	// FormNarrate. "" for a span shared as-is, or an older nomination
 	// with a DistilledID.
 	Form string `json:"form,omitempty"`
+	// Hide, for a redacted or narrated nomination, is what it must
+	// leave out beyond the target's never rules: the evaluator's redact
+	// list, and an objection of the share check's it was redrafted for.
+	// A merge mints the union in the item's form with it.
+	Hide []string `json:"hide,omitempty"`
 	// Target pre-aims the nomination at a project (from the matched
 	// rule's target:). "" = the default target at share time.
 	Target string `json:"target,omitempty"`
@@ -122,9 +127,10 @@ func Path(root string) string { return filepath.Join(root, "staging.db") }
 // per target (see idx_items_span_target). An older binary's DDL would
 // recreate the span-only unique index, which fails on such a store.
 //
-// v3: ship_ids and form. A redacted or narrated nomination ships the
-// facts it lists, not its span; an older binary would ignore the column
-// and share the span unredacted, so it must not open the store.
+// v3: ship_ids, form and hide. A redacted or narrated nomination ships
+// the facts it lists, not its span; an older binary would ignore the
+// column and share the span unredacted, so it must not open the store.
+// hide is what a merge re-mints the item with.
 const CurrentSchemaVersion = 3
 
 // Open opens (creating if needed) the staging store under a shmem root.
@@ -185,18 +191,19 @@ func Open(root string) (*DB, error) {
 		}
 	}
 
-	// v3: ship_ids and form, added on a store from before them.
-	var hasShip int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'ship_ids'`).Scan(&hasShip); err != nil {
-		d.Close()
-		return nil, fmt.Errorf("read staging columns: %w", err)
-	}
-	if hasShip == 0 {
-		for _, col := range []string{"ship_ids", "form"} {
-			if _, err := d.Exec(`ALTER TABLE items ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
-				d.Close()
-				return nil, fmt.Errorf("migrate staging %s: %w", col, err)
-			}
+	// v3: the columns added since v2, each added where it's missing.
+	for _, col := range []string{"ship_ids", "form", "hide"} {
+		var has int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = ?`, col).Scan(&has); err != nil {
+			d.Close()
+			return nil, fmt.Errorf("read staging columns: %w", err)
+		}
+		if has > 0 {
+			continue
+		}
+		if _, err := d.Exec(`ALTER TABLE items ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			d.Close()
+			return nil, fmt.Errorf("migrate staging %s: %w", col, err)
 		}
 	}
 
@@ -231,7 +238,8 @@ CREATE TABLE IF NOT EXISTS items (
 	target     TEXT NOT NULL DEFAULT '', -- pre-aimed target project from the matched rule
 	placed_id  TEXT NOT NULL DEFAULT '', -- the fact a share placed (see Item.PlacedID)
 	ship_ids   TEXT NOT NULL DEFAULT '', -- JSON array: what a redacted or narrated nomination ships (see Item.ShipIDs)
-	form       TEXT NOT NULL DEFAULT ''  -- how a nomination with ship_ids ships (see Item.Form)
+	form       TEXT NOT NULL DEFAULT '', -- how a nomination with ship_ids ships (see Item.Form)
+	hide       TEXT NOT NULL DEFAULT ''  -- JSON array: what a minted nomination leaves out (see Item.Hide)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
@@ -288,10 +296,10 @@ func (d *DB) Add(it Item) (bool, error) {
 	}
 	created := it.Created.UTC().Format(time.RFC3339Nano)
 	_, err = d.db.Exec(
-		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.ID, created, created, it.Title, it.Summary, it.Rule,
-		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, idList(it.ShipIDs), it.Form,
+		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, idList(it.ShipIDs), it.Form, jsonList(it.Hide),
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -304,7 +312,7 @@ func (d *DB) Add(it Item) (bool, error) {
 
 // List returns items, newest first. status "" = all.
 func (d *DB) List(status string) ([]Item, error) {
-	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form FROM items`
+	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide FROM items`
 	var args []any
 	if status != "" {
 		q += ` WHERE status = ?`
@@ -319,8 +327,8 @@ func (d *DB) List(status string) ([]Item, error) {
 	var out []Item
 	for rows.Next() {
 		var it Item
-		var created, modified, src, ship string
-		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID, &ship, &it.Form); err != nil {
+		var created, modified, src, ship, hide string
+		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID, &ship, &it.Form, &hide); err != nil {
 			return nil, err
 		}
 		it.Created, _ = time.Parse(time.RFC3339Nano, created)
@@ -332,6 +340,9 @@ func (d *DB) List(status string) ([]Item, error) {
 		}
 		if ship != "" {
 			json.Unmarshal([]byte(ship), &it.ShipIDs)
+		}
+		if hide != "" {
+			json.Unmarshal([]byte(hide), &it.Hide)
 		}
 		out = append(out, it)
 	}
@@ -378,27 +389,36 @@ func (d *DB) UpdateSpan(id string, sourceIDs []string) error {
 }
 
 // UpdateSpanDistilled atomically replaces an item's source set, what it
-// ships (its distilled fact id, or its redacted span's ship ids), and
-// its title in one write. A merge that both widens the span and
+// ships (its distilled fact id, or its redacted or narrated span's ship
+// ids and form), what it leaves out, and its title in one write, from
+// it (found by it.ID). A merge that both widens the span and
 // re-distills must not persist the two independently: committing a wider
 // source_ids while memory_id still points at the narrower distillation
 // would make status report the full fact count as distilled while
 // sharing ships the stale fact, silently dropping the merged facts.
-func (d *DB) UpdateSpanDistilled(id string, sourceIDs []string, distilledID string, shipIDs []string, form, title string) error {
-	src, err := json.Marshal(sourceIDs)
+func (d *DB) UpdateSpanDistilled(it Item) error {
+	src, err := json.Marshal(it.SourceIDs)
 	if err != nil {
 		return err
 	}
-	res, err := d.db.Exec(`UPDATE items SET source_ids = ?, span_hash = ?, memory_id = ?, ship_ids = ?, form = ?, title = ?, modified = ? WHERE id = ?`,
-		string(src), spanHash(sourceIDs), distilledID, idList(shipIDs), form, title, nowStamp(), id)
+	res, err := d.db.Exec(`UPDATE items SET source_ids = ?, span_hash = ?, memory_id = ?, ship_ids = ?, form = ?, hide = ?, title = ?, modified = ? WHERE id = ?`,
+		string(src), spanHash(it.SourceIDs), it.DistilledID, idList(it.ShipIDs), it.Form, jsonList(it.Hide), it.Title, nowStamp(), it.ID)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("nomination %s not found", id)
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("nomination %s not found", it.ID)
 	}
 	return nil
+}
+
+// jsonList is a list as the JSON array a column holds; "" for none.
+func jsonList[T any](list []T) string {
+	if len(list) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(list)
+	return string(b)
 }
 
 // idList is ids as the JSON array the ship_ids column holds; "" for none.

@@ -302,7 +302,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 		// Fresh moment.
 		it := Item{ID: NewID(), Title: nom.Title, Summary: nom.Summary, Rule: nom.Rule,
-			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote}
+			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote, Hide: nom.Redact}
 
 		// A moment nominated for several targets: this target gets the
 		// parts its rule covers.
@@ -368,7 +368,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 				// Point the item at the redraft before dropping the
 				// rejected draft; if that fails, drop the redraft and
 				// keep what the item points at.
-				if err := ib.UpdateSpanDistilled(it.ID, it.SourceIDs, checked.DistilledID, checked.ShipIDs, checked.Form, checked.Title); err == nil {
+				if err := ib.UpdateSpanDistilled(checked); err == nil {
 					it = checked
 					pending[len(pending)-1] = it
 					if len(rejected) > 0 {
@@ -520,10 +520,11 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 }
 
 // mergeIntoPending folds a nomination into an overlapping pending one
-// for the same target: span union; when either side ships a minted
-// fact, mint one again over the union — redacted when the parts that
-// can't go allow it, else narrated, so a span that needed hiding never
-// ships raw because it merged into one that didn't. Only still-staged items merge —
+// for the same target: span union; when either side is redacted or
+// narrated, mint again over the union in the stricter of the two forms
+// (see mergedForm), leaving out what both hide lists name, so a span
+// that needed hiding never ships raw or less hidden because it merged
+// into one that didn't. Only still-staged items merge —
 // widening one a rule already auto-shared would claim facts that were
 // never shared — and an unaimed side matches any target, so only a
 // moment matching rules aimed at two targets stays two nominations. Returns the updated info (nil when nothing overlapped) and
@@ -554,57 +555,54 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// would report the full count but still ship the stale, narrower
 		// fact. Mint first; commit the span and the new minted id
 		// atomically only on success.
-		newDistilledID, newShip, newForm, newTitle := it.DistilledID, it.ShipIDs, it.Form, it.Title
-		if mintedItem || nom.Form != FormRaw || spanChars(pub, dbPath, merged) > maxRawChars {
+		next := *it
+		next.SourceIDs = merged
+		next.Hide = unionIDs(it.Hide, nom.Redact)
+		if form := mergedForm(*it, nom.Form, spanChars(pub, dbPath, merged)); form != FormRaw {
 			mintTarget := it.Target
 			if mintTarget == "" {
 				mintTarget = cfg.DefaultTarget()
 			}
-			// The pending item's form and hide list aren't stored, so a
-			// minted one (narrated, or a redacted span) is narrated
-			// again: the strictest form, which keeps whatever made it
-			// minted out. A raw item takes the new nomination's form, or
-			// is trimmed when the union is over the raw cap.
-			form := nom.Form
-			switch {
-			case mintedItem:
-				form = FormNarrate
-			case form == FormRaw:
-				form = FormRedact
-			}
+			// The union ships in the stricter of the two forms, leaving
+			// out what either side had to.
 			named := nom
-			named.Title = it.Title
+			named.Title, named.Redact = it.Title, next.Hide
 			m, derr := mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, form)
 			if derr != nil {
 				// Leave the item untouched and skip; a later scan retries.
 				return nil, derr
 			}
-			newDistilledID, newShip, newForm, newTitle = "", m.ShipIDs, m.Form, m.Title
+			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
 		}
 
-		stale := standIns(*it)
-		if err := ib.UpdateSpanDistilled(it.ID, merged, newDistilledID, newShip, newForm, newTitle); err != nil {
+		if err := ib.UpdateSpanDistilled(next); err != nil {
 			return nil, err
 		}
 		// What the item shipped before is replaced: drop its old
 		// stand-ins (a fact the new span ships as itself is never one).
-		keep := toSet(newShip)
-		var gone []string
-		for _, id := range stale {
-			if !keep[id] {
-				gone = append(gone, id)
-			}
-		}
-		if len(gone) > 0 {
+		if gone := without(standIns(*it), next.ShipIDs); len(gone) > 0 {
 			_, _ = pub.Delete(gone)
 		}
-		it.SourceIDs = merged // keep the caller's snapshot current
-		it.DistilledID = newDistilledID
-		it.ShipIDs, it.Form = newShip, newForm
-		it.Title = newTitle
+		*it = next // keep the caller's snapshot current
 		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Target: it.Target}, nil
 	}
 	return nil, nil
+}
+
+// mergedForm is the form a pending item it ships in once a nomination
+// of form merges into it, for a union of chars characters: the stricter
+// of the two (raw, then redact, then narrate), so neither side ships in
+// a form that keeps more than it allowed. An older nomination's one
+// distilled fact counts as narrated. A raw union over the raw cap is
+// trimmed by a redaction.
+func mergedForm(it Item, form string, chars int) string {
+	switch {
+	case it.DistilledID != "" || it.Form == FormNarrate || form == FormNarrate:
+		return FormNarrate
+	case it.Form == FormRedact || form == FormRedact || chars > maxRawChars:
+		return FormRedact
+	}
+	return FormRaw
 }
 
 // minted is what mintShareable made for a nomination to ship: a
@@ -654,7 +652,7 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 		}
 	}
 
-	title, lines, err := distill.DistillLines(l, facts, nom.Summary, omissions)
+	title, lines, err := distill.DistillLines(l, facts, nom.Summary, append(omissions, nom.Redact...))
 	if err != nil {
 		return minted{}, err
 	}

@@ -98,7 +98,10 @@ target) means "anything that rule covers"; the drafter is given that
 rule's criteria, so the omission is concrete.
 
 Deduplication is built in: a span you discarded never re-nominates;
-overlapping nominations merge; already-shared content is skipped.
+overlapping nominations for the same target merge, and a merged
+nomination ships in the stricter of the two forms (raw, then redacted,
+then narrated), leaving out what either had to; already-shared content
+is skipped.
 
 ## The file
 

@@ -567,22 +567,82 @@ func TestScanContainedRedactMintsRawPending(t *testing.T) {
 	}
 }
 
-// A minted pending item widened by a raw nomination is narrated again,
-// never re-minted as a near-verbatim redaction.
-func TestScanMergeIntoMintedPendingNarrates(t *testing.T) {
+// A redacted pending item widened by a raw nomination is redacted
+// again over the union, with its own hide list: never narrated, and
+// never shipped with what it hid.
+func TestScanMergeIntoRedactedPendingRedactsTheUnion(t *testing.T) {
 	root, dbPath := scanEnv(t)
-	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.", "Invoice sent.")
-	writeRules(t, root, clientRules)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.", "Invoice sent to Acme Corp.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n")
 
 	if _, err := Scan(root, dbPath, newFormLLM(redactNom, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	l := newFormLLM(`[{"title": "Invoice", "summary": "s", "rule": "wins", "fact_indices": [1, 2], "form": "raw"}]`, hideAcme)
+	l := newPartLLM("", hideAcme)
+	l.nomination = `[{"title": "Invoice", "summary": "s", "rule": "wins", "fact_indices": [1, 2], "form": "raw"}]`
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "narrate" {
-		t.Errorf("calls = %q, want one narration over the union", got)
+	if got := l.called(); len(got) != 1 || got[0] != "redact" {
+		t.Errorf("calls = %q, want one redaction over the union", got)
+	}
+	if p := (*l.prompts)[1]; !strings.Contains(p, "- the client's name\n") {
+		t.Errorf("the merge's redaction lacks the item's hide list:\n%s", p)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Form != FormRedact || pending[0].Title != "Pilot closed" || len(pending[0].SourceIDs) != 3 {
+		t.Fatalf("want one redacted item over the union: %+v", pending)
+	}
+	if got := strings.Join(shipped(t, dbPath, pending[0]), "|"); got != "Closed the pilot with [client] today.|Next step: send the invoice.|Invoice sent to [client]." {
+		t.Errorf("merged redaction = %q", got)
+	}
+	if !slices.Equal(pending[0].Hide, []string{"the client's name"}) {
+		t.Errorf("hide = %q, want the item's own", pending[0].Hide)
+	}
+	// The first redaction's stand-in is replaced, not left behind.
+	if stands := standInsIn(t, dbPath); len(stands) != 2 {
+		t.Errorf("stand-ins = %q, want the two the item ships", stands)
+	}
+}
+
+// A narrated pending item stays narrated when a merge widens it, and a
+// redacted one widened by a narrate nomination is narrated: the union
+// takes the stricter form, leaving out what either side's hide list
+// names.
+func TestScanMergeTakesTheStricterForm(t *testing.T) {
+	narrateNom := `[{"title": "Pilot closed", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "narrate", "redact": ["the buyer's name"]}]`
+	for _, tc := range []struct{ name, first, second string }{
+		{"narrated item", narrateNom, `[{"title": "Invoice", "summary": "s", "rule": "wins", "fact_indices": [1, 2], "form": "redact", "redact": ["the client's name"]}]`},
+		{"narrate nomination", strings.Replace(redactNom, "the client's name", "the buyer's name", 1), `[{"title": "Invoice", "summary": "s", "rule": "wins", "fact_indices": [1, 2], "form": "narrate", "redact": ["the client's name"]}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dbPath := scanEnv(t)
+			seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.", "Invoice sent.")
+			writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n")
+
+			if _, err := Scan(root, dbPath, newFormLLM(tc.first, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+				t.Fatal(err)
+			}
+			l := newPartLLM("", hideAcme)
+			l.nomination = tc.second
+			if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+				t.Fatal(err)
+			}
+			if got := l.called(); len(got) != 1 || got[0] != "narrate" {
+				t.Errorf("calls = %q, want one narration over the union", got)
+			}
+			if p := narrationPrompt(l); !strings.Contains(p, "the buyer's name") || !strings.Contains(p, "the client's name") {
+				t.Errorf("the narration isn't told both hide lists:\n%s", p)
+			}
+			ib, _ := Open(root)
+			pending, _ := ib.List(StatusStaged)
+			ib.Close()
+			if len(pending) != 1 || pending[0].Form != FormNarrate || len(pending[0].SourceIDs) != 3 {
+				t.Fatalf("want one narrated item over the union: %+v", pending)
+			}
+		})
 	}
 }
 
