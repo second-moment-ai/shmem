@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -370,6 +371,13 @@ func TestLogin_DeniedShowsAccessNote(t *testing.T) {
 	if !strings.Contains(msg, "didn't let you in") || !strings.Contains(msg, "Request access: https://example.com/access") ||
 		!strings.Contains(msg, "Nothing changed") || strings.Contains(msg, "access_denied") {
 		t.Errorf("err = %q", msg)
+	}
+	// It's a sentence for the user, so it prints without "Error:".
+	if got := errorText(err); got != msg {
+		t.Errorf("printed as %q", got)
+	}
+	if got := errorText(errors.New("boom")); got != "Error: boom" {
+		t.Errorf("other errors print as %q", got)
 	}
 }
 

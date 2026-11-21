@@ -252,7 +252,7 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 	g, err := a.Wait(ctx)
 	var denied *login.DeniedError
 	if errors.As(err, &denied) {
-		return nil, errors.New(loginflow.DeniedText(plan, denied))
+		return nil, &plainError{loginflow.DeniedText(plan, denied)}
 	}
 	return g, err
 }
