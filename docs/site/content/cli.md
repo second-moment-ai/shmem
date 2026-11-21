@@ -158,11 +158,26 @@ shmem ask "What auth approach did we choose?"
 Needs an LLM (see `shmem install`). With none configured locally, `ask` answers through the default remote's QA when one is configured (honoring `--project` and `--meta`; `--mine`, `--shared` and `--private` need a local LLM), and otherwise fails with a note on how to add one.
 
 ```
-[temporal | 8 facts | 0.6s]
+On February 12 you chose JWT over sessions, because the API needed to be
+stateless [1].
 
-On February 12, you chose JWT over sessions because the API
-needed to be stateless.
+Sources
+  [1] Auth decision: JWT over sessions, API must stay stateless
+      Feb 12 14:10 · api · github.com/acme/api
+      8f2c1a3b…
 ```
+
+### Sources
+
+The answer cites the facts it relies on with inline markers like `[1]` or `[2][3]`, numbered in order of first appearance, and the Sources block after it lists each one:
+
+- a short title: the fact's `title` metadata, else its first line, truncated;
+- when it was written, its project, and the repository it was captured in — or `from <name>` for a teammate's fact (one that reached you through a shared space, or, on a server, any fact another account owns);
+- its permalink on the dashboard when `shmem dashboard` is running for this store (`http://127.0.0.1:8706/#/fact/<id>`), otherwise the first characters of its fact id.
+
+Parts a fact doesn't have are left out. No Sources block is printed when the answer cites nothing, as when it comes from general knowledge. `--json` prints the answer, question type, fact count and a `citations` array (`n`, `fact_id`, `title`, `created`, `project`, `repo`, `from`, `url`) instead; through a remote that predates reporting it, `facts_consulted` is left out. An answer from a remote server's QA reads the server's structured result, so it prints the same way; a server too old to return one has its text printed as it came.
+
+The dashboard's Ask page (`shmem dashboard`) shows the same answer with each marker as a link and a Sources list under it; clicking either opens the fact in full — content, time, source, project, author, and all of its metadata. Every fact has a permalink, `#/fact/<id>` on the dashboard's address, which opens it on its own page and survives a reload or a new tab; the markers and sources link to it, and `--json` and the dashboard's `/api/ask` give it as each citation's `url`. Answers from a remote server's QA carry no permalinks: the hosted server has no fact pages.
 
 ### Default scope
 
@@ -184,7 +199,8 @@ Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=AL
 | `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
 | `--mine` | Restrict to facts the calling user authored (uses `SHMEM_CALLER_USER`) | `false` |
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
-| `--meta KEY=VALUE` | Only consider facts whose metadata matches (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
+| `--meta KEY=VALUE` | Only consider facts whose metadata matches, e.g. `stamp_repo=github.com/acme/billing` (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
+| `--json` | Print the answer and its citations as JSON | `false` |
 
 Requires an LLM provider for answer synthesis. Set `SHMEM_PROVIDER` (covers both roles), or `SHMEM_QA_PROVIDER` for synthesis alone.
 
@@ -212,7 +228,7 @@ shmem query --ids secret | shmem delete --stdin
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
 | `--since` | Only include facts after this time (RFC3339 or relative: `1h`, `30m`, `7d`, `2w`) | — |
 | `--before` | Only include facts before this time | — |
-| `--meta KEY=VALUE` | Only include facts whose metadata matches (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
+| `--meta KEY=VALUE` | Only include facts whose metadata matches, e.g. `stamp_branch=main` (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
 | `--full` | Show full fact content | Truncated |
 | `--ids` | Output only fact IDs, one per line | `false` |
 
@@ -233,7 +249,7 @@ shmem add -s llm "Suggested using connection pooling for the DB layer"
 | `-t, --tree` | Path to MemoryDB directory | Active project |
 | `-s, --source` | Source type (`user`, `llm`, `tool`) | `user` |
 
-Caller identity is stamped from `SHMEM_CALLER_USER` and an agent label: `SHMEM_CALLER_AGENT` if set, otherwise the agent running the command (`claude-code` under Claude Code, `codex-cli` under Codex), otherwise `cli`.
+Caller identity is stamped from `SHMEM_CALLER_USER` and an agent label: `SHMEM_CALLER_AGENT` if set, otherwise the agent running the command (`claude-code` under Claude Code, `codex-cli` under Codex, `gemini-cli` under Gemini CLI, `pi` under Pi), otherwise `cli`.
 
 ## shmem whoami
 

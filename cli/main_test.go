@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 		os.Args = append([]string{"shmem"}, args...)
+		stubClaudeAppConnectors()
 		Execute("test", "none")
 		os.Exit(0)
 	}
@@ -31,5 +32,17 @@ func TestMain(m *testing.M) {
 	// A developer's own SHMEM_ROOT would change what install writes (a
 	// --root on hooks) and where tests read; tests that need a root set one.
 	os.Unsetenv("SHMEM_ROOT")
+	// Login, logout, install and the prompt hook write Claude Code's
+	// settings (the connector deny rule); keep tests off the
+	// developer's real ones. Tests of that wiring restore these.
+	stubClaudeAppConnectors()
 	os.Exit(m.Run())
+}
+
+// stubClaudeAppConnectors makes the connector wiring a no-op.
+func stubClaudeAppConnectors() {
+	connectorsOnLogin = func() error { return nil }
+	connectorsOnLogout = func() error { return nil }
+	connectorsSync = func() error { return nil }
+	connectorsDaily = func() {}
 }

@@ -48,7 +48,7 @@ func newPushCmd() *cobra.Command {
 the pending-write queue (writes that haven't yet made it to the
 remote, usually because the client was offline). With --all, uploads
 every fact this machine wrote — useful right after running
-` + "`shmem remote add`" + ` on a machine that already has data, or to
+` + "`shmem login`" + ` on a machine that already has data, or to
 recover writes that never reached the queue. Replicas (facts pulled or
 shared in) and other users' facts are left out.
 
@@ -434,5 +434,5 @@ func noRemoteError(remoteName string) error {
 	if remoteName != "" {
 		return fmt.Errorf("remote %q not found — list configured remotes with `shmem remote list`", remoteName)
 	}
-	return fmt.Errorf("no default remote configured — add one with `shmem remote add origin <url> --token <token>`")
+	return errors.New("this machine isn't signed in to a shmem server. To sign in: shmem login")
 }

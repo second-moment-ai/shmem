@@ -87,7 +87,8 @@ func Distill(l llm.LLM, facts []types.Fact, about string, omissions []string) (t
 	return splitTitle(out)
 }
 
-// FormatFactsForDistill renders facts as timestamped attribution lines,
+// FormatFactsForDistill renders facts as timestamped attribution lines
+// (a subagent's report is attributed to the agent, see types.Speaker),
 // clipped to the distillation budget. Callers pass facts in
 // chronological order; when the budget forces a cut, the OLDEST facts
 // are dropped — a session's outcome lives at the end, and a distillation
@@ -103,7 +104,7 @@ func FormatFactsForDistill(facts []types.Fact) string {
 			content = content[:maxFactChars] + " …[clipped]"
 		}
 		lines[i] = fmt.Sprintf("[%s] (%s) %s\n",
-			f.Timestamp.UTC().Format(time.RFC3339), f.Source, content)
+			f.Timestamp.UTC().Format(time.RFC3339), types.Speaker(f), content)
 		total += len(lines[i])
 	}
 	start := 0

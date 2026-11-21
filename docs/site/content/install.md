@@ -12,7 +12,7 @@ With a shell, run one command:
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires every agent it finds on the machine, imports their past sessions, and picks an LLM to answer with. It never prompts and is safe to re-run. Then:
+It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires every agent it finds on the machine, imports their past sessions, and picks an LLM to answer with. It's safe to re-run, and asks only one thing: if you already use shmem in the Claude app, it offers to sign this machine in to the same account (on a terminal; an agent or script, or `shmem install --yes`, gets the suggestion instead). Then:
 
 1. **Relay its output to the user.** It says what was wired, what was imported, and how questions will be answered.
 2. **Verify:** run `shmem ask "what was I working on last week?"` and relay the answer.

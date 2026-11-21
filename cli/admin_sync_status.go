@@ -46,8 +46,8 @@ func runSyncStatus() error {
 	}
 	r, ok := store.DefaultRemote()
 	if !ok {
-		fmt.Println("No default remote configured.")
-		fmt.Println("Add one with: shmem remote add origin <url> --token <token>")
+		fmt.Println("This machine isn't signed in, so there's nothing to sync.")
+		fmt.Println("To sign in: shmem login")
 		return nil
 	}
 

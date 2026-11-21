@@ -25,7 +25,7 @@ from matplotlib.lines import Line2D
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from study_plot_config import (  # noqa: E402
     PRICING, PROVIDER, PROVIDER_COLORS, PROVIDER_LABELS,
-    RESULTS_DIR, get_color, load_result, pareto_frontier,
+    LME_S_DIR, RESULTS_DIR, get_color, load_lme_s, load_result, pareto_frontier,
 )
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -129,7 +129,7 @@ def place_labels(ax, points, fig):
             print("  note: no room to label %s" % p["label"])
 
 
-def render(models, x_key, xlabel, title, filename, logx, xticks):
+def render(models, x_key, xlabel, title, filename, logx, xticks, outdir=RESULTS):
     money = x_key == "cost"
     frontier = pareto_frontier(models, x_key)
     frontier_names = {m["name"] for m in frontier}
@@ -201,7 +201,7 @@ def render(models, x_key, xlabel, title, filename, logx, xticks):
     place_labels(ax, points, fig)
 
     for ext in ("png", "pdf"):
-        plt.savefig(os.path.join(RESULTS, "%s.%s" % (filename, ext)),
+        plt.savefig(os.path.join(outdir, "%s.%s" % (filename, ext)),
                     dpi=150, bbox_inches="tight")
     plt.close(fig)
     print("  wrote %s.png (%d models, %d on frontier)"
@@ -233,6 +233,33 @@ def main():
     render(timed, "p90", "p90 QA latency (s, log scale)",
            "LongMemEval: accuracy vs p90 latency\n" + sub,
            "efficient_frontier_p90", logx=True, xticks=lat_ticks)
+
+    # The long-haystack study, charted on its own: its accuracies include
+    # retrieval, so they don't share a scale with the oracle runs above.
+    s_models = []
+    for r in load_lme_s(SCRIPT_DIR):
+        lat = sorted(v / 1000 for v in r["latencies_ms"])
+        s_models.append({
+            "name": r["name"], "accuracy": r["data"]["overall_accuracy"] * 100,
+            "cost": PRICING[r["name"]],
+            "latency": sum(lat) / len(lat) if lat else None,
+            "p90": lat[min(len(lat) - 1, int(round(0.9 * len(lat))) - 1)] if lat else None,
+            "color": get_color(r["name"]), "provider": PROVIDER[r["name"]],
+            "sampled": r["sampled"], "n": len(lat),
+        })
+    if s_models:
+        s_out = os.path.join(SCRIPT_DIR, LME_S_DIR)
+        s_sub = ("LongMemEval-S · 500 questions · per-type budgets · "
+                 "Claude Sonnet 5 judge · %d models")
+        render(s_models, "cost", "Input cost ($/M tokens)",
+               "Long haystack: accuracy vs cost\n" + s_sub % len(s_models),
+               "lme_s_cost_frontier", logx=True,
+               xticks=[0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0], outdir=s_out)
+        s_timed = [m for m in s_models if m["latency"] is not None]
+        render(s_timed, "latency", "Average QA latency (s, log scale)",
+               "Long haystack: accuracy vs average latency\n" + s_sub % len(s_timed),
+               "lme_s_efficient_frontier", logx=True, xticks=[2, 3, 5, 10, 20],
+               outdir=s_out)
 
     sampled = [m["name"] for m in models if m["sampled"]]
     if sampled:

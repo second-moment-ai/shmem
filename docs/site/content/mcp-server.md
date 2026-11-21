@@ -38,17 +38,29 @@ Use when the user asks about past work, decisions, or conversations. Retrieves r
 
 The pipeline classifies the question type, extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs a type-specific prompt, and returns a clean answer.
 
+The answer cites the facts it relies on with inline markers like `[1]`, and the text result ends with a Sources list giving each cited fact's title, date, project, repository (or the teammate it came from) and full fact id, so an agent can preview one with `share_show` (client code can fetch it with `get_facts`). The structured result carries the same as `{"answer", "citations": [{"n", "fact_id", "title", "created", "project", "repo", "from"}]}`. No Sources list is added when nothing is cited.
+
 With no LLM configured on a local server, `ask_memory` answers through the default remote's QA when one is configured, and otherwise returns an error with setup instructions — never unsynthesized facts.
 
 ## Metadata filters
 
-Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
+Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. Only keys named under `shared.` (such as `shared.branch`) go with a fact shared to another account; the rest stay with the writer (see [Sharing](../sharing/)). `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
 
 - Each key's value is one string, or a list of strings of which any may match. On the command line, repeat `--meta` with the same key for "any of".
 - Different keys must all match. A fact that lacks a key does not match it.
 - Keys you leave out don't constrain anything, so `{"branch": "dev"}` reads every thread on that branch.
 
-The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow.
+[Provenance stamps](../how-it-works/#provenance-stamps) work as filter keys, which narrows a read to where facts were captured:
+
+```bash
+shmem ask "why did we cap retries?" --meta stamp_repo=github.com/acme/billing
+shmem query "migration" --meta stamp_branch=fix/retries
+shmem query "flaky test" --meta stamp_cloud=claude-code-cloud
+```
+
+The MCP equivalent is `{"stamp_repo": "github.com/acme/billing"}` in the `metadata` argument of `recall_memory`, `ask_memory` or `list_facts_since`. Stamps are private to their owner, so these filters match your own facts only: facts you received from a teammate carry no stamps, and in another user's project a filter on a `stamp_*` key matches nothing.
+
+The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow. In another account's project a filter can only use keys readers there can see (see [Sharing](../sharing/)); a filter on any other key matches nothing, so it can't reveal values kept private.
 
 Auto-broaden also applies: a question that returns zero facts under the auto-default project triggers a second pipeline run against all projects, with the broaden note prepended to the answer.
 
@@ -78,8 +90,9 @@ Facts are atomic: store one self-contained statement per call, with the names an
 | `content` | string | yes | One atomic fact — a single self-contained statement (max 1MB) |
 | `source` | string | no | Origin: "user", "llm", or "tool" (default: "user") |
 | `project` | string | no | Project name or cross-user reference |
+| `app_project` | string | no | The Claude app project the conversation belongs to, when the agent is working inside one; recorded as `stamp_app_project` |
 
-Caller identity is stamped automatically from the auth token (HTTP) or environment variables (stdio). Content is filtered through `.shmemignore` rules before storage.
+Caller identity is stamped automatically from the auth token (HTTP) or environment variables (stdio), along with the [provenance stamps](../how-it-works/#provenance-stamps) the server can vouch for. Content is filtered through `.shmemignore` rules before storage.
 
 ## delete_memory
 

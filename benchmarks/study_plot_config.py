@@ -46,6 +46,41 @@ RESULTS_DIR = RESULT_SETS[-1][0]
 LATENCY_SAMPLE_DIRS = ["results/study_2026_09_latency", "results/study_2026_11_latency"]
 
 
+# The long-haystack study (longmemeval_s_cleaned, ~490 turns per question),
+# reported in its own section of the page: retrieval is part of what it
+# measures, so its numbers don't share a scale with the oracle leaderboard's.
+# Same judge; per-question-type retrieval budgets (SHMEM_BENCH_TYPE_BUDGETS=1),
+# POTION embeddings fused by rank with the keyword index. Anthropic models ran
+# through the Batch API, so their latency comes from a synchronous re-run over
+# the same 101-question sample the oracle latency runs use.
+LME_S_DIR = "results/lme_s_2026_11"
+LME_S_LATENCY_DIR = "results/lme_s_2026_11_latency"
+
+
+def load_lme_s(script_dir):
+    """Return [{"name", "data", "latencies_ms", "sampled"}] for every complete
+    (n=500) run in LME_S_DIR."""
+    out = []
+    d = os.path.join(script_dir, LME_S_DIR)
+    for fn in sorted(os.listdir(d)):
+        if not fn.endswith(".json") or fn == "comparison.json":
+            continue
+        name = fn[:-len(".json")]
+        data = json.load(open(os.path.join(d, fn)))
+        answered = [q for q in data.get("per_question", []) if q.get("question_id")]
+        if len(answered) < 500:
+            continue
+        lat = [q["qa_latency_ms"] for q in answered if q.get("qa_latency_ms")]
+        sampled = False
+        sp = os.path.join(script_dir, LME_S_LATENCY_DIR, fn)
+        if not lat and os.path.exists(sp):
+            lat = [q["qa_latency_ms"] for q in json.load(open(sp))["per_question"]
+                   if q.get("qa_latency_ms")]
+            sampled = bool(lat)
+        out.append({"name": name, "data": data, "latencies_ms": lat, "sampled": sampled})
+    return out
+
+
 def load_result(script_dir, name):
     """Return {"data", "latencies_ms", "sampled"} for a model's newest complete
     run, or None when no set has one."""
@@ -99,6 +134,9 @@ PRICING = {
     # OpenAI — developers.openai.com/api/docs/pricing
     "gpt-6-astra":        10.00,
     "gpt-5.6-sol":         4.00,
+    # Added 2026-11-19, for the long-haystack study.
+    "gpt-6.2-astra":       8.00,
+    "gpt-6.2-sol":         2.00,
     # Added 2026-11-09. gpt-6.1-terra and gpt-6-luna from the rate card that
     # day; gpt-5.6-terra and gpt-5.6-luna no longer appear on it, so theirs are
     # the 2026-08 rates shmem's defaults were chosen on.
@@ -146,6 +184,7 @@ PROVIDER = {
     "claude-sonnet-5-5": "anthropic", "claude-haiku-5-5": "anthropic",
     "claude-fable-5-2": "anthropic",
     "gpt-6-astra": "openai", "gpt-5.6-sol": "openai",
+    "gpt-6.2-astra": "openai", "gpt-6.2-sol": "openai",
     "gpt-6.1-terra": "openai", "gpt-5.6-terra": "openai",
     "gpt-6-luna": "openai", "gpt-5.6-luna": "openai",
     "gemini-3.8-flash": "google", "gemini-3.1-pro": "google",

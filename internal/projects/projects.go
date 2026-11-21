@@ -410,15 +410,8 @@ func resolveGlobalProjectName() string {
 // The marker file wins over global config so per-directory routing
 // stays predictable for users with global "default project" set.
 func GetCurrentProject() string {
-	if cwd, err := os.Getwd(); err == nil {
-		if name, ok := findProjectFromDir(cwd); ok {
-			return name
-		}
-	}
-	if name := resolveGlobalProjectName(); name != "" {
-		return name
-	}
-	return DefaultProject
+	name, _ := ResolveProjectWithSource("")
+	return name
 }
 
 // GetCurrentProjectFromCwd resolves the project from an explicit cwd
@@ -428,16 +421,40 @@ func GetCurrentProject() string {
 // (deprecated) → DefaultProject. If cwd is empty the function behaves
 // like GetCurrentProject.
 func GetCurrentProjectFromCwd(cwd string) string {
+	name, _ := ResolveProjectWithSource(cwd)
+	return name
+}
+
+// ProjectSource says which step of project resolution chose a project.
+type ProjectSource string
+
+const (
+	// SourceMarker: a .shmem/project marker found walking up from cwd.
+	SourceMarker ProjectSource = "marker"
+	// SourceEnv: SHMEM_DEFAULT_PROJECT, or the deprecated SHMEM_PROJECT.
+	SourceEnv ProjectSource = "env"
+	// SourceFallback: nothing chose one, so DefaultProject.
+	SourceFallback ProjectSource = "fallback"
+)
+
+// ResolveProjectWithSource resolves the project for cwd exactly as
+// GetCurrentProjectFromCwd does (an empty cwd means the process's working
+// directory) and also reports which step chose it.
+func ResolveProjectWithSource(cwd string) (string, ProjectSource) {
 	if cwd == "" {
-		return GetCurrentProject()
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
 	}
-	if name, ok := findProjectFromDir(cwd); ok {
-		return name
+	if cwd != "" {
+		if name, ok := findProjectFromDir(cwd); ok {
+			return name, SourceMarker
+		}
 	}
 	if name := resolveGlobalProjectName(); name != "" {
-		return name
+		return name, SourceEnv
 	}
-	return DefaultProject
+	return DefaultProject, SourceFallback
 }
 
 // findProjectFromDir walks up from dir looking for a .shmem/project file,

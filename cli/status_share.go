@@ -257,7 +257,7 @@ func newShareScanCmd() *cobra.Command {
 func printScanResult(res staging.ScanResult) {
 	if res.Empty() {
 		fmt.Printf("Scanned %d facts: nothing new to share.\n", res.Evaluated)
-		printScanWarnings(res)
+		printScanNotes(res)
 		return
 	}
 	fmt.Printf("Scanned %d facts:\n", res.Evaluated)
@@ -281,13 +281,16 @@ func printScanResult(res staging.ScanResult) {
 	for _, id := range res.Blocked {
 		fmt.Printf("  held:       %s  (not auto-shared; the note says why — see: shmem share)\n", id)
 	}
-	printScanWarnings(res)
+	printScanNotes(res)
 	if len(res.Nominations)+len(res.Updated) > 0 {
 		fmt.Println("Review with: shmem share")
 	}
 }
 
-func printScanWarnings(res staging.ScanResult) {
+func printScanNotes(res staging.ScanResult) {
+	if res.More {
+		fmt.Println("More facts are waiting past this scan; the next one takes them up.")
+	}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(os.Stderr, "  warning:    %s\n", w)
 	}

@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -403,12 +404,54 @@ func TestFactCountsByProject(t *testing.T) {
 		})
 	}
 
+	// Share events are bookkeeping, not facts: one in a project and one
+	// in none count toward neither, and a project holding only share
+	// events stays listed with 0.
+	for _, p := range []string{"alpha", "", "emptied"} {
+		s.Add(types.Fact{
+			ID:        types.NewFactID(),
+			Content:   "[share-event] share 1 fact(s) by alice",
+			Source:    types.SourceTool,
+			Timestamp: time.Now(),
+			Project:   p,
+			Metadata:  map[string]string{"kind": "share-event", "event": "share"},
+		})
+	}
+	s.Add(types.Fact{ID: types.NewFactID(), Content: "in no project", Source: types.SourceUser, Timestamp: time.Now()})
+
 	counts, err := s.FactCountsByProject()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counts["alpha"] != 2 || counts["beta"] != 3 || counts["gamma"] != 1 {
+	if counts["alpha"] != 2 || counts["beta"] != 3 || counts["gamma"] != 1 || counts[""] != 1 || len(counts) != 5 {
 		t.Errorf("unexpected counts: %v", counts)
+	}
+	if n, ok := counts["emptied"]; !ok || n != 0 {
+		t.Errorf("a project of only share events should be listed with 0: %v", counts)
+	}
+}
+
+// Share events are found through their partial index, so the counts that
+// leave them out never read fact rows.
+func TestShareEventQueriesUseTheirIndex(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	defer s.Close()
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT source, COUNT(*) FROM facts WHERE ` + isShareEvent + ` GROUP BY source`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if !strings.Contains(plan, "idx_facts_share_events") {
+		t.Errorf("share events aren't read from their index:\n%s", plan)
 	}
 }
 
@@ -451,4 +494,35 @@ func TestRenameProject(t *testing.T) {
 	// SQL UPDATE x = x WHERE x = x affects all matching rows even if no
 	// content change — that's fine; test just ensures no error.
 	_ = rows
+}
+
+// The overview queries count memories, not share bookkeeping.
+func TestOverviewQueriesSkipShareEvents(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	defer s.Close()
+	now := time.Now()
+	s.Add(types.Fact{ID: types.NewFactID(), Content: "a memory", Source: types.SourceUser, Timestamp: now.Add(-time.Minute), Project: "team"})
+	for _, ev := range []string{"share", "unshare", "delete"} {
+		s.Add(types.Fact{ID: types.NewFactID(), Content: "[share-event] " + ev, Source: types.SourceTool, Timestamp: now,
+			Project: "team", Metadata: map[string]string{"kind": "share-event", "event": ev}})
+	}
+	for _, project := range []string{"", "team"} {
+		stats, err := s.Stats(project)
+		if err != nil || stats[types.SourceUser] != 1 || stats[types.SourceTool] != 0 {
+			t.Errorf("Stats(%q) = %v %v", project, stats, err)
+		}
+		days, err := s.FactsByDay(7, project)
+		total := 0
+		for _, d := range days {
+			total += d.Count
+		}
+		if err != nil || total != 1 {
+			t.Errorf("FactsByDay(%q) total = %d %v", project, total, err)
+		}
+		recent, err := s.RecentFacts(10, project)
+		if err != nil || len(recent) != 1 || recent[0].Content != "a memory" {
+			t.Errorf("RecentFacts(%q) = %+v %v", project, recent, err)
+		}
+	}
 }

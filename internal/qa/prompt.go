@@ -77,6 +77,24 @@ const conciseClause = "Reply with ONLY the answer — no explanation, no preambl
 // preambles for benchmark scoring. Chat callers pass false to preserve
 // the verbose, human-readable answers added in April 2026.
 func BuildPrompt(question, context string, questionType QuestionType, today string, concise bool) string {
+	return buildPrompt(question, context, questionType, today, concise, false)
+}
+
+// BuildCitedPrompt is BuildPrompt for a context from FormatContextNumbered:
+// it also asks the model to cite the numbered records it relies on with
+// inline markers like [3].
+func BuildCitedPrompt(question, context string, questionType QuestionType, today string, concise bool) string {
+	return buildPrompt(question, context, questionType, today, concise, true)
+}
+
+func buildPrompt(question, context string, questionType QuestionType, today string, concise, cite bool) string {
+	// Every branch states antiRefusalClause once, just before the
+	// context; the citation instruction rides along with it.
+	guidance := antiRefusalClause
+	if cite {
+		guidance += "\n\n" + citationClause + "\n\n" + stampClause
+	}
+
 	dateLine := "\n"
 	if today != "" {
 		dateLine = fmt.Sprintf("\nToday's date is %s.\n", today)
@@ -108,7 +126,7 @@ Context:
 %s
 
 Question: %s
-Answer:`, dateLine, antiRefusalClause, context, question)
+Answer:`, dateLine, guidance, context, question)
 		}
 		// Benchmark path: rubric format for LongMemEval scoring.
 		return fmt.Sprintf(`You are analyzing a user's conversation history to determine their preferences.
@@ -131,7 +149,7 @@ Context:
 Question: %s
 
 Step 1 - Key personal details:
-`, dateLine, antiRefusalClause, context, question)
+`, dateLine, guidance, context, question)
 
 	case QuestionTemporal:
 		return fmt.Sprintf(`Answer the question using the conversation context below.
@@ -146,7 +164,7 @@ Context:
 %s
 
 Question: %s
-Reasoning:`, dateLine, kuLine, antiRefusalClause, context, question)
+Reasoning:`, dateLine, kuLine, guidance, context, question)
 
 	case QuestionAggregative:
 		return fmt.Sprintf(`Answer the question using the conversation context below.
@@ -168,7 +186,7 @@ Context:
 Question: %s
 
 Step 1 - Items from each conversation:
-`, dateLine, antiRefusalClause, context, question)
+`, dateLine, guidance, context, question)
 
 	default:
 		// Default and knowledge-update.
@@ -197,6 +215,6 @@ Context:
 %s
 
 Question: %s
-Answer:`, attributionClause, irrelevanceClause, dateLine, kuLine, conciseLine, antiRefusalClause, context, question)
+Answer:`, attributionClause, irrelevanceClause, dateLine, kuLine, conciseLine, guidance, context, question)
 	}
 }
