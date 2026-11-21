@@ -152,7 +152,7 @@ func TestHookUserMessage_ShortPromptStillGetsContext(t *testing.T) {
 			t.Fatalf("hook user-message: %v", err)
 		}
 	})
-	if !strings.Contains(out, "shmem is signed out of http://127.0.0.1:1") {
+	if !strings.Contains(out, "shmem is signed out of 127.0.0.1:1") {
 		t.Errorf("short prompt got no signed-out reminder; stdout = %q", out)
 	}
 }

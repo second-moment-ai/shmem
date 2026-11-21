@@ -78,3 +78,41 @@ func TestAskMemoryCitationsOverHTTP(t *testing.T) {
 		t.Errorf("text result lacks the Sources list:\n%s", res.Text)
 	}
 }
+
+// Reading another account's project, the model sees its facts with only
+// their audience metadata, as get_facts shows them to the reader; the
+// citations still name whose they are.
+func TestAskMemoryCrossUserFencesMetadata(t *testing.T) {
+	alice, bob, _ := accountClients(t)
+	var prompt string
+	testQALLMHook = func() llm.LLM { return promptLLM{llm.NewMockLLM(), &prompt} }
+	t.Cleanup(func() { testQALLMHook = nil })
+
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
+	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+	call(t, alice, "add_memory", map[string]any{
+		"content": "billing retry cap is 3 after the runner storm",
+		"project": "team",
+		"metadata": map[string]string{"title": "Retry cap", "customer": "acme-secret",
+			"source_file": "/home/user/notes.md", types.StampHost: "alice-laptop"},
+	})
+
+	res, err := bob.Ask(context.Background(), "what is the billing retry cap?", remotedb.AskOptions{Project: "alice/team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "title=Retry cap") {
+		t.Errorf("alice's audience metadata should reach bob's prompt:\n%s", prompt)
+	}
+	for _, leak := range []string{"acme-secret", "/home/user/notes.md", "alice-laptop"} {
+		if strings.Contains(prompt, leak) {
+			t.Errorf("alice's private %q reached bob's prompt:\n%s", leak, prompt)
+		}
+	}
+	if len(res.Citations) == 0 || res.Citations[0].From != "alice" || res.Citations[0].Repo != "" {
+		t.Errorf("citations = %+v, want alice's fact cited from alice", res.Citations)
+	}
+}

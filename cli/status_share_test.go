@@ -99,3 +99,23 @@ func TestPrintShareStatusIncompleteRosterAndEmpty(t *testing.T) {
 		t.Errorf("single-space output should not aim nominations:\n%s", out)
 	}
 }
+
+func TestPrintShareStatusUnreadableSkips(t *testing.T) {
+	now := time.Now()
+	in := sharestatus.Input{
+		Config: staging.RulesConfig{Settings: staging.Settings{DefaultTarget: "team"}},
+		You:    []string{"dan"}, Roster: fixedRoster{}, Now: now,
+	}
+	var buf bytes.Buffer
+	printShareStatus(&buf, sharestatus.Compute(in), now, nil)
+	if strings.Contains(buf.String(), "Skipped") {
+		t.Errorf("no skips, but status mentions them:\n%s", buf.String())
+	}
+
+	in.Unreadable, in.UnreadableAt = 42, now
+	buf.Reset()
+	printShareStatus(&buf, sharestatus.Compute(in), now, nil)
+	if !strings.Contains(buf.String(), "Skipped 42 facts: the scan model's answer for them could not be read") {
+		t.Errorf("status should name the skipped facts:\n%s", buf.String())
+	}
+}

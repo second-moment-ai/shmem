@@ -261,7 +261,7 @@ func TestPushAll_RequiresRemote(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when no remote is configured")
 	}
-	if !strings.Contains(err.Error(), "no default remote configured") {
+	if !strings.Contains(err.Error(), "shmem login") {
 		t.Errorf("error should explain the missing remote: %v", err)
 	}
 }

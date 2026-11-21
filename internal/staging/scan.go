@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -51,6 +52,10 @@ const scanWindow = 400
 // trimmed by a redaction that leaves its noise (tool output, logs, long
 // diffs) out with [omitted], or, failing that, narrated.
 const maxRawChars = 8000
+
+// maxUnreadableRun is how many windows in a row a scan skips for an
+// unreadable answer before it stops skipping (see ScanWith).
+const maxUnreadableRun = 2
 
 type ScanResult struct {
 	Evaluated   int         `json:"evaluated"`
@@ -196,6 +201,23 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	coverage := coverageTitles(pending, activeShares)
 
 	noms, err := Evaluate(l, facts, rules, evaluatorNever(cfg, rules), coverage)
+	if errors.Is(err, ErrUnreadable) {
+		// Every later scan would read this same window and fail the
+		// same way, so nothing after it would ever be nominated: move
+		// past it, and say so where status shows it. Only a few in a
+		// row, though: a model that never answers readably would skip
+		// the whole backlog, so after that the scan fails and the facts
+		// wait for a model that works.
+		run := loadScanState(root).UnreadableRun
+		if run >= maxUnreadableRun {
+			return res, fmt.Errorf("%w; %d windows in a row were skipped, so scans stop here until the scan model answers in the expected format", err, run)
+		}
+		advance()
+		recordUnreadable(root, len(facts), run+1)
+		res.Warnings = append(res.Warnings, fmt.Sprintf(
+			"skipped %d facts: the scan model's answer for them could not be read, even on retry", len(facts)))
+		return res, nil
+	}
 	if err != nil {
 		return res, err
 	}

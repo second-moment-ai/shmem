@@ -2,6 +2,7 @@ package staging
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -140,8 +141,8 @@ func TestEvaluateEmptyAnswer(t *testing.T) {
 }
 
 func TestEvaluateUnparseable(t *testing.T) {
-	if _, err := Evaluate(scriptedLLM{"I decline to answer."}, testFacts(1), nil, nil, nil); err == nil {
-		t.Error("unparseable output must error, not silently nominate nothing")
+	if _, err := Evaluate(scriptedLLM{"I decline to answer."}, testFacts(1), nil, nil, nil); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("unparseable output must be ErrUnreadable, not silently nominate nothing: %v", err)
 	}
 }
 

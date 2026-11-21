@@ -83,14 +83,28 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 	if nb.Len() == 0 {
 		nb.WriteString("(none)\n")
 	}
-	out, err := l.Generate(fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(),
-		material, subject, leakNote, target))
-	if err != nil {
-		return Signals{Reason: "share check failed: " + err.Error()}
+	prompt := fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(),
+		material, subject, leakNote, target)
+	// An unreadable answer is asked for once more; a second miss comes
+	// back unjudged, which holds the nomination for review.
+	for attempt := 0; attempt < 2; attempt++ {
+		out, err := l.Generate(prompt)
+		if err != nil {
+			return Signals{Reason: "share check failed: " + err.Error()}
+		}
+		if sig, ok := parseCheck(out); ok {
+			return sig
+		}
+		prompt += "\nYour previous answer could not be read. Respond with ONLY the JSON object, no prose or code fences.\n"
 	}
+	return Signals{Reason: "share check answer did not parse"}
+}
+
+// parseCheck reads the share check's JSON verdict out of its answer.
+func parseCheck(out string) (Signals, bool) {
 	start, end := strings.Index(out, "{"), strings.LastIndex(out, "}")
 	if start < 0 || end <= start {
-		return Signals{Reason: "share check answer did not parse"}
+		return Signals{}, false
 	}
 	var raw struct {
 		Rule       string   `json:"rule"`
@@ -99,10 +113,10 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 		Reason     string   `json:"reason"`
 	}
 	if json.Unmarshal([]byte(out[start:end+1]), &raw) != nil {
-		return Signals{Reason: "share check answer did not parse"}
+		return Signals{}, false
 	}
 	raw.Confidence = min(max(raw.Confidence, 0), 1)
-	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}
+	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, true
 }
 
 // expandedNever is target's never-rules with each "<rule>-only" rule
