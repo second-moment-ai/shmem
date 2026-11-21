@@ -886,8 +886,8 @@
       const frag = document.createDocumentFragment();
       while ((m = re.exec(text))) {
         const c = byN.get(m[1]);
-        // Markers render as superscripts, which sit flush with the word.
-        frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, '')));
+        // A no-break space keeps the marker on the line of the claim it cites.
+        frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, ' ')));
         if (c) {
           const a = document.createElement('a');
           a.href = factHref(c.fact_id);
@@ -897,7 +897,7 @@
           a.title = c.title || '';
           frag.appendChild(a);
         } else {
-          frag.appendChild(document.createTextNode(` [${m[1]}]`));
+          frag.appendChild(document.createTextNode(`[${m[1]}]`));
         }
         last = re.lastIndex;
         changed = true;
@@ -924,8 +924,8 @@
         <a href="${factHref(c.fact_id)}" class="source-link" data-cite="${c.n}">
           <span class="source-n">${c.n}</span>
           <span class="source-title">${esc(c.title || c.fact_id)}</span>
+          <span class="source-detail">${citationDetail(c)}</span>
         </a>
-        <span class="source-detail">${citationDetail(c)}</span>
       </li>`).join('');
     return `<div class="sources"><div class="sources-label">Sources</div><ol class="source-list">${items}</ol></div>`;
   }
@@ -939,14 +939,15 @@
   async function openFact(c) {
     const panel = $('#fact-detail');
     if (!panel) return;
-    $$('.source-link').forEach(a => a.classList.toggle('active', a.dataset.cite === String(c.n)));
+    // The open fact's Sources row and its markers in the answer.
+    $$('[data-cite]').forEach(a => a.classList.toggle('active', a.dataset.cite === String(c.n)));
     const shown = await showFact(panel, c.fact_id, String(c.n));
     if (!shown) return;
     const close = $('.fact-detail-close', panel);
     close.hidden = false;
     close.addEventListener('click', () => {
       panel.innerHTML = '';
-      $$('.source-link').forEach(a => a.classList.remove('active'));
+      $$('[data-cite]').forEach(a => a.classList.remove('active'));
     });
     panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
