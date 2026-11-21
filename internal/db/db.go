@@ -643,23 +643,41 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	if db.keywordIndex != nil {
 		kwIndex := rx.keywordIndex(db.keywordIndex)
 		userBoost, provenance = keywordUserBoost(kwIndex), keywordProvenance(kwIndex)
+		kwQuery := func(limit int) []types.ScoredFact {
+			if tkq, ok := kwIndex.(tokenKeywordQuerier); ok && rx.filtersTokens() {
+				tokens, dropped := db.experimentTokens(query, storeLen, rx)
+				var kt *KeywordTrace
+				if tr != nil {
+					kt = &KeywordTrace{}
+					tr.Keyword = kt
+				}
+				res := tkq.queryTokens(tokens, limit, window, kt, topK)
+				if kt != nil {
+					kt.DroppedTokens = dropped
+				}
+				return res
+			} else if tq, ok := kwIndex.(tracedKeywordQuerier); ok && tr != nil {
+				tr.Keyword = &KeywordTrace{}
+				return tq.queryTraced(query, limit, window, tr.Keyword, topK)
+			}
+			return kwIndex.Query(query, limit, window)
+		}
+		kwStart := time.Now()
 		var kwResults []types.ScoredFact
-		if tkq, ok := kwIndex.(tokenKeywordQuerier); ok && rx.filtersTokens() {
-			tokens, dropped := db.experimentTokens(query, storeLen, rx)
-			var kt *KeywordTrace
-			if tr != nil {
-				kt = &KeywordTrace{}
-				tr.Keyword = kt
+		if rx.weightsPool(recallOpts.Downweight, fullScan) {
+			pool, depth, err := db.weightedPool(perIndexLimit, kwQuery, userBoost, recallOpts.Downweight)
+			if err != nil {
+				return types.RecallResult{Query: query}, err
 			}
-			kwResults = tkq.queryTokens(tokens, perIndexLimit, window, kt, topK)
-			if kt != nil {
-				kt.DroppedTokens = dropped
+			kwResults = pool
+			if tr != nil && tr.Keyword != nil {
+				tr.Keyword.keepPool(pool, depth)
 			}
-		} else if tq, ok := kwIndex.(tracedKeywordQuerier); ok && tr != nil {
-			tr.Keyword = &KeywordTrace{}
-			kwResults = tq.queryTraced(query, perIndexLimit, window, tr.Keyword, topK)
 		} else {
-			kwResults = kwIndex.Query(query, perIndexLimit, window)
+			kwResults = kwQuery(perIndexLimit)
+		}
+		if tr != nil {
+			tr.KeywordMs = float64(time.Since(kwStart).Microseconds()) / 1000
 		}
 		if len(kwResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(kwResults))
@@ -718,7 +736,19 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	if db.embeddingIndex != nil {
-		embResults := db.embeddingIndex.QueryScoped(query, perIndexLimit, window.Since, window.Before, window.Meta, window.Projects)
+		embQuery := func(limit int) []types.ScoredFact {
+			return db.embeddingIndex.QueryScoped(query, limit, window.Since, window.Before, window.Meta, window.Projects)
+		}
+		var embResults []types.ScoredFact
+		if rx.weightsPool(recallOpts.Downweight, fullScan) {
+			pool, _, err := db.weightedPool(perIndexLimit, embQuery, 1, recallOpts.Downweight)
+			if err != nil {
+				return types.RecallResult{Query: query}, err
+			}
+			embResults = pool
+		} else {
+			embResults = embQuery(perIndexLimit)
+		}
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
 			order := make([]types.FactID, 0, len(embResults))

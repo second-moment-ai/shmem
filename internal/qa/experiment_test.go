@@ -310,6 +310,9 @@ func TestExperimentRecallFields(t *testing.T) {
 	if (&Experiment{NoUserBoost: true}).recall() == nil {
 		t.Fatal("recall() should carry NoUserBoost")
 	}
+	if rx := (&Experiment{WeightedPool: true}).recall(); rx == nil || !rx.WeightedPool {
+		t.Fatal("recall() should carry WeightedPool")
+	}
 	if rx := (&Experiment{UserBoost: 1.25}).recall(); rx == nil || rx.UserBoost != 1.25 {
 		t.Fatal("recall() should carry UserBoost")
 	}

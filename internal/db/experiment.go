@@ -160,6 +160,101 @@ type RecallExperiment struct {
 	// RecencyNow is the time a fact's age is measured from (the question's
 	// time); zero means the time of the recall.
 	RecencyNow time.Time `json:"recency_now,omitempty"`
+
+	// WeightedPool cuts each index's candidate pool by the score the
+	// ranking will use, not by the index's own score. In production the
+	// keyword and embedding indexes each hand over their top N by their
+	// own score, and the caller's Downweight multiplies the fused score
+	// afterwards; a class Downweight demotes can then fill the pool, so
+	// the facts it would rank above are never candidates. Under
+	// WeightedPool each index's pool is its top N by its score times
+	// Downweight's factor (weightedPool), taken from a deeper read of the
+	// index; the pool keeps the index's order and scores, so the factor is
+	// still applied once, after fusion, as before. Only which facts enter
+	// the pool changes. It acts on the capped path when Downweight is set;
+	// a full scan already takes every fact. false is production.
+	WeightedPool bool `json:"weighted_pool,omitempty"`
+}
+
+// weightsPool reports whether Recall cuts index pools by weighted score
+// under x (WeightedPool).
+func (x *RecallExperiment) weightsPool(downweight func(types.Fact) float64, fullScan bool) bool {
+	return x != nil && x.WeightedPool && downweight != nil && !fullScan
+}
+
+// weightedPool returns the n candidates of one index with the highest
+// score times downweight's factor, in the index's order and with the
+// index's scores. query(limit) returns the index's top limit, best first;
+// it is read 4n deep, then four times deeper each round, until the
+// candidates not yet read cannot reach the n-th weighted score or the
+// index has nothing more. maxBoost bounds how far a hit's score can sit
+// above that of a hit read before it (the keyword index's user boost, 1
+// for an index whose scores fall monotonically). Downweight's factors are
+// demotions (at most 1); a factor above 1 voids the bound, and the index
+// is then read to the end. A negative score is divided by the factor, as
+// in weightRankings, so a demotion still lowers it. Ties keep the index's
+// order. depth is how many hits the last read returned.
+func (db *MemoryDB) weightedPool(n int, query func(limit int) []types.ScoredFact, maxBoost float64, downweight func(types.Fact) float64) (pool []types.ScoredFact, depth int, err error) {
+	if maxBoost < 1 {
+		maxBoost = 1
+	}
+	weights := map[types.FactID]float64{}
+	boosts := false
+	for limit := 4 * n; ; limit *= 4 {
+		list := query(limit)
+		var missing []types.FactID
+		for _, sf := range list {
+			if _, ok := weights[sf.FactID]; !ok {
+				missing = append(missing, sf.FactID)
+				weights[sf.FactID] = 1 // a fact the store lacks keeps its score
+			}
+		}
+		if len(missing) > 0 {
+			facts, err := db.Store.GetMany(missing)
+			if err != nil {
+				return nil, len(list), err
+			}
+			for _, f := range facts {
+				w := downweight(f)
+				weights[f.ID] = w
+				if w > 1 {
+					boosts = true
+				}
+			}
+		}
+		exhausted := len(list) < limit
+		if len(list) <= n {
+			return list, len(list), nil
+		}
+		key := make([]float64, len(list))
+		order := make([]int, len(list))
+		for i, sf := range list {
+			w, s := weights[sf.FactID], sf.Score
+			if s >= 0 || w <= 0 {
+				key[i] = s * w
+			} else {
+				key[i] = s / w
+			}
+			order[i] = i
+		}
+		sort.SliceStable(order, func(a, b int) bool { return key[order[a]] > key[order[b]] })
+		nth := key[order[n-1]]
+		// An unread hit scores at most the last read hit's score times
+		// maxBoost, and its factor is at most 1.
+		bound := list[len(list)-1].Score
+		if bound > 0 {
+			bound *= maxBoost
+		}
+		if exhausted || (!boosts && bound < nth) {
+			keep := order[:n]
+			sort.Ints(keep)
+			pool = make([]types.ScoredFact, n)
+			for i, j := range keep {
+				pool[i] = list[j]
+			}
+			return pool, len(list), nil
+		}
+	}
 }
 
 // RecencyLift is the factor RecencyHalfLife multiplies a fact's score by:

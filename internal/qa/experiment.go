@@ -83,7 +83,11 @@ type Experiment struct {
 	// user-written keyword hits like any other, and UserBoost (> 0)
 	// replaces their boost of 2 with its own factor; Fusion "rrf" fuses the
 	// index rankings by reciprocal rank even without an embedding index.
-	CandidateLimit     int     `json:"candidate_limit,omitempty"`
+	CandidateLimit int `json:"candidate_limit,omitempty"`
+	// WeightedPool cuts each index's candidate pool by its score times
+	// the question type's down-weights, not by its score alone
+	// (db.RecallExperiment.WeightedPool). The weights are unchanged.
+	WeightedPool       bool    `json:"weighted_pool,omitempty"`
 	NoRecency          bool    `json:"no_recency,omitempty"`
 	CappedPath         bool    `json:"capped_path,omitempty"`
 	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
@@ -508,7 +512,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
 		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.UserBoostProvenance == "" && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
-		!e.NoTemporalExpansion && !e.NoFloorPad) {
+		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool) {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -527,6 +531,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		FusionWeights:        e.FusionWeights,
 		NoTemporalExpansion:  e.NoTemporalExpansion,
 		NoFloorPad:           e.NoFloorPad,
+		WeightedPool:         e.WeightedPool,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {

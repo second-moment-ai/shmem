@@ -68,6 +68,10 @@ type RecallTrace struct {
 	Keyword   *KeywordTrace `json:"keyword,omitempty"`
 	Recency   *IndexTrace   `json:"recency,omitempty"`
 	Embedding *IndexTrace   `json:"embedding,omitempty"`
+	// KeywordMs is the time the keyword index took, in milliseconds
+	// (RecallExperiment.WeightedPool's deeper reads included). It varies
+	// from run to run, so it is left out of the JSON form.
+	KeywordMs float64 `json:"-"`
 
 	// Combination is the fusion mode used ("max", "sum", "weighted", or
 	// "rrf"); RRFK is the damping constant when it is "rrf".
@@ -132,6 +136,26 @@ type KeywordTrace struct {
 	// Total is the number of hits; Hits holds the first TopK, best first.
 	Total int               `json:"total"`
 	Hits  []KeywordTraceHit `json:"hits,omitempty"`
+	// Depth is how many hits RecallExperiment.WeightedPool read before it
+	// cut the pool (0 when it did not apply); Total and Hits then describe
+	// the pool it kept.
+	Depth int `json:"depth,omitempty"`
+}
+
+// keepPool narrows kt, which recorded the deepest read of a weighted pool,
+// to the hits kept in pool, and records the depth read.
+func (kt *KeywordTrace) keepPool(pool []types.ScoredFact, depth int) {
+	in := make(map[types.FactID]bool, len(pool))
+	for _, sf := range pool {
+		in[sf.FactID] = true
+	}
+	hits := kt.Hits[:0]
+	for _, h := range kt.Hits {
+		if in[h.ID] {
+			hits = append(hits, h)
+		}
+	}
+	kt.Hits, kt.Total, kt.Depth = hits, len(pool), depth
 }
 
 // KeywordTraceHit is one keyword-index hit and how its score was derived.
