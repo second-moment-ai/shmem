@@ -51,6 +51,11 @@ package benchmarks
 //	                     after-recall filter still runs. Records then carry
 //	                     scope_in_index. A broadened (unscoped) retry runs
 //	                     without it.
+//	ASKED_FUSION_WEIGHTS lists or fused: keep the user boost and the
+//	                     down-weighting when the index rankings are fused
+//	                     by rank (qa.Experiment.FusionWeights); it applies
+//	                     to a broadened retry too. Records then carry
+//	                     fusion_weights.
 //	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
 //	                     Recall fuses keyword and embedding rankings (RRF).
 //	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
@@ -230,8 +235,9 @@ type askedOut struct {
 	Error       string  `json:"error,omitempty"`
 
 	// Settings that change retrieval (unset in production runs).
-	ScopeInIndex bool   `json:"scope_in_index,omitempty"`
-	EmbedModel   string `json:"embed_model,omitempty"`
+	ScopeInIndex  bool   `json:"scope_in_index,omitempty"`
+	FusionWeights string `json:"fusion_weights,omitempty"`
+	EmbedModel    string `json:"embed_model,omitempty"`
 }
 
 type askedCandidate struct {
@@ -1151,11 +1157,24 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	o.EmbedModel = os.Getenv("SHMEM_EMBED_MODEL")
 	scopeInIndex := os.Getenv("ASKED_SCOPE_IN_INDEX") == "1"
 	o.ScopeInIndex = scopeInIndex
+	fusionWeights := os.Getenv("ASKED_FUSION_WEIGHTS")
+	switch fusionWeights {
+	case "", db.FusionWeightsLists, db.FusionWeightsFused:
+	default:
+		t.Fatalf("ASKED_FUSION_WEIGHTS=%q: want lists, fused or unset", fusionWeights)
+	}
+	o.FusionWeights = fusionWeights
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
 		tr := &qa.AskTrace{TopK: 1 << 30}
 		var exp *qa.Experiment
 		if scopeInIndex && filter != nil {
 			exp = &qa.Experiment{ScopeInIndex: append([]string{}, scope.Projects...)}
+		}
+		if fusionWeights != "" {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.FusionWeights = fusionWeights
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.

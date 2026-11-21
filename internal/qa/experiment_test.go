@@ -309,4 +309,12 @@ func TestExperimentRecallFields(t *testing.T) {
 	if (&Experiment{NoUserBoost: true}).recall() == nil {
 		t.Fatal("recall() should carry NoUserBoost")
 	}
+	if rx := (&Experiment{FusionWeights: db.FusionWeightsLists}).recall(); rx == nil || rx.FusionWeights != db.FusionWeightsLists {
+		t.Fatal("recall() should carry FusionWeights")
+	}
+	// Under rank fusion "lists" moves the down-weighting into the index
+	// order, so none is applied to the fused score.
+	if got := ask(&Experiment{Fusion: "rrf", FusionWeights: db.FusionWeightsLists}); got.Downweight != nil {
+		t.Fatalf("lists: fused-score down-weighting %+v", got.Downweight)
+	}
 }

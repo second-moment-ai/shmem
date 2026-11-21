@@ -67,6 +67,9 @@ package benchmarks
 //	                         project, so this should change nothing; it
 //	                         checks that the scoped search paths rank as
 //	                         the unscoped ones do.
+//	REPLAY_FUSION_WEIGHTS    lists or fused: keep the user boost and the
+//	                         down-weighting under rank fusion
+//	                         (qa.Experiment.FusionWeights).
 //
 // Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
@@ -190,6 +193,7 @@ type replayArm struct {
 	RegexSet           string  `json:"regex_set,omitempty"`
 	Classifier         string  `json:"classifier,omitempty"`
 	ScopeInIndex       bool    `json:"scope_in_index,omitempty"`
+	FusionWeights      string  `json:"fusion_weights,omitempty"`
 }
 
 // replayScopeProject is the one project every fact joins under
@@ -284,6 +288,12 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	}
 	if flag("REPLAY_SCOPE_IN_INDEX") {
 		e.ScopeInIndex, arm.ScopeInIndex = []string{replayScopeProject}, true
+	}
+	if v := os.Getenv("REPLAY_FUSION_WEIGHTS"); v != "" {
+		if v != db.FusionWeightsLists && v != db.FusionWeightsFused {
+			t.Fatalf("REPLAY_FUSION_WEIGHTS=%q: want lists, fused or unset", v)
+		}
+		e.FusionWeights, arm.FusionWeights, set = v, v, true
 	}
 	if v := os.Getenv("REPLAY_DROP_COMMON"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)

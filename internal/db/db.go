@@ -631,8 +631,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// embedding index dead code for any store under 10k facts — i.e. for
 	// almost every real store, and for every question in the benchmark.
 	var fallbackScored bool
+	userBoost := 1.0
 	if db.keywordIndex != nil {
 		kwIndex := rx.keywordIndex(db.keywordIndex)
+		userBoost = keywordUserBoost(kwIndex)
 		var kwResults []types.ScoredFact
 		if tkq, ok := kwIndex.(tokenKeywordQuerier); ok && rx.filtersTokens() {
 			tokens, dropped := db.experimentTokens(query, storeLen, rx)
@@ -742,6 +744,12 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	if tr != nil {
 		tr.Combination = combination
 	}
+	fusionWeights := rx.fusionWeights(combination)
+	if fusionWeights == FusionWeightsLists {
+		if err := db.weightRankings(indexRankings, indexContributions, userBoost, recallOpts.Downweight); err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+	}
 	if combination == "rrf" {
 		rrfK := db.config.RRFK
 		if rrfK <= 0 {
@@ -831,7 +839,14 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// (e.g. captured tool outputs / past-answer echoes for a synthesis query)
 	// fall below substantive facts and don't survive the top-N truncation.
 	// Requires the candidate's content, so materialize the pool once here.
-	if recallOpts.Downweight != nil && len(allResults) > 0 {
+	// RecallExperiment.FusionWeights moves Downweight into the index lists
+	// ("lists") or adds the user boost here ("fused").
+	downweight := recallOpts.Downweight
+	if fusionWeights == FusionWeightsLists {
+		downweight = nil
+	}
+	boostFused := fusionWeights == FusionWeightsFused && userBoost != 1
+	if (downweight != nil || boostFused) && len(allResults) > 0 {
 		ids := make([]types.FactID, 0, len(allResults))
 		for fid := range allResults {
 			ids = append(ids, fid)
@@ -844,7 +859,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		cands, err := db.Store.GetMany(ids)
 		if err == nil {
 			for i := range cands {
-				w := recallOpts.Downweight(cands[i])
+				w := 1.0
+				if downweight != nil {
+					w = downweight(cands[i])
+				}
+				if boostFused && isUserFact(cands[i]) {
+					w *= userBoost
+				}
 				if w != 1.0 {
 					if dt != nil {
 						before := allResults[cands[i].ID]

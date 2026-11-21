@@ -3,10 +3,12 @@ package db
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // RecallExperiment selects opt-in variants of Recall for measurement (the
@@ -80,6 +82,56 @@ type RecallExperiment struct {
 	// size it would be without a scope (windowCandidatePool applies only to
 	// a time or metadata filter). An empty non-nil list matches nothing.
 	Scope []string `json:"scope,omitempty"`
+
+	// FusionWeights makes the user boost and the caller's Downweight act
+	// under rank fusion ("rrf") as they act under score fusion. Under
+	// score fusion the keyword index's user boost and Downweight both
+	// multiply a fact's score, so they move it in the ranking. Under rank
+	// fusion the keyword list enters by its BM25 order, which the boost
+	// does not change, so the boost has no effect; Downweight still
+	// multiplies the fused score, but the fused scores sit in a narrow
+	// band, so the same factor moves a fact less far. Modes:
+	//
+	//	""        production.
+	//	"lists"   before the merge, order the keyword list by its score
+	//	          (user boost included) times Downweight, and the embedding
+	//	          list by its score times the user boost times Downweight;
+	//	          Downweight is then not applied again to the fused score.
+	//	"fused"   after the merge, multiply the fused score of a user fact
+	//	          by the user boost, next to Downweight's factor.
+	//
+	// Both leave score fusion unchanged: they act only when the recall
+	// fuses by rank.
+	FusionWeights string `json:"fusion_weights,omitempty"`
+}
+
+// FusionWeights values.
+const (
+	FusionWeightsLists = "lists"
+	FusionWeightsFused = "fused"
+)
+
+// fusionWeights returns x's FusionWeights mode for a recall fused by
+// combination, "" unless that is "rrf".
+func (x *RecallExperiment) fusionWeights(combination string) string {
+	if x == nil || combination != "rrf" {
+		return ""
+	}
+	return x.FusionWeights
+}
+
+// isUserFact mirrors ftsKeywordIndex.isUser for a whole fact: user-sourced,
+// or content carrying the "[user]" tag.
+func isUserFact(f types.Fact) bool {
+	return f.Source == types.SourceUser || strings.Contains(strings.ToLower(f.Content), "[user]")
+}
+
+// keywordUserBoost is idx's user boost, 1 when it has none.
+func keywordUserBoost(idx keywordIndexer) float64 {
+	if f, ok := idx.(*ftsKeywordIndex); ok && f.userBoost > 0 {
+		return f.userBoost
+	}
+	return 1
 }
 
 // scope returns x's project scope, nil when there is none.
@@ -296,4 +348,72 @@ func (db *MemoryDB) experimentTokens(query string, storeLen int, x *RecallExperi
 		}
 	}
 	return final, dropped
+}
+
+// weightRankings reorders the keyword and embedding rankings for
+// RecallExperiment.FusionWeights "lists": each by its own score times the
+// fact's weight, best first, ties keeping their index order. The weight is
+// downweight's factor (1 when it is nil), and for the embedding list also
+// the user boost for a user fact (the keyword scores already carry it). A
+// negative score is divided by the weight instead, so a demotion still
+// lowers it.
+// Only the order changes; the scores in contributions are left as they are.
+func (db *MemoryDB) weightRankings(rankings map[string][]types.FactID, contributions map[string]map[types.FactID]float64, userBoost float64, downweight func(types.Fact) float64) error {
+	kw, emb := rankings["keyword"], rankings["embedding"]
+	if len(kw) == 0 && len(emb) == 0 {
+		return nil
+	}
+	seen := make(map[types.FactID]bool, len(kw)+len(emb))
+	ids := make([]types.FactID, 0, len(kw)+len(emb))
+	for _, list := range [][]types.FactID{kw, emb} {
+		for _, id := range list {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	facts, err := db.Store.GetMany(ids)
+	if err != nil {
+		return err
+	}
+	weight := make(map[types.FactID]float64, len(facts))
+	user := make(map[types.FactID]bool, len(facts))
+	for _, f := range facts {
+		w := 1.0
+		if downweight != nil {
+			w = downweight(f)
+		}
+		weight[f.ID] = w
+		user[f.ID] = isUserFact(f)
+	}
+	reorder := func(name string, boost bool) {
+		order, scores := rankings[name], contributions[name]
+		if len(order) == 0 {
+			return
+		}
+		key := make(map[types.FactID]float64, len(order))
+		for _, id := range order {
+			w, ok := weight[id]
+			if !ok {
+				w = 1
+			}
+			if boost && user[id] {
+				w *= userBoost
+			}
+			// A negative score (cosine) is moved away from zero by a
+			// demotion, not towards it.
+			if s := scores[id]; s >= 0 || w <= 0 {
+				key[id] = s * w
+			} else {
+				key[id] = s / w
+			}
+		}
+		sorted := append([]types.FactID(nil), order...)
+		sort.SliceStable(sorted, func(i, j int) bool { return key[sorted[i]] > key[sorted[j]] })
+		rankings[name] = sorted
+	}
+	reorder("keyword", false)
+	reorder("embedding", true)
+	return nil
 }

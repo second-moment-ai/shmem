@@ -139,6 +139,14 @@ type Experiment struct {
 	// caller's filter still runs. It should name the same projects that
 	// filter keeps; nothing checks that. nil is production.
 	ScopeInIndex []string `json:"scope_in_index,omitempty"`
+
+	// FusionWeights makes the user boost and the read-time down-weighting
+	// act when Recall fuses the index rankings by rank (the embedding index
+	// on) as they act under score fusion: "lists" applies them to each
+	// index's order before the merge, "fused" multiplies the fused score of
+	// a user fact by the boost after it (db.RecallExperiment.FusionWeights).
+	// "" is production.
+	FusionWeights string `json:"fusion_weights,omitempty"`
 }
 
 // doesSaySentence and doesSayReplacement are the text NoDoesSay swaps.
@@ -267,7 +275,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil) {
+		!e.NoUserBoost && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "") {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -280,6 +288,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		Fusion:             e.Fusion,
 		RegexSet:           e.RegexSet,
 		Scope:              e.ScopeInIndex,
+		FusionWeights:      e.FusionWeights,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {
