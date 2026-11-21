@@ -567,6 +567,13 @@ func Unreadable(root string) (int, time.Time) {
 	return st.Unreadable, st.UnreadableAt
 }
 
+// ScansStopped reports whether scans have skipped as many unreadable
+// windows in a row as they will (maxUnreadableRun), so each scan now
+// fails on the same window instead of moving past it.
+func ScansStopped(root string) bool {
+	return loadScanState(root).UnreadableRun >= maxUnreadableRun
+}
+
 // Backlog reports whether facts are waiting past the last scan's window.
 func Backlog(root string) bool {
 	return loadScanState(root).Backlog

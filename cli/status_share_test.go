@@ -119,4 +119,14 @@ func TestPrintShareStatusUnreadableSkips(t *testing.T) {
 	if !strings.Contains(buf.String(), "Skipped 42 facts: the scan model's answer for them could not be read") {
 		t.Errorf("status should name the skipped facts:\n%s", buf.String())
 	}
+	if strings.Contains(buf.String(), "Scans have stopped") {
+		t.Errorf("scans still skipping, but status says they stopped:\n%s", buf.String())
+	}
+
+	in.ScansStopped = true
+	buf.Reset()
+	printShareStatus(&buf, sharestatus.Compute(in), now, nil)
+	if !strings.Contains(buf.String(), "Scans have stopped") {
+		t.Errorf("status should say scans stopped at the cap:\n%s", buf.String())
+	}
 }

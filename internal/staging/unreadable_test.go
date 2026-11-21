@@ -170,6 +170,9 @@ func TestScanStopsSkippingAfterUnreadableRun(t *testing.T) {
 	if after := loadScanState(root).Seq; after != before {
 		t.Fatalf("a failed scan moved the cursor: %d → %d", before, after)
 	}
+	if !ScansStopped(root) {
+		t.Fatal("ScansStopped is false at the cap")
+	}
 
 	prompts = nil
 	res, err := Scan(root, dbPath, answersLLM{answers: []string{"[]"}, prompts: &prompts}, time.Time{}, "", "dan", "test")
@@ -178,5 +181,8 @@ func TestScanStopsSkippingAfterUnreadableRun(t *testing.T) {
 	}
 	if st := loadScanState(root); st.UnreadableRun != 0 || st.Unreadable != 2*maxUnreadableRun {
 		t.Fatalf("state after recovery = %+v, want the run reset and %d facts recorded", st, 2*maxUnreadableRun)
+	}
+	if ScansStopped(root) {
+		t.Fatal("ScansStopped is still true after recovery")
 	}
 }
