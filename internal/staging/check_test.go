@@ -236,3 +236,21 @@ func TestShareCheckIgnoresRefusalWordsInRealText(t *testing.T) {
 		})
 	}
 }
+
+// The narrated redraft leaves out what the nomination's hide list
+// names, as well as the never rules and the objection.
+func TestShareCheckRedraftKeepsTheHideList(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, checkRules)
+	nom := `[{"title": "Fix", "summary": "a fix", "rule": "public", "fact_indices": [0, 1], "form": "narrate", "redact": ["the reporter's name"]}]`
+	l := newCheckLLM(nom, []string{leakCheck, cleanCheck},
+		[]string{"TITLE: Leaky\n\nAgent scored 61% on the private eval.", "TITLE: Fixed it\n\nAgent fixed the bug."})
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ps := distillPrompts(l)
+	if len(ps) != 2 || !strings.Contains(ps[1], "the reporter's name") || !strings.Contains(ps[1], "names an unpublished result") {
+		t.Errorf("redraft prompt lacks the hide list or the objection: %q", ps)
+	}
+}

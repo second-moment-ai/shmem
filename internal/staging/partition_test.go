@@ -1,10 +1,12 @@
 package staging
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
@@ -36,12 +38,12 @@ func TestCopyFor(t *testing.T) {
 	sib := map[string]bool{"billing": true, "eng": true}
 	never := map[string]bool{"personal": true}
 
-	b := copyFor(src, segs, labels, "billing", sib, never)
-	if b.text != "Billing one. Billing two. Shared cause. "+omittedMark+" Thanks all. "+omittedMark || !b.omitted || b.neverHit {
+	b := copyFor(src, []int{0}, segs, labels, "billing", sib, never)
+	if !slices.Equal(b.records, []string{"Billing one. Billing two. Shared cause. " + omittedMark + " Thanks all. " + omittedMark}) || !b.omitted || b.neverHit {
 		t.Errorf("billing copy = %+v", b)
 	}
-	e := copyFor(src, segs, labels, "eng", sib, never)
-	if e.text != omittedMark+" Shared cause. Eng fix. Thanks all. Secret here." || !e.neverHit {
+	e := copyFor(src, []int{0}, segs, labels, "eng", sib, never)
+	if !slices.Equal(e.records, []string{omittedMark + " Shared cause. Eng fix. Thanks all. Secret here."}) || !e.neverHit {
 		t.Errorf("eng copy = %+v", e)
 	}
 	if e.kept != len("Shared cause.Eng fix.Thanks all.Secret here.") {
@@ -55,10 +57,10 @@ func TestCopyForKeepsIndentation(t *testing.T) {
 	src := "Fixed the parser:\n\n    def parse(x):\n        return x.strip()\n\nBilling: invoice resent.\n  - nested item"
 	segs := splitBy(src, "line")
 	labels := [][]string{{"eng"}, {"eng"}, {"eng"}, {"billing"}, {"eng"}}
-	c := copyFor(src, segs, labels, "eng", map[string]bool{"billing": true, "eng": true}, nil)
+	c := copyFor(src, []int{0}, segs, labels, "eng", map[string]bool{"billing": true, "eng": true}, nil)
 	want := "Fixed the parser:\n\n    def parse(x):\n        return x.strip()\n\n" + omittedMark + "\n  - nested item"
-	if c.text != want {
-		t.Errorf("copy = %q\nwant %q", c.text, want)
+	if len(c.records) != 1 || c.records[0] != want {
+		t.Errorf("copy = %q\nwant %q", c.records, want)
 	}
 }
 
@@ -143,15 +145,15 @@ func TestScanSiblingsGetTheirOwnParts(t *testing.T) {
 	}
 	items := stagedByTarget(t, root)
 	billing, eng := items["billing-team"], items["eng-team"]
-	if billing.DistilledID == "" {
-		t.Fatalf("billing should get a minted copy: %+v", items)
+	if billing.Form != FormRedact {
+		t.Fatalf("billing should get a redacted copy: %+v", items)
 	}
-	want := "# Northwind annual plan\n\nMoved Northwind to the annual plan at $24k/yr; the first invoice goes out Friday. [omitted] Thanks all!"
-	if c := getFact(t, dbPath, billing.DistilledID).Content; c != want {
+	want := "Moved Northwind to the annual plan at $24k/yr; the first invoice goes out Friday. [omitted] Thanks all!"
+	if c := shipped(t, dbPath, billing); len(c) != 1 || c[0] != want {
 		t.Errorf("billing copy = %q\nwant %q", c, want)
 	}
 	// Every sentence belongs to eng: it ships the span itself.
-	if eng.DistilledID != "" || len(eng.SourceIDs) != 1 {
+	if eng.Minted() || len(eng.SourceIDs) != 1 {
 		t.Errorf("eng should ship the raw span: %+v", eng)
 	}
 	p := (*l.prompts)[1]
@@ -176,8 +178,8 @@ func TestScanSiblingCopyRedactsNeverContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	eng := stagedByTarget(t, root)["eng-team"]
-	c := getFact(t, dbPath, eng.DistilledID).Content
-	want := "# Northwind Postgres\n\n[omitted] Once that payment clears, we provision their dedicated Postgres instance in us-east-2. [person] will make the Terraform change. Thanks all!"
+	c := strings.Join(shipped(t, dbPath, eng), "\n\n")
+	want := "[omitted] Once that payment clears, we provision their dedicated Postgres instance in us-east-2. [person] will make the Terraform change. Thanks all!"
 	if c != want {
 		t.Errorf("eng copy = %q\nwant %q", c, want)
 	}
@@ -223,7 +225,7 @@ func TestScanSiblingPartitionFailureFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := stagedByTarget(t, root)
-	if len(items) != 2 || items["billing-team"].DistilledID != "" || items["eng-team"].DistilledID != "" {
+	if len(items) != 2 || items["billing-team"].Minted() || items["eng-team"].Minted() {
 		t.Errorf("want both raw after a failed partition: %+v", items)
 	}
 	if calls := l.called(); len(calls) != 1 {
@@ -278,11 +280,11 @@ func TestScanSiblingRedactionFloorIsAgainstTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	billing := stagedByTarget(t, root)["billing-team"]
-	if billing.DistilledID == "" || billing.Title == "Narrated account" {
+	if billing.Form != FormRedact {
 		t.Fatalf("billing's redacted copy should ship, not a narration: %+v", billing)
 	}
-	want := "# Northwind annual plan\n\nNorthwind moves to the annual plan at $24k/yr, said [person]. [omitted]"
-	if c := getFact(t, dbPath, billing.DistilledID).Content; c != want {
+	want := "Northwind moves to the annual plan at $24k/yr, said [person]. [omitted]"
+	if c := strings.Join(shipped(t, dbPath, billing), "\n\n"); c != want {
 		t.Errorf("billing copy = %q\nwant %q", c, want)
 	}
 }
@@ -347,9 +349,10 @@ func TestScanSiblingRedraftKeepsTheSplit(t *testing.T) {
 	}
 }
 
-// A target that already holds part of the span still gets its own copy
-// of the whole evaluated span, not the raw rest.
-func TestScanSiblingCopyCoversPartlySharedSpan(t *testing.T) {
+// A target that already holds part of the span gets a copy of the rest:
+// sharing refuses a fact the target holds, which a copy would ship
+// under its own id.
+func TestScanSiblingCopyLeavesOutWhatTheTargetHolds(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	ids := seedContents(t, dbPath, "proj", "Northwind moved to the annual plan at $24k/yr.", "We provision their Postgres instance next. The first invoice goes out Friday.")
 	writeRules(t, root, siblingRules)
@@ -364,11 +367,148 @@ func TestScanSiblingCopyCoversPartlySharedSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 	billing := stagedByTarget(t, root)["billing-team"]
-	if billing.DistilledID == "" || len(billing.SourceIDs) != 2 {
-		t.Fatalf("billing should get a copy over the whole span: %+v", billing)
+	if billing.Form != FormRedact || !slices.Equal(billing.SourceIDs, []string{string(ids[1])}) {
+		t.Fatalf("billing should get a copy of the fact it doesn't hold: %+v", billing)
 	}
-	want := "# Northwind annual plan\n\nNorthwind moved to the annual plan at $24k/yr.\n\n" + omittedMark + " The first invoice goes out Friday."
-	if c := getFact(t, dbPath, billing.DistilledID).Content; c != strings.ReplaceAll(want, omittedMark, "[omitted]") {
+	if c := shipped(t, dbPath, billing); len(c) != 1 || c[0] != "[omitted] The first invoice goes out Friday." {
 		t.Errorf("billing copy = %q", c)
+	}
+	if _, err := pub.Share(billing.Shipping(), "billing-team"); err != nil {
+		t.Errorf("sharing billing's copy: %v", err)
+	}
+}
+
+// A target's copy splits back into its facts: a run left out never
+// crosses into the next fact, and a fact that is all another target's
+// is just the mark, keeping its place.
+func TestRecordsFor(t *testing.T) {
+	parts := []string{"Billing one. Shared.", "Eng only. Eng too.", "Thanks all."}
+	src := strings.Join(parts, "\n\n")
+	starts := []int{0, len(parts[0]) + 2, len(parts[0]) + len(parts[1]) + 4}
+	segs := splitSegments(src)
+	labels := [][]string{{"billing"}, nil, {"eng"}, {"eng"}, nil}
+	if len(segs) != len(labels) {
+		t.Fatalf("test setup: %d segments", len(segs))
+	}
+	got := copyFor(src, starts, segs, labels, "billing", map[string]bool{"billing": true, "eng": true}, nil).records
+	want := []string{"Billing one. Shared.", omittedMark, "Thanks all."}
+	if !slices.Equal(got, want) {
+		t.Errorf("records = %q, want %q", got, want)
+	}
+}
+
+// A merge into one target's nomination of a moment nominated for
+// several partitions the union among them again: a fact that only
+// concerns the other target is left out of this one's copy, instead of
+// shipping with the widened span.
+func TestScanMergeKeepsTheSiblingSplit(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", siblingSpan, "The second Northwind invoice goes out next month.")
+	writeRules(t, root, siblingRules)
+
+	if _, err := Scan(root, dbPath, newPartLLM(`{"billing": [1], "eng": ["1-3"]}`, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	eng := stagedByTarget(t, root)["eng-team"]
+	if eng.Minted() || !slices.Equal(eng.Siblings, []Sibling{{Rule: "billing", Target: "billing-team"}}) {
+		t.Fatalf("eng should ship its span raw and know billing's rule: %+v", eng)
+	}
+
+	l := newPartLLM(`{"billing": [1, 5], "eng": ["1-3"]}`, hideAcme)
+	l.nomination = `[{"title": "Northwind Postgres", "summary": "s", "rule": "eng", "fact_indices": [0, 1], "form": "raw"}]`
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+		t.Errorf("calls = %q, want the union partitioned once", got)
+	}
+	if p := (*l.prompts)[1]; !strings.Contains(p, "billing: plans, invoices, payments (audience: billing-team)") || !strings.Contains(p, "[5] The second Northwind invoice") {
+		t.Errorf("the partition doesn't cover billing's rule and the union:\n%s", p)
+	}
+	eng = stagedByTarget(t, root)["eng-team"]
+	if eng.Form != FormRedact || len(eng.SourceIDs) != 2 || eng.ShipIDs[0] != string(ids[0]) {
+		t.Fatalf("eng should ship its copy of the union, its own fact as itself: %+v", eng)
+	}
+	if c := shipped(t, dbPath, eng); len(c) != 2 || c[1] != distill.Omitted {
+		t.Errorf("eng copy = %q, want billing's fact left out", c)
+	}
+	if !slices.Equal(eng.Siblings, []Sibling{{Rule: "billing", Target: "billing-team"}}) {
+		t.Errorf("siblings = %v, want billing's kept", eng.Siblings)
+	}
+}
+
+// A merge that brings siblings to an item nominated for one target
+// partitions the union among them, and the item keeps them.
+func TestScanMergeTakesTheNominationsSiblings(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", "We provision the Northwind Postgres instance next week.", siblingSpan)
+	writeRules(t, root, siblingRules)
+
+	first := newPartLLM("", hideAcme)
+	first.nomination = `[{"title": "Northwind Postgres", "summary": "s", "rule": "eng", "fact_indices": [0], "form": "raw"}]`
+	if _, err := Scan(root, dbPath, first, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l := newPartLLM(`{"billing": [2], "eng": [1, "3-4"]}`, hideAcme)
+	l.nomination = strings.ReplaceAll(siblingNoms, `"fact_indices": [0]`, `"fact_indices": [0, 1]`)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	eng := stagedByTarget(t, root)["eng-team"]
+	if !slices.Equal(eng.Siblings, []Sibling{{Rule: "billing", Target: "billing-team"}}) || eng.Form != FormRedact {
+		t.Fatalf("eng should take billing as a sibling and ship its copy: %+v", eng)
+	}
+	if c := shipped(t, dbPath, eng); len(c) != 2 || !strings.HasPrefix(c[1], "[omitted] Once that payment clears") {
+		t.Errorf("eng copy = %q, want billing's part of the second fact left out", c)
+	}
+}
+
+// A nomination that falls inside an item but brings a sibling it didn't
+// have partitions the item's span among them.
+func TestScanContainedNominationWithNewSiblingSplits(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", siblingSpan)
+	writeRules(t, root, siblingRules)
+	first := newPartLLM("", hideAcme)
+	first.nomination = `[{"title": "Northwind Postgres", "summary": "s", "rule": "eng", "fact_indices": [0], "form": "raw"}]`
+	if _, err := Scan(root, dbPath, first, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l := newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, hideAcme)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	eng := stagedByTarget(t, root)["eng-team"]
+	if eng.Form != FormRedact || len(eng.Siblings) != 1 {
+		t.Fatalf("eng should take billing as a sibling and ship its copy: %+v", eng)
+	}
+	if c := shipped(t, dbPath, eng); len(c) != 1 || !strings.HasPrefix(c[0], "[omitted] Once that payment clears") {
+		t.Errorf("eng copy = %q", c)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+		t.Errorf("calls = %q, want one partition shared by the merge and billing's fresh copy", got)
+	}
+}
+
+// Two sibling items widened in one scan share one partition of the
+// union.
+func TestScanSiblingMergesSharePartition(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", siblingSpan, "The second Northwind invoice goes out next month. Their replica moves to us-west-2.")
+	writeRules(t, root, siblingRules)
+	if _, err := Scan(root, dbPath, newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l := newPartLLM(`{"billing": [1, 5], "eng": ["2-3", 6]}`, hideAcme)
+	l.nomination = strings.ReplaceAll(siblingNoms, `"fact_indices": [0]`, `"fact_indices": [0, 1]`)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+		t.Errorf("calls = %q, want both merges to share one partition", got)
+	}
+	items := stagedByTarget(t, root)
+	if len(items["billing-team"].SourceIDs) != 2 || len(items["eng-team"].SourceIDs) != 2 {
+		t.Errorf("want both items widened: %+v", items)
 	}
 }

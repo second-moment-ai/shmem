@@ -255,13 +255,13 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				if err != nil {
 					return nil, nil, err
 				}
-				// An edited span ships as one new fact, the span its
-				// provenance; an edited distillation keeps its own.
+				// An edited span ships as one new fact, the facts it was
+				// written from its provenance: a minted fact (a
+				// distillation, a redacted stand-in, a narrated line)
+				// stands for the facts it names, which outlive it.
 				var meta map[string]string
-				if len(ids) > 1 {
-					meta = map[string]string{"distilled_from": strings.Join(ids, ",")}
-				} else if df := facts[0].Metadata["distilled_from"]; df != "" {
-					meta = map[string]string{"distilled_from": df}
+				if from := editProvenance(facts); len(ids) > 1 || facts[0].Metadata["distilled_from"] != "" {
+					meta = map[string]string{"distilled_from": strings.Join(from, ",")}
 				}
 				newID, err := p.MintFact(input.EditedContent, facts[0].Project, meta)
 				if err != nil {
@@ -905,4 +905,28 @@ func sharedFactOf(root, nominationID string) (string, error) {
 		return it.SourceIDs[0], nil
 	}
 	return "", nil
+}
+
+// editProvenance is the facts an edit of facts was written from: each
+// fact's own distilled_from when it was minted from others, else the
+// fact itself, in order, each once.
+func editProvenance(facts []types.Fact) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id = strings.TrimSpace(id); id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, f := range facts {
+		if df := f.Metadata["distilled_from"]; df != "" {
+			for _, id := range strings.Split(df, ",") {
+				add(id)
+			}
+			continue
+		}
+		add(string(f.ID))
+	}
+	return out
 }

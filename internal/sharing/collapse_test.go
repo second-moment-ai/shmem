@@ -137,3 +137,35 @@ func TestShareKeepsToolOutputUnlessCollapsing(t *testing.T) {
 		t.Fatalf("shared %v, want the tool fact itself", res.FactIDs)
 	}
 }
+
+// A redacted nomination's stand-in, once shared, keeps its source from
+// being shared raw into the same target next to it.
+func TestShareStandInBlocksItsSourceRaw(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	src, err := p.LoadFacts([]string{string(ids[0])})
+	if err != nil || len(src) != 1 {
+		t.Fatalf("load source: %v", err)
+	}
+	stand, err := p.MintStandIn(src[0], "Talked to [client] about pricing.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Share([]string{string(stand)}, "team-memories")
+	if err != nil {
+		t.Fatalf("share the stand-in: %v", err)
+	}
+	if got := res.LedgerEntries[0].Refs["redacted_source"]; got != string(ids[0]) {
+		t.Fatalf("redacted_source = %q, want the stand-in's source %s", got, ids[0])
+	}
+	if _, err := p.Share([]string{string(ids[0])}, "team-memories"); err == nil || !strings.Contains(err.Error(), "redacted stand-in") {
+		t.Fatalf("sharing the source raw next to its stand-in: err = %v, want refused", err)
+	}
+	// So is a second stand-in for the same source.
+	again, err := p.MintStandIn(src[0], "Talked to [client] about [amount].")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Share([]string{string(again)}, "team-memories"); err == nil || !strings.Contains(err.Error(), "redacted stand-in") {
+		t.Fatalf("sharing a second stand-in for the source: err = %v, want refused", err)
+	}
+}

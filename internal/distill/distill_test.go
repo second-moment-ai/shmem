@@ -209,3 +209,89 @@ func TestVerifyRedactionOmittedAfterClosers(t *testing.T) {
 		t.Error("a bracket with no sentence punctuation counted as a boundary")
 	}
 }
+
+func TestRedactRecords(t *testing.T) {
+	records := []string{
+		"Can you check the Acme Corp contract?",
+		"The contract with Acme Corp is $40,000 a year. Want me to draft a reply?",
+		"[Bash] grep -n total contract.txt\n[output omitted]",
+	}
+	answer := "<<record 1>>\nCan you check the [client] contract?\n\n" +
+		"<<record 2>>\nThe contract with [client] is [amount] a year. [omitted]\n\n" +
+		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
+	l := newFake(answer)
+	got, err := RedactRecords(l, records, []string{"client names", "amounts"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"Can you check the [client] contract?",
+		"The contract with [client] is [amount] a year. [omitted]",
+		records[2],
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("record %d = %q, want %q", i+1, got[i], want[i])
+		}
+	}
+	if p := (*l.prompts)[0]; !strings.Contains(p, "<<record 2>>\nThe contract") || !strings.Contains(p, "Copy every one of them exactly") ||
+		!strings.Contains(p, "first line of each tool call") {
+		t.Errorf("prompt lacks the marked records or the marker rule: %q", p)
+	}
+
+	// A record left with nothing becomes [omitted], and keeps its place.
+	l = newFake("<<record 1>>\nCan you check the [client] contract?\n\n<<record 2>>\n[omitted]\n\n" +
+		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]")
+	if got, err := RedactRecords(l, records, []string{"client names", "the contract's terms"}, 0); err != nil || got[1] != Omitted {
+		t.Errorf("an emptied record = %q, %v; want %q", got, err, Omitted)
+	}
+
+	for name, out := range map[string]string{
+		"marker swallowed": "<<record 1>>\nCan you check the [client] contract?\n\n[omitted]\n\n" +
+			"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]",
+		"rewritten": "<<record 1>>\nPlease check a contract.\n\n<<record 2>>\n[omitted]\n\n<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]",
+	} {
+		if _, err := RedactRecords(newFake(out), records, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
+			t.Errorf("%s: err = %v, want ErrCannotRedact", name, err)
+		}
+	}
+}
+
+// Each narrated line cites the record it reports; a missing or
+// out-of-range citation takes the line before's, and the label sets
+// the speaker.
+func TestDistillLines(t *testing.T) {
+	facts := sessionFacts()
+	l := newFake("TITLE: Importer switched to streaming\n\n" +
+		"[0] User asked why the importer drops rows.\n" +
+		"[1] Agent tried raising the batch size; no change.\n" +
+		"Agent checked the logs too.\n" +
+		"[9] User decided to switch to streaming.")
+	title, lines, err := DistillLines(l, facts, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Line{
+		{0, types.SourceUser, "User asked why the importer drops rows."},
+		{1, types.SourceLLM, "Agent tried raising the batch size; no change."},
+		{1, types.SourceLLM, "Agent checked the logs too."},
+		{1, types.SourceUser, "User decided to switch to streaming."},
+	}
+	if title != "Importer switched to streaming" || len(lines) != len(want) {
+		t.Fatalf("title %q, %d lines: %+v", title, len(lines), lines)
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Errorf("line %d = %+v, want %+v", i, lines[i], want[i])
+		}
+	}
+	if p := (*l.prompts)[0]; !strings.Contains(p, "[2] [") || !strings.Contains(p, "number of the record it reports") {
+		t.Errorf("prompt lacks numbered records or the citation rule: %q", p)
+	}
+
+	// Distill renders the same lines as one text, without citations.
+	_, body, err := Distill(newFake("TITLE: T\n\n[0] User asked.\n[1] Agent answered."), facts, "", nil)
+	if err != nil || body != "User asked.\nAgent answered." {
+		t.Errorf("Distill body = %q, %v", body, err)
+	}
+}
