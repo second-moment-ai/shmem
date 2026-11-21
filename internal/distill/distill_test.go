@@ -234,7 +234,8 @@ func TestRedactRecords(t *testing.T) {
 			t.Errorf("record %d = %q, want %q", i+1, got[i], want[i])
 		}
 	}
-	if p := (*l.prompts)[0]; !strings.Contains(p, "<<record 2>>\nThe contract") || !strings.Contains(p, "Copy every one of them exactly") {
+	if p := (*l.prompts)[0]; !strings.Contains(p, "<<record 2>>\nThe contract") || !strings.Contains(p, "Copy every one of them exactly") ||
+		!strings.Contains(p, "first line of each tool call") {
 		t.Errorf("prompt lacks the marked records or the marker rule: %q", p)
 	}
 

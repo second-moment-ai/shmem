@@ -1,6 +1,8 @@
 package staging
 
 import (
+	"errors"
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"slices"
 	"strings"
 	"sync"
@@ -72,6 +74,16 @@ func (f formLLM) called() []string {
 
 func seedContents(t *testing.T, dbPath, project string, contents ...string) []types.FactID {
 	t.Helper()
+	sources := make([]types.Source, len(contents))
+	for i := range sources {
+		sources[i] = types.SourceUser
+	}
+	return seedSourced(t, dbPath, project, sources, contents...)
+}
+
+// seedSourced is seedContents with each fact's source given.
+func seedSourced(t *testing.T, dbPath, project string, sources []types.Source, contents ...string) []types.FactID {
+	t.Helper()
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +92,7 @@ func seedContents(t *testing.T, dbPath, project string, contents ...string) []ty
 	var ids []types.FactID
 	for i, c := range contents {
 		id, err := memDB.InsertFact(types.Fact{
-			ID: types.NewFactID(), Content: c, Source: types.SourceUser,
+			ID: types.NewFactID(), Content: c, Source: sources[i],
 			Timestamp: time.Now().Add(-time.Hour + time.Duration(i)*time.Second), Project: project,
 		})
 		if err != nil {
@@ -350,7 +362,7 @@ func longSpan() (finding, dump string) {
 func TestScanTrimsSpanOverRawCap(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	finding, dump := longSpan()
-	seedContents(t, dbPath, "proj", finding, dump)
+	seedSourced(t, dbPath, "proj", []types.Source{types.SourceLLM, types.SourceTool}, finding, dump)
 	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n")
 
 	l := newFormLLM(longSpanNom, func(s string) string {
@@ -519,5 +531,79 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	}
 	if f := getFact(t, dbPath, pending[0].ShipIDs[0]); f.Metadata["narration_title"] != "Importer rows" {
 		t.Errorf("first line's title = %q", f.Metadata["narration_title"])
+	}
+}
+
+// A redaction may not drop a tool call's call line: one that comes back
+// as just [omitted] ships as its call with the output left out.
+func TestScanRedactionKeepsToolCallLines(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedSourced(t, dbPath, "proj", []types.Source{types.SourceLLM, types.SourceTool},
+		clientSpan, "[Bash] grep -c rows import.log\n412")
+	writeRules(t, root, clientRules)
+	// The call goes to the redaction collapsed, and comes back omitted.
+	l := newFormLLM(redactNom, func(s string) string {
+		return strings.Replace(hideAcme(s), "[Bash] grep -c rows import.log\n[output omitted]", "[omitted]", 1)
+	})
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Form != FormRedact {
+		t.Fatalf("want a redacted span: %+v", pending)
+	}
+	// Restored, the call is what was sent, so the fact ships as itself
+	// (collapsed at share time), not as an [omitted] stand-in.
+	if ship := pending[0].ShipIDs; len(ship) != 2 || ship[1] != string(ids[1]) {
+		t.Errorf("ship ids %v, want the tool call shipped as itself (%s)", ship, ids[1])
+	}
+	p, err := PreviewNomination(root, dbPath, pending[0].ID, "dan", "test")
+	if err != nil || len(p.Facts) != 2 || p.Facts[1].Content != "[Bash] grep -c rows import.log\n[output omitted]" {
+		t.Errorf("preview = %+v, %v; want the call line with its output omitted", p.Facts, err)
+	}
+}
+
+// Trimming a span to the raw cap may not drop a long report whole: the
+// redaction is refused and the moment narrated instead.
+func TestScanTrimMayNotDropALongReport(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	finding, _ := longSpan()
+	report := strings.Repeat("The subagent traced the failure to the batch size. ", 120)
+	seedSourced(t, dbPath, "proj", []types.Source{types.SourceLLM, types.SourceLLM}, finding, report)
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n")
+	l := newFormLLM(longSpanNom, func(s string) string {
+		return strings.Replace(s, strings.TrimSpace(report), "[omitted]", 1)
+	})
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 2 || got[0] != "redact" || got[1] != "narrate" {
+		t.Errorf("calls = %q, want the trimming redaction refused and a narration", got)
+	}
+}
+
+func TestGuardRecords(t *testing.T) {
+	call := types.Fact{Source: types.SourceTool, Content: "[Bash] make test\nok"}
+	agent := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("A long report sentence. ", 100)}
+	// A call another target's copy left out stays out.
+	got, err := guardRecords([]types.Fact{call}, []string{omittedMark}, []string{"[omitted]"})
+	if err != nil || got[0] != "[omitted]" {
+		t.Errorf("another target's call = %q, %v; want it left out", got, err)
+	}
+	// A call the redaction dropped keeps its call line.
+	got, err = guardRecords([]types.Fact{call}, []string{"[Bash] make test\n[output omitted]"}, []string{"[omitted]"})
+	if err != nil || got[0] != "[Bash] make test\n[output omitted]" {
+		t.Errorf("dropped call = %q, %v; want its call line", got, err)
+	}
+	// Under the raw cap, a long report may be dropped (a rule can cover
+	// all of it); over it, dropping it whole is refused.
+	if _, err := guardRecords([]types.Fact{agent}, []string{agent.Content}, []string{"[omitted]"}); err != nil {
+		t.Errorf("under the cap: %v", err)
+	}
+	big := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("x", maxRawChars+1)}
+	if _, err := guardRecords([]types.Fact{agent, big}, []string{agent.Content, big.Content}, []string{"[omitted]", big.Content}); !errors.Is(err, distill.ErrCannotRedact) {
+		t.Errorf("over the cap, a dropped report: err = %v, want ErrCannotRedact", err)
 	}
 }

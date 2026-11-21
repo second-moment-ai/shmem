@@ -639,7 +639,11 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 			records[i] = pub.ShipContent(f)
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
-		if redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars); rerr == nil {
+		redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars)
+		if rerr == nil {
+			redacted, rerr = guardRecords(facts, records, redacted)
+		}
+		if rerr == nil {
 			ship, merr := mintStandIns(pub, facts, records, redacted)
 			if merr != nil {
 				return minted{}, merr
@@ -725,6 +729,43 @@ func mintStandIns(pub sharing.Publisher, facts []types.Fact, records, redacted [
 		made = append(made, string(id))
 	}
 	return ship, nil
+}
+
+// minKeptRecord is the length past which a person's or agent's record
+// (a message, a report) may not vanish from a redaction trimmed to the
+// raw cap: it must be shortened instead (see guardRecords).
+const minKeptRecord = 1000
+
+// guardRecords holds a redaction to what it may drop. sent is what each
+// record was before it (just omittedMark for a record a per-target copy
+// already left out), redacted what came back. A tool call that came back
+// as just [omitted] keeps its call line, with its output left out: the
+// call is what shows what the agent did, and the share check (or the
+// author, for a draft) still reads it as shipped. When the span was
+// over the raw cap, a long message or report that came back as just
+// [omitted] was dropped to fit rather than shortened, and the
+// redaction is refused (the caller narrates instead).
+func guardRecords(facts []types.Fact, sent, redacted []string) ([]string, error) {
+	total := 0
+	for _, s := range sent {
+		total += len(s)
+	}
+	trimmed := total > maxRawChars
+	out := append([]string{}, redacted...)
+	for i, f := range facts {
+		if strings.TrimSpace(out[i]) != distill.Omitted || strings.TrimSpace(sent[i]) == omittedMark {
+			continue
+		}
+		call, _, _ := strings.Cut(strings.TrimSpace(sent[i]), "\n")
+		own, _, _ := strings.Cut(strings.TrimSpace(f.Content), "\n")
+		switch {
+		case sharing.IsToolCall(f) && strings.TrimSpace(call) == strings.TrimSpace(own):
+			out[i] = sharing.CollapseTool(sent[i])
+		case trimmed && types.Speaker(f) != types.SourceTool && len(sent[i]) > minKeptRecord:
+			return nil, fmt.Errorf("%w: a %d-character record was dropped to fit the raw cap", distill.ErrCannotRedact, len(sent[i]))
+		}
+	}
+	return out, nil
 }
 
 // standIns is the stand-ins among a redacted item's ship ids: the ones

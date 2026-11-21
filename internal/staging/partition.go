@@ -504,6 +504,9 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 	if c.neverHit || len(nom.Redact) > 0 || total > maxRawChars {
 		hide := append(append([]string{}, nom.Redact...), neverOmissions(cfg, target)...)
 		redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars)
+		if rerr == nil {
+			redacted, rerr = guardRecords(c.facts, records, redacted)
+		}
 		if rerr != nil {
 			return minted{}, rerr
 		}
