@@ -78,3 +78,35 @@ func TestScanSkipsUnreadableWindow(t *testing.T) {
 		t.Fatalf("a later cursor save dropped the skip record: %d", n)
 	}
 }
+
+// checkAnswersLLM answers each share check with the next scripted
+// answer (the last one repeating) and counts the calls.
+type checkAnswersLLM struct {
+	answers []string
+	calls   *int
+}
+
+func (c checkAnswersLLM) GenerateSummary([]string) (string, error)       { return "", nil }
+func (c checkAnswersLLM) FindClosest(string, []string) (int, error)      { return 0, nil }
+func (c checkAnswersLLM) FindRelevant(string, []string) ([]int, error)   { return nil, nil }
+func (c checkAnswersLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
+func (c checkAnswersLLM) CanGenerate() bool                              { return true }
+func (c checkAnswersLLM) Generate(string) (string, error) {
+	*c.calls++
+	return c.answers[min(*c.calls, len(c.answers))-1], nil
+}
+
+func TestCheckRetriesUnreadableAnswer(t *testing.T) {
+	var calls int
+	sig := CheckRaw(checkAnswersLLM{answers: []string{"Looks fine to me.", cleanCheck}, calls: &calls},
+		testFacts(1), "r", "team", nil, nil)
+	if !sig.Clean() || calls != 2 {
+		t.Fatalf("retry should yield a judged, clean verdict: %+v after %d calls", sig, calls)
+	}
+
+	calls = 0
+	sig = CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
+	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse" {
+		t.Fatalf("two unreadable answers must come back unjudged after one retry: %+v after %d calls", sig, calls)
+	}
+}
