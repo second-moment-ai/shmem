@@ -86,6 +86,11 @@ A target `never` rule titled `<rule>-only` (say `team-only` on a public
 target) means "anything that rule covers"; the drafter is given that
 rule's criteria, so the omission is concrete.
 
+A nominated span starts with the request that set the work going: when
+the evaluator's pick begins at the agent's first step, the nearest
+earlier message from you in the same session is added, unless another
+nomination or share already holds it.
+
 Deduplication is built in: a span you discarded never re-nominates;
 overlapping nominations merge; already-shared content is skipped.
 
