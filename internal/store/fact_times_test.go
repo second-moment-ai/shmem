@@ -1,8 +1,10 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,6 +121,87 @@ func TestFactTimes_BackfillExistingCorpus(t *testing.T) {
 	defer s2.Close()
 	if got, ok := factTimeMs(t, s2, "a"); !ok || got != ts.UnixMilli() {
 		t.Fatalf("backfill: ts_ms = %d (present %v), want %d", got, ok, ts.UnixMilli())
+	}
+}
+
+// Processes that open a store needing the fact_times backfill at the same
+// moment, while another writes, all open: the migration waits out
+// busy_timeout instead of failing with "database is locked".
+func TestMigrateFactTimes_ConcurrentOpens(t *testing.T) {
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		addFactAt(t, s, fmt.Sprintf("old-%03d", i), "written before fact_times", time.Now())
+	}
+	for _, stmt := range []string{
+		`DROP TRIGGER fact_times_ai`, `DROP TRIGGER fact_times_ad`,
+		`DROP TRIGGER fact_times_au`, `DROP TABLE fact_times`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stop := make(chan struct{})
+	wrote := make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				wrote <- nil
+				return
+			default:
+			}
+			if err := s.Add(types.NewFact(fmt.Sprintf("concurrent %d", i), types.SourceUser)); err != nil {
+				wrote <- err
+				return
+			}
+		}
+	}()
+	errs := make(chan error, 8)
+	var opened []*FactStore
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			o, err := Open(dir)
+			if err != nil {
+				errs <- err
+				return
+			}
+			mu.Lock()
+			opened = append(opened, o)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	close(stop)
+	if err := <-wrote; err != nil {
+		t.Errorf("write during the opens: %v", err)
+	}
+	close(errs)
+	for err := range errs {
+		t.Errorf("open during migration: %v", err)
+	}
+	for _, o := range opened {
+		o.Close()
+	}
+
+	var facts, times int
+	if err := s.db.QueryRow(`SELECT count(*) FROM facts`).Scan(&facts); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM fact_times`).Scan(&times); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if times != facts {
+		t.Errorf("after the opens: %d facts, %d fact_times rows; want one per fact", facts, times)
 	}
 }
 
