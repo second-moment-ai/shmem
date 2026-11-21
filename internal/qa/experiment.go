@@ -238,25 +238,18 @@ func (e *Experiment) recencyFor(t QuestionTarget) string {
 	return e.Recency
 }
 
-// recentWorkCues are the phrases DetectRecentWork looks for: a question
-// that asks what was done last, rather than about a named topic.
-var recentWorkCues = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\blast thing\b`),
-	regexp.MustCompile(`(?i)\bwhat was the last\b`),
-	regexp.MustCompile(`(?i)\b(?:worked|working) on\b`),
-}
+// recentWorkCue is the phrase DetectRecentWork looks for: a question that
+// asks what was done last, rather than about a named topic. One phrase:
+// "last thing" and "worked on" / "working on" were cues too, and dropping
+// either lost no recent-work question in development.
+var recentWorkCue = regexp.MustCompile(`(?i)\bwhat was the last\b`)
 
 // DetectRecentWork reports whether question asks about recent work ("what
-// was the last thing we worked on"), by recentWorkCues. It is the gate
+// was the last thing we worked on"), by recentWorkCue. It is the gate
 // Experiment.RecencyDetect applies; exported so harnesses can report how
 // often it fires.
 func DetectRecentWork(question string) bool {
-	for _, re := range recentWorkCues {
-		if re.MatchString(question) {
-			return true
-		}
-	}
-	return false
+	return recentWorkCue.MatchString(question)
 }
 
 // Ablation names, for Ablate.

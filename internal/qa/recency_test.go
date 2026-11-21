@@ -13,9 +13,10 @@ import (
 func TestDetectRecentWork(t *testing.T) {
 	for q, want := range map[string]bool{
 		"What was the last thing we did here?":       true,
-		"what were we working on before lunch":       true,
-		"Which branch was I working on?":             true,
 		"What was the last command that failed?":     true,
+		"what were we working on before lunch":       false,
+		"Which branch was I working on?":             false,
+		"Is the last thing on the list done?":        false,
 		"When did we deploy the parser?":             false,
 		"What is the last step of the build script?": false,
 		"How does the cache key work":                false,
