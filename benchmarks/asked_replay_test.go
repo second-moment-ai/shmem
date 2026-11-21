@@ -43,6 +43,8 @@ package benchmarks
 //	ASKED_LIMIT          Keep only the first N records (after ASKED_IDS).
 //	ASKED_WORKDIR        Work directory for the store copies (default a new
 //	                     directory under the OS temp dir, removed at the end).
+//	ASKED_WINDOW_TZ      IANA zone the label_window arm reads label.time_window
+//	                     in (default UTC); the labels carry no zone.
 //
 // As-of store. A record is replayed against a copy of the store holding only
 // the facts with created_at before its cutoff and a timestamp no later than
@@ -70,9 +72,13 @@ package benchmarks
 //	project       a project membership any evidence fact has (or no
 //	              membership, when an evidence fact has none)
 //	label_window  the record's hand-labelled label.time_window, [start, end),
-//	              read as UTC (undefined when it has neither bound); this one
-//	              is chosen from the question, not the evidence, and can
-//	              exclude evidence
+//	              read in ASKED_WINDOW_TZ (undefined when it has neither
+//	              bound); this one is chosen from the question, not the
+//	              evidence, and can exclude evidence
+//
+// An arm whose filter leaves no facts at all is undefined for that record
+// (arm_empty): there is nothing to ask, and a score of 0 there measures the
+// store, not retrieval.
 //
 // Scope. `shmem ask` from a project directory filters retrieved facts to
 // that project (and joined shared spaces) after recall, and asks again
@@ -80,7 +86,17 @@ package benchmarks
 // scope from the store's own retrievals log: the logged ask of the same
 // question closest after asked_at; any logged fact without a project means
 // the call was unscoped, otherwise the scope is the projects the logged facts
-// belong to. The asker is that log entry's caller, then ASKED_ACCOUNT.
+// belong to, widened by the joined shared spaces when the call was made by
+// a CLI that searched them (see sharedSpacesSince). The asker is that log
+// entry's caller, then ASKED_ACCOUNT.
+//
+// Identical twins. A labelled evidence fact can have twins: other facts in
+// the as-of store with the same content (a copy pulled back from a shared
+// space, say). Finding any of them gives the reader the same text, so an
+// evidence fact is credited with the best outcome among itself and its
+// twins: visible or in scope if any is, and the best reader, display and
+// candidate rank. Its own outcome is kept under "own" when a twin improved
+// it (twin_used).
 //
 // Orders. reader_ids are the facts that reach the reader in relevance order
 // (Result.FactIDs, Recall's order). The prompt regroups them by date and
@@ -157,9 +173,13 @@ type askedOut struct {
 	// record (nothing was asked).
 	ArmDefined bool `json:"arm_defined"`
 	// StoreFacts is the as-of store's size; ArmFacts the size after the
-	// arm's filter (equal for baseline).
-	StoreFacts int `json:"store_facts"`
-	ArmFacts   int `json:"arm_facts"`
+	// arm's filter (equal for baseline). ArmEmpty: the filter left no
+	// facts, so the arm is undefined for this record.
+	StoreFacts int  `json:"store_facts"`
+	ArmFacts   int  `json:"arm_facts"`
+	ArmEmpty   bool `json:"arm_empty,omitempty"`
+	// WindowTZ is the zone label_window read the label in.
+	WindowTZ string `json:"window_tz,omitempty"`
 
 	Scope askedScope `json:"scope"`
 	// Broadened: the scoped ask returned nothing and was asked again
@@ -194,17 +214,29 @@ type askedCandidate struct {
 	Padded bool    `json:"padded,omitempty"`
 }
 
-// askedEvidence is where one evidence fact landed. Ranks are 1-based, nil
-// when absent. Visible: the fact is in the (arm's) store; InScope: the
-// scope filter keeps it.
+// askedEvidence is where one evidence fact landed, credited with the best
+// outcome among it and its identical twins (see the file comment).
 type askedEvidence struct {
-	ID                string `json:"id"`
-	Visible           bool   `json:"visible"`
-	InScope           bool   `json:"in_scope"`
-	RankReader        *int   `json:"rank_reader"`
-	RankReaderDisplay *int   `json:"rank_reader_display"`
-	RankCandidates    *int   `json:"rank_candidates"`
-	Padded            bool   `json:"padded,omitempty"`
+	ID string `json:"id"`
+	askedOutcome
+	// Twins are the fact's identical-content twins in the as-of store;
+	// TwinUsed is set when one of them improved the outcome, and Own then
+	// holds the fact's own outcome.
+	Twins    []string      `json:"twins,omitempty"`
+	TwinUsed bool          `json:"twin_used,omitempty"`
+	Own      *askedOutcome `json:"own,omitempty"`
+}
+
+// askedOutcome is where one fact landed. Ranks are 1-based, nil when
+// absent. Visible: the fact is in the (arm's) store; InScope: the scope
+// filter keeps it.
+type askedOutcome struct {
+	Visible           bool `json:"visible"`
+	InScope           bool `json:"in_scope"`
+	RankReader        *int `json:"rank_reader"`
+	RankReaderDisplay *int `json:"rank_reader_display"`
+	RankCandidates    *int `json:"rank_candidates"`
+	Padded            bool `json:"padded,omitempty"`
 }
 
 type askedLogged struct {
@@ -220,6 +252,11 @@ type askedScope struct {
 	Mode     string   `json:"mode"` // "log", "default", "global" or "fixed"
 	Global   bool     `json:"global"`
 	Projects []string `json:"projects,omitempty"`
+	// SharedSpaces: the call was made after its CLI began searching joined
+	// shared spaces, so Projects includes every space with facts at the
+	// cutoff; SpacesAdded are those the logged facts did not name.
+	SharedSpaces bool     `json:"shared_spaces,omitempty"`
+	SpacesAdded  []string `json:"spaces_added,omitempty"`
 }
 
 // askedLogEntry is one logged ask: its time, caller and facts in order.
@@ -252,6 +289,9 @@ func TestAskedReplay(t *testing.T) {
 		}
 		nCand = n
 	}
+	if _, err := askedWindowZone(); err != nil {
+		t.Fatal(err)
+	}
 	recs := loadAskedRecords(t, dataset, source)
 	t.Logf("%d records from source %s", len(recs), source)
 
@@ -269,6 +309,7 @@ func TestAskedReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	logged := loadAskLog(t, baseFile)
+	spacesSince := sharedSpacesSince(t, baseFile, logged)
 
 	out, err := os.Create(outPath)
 	if err != nil {
@@ -298,7 +339,8 @@ func TestAskedReplay(t *testing.T) {
 			t.Fatalf("%s: as-of cutoff: %v", rec.ID, err)
 		}
 		entry := entries[rec.ID]
-		scope := askedScopeFor(t, baseFile, entry)
+		scope := askedScopeFor(t, baseFile, entry, spacesSince)
+		twins := evidenceTwins(t, baseFile, rec.Label.Evidence)
 		asker := []string{}
 		if entry != nil {
 			asker = append(asker, entry.caller)
@@ -314,22 +356,32 @@ func TestAskedReplay(t *testing.T) {
 				Compound: rec.Compound, Templates: rec.Label.Templates, LabelRegexType: rec.RegexType,
 				Scope: scope, ReaderIDs: []string{}, ReaderDisplayIDs: []string{}, Candidates: []askedCandidate{},
 			}
+			if arm.kind == "label_window" {
+				o.WindowTZ = envOr("ASKED_WINDOW_TZ", "UTC")
+			}
+			o.StoreFacts = countFacts(t, baseFile)
 			dir := base
 			if arm.kind != "baseline" {
 				dir = filepath.Join(work, "arm")
-				defined, err := buildArmStore(baseFile, filepath.Join(dir, "facts", "shmem.db"), arm, rec)
+				armFile := filepath.Join(dir, "facts", "shmem.db")
+				defined, err := buildArmStore(baseFile, armFile, arm, rec)
 				if err != nil {
 					t.Fatalf("%s %s: %v", rec.ID, armName, err)
 				}
+				if defined && countFacts(t, armFile) == 0 {
+					// Nothing left to ask: undefined, not a miss.
+					defined, o.ArmEmpty = false, true
+				}
 				if !defined {
 					o.Evidence = []askedEvidence{}
-					enc.Encode(o)
+					if err := enc.Encode(o); err != nil {
+						t.Fatal(err)
+					}
 					continue
 				}
 			}
 			o.ArmDefined = true
-			o.StoreFacts = countFacts(t, baseFile)
-			askedRun(t, dir, rec, scope, asker, nCand, &o)
+			askedRun(t, dir, rec, scope, asker, nCand, twins, &o)
 			if arm.kind == "baseline" && entry != nil {
 				o.Logged = compareLogged(t, baseFile, entry, o.ReaderIDs)
 			}
@@ -548,7 +600,11 @@ func armCondition(src string, arm askedArm, rec askedRecord) (string, []any, boo
 			if b.v == nil {
 				continue
 			}
-			ts, err := time.Parse("2006-01-02T15:04", *b.v)
+			loc, err := askedWindowZone()
+			if err != nil {
+				return "", nil, false, err
+			}
+			ts, err := time.ParseInLocation("2006-01-02T15:04", *b.v, loc)
 			if err != nil {
 				return "", nil, false, fmt.Errorf("time_window %q: %v", *b.v, err)
 			}
@@ -644,6 +700,17 @@ func armCondition(src string, arm askedArm, rec askedRecord) (string, []any, boo
 	return "", nil, false, fmt.Errorf("arm %q", arm.kind)
 }
 
+// askedWindowZone is the zone label windows are read in (ASKED_WINDOW_TZ,
+// default UTC).
+func askedWindowZone() (*time.Location, error) {
+	name := envOr("ASKED_WINDOW_TZ", "UTC")
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("ASKED_WINDOW_TZ=%q: %v", name, err)
+	}
+	return loc, nil
+}
+
 // askLog is the store's log of past asks, by question.
 type askLog map[string][]askedLogEntry
 
@@ -704,8 +771,108 @@ func (l askLog) find(question string, askedAt time.Time) *askedLogEntry {
 	return best
 }
 
+// sharedSpacesCommit is when the CLI change that added joined shared spaces
+// to the implicit project scope was committed (core commit 4c01be5); no
+// call before it searched them.
+var sharedSpacesCommit = time.Date(2026, 10, 27, 23, 7, 35, 0, time.UTC)
+
+// sharedSpacesSince returns, per logged caller, the time from which that
+// caller's CLI is taken to search joined shared spaces under its implicit
+// project scope.
+//
+// Older CLIs scoped an ask from a project directory to that project alone;
+// newer ones also search every shared space the store mirrors (an
+// "owner/name" membership). The log does not record the version, so the
+// change is read from what calls sent: a fact whose only memberships are
+// shared spaces can reach a scoped call only through the wider scope.
+// Unscoped calls can send such facts too, so a call counts only when it
+// looks scoped: no project-less fact, and one project that every fact
+// outside the spaces belongs to. A caller's first such call at or after
+// sharedSpacesCommit marks its upgrade, and every later call by the same
+// caller counts as upgraded too, since one machine's CLI does not move
+// back. Calls before that mark keep the project-only scope.
+//
+// Limits: a call made after the upgrade but before the caller's first
+// space-only fact is treated as old (the gap runs from the upgrade to the
+// first such fact); the rule assumes one CLI per caller stamp and no
+// downgrade; a call run with an explicit project flag, which keeps the
+// scope exact, is widened all the same; an unscoped call after the commit
+// that happened to look scoped would set the mark early. Later CLI changes
+// to the implicit scope (leaving share-event records out, adding teammates'
+// facts in one's own shared projects) are not modelled.
+func sharedSpacesSince(t *testing.T, path string, log askLog) map[string]time.Time {
+	t.Helper()
+	conn, err := openRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	present := map[string]bool{}
+	rows, err := conn.Query(`SELECT id FROM facts`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		present[id] = true
+	}
+	rows.Close()
+	// Per fact: has a membership at all, and its projects that are not
+	// spaces.
+	member, local := map[string]bool{}, map[string][]string{}
+	rows, err = conn.Query(`SELECT fact_id, project FROM memberships`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id, p string
+		rows.Scan(&id, &p)
+		member[id] = true
+		if !strings.Contains(p, "/") {
+			local[id] = append(local[id], p)
+		}
+	}
+	rows.Close()
+	since := map[string]time.Time{}
+	for _, es := range log {
+		for _, e := range es {
+			if e.at.Before(sharedSpacesCommit) {
+				continue
+			}
+			spaceOnly, unscoped := false, false
+			var common map[string]bool // projects every non-space fact is in
+			for _, id := range e.facts {
+				if !present[id] {
+					continue
+				}
+				switch {
+				case !member[id]:
+					unscoped = true
+				case len(local[id]) == 0:
+					spaceOnly = true
+				default:
+					next := map[string]bool{}
+					for _, p := range local[id] {
+						if common == nil || common[p] {
+							next[p] = true
+						}
+					}
+					common = next
+				}
+			}
+			if spaceOnly && !unscoped && (common == nil || len(common) > 0) {
+				if at, ok := since[e.caller]; !ok || e.at.Before(at) {
+					since[e.caller] = e.at
+				}
+			}
+		}
+	}
+	return since
+}
+
 // askedScopeFor decides a record's project scope (see the file comment).
-func askedScopeFor(t *testing.T, path string, entry *askedLogEntry) askedScope {
+func askedScopeFor(t *testing.T, path string, entry *askedLogEntry, spacesSince map[string]time.Time) askedScope {
 	t.Helper()
 	parse := func(mode, v string) askedScope {
 		if v == "" || v == "global" {
@@ -780,12 +947,106 @@ func askedScopeFor(t *testing.T, path string, entry *askedLogEntry) askedScope {
 			}
 		}
 	}
-	projects := make([]string, 0, len(set))
-	for p := range set {
-		projects = append(projects, p)
+	sc := askedScope{Mode: "log"}
+	if at, ok := spacesSince[entry.caller]; ok && !entry.at.Before(at) {
+		// The CLI searched every shared space the store mirrored. Those
+		// with no fact before the cutoff add nothing, so list the spaces
+		// that hold one.
+		sc.SharedSpaces = true
+		rows, err := conn.Query(`SELECT DISTINCT m.project FROM memberships m JOIN facts f ON f.id = m.fact_id
+			WHERE m.project LIKE '%/%' ORDER BY m.project`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var p string
+			rows.Scan(&p)
+			if !set[p] {
+				set[p] = true
+				sc.SpacesAdded = append(sc.SpacesAdded, p)
+			}
+		}
+		rows.Close()
 	}
-	sort.Strings(projects)
-	return askedScope{Mode: "log", Projects: projects}
+	sc.Projects = make([]string, 0, len(set))
+	for p := range set {
+		sc.Projects = append(sc.Projects, p)
+	}
+	sort.Strings(sc.Projects)
+	return sc
+}
+
+// evidenceTwins maps each evidence fact to the other facts in the store at
+// path with exactly the same content.
+func evidenceTwins(t *testing.T, path string, evidence []string) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	if len(evidence) == 0 {
+		return out
+	}
+	conn, err := openRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	args := make([]any, len(evidence))
+	for i, id := range evidence {
+		args[i] = id
+	}
+	rows, err := conn.Query(`SELECT e.id, f.id FROM facts e JOIN facts f ON f.content = e.content AND f.id <> e.id
+		WHERE e.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")+`) ORDER BY e.id, f.id`, args...)
+	if err != nil {
+		t.Fatalf("evidence twins: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e, f string
+		if err := rows.Scan(&e, &f); err != nil {
+			t.Fatal(err)
+		}
+		out[e] = append(out[e], f)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// bestOutcome merges the outcomes of a fact and its twins: visible and in
+// scope if any is, the best reader and display ranks, and the best
+// unpadded candidate rank (a padded one only when none is unpadded).
+func bestOutcome(outs []askedOutcome) askedOutcome {
+	var b askedOutcome
+	minPtr := func(a, c *int) *int {
+		if a == nil || (c != nil && *c < *a) {
+			return c
+		}
+		return a
+	}
+	var unpadded, padded *int
+	for _, o := range outs {
+		b.Visible = b.Visible || o.Visible
+		b.InScope = b.InScope || o.InScope
+		b.RankReader = minPtr(b.RankReader, o.RankReader)
+		b.RankReaderDisplay = minPtr(b.RankReaderDisplay, o.RankReaderDisplay)
+		if o.Padded {
+			padded = minPtr(padded, o.RankCandidates)
+		} else {
+			unpadded = minPtr(unpadded, o.RankCandidates)
+		}
+	}
+	if unpadded != nil {
+		b.RankCandidates = unpadded
+	} else if padded != nil {
+		b.RankCandidates, b.Padded = padded, true
+	}
+	return b
+}
+
+func sameOutcome(a, b askedOutcome) bool {
+	eq := func(x, y *int) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	return a.Visible == b.Visible && a.InScope == b.InScope && a.Padded == b.Padded &&
+		eq(a.RankReader, b.RankReader) && eq(a.RankReaderDisplay, b.RankReaderDisplay) && eq(a.RankCandidates, b.RankCandidates)
 }
 
 // compareLogged counts the overlap between the reader list and the logged
@@ -823,7 +1084,7 @@ func compareLogged(t *testing.T, path string, e *askedLogEntry, reader []string)
 }
 
 // askedRun asks rec's question against the store at dir and fills o.
-func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker []string, nCand int, o *askedOut) {
+func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker []string, nCand int, twins map[string][]string, o *askedOut) {
 	t.Helper()
 	mdb, err := db.Open(dir, llm.NewMockLLM(), nil)
 	if err != nil {
@@ -929,20 +1190,38 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 	}
 	visible := map[types.FactID]bool{}
-	ids := make([]types.FactID, len(rec.Label.Evidence))
-	for i, id := range rec.Label.Evidence {
-		ids[i] = types.FactID(id)
+	var ids []types.FactID
+	for _, id := range rec.Label.Evidence {
+		ids = append(ids, types.FactID(id))
+		for _, tw := range twins[id] {
+			ids = append(ids, types.FactID(tw))
+		}
 	}
 	if fs, err := mdb.Store.GetMany(ids); err == nil {
 		for _, f := range fs {
 			visible[f.ID] = true
 		}
 	}
+	outcome := func(id string) askedOutcome {
+		v := visible[types.FactID(id)]
+		return askedOutcome{
+			Visible: v, InScope: v && (allowed == nil || allowed[types.FactID(id)]),
+			RankReader: rankPtr(readerRank, id), RankReaderDisplay: rankPtr(displayRank, id),
+			RankCandidates: rankPtr(candRank, id), Padded: padded[id],
+		}
+	}
 	for _, id := range rec.Label.Evidence {
-		e := askedEvidence{ID: id, Visible: visible[types.FactID(id)]}
-		e.InScope = e.Visible && (allowed == nil || allowed[types.FactID(id)])
-		e.RankReader, e.RankReaderDisplay, e.RankCandidates = rankPtr(readerRank, id), rankPtr(displayRank, id), rankPtr(candRank, id)
-		e.Padded = padded[id]
+		own := outcome(id)
+		e := askedEvidence{ID: id, askedOutcome: own, Twins: twins[id]}
+		if len(e.Twins) > 0 {
+			all := []askedOutcome{own}
+			for _, tw := range e.Twins {
+				all = append(all, outcome(tw))
+			}
+			if best := bestOutcome(all); !sameOutcome(best, own) {
+				e.askedOutcome, e.TwinUsed, e.Own = best, true, &own
+			}
+		}
 		o.Evidence = append(o.Evidence, e)
 	}
 }

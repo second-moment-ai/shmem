@@ -2,7 +2,7 @@
 """Metrics for TestAskedReplay output (benchmarks/asked_replay_test.go).
 
     python3 -I benchmarks/asked_replay_metrics.py replay.jsonl [--json summary.json]
-        [--boot 2000] [--seed 1]
+        [--boot 2000] [--seed 1] [--dup-groups groups.json]
 
 Prints, per arm, retrieval metrics over the records the arm is defined on,
 with percentile bootstrap 95% intervals over records, and for every arm but
@@ -23,11 +23,27 @@ Per-record metrics (each a mean over records):
 Splits: all, compound / not compound, and each label template (a record
 counts under every template it carries; [] counts as keyword-lookup).
 
+An arm is undefined for a record when it had no value to filter on, when the
+replay errored, or when its filter left an empty store (arm_empty, or
+arm_facts 0 in older output): nothing was asked, so a 0 there would score the
+store, not retrieval. Undefined records leave that arm's metrics and paired
+differences.
+
+Evidence outcomes are read as the replay wrote them, which credits a fact with
+its best identical-content twin (twin_used); the count of such facts is
+printed per arm.
+
+Duplicates. --dup-groups (default: the ASKED_DUP_GROUPS env var) names a JSON
+file of groups of record ids that are the same question, either a list of
+lists or {"groups": [...]}. The first id of each group present in the replay
+is kept and the rest are dropped from every arm.
+
 Nothing here reads question text; the output names records by id only.
 """
 
 import argparse
 import json
+import os
 import random
 import statistics
 import sys
@@ -91,6 +107,23 @@ def fmt(mean, lo, hi, pct=True):
     return f"{mean:.3f} [{lo:.3f}, {hi:.3f}]"
 
 
+def arm_empty(arm, r):
+    """The arm's filter left no facts: undefined, not a miss."""
+    return r.get("arm_empty") or (arm != "baseline" and r["arm_defined"] and r["arm_facts"] == 0)
+
+
+def is_defined(arm, r):
+    return r["arm_defined"] and not r.get("error") and not arm_empty(arm, r)
+
+
+def load_dup_groups(path):
+    with open(path) as f:
+        g = json.load(f)
+    if isinstance(g, dict):
+        g = g["groups"]
+    return [list(x) for x in g]
+
+
 def evidence_fate(r):
     """Fate of each evidence fact under one replay."""
     out = []
@@ -124,6 +157,7 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--boot", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--dup-groups", default=os.environ.get("ASKED_DUP_GROUPS"))
     a = ap.parse_args()
 
     by_arm = defaultdict(dict)
@@ -135,12 +169,25 @@ def main():
     base = by_arm["baseline"]
     summary = {"arms": {}}
 
+    if a.dup_groups:
+        drop = set()
+        for g in load_dup_groups(a.dup_groups):
+            present = [i for i in g if i in base]
+            drop.update(present[1:])
+        for recs in by_arm.values():
+            for i in drop:
+                recs.pop(i, None)
+        summary["duplicates_dropped"] = sorted(drop)
+        print(f"duplicate records dropped: {len(drop)} (first of each group kept)")
+
     for arm, recs in by_arm.items():
         rng = random.Random(a.seed)
-        defined = {i: r for i, r in recs.items() if r["arm_defined"] and not r.get("error")}
+        defined = {i: r for i, r in recs.items() if is_defined(arm, r)}
+        n_empty = sum(1 for r in recs.values() if arm_empty(arm, r))
         per = {i: record_metrics(r) for i, r in defined.items()}
-        out = {"n_records": len(defined), "n_undefined": len(recs) - len(defined), "groups": {}}
-        print(f"\n=== arm {arm}: {len(defined)} records defined ({len(recs) - len(defined)} undefined) ===")
+        out = {"n_records": len(defined), "n_undefined": len(recs) - len(defined), "n_arm_empty": n_empty, "groups": {}}
+        print(f"\n=== arm {arm}: {len(defined)} records defined ({len(recs) - len(defined)} undefined"
+              + (f", {n_empty} of them because the arm's store is empty" if n_empty else "") + ") ===")
         gids = defaultdict(list)
         for i, r in defined.items():
             for g in groups(r):
@@ -174,6 +221,10 @@ def main():
         out["evidence_excluded"] = sum(excl) - sum(excl_base.values())
         if arm != "baseline":
             print(f"records where the arm's filter excludes an evidence fact: {excl_arm}; evidence facts excluded: {out['evidence_excluded']}")
+
+        twin = sum(1 for r in defined.values() for e in r["evidence"] if e.get("twin_used"))
+        out["evidence_twin_used"] = twin
+        print(f"evidence facts credited through an identical twin: {twin}")
 
         # Fates and first-rank distribution.
         fates = Counter(f for r in defined.values() for f in evidence_fate(r))
@@ -211,7 +262,7 @@ def main():
                 print(f"original call logged for {len(lg)} records; median share of its (still present) facts that this replay also sends: {100*statistics.median(share):.1f}%")
         else:
             # Paired difference from baseline on the records this arm defines.
-            ids = sorted(i for i in defined if i in base and base[i]["arm_defined"])
+            ids = sorted(i for i in defined if i in base and is_defined("baseline", base[i]))
             pb = {i: record_metrics(base[i]) for i in ids}
             out["paired"] = {}
             print(f"paired vs baseline (arm - baseline), n={len(ids)}:")
