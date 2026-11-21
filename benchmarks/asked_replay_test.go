@@ -101,6 +101,12 @@ package benchmarks
 //	                     rank_keyword and rank_embedding are unbounded. It
 //	                     applies to a broadened retry too. Records then
 //	                     carry candidate_limit.
+//	ASKED_WEIGHTED_POOL  1: cut each index's candidate pool by its score
+//	                     times the question type's down-weights
+//	                     (qa.Experiment.WeightedPool), not by its score
+//	                     alone. It applies to a broadened retry too.
+//	                     Records then carry weighted_pool and
+//	                     keyword_depth.
 //	ASKED_RECENCY      lift-1d, lift-7d, expand, expand-topic,
 //	                     expand-partial, expand-topic-partial or topic:
 //	                     favour newer facts (qa.Experiment.Recency, "lift"
@@ -297,7 +303,11 @@ type askedOut struct {
 	Logged *askedLogged `json:"logged,omitempty"`
 
 	RetrievalMs float64 `json:"retrieval_ms"`
-	Error       string  `json:"error,omitempty"`
+	// KeywordMs is the served recall's keyword-index time; KeywordDepth
+	// how many hits ASKED_WEIGHTED_POOL read before its cut.
+	KeywordMs    float64 `json:"keyword_ms,omitempty"`
+	KeywordDepth int     `json:"keyword_depth,omitempty"`
+	Error        string  `json:"error,omitempty"`
 
 	// Settings that change retrieval (unset in production runs).
 	ScopeInIndex   bool    `json:"scope_in_index,omitempty"`
@@ -310,6 +320,7 @@ type askedOut struct {
 	UserBoostProv   string `json:"user_boost_provenance,omitempty"`
 	Ablate          string `json:"ablate,omitempty"`
 	CandidateLimit  int    `json:"candidate_limit,omitempty"`
+	WeightedPool    bool   `json:"weighted_pool,omitempty"`
 	StoreHasTool    *bool  `json:"store_has_tool,omitempty"`
 
 	// ASKED_USER_BOOST_ORACLE: the mode, whether this record kept the
@@ -1380,6 +1391,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.CandidateLimit = n
 	}
+	switch v := os.Getenv("ASKED_WEIGHTED_POOL"); v {
+	case "":
+	case "1":
+		o.WeightedPool = true
+	default:
+		t.Fatalf("ASKED_WEIGHTED_POOL=%q: want 1 or unset", v)
+	}
 	recency, halfLife, recencyName := askedRecency(t)
 	recencyGate := envOr("ASKED_RECENCY_GATE", "all")
 	recencyOn := false
@@ -1455,6 +1473,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.CandidateLimit = o.CandidateLimit
 		}
+		if o.WeightedPool {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.WeightedPool = true
+		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
 		res, err := p.Ask(rec.Question, 150, filter, qa.AskOptions{
@@ -1516,6 +1540,10 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		rt := served.Trace
 		o.Recall, o.FullScan = served.Label, rt.FullScan
 		o.StoreHasTool = rt.StoreHasTool
+		o.KeywordMs = rt.KeywordMs
+		if rt.Keyword != nil {
+			o.KeywordDepth = rt.Keyword.Depth
+		}
 		floorBefore := map[types.FactID]bool{}
 		if rt.Downweight != nil {
 			for _, c := range rt.Downweight.Changed {

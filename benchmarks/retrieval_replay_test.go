@@ -43,6 +43,9 @@ package benchmarks
 //	REPLAY_NEIGHBOUR_SPAN    turns before and after each anchor (default 1).
 //	REPLAY_CANDIDATE_LIMIT   N > 0: per-index candidate limit on the capped
 //	                         path in place of max(2*budget, 400).
+//	REPLAY_WEIGHTED_POOL     1: cut each index's candidate pool by its score
+//	                         times the question type's down-weights, not by
+//	                         its score alone.
 //	REPLAY_NO_RECENCY        1: no recency (newest-fact) candidates.
 //	REPLAY_CAPPED_PATH       1: take the capped path on every store (as if
 //	                         the full-scan threshold were 0).
@@ -233,6 +236,7 @@ type replayArm struct {
 	MaxFacts       string `json:"max_facts"`
 
 	CandidateLimit     int     `json:"candidate_limit,omitempty"`
+	WeightedPool       bool    `json:"weighted_pool,omitempty"`
 	NoRecency          bool    `json:"no_recency,omitempty"`
 	CappedPath         bool    `json:"capped_path,omitempty"`
 	DropTimeWords      bool    `json:"drop_time_words,omitempty"`
@@ -324,6 +328,8 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	e.CappedPath = flag("REPLAY_CAPPED_PATH")
 	e.DropTimeWords = flag("REPLAY_DROP_TIME_WORDS")
 	e.NoUserBoost = flag("REPLAY_NO_USER_BOOST")
+	e.WeightedPool = flag("REPLAY_WEIGHTED_POOL")
+	arm.WeightedPool = e.WeightedPool
 	arm.NoRecency, arm.CappedPath, arm.DropTimeWords, arm.NoUserBoost = e.NoRecency, e.CappedPath, e.DropTimeWords, e.NoUserBoost
 	if v := os.Getenv("REPLAY_USER_BOOST"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
