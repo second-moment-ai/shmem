@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -207,6 +208,21 @@ type Experiment struct {
 	//	          not, until they fill the fact budget; then the unfiltered
 	//	          recall fills what is left. A question that carries its own
 	//	          time window keeps it.
+	//	"expand-topic"
+	//	          as "expand", but the window recalls search for the
+	//	          question's topic (RecentWorkTopic: the question without the
+	//	          cue phrase), so a window holds facts on that topic rather
+	//	          than whatever is newest. With no topic left, as "expand".
+	//	          The unfiltered recall still searches the whole question.
+	//	"expand-partial"
+	//	          as "expand", but the windows fill at most the first
+	//	          RecencyPartialPlaces places; the unfiltered recall fills
+	//	          every place after them.
+	//	"expand-topic-partial"
+	//	          both of the above.
+	//	"topic"   no recency: the normal recalls search for the question's
+	//	          topic (RecentWorkTopic) in place of the whole question. A
+	//	          control for the "-topic" forms.
 	Recency string `json:"recency,omitempty"`
 	// RecencyHalfLife is the "lift" half-life; it must be > 0 under
 	// "lift".
@@ -219,9 +235,34 @@ type Experiment struct {
 
 // Recency values.
 const (
-	RecencyLift   = "lift"
-	RecencyExpand = "expand"
+	RecencyLift               = "lift"
+	RecencyExpand             = "expand"
+	RecencyExpandTopic        = "expand-topic"
+	RecencyExpandPartial      = "expand-partial"
+	RecencyExpandTopicPartial = "expand-topic-partial"
+	RecencyTopic              = "topic"
 )
+
+// RecencyPartialPlaces is how many of the first places sent to the reader
+// the windows may fill under the "-partial" forms.
+const RecencyPartialPlaces = 10
+
+// recencyExpands reports whether mode runs the expanding window search,
+// whether its windows search the topic, and whether they fill only the
+// first RecencyPartialPlaces places.
+func recencyExpands(mode string) (expands, topic, partial bool) {
+	switch mode {
+	case RecencyExpand:
+		return true, false, false
+	case RecencyExpandTopic:
+		return true, true, false
+	case RecencyExpandPartial:
+		return true, false, true
+	case RecencyExpandTopicPartial:
+		return true, true, true
+	}
+	return false, false, false
+}
 
 // RecencyWindows are the "expand" windows, newest stretch first. The last
 // recall, over everything, is the unfiltered one.
@@ -250,6 +291,17 @@ var recentWorkCue = regexp.MustCompile(`(?i)\bwhat was the last\b`)
 // often it fires.
 func DetectRecentWork(question string) bool {
 	return recentWorkCue.MatchString(question)
+}
+
+// RecentWorkTopic returns question with recentWorkCue removed and spaces
+// collapsed: the topic a recent-work question names. "" when no letter or
+// digit is left.
+func RecentWorkTopic(question string) string {
+	rest := strings.Join(strings.Fields(recentWorkCue.ReplaceAllString(question, " ")), " ")
+	if !strings.ContainsFunc(rest, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+		return ""
+	}
+	return rest
 }
 
 // Ablation names, for Ablate.
