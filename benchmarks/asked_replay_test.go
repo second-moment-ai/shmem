@@ -76,6 +76,19 @@ package benchmarks
 //	                     carry "[user]" (qa.Experiment.UserBoostProvenance);
 //	                     it applies to a broadened retry too. Records then
 //	                     carry user_boost_provenance.
+//	ASKED_USER_BOOST_ORACLE  half or any: an answer-key upper bound, not a
+//	                     setting. Each record keeps the production user
+//	                     boost when its labelled evidence is person-typed
+//	                     (db.PersonTyped on the as-of store's copy of each
+//	                     evidence fact; twins are not read) - for half
+//	                     when at least half of its evidence facts are,
+//	                     for any when at least one is - and runs as under
+//	                     ASKED_USER_BOOST=1 otherwise; it applies to a
+//	                     broadened retry too. A missing evidence fact
+//	                     counts as not person-typed. Records then carry
+//	                     user_boost_oracle, oracle_boost and
+//	                     evidence_person_typed. Not combinable with
+//	                     ASKED_USER_BOOST.
 //	ASKED_ABLATE         Comma-separated rules to switch off
 //	                     (qa.Experiment.Ablate: tool-demotion, echo-demotion,
 //	                     expansion, floor-pad, type-budgets, recency,
@@ -197,6 +210,10 @@ type askedRecord struct {
 	} `json:"label"`
 
 	askedAt time.Time
+	// oracleBoost and evidenceTyped are the ASKED_USER_BOOST_ORACLE
+	// decision and its count, set per record before its arms run.
+	oracleBoost   bool
+	evidenceTyped int
 	// cutoff is the as-of time: the logged call's time (to the second)
 	// under ASKED_CUTOFF=log when the call was logged, else asked_at.
 	cutoff     time.Time
@@ -270,6 +287,12 @@ type askedOut struct {
 	UserBoostProv   string `json:"user_boost_provenance,omitempty"`
 	Ablate          string `json:"ablate,omitempty"`
 	StoreHasTool    *bool  `json:"store_has_tool,omitempty"`
+
+	// ASKED_USER_BOOST_ORACLE: the mode, whether this record kept the
+	// boost, and how many of its evidence facts are person-typed.
+	UserBoostOracle     string `json:"user_boost_oracle,omitempty"`
+	OracleBoost         *bool  `json:"oracle_boost,omitempty"`
+	EvidencePersonTyped *int   `json:"evidence_person_typed,omitempty"`
 }
 
 type askedCandidate struct {
@@ -365,6 +388,16 @@ func TestAskedReplay(t *testing.T) {
 	if _, err := askedWindowZone(); err != nil {
 		t.Fatal(err)
 	}
+	oracle := os.Getenv("ASKED_USER_BOOST_ORACLE")
+	switch oracle {
+	case "", "half", "any":
+	default:
+		t.Fatalf("ASKED_USER_BOOST_ORACLE=%q: want half, any or unset", oracle)
+	}
+	if oracle != "" && os.Getenv("ASKED_USER_BOOST") != "" {
+		t.Fatal("ASKED_USER_BOOST_ORACLE sets the boost per record; unset ASKED_USER_BOOST")
+	}
+	oracleOn := 0
 	recs := loadAskedRecords(t, dataset, source)
 	t.Logf("%d records from source %s", len(recs), source)
 
@@ -417,6 +450,14 @@ func TestAskedReplay(t *testing.T) {
 		entry := entries[rec.ID]
 		scope := askedScopeFor(t, baseFile, entry, spacesSince)
 		twins := evidenceTwins(t, baseFile, rec.Label.Evidence)
+		if oracle != "" {
+			rec.evidenceTyped = evidencePersonTyped(t, baseFile, rec.Label.Evidence)
+			n := len(rec.Label.Evidence)
+			rec.oracleBoost = rec.evidenceTyped >= 1 && (oracle == "any" || 2*rec.evidenceTyped >= n)
+			if rec.oracleBoost {
+				oracleOn++
+			}
+		}
 		asker := []string{}
 		if entry != nil {
 			asker = append(asker, entry.caller)
@@ -468,6 +509,9 @@ func TestAskedReplay(t *testing.T) {
 		if (i+1)%10 == 0 {
 			t.Logf("%d/%d records, %s", i+1, len(recs), time.Since(start).Round(time.Second))
 		}
+	}
+	if oracle != "" {
+		t.Logf("user boost oracle %s: boost kept for %d of %d records", oracle, oracleOn, len(recs))
 	}
 	t.Logf("wrote %s (%d records x %d arms) in %s", outPath, len(recs), len(arms), time.Since(start).Round(time.Second))
 }
@@ -1052,6 +1096,44 @@ func askedScopeFor(t *testing.T, path string, entry *askedLogEntry, spacesSince 
 	return sc
 }
 
+// evidencePersonTyped counts the evidence facts that are user turns a
+// person typed (db.PersonTyped), read from the store at path. A fact the
+// store does not hold counts as not person-typed.
+func evidencePersonTyped(t *testing.T, path string, evidence []string) int {
+	t.Helper()
+	if len(evidence) == 0 {
+		return 0
+	}
+	conn, err := openRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	args := make([]any, len(evidence))
+	for i, id := range evidence {
+		args[i] = id
+	}
+	rows, err := conn.Query(`SELECT source, content FROM facts WHERE id IN (?`+strings.Repeat(",?", len(evidence)-1)+`)`, args...)
+	if err != nil {
+		t.Fatalf("evidence sources: %v", err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var source, content string
+		if err := rows.Scan(&source, &content); err != nil {
+			t.Fatal(err)
+		}
+		if db.PersonTyped(types.Source(source), content) {
+			n++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // evidenceTwins maps each evidence fact to the other facts in the store at
 // path with exactly the same content.
 func evidenceTwins(t *testing.T, path string, evidence []string) map[string][]string {
@@ -1203,6 +1285,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			t.Fatalf("ASKED_USER_BOOST=%q: want a factor > 0", v)
 		}
 		userBoost = f
+	}
+	if oracle := os.Getenv("ASKED_USER_BOOST_ORACLE"); oracle != "" {
+		on, typed := rec.oracleBoost, rec.evidenceTyped
+		o.UserBoostOracle, o.OracleBoost, o.EvidencePersonTyped = oracle, &on, &typed
+		if !on {
+			userBoost = 1
+		}
 	}
 	o.UserBoost = userBoost
 	var userBoostTypes []qa.QuestionType

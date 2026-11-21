@@ -64,6 +64,15 @@ package benchmarks
 //	REPLAY_USER_BOOST_PROVENANCE  person or agent-message: boost only user
 //	                         turns of that origin, and not facts that merely
 //	                         carry "[user]" (qa.Experiment.UserBoostProvenance).
+//	REPLAY_USER_BOOST_ORACLE half or any: an answer-key upper bound, not a
+//	                         setting. A question keeps the production user
+//	                         boost when its gold turns are user turns (source
+//	                         user) - for half when at least half of them are,
+//	                         for any when at least one is - and runs as under
+//	                         REPLAY_NO_USER_BOOST otherwise. Records carry
+//	                         oracle_boost and evidence_user_turns. Not
+//	                         combinable with REPLAY_NO_USER_BOOST or
+//	                         REPLAY_USER_BOOST.
 //	REPLAY_REGEX_SET         reduced: the reduced question-reading pattern
 //	                         lists (classifier and temporal hint; the
 //	                         end-to-end arm regex-remove).
@@ -163,6 +172,11 @@ type replayRecord struct {
 	// StoreHasTool is set under REPLAY_USER_BOOST_NO_TOOL_STORE: whether
 	// the last recall found tool-output facts (and so dropped the boost).
 	StoreHasTool *bool `json:"store_has_tool,omitempty"`
+	// OracleBoost and EvidenceUserTurns are set under
+	// REPLAY_USER_BOOST_ORACLE: whether the question kept the user boost,
+	// and how many of its gold turns are user turns.
+	OracleBoost       *bool `json:"oracle_boost,omitempty"`
+	EvidenceUserTurns *int  `json:"evidence_user_turns,omitempty"`
 	// FactIDs and ReturnedTurns are the facts that reach the reader, in
 	// prompt order.
 	FactIDs       []string `json:"fact_ids"`
@@ -214,6 +228,7 @@ type replayArm struct {
 	UserBoostTypes     string  `json:"user_boost_types,omitempty"`
 	UserBoostNoTool    bool    `json:"user_boost_no_tool_store,omitempty"`
 	UserBoostProv      string  `json:"user_boost_provenance,omitempty"`
+	UserBoostOracle    string  `json:"user_boost_oracle,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 	RegexSet           string  `json:"regex_set,omitempty"`
 	Classifier         string  `json:"classifier,omitempty"`
@@ -367,10 +382,47 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		}
 		arm.NoRecency, arm.CappedPath = e.NoRecency, e.CappedPath
 	}
+	switch v := os.Getenv("REPLAY_USER_BOOST_ORACLE"); v {
+	case "":
+	case "half", "any":
+		if e.NoUserBoost || e.UserBoost > 0 {
+			t.Fatal("REPLAY_USER_BOOST_ORACLE sets the boost per question; unset REPLAY_NO_USER_BOOST and REPLAY_USER_BOOST")
+		}
+		arm.UserBoostOracle = v
+	default:
+		t.Fatalf("REPLAY_USER_BOOST_ORACLE=%q: want half, any or unset", v)
+	}
 	if !set {
 		return nil, arm
 	}
 	return &e, arm
+}
+
+// replayOracleExperiment is the experiment one question runs under
+// REPLAY_USER_BOOST_ORACLE: the run's own when the question keeps the
+// boost, and a copy with NoUserBoost otherwise. It records the decision.
+func replayOracleExperiment(run *replayRun, s *replayStore, rec *replayRecord) *qa.Experiment {
+	mode := run.arm.UserBoostOracle
+	if mode == "" {
+		return run.exp
+	}
+	n := 0
+	for _, e := range rec.EvidenceTurns {
+		if s.userTurns[e] {
+			n++
+		}
+	}
+	on := n >= 1 && (mode == "any" || 2*n >= len(rec.EvidenceTurns))
+	rec.OracleBoost, rec.EvidenceUserTurns = &on, &n
+	if on {
+		return run.exp
+	}
+	var e qa.Experiment
+	if run.exp != nil {
+		e = *run.exp
+	}
+	e.NoUserBoost = true
+	return &e
 }
 
 type replayFlags struct {
@@ -426,12 +478,14 @@ func replayFactID(bench, scope, turn string) types.FactID {
 
 // replayStore is a built store plus the turn key of every fact in it.
 type replayStore struct {
-	db      *db.MemoryDB
-	dir     string
-	turnOf  map[string]string // fact id -> turn key
-	turns   map[string]bool   // every turn key in the store
-	facts   int
-	buildMs float64
+	db     *db.MemoryDB
+	dir    string
+	turnOf map[string]string // fact id -> turn key
+	turns  map[string]bool   // every turn key in the store
+	// userTurns holds the turn keys of user-sourced facts.
+	userTurns map[string]bool
+	facts     int
+	buildMs   float64
 	// duplicates counts facts whose turn key repeats an earlier fact's.
 	duplicates int
 }
@@ -454,6 +508,12 @@ func buildReplayStore(t *testing.T, bench, scope string, facts []types.Fact, tur
 	// is a second fact, as in the benchmark harness, so it gets its own id;
 	// both copies map back to the same turn.
 	s.turnOf, s.turns, s.duplicates = assignTurnIDs(bench, scope, facts, turnKey)
+	s.userTurns = map[string]bool{}
+	for _, f := range facts {
+		if f.Source == types.SourceUser {
+			s.userTurns[s.turnOf[string(f.ID)]] = true
+		}
+	}
 	if os.Getenv("REPLAY_SCOPE_IN_INDEX") == "1" {
 		for i := range facts {
 			facts[i].Project = replayScopeProject
@@ -480,7 +540,7 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 	if err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	opts := replayAskOptions(now, run.traceMode, run.exp)
+	opts := replayAskOptions(now, run.traceMode, replayOracleExperiment(run, s, rec))
 	rec.Arm = run.arm
 	res, err := p.Ask(rec.Question, 0, nil, opts)
 	if err != nil {

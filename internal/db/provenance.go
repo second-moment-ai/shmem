@@ -94,3 +94,10 @@ func userBoosted(source types.Source, content, provenance string) bool {
 	}
 	return source == types.SourceUser || strings.Contains(strings.ToLower(content), "[user]")
 }
+
+// PersonTyped reports whether a fact with this source and content is a user
+// turn a person typed, as UserBoostPerson reads it. Harnesses use it to
+// sort labelled evidence by origin; retrieval does not call it.
+func PersonTyped(source types.Source, content string) bool {
+	return userBoosted(source, content, UserBoostPerson)
+}
