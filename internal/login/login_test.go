@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -402,6 +403,16 @@ func TestStart_CodeMode(t *testing.T) {
 	if err != nil || g.RefreshToken != "rt" || verifierSeen == "" {
 		t.Errorf("grant %+v, err %v, verifier %q", g, err, verifierSeen)
 	}
+
+	// A browser sign-in takes no pasted code, even one with its state.
+	br, err := p.Start(context.Background(), nil, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := br.Submit(oidcauth.CallbackCodePrefix + br.state + ".someone-elses-code"); !errors.Is(err, ErrNoCodeExpected) {
+		t.Errorf("code pasted into a browser sign-in: err = %v, want ErrNoCodeExpected", err)
+	}
+	br.Close()
 
 	// Without a callback page, a browserless sign-in can't finish.
 	p.CallbackPage = ""

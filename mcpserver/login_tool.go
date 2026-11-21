@@ -220,7 +220,11 @@ func whyText(why string) string {
 func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.Time) string {
 	a := s.attempt
 	if in.Code != "" {
-		if err := a.Submit(in.Code); err != nil {
+		err := a.Submit(in.Code)
+		switch {
+		case errors.Is(err, login.ErrNoCodeExpected):
+			return "This sign-in finishes in the user's browser and takes no code; the code was ignored. " + s.waitingText()
+		case err != nil:
 			return "That didn't work: " + err.Error() + ". Ask the user to paste the code again, then call login with it."
 		}
 	}

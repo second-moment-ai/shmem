@@ -92,6 +92,10 @@ func (e *DeniedError) Error() string {
 // sign-in than the one waiting.
 var ErrWrongSignIn = errors.New("that code is from a different sign-in; use the link this sign-in printed")
 
+// ErrNoCodeExpected means a code was pasted into a sign-in that finishes
+// in a browser on this machine (ModeBrowser), which takes none.
+var ErrNoCodeExpected = errors.New("this sign-in finishes in the browser on this machine and takes no code")
+
 // ErrNoCodePage means the server has no callback page (oidcauth.CallbackPath)
 // to show a sign-in code on, so a machine no browser can reach can't sign
 // in to it.
@@ -224,9 +228,15 @@ func (a *Attempt) shutdown() {
 }
 
 // Submit hands the attempt what the person pasted: the callback page's
-// code, or the full address the browser landed on. It checks that it
-// belongs to this sign-in; Wait then returns the outcome.
+// code, or that page's full address. Only a sign-in through the callback
+// page takes one: a browser sign-in's result comes back on the loopback
+// port, and a code pasted there could be one the person never saw. It
+// checks that the code belongs to this sign-in; Wait then returns the
+// outcome.
 func (a *Attempt) Submit(pasted string) error {
+	if a.Mode != ModeCode {
+		return ErrNoCodeExpected
+	}
 	cb, err := ParsePasted(pasted)
 	if err != nil {
 		return err
