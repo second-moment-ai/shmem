@@ -64,25 +64,41 @@ func (o ownership) name(f types.Fact, names func(string) string) string {
 	return p
 }
 
-// stripForeignStamps returns facts with the provenance stamps removed from
-// every fact that isn't the asker's. A stamp records where its owner was
-// working — repository, branch, directory, machine — and a teammate's
-// answer is no place to repeat it. The slice is copied when anything
-// changes; the facts it shares with the input are not modified.
-func stripForeignStamps(facts []types.Fact, own ownership) []types.Fact {
+// fenceForeign returns facts with every fact that isn't the asker's cut
+// down for the synthesis model: through fence, the caller's audience
+// allowlist, when it has one, else just without provenance stamps. A
+// stamp records where its owner was working — repository, branch,
+// directory, machine — and the rest of a teammate's metadata (session
+// ids, import bookkeeping, provenance ids) is theirs too: a reader's
+// answer should rest on what the fact says and what its audience may
+// see, nothing more. The slice is copied when anything changes; the
+// facts it shares with the input are not modified.
+func fenceForeign(facts []types.Fact, own ownership, fence func(map[string]string) map[string]string) []types.Fact {
+	if fence == nil {
+		fence = withoutStamps
+	}
 	var out []types.Fact
 	for i, f := range facts {
-		if !own.foreign(f) {
+		if !own.foreign(f) || len(f.Metadata) == 0 {
 			continue
 		}
-		stripped := withoutStamps(f.Metadata)
-		if len(stripped) == len(f.Metadata) {
+		fenced := fence(f.Metadata)
+		// The replica marker is local trust state, not the owner's
+		// metadata: it is what marks the fact foreign at all, and
+		// ownership is checked again on the fenced fact.
+		if v := f.Metadata[store.ViaKey]; v != "" && fenced[store.ViaKey] == "" {
+			if fenced == nil {
+				fenced = map[string]string{}
+			}
+			fenced[store.ViaKey] = v
+		}
+		if len(fenced) == len(f.Metadata) {
 			continue
 		}
 		if out == nil {
 			out = append([]types.Fact(nil), facts...)
 		}
-		out[i].Metadata = stripped
+		out[i].Metadata = fenced
 	}
 	if out == nil {
 		return facts
