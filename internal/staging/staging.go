@@ -421,6 +421,9 @@ type refreshState struct {
 	// Every save keeps them (see saveScanState).
 	Unreadable   int       `json:"unreadable,omitempty"`
 	UnreadableAt time.Time `json:"unreadable_at,omitempty"`
+	// UnreadableRun counts windows skipped in a row; any other save
+	// resets it.
+	UnreadableRun int `json:"unreadable_run,omitempty"`
 }
 
 func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
@@ -444,11 +447,13 @@ func saveScanState(root string, st refreshState) error {
 	return os.WriteFile(statePath(root), data, 0600)
 }
 
-// recordUnreadable adds n facts to the scan's skip record.
-func recordUnreadable(root string, n int) {
+// recordUnreadable adds n facts to the scan's skip record, as the
+// run'th window skipped in a row.
+func recordUnreadable(root string, n, run int) {
 	st := loadScanState(root)
 	st.Unreadable += n
 	st.UnreadableAt = time.Now().UTC()
+	st.UnreadableRun = run
 	saveScanState(root, st)
 }
 

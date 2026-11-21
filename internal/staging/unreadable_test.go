@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,39 @@ func TestCheckRetriesUnreadableAnswer(t *testing.T) {
 	sig = CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
 	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse" {
 		t.Fatalf("two unreadable answers must come back unjudged after one retry: %+v after %d calls", sig, calls)
+	}
+}
+
+// A model that never answers readably skips only a few windows in a
+// row; then the scan fails and the rest wait, to be evaluated once
+// answers can be read again.
+func TestScanStopsSkippingAfterUnreadableRun(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	var prompts []string
+	broken := answersLLM{answers: []string{"no JSON here"}, prompts: &prompts}
+
+	for i := 1; i <= maxUnreadableRun; i++ {
+		seedScanFacts(t, dbPath, "proj", 2)
+		if _, err := Scan(root, dbPath, broken, time.Time{}, "", "dan", "test"); err != nil {
+			t.Fatalf("skip %d: %v", i, err)
+		}
+	}
+	seedScanFacts(t, dbPath, "proj", 2)
+	before := loadScanState(root).Seq
+	if _, err := Scan(root, dbPath, broken, time.Time{}, "", "dan", "test"); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("after %d skips in a row the scan must fail, got %v", maxUnreadableRun, err)
+	}
+	if after := loadScanState(root).Seq; after != before {
+		t.Fatalf("a failed scan moved the cursor: %d → %d", before, after)
+	}
+
+	prompts = nil
+	res, err := Scan(root, dbPath, answersLLM{answers: []string{"[]"}, prompts: &prompts}, time.Time{}, "", "dan", "test")
+	if err != nil || res.Evaluated != 2 {
+		t.Fatalf("the waiting facts should be evaluated once answers read: evaluated %d, err %v", res.Evaluated, err)
+	}
+	if st := loadScanState(root); st.UnreadableRun != 0 || st.Unreadable != 2*maxUnreadableRun {
+		t.Fatalf("state after recovery = %+v, want the run reset and %d facts recorded", st, 2*maxUnreadableRun)
 	}
 }
