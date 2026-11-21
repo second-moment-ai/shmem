@@ -579,10 +579,11 @@ func TestRecallMemoryIncludesAccountWideMemory(t *testing.T) {
 	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
 	l := newTestLLM()
 
-	memDB, path, err := cachedDB(l, RequestScope{})
+	memDB, path, release, err := cachedDB(l, RequestScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	add := func(content, project, owner string, meta map[string]string) {
 		f := types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceUser,
 			Timestamp: time.Now(), Project: project, CallerUser: owner, OwnerUser: owner, Metadata: meta}
@@ -611,10 +612,11 @@ func TestRecallMemoryIncludesAccountWideMemory(t *testing.T) {
 	// project and one in her shared project.
 	aliceRoot := t.TempDir()
 	alice := RequestScope{User: "alice@example.com", Root: aliceRoot}
-	aliceDB, alicePath, err := cachedDB(l, alice)
+	aliceDB, alicePath, release, err := cachedDB(l, alice)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	for _, f := range []types.Fact{
 		{Content: "quokka rollout, saved from the app", OwnerUser: "alice@example.com"},
 		{Content: "quokka rollout, in team", Project: "team", OwnerUser: "alice@example.com"},
@@ -656,10 +658,11 @@ func TestRecallMemoryBroadensPastAccountWideMemory(t *testing.T) {
 	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
 	l := newTestLLM()
 
-	memDB, path, err := cachedDB(l, RequestScope{})
+	memDB, path, release, err := cachedDB(l, RequestScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	for _, f := range []types.Fact{
 		{Content: "walrus deploy steps, in otherapp", Project: "otherapp"},
 		{Content: "walrus deploy steps, note to self"},

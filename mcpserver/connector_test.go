@@ -59,10 +59,11 @@ func TestEmptyAccountPointsToInstall(t *testing.T) {
 	}
 
 	// Once the account holds memory, a miss is an ordinary miss.
-	memDB, path, err := cachedDB(l, alice)
+	memDB, path, release, err := cachedDB(l, alice)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if err := memDB.Store.Add(types.Fact{ID: types.NewFactID(), Content: "zebra rollout notes",
 		Source: types.SourceUser, Timestamp: time.Now(), OwnerUser: alice.User}); err != nil {
 		t.Fatal(err)

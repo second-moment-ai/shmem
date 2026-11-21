@@ -1385,7 +1385,8 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 
 	if accountIsEmpty(scope, memDB) {
 		status = "no_facts"
-		return emptyAccountAnswer(), nil
+		msg := emptyAccountAnswer()
+		return msg, AskOutput{Answer: msg, Citations: []qa.Citation{}}, nil
 	}
 
 	qaLLM := GetQALLM()
