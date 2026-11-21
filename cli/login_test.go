@@ -199,7 +199,7 @@ func TestLogin_SessionEndedAtProvider(t *testing.T) {
 	if !r.SignedOut() || !strings.Contains(r.RedactedToken(), "signed out") {
 		t.Errorf("remote not marked signed out: %+v", r.Session)
 	}
-	if !strings.Contains(signedOutNotice(), base+"/mcp") {
+	if !strings.Contains(signedOutNotice("by running `shmem login`"), remotes.Host(base)) {
 		t.Errorf("no signed-out notice for the agent")
 	}
 
@@ -210,7 +210,7 @@ func TestLogin_SessionEndedAtProvider(t *testing.T) {
 	if r := defaultRemote(t); r.SignedOut() {
 		t.Error("still signed out after logging in again")
 	}
-	if signedOutNotice() != "" {
+	if signedOutNotice("by running `shmem login`") != "" {
 		t.Error("signed-out notice persists after logging in again")
 	}
 }

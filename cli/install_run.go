@@ -1,15 +1,19 @@
 package cli
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -22,6 +26,7 @@ type installOpts struct {
 	host     string // "" = every detected agent
 	provider string // "" or "auto" = detect
 	noImport bool
+	noPrompt bool // --yes: print the sign-in suggestion rather than ask
 }
 
 // installHost is one agent `shmem install` knows how to wire.
@@ -196,6 +201,9 @@ func runInstall(opts installOpts) error {
 			found = "" // named with --for before it's installed
 		}
 		fmt.Printf("  %s %s%s: installed %s\n", markOK(), bold(h.label), found, h.wiring)
+		if h.name == "codex-cli" {
+			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
+		}
 		wired++
 	}
 	// Later runs connect agents installed after this one, and retry any
@@ -234,14 +242,82 @@ func runInstall(opts installOpts) error {
 	default:
 		askNote = "after your next agent session"
 	}
+	// 5. The account. A signed-in machine keeps Claude Code's claude.ai
+	// shmem connector off, since local shmem covers the same account.
+	_ = connectorsSync()
+	acct := account.Load()
+
 	fmt.Println()
-	fmt.Printf("%s Everything is on this machine; there is no account.\n", bold("Setup is done."))
+	switch {
+	case acct.Kind != account.NotSignedIn:
+		fmt.Printf("%s %s\n", bold("Setup is done."), acct.Line(time.Now()))
+	case acct.ClaudeApp:
+		fmt.Printf("%s Everything is on this machine so far.\n", bold("Setup is done."))
+	default:
+		fmt.Printf("%s Everything is on this machine; there is no account.\n", bold("Setup is done."))
+	}
 	fmt.Println()
 	fmt.Println("  " + cyan(`shmem ask "what was I working on last week?"`))
 	fmt.Println(dim("      " + askNote))
-	fmt.Println("  " + cyan("shmem login"))
-	fmt.Println(dim("      to use this memory on your other machines or share it with teammates"))
+	switch {
+	case acct.Kind == account.SignedOut:
+		fmt.Println("  " + cyan("shmem login"))
+		fmt.Println(dim("      to sign in again, so this memory syncs with your account"))
+	case acct.Kind == account.NotSignedIn && acct.ClaudeApp:
+		offerClaudeAppSignIn(opts.noPrompt)
+	case acct.Kind == account.NotSignedIn:
+		fmt.Println("  " + cyan("shmem login"))
+		fmt.Println(dim("      to use this memory on your other machines or share it with teammates"))
+	}
 	return nil
+}
+
+// installConfirmSignIn asks whether to sign this machine in to the
+// account the user has through the Claude app; a var so tests can
+// answer. Without a terminal there is nobody to ask.
+var installConfirmSignIn = confirmSignInOnTerminal
+
+// installLogin signs this machine in, as `shmem login` does; a var so
+// tests don't open a browser.
+var installLogin = func(ctx context.Context) error { return runLogin(ctx, loginOptions{}) }
+
+// offerClaudeAppSignIn ends install for someone who already uses shmem
+// in the Claude app: this machine's memory belongs in that account, so
+// install asks to sign in right away, or says how when it can't ask.
+func offerClaudeAppSignIn(noPrompt bool) {
+	fmt.Println()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if noPrompt || !installConfirmSignIn(ctx) {
+		fmt.Println("You use shmem in the Claude app. To sign this machine in to the same account:")
+		fmt.Println("  " + cyan("shmem login"))
+		return
+	}
+	if err := installLogin(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Sign-in didn't finish: %v\nMemory stays on this machine for now. To try again: shmem login\n", err)
+	}
+}
+
+// confirmSignInOnTerminal asks on the terminal, defaulting to yes.
+// Without a terminal, or on Ctrl-C, the answer is no.
+func confirmSignInOnTerminal(ctx context.Context) bool {
+	if !isInteractive() {
+		return false
+	}
+	fmt.Print("You use shmem in the Claude app. Sign this machine in to the same account? [Y/n]: ")
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		answer <- line
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Println()
+		return false
+	case line := <-answer:
+		a := strings.ToLower(strings.TrimSpace(line))
+		return a == "" || strings.HasPrefix(a, "y")
+	}
 }
 
 // autoImportHints are the importers install runs without asking: agent

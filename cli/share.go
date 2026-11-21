@@ -130,16 +130,11 @@ func (f *shareFlags) resolveTargets(ctx context.Context) ([]string, error) {
 
 // shareTo shares ids (or a nomination) to each target. edited, when set,
 // is the user's revision: it ships as one new fact, minted by the first
-// share, and the later targets get that fact.
+// share, and the later targets get that fact. A nomination is resolved
+// by the first share; the later targets get the facts that share
+// placed, so they ship exactly what it did (its tool calls collapsed or
+// not, as the nomination's rule says).
 func shareTo(ctx context.Context, ids []string, nomID string, targets []string, edited string) error {
-	if nomID != "" && len(targets) > 1 && edited == "" {
-		// The first share resolves the nomination; the rest get its facts.
-		v, err := shareShow(ctx, nomID)
-		if err != nil {
-			return err
-		}
-		ids = v.FactIDs
-	}
 	for _, target := range targets {
 		args := map[string]any{}
 		if nomID != "" {
@@ -163,8 +158,9 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 			return shareErr(err)
 		}
 		printShareResult(res)
-		if edited != "" && len(res.FactIDs) > 0 {
-			// The revision exists now: share that fact to the rest.
+		if (edited != "" || nomID != "") && len(res.FactIDs) > 0 {
+			// The revision, or the nomination as shipped, exists now:
+			// share those facts to the rest.
 			ids, edited = res.FactIDs, ""
 		}
 		nomID = ""

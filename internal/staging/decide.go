@@ -99,3 +99,24 @@ func ResolveNominationID(root, id string) (factIDs []string, target string, err 
 	}
 	return it.SourceIDs, it.Target, nil
 }
+
+// NominationCollapsesTools reports whether sharing nomination id ships
+// its tool calls without their output, as its rule says (see
+// RulesConfig.CollapseTools). When the nomination or the rules can't be
+// read it collapses: leaving output out is the safe side.
+func NominationCollapsesTools(root, id string) bool {
+	ib, err := Open(root)
+	if err != nil {
+		return true
+	}
+	it, err := ib.Get(id)
+	ib.Close()
+	if err != nil {
+		return true
+	}
+	cfg, err := LoadRulesConfig(root)
+	if err != nil {
+		return true
+	}
+	return cfg.CollapseTools(it.Rule, it.Project)
+}

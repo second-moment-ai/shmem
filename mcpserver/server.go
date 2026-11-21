@@ -306,6 +306,9 @@ func checkPermission(scope *RequestScope, requiredPerm string) error {
 	if err != nil {
 		return err
 	}
+	if scope.CrossUser {
+		scope.Meta = fenceMetaFilter(scope.Meta)
+	}
 	if !permissions.PermsAllow(granted, requiredPerm) {
 		if requiredPerm == permissions.PermWrite {
 			return permissions.ReadOnlyError(granted)
@@ -481,10 +484,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// Read path — borrow the cached *MemoryDB. Do NOT Close it (the
 	// cache owns its lifecycle). External writers bump
 	// PRAGMA data_version, which Get() observes and reloads on.
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	// Activity logging via defer: every recall_memory call gets
 	// logged, regardless of outcome. Mirrors the CLI fix —
@@ -700,6 +704,9 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			case "caller_user", "caller_agent", store.ViaKey:
 				continue // identity + the replica marker are server-only, never client-asserted
 			}
+			if scope.CrossUser && !store.Travels(k) {
+				continue // the writer's bookkeeping stays out of another user's root
+			}
 			meta[k] = v
 		}
 	}
@@ -734,10 +741,11 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		// Write path — borrow the cached DB and mark dirty on return
 		// so the next read reloads. Same-connection writes don't bump
 		// PRAGMA data_version, so the explicit MarkDirty is required.
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		// Idempotency check: if a fact with this dedup_key already
@@ -866,10 +874,11 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 
 	var queued bool
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 		insert := memDB.InsertFact
 		if synced, closeSync := queueLocalWrites(scope, memDB); synced != nil {
@@ -934,6 +943,9 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					switch k {
 					case "caller_user", "caller_agent", store.ViaKey:
 						continue // identity + the replica marker are server-only, never client-asserted
+					}
+					if scope.CrossUser && !store.Travels(k) {
+						continue // the writer's bookkeeping stays out of another user's root
 					}
 					meta[k] = v
 				}
@@ -1025,10 +1037,11 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 		limit = 5000
 	}
 
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 
 	// Sync-pull semantics: empty Project means "all projects for
 	// this user" (the user is implied by the auth scope). The
@@ -1049,6 +1062,9 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 			if facts == nil {
 				facts = []types.Fact{}
 			}
+			if scope.CrossUser {
+				fenceForAudience(facts, scope.Project)
+			}
 			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
 			return out, nil
 		}
@@ -1068,6 +1084,10 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 		return out, err
 	}
 	out.HasMore = len(facts) >= limit
+	if scope.CrossUser {
+		// The same fence get_facts applies: a feed is no wider a read.
+		fenceForAudience(facts, scope.Project)
+	}
 	out.Facts = facts
 	if len(facts) > 0 {
 		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
@@ -1091,10 +1111,11 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 
 	var result string
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		ids := make([]types.FactID, len(factIDs))
@@ -1289,10 +1310,30 @@ func GetQALLM() llm.LLM {
 
 // AskMemory answers a question using the grounded QA pipeline.
 func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	text, _, err := askMemory(l, scope, question, nowStr, callerUser, callerAgent)
+	return text, err
+}
+
+// AskOutput is ask_memory's structured result: the answer and the facts
+// its [n] markers cite, which get_facts or share_show can open by id.
+type AskOutput struct {
+	Answer    string        `json:"answer"`
+	Citations []qa.Citation `json:"citations"`
+	// QuestionType and FactsConsulted describe the synthesis; absent
+	// when it ran somewhere that didn't report them.
+	QuestionType   string `json:"question_type,omitempty"`
+	FactsConsulted *int   `json:"facts_consulted,omitempty"`
+}
+
+// askMemory is AskMemory with the structured result. Text answers from a
+// remote server carry their own Sources list and no structured
+// citations.
+func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, AskOutput, error) {
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
-		return "", err
+		return "", AskOutput{}, err
 	}
+	defer release()
 
 	// Activity logging via defer: every ask_memory call gets recorded,
 	// regardless of outcome. Mirrors the CLI fix.
@@ -1321,21 +1362,28 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta})
 		if !ok {
 			status = "llm_unavailable"
-			return "", llm.NoQAProviderError(config.EnvFilePath())
+			return "", AskOutput{}, llm.NoQAProviderError(config.EnvFilePath())
 		}
 		if rerr != nil {
 			status = "llm_unavailable"
-			return "", rerr
+			return "", AskOutput{}, rerr
 		}
 		status = "succeeded"
-		return answer, nil
+		if !answer.Structured {
+			return answer.Text, AskOutput{Answer: answer.Text, Citations: []qa.Citation{}}, nil
+		}
+		cites := answer.Citations
+		if cites == nil {
+			cites = []qa.Citation{}
+		}
+		return answer.Text, AskOutput{Answer: answer.Answer, Citations: cites, QuestionType: answer.QuestionType, FactsConsulted: answer.FactsConsulted}, nil
 	}
 
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", err
+		return "", AskOutput{}, err
 	}
 
 	// Build a FactFilter combining caller identity with the effective
@@ -1359,7 +1407,9 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		}
 	}
 
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta}}
+	// On a server (an authenticated caller), owner_user comes from each
+	// writer's credentials, so it says whose fact is a teammate's.
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta, TrustOwner: scope.User != ""}}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {
@@ -1370,7 +1420,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	result, err := pipeline.Ask(question, 50, buildFilter(wantProject), askOpts...)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
+		return "", AskOutput{}, fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
 	}
 
 	// Auto-broaden if the cwd-driven default returned no facts. Worst
@@ -1383,7 +1433,7 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
 		if err != nil {
 			status = "llm_unavailable"
-			return "", fmt.Errorf("ask_memory broaden failed: %w", err)
+			return "", AskOutput{}, fmt.Errorf("ask_memory broaden failed: %w", err)
 		}
 	}
 
@@ -1407,6 +1457,9 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result.QuestionType, result.FactsConsulted, result.RetrievalMs, result.SynthesisMs)
 
 	body := result.RawResponse
+	if sources := qa.FormatSources(result.Citations, time.Now(), true); sources != "" {
+		body += "\n\n" + sources
+	}
 	if broadenedFrom != "" {
 		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
 	}
@@ -1421,7 +1474,15 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
 		body = agentnote.Append(body, agentnote.TelemetryOffer)
 	}
-	return fmt.Sprintf("%s\n\n%s", header, body), nil
+	cites := result.Citations
+	if cites == nil {
+		cites = []qa.Citation{}
+	}
+	consulted := result.FactsConsulted
+	return fmt.Sprintf("%s\n\n%s", header, body), AskOutput{
+		Answer: result.RawResponse, Citations: cites,
+		QuestionType: string(result.QuestionType), FactsConsulted: &consulted,
+	}, nil
 }
 
 // stdioTransport is set when the server runs over stdio, where one
@@ -1517,10 +1578,11 @@ func legacyMigrationNotice(factCount int) string {
 
 // GetStats returns memory statistics.
 func GetStats(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, path, err := cachedDB(l, scope)
+	memDB, path, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {
@@ -1583,10 +1645,11 @@ func updateNotice(version string) string {
 
 // ListSources counts memories by source type.
 func ListSources(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {
@@ -1767,6 +1830,10 @@ type AddInput struct {
 	// Identity keys are ignored — the server stamps
 	// caller_user/caller_agent from the bearer token.
 	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored"`
+
+	// AppProject is the Claude app project the agent is working in, as
+	// the agent reports it; recorded as stamp_app_project.
+	AppProject string `json:"app_project,omitempty" jsonschema:"Name of the Claude app project this conversation belongs to, when you are working inside one; omit otherwise"`
 }
 
 // DeleteInput is the input schema for delete_memory.
@@ -1849,6 +1916,10 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 			Instructions: instructions,
 		},
 	)
+
+	if !hosted {
+		server.AddReceivingMiddleware(appendAccountNag)
+	}
 
 	addMembershipTools(server, l)
 

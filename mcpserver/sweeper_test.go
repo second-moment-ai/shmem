@@ -2,6 +2,9 @@ package mcpserver
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -157,5 +160,34 @@ func TestSweeperKeepsAccountsWaitingOutTheCooldown(t *testing.T) {
 	s.mu.Unlock()
 	if scans.Load() != 0 || !still {
 		t.Fatalf("scans %d, still dirty %v; want the account kept until the cooldown ends", scans.Load(), still)
+	}
+}
+
+// A sweep that leaves facts waiting keeps the account, and the next tick
+// takes them up.
+func TestSweeperWorksThroughABacklog(t *testing.T) {
+	alice, _ := sharingAccounts(t)
+	t.Setenv("SHMEM_SCAN_MIN_FACTS", "1")
+	var scans atomic.Int32
+	s := testSweeper(&scans)
+	s.scan = func(ws sharingWorkspace, _ llm.LLM) (staging.ScanResult, error) {
+		more := scans.Add(1) == 1
+		state := fmt.Sprintf(`{"last_eval":%q,"by_arrival":true,"backlog":%t}`, time.Now().UTC().Format(time.RFC3339), more)
+		if err := os.WriteFile(filepath.Join(ws.Root(), "staging-state.json"), []byte(state), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return staging.ScanResult{Evaluated: 1, More: more}, nil
+	}
+	addTestFact(t, alice.Scope, "alice one", "alice")
+	s.markDirty(alice.Scope)
+	for range 3 {
+		s.tick(time.Now())
+		s.wg.Wait()
+	}
+	s.mu.Lock()
+	_, still := s.accounts[alice.Root()]
+	s.mu.Unlock()
+	if scans.Load() != 2 || still {
+		t.Fatalf("scans %d, still dirty %v; want a second sweep for the backlog, then none", scans.Load(), still)
 	}
 }

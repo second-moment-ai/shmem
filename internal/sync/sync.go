@@ -292,8 +292,7 @@ func (s *SyncedMemoryDB) enqueue(fact types.Fact) {
 func (s *SyncedMemoryDB) pushAfterWrite() {
 	if s.remote == nil {
 		if s.refused != nil {
-			warn.Warnf("sync",
-				"the remote is not accepting this machine's credentials, so writes are queued locally and not syncing — run `shmem login` to sign in again")
+			remotes.WarnSignedOut(s.state.RemoteURL, false)
 		}
 		return
 	}

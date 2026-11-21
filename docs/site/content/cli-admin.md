@@ -6,6 +6,16 @@ Administrative commands.
 
 ## shmem admin status
 
+`shmem status` gives the short version in plain words, and `shmem status -v` the full view below:
+
+```
+Setup:   OK · capturing from Claude Code, Codex
+Memory:  24,779 memories · since Mar 3
+QA LLM:  anthropic (claude-haiku-5-5)
+Account: you@example.com on shmem.secondmoment.ai
+         synced 2 min ago
+```
+
 ```
 Project: my-project
 Path:    /Users/you/.shmem/projects/my-project

@@ -210,7 +210,7 @@ func TestRecallScaleMeasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cache.Close()
-	mdb, err := cache.Get()
+	mdb, release, err := cache.Get()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,11 +282,13 @@ func TestRecallScaleMeasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	other.Close()
+	release()
 	start = time.Now()
-	mdb, err = cache.Get()
+	mdb, release, err = cache.Get()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if _, err := mdb.Recall(queries[1], 10, 0); err != nil {
 		t.Fatal(err)
 	}
