@@ -196,8 +196,14 @@ func TestScanSiblingBelowFloorNarrates(t *testing.T) {
 	writeRules(t, root, siblingRules)
 
 	l := newPartLLM(`{"billing": ["1-3"]}`, hideAcme)
-	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, n := range res.Nominations {
+		if want := map[string]string{"eng-team": narratedCopyTooThin, "billing-team": ""}[n.Target]; n.Narrated != want {
+			t.Errorf("%s narrated because %q, want %q", n.Target, n.Narrated, want)
+		}
 	}
 	eng := stagedByTarget(t, root)["eng-team"]
 	if eng.Title != "Narrated account" {
