@@ -91,6 +91,14 @@ type Experiment struct {
 	UserBoost          float64 `json:"user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 
+	// UserBoostTypes, when non-nil, keeps the keyword index's user boost
+	// only for questions whose routed retrieval type
+	// (QuestionTarget.RetrievalType) is listed; every other question is
+	// scored as under NoUserBoost. A listed type keeps UserBoost when set,
+	// the production 2 otherwise. nil is production. The type comes from
+	// the experiment's router, so it follows Classifier and RegexSet.
+	UserBoostTypes []QuestionType `json:"user_boost_types,omitempty"`
+
 	// RegexSet picks the pattern lists that read the question, both the
 	// question-type classifier here (which sets the fact budget, the
 	// down-weighting, and the reader prompt) and the temporal hint in

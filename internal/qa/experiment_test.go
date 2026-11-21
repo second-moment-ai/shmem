@@ -321,3 +321,65 @@ func TestExperimentRecallFields(t *testing.T) {
 		t.Fatalf("lists: fused-score down-weighting %+v", got.Downweight)
 	}
 }
+
+func TestExperimentUserBoostTypes(t *testing.T) {
+	if _, err := ParseQuestionTypes("self,nope"); err == nil {
+		t.Fatal("ParseQuestionTypes should reject an unknown type")
+	}
+	if _, err := ParseQuestionTypes(""); err == nil {
+		t.Fatal("ParseQuestionTypes should reject an empty list")
+	}
+	ruleA, err := ParseQuestionTypes(" self , preference,self")
+	if err != nil || !slices.Equal(ruleA, []QuestionType{QuestionSelf, QuestionPreference}) {
+		t.Fatalf("parse: %v %v", ruleA, err)
+	}
+	e := &Experiment{UserBoostTypes: ruleA}
+	for _, qt := range embedRouterTypes {
+		rx := e.recallForTarget(targetForType(classifierRegex, qt))
+		keep := qt == QuestionSelf || qt == QuestionPreference
+		if keep && rx != nil {
+			t.Fatalf("%s: listed type should keep production recall, got %+v", qt, rx)
+		}
+		if !keep && (rx == nil || !rx.NoUserBoost) {
+			t.Fatalf("%s: unlisted type should have no user boost, got %+v", qt, rx)
+		}
+	}
+	// A listed type keeps a non-default UserBoost; nil keeps the boost.
+	if rx := (&Experiment{UserBoost: 1.25, UserBoostTypes: ruleA}).recallForTarget(targetForType(classifierRegex, QuestionSelf)); rx == nil || rx.NoUserBoost || rx.UserBoost != 1.25 {
+		t.Fatalf("listed type with UserBoost: %+v", rx)
+	}
+	if (&Experiment{}).recallForTarget(targetForType(classifierRegex, QuestionDefault)) != nil {
+		t.Fatal("nil UserBoostTypes should be production")
+	}
+
+	// End to end: the question's routed type decides the keyword scores.
+	p, _ := newTracePipeline(t, 2)
+	q := "what did I fix yesterday on parquet since then"
+	qt := DefaultRouter.Route(q).RetrievalType
+	var others []QuestionType
+	for _, x := range embedRouterTypes {
+		if x != qt {
+			others = append(others, x)
+		}
+	}
+	hits := func(e *Experiment) []db.KeywordTraceHit {
+		tr := &AskTrace{}
+		if _, err := p.Ask(q, 0, nil, AskOptions{Now: traceNow, SkipTrimWarning: true, Trace: tr, Experiment: e}); err != nil {
+			t.Fatal(err)
+		}
+		return tr.Recalls[len(tr.Recalls)-1].Trace.Keyword.Hits
+	}
+	same := func(a, b []db.KeywordTraceHit) bool {
+		return slices.EqualFunc(a, b, func(x, y db.KeywordTraceHit) bool { return x.ID == y.ID && x.Score == y.Score })
+	}
+	base, off := hits(nil), hits(&Experiment{NoUserBoost: true})
+	if same(base, off) {
+		t.Fatal("seed store has no user-boosted keyword hit for the question")
+	}
+	if !same(hits(&Experiment{UserBoostTypes: []QuestionType{qt}}), base) {
+		t.Fatalf("type %s listed: scores should match production", qt)
+	}
+	if !same(hits(&Experiment{UserBoostTypes: others}), off) {
+		t.Fatalf("type %s not listed: scores should match no user boost", qt)
+	}
+}

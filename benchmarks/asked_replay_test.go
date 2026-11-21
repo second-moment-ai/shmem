@@ -60,6 +60,11 @@ package benchmarks
 //	                     user boost of 2 (qa.Experiment.UserBoost; 1 turns
 //	                     it off); it applies to a broadened retry too.
 //	                     Records then carry user_boost.
+//	ASKED_USER_BOOST_TYPES  Comma-separated question types ("self,
+//	                     preference") that keep the user boost; every other
+//	                     routed type gets none (qa.Experiment.UserBoostTypes).
+//	                     Records then carry user_boost_types; regex_type
+//	                     says whether a record's question kept the boost.
 //	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
 //	                     Recall fuses keyword and embedding rankings (RRF).
 //	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
@@ -239,10 +244,11 @@ type askedOut struct {
 	Error       string  `json:"error,omitempty"`
 
 	// Settings that change retrieval (unset in production runs).
-	ScopeInIndex  bool    `json:"scope_in_index,omitempty"`
-	FusionWeights string  `json:"fusion_weights,omitempty"`
-	UserBoost     float64 `json:"user_boost,omitempty"`
-	EmbedModel    string  `json:"embed_model,omitempty"`
+	ScopeInIndex   bool    `json:"scope_in_index,omitempty"`
+	FusionWeights  string  `json:"fusion_weights,omitempty"`
+	UserBoost      float64 `json:"user_boost,omitempty"`
+	UserBoostTypes string  `json:"user_boost_types,omitempty"`
+	EmbedModel     string  `json:"embed_model,omitempty"`
 }
 
 type askedCandidate struct {
@@ -1178,6 +1184,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		userBoost = f
 	}
 	o.UserBoost = userBoost
+	var userBoostTypes []qa.QuestionType
+	if v := os.Getenv("ASKED_USER_BOOST_TYPES"); v != "" {
+		if userBoostTypes, err = qa.ParseQuestionTypes(v); err != nil {
+			t.Fatalf("ASKED_USER_BOOST_TYPES=%q: %v", v, err)
+		}
+		o.UserBoostTypes = v
+	}
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
 		tr := &qa.AskTrace{TopK: 1 << 30}
 		var exp *qa.Experiment
@@ -1195,6 +1208,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				exp = &qa.Experiment{}
 			}
 			exp.UserBoost = userBoost
+		}
+		if userBoostTypes != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.UserBoostTypes = userBoostTypes
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.

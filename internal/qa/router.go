@@ -2,6 +2,7 @@ package qa
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -206,10 +207,17 @@ func (e *Experiment) router() Router {
 }
 
 // recallForTarget returns the db.RecallExperiment for e and a question
-// routed to t: e's recall fields, plus t's temporal-hint override. nil when
+// routed to t: e's recall fields, plus t's temporal-hint override, and no
+// user boost when e.UserBoostTypes leaves t's retrieval type out. nil when
 // nothing differs from production.
 func (e *Experiment) recallForTarget(t QuestionTarget) *db.RecallExperiment {
 	rx := e.recall()
+	if !e.userBoostFor(t.RetrievalType) {
+		if rx == nil {
+			rx = &db.RecallExperiment{}
+		}
+		rx.NoUserBoost = true
+	}
 	if !t.TemporalOverride {
 		return rx
 	}
@@ -219,4 +227,28 @@ func (e *Experiment) recallForTarget(t QuestionTarget) *db.RecallExperiment {
 	rx.TemporalOverride = true
 	rx.TemporalHint = t.TemporalHint
 	return rx
+}
+
+// userBoostFor reports whether a question of retrieval type qt keeps the
+// keyword index's user boost under e.UserBoostTypes (always, when nil).
+func (e *Experiment) userBoostFor(qt QuestionType) bool {
+	return e == nil || e.UserBoostTypes == nil || slices.Contains(e.UserBoostTypes, qt)
+}
+
+// ParseQuestionTypes reads a comma-separated list of question type names
+// ("self,preference"), as an experiment setting gives them. Every name must
+// be a QuestionType; spaces around a name are ignored. An empty string is
+// an error, since an empty list would mean "no type".
+func ParseQuestionTypes(s string) ([]QuestionType, error) {
+	var out []QuestionType
+	for _, f := range strings.Split(s, ",") {
+		qt := QuestionType(strings.TrimSpace(f))
+		if !slices.Contains(embedRouterTypes, qt) {
+			return nil, fmt.Errorf("unknown question type %q (want one of %v)", f, embedRouterTypes)
+		}
+		if !slices.Contains(out, qt) {
+			out = append(out, qt)
+		}
+	}
+	return out, nil
 }
