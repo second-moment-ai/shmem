@@ -256,7 +256,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 		return nil, err
 	}
 	// Hooks stamp owner_user from the cached account.
-	CacheAccount(next.Name, next.URL, c.Account)
+	CacheAccount(next.URL, c.Account)
 
 	// End the session this replaced, so a machine never piles up live
 	// sign-ins. A token the server's operator issued isn't ours to
@@ -300,7 +300,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 
 // CacheAccount stores the account a remote signs in as in its sync
 // state, where hooks read it to stamp owner_user without a network call.
-func CacheAccount(remoteName, remoteURL, account string) {
+func CacheAccount(remoteURL, account string) {
 	if account == "" {
 		return
 	}

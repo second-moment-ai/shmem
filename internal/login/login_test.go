@@ -220,23 +220,25 @@ func TestDiscover_ServerCLIConfig(t *testing.T) {
 
 // A redirect with the wrong state is ignored (it isn't this sign-in's),
 // and a provider error ends the sign-in with that error.
-func TestSignInBrowser_Callback(t *testing.T) {
+func TestStart_BrowserCallback(t *testing.T) {
 	p := &Plan{AuthURL: "https://idp.example.com/authorize", TokenURL: "https://idp.example.com/token", ClientID: "c", MCPURL: "https://m.example.com/mcp"}
-	open := func(raw string) error {
-		u, _ := url.Parse(raw)
-		q := u.Query()
-		cb := q.Get("redirect_uri")
-		go func() {
-			if r, err := http.Get(cb + "?state=forged&code=stolen"); err == nil {
-				r.Body.Close()
-			}
-			if r, err := http.Get(cb + "?state=" + url.QueryEscape(q.Get("state")) + "&error=access_denied"); err == nil {
-				r.Body.Close()
-			}
-		}()
-		return nil
+	a, err := p.Start(context.Background(), nil, Options{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, err := p.SignInBrowser(context.Background(), nil, open, func(string) {})
+	defer a.Close()
+	u, _ := url.Parse(a.URL)
+	q := u.Query()
+	cb := q.Get("redirect_uri")
+	go func() {
+		if r, err := http.Get(cb + "?state=forged&code=stolen"); err == nil {
+			r.Body.Close()
+		}
+		if r, err := http.Get(cb + "?state=" + url.QueryEscape(q.Get("state")) + "&error=access_denied"); err == nil {
+			r.Body.Close()
+		}
+	}()
+	_, err = a.Wait(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "access_denied") {
 		t.Errorf("err = %v, want the provider's access_denied", err)
 	}

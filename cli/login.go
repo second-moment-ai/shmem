@@ -274,6 +274,7 @@ func readPasted(a *login.Attempt, stop <-chan struct{}) {
 		if !ok {
 			if !a.Done() {
 				fmt.Println()
+				fmt.Fprintln(os.Stderr, "No input to read the sign-in code from, so sign-in stopped. Run shmem login in a terminal, or ask your agent to use shmem's login tool.")
 				a.Close()
 			}
 			return
@@ -395,15 +396,17 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		say(loginflow.DownloadedLine(imported, machines))
 	case imported > 0:
 		say(loginflow.DownloadedSinceLine(imported, machines))
+	case !res.FirstSync:
+		say(loginflow.NothingNewLine)
 	case uploaded:
 		say(loginflow.NothingToDownloadLine)
-	case res.FirstSync:
+	default:
 		say(loginflow.EmptyAccountLine)
 	}
-	// Older history is worth downloading only when the account holds
-	// memory from elsewhere: on an account with nothing but what this
-	// machine just uploaded, there is none.
-	if res.FirstSync && imported > 0 && startHistoryDownload(res.Name) {
+	// The account may hold memory older than the catch-up's 30 days even
+	// when the catch-up found nothing newer (its other machines have been
+	// quiet), so a first sync always looks for it.
+	if res.FirstSync && startHistoryDownload(res.Name) {
 		say(loginflow.OlderDownloadingLine)
 	}
 	return uploaded

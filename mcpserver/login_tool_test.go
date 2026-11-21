@@ -211,10 +211,20 @@ func TestLoginTool_AccountQuestion(t *testing.T) {
 	ctx := context.Background()
 	loginState.call(ctx, loginInput{})
 
-	// switch_account true signs in again and switches without asking.
+	// switch_account true signs in again, but landing on another account
+	// still asks: the yes that started the sign-in isn't an answer.
 	iss.SignInBrowser("erin@example.com")
 	got := loginState.call(ctx, loginInput{SwitchAccount: ptr(true)})
-	mustContain(t, "re-sign-in", got, "✓ signed in as erin@example.com")
+	mustContain(t, "re-sign-in", got, "This machine syncs as dana@example.com, but you signed in as erin@example.com")
+	got = loginState.call(ctx, loginInput{SwitchAccount: ptr(true)})
+	mustContain(t, "re-sign-in, yes", got, "✓ signed in as erin@example.com")
+
+	// A no with no question waiting changes nothing and starts nothing.
+	got = loginState.call(ctx, loginInput{SwitchAccount: ptr(false)})
+	mustContain(t, "late no", got, "No sign-in is waiting for an answer, so nothing changed.")
+	if loginState.attempt != nil {
+		t.Error("a late no started a sign-in")
+	}
 
 	// The session ends; signing in again lands on another account,
 	// which asks before switching.
@@ -257,6 +267,7 @@ func TestLoginTool_UnansweredQuestionEnds(t *testing.T) {
 	iss.SetAccessTTL(5 * time.Second)
 	iss.SignInBrowser("erin@example.com")
 	loginState.call(ctx, loginInput{SwitchAccount: ptr(true)})
+	loginState.call(ctx, loginInput{SwitchAccount: ptr(true)}) // yes to erin
 	iss.EndSessions("erin@example.com")
 	iss.SignInBrowser("frank@example.com")
 	got := loginState.call(ctx, loginInput{})

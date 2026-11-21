@@ -89,7 +89,7 @@ func cacheAccountIdentity(account string) {
 		return
 	}
 	if r, ok := store.DefaultRemote(); ok {
-		loginflow.CacheAccount(r.Name, r.URL, account)
+		loginflow.CacheAccount(r.URL, account)
 	}
 }
 

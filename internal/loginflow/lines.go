@@ -125,6 +125,10 @@ func fromMachines(machines []string) string {
 // to recently.
 const NothingToDownloadLine = "  · nothing to download: no other machines on this account yet"
 
+// NothingNewLine is for a sign-in again that found nothing written to the
+// account since this machine last synced.
+const NothingNewLine = "  · nothing new to download"
+
 // EmptyAccountLine is for a sign-in with nothing to upload or download.
 const EmptyAccountLine = "  · nothing to sync yet: memory saved here from now on goes to your account"
 

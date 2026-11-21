@@ -313,20 +313,6 @@ func callbackOf(q url.Values) callback {
 	return cb
 }
 
-// SignInBrowser runs a sign-in through a browser on this machine, to a
-// loopback redirect: open launches the browser at the sign-in URL, and
-// show prints it too, for when no browser opens.
-func (p *Plan) SignInBrowser(ctx context.Context, hc *http.Client, open func(string) error, show func(string)) (*Grant, error) {
-	a, err := p.Start(ctx, hc, Options{})
-	if err != nil {
-		return nil, err
-	}
-	defer a.Close()
-	show(a.URL)
-	_ = open(a.URL) // best effort; the URL is printed
-	return a.Wait(ctx)
-}
-
 // Browserless reports whether no browser on this machine can be
 // expected to reach a loopback port, and why: an SSH session, or Linux
 // with no display. getenv reads the environment; goos is runtime.GOOS.

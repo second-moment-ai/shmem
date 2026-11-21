@@ -379,9 +379,10 @@ func TestLogin_ClaimsUnownedMemories(t *testing.T) {
 	}
 }
 
-// The history download starts only when the account holds memory from
-// elsewhere, not for the first machine on an empty account.
-func TestLogin_HistoryDownloadOnlyWithOtherMemory(t *testing.T) {
+// A first sync always starts the older-history download, even when the
+// 30-day catch-up found nothing: the account's other machines may have
+// been quiet for longer. Signing in again doesn't.
+func TestLogin_HistoryDownloadOnFirstSync(t *testing.T) {
 	iss := oidctest.New(t)
 	base := loginServer(t, iss, nil)
 	started := 0
@@ -396,7 +397,7 @@ func TestLogin_HistoryDownloadOnlyWithOtherMemory(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if started != 0 || strings.Contains(out, "older memories") {
+	if started != 1 || !strings.Contains(out, "downloading older memories in the background") {
 		t.Errorf("first machine: %d downloads started; output:\n%s", started, out)
 	}
 
@@ -408,8 +409,19 @@ func TestLogin_HistoryDownloadOnlyWithOtherMemory(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if started != 1 || !strings.Contains(out, "downloading older memories in the background") {
+	if started != 2 || !strings.Contains(out, "downloading older memories in the background") {
 		t.Errorf("second machine: %d downloads started; output:\n%s", started, out)
+	}
+
+	// Signing in again on the same account isn't a first sync.
+	approveWhenAsked(t, iss, "dana@example.com")
+	out = captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", again: true}); err != nil {
+			t.Error(err)
+		}
+	})
+	if started != 2 || !strings.Contains(out, "nothing new to download") || strings.Contains(out, "no other machines") {
+		t.Errorf("signing in again: %d downloads started; output:\n%s", started, out)
 	}
 }
 

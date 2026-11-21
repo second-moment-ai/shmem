@@ -46,9 +46,6 @@ type loginSession struct {
 	attempt *login.Attempt
 	why     string // why no browser was opened, if none was
 	opened  bool   // the browser was opened on the link
-	// switchAccount is the yes to another account given when the
-	// sign-in started.
-	switchAccount bool
 
 	// checked is a credential signed in as another account, waiting
 	// for the person's answer (switch_account) until checkedBy.
@@ -60,7 +57,7 @@ var loginState loginSession
 
 type loginInput struct {
 	Server        string `json:"server,omitempty" jsonschema:"The server's MCP URL, when the user named one. The tool signs in only to the server this machine already syncs with (else the default one); for any other it says how the user can sign in there themselves."`
-	SwitchAccount *bool  `json:"switch_account,omitempty" jsonschema:"The user's answer to switching accounts: true only after they said yes, false after they said no. true also signs in again on a machine that is signed in."`
+	SwitchAccount *bool  `json:"switch_account,omitempty" jsonschema:"The user's answer to switching accounts: true only after they said yes, false after they said no. true also signs in again on a machine that is signed in; signing in as a different account still asks first."`
 	Code          string `json:"code,omitempty" jsonschema:"The sign-in code the user pasted back, for a sign-in that asked for one."`
 }
 
@@ -133,6 +130,11 @@ func (s *loginSession) call(ctx context.Context, in loginInput) string {
 	if s.attempt != nil {
 		return s.await(ctx, in, deadline)
 	}
+	if in.no() {
+		// A no with no question waiting: it expired, or this server
+		// restarted. Either way nothing is pending, so nothing changes.
+		return "No sign-in is waiting for an answer, so nothing changed."
+	}
 
 	if in.Code != "" {
 		return "No sign-in is waiting for a code. Call login without code to start one."
@@ -159,7 +161,7 @@ func (s *loginSession) call(ctx context.Context, in loginInput) string {
 	if err != nil {
 		return "Couldn't sign in: " + err.Error()
 	}
-	s.target, s.plan, s.attempt, s.why, s.switchAccount = t, plan, a, why, in.yes()
+	s.target, s.plan, s.attempt, s.why = t, plan, a, why
 	if a.Mode != login.ModeBrowser {
 		// The person has to act before anything can finish.
 		return s.waitingText()
@@ -237,7 +239,7 @@ func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.T
 		}
 		return "Still waiting for the user to paste back the code. When they do, call login with code."
 	}
-	plan, t, yes := s.plan, s.target, s.switchAccount || in.yes()
+	plan, t := s.plan, s.target
 	s.reset()
 	var denied *login.DeniedError
 	switch {
@@ -252,7 +254,11 @@ func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.T
 	if err != nil {
 		return err.Error()
 	}
-	if c.SwitchingAccounts() && !yes {
+	// Signing in as another account always asks, even when the sign-in
+	// was started with switch_account true to sign in again: the person
+	// may have used the wrong email, and only their answer to this
+	// question moves the machine's memory.
+	if c.SwitchingAccounts() {
 		s.checked, s.checkedBy = c, time.Now().Add(loginQuestionTTL)
 		// With no answer in time, end the declined credential's session
 		// even if no call comes.
@@ -304,7 +310,7 @@ func (s *loginSession) reset() {
 	if s.attempt != nil {
 		s.attempt.Close()
 	}
-	s.target, s.plan, s.attempt, s.why, s.opened, s.switchAccount = nil, nil, nil, "", false, false
+	s.target, s.plan, s.attempt, s.why, s.opened = nil, nil, nil, "", false
 }
 
 // questionText hands a question to the agent to ask.
