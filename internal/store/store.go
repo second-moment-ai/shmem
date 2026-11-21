@@ -2345,11 +2345,17 @@ func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	// The CASE keeps json_type off malformed metadata, which it rejects;
-	// such a fact has no via marker, as scanFact reads it.
+	// A via marker counts only where scanFact would read it: metadata
+	// that is valid JSON, an object, and holds nothing but strings (or
+	// nulls). Anything else fails to decode into map[string]string, so
+	// scanFact drops the whole of it and OwnFact sees no marker. CASE
+	// evaluates in order, keeping the JSON functions off malformed text.
 	rows, err := s.db.Query(`SELECT timestamp FROM facts
-		WHERE CASE WHEN json_valid(metadata)
-			THEN COALESCE(json_type(metadata, '$.`+ViaKey+`') = 'text' AND json_extract(metadata, '$.`+ViaKey+`') != '', 0)
+		WHERE CASE
+			WHEN NOT json_valid(metadata) THEN 0
+			WHEN json_type(metadata) != 'object' THEN 0
+			WHEN EXISTS (SELECT 1 FROM json_each(facts.metadata) WHERE type NOT IN ('text', 'null')) THEN 0
+			WHEN json_type(metadata, '$.`+ViaKey+`') = 'text' AND json_extract(metadata, '$.`+ViaKey+`') != '' THEN 1
 			ELSE 0 END = 0
 		AND owner_user IN ('', ?, ?)`, account, stamp)
 	if err != nil {
