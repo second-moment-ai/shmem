@@ -176,7 +176,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		title, body = splitMinted(minted[0].Content, it.Title)
 		sig = CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
 	} else {
-		sig = CheckRaw(l, facts, it.Rule, target, rules, never)
+		sig = CheckRaw(l, shipView(pub, facts), it.Rule, target, rules, never)
 	}
 	// A redaction is the author's own text with placeholders, not a
 	// drafter's words, so the refusal test doesn't apply to it.
@@ -247,6 +247,17 @@ func splitMinted(content, fallback string) (string, string) {
 		}
 	}
 	return fallback, content
+}
+
+// shipView is facts as a raw share by pub would ship them: each one's
+// content as pub.ShipContent renders it.
+func shipView(pub sharing.Publisher, facts []types.Fact) []types.Fact {
+	out := make([]types.Fact, len(facts))
+	for i, f := range facts {
+		out[i] = f
+		out[i].Content = pub.ShipContent(f)
+	}
+	return out
 }
 
 func loadFacts(dbPath string, ids []string) ([]types.Fact, error) {

@@ -80,6 +80,11 @@ type Publisher struct {
 	// Account is the canonical account identity stamped as the owner of
 	// facts the flow writes. Empty means the account cached by sync.
 	Account string
+	// CollapseTools ships each tool fact as its call alone, its output
+	// left out (see CollapseTool), through the same stand-in a share
+	// filter's redaction uses. Set for a nominated span whose rule
+	// doesn't keep tool output; a fact shared by id ships as written.
+	CollapseTools bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has
@@ -813,7 +818,7 @@ func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []typ
 		if err != nil {
 			return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
 		}
-		filtered, ferr := matcher.Apply(f.Content)
+		filtered, ferr := matcher.Apply(p.ShipContent(f))
 		if ferr != nil {
 			dropped = append(dropped, string(f.ID))
 			continue
@@ -838,7 +843,9 @@ func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) (
 		if err != nil {
 			return nil, fmt.Errorf("share filters unavailable (%v) — refusing to share unfiltered", err)
 		}
-		filtered, ferr := matcher.Apply(f.Content)
+		// Collapse first: the filters judge what would actually ship, so
+		// a drop rule that only matches left-out output doesn't block.
+		filtered, ferr := matcher.Apply(p.ShipContent(f))
 		if ferr != nil {
 			return nil, fmt.Errorf("share blocked by a drop rule (%v) on %s — nothing was shared", ferr, f.ID)
 		}
@@ -894,16 +901,25 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			outgoing = append(outgoing, f)
 			continue
 		}
+		// The stand-in keeps the source's place in its session (time,
+		// session, turn, agent), so a reader sees it where the original
+		// happened, among the span's other facts, not at share time.
 		redacted := types.Fact{
-			ID:         types.NewFactID(),
-			Content:    filtered[i],
-			Source:     f.Source,
-			Timestamp:  time.Now(),
-			CallerUser: p.ActorUser,
-			Metadata:   map[string]string{redactedByKey: "share-filter"},
+			ID:          types.NewFactID(),
+			Content:     filtered[i],
+			Source:      f.Source,
+			Timestamp:   f.Timestamp,
+			CallerUser:  p.ActorUser,
+			CallerAgent: f.CallerAgent,
+			Metadata:    map[string]string{redactedByKey: "share-filter"},
 		}
-		if df := f.Metadata["distilled_from"]; df != "" {
-			redacted.Metadata["distilled_from"] = df
+		if redacted.Timestamp.IsZero() {
+			redacted.Timestamp = time.Now()
+		}
+		for _, k := range []string{"distilled_from", "session_id", "turn_idx"} {
+			if v := f.Metadata[k]; v != "" {
+				redacted.Metadata[k] = v
+			}
 		}
 		if err := p.insertLocal(redacted); err != nil {
 			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)
