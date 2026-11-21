@@ -792,3 +792,11 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .staging-actions button:disabled { opacity: 0.5; cursor: default; }
 .shares-table td, .shares-table th { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; }
 .shares-table .row-revoke td { color: var(--danger); }
+
+/* Share provenance: a share's sources, shaped like an answer's */
+.share-item, .staging-item { grid-template-columns: 1fr; }
+.share-sources-toggle { margin-top: 6px; }
+.share-sources { margin-top: 8px; }
+.sources-how { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+.fact-link { text-decoration: none; }
+.fact-link:hover code { color: var(--link); text-decoration: underline; }

@@ -30,6 +30,8 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
 	s.mux.HandleFunc("/api/shares", s.gatedShare(s.handleShares))
 	s.mux.HandleFunc("/api/spacelog", s.gatedShare(s.handleSpaceLog))
+	// Not gated: a distilled fact's own sources resolve without a server.
+	s.mux.HandleFunc("/api/shares/sources", s.handleShareSources)
 }
 
 // callShareTool is shareclient.Call; tests answer for the server.
@@ -218,13 +220,17 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type sharedView struct {
-		ID          string `json:"id"`
-		Created     string `json:"created"`
-		Status      string `json:"status"`
-		Targets     string `json:"targets"`
-		Body        string `json:"body"`
-		Title       string `json:"title"`
-		SourceCount int    `json:"source_count"`
+		ID      string `json:"id"`
+		Created string `json:"created"`
+		Status  string `json:"status"`
+		Targets string `json:"targets"`
+		Body    string `json:"body"`
+		Title   string `json:"title"`
+		// FactIDs is what the share placed; Person, whose share it is.
+		FactIDs []string `json:"fact_ids"`
+		Person  string   `json:"person,omitempty"`
+		// SharedBy names the teammate who shared it ("" for your own).
+		SharedBy string `json:"shared_by,omitempty"`
 	}
 	// Bodies join to the local copy of the fact (the log carries ids, not
 	// content); one this machine doesn't hold renders an empty body.
@@ -240,11 +246,16 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	}
 	views := []sharedView{}
 	for _, e := range standing(log) {
-		views = append(views, sharedView{
+		v := sharedView{
 			ID: e.FactID, Created: e.When.Local().Format("2006-01-02 15:04"),
 			Status: "shared", Targets: e.Target, Title: e.Snippet,
-			Body: body(e.FactID), SourceCount: len(e.FactIDs),
-		})
+			Body:    body(e.FactID),
+			FactIDs: e.FactIDs, Person: e.Person,
+		}
+		if !isOwnPerson(e.Person) {
+			v.SharedBy = personName(e.Person)
+		}
+		views = append(views, v)
 	}
 	writeJSON(w, map[string]any{"memories": views})
 }
@@ -258,13 +269,16 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type entry struct {
-		Timestamp time.Time         `json:"timestamp"`
-		ActorUser string            `json:"actor_user"`
-		Action    string            `json:"action"`
-		Unit      string            `json:"unit"`
-		Selector  string            `json:"selector"`
-		Target    string            `json:"target,omitempty"`
-		SourceIDs []string          `json:"source_ids,omitempty"`
+		Timestamp time.Time `json:"timestamp"`
+		ActorUser string    `json:"actor_user"`
+		Action    string    `json:"action"`
+		Unit      string    `json:"unit"`
+		Selector  string    `json:"selector"`
+		Target    string    `json:"target,omitempty"`
+		// PlacedIDs is what the share placed: the span, or the one
+		// distilled or redacted fact. What that was made from is the
+		// Sources list's (/api/shares/sources), not this.
+		PlacedIDs []string          `json:"placed_ids,omitempty"`
 		Refs      map[string]string `json:"refs,omitempty"`
 	}
 	if r.URL.Query().Get("active") == "1" {
@@ -278,7 +292,7 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 		}
 		entries = append(entries, entry{
 			Timestamp: e.When, ActorUser: e.Actor, Action: action, Unit: "fact",
-			Selector: e.FactID, Target: e.Target, SourceIDs: e.FactIDs,
+			Selector: e.FactID, Target: e.Target, PlacedIDs: e.FactIDs,
 			Refs: map[string]string{"title": e.Snippet},
 		})
 	}

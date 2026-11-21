@@ -77,6 +77,10 @@ func TestSharingRoutesReadTheServer(t *testing.T) {
 	if body := get("/api/spacelog"); !strings.Contains(body, `"space":"team"`) || !strings.Contains(body, "shared thing") {
 		t.Errorf("/api/spacelog = %s", body)
 	}
+	// The audit log names what a share placed, not what it was made from.
+	if body := get("/api/shares"); !strings.Contains(body, `"placed_ids":["f1"]`) || strings.Contains(body, "source_ids") {
+		t.Errorf("/api/shares = %s", body)
+	}
 	req := httptest.NewRequest(http.MethodPost, "/api/staging/discard", strings.NewReader(`{"id":"n-1"}`))
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
