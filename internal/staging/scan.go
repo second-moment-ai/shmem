@@ -375,7 +375,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 						_, _ = pub.Delete(rejected)
 					}
 				} else {
-					_, _ = pub.Delete(standIns(checked))
+					if made := without(standIns(checked), it.Shipping()); len(made) > 0 {
+						_, _ = pub.Delete(made)
+					}
 					held = "auto-share held: " + err.Error()
 				}
 			}

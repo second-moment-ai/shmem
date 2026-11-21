@@ -84,8 +84,10 @@ scan output, a line in status, an entry in the log.
 
 Before a `mode: share` rule ships anything, a second model call checks
 what would ship against the target's `never` rules. If it finds a
-problem, the nomination is redrafted once as a narrated record, with
-the objection added to what the draft must leave out. If the redraft is still flagged, or
+problem, the nomination is redrafted once, with the objection added to
+what the draft must leave out. A redacted span is redacted again,
+record by record; if that can't be done or is still flagged, or the
+nomination was narrated, it is redrafted as a narrated record. If the redraft is still flagged, or
 leaves nothing to share, or the check can't run, the nomination is
 **held**: it stays in `shmem share` as a draft, with a note saying what
 was flagged and, when the check thinks another rule fits better, a

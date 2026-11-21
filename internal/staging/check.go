@@ -222,15 +222,42 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		return it, nil, "auto-share held: " + sig.Reason
 	}
 
-	// One redraft, told what the check objected to. It is always a
-	// narrated record: a flagged redaction already hid what it could.
+	// One redraft, told what the check objected to. A redacted span is
+	// redacted again, record by record, if that satisfies the check; a
+	// narration, or a redaction that can't be redone or is still
+	// flagged, is redrafted as a narrated record.
 	omissions := append(neverOmissions(cfg, target), nom.omit...)
+	var flag []string
 	if len(sig.Leaks) > 0 {
-		omissions = append(omissions, "A reviewer flagged the previous draft for breaking "+
-			strings.Join(sig.Leaks, ", ")+": "+sig.Reason+" Leave all of that out, including from the title.")
+		flag = []string{"A reviewer flagged the previous draft for breaking " +
+			strings.Join(sig.Leaks, ", ") + ": " + sig.Reason + " Leave all of that out, including from the title."}
+		omissions = append(omissions, flag...)
+	}
+	var redone []string // stand-ins a re-redaction minted, if it fell through
+	if it.Form == FormRedact && len(it.ShipIDs) > 0 {
+		hide := append(append(append([]string{}, nom.Redact...), neverOmissions(cfg, target)...), flag...)
+		if ship, rerr := reredact(pub, l, dbPath, facts, it, hide); rerr == nil {
+			again := it
+			again.ShipIDs = ship
+			second := Signals{Reason: "could not load the redacted span to check"}
+			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
+				second = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
+			}
+			rejected = without(standIns(it), ship)
+			switch {
+			case second.Clean():
+				return again, rejected, ""
+			case !second.Judged:
+				return again, rejected, heldNote(cfg, again, target, second, again.Title, "")
+			}
+			redone = without(standIns(again), it.ShipIDs)
+		}
 	}
 	nt, lines, err := distill.DistillLines(l, facts, nom.Summary, omissions)
 	if err != nil {
+		if len(redone) > 0 {
+			_, _ = pub.Delete(redone)
+		}
 		return it, nil, "auto-share held: redraft failed: " + err.Error()
 	}
 	texts := make([]string, len(lines))
@@ -242,12 +269,15 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 
 	ship, err := mintNarration(pub, facts, nt, lines, it.SourceIDs)
 	if err != nil {
+		if len(redone) > 0 {
+			_, _ = pub.Delete(redone)
+		}
 		return it, nil, "auto-share held: " + err.Error()
 	}
 	if it.DistilledID != "" {
 		rejected = []string{it.DistilledID}
 	} else {
-		rejected = standIns(it)
+		rejected = append(standIns(it), redone...)
 	}
 	it.DistilledID, it.ShipIDs, it.Form, it.Title = "", ship, FormNarrate, nt
 
@@ -255,6 +285,66 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		return it, rejected, ""
 	}
 	return it, rejected, heldNote(cfg, it, target, second, nt, nb)
+}
+
+// reredact redacts a redacted span again, record by record, with hide
+// naming what must not be shared: what each record ships now (facts,
+// in order, are its sources) goes through the same redaction and
+// guards as the first time, so the parts a per-target copy left out
+// stay out. A record the redaction leaves as it was keeps what it
+// ships; a changed one ships as a new stand-in. Returns the new ship
+// ids; on an error nothing new is left behind.
+func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fact, it Item, hide []string) ([]string, error) {
+	if len(it.ShipIDs) != len(facts) {
+		return nil, fmt.Errorf("the redacted span has %d records for %d facts", len(it.ShipIDs), len(facts))
+	}
+	shipped, err := loadFacts(dbPath, it.ShipIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(shipped) != len(facts) {
+		return nil, fmt.Errorf("some of the redacted span's records are missing")
+	}
+	records := make([]string, len(shipped))
+	for i, f := range shipView(pub, shipped) {
+		records[i] = f.Content
+	}
+	redacted, err := distill.RedactRecords(l, records, hide, maxRawChars)
+	if err == nil {
+		redacted, err = guardRecords(facts, records, redacted)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ship := append([]string{}, it.ShipIDs...)
+	var made []string
+	for i, f := range facts {
+		if strings.Join(strings.Fields(records[i]), " ") == strings.Join(strings.Fields(redacted[i]), " ") {
+			continue
+		}
+		id, err := pub.MintStandIn(f, redacted[i])
+		if err != nil {
+			if len(made) > 0 {
+				_, _ = pub.Delete(made)
+			}
+			return nil, err
+		}
+		ship[i] = string(id)
+		made = append(made, string(id))
+	}
+	return ship, nil
+}
+
+// without is ids, in order, minus those in drop.
+func without(ids, drop []string) []string {
+	gone := toSet(drop)
+	var out []string
+	for _, id := range ids {
+		if !gone[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // heldNote says why a nomination was held, and where the check would

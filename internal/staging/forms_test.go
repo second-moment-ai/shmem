@@ -259,33 +259,123 @@ func TestScanRedactedAutoShareIsCheckedAndFiltered(t *testing.T) {
 	}
 }
 
-// A redaction the share check flags is redrafted as a narrated record.
-func TestScanFlaggedRedactionIsNarrated(t *testing.T) {
+// standInsIn lists the redaction stand-ins in the store, by id.
+func standInsIn(t *testing.T, dbPath string) map[string]string {
+	t.Helper()
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	all, _ := memDB.Store.All()
+	out := map[string]string{}
+	for _, f := range all {
+		if f.Metadata["redacted_by"] == "share-redaction" {
+			out[string(f.ID)] = f.Content
+		}
+	}
+	return out
+}
+
+// A redaction the share check flags is redacted again, record by
+// record, told what the check objected to: a record it leaves alone
+// keeps what it shipped, a changed one gets a new stand-in.
+func TestScanFlaggedRedactionIsRedactedAgain(t *testing.T) {
 	root, dbPath := scanEnv(t)
-	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice to Jane Roe.")
 	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    mode: share\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
 
-	flagged := `{"rule": "wins", "leaks": ["clients"], "confidence": 0.3, "reason": "the invoice step identifies the client"}`
-	l := newFormLLM(redactNom, hideAcme, flagged, cleanCheck)
+	flagged := `{"rule": "wins", "leaks": ["clients"], "confidence": 0.3, "reason": "Jane Roe is the client's buyer"}`
+	first := true
+	l := newPartLLM("", func(s string) string {
+		if first {
+			first = false
+			return hideAcme(s)
+		}
+		return strings.ReplaceAll(s, "Jane Roe", "[person]")
+	}, flagged, cleanCheck)
+	l.nomination = redactNom
 	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Narrated account" {
-		t.Fatalf("want the narrated redraft shared: %+v", res)
+	if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Pilot closed" {
+		t.Fatalf("want the re-redaction shared under its title: %+v", res)
 	}
 	calls := l.called()
-	if len(calls) != 4 || calls[0] != "redact" || calls[2] != "narrate" {
-		t.Errorf("calls = %q, want redact, check, narrate, check", calls)
+	if len(calls) != 4 || calls[0] != "redact" || calls[2] != "redact" || !strings.Contains(calls[3], "[person]") {
+		t.Fatalf("calls = %q, want redact, check, redact, check of the re-redaction", calls)
 	}
-	// The rejected redaction's stand-in is deleted.
-	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
-	all, _ := memDB.Store.All()
-	memDB.Close()
-	for _, f := range all {
-		if f.Metadata["redacted_by"] == "share-redaction" {
-			t.Errorf("the rejected redaction's stand-in survived: %q", f.Content)
+	var again string
+	for _, p := range *l.prompts {
+		if strings.Contains(p, redactPrompt) && strings.Contains(p, "[client]") {
+			again = p
 		}
+	}
+	if !strings.Contains(again, "A reviewer flagged the previous draft for breaking clients: Jane Roe is the client's buyer") ||
+		!strings.Contains(again, "the client's name") {
+		t.Errorf("the re-redaction isn't told the nomination's hide list and the check's objection:\n%s", again)
+	}
+	if strings.Contains(again, "Acme") {
+		t.Errorf("the re-redaction should redact what shipped, not the raw span:\n%s", again)
+	}
+	got := res.AutoShared[0].FactIDs
+	stands := standInsIn(t, dbPath)
+	if len(got) != 2 || stands[got[0]] != "Closed the pilot with [client] today." || stands[got[1]] != "Next step: send the invoice to [person]." {
+		t.Errorf("shared %v (stand-ins %q), want the first stand-in kept and a new one for the second fact", got, stands)
+	}
+	if len(stands) != 2 || got[1] == string(ids[1]) {
+		t.Errorf("stand-ins = %q, want exactly the two that ship", stands)
+	}
+}
+
+// A re-redaction still flagged, or one that can't be done, falls back
+// to a narrated record, and every stand-in is deleted.
+func TestScanFlaggedRedactionFallsBackToNarration(t *testing.T) {
+	flagged := `{"rule": "wins", "leaks": ["clients"], "confidence": 0.3, "reason": "the invoice step identifies the client"}`
+	for _, tc := range []struct {
+		name   string
+		again  func(string) string
+		checks []string
+		want   []string
+	}{
+		{"still flagged", func(s string) string { return strings.Replace(s, "the invoice", "the [redacted]", 1) },
+			[]string{flagged, flagged, cleanCheck}, []string{"redact", "check", "redact", "check", "narrate", "check"}},
+		{"cannot redact", func(string) string { return "CANNOT REDACT" },
+			[]string{flagged, cleanCheck}, []string{"redact", "check", "redact", "narrate", "check"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dbPath := scanEnv(t)
+			seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+			writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    mode: share\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
+
+			first := true
+			l := newFormLLM(redactNom, func(s string) string {
+				if first {
+					first = false
+					return hideAcme(s)
+				}
+				return tc.again(s)
+			}, tc.checks...)
+			res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Narrated account" {
+				t.Fatalf("want the narrated redraft shared: %+v", res)
+			}
+			calls := l.called()
+			kinds := make([]string, len(calls))
+			for i, c := range calls {
+				kinds[i], _, _ = strings.Cut(c, ":")
+			}
+			if !slices.Equal(kinds, tc.want) {
+				t.Errorf("calls = %q, want %q", kinds, tc.want)
+			}
+			if stands := standInsIn(t, dbPath); len(stands) != 0 {
+				t.Errorf("rejected stand-ins survived: %q", stands)
+			}
+		})
 	}
 }
 
