@@ -254,6 +254,9 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 	if errors.As(err, &denied) {
 		return nil, &plainError{loginflow.DeniedText(plan, denied)}
 	}
+	if errors.Is(err, login.ErrCodeRejected) {
+		return nil, &plainError{"The server didn't accept the sign-in code, so sign-in stopped. Nothing changed; run shmem login again."}
+	}
 	return g, err
 }
 

@@ -397,7 +397,9 @@ func TestStart_CodeMode(t *testing.T) {
 		r.ParseForm()
 		verifierSeen = r.Form.Get("code_verifier")
 		if r.Form.Get("redirect_uri") != "https://m.example.com/auth/callback" || r.Form.Get("code") != "the-code" {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"invalid_grant"}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -417,6 +419,13 @@ func TestStart_CodeMode(t *testing.T) {
 	}
 	if err := a.Submit("shm1.other-state.the-code"); !errors.Is(err, ErrWrongSignIn) {
 		t.Errorf("wrong state: err = %v", err)
+	}
+	// A mistyped code is refused, and the sign-in waits for another.
+	if err := a.Submit("shm1." + u.Query().Get("state") + ".the-cod"); !errors.Is(err, ErrCodeRejected) {
+		t.Errorf("wrong code: err = %v, want ErrCodeRejected", err)
+	}
+	if a.Done() {
+		t.Fatal("a wrong code ended the sign-in")
 	}
 	if err := a.Submit("shm1." + u.Query().Get("state") + ".the-code"); err != nil {
 		t.Fatal(err)

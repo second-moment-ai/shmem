@@ -75,6 +75,9 @@ type Attempt struct {
 type callback struct {
 	code, state string
 	denied      *DeniedError
+	// checked, for a pasted code, hears whether the server took it:
+	// ErrCodeRejected to ask for the code again, nil otherwise.
+	checked chan error
 }
 
 // DeniedError is the identity provider refusing the sign-in, as the
@@ -100,6 +103,14 @@ var ErrNoCodeExpected = errors.New("this sign-in finishes in the browser on this
 // to show a sign-in code on, so a machine no browser can reach can't sign
 // in to it.
 var ErrNoCodePage = errors.New("this server has no sign-in page for a machine without a browser")
+
+// ErrCodeRejected means the server refused a pasted code that belongs
+// to this sign-in (OAuth invalid_grant): mistyped, or no longer valid.
+// Submit returns it while the sign-in still takes another try.
+var ErrCodeRejected = errors.New("the server didn't accept that sign-in code")
+
+// maxCodeTries bounds the pasted codes one sign-in checks.
+const maxCodeTries = 5
 
 // ErrNotACode means pasted text is neither a sign-in code nor an
 // address with one.
@@ -180,10 +191,12 @@ func (a *Attempt) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	a.deliver(cb)
 }
 
-func (a *Attempt) deliver(cb callback) {
+func (a *Attempt) deliver(cb callback) bool {
 	select {
 	case a.got <- cb:
+		return true
 	default: // one result per attempt; the first wins
+		return false
 	}
 }
 
@@ -191,28 +204,47 @@ func (a *Attempt) deliver(cb callback) {
 func (a *Attempt) run(ctx context.Context) {
 	defer close(a.done)
 	defer a.shutdown()
-	var cb callback
-	select {
-	case cb = <-a.got:
-	case <-ctx.Done():
-		a.finish(nil, fmt.Errorf("sign-in did not complete: %w", ctx.Err()))
+	for tries := 1; ; tries++ {
+		var cb callback
+		select {
+		case cb = <-a.got:
+		case <-ctx.Done():
+			a.finish(nil, fmt.Errorf("sign-in did not complete: %w", ctx.Err()))
+			return
+		}
+		g, err := a.exchange(ctx, cb)
+		// A pasted code the server refused is likely a copying slip:
+		// ask for it again rather than end the sign-in.
+		if errors.Is(err, ErrCodeRejected) && cb.checked != nil && tries < maxCodeTries {
+			cb.checked <- err
+			continue
+		}
+		if cb.checked != nil {
+			cb.checked <- nil
+		}
+		a.finish(g, err)
 		return
 	}
+}
+
+// exchange trades a callback for tokens.
+func (a *Attempt) exchange(ctx context.Context, cb callback) (*Grant, error) {
 	switch {
 	case cb.denied != nil:
-		a.finish(nil, cb.denied)
-		return
+		return nil, cb.denied
 	case cb.code == "":
-		a.finish(nil, errors.New("sign-in failed: no authorization code"))
-		return
+		return nil, errors.New("sign-in failed: no authorization code")
 	}
 	xctx := context.WithValue(ctx, oauth2.HTTPClient, a.hc)
 	tok, err := a.cfg.Exchange(xctx, cb.code, oauth2.VerifierOption(a.verifier), a.resource)
-	if err != nil {
-		a.finish(nil, fmt.Errorf("completing sign-in: %w", err))
-		return
+	var re *oauth2.RetrieveError
+	if errors.As(err, &re) && re.ErrorCode == "invalid_grant" {
+		return nil, ErrCodeRejected
 	}
-	a.finish(grantOf(tok))
+	if err != nil {
+		return nil, fmt.Errorf("completing sign-in: %w", err)
+	}
+	return grantOf(tok)
 }
 
 func (a *Attempt) finish(g *Grant, err error) {
@@ -231,7 +263,8 @@ func (a *Attempt) shutdown() {
 // code, or that page's full address. Only a sign-in through the callback
 // page takes one: a browser sign-in's result comes back on the loopback
 // port, and a code pasted there could be one the person never saw. It
-// checks that the code belongs to this sign-in; Wait then returns the
+// checks that the code belongs to this sign-in and waits for the server
+// to check it: ErrCodeRejected means paste again. Wait then returns the
 // outcome.
 func (a *Attempt) Submit(pasted string) error {
 	if a.Mode != ModeCode {
@@ -244,8 +277,16 @@ func (a *Attempt) Submit(pasted string) error {
 	if cb.state != a.state {
 		return ErrWrongSignIn
 	}
-	a.deliver(cb)
-	return nil
+	cb.checked = make(chan error, 1)
+	if !a.deliver(cb) {
+		return errors.New("a code is already being checked; wait a moment")
+	}
+	select {
+	case err := <-cb.checked:
+		return err
+	case <-a.done:
+		return nil
+	}
 }
 
 // Wait returns the sign-in's outcome once there is one, or ctx's error
