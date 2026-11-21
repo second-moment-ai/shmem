@@ -316,6 +316,9 @@ func TestExperimentRecallFields(t *testing.T) {
 	if rx := (&Experiment{UserBoostNoToolStore: true}).recall(); rx == nil || !rx.UserBoostNoToolStore {
 		t.Fatal("recall() should carry UserBoostNoToolStore")
 	}
+	if rx := (&Experiment{UserBoostProvenance: db.UserBoostPerson}).recall(); rx == nil || rx.UserBoostProvenance != db.UserBoostPerson {
+		t.Fatal("recall() should carry UserBoostProvenance")
+	}
 	if got := ask(&Experiment{UserBoostNoToolStore: true}); got.StoreHasTool == nil || *got.StoreHasTool {
 		t.Fatalf("no tool facts in the seed store: store_has_tool %v", got.StoreHasTool)
 	}

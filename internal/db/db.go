@@ -639,10 +639,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// embedding index dead code for any store under 10k facts — i.e. for
 	// almost every real store, and for every question in the benchmark.
 	var fallbackScored bool
-	userBoost := 1.0
+	userBoost, provenance := 1.0, ""
 	if db.keywordIndex != nil {
 		kwIndex := rx.keywordIndex(db.keywordIndex)
-		userBoost = keywordUserBoost(kwIndex)
+		userBoost, provenance = keywordUserBoost(kwIndex), keywordProvenance(kwIndex)
 		var kwResults []types.ScoredFact
 		if tkq, ok := kwIndex.(tokenKeywordQuerier); ok && rx.filtersTokens() {
 			tokens, dropped := db.experimentTokens(query, storeLen, rx)
@@ -754,7 +754,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 	fusionWeights := rx.fusionWeights(combination)
 	if fusionWeights == FusionWeightsLists {
-		if err := db.weightRankings(indexRankings, indexContributions, userBoost, recallOpts.Downweight); err != nil {
+		if err := db.weightRankings(indexRankings, indexContributions, userBoost, provenance, recallOpts.Downweight); err != nil {
 			return types.RecallResult{Query: query}, err
 		}
 	}
@@ -871,7 +871,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				if downweight != nil {
 					w = downweight(cands[i])
 				}
-				if boostFused && isUserFact(cands[i]) {
+				if boostFused && isUserFact(cands[i], provenance) {
 					w *= userBoost
 				}
 				if w != 1.0 {

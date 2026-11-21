@@ -31,6 +31,8 @@ type keywordIndexer interface {
 type ftsKeywordIndex struct {
 	store     *store.FactStore
 	userBoost float64
+	// provenance is RecallExperiment.UserBoostProvenance ("" in production).
+	provenance string
 }
 
 func newFTSKeywordIndex(s *store.FactStore, userBoost float64) *ftsKeywordIndex {
@@ -134,9 +136,10 @@ func (f *ftsKeywordIndex) queryTokens(tokens []string, limit int, w store.TimeWi
 
 // isUser mirrors the in-memory index's "[user]" boost: a fact counts as a user
 // message if it's user-sourced or its content carries the "[user]" tag (the
-// benchmark/hook formatting).
+// benchmark/hook formatting). An experiment's provenance mode narrows it
+// (userBoosted).
 func (f *ftsKeywordIndex) isUser(h store.KeywordHit) bool {
-	return h.Source == types.SourceUser || strings.Contains(strings.ToLower(h.Content), "[user]")
+	return userBoosted(h.Source, h.Content, f.provenance)
 }
 
 // AllFactIDs returns every fact ID, used by the full-scan retrieval path to

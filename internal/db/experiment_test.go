@@ -286,3 +286,100 @@ func TestRecallExperimentAblations(t *testing.T) {
 		t.Fatalf("no expansion: expansion %v hint %q", tr.Expansion != nil, tr.TemporalHint)
 	}
 }
+
+func TestClassifyUserTurn(t *testing.T) {
+	for _, c := range []struct {
+		content string
+		want    userTurnOrigin
+	}{
+		{"please rerun the parquet tests", originPerson},
+		{"  <agent-message from=\"a1\">\nthe parquet run finished", originAgentMessage},
+		{"<cross-session-message from=\"s1\">done</cross-session-message>", originAgentMessage},
+		{"<task-notification>\n<status>completed</status>", originNotification},
+		{"<side-sessions-event>a side session ended", originNotification},
+		{"[Cross-session idle notice] the other session is idle", originNotification},
+		{"<scheduled-task name=\"scan\">\nrun the scan", originHarness},
+		{"<bash-input>ls</bash-input><bash-stdout>a</bash-stdout>", originHarness},
+		// A wrapper around text the person typed, a tag that only shares a
+		// prefix, and a tag that is not at the start all count as typed.
+		{"[Artifact comment sent to Claude]\nthis line is wrong", originPerson},
+		{"<agent-messages>not the wrapper", originPerson},
+		{"see the <agent-message from=\"a1\"> above", originPerson},
+		{"[user] <task-notification> quoted in a chat turn", originPerson},
+	} {
+		if got := classifyUserTurn(c.content); got != c.want {
+			t.Errorf("%q: origin %d, want %d", c.content, got, c.want)
+		}
+	}
+}
+
+// UserBoostProvenance boosts user turns of one origin only, and stops the
+// "[user]" content tag from boosting facts of other sources.
+func TestRecallExperimentUserBoostProvenance(t *testing.T) {
+	memDB := traceDBCases()[0].open(t)
+	seedTraceStore(t, memDB)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ins := func(content string, src types.Source) types.FactID {
+		id, err := memDB.InsertFact(types.Fact{Content: content, Source: src, Timestamp: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	agent := ins("<agent-message from=\"a1\">\nthe parquet reader is done</agent-message>", types.SourceUser)
+	note := ins("<task-notification>\nparquet reader task completed</task-notification>", types.SourceUser)
+	quoted := ins("[user] said the parquet reader is done", types.SourceLLM)
+
+	q := "parquet reader"
+	trace := func(x *RecallExperiment) *RecallTrace {
+		tr := &RecallTrace{}
+		if _, err := memDB.Recall(q, 7, 0, RecallOptions{Trace: tr, Experiment: x}); err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	run := func(x *RecallExperiment) map[types.FactID]bool {
+		out := map[types.FactID]bool{}
+		for _, h := range trace(x).Keyword.Hits {
+			out[h.ID] = h.UserBoosted
+		}
+		return out
+	}
+	base := run(nil)
+	for _, id := range []types.FactID{agent, note, quoted} {
+		if !base[id] {
+			t.Fatalf("production: %s should be boosted", id)
+		}
+	}
+	person := run(&RecallExperiment{UserBoostProvenance: UserBoostPerson})
+	reverse := run(&RecallExperiment{UserBoostProvenance: UserBoostAgentMessage})
+	typed := 0
+	for id, boosted := range base {
+		switch id {
+		case agent:
+			if person[id] || !reverse[id] {
+				t.Fatal("agent message: boosted only under agent-message")
+			}
+		case note, quoted:
+			if person[id] || reverse[id] {
+				t.Fatalf("%s: boosted under a provenance mode", id)
+			}
+		default:
+			if person[id] != boosted || reverse[id] {
+				t.Fatalf("%s: typed turn should keep production's flag under person, none under agent-message", id)
+			}
+			if boosted {
+				typed++
+			}
+		}
+	}
+	if typed == 0 {
+		t.Fatal("seed store has no person-typed boosted hit for the query")
+	}
+	// NoUserBoost still wins.
+	off := trace(&RecallExperiment{NoUserBoost: true}).Keyword.Hits
+	both := trace(&RecallExperiment{UserBoostProvenance: UserBoostPerson, NoUserBoost: true}).Keyword.Hits
+	if !slices.EqualFunc(off, both, func(a, b KeywordTraceHit) bool { return a.ID == b.ID && a.Score == b.Score }) {
+		t.Fatal("NoUserBoost with a provenance mode should score as NoUserBoost")
+	}
+}

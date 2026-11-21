@@ -62,6 +62,21 @@ type RecallExperiment struct {
 	// gains or loses its tool facts is read as it stands.
 	UserBoostNoToolStore bool `json:"user_boost_no_tool_store,omitempty"`
 
+	// UserBoostProvenance narrows which facts take the user boost, by where
+	// a user turn's text came from (classifyUserTurn):
+	//
+	//	""               production: user-sourced facts, and any fact whose
+	//	                 content carries "[user]".
+	//	"person"         user-sourced facts a person typed; messages from
+	//	                 other agents, notifications and other harness-
+	//	                 injected turns score as not user-written.
+	//	"agent-message"  user-sourced facts that are messages from other
+	//	                 agents only (the reverse, for contrast).
+	//
+	// Under either mode the "[user]" content tag no longer counts. The
+	// factor is unchanged (UserBoost, or 2); NoUserBoost still wins.
+	UserBoostProvenance string `json:"user_boost_provenance,omitempty"`
+
 	// Fusion, when "rrf", fuses the index rankings by reciprocal rank (the
 	// fusion Recall uses when the embedding index contributed) even when
 	// no embedding ranking is present. "" leaves the choice to
@@ -151,10 +166,19 @@ func (x *RecallExperiment) fusionWeights(combination string) string {
 	return x.FusionWeights
 }
 
-// isUserFact mirrors ftsKeywordIndex.isUser for a whole fact: user-sourced,
-// or content carrying the "[user]" tag.
-func isUserFact(f types.Fact) bool {
-	return f.Source == types.SourceUser || strings.Contains(strings.ToLower(f.Content), "[user]")
+// isUserFact mirrors ftsKeywordIndex.isUser for a whole fact under the
+// keyword index's provenance mode (userBoosted).
+func isUserFact(f types.Fact, provenance string) bool {
+	return userBoosted(f.Source, f.Content, provenance)
+}
+
+// keywordProvenance is idx's user-boost provenance mode, "" when it has
+// none (production).
+func keywordProvenance(idx keywordIndexer) string {
+	if f, ok := idx.(*ftsKeywordIndex); ok {
+		return f.provenance
+	}
+	return ""
 }
 
 // keywordUserBoost is idx's user boost, 1 when it has none.
@@ -250,17 +274,20 @@ func (x *RecallExperiment) forStore(hasTool func() (bool, error)) (*RecallExperi
 }
 
 // keywordIndex returns idx, or a copy of it with x's user boost when x
-// sets one (NoUserBoost or UserBoost).
+// sets one (NoUserBoost, UserBoost or UserBoostProvenance).
 func (x *RecallExperiment) keywordIndex(idx keywordIndexer) keywordIndexer {
-	if x == nil || (!x.NoUserBoost && x.UserBoost <= 0) {
+	if x == nil || (!x.NoUserBoost && x.UserBoost <= 0 && x.UserBoostProvenance == "") {
 		return idx
 	}
 	if f, ok := idx.(*ftsKeywordIndex); ok {
 		c := *f
-		c.userBoost = x.UserBoost
+		if x.UserBoost > 0 {
+			c.userBoost = x.UserBoost
+		}
 		if x.NoUserBoost {
 			c.userBoost = 1
 		}
+		c.provenance = x.UserBoostProvenance
 		return &c
 	}
 	return idx
@@ -412,7 +439,7 @@ func (db *MemoryDB) experimentTokens(query string, storeLen int, x *RecallExperi
 // negative score is divided by the weight instead, so a demotion still
 // lowers it.
 // Only the order changes; the scores in contributions are left as they are.
-func (db *MemoryDB) weightRankings(rankings map[string][]types.FactID, contributions map[string]map[types.FactID]float64, userBoost float64, downweight func(types.Fact) float64) error {
+func (db *MemoryDB) weightRankings(rankings map[string][]types.FactID, contributions map[string]map[types.FactID]float64, userBoost float64, provenance string, downweight func(types.Fact) float64) error {
 	kw, emb := rankings["keyword"], rankings["embedding"]
 	if len(kw) == 0 && len(emb) == 0 {
 		return nil
@@ -439,7 +466,7 @@ func (db *MemoryDB) weightRankings(rankings map[string][]types.FactID, contribut
 			w = downweight(f)
 		}
 		weight[f.ID] = w
-		user[f.ID] = isUserFact(f)
+		user[f.ID] = isUserFact(f, provenance)
 	}
 	reorder := func(name string, boost bool) {
 		order, scores := rankings[name], contributions[name]

@@ -105,6 +105,14 @@ type Experiment struct {
 	// production.
 	UserBoostNoToolStore bool `json:"user_boost_no_tool_store,omitempty"`
 
+	// UserBoostProvenance narrows the user boost to user turns of one
+	// origin: "person" (typed by a person, not a message from another
+	// agent, a notification or other harness-injected text) or
+	// "agent-message" (the reverse, for contrast). Either also stops the
+	// "[user]" content tag from counting
+	// (db.RecallExperiment.UserBoostProvenance). "" is production.
+	UserBoostProvenance string `json:"user_boost_provenance,omitempty"`
+
 	// RegexSet picks the pattern lists that read the question, both the
 	// question-type classifier here (which sets the fact budget, the
 	// down-weighting, and the reader prompt) and the temporal hint in
@@ -388,7 +396,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
+		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.UserBoostProvenance == "" && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
 		!e.NoTemporalExpansion && !e.NoFloorPad) {
 		return nil
 	}
@@ -402,6 +410,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		UserBoost:            e.UserBoost,
 		Fusion:               e.Fusion,
 		UserBoostNoToolStore: e.UserBoostNoToolStore,
+		UserBoostProvenance:  e.UserBoostProvenance,
 		RegexSet:             e.RegexSet,
 		Scope:                e.ScopeInIndex,
 		FusionWeights:        e.FusionWeights,
