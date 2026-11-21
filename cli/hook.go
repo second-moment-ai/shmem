@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/stamps"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -1086,6 +1088,10 @@ func saveToMemory(content string, source types.Source, cwd string, callerAgent s
 	}
 	defer memDB.Close()
 
+	if source == types.SourceUser {
+		content = withReplyContext(memDB.Store, content, sessionID)
+	}
+
 	fact := types.Fact{
 		ID:          types.NewFactID(),
 		Content:     content,
@@ -1172,4 +1178,51 @@ func stripXMLBlocks(s string, tags ...string) string {
 		}
 	}
 	return strings.TrimSpace(s)
+}
+
+// Short user prompts ("no", "use B", "yes to 1") are decisions that mean
+// nothing on their own, and give keyword search nothing to match. They are
+// saved with the end of the assistant reply they answer, taken from the
+// same session's last captured reply.
+const (
+	shortPromptRunes   = 40  // prompts shorter than this get reply context
+	replyContextRunes  = 400 // how much of the reply's end to keep
+	replyLookbackFacts = 500 // how far back to look for that reply
+)
+
+// withReplyContext appends the tail of the session's last captured
+// assistant reply to a short prompt. Long prompts, prompts with no session,
+// and sessions with no captured reply are returned unchanged; a failed
+// lookup costs the context, never the prompt.
+func withReplyContext(st *store.FactStore, prompt, sessionID string) string {
+	if st == nil || sessionID == "" || utf8.RuneCountInString(prompt) >= shortPromptRunes {
+		return prompt
+	}
+	prev, err := st.LatestInSession(sessionID, types.SourceLLM, replyLookbackFacts)
+	if err != nil || prev == nil {
+		return prompt
+	}
+	tail := tailExcerpt(prev.Content, replyContextRunes)
+	if tail == "" {
+		return prompt
+	}
+	return prompt + "\n\n[replying to the assistant: " + tail + "]"
+}
+
+// tailExcerpt returns about the last n runes of s with whitespace runs
+// collapsed to single spaces, starting at a word boundary and marked with
+// a leading ellipsis when anything was cut.
+func tailExcerpt(s string, n int) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) <= n {
+		return string(r)
+	}
+	cut := r[len(r)-n:]
+	if r[len(r)-n-1] == ' ' {
+		return "…" + string(cut) // the cut fell on a word boundary
+	}
+	if i := strings.IndexByte(string(cut), ' '); i >= 0 {
+		return "…" + string(cut)[i+1:]
+	}
+	return "…" + string(cut)
 }

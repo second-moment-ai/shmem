@@ -2971,3 +2971,27 @@ func joinStrings(strs []string, sep string) string {
 	}
 	return result
 }
+
+// LatestInSession returns the most recently inserted fact from source whose
+// metadata carries session_id = sessionID, or nil if there is none. Only the
+// last lookback inserted rows are searched, newest first, so the cost stays
+// flat as the store grows: the caller wants a fact written moments ago.
+func (s *FactStore) LatestInSession(sessionID string, source types.Source, lookback int) (*types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT `+factColumns+` FROM facts
+		WHERE rowid > (SELECT COALESCE(MAX(rowid), 0) FROM facts) - ?
+		  AND source = ?
+		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.session_id') = ?
+		ORDER BY rowid DESC LIMIT 1`, lookback, string(source), sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("latest in session: %w", err)
+	}
+	defer rows.Close()
+	facts, err := scanFacts(rows)
+	if err != nil || len(facts) == 0 {
+		return nil, err
+	}
+	return &facts[0], nil
+}
