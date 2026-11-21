@@ -683,7 +683,7 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 	}
 	r, ok := defaultRemote()
 	if !ok {
-		return fmt.Errorf("target %q lives in another user's root, which needs a configured remote (shmem remote add)", target)
+		return fmt.Errorf("target %q lives in another user's root, which needs this machine signed in to a shmem server (shmem login)", target)
 	}
 	conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 	if err != nil {

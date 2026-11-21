@@ -36,7 +36,7 @@ func callRemoteTool(ctx context.Context, toolName string, args map[string]any) (
 	}
 	r, ok := store.DefaultRemote()
 	if !ok {
-		return "", fmt.Errorf("no default remote configured; run `shmem remote add origin <url> --token <token>` first")
+		return "", fmt.Errorf("this machine isn't signed in to a shmem server. To sign in: shmem login")
 	}
 	return callToolOn(ctx, r, toolName, args)
 }

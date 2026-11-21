@@ -1917,6 +1917,10 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 		},
 	)
 
+	if !hosted {
+		server.AddReceivingMiddleware(appendAccountNag)
+	}
+
 	addMembershipTools(server, l)
 
 	// Agent sharing tools (scan_shares, distill_facts, share_facts,

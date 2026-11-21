@@ -31,7 +31,7 @@ import (
 // ErrNoServer is returned by sharing surfaces with no shmem server to
 // share through: sharing is how what you share reaches anyone else, so
 // it needs one.
-var ErrNoServer = errors.New("sharing needs a shmem server, which is how what you share reaches anyone else; connect to one with: shmem login (or shmem remote add)")
+var ErrNoServer = errors.New("sharing needs a shmem server, which is how what you share reaches anyone else; sign in to one with: shmem login")
 
 // ErrSharingDisabled is returned by sharing surfaces when sharing has
 // not been enabled (or was explicitly switched off).

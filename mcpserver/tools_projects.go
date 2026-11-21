@@ -6,14 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/remotes"
-	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -71,7 +71,7 @@ func addProjectTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "whoami",
 			Annotations: annReadOnly,
-			Description: "Use to check which account identity your token authenticates as on this server. Returns the canonical account name that owns your facts and is checked when you share. On a local server, it is the hosted account this machine is signed in to.",
+			Description: "Use to check which account identity your token authenticates as on this server. Returns the canonical account name that owns your facts and is checked when you share. On a local server, it reports where this machine stands: the account it is signed in to (first line), or that it isn't signed in.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
@@ -377,24 +377,22 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 }
 
 // localWhoami answers whoami for a local server's own request, which
-// carries no token: the account is the one this machine signed in as,
-// learned by its last whoami, push or pull. Empty for any other
-// request, so a hosted or unauthenticated HTTP server never reports its
-// host machine's account to a caller.
+// carries no token: where this machine stands with an account, as
+// `shmem status` shows it, read from local state. Signed in with a
+// known account, the first line is that account alone. Empty for any
+// other request, so a hosted or unauthenticated HTTP server never
+// reports its host machine's account to a caller.
 func localWhoami(scope RequestScope) (string, error) {
 	if !localSyncEnabled.Load() || scope.User != "" || scope.Root != "" {
 		return "", nil
 	}
-	if !sync.RemoteConfigured("") {
-		return "", fmt.Errorf("this is a local shmem server and this machine isn't signed in to a hosted account; run `shmem login` to sign in")
+	st := account.Load()
+	line := st.Line(time.Now())
+	switch {
+	case st.Kind == account.SignedIn && st.Account != "":
+		return st.Account + "\n" + line, nil
+	case st.Kind == account.SignedIn:
+		return line + "\n(This server hasn't learned the account's name yet; `shmem whoami` in a terminal asks the server.)", nil
 	}
-	if store, err := remotes.Load(); err == nil {
-		if r, ok := store.DefaultRemote(); ok && r.SignedOut() {
-			return "", fmt.Errorf("this machine's sign-in to %s has ended; run `shmem login` to sign in again", r.URL)
-		}
-	}
-	if account := sync.CachedAccount(""); account != "" {
-		return account, nil
-	}
-	return "", fmt.Errorf("this local shmem server hasn't learned which hosted account it syncs with; run `shmem whoami` in a terminal (if that says the remote predates whoami, the server is too old to tell)")
+	return line, nil
 }
