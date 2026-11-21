@@ -72,6 +72,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_AUTH_ACCESS_NOTE` | One line of plain text `shmem login` shows under the sign-in link and in place of an identity-provider error, such as how to get access to this server. Unset shows nothing | — |
 | `SHMEM_LOGIN_SERVER` | Client side: the server `shmem login` signs in to on a machine that has never signed in, for installers that point a company's machines at its own server | hosted |
 | `SHMEM_OAUTH_ALLOWED_DOMAINS` | Comma-separated email domains allowed to sign in over OIDC; unset or `*` allows any verified email the issuer vouches for | — |
+| `SHMEM_AUTH_DISPLAY_NAME` | The server's name as `shmem login` and the sign-in code page show it | the server's host |
+| `SHMEM_AUTH_CONNECTOR_URL` | The Claude app connector address for this server's accounts, which `shmem login` offers after signing in | — |
+| `SHMEM_AUTH_CALLBACK_REGISTERED` | `1` when the provider's own CLI client lists `/auth/callback` as a redirect URI, so browserless sign-in can use the code page; without it (or the metadata document), a machine no browser can reach can't sign in. Not needed with the client metadata document, which lists it | off |
 
 ## Incognito mode
 

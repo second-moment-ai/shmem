@@ -2,6 +2,8 @@ package distill
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,23 +19,25 @@ const (
 )
 
 // distillPrompt frames the drafting task: a transcript of the session
-// in reported speech, one line per step, each labeled with who took it.
-// The labels keep every step with whoever took it, and the reported
-// speech (asked, ran, decided) makes it plain the lines paraphrase, so
-// no one is quoted saying words they never wrote. The draft is a
-// proposal the author can edit before sharing.
+// in reported speech, one line per step, each labeled with who took it
+// and citing the record it reports. The labels keep every step with
+// whoever took it, the citations let each line be placed where its
+// record happened, and the reported speech (asked, ran, decided) makes
+// it plain the lines paraphrase, so no one is quoted saying words they
+// never wrote. The draft is a proposal the author can edit before
+// sharing.
 const distillPrompt = `You are writing a short record of a working session, from its raw records, for teammates who were not there.
 
-Write it as a transcript in reported speech: one line per step, in the order it happened, each starting with who took it. Each record is marked with its source: (user) is the person, labeled "User"; (llm) is the AI agent working with them, labeled "Agent"; (tool) is a tool call the agent made and its result.
+Write it as a transcript in reported speech: one line per step, in the order it happened, each starting with the record it reports and who took it. Each record is numbered [n] and marked with its source: (user) is the person, labeled "User"; (llm) is the AI agent working with them, labeled "Agent"; (tool) is a tool call the agent made and its result.
 
 Example of the shape (not the content):
-User asked why the importer drops rows on large files.
-Agent ran the importer tests: 3 of 40 fail on files over 10MB.
-Agent found the batch size caps each read at 500 rows and raised it in importer.go; the failures stayed.
-User decided to switch the importer to streaming.
+[0] User asked why the importer drops rows on large files.
+[3] Agent ran the importer tests: 3 of 40 fail on files over 10MB.
+[7] Agent found the batch size caps each read at 500 rows and raised it in importer.go; the failures stayed.
+[9] User decided to switch the importer to streaming.
 
 Requirements:
-- Every line starts with "User " or "Agent ", then a verb. No other labels.
+- Every line starts with the number of the record it reports, in brackets, then "User " or "Agent ", then a verb. A step drawn from several records takes the number of the last one. No other labels.
 - A User line is one thing the person said: their consecutive records make one line. A User line always starts a new turn and never carries the Agent's work.
 - An Agent turn may take several lines, one per meaningful step (ran, edited, found, proposed, filed). A tool call appears only as the action in a step ("Agent ran make test: 3 failures in internal/qa"), never as its own label or as a quoted dump.
 - Leave out routine reads, listings, and searches unless they found something that changed the course of the work.
@@ -53,19 +57,48 @@ TITLE: <specific title, under 10 words>
 // FocusInstruction is appended when the user gives an --about topic.
 const focusInstruction = "\nFocus only on material related to: %s\n"
 
-// Distill drafts a shareable record of a span of source facts: one
-// reported-speech line per step, labeled User or Agent. Facts
-// should be in chronological order. omissions are the sharer's never-
-// rules (global + target-project), passed through as strict content
-// exclusions so the draft never contains what the author has said must
-// not leave the machine. Returns title and body; the caller mints the
-// fact (id, author, distilled_from provenance).
+// Line is one step of a narrated record: the index (into the facts it
+// was drafted from) of the record it reports, who took the step, and
+// its text, label included ("User asked …").
+type Line struct {
+	Record  int
+	Speaker types.Source
+	Text    string
+}
+
+// Distill drafts a shareable record of a span of source facts as one
+// text: one reported-speech line per step, labeled User or Agent. See
+// DistillLines. Returns title and body; the caller mints the fact (id,
+// author, distilled_from provenance).
 func Distill(l llm.LLM, facts []types.Fact, about string, omissions []string) (title, body string, err error) {
+	title, lines, err := DistillLines(l, facts, about, omissions)
+	if err != nil {
+		return "", "", err
+	}
+	texts := make([]string, len(lines))
+	for i, ln := range lines {
+		texts[i] = ln.Text
+	}
+	return title, strings.Join(texts, "\n"), nil
+}
+
+var lineRe = regexp.MustCompile(`^\[(\d+)\]\s*(.*)$`)
+
+// DistillLines drafts a shareable record of a span of source facts:
+// one reported-speech line per step, labeled User or Agent, each citing
+// the record it reports, so it can be placed where that record
+// happened. Facts should be in chronological order. omissions are the
+// sharer's never-rules (global + target-project), passed through as
+// strict content exclusions so the draft never contains what the
+// author has said must not leave the machine. A line whose citation is
+// missing or out of range takes the line before it's (the first record
+// for the first line); its speaker is its label, else its record's.
+func DistillLines(l llm.LLM, facts []types.Fact, about string, omissions []string) (string, []Line, error) {
 	if len(facts) == 0 {
-		return "", "", fmt.Errorf("no facts to distill")
+		return "", nil, fmt.Errorf("no facts to distill")
 	}
 	if !l.CanGenerate() {
-		return "", "", fmt.Errorf("configured LLM does not support generation; set SHMEM_QA_PROVIDER")
+		return "", nil, fmt.Errorf("configured LLM does not support generation; set SHMEM_QA_PROVIDER")
 	}
 
 	prompt := distillPrompt
@@ -78,13 +111,42 @@ func Distill(l llm.LLM, facts []types.Fact, about string, omissions []string) (t
 			prompt += "- " + o + "\n"
 		}
 	}
-	prompt += "\nFACTS:\n" + FormatFactsForDistill(facts)
+	prompt += "\nFACTS:\n" + formatFacts(facts, true)
 
 	out, err := l.Generate(prompt)
 	if err != nil {
-		return "", "", fmt.Errorf("distill: %w", err)
+		return "", nil, fmt.Errorf("distill: %w", err)
 	}
-	return splitTitle(out)
+	title, body, err := splitTitle(out)
+	if err != nil {
+		return "", nil, err
+	}
+	var lines []Line
+	rec := 0
+	for _, raw := range strings.Split(body, "\n") {
+		text := strings.TrimSpace(raw)
+		if text == "" {
+			continue
+		}
+		if m := lineRe.FindStringSubmatch(text); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n < len(facts) {
+				rec = n
+			}
+			text = strings.TrimSpace(m[2])
+		}
+		speaker := types.Speaker(facts[rec])
+		switch {
+		case strings.HasPrefix(text, "User "):
+			speaker = types.SourceUser
+		case strings.HasPrefix(text, "Agent "):
+			speaker = types.SourceLLM
+		}
+		lines = append(lines, Line{Record: rec, Speaker: speaker, Text: text})
+	}
+	if len(lines) == 0 {
+		return "", nil, fmt.Errorf("distill: the draft has no steps")
+	}
+	return title, lines, nil
 }
 
 // FormatFactsForDistill renders facts as timestamped attribution lines
@@ -95,7 +157,11 @@ func Distill(l llm.LLM, facts []types.Fact, about string, omissions []string) (t
 // that reported a stale mid-session state as the result would be wrong,
 // not just incomplete. Exported for reuse by the staging evaluator, so
 // every LLM surface sees facts the same way.
-func FormatFactsForDistill(facts []types.Fact) string {
+func FormatFactsForDistill(facts []types.Fact) string { return formatFacts(facts, false) }
+
+// formatFacts is FormatFactsForDistill, each line led by the fact's
+// index ([n]) when numbered.
+func formatFacts(facts []types.Fact, numbered bool) string {
 	lines := make([]string, len(facts))
 	total := 0
 	for i, f := range facts {
@@ -105,6 +171,9 @@ func FormatFactsForDistill(facts []types.Fact) string {
 		}
 		lines[i] = fmt.Sprintf("[%s] (%s) %s\n",
 			f.Timestamp.UTC().Format(time.RFC3339), types.Speaker(f), content)
+		if numbered {
+			lines[i] = fmt.Sprintf("[%d] ", i) + lines[i]
+		}
 		total += len(lines[i])
 	}
 	start := 0

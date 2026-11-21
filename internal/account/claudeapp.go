@@ -12,7 +12,6 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
 // Claude Code lists every claude.ai connector it has seen under
@@ -300,18 +299,22 @@ func SyncConnectors() error {
 // coversConnector reports whether this machine is signed in to the
 // server a claude.ai shmem connector reaches, so local shmem covers it.
 // Claude Code doesn't say where a connector points, so that is taken to
-// be the default login server (loginServer); a machine signed in anywhere else leaves the
+// be the default login server (LoginServer); a machine signed in anywhere else leaves the
 // connector on, since it reaches a different account.
 func coversConnector() bool {
 	r, ok := SignedInRemote()
-	return ok && !r.SignedOut() && strings.EqualFold(remotes.Host(r.URL), remotes.Host(loginServer()))
+	return ok && !r.SignedOut() && strings.EqualFold(login.HostOf(r.URL), login.HostOf(LoginServer()))
 }
 
-// loginServer is the server shmem login signs in to by default:
+// LoginServerEnv names the server a machine with no remote signs in to
+// by default, for installers that set up machines for one server.
+const LoginServerEnv = "SHMEM_LOGIN_SERVER"
+
+// LoginServer is the server shmem login signs in to by default:
 // $SHMEM_LOGIN_SERVER, which an organization's installer sets, else the
 // hosted server.
-func loginServer() string {
-	if s := strings.TrimSpace(os.Getenv("SHMEM_LOGIN_SERVER")); s != "" {
+func LoginServer() string {
+	if s := strings.TrimSpace(os.Getenv(LoginServerEnv)); s != "" {
 		return s
 	}
 	return login.DefaultServer

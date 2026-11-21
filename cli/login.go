@@ -5,17 +5,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
+	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // loginPullTimeout bounds the catch-up pull after signing in.
@@ -23,16 +28,69 @@ const loginPullTimeout = 10 * time.Minute
 
 // loginOpenBrowser opens the sign-in page; a var so tests don't launch
 // a browser.
-var loginOpenBrowser = openBrowser
+var loginOpenBrowser = loginflow.OpenBrowser
 
-// loginConfirmSwitch asks whether to switch this machine from one
-// account to another; a var so tests can answer. Without a terminal
-// there is nobody to ask, so the answer is no.
-var loginConfirmSwitch = confirmSwitchOnTerminal
+// loginConfirm asks a yes/no question login can't answer itself:
+// switching servers or accounts. A var so tests can answer. Without a
+// terminal there is nobody to ask, so the answer is no.
+var loginConfirm = confirmOnTerminal
+
+// loginBrowserless reports whether no browser here can reach a
+// loopback port, and why; a var so tests choose.
+var loginBrowserless = defaultBrowserless
+
+func defaultBrowserless() (bool, string) { return login.Browserless(os.Getenv, runtime.GOOS) }
+
+// loginInput is where a pasted sign-in code, and a yes or no typed at
+// a question, are read from.
+var loginInput io.Reader = os.Stdin
+
+// inputLines is login's one reader of loginInput. The pasted code and a
+// yes/no answer read the same lines, so a reader left waiting for a
+// code after the browser finished can't swallow the answer. The
+// channel closes when input ends.
+func inputLines() <-chan string {
+	inputReader.mu.Lock()
+	defer inputReader.mu.Unlock()
+	if inputReader.ch == nil || inputReader.r != loginInput {
+		r, ch := loginInput, make(chan string)
+		go func() {
+			defer close(ch)
+			sc := bufio.NewScanner(r)
+			sc.Buffer(make([]byte, 0, 4096), 64*1024)
+			for sc.Scan() {
+				ch <- sc.Text()
+			}
+		}()
+		inputReader.r, inputReader.ch = r, ch
+	}
+	return inputReader.ch
+}
+
+var inputReader struct {
+	mu sync.Mutex
+	r  io.Reader
+	ch chan string
+}
+
+// loginLinkPrinted hears the sign-in link printed for a browser on
+// another machine; tests play that browser.
+var loginLinkPrinted = func(string) {}
+
+// loginOptions are `shmem login`'s flags.
+type loginOptions struct {
+	Server, Token string
+	SwitchAccount bool
+	SwitchServer  bool
+	NoBrowser     bool
+	Verbose       bool
+	// again signs in even when the session works, without the yes to
+	// another account that --switch-account also gives.
+	again bool
+}
 
 func newLoginCmd() *cobra.Command {
-	var server, token string
-	var switchAccount, noBrowser bool
+	var o loginOptions
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Sign this machine in to a shmem server, so memory syncs across machines",
@@ -44,157 +102,314 @@ the result back to shmem on a local port. This machine then stays signed in, ren
 goes, until you run ` + "`shmem logout`" + ` or your sign-in session ends at the
 server's identity provider (for example, if your account is deactivated).
 When it ends, memory keeps saving here and syncs after the next login.
+While the session works, login says who you're signed in as and stops.
 
 With no flags, signs in to the server this machine already syncs with,
-or to the hosted server (` + login.DefaultServer + `). --remote picks
+or to $` + account.LoginServerEnv + ` when set, else the hosted server
+(` + login.DefaultServer + `). --remote picks
 another server, e.g. a self-hosted one. --token skips the browser and
 uses a token the server's operator gave you.
 
-Signing in as a different account than the one this machine syncs as
-moves this machine's memory to that account, so shmem asks first.
---switch-account answers yes, for scripts.
+Signing in to a different server than the one this machine syncs with
+moves syncing there and uploads this machine's memory to it, so shmem
+asks first; --switch-server answers yes. Signing in as a different
+account than the one this machine syncs as does the same on one server;
+--switch-account signs in again and answers yes.
 
---no-browser prints the sign-in address instead of opening it, for
-signing in from a different browser or profile (a private window, say).
-That browser must run on this machine, since it hands the result back
-on a local port.`,
+Where no browser can reach this machine (over SSH, or on Linux with no
+display), and with --no-browser, shmem prints the sign-in link to open
+in a browser on any computer, then asks for the code the server's sign-in
+page shows.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			return runLogin(ctx, server, token, switchAccount, noBrowser)
+			// The global --verbose (-v) shows the upload and download
+			// statistics.
+			o.Verbose = globalFlags.Verbose
+			return runLogin(ctx, o)
 		},
 	}
-	cmd.Flags().StringVar(&server, "remote", "", "Server MCP URL (default: this machine's remote, else "+login.DefaultServer+")")
-	cmd.Flags().StringVar(&token, "token", "", "Use a token from the server's operator instead of signing in")
-	cmd.Flags().BoolVar(&switchAccount, "switch-account", false, "Switch this machine to the account you sign in as, without asking")
-	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Print the sign-in address instead of opening a browser")
+	cmd.Flags().StringVar(&o.Server, "remote", "", "Server MCP URL (default: this machine's server, else $"+account.LoginServerEnv+", else "+login.DefaultServer+")")
+	cmd.Flags().StringVar(&o.Token, "token", "", "Use a token from the server's operator instead of signing in")
+	cmd.Flags().BoolVar(&o.SwitchAccount, "switch-account", false, "Sign in again, and switch this machine to the account you sign in as without asking")
+	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
+	cmd.Flags().BoolVar(&o.NoBrowser, "no-browser", false, "Don't open a browser: print the link, and paste back the code it shows")
 	return cmd
 }
 
-func runLogin(ctx context.Context, server, token string, switchAccount, noBrowser bool) error {
-	store, err := remotes.Load()
+func runLogin(ctx context.Context, o loginOptions) error {
+	t, err := loginflow.Resolve(o.Server)
 	if err != nil {
 		return err
 	}
-	name := "origin"
-	current, hasRemote := store.DefaultRemote()
-	if hasRemote {
-		name = current.Name
+	if o.Token == "" && !o.SwitchAccount && !o.again {
+		if s, ok := t.AlreadySignedIn(ctx); ok {
+			fmt.Println(s.Text(time.Now(), "shmem login --switch-account"))
+			return nil
+		}
 	}
-	if server == "" {
-		server = login.DefaultServer
-		if hasRemote {
-			server = current.URL
+	if t.SwitchingServers() && !o.SwitchServer {
+		if err := ask(ctx, t.ServerSwitchQuestion()); err != nil {
+			return err
 		}
 	}
 
-	next := remotes.Remote{Name: name, URL: server, Token: token}
-	if token == "" {
-		plan, err := login.Discover(ctx, nil, server)
+	next := remotes.Remote{Name: t.Name, URL: t.Server, Token: o.Token}
+	var plan *login.Plan
+	if o.Token == "" {
+		plan, err = login.Discover(ctx, nil, t.Server)
 		if errors.Is(err, login.ErrNoSignIn) {
-			return fmt.Errorf("%s doesn't offer sign-in. If its operator gave you a token:\n  shmem login --remote %s --token <token>", server, server)
+			return loginflow.NoSignInError(t.Server)
 		}
 		if err != nil {
 			return err
 		}
-		open, show := signInOpener(noBrowser)
-		g, err := plan.SignInBrowser(ctx, nil, open, show)
+		g, err := signIn(ctx, plan, o)
 		if err != nil {
 			return err
 		}
-		// The server's own name for itself, which a URL typed without
-		// /mcp or through an alias resolves to.
-		next.URL = plan.MCPURL
-		next.Token = g.AccessToken
-		next.Session = &remotes.Session{
-			TokenURL:     plan.TokenURL,
-			RevokeURL:    plan.RevokeURL,
-			LogoutURL:    plan.LogoutURL,
-			ClientID:     plan.ClientID,
-			Resource:     plan.MCPURL,
-			RefreshToken: g.RefreshToken,
-			Expiry:       g.Expiry,
-		}
-	}
-	// Who this machine synced as on this server. Same server means
-	// same scheme and host: a saved URL spelled differently (a trailing
-	// slash, no /mcp) still names this server.
-	prevAccount := ""
-	if hasRemote && sameServer(current.URL, next.URL) {
-		prevAccount = shsync.CachedAccount(name)
+		next = loginflow.RemoteFor(t.Name, plan, g)
 	}
 
-	// Check the new credential before saving it, so a rejected or
-	// declined sign-in never touches what this machine syncs with, and
-	// hooks never write as an account the user hasn't agreed to.
-	// The access token is checked as issued: renewing it goes through
-	// remotes.json, where next isn't yet.
-	account, err := callToolOn(ctx, remotes.Remote{Name: next.Name, URL: next.URL, Token: next.Token}, "whoami", map[string]any{})
-	switch {
-	case err != nil && isUnknownToolErr(err):
-		account = ""
-	case err != nil:
-		endSession(context.WithoutCancel(ctx), next)
-		return fmt.Errorf("%s rejected this machine's new credential: %v\nNothing changed", next.URL, err)
-	}
-	account = strings.TrimSpace(account)
-
-	// Another account on the same server, most often from signing in
-	// with a different email than usual. Switching uploads this
-	// machine's memory to that account, so it takes a yes.
-	switching := prevAccount != "" && account != "" && account != prevAccount
-	if switching && !switchAccount && !loginConfirmSwitch(ctx, prevAccount, account) {
-		endSession(context.WithoutCancel(ctx), next)
-		return fmt.Errorf("not switched: this machine still syncs as %s.\nTo sign in as %s, run shmem login again and use that account's email. To move this machine to %s anyway: shmem login --switch-account", prevAccount, prevAccount, account)
-	}
-
-	// Swap hands back the old remote as it is on disk now: the sign-in
-	// may have waited minutes for approval, while hooks rotated its
-	// refresh token.
-	prev, replaced, err := remotes.Swap(next)
+	c, err := loginflow.Check(ctx, t, next, plan, os.Stderr)
 	if err != nil {
-		endSession(context.WithoutCancel(ctx), next)
 		return err
 	}
-	// Hooks stamp owner_user from the cached account.
-	cacheAccountIdentity(account)
-	claudeAppSignedIn()
-
-	// End the session this replaced, so a machine never piles up live
-	// sign-ins. A token the server's operator issued isn't ours to
-	// revoke; say so when sign-in replaces one.
-	if replaced {
-		switch {
-		case prev.Session != nil:
-			endSession(ctx, prev)
-		case next.Session != nil:
-			fmt.Fprintf(os.Stderr, "note: the token this machine used before still works on %s until its operator removes it.\n", prev.URL)
+	if c.SwitchingAccounts() && !o.SwitchAccount {
+		if err := ask(ctx, c.AccountSwitchQuestion()); err != nil {
+			c.Abandon(ctx, os.Stderr)
+			return err
 		}
 	}
-
-	firstSync := !replaced || prev.URL != next.URL
-	if switching {
-		// Another account on the same server: its history starts over
-		// rather than resuming at the old account's cursor.
-		fmt.Fprintf(os.Stderr, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", prevAccount, account)
-		if err := shsync.ResetAccountState(name, account); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: resetting sync state: %v\n", err)
-		}
-		firstSync = true
+	res, err := loginflow.Commit(ctx, c, os.Stderr)
+	if err != nil {
+		return err
 	}
 
-	fmt.Printf("\n  ✓ signed in as %s\n", orUnset(account))
-
-	if firstSync {
-		uploadLocalFacts(name)
-	}
-	if err := runPullSinceCursor(name, loginPullTimeout); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: catching up from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
-	}
-	startHistoryDownload(name)
-	fmt.Printf("\nThis machine now syncs with %s. On another machine: install shmem, then shmem login.\n", next.URL)
+	fmt.Println()
+	printLines(loginflow.SignedInLine(res.Account))
+	uploaded := syncAfterLogin(res, firstSyncOutput{verbose: o.Verbose, progress: isTerminal(os.Stdout) && !o.Verbose, print: printLines})
+	fmt.Println()
+	fmt.Println(loginflow.Closing(res, uploaded))
 	return nil
+}
+
+// ask puts a question to the person, and is nil on a yes. A no is an
+// error saying nothing changed; with no terminal to ask on, the error
+// also says what was at stake and which flag answers yes.
+func ask(ctx context.Context, q *loginflow.Question) error {
+	if loginConfirm(ctx, q) {
+		return nil
+	}
+	if !isInteractive() {
+		return q
+	}
+	return errors.New(q.NoText)
+}
+
+// signIn runs the browser sign-in for plan: opening a browser here, or,
+// where none can reach this machine, printing the link and reading
+// back the code (or address) the browser ends on.
+func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant, error) {
+	browserless, why := o.NoBrowser, ""
+	if !browserless {
+		browserless, why = loginBrowserless()
+	}
+	a, err := plan.Start(ctx, nil, login.Options{Browserless: browserless})
+	if errors.Is(err, login.ErrNoCodePage) {
+		return nil, loginflow.NoCodePageError(plan)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer a.Close()
+
+	note := func() {
+		if plan.AccessNote != "" {
+			fmt.Println(dim(plan.AccessNote))
+		}
+	}
+	if a.Mode == login.ModeBrowser {
+		fmt.Printf("\nOpening your browser to sign in to %s.\nIf it didn't open: %s\n", plan.Host(), a.URL)
+		note()
+		fmt.Println("\nWaiting for you to finish in the browser…")
+		_ = loginOpenBrowser(a.URL) // best effort; the link is printed
+	} else {
+		fmt.Println()
+		if why != "" {
+			fmt.Printf("(%s, so no browser is opened)\n\n", why)
+		}
+		fmt.Printf("Open this link in a browser on any computer to sign in to %s:\n  %s\n", plan.Host(), a.URL)
+		note()
+		fmt.Println()
+		fmt.Println("Then paste the sign-in code it shows you.")
+		loginLinkPrinted(a.URL)
+		stop := make(chan struct{})
+		defer close(stop)
+		go readPasted(a, stop)
+	}
+	g, err := a.Wait(ctx)
+	var denied *login.DeniedError
+	if errors.As(err, &denied) {
+		return nil, errors.New(loginflow.DeniedText(plan, denied))
+	}
+	return g, err
+}
+
+// readPasted reads pasted codes into a until one is accepted, input
+// ends (which abandons the sign-in), or stop closes (the sign-in
+// finished another way), leaving later lines to whatever asks next.
+func readPasted(a *login.Attempt, stop <-chan struct{}) {
+	lines := inputLines()
+	for {
+		fmt.Print("Code: ")
+		var text string
+		var ok bool
+		select {
+		case <-stop:
+			return
+		case text, ok = <-lines:
+		}
+		if !ok {
+			if !a.Done() {
+				fmt.Println()
+				fmt.Fprintln(os.Stderr, "No input to read the sign-in code from, so sign-in stopped. Run shmem login in a terminal, or ask your agent to use shmem's login tool.")
+				a.Close()
+			}
+			return
+		}
+		line := strings.TrimSpace(text)
+		if line == "" {
+			continue
+		}
+		if err := a.Submit(line); err != nil {
+			fmt.Printf("%v. Try again.\n", err)
+			continue
+		}
+		return
+	}
+}
+
+// printLines prints login's result lines, with the marks colored.
+func printLines(s string) {
+	s = strings.ReplaceAll(s, "  ✓ ", "  "+markOK()+" ")
+	s = strings.ReplaceAll(s, "  · ", "  "+markNote()+" ")
+	fmt.Println(s)
+}
+
+// firstSyncOutput says how syncAfterLogin reports.
+type firstSyncOutput struct {
+	verbose  bool         // print the upload and download statistics
+	progress bool         // redraw one progress line on the terminal
+	print    func(string) // result lines; nil prints nothing
+}
+
+// syncAfterLogin uploads this machine's memory on a first sync with
+// the account, catches up from the account, and reports both as result
+// lines. It reports whether anything was uploaded.
+func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) {
+	// Signed in: local shmem now covers the account, so Claude Code's
+	// claude.ai shmem connector goes off. Runs for the CLI and for the
+	// MCP login tool's background sync alike.
+	claudeAppSignedIn()
+	say := func(s string) {
+		if out.print != nil {
+			out.print(s)
+		}
+	}
+	warnf := func(format string, a ...any) {
+		if out.print != nil {
+			fmt.Fprintf(os.Stderr, format, a...)
+		}
+	}
+	now := time.Now()
+	if res.FirstSync {
+		n, first, last, _ := loginflow.LocalMemories(res.Account)
+		if n > 0 {
+			po := pushAllOutput{verbose: out.verbose}
+			if out.progress {
+				po.progress = func(done, total int) {
+					fmt.Printf("\r\033[K  uploading %s / %s memories…", shsync.FormatCount(done), shsync.FormatCount(total))
+				}
+			}
+			st, err := pushAll(res.Name, 100, 4, po)
+			if out.progress {
+				fmt.Print("\r\033[K")
+			}
+			switch {
+			case st.Stored > 0:
+				say(loginflow.UploadLine(st.Stored, first, last, false, now))
+				uploaded = true
+			case st.Deduped > 0:
+				say(loginflow.AlreadyUploadedLine(st.Deduped))
+			}
+			if err != nil {
+				warnf("warning: uploading this machine's memory didn't finish: %v\nRun `shmem push --all` to retry; it skips what's already there.\n", err)
+			}
+		}
+	}
+
+	// Memory saved while signed out waits in the push queue; send it
+	// now rather than at some later write. A first sync's full upload
+	// already covered it, so only drain quietly then.
+	if sent, err := drainQueue(res.Name, loginPullTimeout); err != nil {
+		warnf("warning: uploading memory saved while signed out didn't finish: %v\nRun `shmem push` to retry.\n", err)
+	} else if sent > 0 && !res.FirstSync {
+		say(loginflow.SavedWhileSignedOutLine(sent))
+		uploaded = true
+	}
+
+	// Say the download is under way, so whoever reads this (often an
+	// agent reading a backgrounded login) doesn't take "signed in" as
+	// done. A terminal gets a progress line instead, cleared before the
+	// result line.
+	if !out.progress {
+		say(loginflow.DownloadingLine)
+	}
+
+	me := loginflow.ThisMachine()
+	var machines []string
+	seen := map[string]bool{}
+	got := 0
+	if out.progress {
+		fmt.Print("\r\033[K" + loginflow.DownloadProgress(0, res.FirstSync))
+	}
+	imported, err := pullSinceCursor(res.Name, loginPullTimeout, out.verbose, func(f types.Fact) {
+		if m := f.Machine(); m != "" && m != me && !seen[m] {
+			seen[m] = true
+			machines = append(machines, m)
+		}
+		if got++; out.progress && got%50 == 0 {
+			fmt.Print("\r\033[K" + loginflow.DownloadProgress(got, res.FirstSync))
+		}
+	})
+	if out.progress {
+		fmt.Print("\r\033[K")
+	}
+	if err != nil {
+		warnf("warning: downloading from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
+		return uploaded
+	}
+	switch {
+	case imported > 0 && res.FirstSync:
+		say(loginflow.DownloadedLine(imported, machines))
+	case imported > 0:
+		say(loginflow.DownloadedSinceLine(imported, machines))
+	case !res.FirstSync:
+		say(loginflow.NothingNewLine)
+	case uploaded:
+		say(loginflow.NothingToDownloadLine)
+	default:
+		say(loginflow.EmptyAccountLine)
+	}
+	// The account may hold memory older than the catch-up's 30 days even
+	// when the catch-up found nothing newer (its other machines have been
+	// quiet), so a first sync always looks for it.
+	if res.FirstSync && startHistoryDownload(res.Name) {
+		say(loginflow.OlderDownloadingLine)
+	}
+	return uploaded
 }
 
 func newLogoutCmd() *cobra.Command {
@@ -233,60 +448,15 @@ func runLogout(ctx context.Context) error {
 		endSession(ctx, r)
 	}
 	claudeAppSignedOut()
-	fmt.Printf("Signed out of %s. Memory stays on this machine and keeps saving; it no longer syncs.\n", remotes.Host(r.URL))
+	fmt.Printf("Signed out of %s. Memory stays on this machine and keeps saving; it no longer syncs.\n", login.HostOf(r.URL))
 	printUnsent(unsentCount())
 	return nil
 }
 
-// endSession ends a sign-in session this machine no longer uses: it
-// asks the server to end it at the identity provider, or, where the
-// server can't, revokes the refresh token itself (RFC 7009). It warns
-// rather than fails: the local copy is being discarded either way, and
-// otherwise the session ends when it expires.
+// endSession ends a sign-in session this machine no longer uses,
+// warning on the terminal (loginflow.EndSession).
 func endSession(ctx context.Context, r remotes.Remote) {
-	s := r.Session
-	if s == nil || s.RefreshToken == "" {
-		return
-	}
-	refresh := s.RefreshToken
-	if s.LogoutURL != "" {
-		// The logout call needs a current access token. r may no
-		// longer be in remotes.json, so a stale one is refreshed here
-		// rather than through Remote.Bearer, and the refresh token
-		// that replaces the spent one is what any revocation below
-		// must name.
-		access := r.Token
-		if time.Until(s.Expiry) < time.Minute {
-			g, err := login.Refresh(ctx, nil, s.TokenURL, s.ClientID, s.Resource, refresh)
-			switch {
-			case errors.Is(err, login.ErrSessionEnded):
-				return // nothing left to end
-			case err != nil:
-				// No token to log out with; revoking (below) needs none.
-				access = ""
-			default:
-				access = g.AccessToken
-				if g.RefreshToken != "" {
-					refresh = g.RefreshToken
-				}
-			}
-		}
-		if access != "" {
-			err := login.Logout(ctx, nil, s.LogoutURL, access)
-			if err == nil {
-				return
-			}
-			if !errors.Is(err, login.ErrNotSupported) {
-				fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-			}
-		}
-	}
-	if s.RevokeURL == "" {
-		return
-	}
-	if err := login.Revoke(ctx, nil, s.RevokeURL, s.ClientID, refresh); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\nThe session ends when it expires at the identity provider.\n", err)
-	}
+	loginflow.EndSession(ctx, r, os.Stderr)
 }
 
 // signedOutNotice tells the agent that this machine's sign-in has
@@ -302,55 +472,21 @@ func signedOutNotice(signIn string) string {
 	if !ok || !r.SignedOut() {
 		return ""
 	}
-	return fmt.Sprintf("shmem is signed out of %s: memory is saving on this machine but not syncing. Tell the user briefly, and offer to sign in again %s.", remotes.Host(r.URL), signIn)
+	return fmt.Sprintf("shmem is signed out of %s: memory is saving on this machine but not syncing. Tell the user briefly, and offer to sign in again %s.", login.HostOf(r.URL), signIn)
 }
 
-// confirmSwitchOnTerminal asks on the terminal whether to move this
-// machine from one account to another, defaulting to no. Ctrl-C (a
-// cancelled ctx) is a no.
-func confirmSwitchOnTerminal(ctx context.Context, from, to string) bool {
+// confirmOnTerminal asks q on the terminal, defaulting to no. Ctrl-C
+// (a cancelled ctx) is a no.
+func confirmOnTerminal(ctx context.Context, q *loginflow.Question) bool {
 	if !isInteractive() {
 		return false
 	}
-	fmt.Printf("\nThis machine syncs as %s, but you signed in as %s.\n", from, to)
-	fmt.Printf("Switching makes it sync as %s and uploads its local memory to that account.\n", to)
-	fmt.Printf("If you meant %s, answer no and sign in again with that account's email.\n", from)
-	fmt.Printf("Switch to %s? [y/N]: ", to)
-	answer := make(chan string, 1)
-	go func() {
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		answer <- line
-	}()
+	fmt.Printf("\n%s\n%s [y/N]: ", q.Text, q.Prompt)
 	select {
 	case <-ctx.Done():
 		fmt.Println()
 		return false
-	case line := <-answer:
+	case line := <-inputLines():
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
-	}
-}
-
-// sameServer reports whether two server URLs name the same server:
-// same scheme and host, whatever the path.
-func sameServer(a, b string) bool {
-	ua, errA := url.Parse(a)
-	ub, errB := url.Parse(b)
-	if errA != nil || errB != nil || ua.Host == "" {
-		return a == b
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
-}
-
-// signInOpener returns how sign-in shows its address: opened in the
-// browser, or with --no-browser only printed, for the user to open
-// wherever they choose.
-func signInOpener(noBrowser bool) (open func(string) error, show func(string)) {
-	if noBrowser {
-		return func(string) error { return nil }, func(u string) {
-			fmt.Printf("To sign in, open this address in a browser on this machine:\n  %s\n\nWaiting…\n", u)
-		}
-	}
-	return loginOpenBrowser, func(u string) {
-		fmt.Printf("Signing in through your browser. If it didn't open, visit:\n  %s\n\nWaiting…\n", u)
 	}
 }

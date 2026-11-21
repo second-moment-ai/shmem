@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -371,7 +370,7 @@ func memoryLine(n int, since, now time.Time) string {
 	case 1:
 		return "1 memory" + sinceDate(since, now)
 	}
-	return groupThousands(n) + " memories" + sinceDate(since, now)
+	return sync.FormatCount(n) + " memories" + sinceDate(since, now)
 }
 
 func sinceDate(t, now time.Time) string {
@@ -383,18 +382,6 @@ func sinceDate(t, now time.Time) string {
 		return " · since " + t.Format("Jan 2")
 	}
 	return " · since " + t.Format("Jan 2, 2006")
-}
-
-// groupThousands renders n with comma separators: 24779 → "24,779".
-func groupThousands(n int) string {
-	s := strconv.Itoa(n)
-	if n < 0 {
-		return "-" + groupThousands(-n)
-	}
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "," + s[i:]
-	}
-	return s
 }
 
 // earliestFactTime is when the oldest memory was made, zero if none.

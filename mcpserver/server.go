@@ -1420,7 +1420,16 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 
 	// On a server (an authenticated caller), owner_user comes from each
 	// writer's credentials, so it says whose fact is a teammate's.
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta, TrustOwner: scope.User != ""}}
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta,
+		TrustOwner: scope.User != ""}}
+	if scope.CrossUser {
+		// Reading another account's project: its facts reach the model
+		// with only their audience metadata (store.AudienceMetadata, the
+		// cut get_facts and list_facts_since apply to this caller). In the
+		// caller's own root nothing is fenced beyond stamps: the caller
+		// already reads every fact there in full.
+		askOpts[0].ForeignMetadata = store.AudienceMetadata
+	}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {
@@ -2035,6 +2044,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 		registerIgnoreRulesTools(server)
 	} else {
 		registerSetTelemetry(server)
+		registerLoginTool(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)
@@ -2208,6 +2218,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 				"GET " + oidcauth.ClientMetadataPath: ov.ClientMetadataHandler(),
 				"GET " + oidcauth.CLIConfigPath:      ov.CLIConfigHandler(),
 				"POST " + oidcauth.LogoutPath:        ov.LogoutHandler(),
+				"GET " + oidcauth.CallbackPath:       ov.CallbackHandler(),
 			}
 			for _, p := range ov.MetadataPaths() {
 				routes["GET "+p] = ov.MetadataHandler()

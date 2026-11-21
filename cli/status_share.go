@@ -96,8 +96,15 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 		for _, it := range sum.Nominations {
 			label := "span"
-			if it.DistilledID != "" {
+			switch {
+			case it.DistilledID != "":
+				// An older nomination's one minted fact, redacted or
+				// narrated: which isn't recorded.
 				label = "distilled"
+			case it.Form == staging.FormNarrate:
+				label = "narrated"
+			case len(it.ShipIDs) > 0:
+				label = "redacted"
 			}
 			detail := fmt.Sprintf("(%s · %d facts", it.ID, len(it.SourceIDs))
 			if it.Rule != "" {
@@ -135,6 +142,10 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		footer += " · last scan " + sum.LastScan.Local().Format("15:04")
 	}
 	fmt.Fprintln(out, footer)
+	if sum.Unreadable > 0 {
+		fmt.Fprintf(out, "Skipped %d facts: the scan model's answer for them could not be read (latest %s).\n",
+			sum.Unreadable, sum.UnreadableAt.Local().Format("Jan 2 15:04"))
+	}
 }
 
 // readersLabel names who can read a space: you first, then everyone

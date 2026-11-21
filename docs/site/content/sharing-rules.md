@@ -37,22 +37,30 @@ that works:
    the rule sets `tool-output: keep`). This is the default whenever
    nothing in the span breaks a `never` rule and the span is under
    8,000 characters.
-2. **Redacted**: when some parts can't go but the rest can, one new
-   fact holding the span's text with just those parts replaced: a name
-   or figure by a placeholder such as `[client]`, `[amount]`, or
-   `[person]`, a whole sentence or paragraph (a proposed fix, an offer
-   to do more, a tool-output dump) by `[omitted]`. A span over the raw
-   limit is trimmed the same way, leaving its noise out until it fits.
-   Your original facts are never edited. shmem accepts the model's
+2. **Redacted**: when some parts can't go but the rest can, the span
+   itself with just those parts replaced: a name or figure by a
+   placeholder such as `[client]`, `[amount]`, or `[person]`, a whole
+   sentence or paragraph (a proposed fix, an offer to do more, a
+   tool-output dump) by `[omitted]`. It ships fact by fact, so readers
+   still see who said what and when: a fact the redaction changed ships
+   as a new fact with its redacted text, in its place and under its
+   speaker, and a fact with nothing shareable left ships as `[omitted]`.
+   A span over the raw limit is trimmed the same way, leaving its noise
+   out until it fits. Your original facts are never edited. shmem accepts the model's
    redaction only if, whitespace aside, it is the original text with
    short parts swapped for placeholders and whole sentences or lines
    left out, keeping at least 30% of the text (or 2,000 characters);
    otherwise it falls back to a narrated record.
-3. **Narrated**: when too little would be left, one new fact recording
-   what happened as one line per step in reported speech, labeled
-   `User` or `Agent` (`User asked…`, `Agent ran…`, `User decided…`),
-   with the protected content left out. Tool calls appear only as the
-   action in an Agent step; routine reads and listings are left out.
+3. **Narrated**: when too little would be left, a record of what
+   happened in reported speech, one line per step, labeled `User` or
+   `Agent` (`User asked…`, `Agent ran…`, `User decided…`), with the
+   protected content left out. Tool calls appear only as the action in
+   an Agent step; routine reads and listings are left out. Each line
+   ships as its own fact in the place of the step it reports: under
+   its speaker, at that step's time, in its session. Every line is
+   marked `narrated`, so readers know it paraphrases rather than quotes,
+   and `ask` shows it as such (`Dan [narrated]: User asked…`). The first
+   line carries the record's title as `narration_title`.
 
 A moment that matches rules aimed at different targets is nominated
 once per target, and each target gets the parts its rule covers. One
@@ -60,13 +68,16 @@ model call labels every sentence of the span with the rules it
 belongs to (a sentence both audiences need, such as a shared cause,
 belongs to both; thanks and scheduling belong to neither and go to
 everyone) and with the `never` rules it breaks, including each
-target's own. Each target's copy is then built from those labels:
-sentences that only concern another target become `[omitted]`, and a
-kept sentence that breaks one of the target's `never` rules gets the
-word-level redaction above. A target whose copy keeps almost nothing,
+target's own. Each target's copy is then built from those labels, fact
+by fact like a redaction: sentences that only concern another target
+become `[omitted]` (a fact that is all another target's ships as just
+`[omitted]`), and a kept sentence that breaks one of the target's
+`never` rules gets the word-level redaction above. A target whose copy keeps almost nothing,
 or whose redaction fails, gets a narrated record that leaves the
 other target's part out. If nothing needs leaving out for a target, it
-gets the moment as it would alone.
+gets the moment as it would alone. A nomination remembers the other
+targets' rules, so when a later moment merges into it, the merged span
+is labeled again and the target still gets only its own parts.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
@@ -75,8 +86,10 @@ scan output, a line in status, an entry in the log.
 
 Before a `mode: share` rule ships anything, a second model call checks
 what would ship against the target's `never` rules. If it finds a
-problem, the nomination is redrafted once as a narrated record, with
-the objection added to what the draft must leave out. If the redraft is still flagged, or
+problem, the nomination is redrafted once, with the objection added to
+what the draft must leave out. A raw or redacted span is redacted
+(again), record by record; if that can't be done or is still flagged,
+or the nomination was narrated, it is redrafted as a narrated record. If the redraft is still flagged, or
 leaves nothing to share, or the check can't run, the nomination is
 **held**: it stays in `shmem share` as a draft, with a note saying what
 was flagged and, when the check thinks another rule fits better, a
@@ -86,8 +99,16 @@ A target `never` rule titled `<rule>-only` (say `team-only` on a public
 target) means "anything that rule covers"; the drafter is given that
 rule's criteria, so the omission is concrete.
 
+A nominated span starts with the request that set the work going: when
+the evaluator's pick begins at the agent's first step, the nearest
+earlier message from you in the same session is added, unless another
+nomination or share already holds it.
+
 Deduplication is built in: a span you discarded never re-nominates;
-overlapping nominations merge; already-shared content is skipped.
+overlapping nominations for the same target merge, and a merged
+nomination ships in the stricter of the two forms (raw, then redacted,
+then narrated), leaving out what either had to; already-shared content
+is skipped.
 
 ## The file
 

@@ -161,6 +161,39 @@ func TestEditedDistillationKeepsItsProvenance(t *testing.T) {
 	}
 }
 
+// An edited redacted nomination records the span's own facts as its
+// provenance, not the stand-ins it would have shipped.
+func TestEditedRedactionRecordsItsSources(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "first part"}))
+	b := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "second part, Acme"}))
+	stand := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+		"content": "second part, [client]", "metadata": map[string]string{"distilled_from": b, "redacted_by": "share-redaction"},
+	}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "two parts", SourceIDs: []string{a, b}, ShipIDs: []string{a, stand}, Form: staging.FormRedact})
+	ib.Close()
+	var res ShareResult
+	if _, err := alice.CallToolStructured(context.Background(), "share_facts", map[string]any{
+		"nomination_id": "n-00000001", "to": "team", "edited_content": "the revision",
+	}, &res); err != nil || len(res.FactIDs) != 1 {
+		t.Fatalf("share_facts = %+v, %v", res, err)
+	}
+	memDB, err := db.Open(filepath.Join(aliceRoot, "db"), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	got, err := memDB.Store.Get(types.FactID(res.FactIDs[0]))
+	if err != nil || got == nil || got.Metadata["distilled_from"] != a+","+b {
+		t.Fatalf("revision = %+v, %v; want distilled_from %s,%s", got, err, a, b)
+	}
+}
+
 func TestShareShowListsANominationsFacts(t *testing.T) {
 	alice, _, aliceRoot := accountClients(t)
 	call(t, alice, "set_sharing", map[string]any{"enabled": true})

@@ -212,21 +212,28 @@ func buildCitations(cited []types.Fact, own ownership, names func(string) string
 	}
 	out := make([]Citation, 0, len(cited))
 	for i, f := range cited {
-		c := Citation{
-			N:       i + 1,
-			FactID:  string(f.ID),
-			Title:   citationTitle(f),
-			Created: f.Timestamp,
-			Project: f.Project,
-		}
+		c := DescribeFact(f, i+1)
 		if own.foreign(f) {
-			c.From = own.name(f, names)
-		} else {
-			c.Repo = f.Metadata[types.StampRepo]
+			c.From, c.Repo = own.name(f, names), ""
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+// DescribeFact describes one of the asker's own facts as citation n: its
+// title, when it was written, its project, and the repository it was
+// captured in. Other surfaces that list facts (a share's sources) use it
+// so they read like an answer's Sources.
+func DescribeFact(f types.Fact, n int) Citation {
+	return Citation{
+		N:       n,
+		FactID:  string(f.ID),
+		Title:   citationTitle(f),
+		Created: f.Timestamp,
+		Project: f.Project,
+		Repo:    f.Metadata[types.StampRepo],
+	}
 }
 
 // citationTitle is a fact's short label: its title metadata, else its

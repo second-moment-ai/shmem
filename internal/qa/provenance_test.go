@@ -158,3 +158,40 @@ func TestAskStripsTeammateStamps(t *testing.T) {
 		})
 	}
 }
+
+// With an audience allowlist, a teammate's fact keeps only its audience
+// keys; the asker's own fact keeps everything.
+func TestFenceForeign(t *testing.T) {
+	own := newOwnership([]string{"me@example.com"}, true)
+	mine := types.Fact{ID: "m", OwnerUser: "me@example.com", Metadata: map[string]string{"session_id": "s", types.StampRepo: "r"}}
+	theirs := types.Fact{ID: "t", OwnerUser: "priya@example.com", Metadata: map[string]string{"session_id": "s", "customer": "acme", "title": "T", types.StampRepo: "r"}}
+	audience := func(m map[string]string) map[string]string {
+		if v, ok := m["title"]; ok {
+			return map[string]string{"title": v}
+		}
+		return nil
+	}
+	got := fenceForeign([]types.Fact{mine, theirs}, own, audience)
+	if len(got[0].Metadata) != 2 {
+		t.Errorf("own fact was fenced: %v", got[0].Metadata)
+	}
+	if len(got[1].Metadata) != 1 || got[1].Metadata["title"] != "T" {
+		t.Errorf("teammate fact = %v, want only its title", got[1].Metadata)
+	}
+	if len(theirs.Metadata) != 4 {
+		t.Error("the input fact was modified")
+	}
+	// The replica marker survives the allowlist: it is what makes a local
+	// replica foreign, and ownership is checked again on the fenced fact.
+	local := newOwnership([]string{"me@example.com"}, false)
+	replica := types.Fact{ID: "r", OwnerUser: "priya@example.com", Metadata: map[string]string{"via": "sweep", "customer": "acme"}}
+	got = fenceForeign([]types.Fact{replica}, local, audience)
+	if got[0].Metadata["via"] != "sweep" || got[0].Metadata["customer"] != "" || !local.foreign(got[0]) {
+		t.Errorf("fenced replica = %v, want its via kept and still foreign", got[0].Metadata)
+	}
+	// Without an allowlist only stamps go.
+	got = fenceForeign([]types.Fact{theirs}, own, nil)
+	if _, ok := got[0].Metadata[types.StampRepo]; ok || got[0].Metadata["customer"] != "acme" {
+		t.Errorf("default fence = %v", got[0].Metadata)
+	}
+}

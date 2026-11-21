@@ -10,8 +10,11 @@ package staging
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -82,14 +85,45 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 	if nb.Len() == 0 {
 		nb.WriteString("(none)\n")
 	}
-	out, err := l.Generate(fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(),
-		material, subject, leakNote, target))
-	if err != nil {
-		return Signals{Reason: "share check failed: " + err.Error()}
+	prompt := fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(),
+		material, subject, leakNote, target)
+	// An unreadable answer is asked for once more; a second miss comes
+	// back unjudged, which holds the nomination for review. The hold
+	// note and the log say why each answer couldn't be read (never the
+	// answer itself, which quotes the draft), so the cause can be told
+	// apart: a cut-off answer, prose with no JSON, or malformed JSON.
+	var why []string
+	for attempt := 0; attempt < 2; attempt++ {
+		c, err := llm.CompleteOrGenerate(l, prompt)
+		if err != nil {
+			return Signals{Reason: "share check failed: " + err.Error()}
+		}
+		sig, perr := parseCheck(c.Text)
+		if perr == nil {
+			return sig
+		}
+		why = append(why, unreadable(c, perr))
+		prompt += "\nYour previous answer could not be read. Respond with ONLY the JSON object, no prose or code fences.\n"
 	}
+	log.Printf("shmem: share check for %q held a nomination: answer unreadable twice: %s", target, strings.Join(why, "; then "))
+	return Signals{Reason: "share check answer did not parse (" + strings.Join(why, "; then ") + ")"}
+}
+
+var errNoJSON = errors.New("no JSON object in the answer")
+
+// unreadable says why answer c couldn't be read, without quoting it.
+func unreadable(c llm.Completion, err error) string {
+	if c.Truncated {
+		return fmt.Sprintf("cut off at the %d-token output limit after %d characters", c.MaxTokens, len(c.Text))
+	}
+	return fmt.Sprintf("%v, in a %d-character answer", err, len(c.Text))
+}
+
+// parseCheck reads the share check's JSON verdict out of its answer.
+func parseCheck(out string) (Signals, error) {
 	start, end := strings.Index(out, "{"), strings.LastIndex(out, "}")
 	if start < 0 || end <= start {
-		return Signals{Reason: "share check answer did not parse"}
+		return Signals{}, errNoJSON
 	}
 	var raw struct {
 		Rule       string   `json:"rule"`
@@ -97,11 +131,11 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 		Confidence float64  `json:"confidence"`
 		Reason     string   `json:"reason"`
 	}
-	if json.Unmarshal([]byte(out[start:end+1]), &raw) != nil {
-		return Signals{Reason: "share check answer did not parse"}
+	if err := json.Unmarshal([]byte(out[start:end+1]), &raw); err != nil {
+		return Signals{}, fmt.Errorf("malformed JSON (%w)", err)
 	}
 	raw.Confidence = min(max(raw.Confidence, 0), 1)
-	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}
+	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, nil
 }
 
 // expandedNever is target's never-rules with each "<rule>-only" rule
@@ -155,64 +189,190 @@ func emptyDraft(title, body string) bool {
 
 // checkAutoShare runs the share check on a fresh nomination a share
 // rule is about to ship. It returns the item to share (possibly
-// redrafted), the id of a rejected draft the caller deletes once the
-// item points at the redraft, and, when the nomination must be held
-// for review instead, a note saying why.
-func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (checked Item, rejected, note string) {
+// redrafted), the ids of a rejected draft the caller deletes once the
+// item points at the redraft (a narrated fact, or a redacted span's
+// stand-ins), and, when the nomination must be held for review
+// instead, a note saying why.
+func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (checked Item, rejected []string, note string) {
 	facts, err := loadFacts(dbPath, it.SourceIDs)
 	if err != nil || len(facts) == 0 {
-		return it, "", "auto-share held: could not load the facts to check"
+		return it, nil, "auto-share held: could not load the facts to check"
 	}
+
+	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	rules := cfg.aimedRulesFor(it.Project)
 	never := expandedNever(cfg, target)
 
-	title, body, drafted := it.Title, "", it.DistilledID != ""
+	// A narration is a drafter's words, read as a draft against the raw
+	// facts, and must say something. A redacted span is the author's own
+	// text with placeholders, read as shipped like a raw one.
+	title, body, written := it.Title, "", it.Narrated()
 	var sig Signals
-	if drafted {
-		minted, err := loadFacts(dbPath, []string{it.DistilledID})
-		if err != nil || len(minted) == 0 {
-			return it, "", "auto-share held: could not load the draft to check"
+	switch {
+	case written:
+		ids := it.ShipIDs
+		if it.DistilledID != "" {
+			ids = []string{it.DistilledID}
 		}
-		title, body = splitMinted(minted[0].Content, it.Title)
+		drafted, err := loadFacts(dbPath, ids)
+		if err != nil || len(drafted) == 0 {
+			return it, nil, "auto-share held: could not load the draft to check"
+		}
+		if it.DistilledID != "" {
+			title, body = splitMinted(drafted[0].Content, it.Title)
+		} else {
+			sort.SliceStable(drafted, func(i, j int) bool { return drafted[i].Timestamp.Before(drafted[j].Timestamp) })
+			body = narrationText(drafted)
+		}
 		sig = CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
-	} else {
+	case len(it.ShipIDs) > 0:
+		shipped, err := loadFacts(dbPath, it.ShipIDs)
+		if err != nil || len(shipped) == 0 {
+			return it, nil, "auto-share held: could not load the redacted span to check"
+		}
+		sig = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
+	default:
 		sig = CheckRaw(l, shipView(pub, facts), it.Rule, target, rules, never)
 	}
-	// A redaction is the author's own text with placeholders, not a
-	// drafter's words, so the refusal test doesn't apply to it.
-	written := drafted && nom.Form != FormRedact
 	if sig.Clean() && !(written && emptyDraft(title, body)) {
-		return it, "", ""
+		return it, nil, ""
 	}
 	if !sig.Judged {
-		return it, "", "auto-share held: " + sig.Reason
+		return it, nil, "auto-share held: " + sig.Reason
 	}
 
-	// One redraft, told what the check objected to. It is always a
-	// narrated record: a flagged redaction already hid what it could.
-	omissions := append(neverOmissions(cfg, target), nom.omit...)
+	// One redraft, told what the check objected to. A raw or redacted
+	// span is redacted (again), record by record, if that satisfies the
+	// check; a narration, or a redaction that can't be done or is still
+	// flagged, is redrafted as a narrated record. Both leave out what
+	// the item's hide list names.
+	omissions := append(append(neverOmissions(cfg, target), nom.omit...), it.Hide...)
+	var flag []string
 	if len(sig.Leaks) > 0 {
-		omissions = append(omissions, "A reviewer flagged the previous draft for breaking "+
-			strings.Join(sig.Leaks, ", ")+": "+sig.Reason+" Leave all of that out, including from the title.")
+		flag = []string{"A reviewer flagged the previous draft for breaking " +
+			strings.Join(sig.Leaks, ", ") + ": " + sig.Reason + " Leave all of that out, including from the title."}
+		omissions = append(omissions, flag...)
 	}
-	nt, nb, err := distill.Distill(l, facts, nom.Summary, omissions)
+	var redone []string // stand-ins a re-redaction minted, if it fell through
+	if !written {
+		ship := it.ShipIDs
+		if len(ship) == 0 { // a raw span: each fact as itself
+			for _, f := range facts {
+				ship = append(ship, string(f.ID))
+			}
+		}
+		hide := append(append(append([]string{}, it.Hide...), neverOmissions(cfg, target)...), flag...)
+		if fresh, rerr := reredact(pub, l, dbPath, facts, ship, hide); rerr == nil {
+			ship = fresh
+			again := it
+			again.ShipIDs, again.Form, again.Hide = ship, FormRedact, unionIDs(it.Hide, flag)
+			second := Signals{Reason: "could not load the redacted span to check"}
+			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
+				second = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
+			}
+			rejected = without(standIns(it), ship)
+			switch {
+			case second.Clean():
+				return again, rejected, ""
+			case !second.Judged:
+				return again, rejected, heldNote(cfg, again, target, second, again.Title, "")
+			}
+			redone = without(standIns(again), it.ShipIDs)
+		}
+	}
+	nt, lines, err := distill.DistillLines(l, facts, nom.Summary, omissions)
 	if err != nil {
-		return it, "", "auto-share held: redraft failed: " + err.Error()
+		if len(redone) > 0 {
+			_, _ = pub.Delete(redone)
+		}
+		return it, nil, "auto-share held: redraft failed: " + err.Error()
 	}
+	texts := make([]string, len(lines))
+	for i, ln := range lines {
+		texts[i] = ln.Text
+	}
+	nb := strings.Join(texts, "\n")
 	second := CheckDraft(l, facts, nt, nb, it.Rule, target, rules, never)
 
-	meta := map[string]string{"distilled_from": strings.Join(it.SourceIDs, ",")}
-	minted, err := pub.MintFact("# "+nt+"\n\n"+nb, it.Project, meta)
+	ship, err := mintNarration(pub, facts, nt, lines, it.SourceIDs)
 	if err != nil {
-		return it, "", "auto-share held: " + err.Error()
+		if len(redone) > 0 {
+			_, _ = pub.Delete(redone)
+		}
+		return it, nil, "auto-share held: " + err.Error()
 	}
-	rejected = it.DistilledID
-	it.DistilledID, it.Title = string(minted), nt
+	if it.DistilledID != "" {
+		rejected = []string{it.DistilledID}
+	} else {
+		rejected = append(standIns(it), redone...)
+	}
+	it.DistilledID, it.ShipIDs, it.Form, it.Title = "", ship, FormNarrate, nt
+	it.Hide = unionIDs(it.Hide, flag)
 
 	if second.Clean() && !emptyDraft(nt, nb) {
 		return it, rejected, ""
 	}
 	return it, rejected, heldNote(cfg, it, target, second, nt, nb)
+}
+
+// reredact redacts a raw or redacted span (again), record by record,
+// with hide naming what must not be shared: what each record ships now
+// (ship, one per fact; facts, in order, are its sources) goes through
+// the same redaction and guards as a first redaction, so the parts a
+// per-target copy left out stay out. A record the redaction leaves as
+// it was keeps what it ships; a changed one ships as a new stand-in.
+// Returns the new ship ids; on an error nothing new is left behind.
+func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fact, ship []string, hide []string) ([]string, error) {
+	if len(ship) != len(facts) {
+		return nil, fmt.Errorf("the span ships %d records for %d facts", len(ship), len(facts))
+	}
+	shipped, err := loadFacts(dbPath, ship)
+	if err != nil {
+		return nil, err
+	}
+	if len(shipped) != len(facts) {
+		return nil, fmt.Errorf("some of the redacted span's records are missing")
+	}
+	records := make([]string, len(shipped))
+	for i, f := range shipView(pub, shipped) {
+		records[i] = f.Content
+	}
+	redacted, err := distill.RedactRecords(l, records, hide, maxRawChars)
+	if err == nil {
+		redacted, err = guardRecords(facts, records, redacted, len(hide) > 0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ship = append([]string{}, ship...)
+	var made []string
+	for i, f := range facts {
+		if strings.Join(strings.Fields(records[i]), " ") == strings.Join(strings.Fields(redacted[i]), " ") {
+			continue
+		}
+		id, err := pub.MintStandIn(f, redacted[i])
+		if err != nil {
+			if len(made) > 0 {
+				_, _ = pub.Delete(made)
+			}
+			return nil, err
+		}
+		ship[i] = string(id)
+		made = append(made, string(id))
+	}
+	return ship, nil
+}
+
+// without is ids, in order, minus those in drop.
+func without(ids, drop []string) []string {
+	gone := toSet(drop)
+	var out []string
+	for _, id := range ids {
+		if !gone[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // heldNote says why a nomination was held, and where the check would
