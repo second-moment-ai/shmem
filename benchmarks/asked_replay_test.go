@@ -120,6 +120,13 @@ package benchmarks
 // less the facts the scope filter or the prompt-echo check would drop. A
 // candidate is "padded" when no index matched it and the full-scan floor put
 // it in the ranking.
+//
+// Per-index ranks. Each candidate lists the indexes whose own ranking held
+// it ("indexes": k keyword, e embedding, r recency) and whether temporal
+// expansion brought it in ("expanded"). Each evidence fact carries its rank
+// in each index's ranking (rank_keyword, rank_embedding, rank_recency),
+// counted after the same exclusions as the candidates, so it compares with
+// rank_candidates and the budget. Diagnostics only; retrieval is unchanged.
 
 import (
 	"bufio"
@@ -228,9 +235,11 @@ type askedOut struct {
 }
 
 type askedCandidate struct {
-	ID     string  `json:"id"`
-	Score  float64 `json:"score"`
-	Padded bool    `json:"padded,omitempty"`
+	ID       string  `json:"id"`
+	Score    float64 `json:"score"`
+	Padded   bool    `json:"padded,omitempty"`
+	Indexes  string  `json:"indexes,omitempty"`
+	Expanded bool    `json:"expanded,omitempty"`
 }
 
 // askedEvidence is where one evidence fact landed, credited with the best
@@ -256,6 +265,13 @@ type askedOutcome struct {
 	RankReaderDisplay *int `json:"rank_reader_display"`
 	RankCandidates    *int `json:"rank_candidates"`
 	Padded            bool `json:"padded,omitempty"`
+	// Ranks in each index's own ranking, after the candidates' exclusions
+	// (nil when the index did not hold the fact or did not run), and
+	// whether temporal expansion added the fact.
+	RankKeyword   *int `json:"rank_keyword,omitempty"`
+	RankEmbedding *int `json:"rank_embedding,omitempty"`
+	RankRecency   *int `json:"rank_recency,omitempty"`
+	Expanded      bool `json:"expanded,omitempty"`
 }
 
 type askedLogged struct {
@@ -1051,6 +1067,10 @@ func bestOutcome(outs []askedOutcome) askedOutcome {
 		b.InScope = b.InScope || o.InScope
 		b.RankReader = minPtr(b.RankReader, o.RankReader)
 		b.RankReaderDisplay = minPtr(b.RankReaderDisplay, o.RankReaderDisplay)
+		b.RankKeyword = minPtr(b.RankKeyword, o.RankKeyword)
+		b.RankEmbedding = minPtr(b.RankEmbedding, o.RankEmbedding)
+		b.RankRecency = minPtr(b.RankRecency, o.RankRecency)
+		b.Expanded = b.Expanded || o.Expanded
 		if o.Padded {
 			padded = minPtr(padded, o.RankCandidates)
 		} else {
@@ -1171,6 +1191,22 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	echo := promptEchoIDs(t, filepath.Join(dir, "facts", "shmem.db"), rec.Question)
 	var cands []askedCandidate
+	// Per-index rankings of the served recall, with the candidates'
+	// exclusions applied (see the file comment).
+	var kwRank, embRank, recRank map[string]int
+	expanded := map[string]bool{}
+	keep := func(id types.FactID) bool { return (allowed == nil || allowed[id]) && !echo[id] }
+	indexRank := func(ids []types.FactID) map[string]int {
+		m := map[string]int{}
+		for _, id := range ids {
+			if keep(id) {
+				if _, ok := m[string(id)]; !ok {
+					m[string(id)] = len(m) + 1
+				}
+			}
+		}
+		return m
+	}
 	if served != nil && served.Trace != nil {
 		rt := served.Trace
 		o.Recall, o.FullScan = served.Label, rt.FullScan
@@ -1182,15 +1218,53 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				}
 			}
 		}
-		for _, it := range rt.Final.Items {
-			if allowed != nil && !allowed[it.ID] {
-				continue
+		if kt := rt.Keyword; kt != nil {
+			if len(kt.Hits) < kt.Total {
+				t.Fatalf("%s: keyword ranking truncated (%d of %d)", rec.ID, len(kt.Hits), kt.Total)
 			}
-			if echo[it.ID] {
+			ids := make([]types.FactID, len(kt.Hits))
+			for i, h := range kt.Hits {
+				ids[i] = h.ID
+			}
+			kwRank = indexRank(ids)
+		}
+		scored := func(it *db.IndexTrace) map[string]int {
+			if it == nil {
+				return nil
+			}
+			if len(it.Items) < it.Total {
+				t.Fatalf("%s: index ranking truncated (%d of %d)", rec.ID, len(it.Items), it.Total)
+			}
+			ids := make([]types.FactID, len(it.Items))
+			for i, x := range it.Items {
+				ids[i] = x.ID
+			}
+			return indexRank(ids)
+		}
+		embRank, recRank = scored(rt.Embedding), scored(rt.Recency)
+		if rt.Expansion != nil {
+			for _, n := range rt.Expansion.Neighbours {
+				if !n.AlreadyRanked && !n.Missing {
+					expanded[string(n.ID)] = true
+				}
+			}
+		}
+		for _, it := range rt.Final.Items {
+			if !keep(it.ID) {
 				continue
 			}
 			padded := rt.Floor > 0 && (it.Score == rt.Floor || floorBefore[it.ID])
-			cands = append(cands, askedCandidate{ID: string(it.ID), Score: it.Score, Padded: padded})
+			var via string
+			for _, x := range []struct {
+				c string
+				m map[string]int
+			}{{"k", kwRank}, {"e", embRank}, {"r", recRank}} {
+				if _, ok := x.m[string(it.ID)]; ok {
+					via += x.c
+				}
+			}
+			cands = append(cands, askedCandidate{ID: string(it.ID), Score: it.Score, Padded: padded,
+				Indexes: via, Expanded: expanded[string(it.ID)]})
 		}
 		if len(rt.Final.Items) < rt.Final.Total {
 			t.Fatalf("%s: final ranking truncated (%d of %d)", rec.ID, len(rt.Final.Items), rt.Final.Total)
@@ -1237,6 +1311,8 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			Visible: v, InScope: v && (allowed == nil || allowed[types.FactID(id)]),
 			RankReader: rankPtr(readerRank, id), RankReaderDisplay: rankPtr(displayRank, id),
 			RankCandidates: rankPtr(candRank, id), Padded: padded[id],
+			RankKeyword: rankPtr(kwRank, id), RankEmbedding: rankPtr(embRank, id), RankRecency: rankPtr(recRank, id),
+			Expanded: expanded[id],
 		}
 	}
 	for _, id := range rec.Label.Evidence {
