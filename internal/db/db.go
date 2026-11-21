@@ -581,7 +581,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// all. The exact filter further down still runs as the final word.
 	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before, Meta: recallOpts.Meta,
 		Projects: recallOpts.Experiment.scope()}
-	filtered := !window.IsZero() || !window.Meta.IsZero() || window.Projects != nil
+	// A project scope is not a filter here: it narrows each index's search
+	// without widening its candidate pool, so a scoped recall takes the
+	// same number of candidates per index as an unscoped one.
+	filtered := !window.IsZero() || !window.Meta.IsZero()
 
 	indexLimit := maxFacts * 2
 	// A read-time down-weighter needs a wider candidate pool than the final

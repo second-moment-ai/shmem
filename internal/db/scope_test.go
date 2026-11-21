@@ -92,3 +92,39 @@ func TestRecallExperimentScope(t *testing.T) {
 		})
 	}
 }
+
+// A scope alone leaves the per-index candidate pool as it is without one on
+// the capped path; a metadata filter still widens it to windowCandidatePool.
+func TestRecallExperimentScopeKeepsPool(t *testing.T) {
+	memDB, err := NewMemoryDB(t.TempDir(), llm.NewMockLLM(), DefaultMemoryConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { memDB.Close() })
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 20 {
+		if _, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: "parquet note " + strings.Repeat("x ", i),
+			Source: types.SourceUser, Timestamp: base.Add(time.Duration(i) * time.Minute), Project: "mine",
+			Metadata: map[string]string{"k": "v"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limit := func(opts RecallOptions) (int, bool) {
+		t.Helper()
+		tr := &RecallTrace{}
+		opts.Trace = tr
+		if _, err := memDB.Recall("parquet", 5, 0, opts); err != nil {
+			t.Fatal(err)
+		}
+		return tr.PerIndexLimit, tr.Filtered
+	}
+	plain, _ := limit(RecallOptions{Experiment: &RecallExperiment{CappedPath: true}})
+	scoped, filtered := limit(RecallOptions{Experiment: &RecallExperiment{CappedPath: true, Scope: []string{"mine"}}})
+	if scoped != plain || filtered {
+		t.Errorf("scope: per-index limit %d (filtered %v), want %d unfiltered", scoped, filtered, plain)
+	}
+	meta, filtered := limit(RecallOptions{Meta: types.MetaFilter{"k": {"v"}}, Experiment: &RecallExperiment{CappedPath: true}})
+	if meta != windowCandidatePool || !filtered {
+		t.Errorf("meta: per-index limit %d (filtered %v), want %d filtered", meta, filtered, windowCandidatePool)
+	}
+}
