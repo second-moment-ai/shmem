@@ -354,6 +354,10 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if !sum.LastScan.IsZero() {
 				status["last_scan"] = sum.LastScan
 			}
+			if sum.Unreadable > 0 {
+				status["unreadable"] = sum.Unreadable
+				status["unreadable_at"] = sum.UnreadableAt
+			}
 			if w := targetWarnings(ws.Pub, sum.Nominations, cfg); len(w) > 0 {
 				status["target_warnings"] = w
 			}
