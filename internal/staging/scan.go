@@ -221,6 +221,8 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		return res, err
 	}
 
+	noms = startAtAsk(noms, facts, claimedFacts(ib, sharedSources))
+
 	discarded := discardedSpans(ib)
 	settled := settledItems(ib)
 	siblings := newSiblingGroups(cfg, noms)

@@ -71,9 +71,19 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
 			}
+			meta := writeStamps(clientOf(request), input.Metadata, input.AppProject, input.Project)
 			source := input.Source
 			if source == "" {
 				source = "user"
+				// A note the agent wrote, not something the person typed
+				// (capture hooks always name their source): marked so a
+				// share scan never takes it for the person's request.
+				if meta == nil {
+					meta = map[string]string{}
+				}
+				if meta["capture"] == "" {
+					meta["capture"] = "add_memory"
+				}
 			}
 			identity := callerFromRequest(request)
 			// Parse optional timestamp; bad format silently falls
@@ -86,7 +96,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 					ts = parsed
 				}
 			}
-			result, err := AddMemoryFull(l, scope, input.Content, source, identity, writeStamps(clientOf(request), input.Metadata, input.AppProject, input.Project), input.ID, input.DedupKey, ts)
+			result, err := AddMemoryFull(l, scope, input.Content, source, identity, meta, input.ID, input.DedupKey, ts)
 			if err != nil {
 				return nil, nil, err
 			}
