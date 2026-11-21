@@ -66,24 +66,19 @@ Over SSH (or with `--no-browser`, or on Linux with no display), shmem doesn't op
 $ shmem login
 (SSH session detected, so no browser is opened)
 
-Open this link in a browser on any computer:
+Open this link in a browser on any computer to sign in to shmem.secondmoment.ai:
   https://shmem.secondmoment.ai/auth/…
 
 Then paste the sign-in code it shows you.
 
-Code: SHM-7Q4K-PX2N-…
+Code: shm1.…
 
   ✓ signed in as you@example.com
 ```
 
 The code works only on the machine that started the sign-in, once, for 10 minutes. An agent asks you for the code and passes it to the `login` tool.
 
-A server without that page (an older or minimal self-hosted one) falls back to pasting the address: after signing in, the browser lands on a `127.0.0.1` page that won't load. That's expected; copy the full address from the address bar and paste it into the terminal. Or forward the port and let the loopback finish on its own: pick one with `--port`, and forward it from your laptop when you connect:
-
-```bash
-ssh -L 53412:127.0.0.1:53412 devbox      # on your laptop
-shmem login --no-browser --port 53412    # on devbox; open the link on your laptop
-```
+A server without that page (an older or minimal self-hosted one) can't sign in a machine no browser can reach: sign in on one that has a browser, or use a token from the server's operator (`shmem login --remote <url> --token <token>`).
 
 ## Other servers
 

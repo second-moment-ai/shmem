@@ -50,7 +50,6 @@ shmem logout
 |------|--------------|
 | `--remote <url>` | Sign in to this server instead. A URL without `/mcp` resolves to the address the server publishes for itself. |
 | `--no-browser` | Don't open a browser: print a link to open on any computer, then read the sign-in code its page shows. Automatic over SSH (`SSH_CONNECTION` set) and on Linux with no display. |
-| `--port <n>` | Listen for the browser's return on this loopback port, so it can be forwarded (`ssh -L n:127.0.0.1:n`). |
 | `--switch-account` | Sign in as a different account than this machine's, without asking. |
 | `--switch-server` | Move this machine to a different server than the one it syncs with, without asking. |
 | `--token <token>` | Use a token from the server's operator (its `keys.json`) instead of signing in. |
@@ -62,7 +61,7 @@ shmem logout
 
 **New machines get everything.** The first sync downloads the last 30 days, so answers work within seconds, then the rest of the account's history in the background; `shmem status` shows `older memories: downloading` until it's done.
 
-**Without a browser on this machine** (SSH, headless), sign-in uses the server's callback page: open the printed link on any computer, sign in, and paste the code the page shows. The code works only on the machine that started the sign-in, once, within 10 minutes; the PKCE verifier never leaves the machine. Against a server without the callback page, paste the full `127.0.0.1` address the browser lands on instead, or pick a port with `--port` and forward it.
+**Without a browser on this machine** (SSH, headless), sign-in uses the server's callback page: open the printed link on any computer, sign in, and paste the code the page shows. The code works only on the machine that started the sign-in, once, within 10 minutes; the PKCE verifier never leaves the machine. A server without the callback page can't sign in a machine no browser can reach; sign in elsewhere, or use `--token`.
 
 **In Claude Code**, a signed-in machine turns off a claude.ai shmem connector (any connector whose name contains `shmem`) by adding a permissions deny rule for its tools, such as `mcp__claude_ai_shmem__*`, to `~/.claude/settings.json`: local shmem already covers the same account. `shmem logout` removes the rule. See [The Claude app](../claude-app/#on-a-computer-with-shmem-installed).
 
