@@ -109,7 +109,7 @@ func TestCheckRetriesUnreadableAnswer(t *testing.T) {
 
 	calls = 0
 	sig = CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
-	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse (no JSON object in the answer, in a 13-character answer; then no JSON object in the answer, in a 13-character answer)" {
+	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse (no JSON object in the answer, in a 13-character answer, twice)" {
 		t.Fatalf("two unreadable answers must come back unjudged after one retry: %+v after %d calls", sig, calls)
 	}
 }

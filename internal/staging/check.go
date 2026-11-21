@@ -105,8 +105,18 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 		why = append(why, unreadable(c, perr))
 		prompt += "\nYour previous answer could not be read. Respond with ONLY the JSON object, no prose or code fences.\n"
 	}
-	log.Printf("shmem: share check for %q held a nomination: answer unreadable twice: %s", target, strings.Join(why, "; then "))
-	return Signals{Reason: "share check answer did not parse (" + strings.Join(why, "; then ") + ")"}
+	causes := unreadableCauses(why)
+	log.Printf("shmem: share check for %q held a nomination: answer unreadable twice: %s", target, causes)
+	return Signals{Reason: "share check answer did not parse (" + causes + ")"}
+}
+
+// unreadableCauses joins why each answer was unreadable, saying a
+// cause shared by both once.
+func unreadableCauses(why []string) string {
+	if len(why) == 2 && why[0] == why[1] {
+		return why[0] + ", twice"
+	}
+	return strings.Join(why, "; then ")
 }
 
 var errNoJSON = errors.New("no JSON object in the answer")
