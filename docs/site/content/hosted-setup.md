@@ -18,7 +18,7 @@ Waiting for you to finish in the browser…
 
   ✓ signed in as you@example.com
   ✓ uploaded 9,412 memories from this machine (Mar 3 – today)
-  · nothing to download: no other machines on this account yet
+  · nothing from the last 30 days; looking for older memories in the background. shmem status shows when it's done
 
 Your memory now lives in your account as well as on this machine.
 It's private to you, and it stays in sync from here on.

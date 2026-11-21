@@ -125,6 +125,10 @@ func fromMachines(machines []string) string {
 // to recently.
 const NothingToDownloadLine = "  · nothing to download: no other machines on this account yet"
 
+// NothingRecentLine is for a first sync whose 30-day catch-up found
+// nothing while it looks for older memories in the background.
+const NothingRecentLine = "  · nothing from the last 30 days; looking for older memories in the background. shmem status shows when it's done"
+
 // NothingNewLine is for a sign-in again that found nothing written to the
 // account since this machine last synced.
 const NothingNewLine = "  · nothing new to download"
