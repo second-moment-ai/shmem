@@ -38,12 +38,12 @@ func TestCopyFor(t *testing.T) {
 	sib := map[string]bool{"billing": true, "eng": true}
 	never := map[string]bool{"personal": true}
 
-	b := copyFor(src, segs, labels, "billing", sib, never)
-	if b.text != "Billing one. Billing two. Shared cause. "+omittedMark+" Thanks all. "+omittedMark || !b.omitted || b.neverHit {
+	b := copyFor(src, []int{0}, segs, labels, "billing", sib, never)
+	if !slices.Equal(b.records, []string{"Billing one. Billing two. Shared cause. " + omittedMark + " Thanks all. " + omittedMark}) || !b.omitted || b.neverHit {
 		t.Errorf("billing copy = %+v", b)
 	}
-	e := copyFor(src, segs, labels, "eng", sib, never)
-	if e.text != omittedMark+" Shared cause. Eng fix. Thanks all. Secret here." || !e.neverHit {
+	e := copyFor(src, []int{0}, segs, labels, "eng", sib, never)
+	if !slices.Equal(e.records, []string{omittedMark + " Shared cause. Eng fix. Thanks all. Secret here."}) || !e.neverHit {
 		t.Errorf("eng copy = %+v", e)
 	}
 	if e.kept != len("Shared cause.Eng fix.Thanks all.Secret here.") {
@@ -57,10 +57,10 @@ func TestCopyForKeepsIndentation(t *testing.T) {
 	src := "Fixed the parser:\n\n    def parse(x):\n        return x.strip()\n\nBilling: invoice resent.\n  - nested item"
 	segs := splitBy(src, "line")
 	labels := [][]string{{"eng"}, {"eng"}, {"eng"}, {"billing"}, {"eng"}}
-	c := copyFor(src, segs, labels, "eng", map[string]bool{"billing": true, "eng": true}, nil)
+	c := copyFor(src, []int{0}, segs, labels, "eng", map[string]bool{"billing": true, "eng": true}, nil)
 	want := "Fixed the parser:\n\n    def parse(x):\n        return x.strip()\n\n" + omittedMark + "\n  - nested item"
-	if c.text != want {
-		t.Errorf("copy = %q\nwant %q", c.text, want)
+	if len(c.records) != 1 || c.records[0] != want {
+		t.Errorf("copy = %q\nwant %q", c.records, want)
 	}
 }
 
@@ -390,7 +390,7 @@ func TestRecordsFor(t *testing.T) {
 	if len(segs) != len(labels) {
 		t.Fatalf("test setup: %d segments", len(segs))
 	}
-	got := recordsFor(src, starts, segs, labels, "billing", map[string]bool{"billing": true, "eng": true})
+	got := copyFor(src, starts, segs, labels, "billing", map[string]bool{"billing": true, "eng": true}, nil).records
 	want := []string{"Billing one. Shared.", omittedMark, "Thanks all."}
 	if !slices.Equal(got, want) {
 		t.Errorf("records = %q, want %q", got, want)

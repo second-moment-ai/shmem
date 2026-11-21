@@ -325,7 +325,7 @@ func (d *DB) Add(it Item) (bool, error) {
 		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide, siblings)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.ID, created, created, it.Title, it.Summary, it.Rule,
-		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, idList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings),
+		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings),
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -431,7 +431,7 @@ func (d *DB) UpdateSpanDistilled(it Item) error {
 		return err
 	}
 	res, err := d.db.Exec(`UPDATE items SET source_ids = ?, span_hash = ?, memory_id = ?, ship_ids = ?, form = ?, hide = ?, siblings = ?, title = ?, modified = ? WHERE id = ?`,
-		string(src), spanHash(it.SourceIDs), it.DistilledID, idList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), it.Title, nowStamp(), it.ID)
+		string(src), spanHash(it.SourceIDs), it.DistilledID, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), it.Title, nowStamp(), it.ID)
 	if err != nil {
 		return err
 	}
@@ -447,15 +447,6 @@ func jsonList[T any](list []T) string {
 		return ""
 	}
 	b, _ := json.Marshal(list)
-	return string(b)
-}
-
-// idList is ids as the JSON array the ship_ids column holds; "" for none.
-func idList(ids []string) string {
-	if len(ids) == 0 {
-		return ""
-	}
-	b, _ := json.Marshal(ids)
 	return string(b)
 }
 

@@ -274,10 +274,9 @@ func parseRange(entry json.RawMessage) (first, last int, err error) {
 
 // targetCopy is one target's share of a partitioned span.
 type targetCopy struct {
-	text     string // with omittedMark where segments were left out
-	kept     int    // characters of the span's own text kept
-	omitted  bool   // some segment belongs only to other targets
-	neverHit bool   // a kept segment breaks one of the target's never rules
+	kept     int  // characters of the span's own text kept
+	omitted  bool // some segment belongs only to other targets
+	neverHit bool // a kept segment breaks one of the target's never rules
 	// records is the copy fact by fact, with omittedMark where segments
 	// were left out (just omittedMark for a fact that was all another
 	// target's); sources is each fact's text as partitioned, and facts
@@ -286,16 +285,29 @@ type targetCopy struct {
 	facts            []types.Fact
 }
 
-// copyFor builds the copy of src for the sibling whose rule is own:
-// segments labeled with own, or with no rule at all, are kept as they
-// stand in src, with the whitespace before them; segments labeled only
-// with other sibling rules are left out, a run of them as one mark.
-// never names the never items protecting this target.
-func copyFor(src string, segs []segment, labels [][]string, own string, siblings, never map[string]bool) targetCopy {
+// copyFor builds the copy of src for the sibling whose rule is own,
+// fact by fact: the facts' texts start at starts in src. Segments
+// labeled with own, or with no rule at all, are kept as they stand in
+// src, with the whitespace before them; segments labeled only with
+// other sibling rules are left out, a run of them as one mark that
+// never crosses into the next fact. A fact left out entirely is just
+// the mark. never names the never items protecting this target.
+func copyFor(src string, starts []int, segs []segment, labels [][]string, own string, siblings, never map[string]bool) targetCopy {
 	var c targetCopy
-	var b strings.Builder
-	inGap, prev := false, 0
+	records := make([]strings.Builder, len(starts))
+	part := func(pos int) int {
+		k := 0
+		for k+1 < len(starts) && starts[k+1] <= pos {
+			k++
+		}
+		return k
+	}
+	inGap, prev, cur := false, 0, -1
 	for i, s := range segs {
+		k := part(s.start)
+		if k != cur {
+			cur, prev, inGap = k, starts[k], false
+		}
 		mine, ruled, hit := false, false, false
 		for _, l := range labels[i] {
 			switch {
@@ -317,72 +329,24 @@ func copyFor(src string, segs []segment, labels [][]string, own string, siblings
 				if nl := strings.LastIndexByte(gap, '\n'); nl >= 0 {
 					gap = gap[:nl+1]
 				}
-				b.WriteString(gap + omittedMark)
-				inGap = true
-			}
-			continue
-		}
-		inGap = false
-		c.neverHit = c.neverHit || hit
-		b.WriteString(gap + src[s.start:s.end])
-		c.kept += s.end - s.start
-	}
-	c.text = b.String()
-	return c
-}
-
-// recordsFor splits a copy of src, as copyFor builds it, back into its
-// facts: parts[i] starts at starts[i] in src. Each record keeps its own
-// segments, with omittedMark for a run of them left out; a run never
-// crosses into the next fact, and a fact left out entirely is just
-// omittedMark.
-func recordsFor(src string, starts []int, segs []segment, labels [][]string, own string, siblings map[string]bool) []string {
-	records := make([]strings.Builder, len(starts))
-	part := func(pos int) int {
-		k := 0
-		for k+1 < len(starts) && starts[k+1] <= pos {
-			k++
-		}
-		return k
-	}
-	inGap, prev, cur := false, 0, -1
-	for i, s := range segs {
-		k := part(s.start)
-		if k != cur {
-			cur, prev, inGap = k, starts[k], false
-		}
-		mine, ruled := false, false
-		for _, l := range labels[i] {
-			switch {
-			case l == own:
-				mine = true
-			case siblings[l]:
-				ruled = true
-			}
-		}
-		gap := src[prev:s.start]
-		prev = s.end
-		if !mine && ruled {
-			if !inGap {
-				if nl := strings.LastIndexByte(gap, '\n'); nl >= 0 {
-					gap = gap[:nl+1]
-				}
 				records[k].WriteString(gap + omittedMark)
 				inGap = true
 			}
 			continue
 		}
 		inGap = false
+		c.neverHit = c.neverHit || hit
 		records[k].WriteString(gap + src[s.start:s.end])
+		c.kept += s.end - s.start
 	}
-	out := make([]string, len(records))
+	c.records = make([]string, len(records))
 	for i := range records {
-		out[i] = strings.TrimSpace(records[i].String())
-		if out[i] == "" {
-			out[i] = omittedMark
+		c.records[i] = strings.TrimSpace(records[i].String())
+		if c.records[i] == "" {
+			c.records[i] = omittedMark
 		}
 	}
-	return out
+	return c
 }
 
 // unshared is c without the facts already shared to its target
@@ -481,8 +445,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 				protects[n.rule.Title] = true
 			}
 		}
-		c := copyFor(src, segs, labels, nom.Rule, siblings, protects)
-		c.records = recordsFor(src, starts, segs, labels, nom.Rule, siblings)
+		c := copyFor(src, starts, segs, labels, nom.Rule, siblings, protects)
 		c.sources, c.facts = parts, facts
 		out[targets[i]] = c
 	}
