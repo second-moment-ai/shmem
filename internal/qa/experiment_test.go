@@ -2,6 +2,7 @@ package qa
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -387,5 +388,61 @@ func TestExperimentUserBoostTypes(t *testing.T) {
 	}
 	if !same(hits(&Experiment{UserBoostTypes: others}), off) {
 		t.Fatalf("type %s not listed: scores should match no user boost", qt)
+	}
+}
+
+func TestExperimentAblate(t *testing.T) {
+	var e Experiment
+	if err := e.Ablate("tool-demotion, nope"); err == nil || e.NoToolDemotion {
+		t.Fatalf("unknown name: err %v, changed %v", err, e.NoToolDemotion)
+	}
+	if err := e.Ablate("tool-demotion,echo-demotion,expansion,floor-pad,type-budgets,recency,time-filter,full-scan"); err != nil {
+		t.Fatal(err)
+	}
+	want := Experiment{NoToolDemotion: true, NoEchoDemotion: true, NoTemporalExpansion: true, NoFloorPad: true,
+		OneBudget: true, NoRecency: true, TimeFilter: "off", CappedPath: true}
+	if !reflect.DeepEqual(e, want) {
+		t.Fatalf("Ablate: %+v", e)
+	}
+	rx := e.recall()
+	if rx == nil || !rx.NoTemporalExpansion || !rx.NoFloorPad || !rx.NoRecency || !rx.CappedPath {
+		t.Fatalf("recall(): %+v", rx)
+	}
+}
+
+func TestExperimentDownweightAndBudget(t *testing.T) {
+	tool := types.Fact{Source: types.SourceTool, Content: "[Bash] ls"}
+	echo := types.Fact{Source: types.SourceUser, Content: "based on our conversation history, yes"}
+	plain := types.Fact{Source: types.SourceUser, Content: "we chose parquet"}
+	weights := func(e *Experiment, qt QuestionType) []float64 {
+		dw := e.downweight(qt)
+		if dw == nil {
+			return nil
+		}
+		return []float64{dw(tool), dw(echo), dw(plain)}
+	}
+	cases := []struct {
+		e    *Experiment
+		qt   QuestionType
+		want []float64
+	}{
+		{nil, QuestionDefault, []float64{0.25, 0.1, 1}},
+		{nil, QuestionTemporal, []float64{1, 0.1, 1}},
+		{&Experiment{NoToolDemotion: true}, QuestionDefault, []float64{1, 0.1, 1}},
+		{&Experiment{NoEchoDemotion: true}, QuestionDefault, []float64{0.25, 1, 1}},
+		{&Experiment{NoToolDemotion: true, NoEchoDemotion: true}, QuestionDefault, nil},
+	}
+	for i, c := range cases {
+		if got := weights(c.e, c.qt); !slices.Equal(got, c.want) {
+			t.Errorf("case %d: weights %v, want %v", i, got, c.want)
+		}
+	}
+	for _, qt := range []QuestionType{QuestionTemporal, QuestionKnowledgeUpdate, QuestionSelf} {
+		if got := (*Experiment)(nil).budgetType(qt); got != qt {
+			t.Errorf("nil: budget type %s for %s", got, qt)
+		}
+		if got := budgetForQuestionType((&Experiment{OneBudget: true}).budgetType(qt)); got != maxFactsSynthesis {
+			t.Errorf("one budget: %d for %s", got, qt)
+		}
 	}
 }

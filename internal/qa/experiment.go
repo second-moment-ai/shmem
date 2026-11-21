@@ -163,6 +163,103 @@ type Experiment struct {
 	// a user fact by the boost after it (db.RecallExperiment.FusionWeights).
 	// "" is production.
 	FusionWeights string `json:"fusion_weights,omitempty"`
+
+	// The fields below each switch off one of retrieval's special rules,
+	// for an ablation study; Ablate sets them from a list of names.
+	//
+	// NoToolDemotion scores tool-output facts as substantive ones (the
+	// read-time factor 0.25 buildDownweight gives them for synthesis-type
+	// questions becomes 1). NoEchoDemotion does the same for past-answer
+	// echoes and harness boilerplate (0.1 for every type). With both set
+	// Ask passes no Downweight at all, as SHMEM_QA_DOWNWEIGHT=off does, so
+	// Recall's candidate pool is no longer widened for it either.
+	NoToolDemotion bool `json:"no_tool_demotion,omitempty"`
+	NoEchoDemotion bool `json:"no_echo_demotion,omitempty"`
+	// NoTemporalExpansion and NoFloorPad pass through to Recall
+	// (db.RecallExperiment).
+	NoTemporalExpansion bool `json:"no_temporal_expansion,omitempty"`
+	NoFloorPad          bool `json:"no_floor_pad,omitempty"`
+	// OneBudget gives every routed question type the synthesis budget
+	// (maxFactsSynthesis) in place of the per-type budgets. An explicit
+	// caller budget and SHMEM_QA_MAX_FACTS still win.
+	OneBudget bool `json:"one_budget,omitempty"`
+}
+
+// Ablation names, for Ablate.
+const (
+	AblateToolDemotion = "tool-demotion" // NoToolDemotion
+	AblateEchoDemotion = "echo-demotion" // NoEchoDemotion
+	AblateExpansion    = "expansion"     // NoTemporalExpansion
+	AblateFloorPad     = "floor-pad"     // NoFloorPad
+	AblateTypeBudgets  = "type-budgets"  // OneBudget
+	AblateRecency      = "recency"       // NoRecency
+	AblateTimeFilter   = "time-filter"   // TimeFilter "off"
+	AblateFullScan     = "full-scan"     // CappedPath
+)
+
+// Ablate switches off the rules named in list, a comma-separated list of
+// the Ablate* names. Spaces around a name are ignored; an unknown name is
+// an error and leaves e unchanged.
+func (e *Experiment) Ablate(list string) error {
+	c := *e
+	for _, name := range strings.Split(list, ",") {
+		switch strings.TrimSpace(name) {
+		case AblateToolDemotion:
+			c.NoToolDemotion = true
+		case AblateEchoDemotion:
+			c.NoEchoDemotion = true
+		case AblateExpansion:
+			c.NoTemporalExpansion = true
+		case AblateFloorPad:
+			c.NoFloorPad = true
+		case AblateTypeBudgets:
+			c.OneBudget = true
+		case AblateRecency:
+			c.NoRecency = true
+		case AblateTimeFilter:
+			c.TimeFilter = "off"
+		case AblateFullScan:
+			c.CappedPath = true
+		default:
+			return fmt.Errorf("unknown ablation %q", name)
+		}
+	}
+	*e = c
+	return nil
+}
+
+// downweight is buildDownweight(qt) with the demotions e switches off
+// set to 1, and nil when both are off.
+func (e *Experiment) downweight(qt QuestionType) func(types.Fact) float64 {
+	dw := buildDownweight(qt)
+	if e == nil || dw == nil || (!e.NoToolDemotion && !e.NoEchoDemotion) {
+		return dw
+	}
+	if e.NoToolDemotion && e.NoEchoDemotion {
+		return nil
+	}
+	return func(f types.Fact) float64 {
+		switch classifyFactSignal(f) {
+		case signalToolCapture:
+			if e.NoToolDemotion {
+				return 1
+			}
+		case signalSelfAnswer, signalBoilerplate:
+			if e.NoEchoDemotion {
+				return 1
+			}
+		}
+		return dw(f)
+	}
+}
+
+// budgetType is the question type that sets the fact budget: qt, or the
+// default type under OneBudget.
+func (e *Experiment) budgetType(qt QuestionType) QuestionType {
+	if e != nil && e.OneBudget {
+		return QuestionDefault
+	}
+	return qt
 }
 
 // doesSaySentence and doesSayReplacement are the text NoDoesSay swaps.
@@ -291,7 +388,8 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "") {
+		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
+		!e.NoTemporalExpansion && !e.NoFloorPad) {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -307,6 +405,8 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		RegexSet:             e.RegexSet,
 		Scope:                e.ScopeInIndex,
 		FusionWeights:        e.FusionWeights,
+		NoTemporalExpansion:  e.NoTemporalExpansion,
+		NoFloorPad:           e.NoFloorPad,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {

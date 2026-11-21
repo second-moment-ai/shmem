@@ -259,3 +259,30 @@ func TestRecallExperimentUserBoostNoToolStore(t *testing.T) {
 		t.Fatal("tool fact deleted: the boost should be back")
 	}
 }
+
+// NoFloorPad leaves a full scan's unmatched facts out of the ranking, and
+// NoTemporalExpansion leaves out the neighbours a temporal hint adds.
+func TestRecallExperimentAblations(t *testing.T) {
+	memDB := traceDBCases()[0].open(t) // full scan by size
+	seedTraceStore(t, memDB)
+	q := "what did I do yesterday with lisbon"
+	run := func(x *RecallExperiment) (*RecallTrace, []types.FactID) {
+		tr := &RecallTrace{}
+		res, err := memDB.Recall(q, 50, 0, RecallOptions{Trace: tr, Experiment: x})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr, factIDs(res.Facts)
+	}
+	base, baseIDs := run(nil)
+	if !base.FullScan || base.FloorPadded == 0 || base.Expansion == nil {
+		t.Fatalf("baseline: full_scan %v padded %d expansion %v", base.FullScan, base.FloorPadded, base.Expansion != nil)
+	}
+	tr, ids := run(&RecallExperiment{NoFloorPad: true})
+	if tr.FloorPadded != 0 || len(ids) >= len(baseIDs) {
+		t.Fatalf("no floor pad: padded %d, %d facts vs %d", tr.FloorPadded, len(ids), len(baseIDs))
+	}
+	if tr, _ := run(&RecallExperiment{NoTemporalExpansion: true}); tr.Expansion != nil || tr.TemporalHint == "" {
+		t.Fatalf("no expansion: expansion %v hint %q", tr.Expansion != nil, tr.TemporalHint)
+	}
+}

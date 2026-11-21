@@ -799,7 +799,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// floor has to sit under the smallest score any fusion scheme can
 	// produce, which for RRF is weight/(k+storeLen) and shrinks as the store
 	// grows; a fixed 0.001 would outrank genuine matches in a large store.
-	if fullScan && !fallbackScored && db.keywordIndex != nil {
+	if fullScan && !fallbackScored && db.keywordIndex != nil && rx.floorPads() {
 		floor := floorScore
 		if combination == "rrf" {
 			rrfK := db.config.RRFK
@@ -906,7 +906,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 
 	// Temporal expansion
 	temporalHint := rx.temporalHint(query)
-	if temporalHint != "" && db.config.EnableTemporalIndex && len(rankedList) > 0 {
+	if temporalHint != "" && db.config.EnableTemporalIndex && len(rankedList) > 0 && rx.expands() {
 		// Get top 5 anchors with positive scores
 		var anchors []types.FactID
 		for i, r := range rankedList {

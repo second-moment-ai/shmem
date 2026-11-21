@@ -475,7 +475,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Retrieval budget: an operator override, an explicitly-supplied
 	// caller value, or the question's answer shape. Local and
 	// deterministic.
-	resolvedMaxFacts := p.routeMaxFacts(target.RetrievalType, maxFacts, explicitMaxFacts)
+	resolvedMaxFacts := p.routeMaxFacts(exp.budgetType(target.RetrievalType), maxFacts, explicitMaxFacts)
 	if os.Getenv(envVerbose) != "" {
 		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d\n", questionType, resolvedMaxFacts)
 	}
@@ -489,7 +489,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// outputs, past-answer echoes, harness boilerplate) for this question type
 	// so substantive facts rank into the top-N. nil when the kill switch is
 	// set; benchmark callers (direct Recall, no option) are unaffected.
-	timeFilter.Downweight = buildDownweight(target.RetrievalType)
+	timeFilter.Downweight = exp.downweight(target.RetrievalType)
 	timeFilter.Meta = meta
 	timeFilter.Experiment = exp.recallForTarget(target)
 	if trace != nil {

@@ -116,7 +116,25 @@ type RecallExperiment struct {
 	// Both leave score fusion unchanged: they act only when the recall
 	// fuses by rank.
 	FusionWeights string `json:"fusion_weights,omitempty"`
+
+	// NoTemporalExpansion turns off temporal expansion: when the query
+	// carries a temporal hint, Recall adds the store-time neighbours of its
+	// top five facts to the ranking. The hint's other effect, the recency
+	// candidates on the capped path, is NoRecency.
+	NoTemporalExpansion bool `json:"no_temporal_expansion,omitempty"`
+
+	// NoFloorPad turns off the full-scan floor: below FullScanThreshold,
+	// Recall gives every fact no index matched a floor score, so a recall
+	// with fewer matches than maxFacts is filled up with unmatched facts.
+	// Without it the ranking holds the matched facts only.
+	NoFloorPad bool `json:"no_floor_pad,omitempty"`
 }
+
+// expands reports whether Recall runs temporal expansion under x.
+func (x *RecallExperiment) expands() bool { return x == nil || !x.NoTemporalExpansion }
+
+// floorPads reports whether Recall pads a full scan with the floor under x.
+func (x *RecallExperiment) floorPads() bool { return x == nil || !x.NoFloorPad }
 
 // FusionWeights values.
 const (
