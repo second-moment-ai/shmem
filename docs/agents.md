@@ -20,15 +20,18 @@ key (such as Claude Code's `allowed-tools`) is fine; other harnesses ignore it.
 
 ## Memory capture and tools
 
-The repo registers no capture hooks and no MCP server. Each harness gets them
-once, user-level, from shmem itself:
+The repo registers no capture hooks and no MCP server. Each harness gets
+both once, user-level, from shmem itself:
 
 ```bash
 shmem install --for claude-code   # or codex-cli, antigravity, opencode
 ```
 
-If your harness doesn't have the shmem MCP server registered user-level yet,
-add it (in Claude Code: `claude mcp add --scope user shmem -- shmem-mcp`).
+`shmem install` writes the capture hooks and registers `shmem-mcp` in the
+harness's user config (for Codex, with the `env_vars` it needs, since Codex
+starts MCP servers with a minimal environment). If you installed shmem before
+it registered the MCP server, run it again. It leaves an existing `shmem`
+entry alone unless that entry runs `shmem-mcp`.
 
 That captures every session in every directory, routed to project `shmem`
 here by `.shmem/project`. If hooks do end up registered twice (user-level and
