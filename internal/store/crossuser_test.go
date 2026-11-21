@@ -3,12 +3,15 @@ package store
 import (
 	"reflect"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 func TestCrossUserMetadataAllowlists(t *testing.T) {
 	meta := map[string]string{
 		// what the fact is
 		"kind": "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug",
+		types.MetaNarrated: "true", "narration_title": "h",
 		// the writer's own keys: marked to travel, or not
 		"shared.branch": "dev", "branch": "dev", "shared.": "empty name",
 		// how it was captured
@@ -19,7 +22,7 @@ func TestCrossUserMetadataAllowlists(t *testing.T) {
 		// placement keys the receiving server reads
 		AuthorStampKey: "alice@laptop", ReplicaClaimKey: "true",
 	}
-	wantAudience := map[string]string{"kind": "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug", "shared.branch": "dev"}
+	wantAudience := map[string]string{"kind": "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug", types.MetaNarrated: "true", "narration_title": "h", "shared.branch": "dev"}
 	if got := AudienceMetadata(meta); !reflect.DeepEqual(got, wantAudience) {
 		t.Errorf("AudienceMetadata = %v\nwant %v", got, wantAudience)
 	}

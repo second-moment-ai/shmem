@@ -16,6 +16,12 @@ var audienceKeys = map[string]bool{
 	// Share bookkeeping: the space log's events and a shared fact's title.
 	"kind": true, "event": true, "fact_ids": true, "count": true, "actor": true, "title": true,
 
+	// A narrated share's lines (types.MetaNarrated) and the first line's
+	// headline. The mark is what tells a reader a line is shmem's
+	// paraphrase rather than the speaker's own words; without it a
+	// teammate's ask quotes a narrated line as something the author said.
+	"narrated": true, "narration_title": true,
+
 	// An imported record's own fields (a GitHub pull request, issue or
 	// review). They say what the record is, as its source publishes it,
 	// and the synthesis model reads them to tell records apart. Fields
