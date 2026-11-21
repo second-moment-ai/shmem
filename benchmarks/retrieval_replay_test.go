@@ -52,6 +52,9 @@ package benchmarks
 //	REPLAY_NO_USER_BOOST     1: no user boost on keyword hits.
 //	REPLAY_USER_BOOST        factor > 0 in place of the keyword index's
 //	                         user boost of 2 (qa.Experiment.UserBoost).
+//	REPLAY_USER_BOOST_TYPES  comma-separated question types that keep the
+//	                         user boost; every other routed type gets none
+//	                         (qa.Experiment.UserBoostTypes).
 //	REPLAY_REGEX_SET         reduced: the reduced question-reading pattern
 //	                         lists (classifier and temporal hint; the
 //	                         end-to-end arm regex-remove).
@@ -192,6 +195,7 @@ type replayArm struct {
 	DropCommonFraction float64 `json:"drop_common_fraction,omitempty"`
 	NoUserBoost        bool    `json:"no_user_boost,omitempty"`
 	UserBoost          float64 `json:"user_boost,omitempty"`
+	UserBoostTypes     string  `json:"user_boost_types,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 	RegexSet           string  `json:"regex_set,omitempty"`
 	Classifier         string  `json:"classifier,omitempty"`
@@ -277,6 +281,13 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_USER_BOOST=%q: want a factor > 0", v)
 		}
 		e.UserBoost, arm.UserBoost, set = f, f, true
+	}
+	if v := os.Getenv("REPLAY_USER_BOOST_TYPES"); v != "" {
+		qts, err := qa.ParseQuestionTypes(v)
+		if err != nil {
+			t.Fatalf("REPLAY_USER_BOOST_TYPES=%q: %v", v, err)
+		}
+		e.UserBoostTypes, arm.UserBoostTypes, set = qts, v, true
 	}
 	if v := os.Getenv("REPLAY_FUSION"); v != "" {
 		if v != "rrf" {
