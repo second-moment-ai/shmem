@@ -94,7 +94,14 @@ package benchmarks
 //	                     expansion, floor-pad, type-budgets, recency,
 //	                     time-filter, full-scan); it applies to a broadened
 //	                     retry too. Records then carry ablate.
-//	ASKED_RECENCY        lift-1d, lift-7d, expand, expand-topic,
+//	ASKED_CANDIDATE_LIMIT  A count > 0 that replaces each index's candidate
+//	                     limit on the capped path (qa.Experiment.
+//	                     CandidateLimit); larger than the store, it ranks
+//	                     every keyword match and every embedded fact, so
+//	                     rank_keyword and rank_embedding are unbounded. It
+//	                     applies to a broadened retry too. Records then
+//	                     carry candidate_limit.
+//	ASKED_RECENCY      lift-1d, lift-7d, expand, expand-topic,
 //	                     expand-partial, expand-topic-partial or topic:
 //	                     favour newer facts (qa.Experiment.Recency, "lift"
 //	                     with a half-life of one or seven days, or the form
@@ -302,6 +309,7 @@ type askedOut struct {
 	UserBoostNoTool bool   `json:"user_boost_no_tool_store,omitempty"`
 	UserBoostProv   string `json:"user_boost_provenance,omitempty"`
 	Ablate          string `json:"ablate,omitempty"`
+	CandidateLimit  int    `json:"candidate_limit,omitempty"`
 	StoreHasTool    *bool  `json:"store_has_tool,omitempty"`
 
 	// ASKED_USER_BOOST_ORACLE: the mode, whether this record kept the
@@ -1365,6 +1373,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.Ablate = v
 	}
+	if v := os.Getenv("ASKED_CANDIDATE_LIMIT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			t.Fatalf("ASKED_CANDIDATE_LIMIT=%q: want a count > 0", v)
+		}
+		o.CandidateLimit = n
+	}
 	recency, halfLife, recencyName := askedRecency(t)
 	recencyGate := envOr("ASKED_RECENCY_GATE", "all")
 	recencyOn := false
@@ -1433,6 +1448,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			if err := exp.Ablate(o.Ablate); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if o.CandidateLimit > 0 {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.CandidateLimit = o.CandidateLimit
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
