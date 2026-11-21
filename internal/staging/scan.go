@@ -29,7 +29,10 @@ import (
 //   - overlap with a discarded span          → skipped (the user said no)
 //   - overlap with a pending nomination for
 //     the same target                        → merged into it (span
-//     union; a minted fact is minted again)
+//     union, minted again in the stricter
+//     form, and partitioned again among the
+//     targets of a moment nominated for
+//     several)
 //   - everything already shared to the
 //     same target                            → skipped
 //
@@ -265,11 +268,12 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		}
 
 		// Merge into an overlapping staged nomination for the same
-		// target: span union; a minted fact is minted again over the
-		// union. The pending slice is updated in place so a second
+		// target: span union, minted again over the union (see
+		// mergeIntoPending). The pending slice is updated in place so a second
 		// nomination overlapping the same item unions against the GROWN
 		// span, not a stale snapshot.
-		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, target, pending)
+		sibs := siblings.scope(cfg, span, target)
+		merged, err := mergeIntoPending(ib, pub, l, dbPath, cfg, nom, target, sibs, pending)
 		if err != nil {
 			// A persist or re-distill failure on an overlapping item:
 			// skip, don't fall through and create a duplicate nomination
@@ -302,7 +306,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 		// Fresh moment.
 		it := Item{ID: NewID(), Title: nom.Title, Summary: nom.Summary, Rule: nom.Rule,
-			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote, Hide: nom.Redact}
+			Project: nom.Project, SourceIDs: nom.SourceIDs, Target: target, Note: aimNote, Hide: nom.Redact, Siblings: sibs}
 
 		// A moment nominated for several targets: this target gets the
 		// parts its rule covers.
@@ -531,8 +535,11 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 // an error the caller MUST treat as "skip this nomination" — falling
 // through to create a fresh one would duplicate the overlapping span,
 // and (for a minted nomination) a persist or re-mint failure must
-// leave the item consistent rather than half-updated.
-func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, pending []Item) (*NomInfo, error) {
+// leave the item consistent rather than half-updated. sibs is the new
+// nomination's siblings (see Item.Siblings): with the item's own, the
+// union is partitioned among them again, and the item ships its
+// target's copy, as a fresh nomination with siblings would.
+func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, sibs []Sibling, pending []Item) (*NomInfo, error) {
 	for idx := range pending {
 		it := &pending[idx]
 		if it.Status != StatusStaged || (target != "" && it.Target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
@@ -558,15 +565,39 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		next := *it
 		next.SourceIDs = merged
 		next.Hide = unionIDs(it.Hide, nom.Redact)
-		if form := mergedForm(*it, nom.Form, spanChars(pub, dbPath, merged)); form != FormRaw {
-			mintTarget := it.Target
-			if mintTarget == "" {
-				mintTarget = cfg.DefaultTarget()
+		next.Siblings = unionSiblings(it.Target, it.Siblings, sibs)
+		form := mergedForm(*it, nom.Form, spanChars(pub, dbPath, merged))
+		mintTarget := it.Target
+		if mintTarget == "" {
+			mintTarget = cfg.DefaultTarget()
+		}
+		// The union ships in the stricter of the two forms, leaving out
+		// what either side had to.
+		named := nom
+		named.Title, named.Redact, named.SourceIDs = it.Title, next.Hide, merged
+		c, group, split := splitMerged(l, dbPath, cfg, next)
+		switch {
+		case split:
+			// Another target's parts are in the union: this target gets
+			// its copy, or a narration that leaves their parts out.
+			if c.omitted {
+				named.omit = siblingOmissions(cfg, it.Rule, group)
 			}
-			// The union ships in the stricter of the two forms, leaving
-			// out what either side had to.
-			named := nom
-			named.Title, named.Redact = it.Title, next.Hide
+			var m minted
+			copied := false
+			if form != FormNarrate && c.kept >= minCopyChars {
+				if cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, c); cerr == nil {
+					m, copied = cm, true
+				}
+			}
+			if !copied {
+				var derr error
+				if m, derr = mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, FormNarrate); derr != nil {
+					return nil, derr
+				}
+			}
+			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
+		case form != FormRaw:
 			m, derr := mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, form)
 			if derr != nil {
 				// Leave the item untouched and skip; a later scan retries.
@@ -587,6 +618,44 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Target: it.Target}, nil
 	}
 	return nil, nil
+}
+
+// splitMerged partitions a merged item's span among its target and its
+// siblings' (see partitionSiblings) and returns its target's copy and
+// the group. split is false when the item has no siblings, the
+// partition failed, or all of the span is its target's: it then ships
+// as if it had none.
+func splitMerged(l llm.LLM, dbPath string, cfg RulesConfig, it Item) (c targetCopy, group []Nomination, split bool) {
+	if it.Target == "" || len(it.Siblings) == 0 {
+		return c, nil, false
+	}
+	group = []Nomination{{Rule: it.Rule, Project: it.Project, SourceIDs: it.SourceIDs}}
+	targets := []string{it.Target}
+	for _, s := range it.Siblings {
+		group = append(group, Nomination{Rule: s.Rule, Project: it.Project, SourceIDs: it.SourceIDs})
+		targets = append(targets, s.Target)
+	}
+	copies, ok := partitionSiblings(l, dbPath, cfg, group, targets)
+	if !ok {
+		return c, nil, false
+	}
+	c = copies[it.Target]
+	return c, group, c.omitted || c.neverHit
+}
+
+// unionSiblings is a's siblings and b's, each target once, leaving out
+// own.
+func unionSiblings(own string, a, b []Sibling) []Sibling {
+	seen := map[string]bool{own: true}
+	var out []Sibling
+	for _, s := range append(append([]Sibling{}, a...), b...) {
+		if s.Target == "" || seen[s.Target] {
+			continue
+		}
+		seen[s.Target] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 // mergedForm is the form a pending item it ships in once a nomination

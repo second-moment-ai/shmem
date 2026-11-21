@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
@@ -394,5 +395,71 @@ func TestRecordsFor(t *testing.T) {
 	want := []string{"Billing one. Shared.", omittedMark, "Thanks all."}
 	if !slices.Equal(got, want) {
 		t.Errorf("records = %q, want %q", got, want)
+	}
+}
+
+// A merge into one target's nomination of a moment nominated for
+// several partitions the union among them again: a fact that only
+// concerns the other target is left out of this one's copy, instead of
+// shipping with the widened span.
+func TestScanMergeKeepsTheSiblingSplit(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", siblingSpan, "The second Northwind invoice goes out next month.")
+	writeRules(t, root, siblingRules)
+
+	if _, err := Scan(root, dbPath, newPartLLM(`{"billing": [1], "eng": ["1-3"]}`, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	eng := stagedByTarget(t, root)["eng-team"]
+	if eng.Minted() || !slices.Equal(eng.Siblings, []Sibling{{Rule: "billing", Target: "billing-team"}}) {
+		t.Fatalf("eng should ship its span raw and know billing's rule: %+v", eng)
+	}
+
+	l := newPartLLM(`{"billing": [1, 5], "eng": ["1-3"]}`, hideAcme)
+	l.nomination = `[{"title": "Northwind Postgres", "summary": "s", "rule": "eng", "fact_indices": [0, 1], "form": "raw"}]`
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+		t.Errorf("calls = %q, want the union partitioned once", got)
+	}
+	if p := (*l.prompts)[1]; !strings.Contains(p, "billing: plans, invoices, payments (audience: billing-team)") || !strings.Contains(p, "[5] The second Northwind invoice") {
+		t.Errorf("the partition doesn't cover billing's rule and the union:\n%s", p)
+	}
+	eng = stagedByTarget(t, root)["eng-team"]
+	if eng.Form != FormRedact || len(eng.SourceIDs) != 2 || eng.ShipIDs[0] != string(ids[0]) {
+		t.Fatalf("eng should ship its copy of the union, its own fact as itself: %+v", eng)
+	}
+	if c := shipped(t, dbPath, eng); len(c) != 2 || c[1] != distill.Omitted {
+		t.Errorf("eng copy = %q, want billing's fact left out", c)
+	}
+	if !slices.Equal(eng.Siblings, []Sibling{{Rule: "billing", Target: "billing-team"}}) {
+		t.Errorf("siblings = %v, want billing's kept", eng.Siblings)
+	}
+}
+
+// A merge that brings siblings to an item nominated for one target
+// partitions the union among them, and the item keeps them.
+func TestScanMergeTakesTheNominationsSiblings(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", "We provision the Northwind Postgres instance next week.", siblingSpan)
+	writeRules(t, root, siblingRules)
+
+	first := newPartLLM("", hideAcme)
+	first.nomination = `[{"title": "Northwind Postgres", "summary": "s", "rule": "eng", "fact_indices": [0], "form": "raw"}]`
+	if _, err := Scan(root, dbPath, first, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	l := newPartLLM(`{"billing": [2], "eng": [1, "3-4"]}`, hideAcme)
+	l.nomination = strings.ReplaceAll(siblingNoms, `"fact_indices": [0]`, `"fact_indices": [0, 1]`)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	eng := stagedByTarget(t, root)["eng-team"]
+	if !slices.Equal(eng.Siblings, []Sibling{{Rule: "billing", Target: "billing-team"}}) || eng.Form != FormRedact {
+		t.Fatalf("eng should take billing as a sibling and ship its copy: %+v", eng)
+	}
+	if c := shipped(t, dbPath, eng); len(c) != 2 || !strings.HasPrefix(c[1], "[omitted] Once that payment clears") {
+		t.Errorf("eng copy = %q, want billing's part of the second fact left out", c)
 	}
 }

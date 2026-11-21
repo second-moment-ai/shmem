@@ -203,7 +203,7 @@ func contains(s, sub string) bool {
 }
 
 // A store from before ship_ids gains the v3 columns, and an item's ship
-// ids, form and hide list round-trip.
+// ids, form, hide list and siblings round-trip.
 func TestStagingShipIDs(t *testing.T) {
 	root := t.TempDir()
 	conn, err := sql.Open("sqlite", Path(root))
@@ -213,7 +213,7 @@ func TestStagingShipIDs(t *testing.T) {
 	// The v2 schema: the current one without the v3 columns.
 	var lines []string
 	for _, line := range strings.Split(schema, "\n") {
-		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") {
+		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") || strings.Contains(line, "siblings ") {
 			continue
 		}
 		if strings.Contains(line, "placed_id") {
@@ -235,15 +235,16 @@ func TestStagingShipIDs(t *testing.T) {
 		t.Fatalf("open a v2 store: %v", err)
 	}
 	defer d.Close()
-	if _, err := d.Add(Item{ID: "n-1", Title: "t", SourceIDs: []string{"a", "b"}, ShipIDs: []string{"a", "b2"}, Form: FormRedact, Hide: []string{"the client's name"}}); err != nil {
+	if _, err := d.Add(Item{ID: "n-1", Title: "t", SourceIDs: []string{"a", "b"}, ShipIDs: []string{"a", "b2"}, Form: FormRedact, Hide: []string{"the client's name"},
+		Siblings: []Sibling{{Rule: "eng", Target: "eng-team"}}}); err != nil {
 		t.Fatal(err)
 	}
 	it, err := d.Get("n-1")
 	if err != nil || !slices.Equal(it.ShipIDs, []string{"a", "b2"}) || !slices.Equal(it.Shipping(), it.ShipIDs) {
 		t.Fatalf("ship ids = %v (%v), want [a b2]", it.ShipIDs, err)
 	}
-	if it.Form != FormRedact || !slices.Equal(it.Hide, []string{"the client's name"}) {
-		t.Fatalf("form %q, hide %q; want redact and the client's name", it.Form, it.Hide)
+	if it.Form != FormRedact || !slices.Equal(it.Hide, []string{"the client's name"}) || !slices.Equal(it.Siblings, []Sibling{{Rule: "eng", Target: "eng-team"}}) {
+		t.Fatalf("form %q, hide %q, siblings %v; want redact, the client's name, eng", it.Form, it.Hide, it.Siblings)
 	}
 	if err := d.UpdateSpanDistilled(Item{ID: "n-1", SourceIDs: []string{"a", "b"}, DistilledID: "d", Title: "t", Hide: []string{"x", "y"}}); err != nil {
 		t.Fatal(err)

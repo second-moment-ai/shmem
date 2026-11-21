@@ -75,7 +75,9 @@ become `[omitted]` (a fact that is all another target's ships as just
 `never` rules gets the word-level redaction above. A target whose copy keeps almost nothing,
 or whose redaction fails, gets a narrated record that leaves the
 other target's part out. If nothing needs leaving out for a target, it
-gets the moment as it would alone.
+gets the moment as it would alone. A nomination remembers the other
+targets' rules, so when a later moment merges into it, the merged span
+is labeled again and the target still gets only its own parts.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to

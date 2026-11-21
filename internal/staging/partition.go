@@ -556,6 +556,21 @@ func newSiblingGroups(cfg RulesConfig, noms []Nomination) *siblingGroups {
 	return g
 }
 
+// scope is the siblings of a nomination of span aimed at target: the
+// other targets' rules in its group (see Item.Siblings).
+func (g *siblingGroups) scope(cfg RulesConfig, span, target string) []Sibling {
+	if target == "" {
+		return nil
+	}
+	var out []Sibling
+	for _, n := range g.groups[span] {
+		if _, t := cfg.ModeFor(n.Rule, n.Project); t != target {
+			out = append(out, Sibling{Rule: n.Rule, Target: t})
+		}
+	}
+	return out
+}
+
 // copyFor returns target's copy of the span nom shares with its
 // siblings, and the sibling group. ok is false when nom has no
 // siblings or the partition failed. span is the evaluated span, before
