@@ -93,9 +93,12 @@ package benchmarks
 //	REPLAY_FUSION_WEIGHTS    lists or fused: keep the user boost and the
 //	                         down-weighting under rank fusion
 //	                         (qa.Experiment.FusionWeights).
-//	REPLAY_RECENCY           lift-1d, lift-7d or expand: favour newer facts
-//	                         (qa.Experiment.Recency, "lift" with a half-life
-//	                         of one or seven days, or "expand").
+//	REPLAY_RECENCY           lift-1d, lift-7d, expand, expand-topic,
+//	                         expand-partial, expand-topic-partial or topic:
+//	                         favour newer facts (qa.Experiment.Recency,
+//	                         "lift" with a half-life of one or seven days,
+//	                         or the form of that name; "topic" is the
+//	                         no-recency control).
 //	REPLAY_RECENCY_GATE      all (default) or detector: every question, or
 //	                         the ones qa.DetectRecentWork flags
 //	                         (qa.Experiment.RecencyDetect). Records carry
@@ -401,10 +404,10 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			e.Recency, e.RecencyHalfLife = qa.RecencyLift, 24*time.Hour
 		case "lift-7d":
 			e.Recency, e.RecencyHalfLife = qa.RecencyLift, 7*24*time.Hour
-		case "expand":
-			e.Recency = qa.RecencyExpand
+		case qa.RecencyExpand, qa.RecencyExpandTopic, qa.RecencyExpandPartial, qa.RecencyExpandTopicPartial, qa.RecencyTopic:
+			e.Recency = v
 		default:
-			t.Fatalf("REPLAY_RECENCY=%q: want lift-1d, lift-7d or expand", v)
+			t.Fatalf("REPLAY_RECENCY=%q: want lift-1d, lift-7d, expand, expand-topic, expand-partial, expand-topic-partial or topic", v)
 		}
 		arm.Recency, set = v, true
 		switch g := envOr("REPLAY_RECENCY_GATE", "all"); g {

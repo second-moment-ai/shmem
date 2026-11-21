@@ -94,9 +94,12 @@ package benchmarks
 //	                     expansion, floor-pad, type-budgets, recency,
 //	                     time-filter, full-scan); it applies to a broadened
 //	                     retry too. Records then carry ablate.
-//	ASKED_RECENCY        lift-1d, lift-7d or expand: favour newer facts
-//	                     (qa.Experiment.Recency, "lift" with a half-life of
-//	                     one or seven days, or "expand"), for the records
+//	ASKED_RECENCY        lift-1d, lift-7d, expand, expand-topic,
+//	                     expand-partial, expand-topic-partial or topic:
+//	                     favour newer facts (qa.Experiment.Recency, "lift"
+//	                     with a half-life of one or seven days, or the form
+//	                     of that name; "topic" is the no-recency control),
+//	                     for the records
 //	                     ASKED_RECENCY_GATE selects; it applies to a
 //	                     broadened retry too. Records then carry recency,
 //	                     recency_gate, recency_on (whether this record got
@@ -329,10 +332,10 @@ func askedRecency(t *testing.T) (mode string, halfLife time.Duration, name strin
 		return qa.RecencyLift, 24 * time.Hour, v
 	case "lift-7d":
 		return qa.RecencyLift, 7 * 24 * time.Hour, v
-	case "expand":
-		return qa.RecencyExpand, 0, v
+	case qa.RecencyExpand, qa.RecencyExpandTopic, qa.RecencyExpandPartial, qa.RecencyExpandTopicPartial, qa.RecencyTopic:
+		return v, 0, v
 	default:
-		t.Fatalf("ASKED_RECENCY=%q: want lift-1d, lift-7d, expand or unset", v)
+		t.Fatalf("ASKED_RECENCY=%q: want lift-1d, lift-7d, expand, expand-topic, expand-partial, expand-topic-partial, topic or unset", v)
 	}
 	return "", 0, ""
 }
