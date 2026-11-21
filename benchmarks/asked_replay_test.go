@@ -51,6 +51,15 @@ package benchmarks
 //	                     after-recall filter still runs. Records then carry
 //	                     scope_in_index. A broadened (unscoped) retry runs
 //	                     without it.
+//	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
+//	                     Recall fuses keyword and embedding rankings (RRF).
+//	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
+//	                     work copy is embedded once, at the latest cutoff,
+//	                     before the first record (timed in the log); each
+//	                     later cutoff's deletions drop the deleted facts'
+//	                     vectors with them (the vec tables' delete
+//	                     triggers), so no record re-embeds. Records then
+//	                     carry embed_model.
 //
 // As-of store. A record is replayed against a copy of the store holding only
 // the facts with created_at before its cutoff and a timestamp no later than
@@ -214,7 +223,8 @@ type askedOut struct {
 	Error       string  `json:"error,omitempty"`
 
 	// Settings that change retrieval (unset in production runs).
-	ScopeInIndex bool `json:"scope_in_index,omitempty"`
+	ScopeInIndex bool   `json:"scope_in_index,omitempty"`
+	EmbedModel   string `json:"embed_model,omitempty"`
 }
 
 type askedCandidate struct {
@@ -342,6 +352,9 @@ func TestAskedReplay(t *testing.T) {
 	}
 	// Latest cutoff first, so each cutoff only deletes more.
 	sort.SliceStable(recs, func(i, j int) bool { return recs[i].cutoff.After(recs[j].cutoff) })
+	if model := os.Getenv("SHMEM_EMBED_MODEL"); model != "" && len(recs) > 0 {
+		embedAsOf(t, base, baseFile, recs[0].cutoff, model)
+	}
 	start := time.Now()
 	for i, rec := range recs {
 		if err := asOf(baseFile, rec.cutoff); err != nil {
@@ -1115,6 +1128,7 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		filter = func(f types.Fact) bool { return allowed[f.ID] }
 	}
+	o.EmbedModel = os.Getenv("SHMEM_EMBED_MODEL")
 	scopeInIndex := os.Getenv("ASKED_SCOPE_IN_INDEX") == "1"
 	o.ScopeInIndex = scopeInIndex
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
@@ -1239,6 +1253,30 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.Evidence = append(o.Evidence, e)
 	}
+}
+
+// embedAsOf rolls the work copy back to cutoff (the first record's, the
+// latest) and embeds every fact left, by building the embedding index once.
+// Later cutoffs only delete facts, and a fact's vectors go with it, so the
+// vectors stay exactly those of the facts present.
+func embedAsOf(t *testing.T, dir, file string, cutoff time.Time, model string) {
+	t.Helper()
+	if err := asOf(file, cutoff); err != nil {
+		t.Fatalf("embed: as-of cutoff: %v", err)
+	}
+	t0 := time.Now()
+	mdb, err := db.Open(dir, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatalf("embed: open store: %v", err)
+	}
+	n, _ := mdb.Len()
+	// The first recall builds the index, embedding every fact without a
+	// vector.
+	if _, err := mdb.Recall("embedding index build", 1, 0); err != nil {
+		t.Fatalf("embed: %v", err)
+	}
+	mdb.Close()
+	t.Logf("embedded %d facts with %s in %s", n, model, time.Since(t0).Round(time.Millisecond))
 }
 
 func rankMap(ids []string) map[string]int {
