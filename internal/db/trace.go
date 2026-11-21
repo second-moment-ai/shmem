@@ -57,6 +57,11 @@ type RecallTrace struct {
 	TemporalPatternIndex int    `json:"temporal_pattern_index"`
 	TemporalPattern      string `json:"temporal_pattern,omitempty"`
 
+	// StoreHasTool is whether the store held tool-output facts, set only
+	// when RecallExperiment.UserBoostNoToolStore probed it (true means the
+	// user boost was off for this recall).
+	StoreHasTool *bool `json:"store_has_tool,omitempty"`
+
 	// Keyword is nil when there is no keyword index. Recency is nil unless
 	// the recency index contributed candidates (indexed path with a
 	// temporal hint). Embedding is nil without an embedding index.

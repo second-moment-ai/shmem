@@ -65,6 +65,12 @@ package benchmarks
 //	                     routed type gets none (qa.Experiment.UserBoostTypes).
 //	                     Records then carry user_boost_types; regex_type
 //	                     says whether a record's question kept the boost.
+//	ASKED_USER_BOOST_NO_TOOL_STORE  1: keep the user boost only while the
+//	                     as-of store holds no tool-output facts
+//	                     (qa.Experiment.UserBoostNoToolStore); it applies to
+//	                     a broadened retry too. Records then carry
+//	                     user_boost_no_tool_store, and store_has_tool says
+//	                     whether the served recall dropped the boost.
 //	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
 //	                     Recall fuses keyword and embedding rankings (RRF).
 //	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
@@ -249,6 +255,9 @@ type askedOut struct {
 	UserBoost      float64 `json:"user_boost,omitempty"`
 	UserBoostTypes string  `json:"user_boost_types,omitempty"`
 	EmbedModel     string  `json:"embed_model,omitempty"`
+
+	UserBoostNoTool bool  `json:"user_boost_no_tool_store,omitempty"`
+	StoreHasTool    *bool `json:"store_has_tool,omitempty"`
 }
 
 type askedCandidate struct {
@@ -1191,6 +1200,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.UserBoostTypes = v
 	}
+	switch v := os.Getenv("ASKED_USER_BOOST_NO_TOOL_STORE"); v {
+	case "":
+	case "1":
+		o.UserBoostNoTool = true
+	default:
+		t.Fatalf("ASKED_USER_BOOST_NO_TOOL_STORE=%q: want 1 or unset", v)
+	}
 	ask := func(filter qa.FactFilter) (qa.Result, *qa.AskTrace, error) {
 		tr := &qa.AskTrace{TopK: 1 << 30}
 		var exp *qa.Experiment
@@ -1214,6 +1230,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				exp = &qa.Experiment{}
 			}
 			exp.UserBoostTypes = userBoostTypes
+		}
+		if o.UserBoostNoTool {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.UserBoostNoToolStore = true
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
@@ -1268,6 +1290,7 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	if served != nil && served.Trace != nil {
 		rt := served.Trace
 		o.Recall, o.FullScan = served.Label, rt.FullScan
+		o.StoreHasTool = rt.StoreHasTool
 		floorBefore := map[types.FactID]bool{}
 		if rt.Downweight != nil {
 			for _, c := range rt.Downweight.Changed {

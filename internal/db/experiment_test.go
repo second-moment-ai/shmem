@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // A zero RecallExperiment is production: same facts, same order, on every
@@ -201,5 +203,59 @@ func TestRecallExperimentTemporalOverride(t *testing.T) {
 	}
 	if got := (&RecallExperiment{TemporalOverride: true, TemporalHint: "embed:temporal"}).temporalHint("what is my cat called"); got != "embed:temporal" {
 		t.Fatalf("override on: hint %q", got)
+	}
+}
+
+// UserBoostNoToolStore keeps the user boost while the store holds no tool
+// output and drops it once it does, reading the store at every Recall.
+func TestRecallExperimentUserBoostNoToolStore(t *testing.T) {
+	memDB := traceDBCases()[0].open(t)
+	seedTraceStore(t, memDB)
+	q := "what did I do recently with parquet since then"
+	run := func(x *RecallExperiment) *RecallTrace {
+		tr := &RecallTrace{}
+		if _, err := memDB.Recall(q, 7, 0, RecallOptions{Trace: tr, Experiment: x}); err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	same := func(a, b *RecallTrace) bool {
+		return slices.EqualFunc(a.Keyword.Hits, b.Keyword.Hits, func(x, y KeywordTraceHit) bool { return x.ID == y.ID && x.Score == y.Score })
+	}
+	rule := &RecallExperiment{UserBoostNoToolStore: true}
+	hasTool := func(tr *RecallTrace) bool {
+		if tr.StoreHasTool == nil {
+			t.Fatal("rule on: the store was not probed")
+		}
+		return *tr.StoreHasTool
+	}
+
+	base, off := run(nil), run(&RecallExperiment{NoUserBoost: true})
+	if same(base, off) {
+		t.Fatal("seed store has no user-boosted keyword hit for the query")
+	}
+	if base.StoreHasTool != nil {
+		t.Fatal("rule off: the store should not be probed")
+	}
+	got := run(rule)
+	if hasTool(got) || !same(got, base) {
+		t.Fatal("no tool facts: scores should match production")
+	}
+
+	id, err := memDB.InsertFact(types.Fact{Content: "go test ./... exit 0", Source: types.SourceTool, Timestamp: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, off = run(nil), run(&RecallExperiment{NoUserBoost: true})
+	got = run(rule)
+	if !hasTool(got) || !same(got, off) || same(got, base) {
+		t.Fatal("a tool fact: scores should match no user boost")
+	}
+
+	if ok, err := memDB.Delete(id); err != nil || !ok {
+		t.Fatalf("delete: %v %v", ok, err)
+	}
+	if got := run(rule); hasTool(got) || !same(got, run(nil)) {
+		t.Fatal("tool fact deleted: the boost should be back")
 	}
 }

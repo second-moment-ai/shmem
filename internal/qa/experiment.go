@@ -99,6 +99,12 @@ type Experiment struct {
 	// the experiment's router, so it follows Classifier and RegexSet.
 	UserBoostTypes []QuestionType `json:"user_boost_types,omitempty"`
 
+	// UserBoostNoToolStore keeps the user boost only while the store holds
+	// no tool-output facts, and scores every recall as under NoUserBoost
+	// otherwise (db.RecallExperiment.UserBoostNoToolStore). false is
+	// production.
+	UserBoostNoToolStore bool `json:"user_boost_no_tool_store,omitempty"`
+
 	// RegexSet picks the pattern lists that read the question, both the
 	// question-type classifier here (which sets the fact budget, the
 	// down-weighting, and the reader prompt) and the temporal hint in
@@ -285,21 +291,22 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 // recall fields is set.
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
-		!e.NoUserBoost && e.UserBoost <= 0 && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "") {
+		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "") {
 		return nil
 	}
 	rx := &db.RecallExperiment{
-		CandidateLimit:     e.CandidateLimit,
-		NoRecency:          e.NoRecency,
-		CappedPath:         e.CappedPath,
-		DropTimeWords:      e.DropTimeWords,
-		DropCommonFraction: e.DropCommonFraction,
-		NoUserBoost:        e.NoUserBoost,
-		UserBoost:          e.UserBoost,
-		Fusion:             e.Fusion,
-		RegexSet:           e.RegexSet,
-		Scope:              e.ScopeInIndex,
-		FusionWeights:      e.FusionWeights,
+		CandidateLimit:       e.CandidateLimit,
+		NoRecency:            e.NoRecency,
+		CappedPath:           e.CappedPath,
+		DropTimeWords:        e.DropTimeWords,
+		DropCommonFraction:   e.DropCommonFraction,
+		NoUserBoost:          e.NoUserBoost,
+		UserBoost:            e.UserBoost,
+		Fusion:               e.Fusion,
+		UserBoostNoToolStore: e.UserBoostNoToolStore,
+		RegexSet:             e.RegexSet,
+		Scope:                e.ScopeInIndex,
+		FusionWeights:        e.FusionWeights,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {

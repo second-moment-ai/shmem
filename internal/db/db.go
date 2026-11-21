@@ -600,7 +600,15 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 	}
 
-	rx := recallOpts.Experiment
+	rx, storeHasTool, err := recallOpts.Experiment.forStore(func() (bool, error) {
+		return db.Store.HasSource(types.SourceTool)
+	})
+	if err != nil {
+		return types.RecallResult{Query: query}, err
+	}
+	if tr != nil {
+		tr.StoreHasTool = storeHasTool
+	}
 	fullScan := storeLen < db.config.FullScanThreshold
 	if rx != nil && rx.CappedPath {
 		fullScan = false

@@ -55,6 +55,13 @@ type RecallExperiment struct {
 	// effect under rank fusion unless FusionWeights restores the boost.
 	UserBoost float64 `json:"user_boost,omitempty"`
 
+	// UserBoostNoToolStore keeps the user boost only while the store holds
+	// no tool-output facts (source "tool"); when it holds any, the recall
+	// is scored as under NoUserBoost. The store is probed once per Recall
+	// (FactStore.HasSource, one index lookup), not cached, so a store that
+	// gains or loses its tool facts is read as it stands.
+	UserBoostNoToolStore bool `json:"user_boost_no_tool_store,omitempty"`
+
 	// Fusion, when "rrf", fuses the index rankings by reciprocal rank (the
 	// fusion Recall uses when the embedding index contributed) even when
 	// no embedding ranking is present. "" leaves the choice to
@@ -202,6 +209,26 @@ func withoutPatterns(list []*regexp.Regexp, remove []string) []*regexp.Regexp {
 		panic(fmt.Sprintf("withoutPatterns: %d sources not in the list: %v", len(drop), drop))
 	}
 	return out
+}
+
+// forStore returns x, or a copy of it with NoUserBoost set when
+// UserBoostNoToolStore is set and hasTool reports that the store holds
+// tool-output facts. hasTool is called only when UserBoostNoToolStore is
+// set; its answer is returned as checked (nil when not called).
+func (x *RecallExperiment) forStore(hasTool func() (bool, error)) (*RecallExperiment, *bool, error) {
+	if x == nil || !x.UserBoostNoToolStore {
+		return x, nil, nil
+	}
+	found, err := hasTool()
+	if err != nil {
+		return x, nil, err
+	}
+	if !found {
+		return x, &found, nil
+	}
+	c := *x
+	c.NoUserBoost = true
+	return &c, &found, nil
 }
 
 // keywordIndex returns idx, or a copy of it with x's user boost when x

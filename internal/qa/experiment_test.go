@@ -312,6 +312,12 @@ func TestExperimentRecallFields(t *testing.T) {
 	if rx := (&Experiment{UserBoost: 1.25}).recall(); rx == nil || rx.UserBoost != 1.25 {
 		t.Fatal("recall() should carry UserBoost")
 	}
+	if rx := (&Experiment{UserBoostNoToolStore: true}).recall(); rx == nil || !rx.UserBoostNoToolStore {
+		t.Fatal("recall() should carry UserBoostNoToolStore")
+	}
+	if got := ask(&Experiment{UserBoostNoToolStore: true}); got.StoreHasTool == nil || *got.StoreHasTool {
+		t.Fatalf("no tool facts in the seed store: store_has_tool %v", got.StoreHasTool)
+	}
 	if rx := (&Experiment{FusionWeights: db.FusionWeightsLists}).recall(); rx == nil || rx.FusionWeights != db.FusionWeightsLists {
 		t.Fatal("recall() should carry FusionWeights")
 	}

@@ -1923,6 +1923,17 @@ func (s *FactStore) Len() (int, error) {
 	return count, err
 }
 
+// HasSource reports whether any fact has the given source. It is one probe
+// of idx_facts_source, so its cost does not grow with the store.
+func (s *FactStore) HasSource(src types.Source) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var found bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM facts WHERE source = ?)`, string(src)).Scan(&found)
+	return found, err
+}
+
 // AllIDs returns every fact ID (no content/metadata) in insertion order.
 // Lightweight companion to All() for the full-scan retrieval path, which
 // needs every ID to floor unmatched facts at a minimum score without paying
