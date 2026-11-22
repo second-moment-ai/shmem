@@ -81,6 +81,10 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	if err != nil {
 		return fmt.Errorf("read owners: %w", err)
 	}
+	malformed, err := s.MalformedOwners()
+	if err != nil {
+		return fmt.Errorf("read owners: %w", err)
+	}
 
 	// Decide the source set: an explicit --from, or — by default — ONLY
 	// the current author stamp. "Every owner that isn't the target" was
@@ -91,6 +95,9 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	var sources, skipped []string
 	if from != "" {
 		if _, ok := counts[from]; !ok {
+			if n := malformed[from]; n > 0 {
+				return fmt.Errorf("%q owns only facts with unreadable metadata here (%d), which can't be renamed", from, n)
+			}
 			if n := replicas[from]; n > 0 {
 				return fmt.Errorf("%q owns only replicated facts here (%d) — those belong to another account and are never rewritten", from, n)
 			}

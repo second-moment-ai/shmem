@@ -172,7 +172,7 @@ func warnOnIdentityMismatch(ctx context.Context) error {
 // Returns -1 only when the store can't be read, which callers treat as
 // "may drift".
 func stampDrift(localUser string) int {
-	counts, _, err := ownerCounts()
+	counts, _, _, err := ownerCounts()
 	if err != nil {
 		return -1
 	}

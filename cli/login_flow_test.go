@@ -85,7 +85,7 @@ func TestLogin_FirstLoginOutput(t *testing.T) {
 
 	// whoami is clean afterwards: the memories written before sign-in
 	// are the account's (shmem#179).
-	counts, _, err := ownerCounts()
+	counts, _, _, err := ownerCounts()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestLogin_SwitchAccountUploadsMemory(t *testing.T) {
 	if !strings.Contains(out, "✓ signed in as erin@example.com") || !strings.Contains(out, "✓ uploaded 3 memories from this machine") {
 		t.Errorf("output:\n%s", out)
 	}
-	counts, _, err := ownerCounts()
+	counts, _, _, err := ownerCounts()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,14 +406,14 @@ func TestLogin_ClaimsUnownedMemories(t *testing.T) {
 		}
 	}
 	memDB.Close()
-	if counts, _, _ := ownerCounts(); counts[""] != 3 {
+	if counts, _, _, _ := ownerCounts(); counts[""] != 3 {
 		t.Fatalf("seeded owners = %v, want 3 unowned", counts)
 	}
 	approveWhenAsked(t, iss, "dana@example.com")
 	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
 		t.Fatal(err)
 	}
-	counts, _, err := ownerCounts()
+	counts, _, _, err := ownerCounts()
 	if err != nil {
 		t.Fatal(err)
 	}

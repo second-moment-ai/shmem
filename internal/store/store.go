@@ -2296,10 +2296,11 @@ func (s *FactStore) DistinctCallers(project string) ([]string, error) {
 // marker — local trust state that never travels — is the filter.
 //
 // Metadata that isn't JSON can't show whether the marker is there, so
-// such a fact is neither local nor a replica for certain; it falls on
-// the replica side, which backfills leave alone (malformedCond counts
-// them). CASE evaluates in order, keeping the JSON functions off
-// malformed text, which would otherwise fail the whole statement.
+// such a fact is neither local nor a replica for certain: backfills
+// leave it alone, and OwnerCounts reports it apart (malformedCond,
+// MalformedOwners), never as another account's. CASE evaluates in
+// order, keeping the JSON functions off malformed text, which would
+// otherwise fail the whole statement.
 const (
 	localCond = `CASE WHEN metadata IS NULL OR metadata = '' THEN 1
 		WHEN NOT json_valid(metadata) THEN 0
@@ -2309,7 +2310,8 @@ const (
 )
 
 // OwnerCounts tallies facts by owner_user across the whole store,
-// separating locally-authored facts from replicas. owner_user is the
+// separating locally-authored facts from replicas. Facts with malformed
+// metadata are in neither (see MalformedOwners). owner_user is the
 // CANONICAL account identity (see types.Fact) — the field authorization
 // is checked against — as distinct from caller_user, which records who
 // wrote the fact and is routinely device-qualified. Facts with an empty
@@ -2323,7 +2325,7 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 
 	local = make(map[string]int)
 	replica = make(map[string]int)
-	rows, err := s.db.Query(`SELECT owner_user, ` + replicaCond + `, COUNT(*) FROM facts GROUP BY owner_user, ` + replicaCond)
+	rows, err := s.db.Query(`SELECT owner_user, ` + replicaCond + `, COUNT(*) FROM facts WHERE NOT ` + malformedCond + ` GROUP BY owner_user, ` + replicaCond)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2345,7 +2347,31 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 	return local, replica, rows.Err()
 }
 
-// OwnSpan counts the facts a full upload sends, and the span of their
+// MalformedOwners counts, by owner_user, the facts whose metadata isn't
+// JSON. OwnerCounts leaves them out: whether one is this machine's own
+// or a replica can't be read, so a backfill never renames it, and it
+// is reported as neither.
+func (s *FactStore) MalformedOwners() (map[string]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]int)
+	rows, err := s.db.Query(`SELECT owner_user, COUNT(*) FROM facts WHERE ` + malformedCond + ` GROUP BY owner_user`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner string
+		var n int
+		if err := rows.Scan(&owner, &n); err != nil {
+			return nil, err
+		}
+		out[owner] = n
+	}
+	return out, rows.Err()
+}
+
+// OwnSpan counts this machine's own memories, and the span of their
 // timestamps, reading only the columns that decide it, never fact
 // content. It is sync.UploadableFact in SQL: no via marker, not a share
 // event, and owned by account, by the author stamp, or by no one.

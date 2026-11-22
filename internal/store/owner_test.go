@@ -162,8 +162,8 @@ func TestRenameOwnerSameIdentityIsNoop(t *testing.T) {
 }
 
 // One row whose metadata isn't JSON must not block the backfill for
-// every other row: the rename skips it, says so, and OwnerCounts files
-// it with the rows a backfill leaves alone.
+// every other row: the rename skips it and says so, and OwnerCounts
+// reports it apart (MalformedOwners), never as another account's.
 func TestRenameOwnerSkipsMalformedMetadata(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -210,7 +210,14 @@ func TestRenameOwnerSkipsMalformedMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner counts: %v", err)
 	}
-	if local["sparks"] != 2 || local["sparks@sandcircle"] != 0 || other["sparks@sandcircle"] != 1 {
-		t.Errorf("owner counts local=%+v other=%+v", local, other)
+	if local["sparks"] != 2 || local["sparks@sandcircle"] != 0 || other["sparks@sandcircle"] != 0 {
+		t.Errorf("owner counts local=%+v other=%+v; the malformed row is neither", local, other)
+	}
+	bad2, err := s.MalformedOwners()
+	if err != nil {
+		t.Fatalf("malformed owners: %v", err)
+	}
+	if bad2["sparks@sandcircle"] != 1 || len(bad2) != 1 {
+		t.Errorf("malformed owners = %v, want the one row under its stamp", bad2)
 	}
 }
