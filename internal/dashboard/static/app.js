@@ -2,6 +2,16 @@
   'use strict';
 
   const $ = (sel, ctx) => (ctx || document).querySelector(sel);
+
+  // "5 memories shared here", or "12 memories shared here, in 4 shares"
+  // when some shares carry several memories. An older server sends no
+  // memory count, so only the shares are counted.
+  const sharedSummary = (shares, memories) => {
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    if (!memories) return `${n(shares, 'share', 'shares')} here`;
+    const head = `${n(memories, 'memory', 'memories')} shared here`;
+    return memories === shares ? head : `${head}, in ${n(shares, 'share', 'shares')}`;
+  };
   const $$ = (sel, ctx) => [...(ctx || document).querySelectorAll(sel)];
 
   let currentProject = '';
@@ -1258,7 +1268,7 @@
       return;
     }
     container.innerHTML = `
-      <p class="muted">${data.memories} share${data.memories === 1 ? '' : 's'} standing${data.facts ? `, ${data.facts} fact${data.facts === 1 ? '' : 's'} placed` : ''}</p>
+      <p class="muted">${sharedSummary(data.memories, data.facts)}</p>
       <table class="shares-table">
         <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Placed</th></tr></thead>
         <tbody>
