@@ -290,10 +290,14 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 		}
 		res.FirstSync = true
 	}
-	if n, err := ReconcileOwner(c.Account, res.FirstSync, c.PrevOwner); err != nil {
+	n, skipped, err := ReconcileOwner(c.Account, res.FirstSync, c.PrevOwner)
+	if err != nil {
 		fmt.Fprintf(warn, "warning: making this machine's memory your account's: %v\n", err)
 	} else {
 		res.Moved = n
+	}
+	if skipped > 0 {
+		fmt.Fprintf(warn, "warning: %s with unreadable metadata stayed under the old owner\n", Count(skipped, "memory", "memories"))
 	}
 	return res, nil
 }
@@ -337,7 +341,10 @@ func openStore() (*store.FactStore, error) {
 // signs in as another (a switch of account or server): an earlier login
 // made this machine's memory that account's, and it moves on to the
 // new one, so the switch uploads it there.
-func ReconcileOwner(account string, claimUnowned bool, prevAccount string) (int, error) {
+//
+// skipped counts memories left as they were because their metadata
+// can't be read (see FactStore.RenameOwner).
+func ReconcileOwner(account string, claimUnowned bool, prevAccount string) (moved, skipped int, err error) {
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	var from []string
 	for _, f := range []string{stamp, prevAccount} {
@@ -349,25 +356,25 @@ func ReconcileOwner(account string, claimUnowned bool, prevAccount string) (int,
 		from = append(from, "")
 	}
 	if account == "" || len(from) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	s, err := openStore()
 	if os.IsNotExist(err) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer s.Close()
-	moved := 0
 	for _, f := range from {
-		n, err := s.RenameOwner(f, account)
-		if err != nil {
-			return moved, err
-		}
+		n, k, err := s.RenameOwner(f, account)
 		moved += n
+		skipped += k
+		if err != nil {
+			return moved, skipped, err
+		}
 	}
-	return moved, nil
+	return moved, skipped, nil
 }
 
 // LocalMemories counts this machine's own memories (the ones a first

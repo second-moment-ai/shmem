@@ -38,7 +38,7 @@ func TestOwnerCountsAndRenameOwner(t *testing.T) {
 	}
 
 	// The backfill repoints owner_user only.
-	n, err := s.RenameOwner("sparks@sandcircle", "sparks")
+	n, _, err := s.RenameOwner("sparks@sandcircle", "sparks")
 	if err != nil {
 		t.Fatalf("rename owner: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestRenameOwnerSkipsReplicas(t *testing.T) {
 	}
 
 	// Even named explicitly, a replica's owner is not rewritten.
-	if n, err := s.RenameOwner("alice", "sparks"); err != nil {
+	if n, _, err := s.RenameOwner("alice", "sparks"); err != nil {
 		t.Fatalf("rename owner: %v", err)
 	} else if n != 0 {
 		t.Errorf("rewrote %d replica row(s); must be 0", n)
@@ -140,7 +140,7 @@ func TestRenameOwnerRejectsEmptyTarget(t *testing.T) {
 	}
 	defer s.Close()
 
-	if _, err := s.RenameOwner("sparks@sandcircle", ""); err == nil {
+	if _, _, err := s.RenameOwner("sparks@sandcircle", ""); err == nil {
 		t.Error("an empty target would orphan ownership; must be refused")
 	}
 }
@@ -152,11 +152,65 @@ func TestRenameOwnerSameIdentityIsNoop(t *testing.T) {
 	}
 	defer s.Close()
 
-	n, err := s.RenameOwner("sparks", "sparks")
+	n, _, err := s.RenameOwner("sparks", "sparks")
 	if err != nil {
 		t.Fatalf("rename owner: %v", err)
 	}
 	if n != 0 {
 		t.Errorf("no-op rename touched %d rows", n)
+	}
+}
+
+// One row whose metadata isn't JSON must not block the backfill for
+// every other row: the rename skips it, says so, and OwnerCounts files
+// it with the rows a backfill leaves alone.
+func TestRenameOwnerSkipsMalformedMetadata(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	var bad types.FactID
+	for i, meta := range []map[string]string{nil, {"k": "v"}, nil} {
+		id := types.NewFactID()
+		if err := s.Add(types.Fact{
+			ID: id, Content: "note", Source: types.SourceUser,
+			Timestamp: time.Now(), CallerUser: "sparks@sandcircle", Metadata: meta,
+		}); err != nil {
+			t.Fatalf("add: %v", err)
+		}
+		if i == 2 {
+			bad = id
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = 'not json' WHERE id = ?`, string(bad)); err != nil {
+		t.Fatalf("corrupt metadata: %v", err)
+	}
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = '' WHERE metadata IS NULL`); err != nil {
+		t.Fatalf("blank metadata: %v", err)
+	}
+
+	n, skipped, err := s.RenameOwner("sparks@sandcircle", "sparks")
+	if err != nil {
+		t.Fatalf("rename owner: %v", err)
+	}
+	if n != 2 || skipped != 1 {
+		t.Errorf("renamed %d, skipped %d; want 2 and 1", n, skipped)
+	}
+	got, err := s.Get(bad)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.OwnerUser != "sparks@sandcircle" {
+		t.Errorf("malformed row's owner = %q, want it left alone", got.OwnerUser)
+	}
+
+	local, other, err := s.OwnerCounts()
+	if err != nil {
+		t.Fatalf("owner counts: %v", err)
+	}
+	if local["sparks"] != 2 || local["sparks@sandcircle"] != 0 || other["sparks@sandcircle"] != 1 {
+		t.Errorf("owner counts local=%+v other=%+v", local, other)
 	}
 }

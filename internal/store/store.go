@@ -2289,15 +2289,23 @@ func (s *FactStore) DistinctCallers(project string) ([]string, error) {
 	return callers, rows.Err()
 }
 
-// replicaCond matches facts that arrived from somewhere else, and its
-// negation matches locally-authored ones. The unified DB holds both:
-// a shared-space sweep or a pull inserts other people's facts here,
-// carrying their real owner_user and a ViaKey marker. Ownership
-// backfills must never touch those, so the marker — local trust state
-// that never travels — is the filter.
+// localCond matches locally-authored facts, and replicaCond everything
+// else. The unified DB holds both: a shared-space sweep or a pull
+// inserts other people's facts here, carrying their real owner_user and
+// a ViaKey marker. Ownership backfills must never touch those, so the
+// marker — local trust state that never travels — is the filter.
+//
+// Metadata that isn't JSON can't show whether the marker is there, so
+// such a fact is neither local nor a replica for certain; it falls on
+// the replica side, which backfills leave alone (malformedCond counts
+// them). CASE evaluates in order, keeping the JSON functions off
+// malformed text, which would otherwise fail the whole statement.
 const (
-	replicaCond = `json_extract(metadata, '$.` + ViaKey + `') IS NOT NULL`
-	localCond   = `json_extract(metadata, '$.` + ViaKey + `') IS NULL`
+	localCond = `CASE WHEN metadata IS NULL OR metadata = '' THEN 1
+		WHEN NOT json_valid(metadata) THEN 0
+		ELSE json_extract(metadata, '$.` + ViaKey + `') IS NULL END`
+	replicaCond   = `NOT (` + localCond + `)`
+	malformedCond = `(metadata IS NOT NULL AND metadata != '' AND NOT json_valid(metadata))`
 )
 
 // OwnerCounts tallies facts by owner_user across the whole store,
@@ -2394,23 +2402,30 @@ func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time
 // would make their content read as locally owned — mixing it into
 // --mine and destroying the very distinction owner_user exists to draw.
 //
+// A fact whose metadata isn't JSON can't be told apart from a replica,
+// so it is left as it is and counted in skipped, rather than failing
+// the rename for every other fact.
+//
 // from="" matches facts with no owner recorded at all.
-func (s *FactStore) RenameOwner(from, to string) (int, error) {
+func (s *FactStore) RenameOwner(from, to string) (renamed, skipped int, err error) {
 	if to == "" {
-		return 0, fmt.Errorf("rename owner: target identity must not be empty")
+		return 0, 0, fmt.Errorf("rename owner: target identity must not be empty")
 	}
 	if from == to {
-		return 0, nil
+		return 0, 0, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	result, err := s.db.Exec(`UPDATE facts SET owner_user = ? WHERE owner_user = ? AND `+localCond, to, from)
 	if err != nil {
-		return 0, fmt.Errorf("rename owner: %w", err)
+		return 0, 0, fmt.Errorf("rename owner: %w", err)
 	}
 	rows, _ := result.RowsAffected()
-	return int(rows), nil
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE owner_user = ? AND `+malformedCond, from).Scan(&skipped); err != nil {
+		return int(rows), 0, fmt.Errorf("rename owner: count skipped: %w", err)
+	}
+	return int(rows), skipped, nil
 }
 
 // FactsByDay returns daily fact counts for the last N days, leaving out

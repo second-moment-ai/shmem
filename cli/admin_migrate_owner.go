@@ -139,15 +139,19 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 		return fmt.Errorf("database is open read-only; cannot rewrite owner_user")
 	}
 
-	changed := 0
+	changed, skippedRows := 0, 0
 	for _, owner := range sources {
-		n, err := s.RenameOwner(owner, to)
+		n, k, err := s.RenameOwner(owner, to)
 		if err != nil {
 			return fmt.Errorf("rewrite owner %q: %w", owner, err)
 		}
 		changed += n
+		skippedRows += k
 	}
 	fmt.Printf("\nRewrote owner_user on %d fact(s) → %q.\n", changed, to)
+	if skippedRows > 0 {
+		fmt.Printf("Left %d fact(s) whose metadata isn't valid JSON unchanged.\n", skippedRows)
+	}
 	fmt.Println("Run `shmem whoami` to confirm, then retry your share.")
 	return nil
 }
