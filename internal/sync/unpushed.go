@@ -60,10 +60,13 @@ func FullUploadFact(f types.Fact, account, stamp string) bool {
 // same stored content, author, and timestamp QueueFacts computes, and
 // the server folds a dedup key or fact id it already holds, so a
 // re-send never duplicates.
-func (s *SyncedMemoryDB) Unpushed(stamp string) ([]types.Fact, error) {
-	facts, err := s.local.Store.All()
+//
+// A row whose stored timestamp can't be parsed is left out and counted
+// in unreadable, so one bad row doesn't hide the rest.
+func (s *SyncedMemoryDB) Unpushed(stamp string) (_ []types.Fact, unreadable int, err error) {
+	facts, unreadable, err := s.local.Store.AllReadable()
 	if err != nil {
-		return nil, fmt.Errorf("sync: read local facts: %w", err)
+		return nil, unreadable, fmt.Errorf("sync: read local facts: %w", err)
 	}
 	// A candidate whose computed key another local row already holds
 	// (typically the copy an own-root pull brought back) is synced:
@@ -82,7 +85,7 @@ func (s *SyncedMemoryDB) Unpushed(stamp string) ([]types.Fact, error) {
 			out = append(out, f)
 		}
 	}
-	return out, nil
+	return out, unreadable, nil
 }
 
 // QueueFacts queues local facts for push the way InsertFact queues a

@@ -350,6 +350,10 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 			if out.progress {
 				fmt.Print("\r\033[K")
 			}
+			if st.Unreadable > 0 {
+				warnf("warning: skipped %s with an unreadable timestamp; the rest were uploaded\n",
+					loginflow.Count(st.Unreadable, "local fact", "local facts"))
+			}
 			switch {
 			case st.StoredMemories > 0:
 				say(loginflow.UploadLine(st.StoredMemories, first, last, false, now))

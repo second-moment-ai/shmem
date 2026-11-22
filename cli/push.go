@@ -146,10 +146,11 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 	_, _ = synced.RefreshAccount(ctx)
 
 	if stranded.on {
-		facts, uerr := synced.Unpushed(os.Getenv("SHMEM_CALLER_USER"))
+		facts, unreadable, uerr := synced.Unpushed(os.Getenv("SHMEM_CALLER_USER"))
 		if uerr != nil {
 			return uerr
 		}
+		warnUnreadable(unreadable)
 		if len(facts) > 0 {
 			if !confirmStranded(facts, stranded.yes) {
 				return nil
@@ -304,6 +305,18 @@ type pushAllStats struct {
 	// a full upload but are bookkeeping, so reports count these.
 	StoredMemories  int
 	DedupedMemories int
+	// Unreadable is how many local facts were left out because their
+	// stored timestamp can't be parsed.
+	Unreadable int
+}
+
+// warnUnreadable says how many local facts an upload left out because
+// their stored timestamp can't be parsed.
+func warnUnreadable(n int) {
+	if n > 0 {
+		fmt.Fprintf(os.Stderr, "warning: skipped %s with an unreadable timestamp; the rest are uploaded\n",
+			loginflow.Count(n, "local fact", "local facts"))
+	}
 }
 
 func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (pushAllStats, error) {
@@ -335,9 +348,13 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	}
 	defer memDB.Close()
 
-	facts, err := memDB.Store.All()
+	facts, unreadable, err := memDB.Store.AllReadable()
 	if err != nil {
 		return st, fmt.Errorf("read local facts: %w", err)
+	}
+	st.Unreadable = unreadable
+	if out.verbose {
+		warnUnreadable(unreadable)
 	}
 	// Only facts this root wrote: a replica uploaded here would be
 	// filed under the pusher's account. Share events are left out too,
