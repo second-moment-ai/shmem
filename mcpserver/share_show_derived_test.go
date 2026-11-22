@@ -1,7 +1,10 @@
 package mcpserver
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +54,37 @@ func TestShareShowDerivation(t *testing.T) {
 	got = show(bobs)
 	if got["shared_by"] != "bob" || got["derived"] != nil {
 		t.Errorf("bob's fact: shared_by = %v, derived = %v", got["shared_by"], got["derived"])
+	}
+}
+
+// A teammate can show a fact shared to them: it lives in the sharer's
+// root, so share_show finds it through the caller's grants and names
+// who shared it, never how it was made. A fact not shared stays out of
+// reach.
+func TestShareShowFactSharedToCaller(t *testing.T) {
+	alice, bob, _ := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
+	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+
+	src := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a private source"}))
+	shared := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+		"content":  "# Retry cap\n\nCapped at 3.",
+		"metadata": map[string]string{"distilled_from": src},
+	}))
+	call(t, alice, "share_facts", map[string]any{"fact_ids": []string{shared}, "to": "team"})
+
+	var out map[string]any
+	if err := json.Unmarshal([]byte(call(t, bob, "share_show", map[string]any{"fact_id": shared})), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["shared_by"] != "alice" || out["derived"] != nil || !strings.Contains(fmt.Sprint(out["content"]), "Capped at 3.") {
+		t.Errorf("bob's view of alice's share = %v", out)
+	}
+	if _, err := bob.CallTool(context.Background(), "share_show", map[string]any{"fact_id": src}); err == nil {
+		t.Error("bob could show a fact alice never shared")
 	}
 }

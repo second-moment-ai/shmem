@@ -1316,6 +1316,9 @@ func (p Publisher) grantWarningFor(projectName string) string {
 	return warning
 }
 
+// FactSnippet is factSnippet, for a view built outside a Publisher.
+func FactSnippet(f types.Fact) string { return factSnippet(f) }
+
 // factSnippet renders a short one-line handle for a fact: its first
 // line, truncated.
 func factSnippet(f types.Fact) string {

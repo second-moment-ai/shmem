@@ -13,6 +13,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -435,7 +436,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Name: "share_show",
 			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
 				"Pass a fact id to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
-				"For your own fact, `derived` says what it was made from (kind distilled or redacted, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, `shared_by` names them. " +
+				"For your own fact, `derived` says what it was made from (kind distilled or redacted, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
 				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the distilled body, or every fact in the verbatim span — before you decide. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
@@ -483,11 +484,28 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				if fact, err := sharedFactOf(ws.Root(), input.FactID); err == nil && fact != "" {
 					out["shared_fact"] = fact // what unshare_facts names
 				}
-			} else {
-				v, err := ws.Pub.VisibilityOf(input.FactID)
-				if err != nil {
+			} else if v, err := ws.Pub.VisibilityOf(input.FactID); err != nil {
+				// Not in the caller's root: a fact shared to them lives
+				// in its sharer's, read through their grant. Only who
+				// shared it is said; how it was made is the sharer's.
+				f, ref, ok := sharedToCaller(routingLLM, scopeFromRequest(request), input.FactID)
+				if !ok {
 					return nil, nil, err
 				}
+				out["kind"] = "fact"
+				out["id"] = string(f.ID)
+				out["snippet"] = sharing.FactSnippet(f)
+				out["placements"] = []sharing.Placement{{Project: ref}}
+				body = f.Content
+				scope := scopeFromRequest(request)
+				if owner := f.Person(); owner != "" && owner != scope.User {
+					name := owner
+					if names := namesFor(scope); names != nil && names(owner) != "" {
+						name = names(owner)
+					}
+					out["shared_by"] = name
+				}
+			} else {
 				out["kind"] = "fact"
 				out["id"] = v.FactID
 				out["snippet"] = v.Snippet
@@ -655,6 +673,37 @@ func relayedNotice() string {
 		parts = append(parts, n)
 	}
 	return "\n\n" + strings.Join(parts, "\n")
+}
+
+// sharedToCaller finds a fact another account shared to scope's user:
+// the first of the caller's shared projects holding id, read as get_facts
+// reads it (fenced to the project, audience metadata only). ok is false
+// when no grant reaches it.
+func sharedToCaller(l llm.LLM, scope RequestScope, id string) (f types.Fact, ref string, ok bool) {
+	if scope.User == "" || !types.ValidFactID(id) {
+		return types.Fact{}, "", false
+	}
+	grants, _, err := sharedProjectGrantsFor(scope.User)
+	if err != nil {
+		return types.Fact{}, "", false
+	}
+	seen := map[string]bool{}
+	for _, g := range grants {
+		if seen[g.Ref] {
+			continue
+		}
+		seen[g.Ref] = true
+		s := scope
+		s.Project = g.Ref
+		if checkPermission(&s, permissions.PermRead) != nil {
+			continue
+		}
+		got, err := GetFactsSrv(l, s, []string{id})
+		if err == nil && len(got.Facts) == 1 {
+			return got.Facts[0], g.Ref, true
+		}
+	}
+	return types.Fact{}, "", false
 }
 
 // sharedBy names the owner of a fact in account's root that isn't

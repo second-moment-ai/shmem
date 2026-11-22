@@ -429,6 +429,17 @@ const showRule = "────────────────────�
 // retract action in the header, before the content), then the body.
 func renderFactVisibility(b *strings.Builder, v showView) {
 	fmt.Fprintf(b, "%q (%s)\n", v.Snippet, v.ID)
+	if v.SharedBy != "" && sharedToYou(v.Placements) {
+		// A fact shared to the caller from a teammate's root: theirs
+		// to retract, and the space it's in is all the caller sees.
+		fmt.Fprintf(b, "  shared with you by %s in %s\n", v.SharedBy, v.Placements[0].Project)
+		b.WriteString("\n" + showRule + "\n")
+		writeBody(b, v.Content)
+		return
+	}
+	if v.SharedBy != "" {
+		fmt.Fprintf(b, "  shared by %s\n", v.SharedBy)
+	}
 	if len(v.Placements) == 0 {
 		b.WriteString("  private — no audience-bearing space holds it.\n")
 	} else {
@@ -444,6 +455,12 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 	}
 	b.WriteString("\n" + showRule + "\n")
 	writeBody(b, v.Content)
+}
+
+// sharedToYou reports whether placements describe a fact read from a
+// teammate's root: one space, with no record here of who placed it.
+func sharedToYou(placements []sharing.Placement) bool {
+	return len(placements) == 1 && placements[0].Actor == "" && placements[0].TS.IsZero()
 }
 
 // narratedKind labels a narrated nomination. A narration can ship more

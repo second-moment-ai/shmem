@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
 func TestResolveTargetsValidatesExplicitTo(t *testing.T) {
@@ -218,5 +219,17 @@ func TestNominationPreviewCountsNarratedFacts(t *testing.T) {
 	renderNominationPreview(&b, v)
 	if !strings.Contains(b.String(), "narrated from 3 fact(s) ·") {
 		t.Fatalf("one narrated fact keeps the short label: %q", b.String())
+	}
+}
+
+// A teammate's fact shows who shared it and where, with no retract
+// line: it isn't the caller's to retract.
+func TestFactViewOfTeammatesShare(t *testing.T) {
+	v := showView{ID: "f-1", Snippet: "Retry cap", SharedBy: "Alice", Content: "Capped at 3.",
+		Placements: []sharing.Placement{{Project: "alice/team"}}}
+	var b strings.Builder
+	renderFactVisibility(&b, v)
+	if !strings.Contains(b.String(), "shared with you by Alice in alice/team") || strings.Contains(b.String(), "unshare") {
+		t.Fatalf("teammate's fact view = %q", b.String())
 	}
 }
