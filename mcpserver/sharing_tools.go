@@ -359,6 +359,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				status["unreadable"] = sum.Unreadable
 				status["unreadable_at"] = sum.UnreadableAt
 			}
+			if sum.ScansStopped {
+				status["scans_stopped"] = true
+			}
 			if w := targetWarnings(ws.Pub, sum.Nominations, cfg); len(w) > 0 {
 				status["target_warnings"] = w
 			}

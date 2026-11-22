@@ -109,7 +109,7 @@ func TestCheckRetriesUnreadableAnswer(t *testing.T) {
 
 	calls = 0
 	sig = CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
-	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse (no JSON object in the answer, in a 13-character answer; then no JSON object in the answer, in a 13-character answer)" {
+	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse (no JSON object in the answer, in a 13-character answer, twice)" {
 		t.Fatalf("two unreadable answers must come back unjudged after one retry: %+v after %d calls", sig, calls)
 	}
 }
@@ -170,6 +170,9 @@ func TestScanStopsSkippingAfterUnreadableRun(t *testing.T) {
 	if after := loadScanState(root).Seq; after != before {
 		t.Fatalf("a failed scan moved the cursor: %d → %d", before, after)
 	}
+	if !ScansStopped(root) {
+		t.Fatal("ScansStopped is false at the cap")
+	}
 
 	prompts = nil
 	res, err := Scan(root, dbPath, answersLLM{answers: []string{"[]"}, prompts: &prompts}, time.Time{}, "", "dan", "test")
@@ -178,5 +181,8 @@ func TestScanStopsSkippingAfterUnreadableRun(t *testing.T) {
 	}
 	if st := loadScanState(root); st.UnreadableRun != 0 || st.Unreadable != 2*maxUnreadableRun {
 		t.Fatalf("state after recovery = %+v, want the run reset and %d facts recorded", st, 2*maxUnreadableRun)
+	}
+	if ScansStopped(root) {
+		t.Fatal("ScansStopped is still true after recovery")
 	}
 }

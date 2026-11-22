@@ -615,7 +615,7 @@
           // not valid JSON, use as-is
         }
       }
-      const truncated = formatted.length > 2000 ? formatted.slice(0, 2000) + '\n...' : formatted;
+      const truncated = formatted.length > 2000 ? formatted.slice(0, 2000) + '\n…' : formatted;
       responseHtml = `<div class="tool-response">${esc(truncated)}</div>`;
     }
 
@@ -641,8 +641,8 @@
       if (toolHtml) {
         content = toolHtml;
       } else {
-        content = esc(f.content);
-        if (content.length > 500) content = content.slice(0, 500) + '...';
+        const text = f.content || '';
+        content = esc(text.length > 500 ? text.slice(0, 500) + '…' : text);
       }
 
       if (highlightQuery) {
@@ -1260,7 +1260,7 @@
     container.innerHTML = `
       <p class="muted">${data.memories} memor${data.memories === 1 ? 'y' : 'ies'} currently shared</p>
       <table class="shares-table">
-        <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Sources</th></tr></thead>
+        <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Placed</th></tr></thead>
         <tbody>
           ${events.map(e => `
             <tr class="${e.event === 'revoke' ? 'row-revoke' : ''}">

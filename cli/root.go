@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -126,9 +127,25 @@ func Execute(version, commit string) {
 	sendHeartbeat()
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprintln(os.Stderr, errorText(err))
 		os.Exit(1)
 	}
+}
+
+// plainError is an error whose message is already a complete sentence
+// for the user, such as a sign-in the server refused. It prints
+// without the "Error:" prefix; the command still exits non-zero.
+type plainError struct{ msg string }
+
+func (e *plainError) Error() string { return e.msg }
+
+// errorText is how a command's error prints on stderr.
+func errorText(err error) string {
+	var p *plainError
+	if errors.As(err, &p) {
+		return p.msg
+	}
+	return "Error: " + err.Error()
 }
 
 // sendHeartbeat reports the daily usage heartbeat from the CLI.

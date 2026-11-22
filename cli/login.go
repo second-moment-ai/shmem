@@ -252,7 +252,10 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 	g, err := a.Wait(ctx)
 	var denied *login.DeniedError
 	if errors.As(err, &denied) {
-		return nil, errors.New(loginflow.DeniedText(plan, denied))
+		return nil, &plainError{loginflow.DeniedText(plan, denied)}
+	}
+	if errors.Is(err, login.ErrCodeRejected) {
+		return nil, &plainError{"The server didn't accept the sign-in code, so sign-in stopped. Nothing changed; run shmem login again."}
 	}
 	return g, err
 }
@@ -371,14 +374,17 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 	me := loginflow.ThisMachine()
 	var machines []string
 	seen := map[string]bool{}
-	got := 0
+	got, named := 0, 0
 	if out.progress {
 		fmt.Print("\r\033[K" + loginflow.DownloadProgress(0, res.FirstSync))
 	}
 	imported, err := pullSinceCursor(res.Name, loginPullTimeout, out.verbose, func(f types.Fact) {
-		if m := f.Machine(); m != "" && m != me && !seen[m] {
-			seen[m] = true
-			machines = append(machines, m)
+		if m := f.Machine(); m != "" && m != me {
+			named++
+			if !seen[m] {
+				seen[m] = true
+				machines = append(machines, m)
+			}
 		}
 		if got++; out.progress && got%50 == 0 {
 			fmt.Print("\r\033[K" + loginflow.DownloadProgress(got, res.FirstSync))
@@ -391,6 +397,16 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		warnf("warning: downloading from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
 		return uploaded
 	}
+	// Name the machines only when named ones wrote most of what came
+	// down; memories with no machine recorded would make the names
+	// misleading.
+	if named*2 <= got {
+		machines = nil
+	}
+	// The account may hold memory older than the catch-up's 30 days even
+	// when the catch-up found nothing newer (its other machines have been
+	// quiet), so a first sync always looks for it.
+	older := res.FirstSync && startHistoryDownload(res.Name)
 	switch {
 	case imported > 0 && res.FirstSync:
 		say(loginflow.DownloadedLine(imported, machines))
@@ -398,15 +414,15 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		say(loginflow.DownloadedSinceLine(imported, machines))
 	case !res.FirstSync:
 		say(loginflow.NothingNewLine)
+	case older:
+		say(loginflow.NothingRecentLine)
+		older = false // that line covers the older download
 	case uploaded:
 		say(loginflow.NothingToDownloadLine)
 	default:
 		say(loginflow.EmptyAccountLine)
 	}
-	// The account may hold memory older than the catch-up's 30 days even
-	// when the catch-up found nothing newer (its other machines have been
-	// quiet), so a first sync always looks for it.
-	if res.FirstSync && startHistoryDownload(res.Name) {
+	if older {
 		say(loginflow.OlderDownloadingLine)
 	}
 	return uploaded

@@ -775,8 +775,8 @@ func (s *Server) handleInsights(w http.ResponseWriter, r *http.Request) {
 	for _, f := range userFacts {
 		if len(f.Content) > 20 && strings.Contains(f.Content, "?") {
 			q := f.Content
-			if len(q) > 300 {
-				q = q[:300] + "..."
+			if r := []rune(q); len(r) > 300 {
+				q = string(r[:300]) + "…"
 			}
 			questions = append(questions, questionItem{
 				Content:    q,

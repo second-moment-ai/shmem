@@ -103,7 +103,7 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 
 	if len(sources) == 0 {
 		fmt.Printf("Nothing to do — all %d fact(s) under this machine's author stamp already owned by %q.\n", counts[to], to)
-		if n := totalOf(replicas); n > 0 {
+		if n := othersReplicas(replicas, to); n > 0 {
 			fmt.Printf("(%d replicated fact(s) left alone — they belong to other accounts.)\n", n)
 		}
 		printSkippedOwners(skipped, counts)
@@ -124,7 +124,7 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	if kept := counts[to]; kept > 0 {
 		fmt.Printf("  %-40s %6d fact(s) (already correct)\n", "unchanged", kept)
 	}
-	if n := totalOf(replicas); n > 0 {
+	if n := othersReplicas(replicas, to); n > 0 {
 		fmt.Printf("  %-40s %6d fact(s) (other accounts')\n", "skipped — replicated here", n)
 	}
 	printSkippedOwners(skipped, counts)
@@ -152,10 +152,15 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	return nil
 }
 
-func totalOf(counts map[string]int) int {
+// othersReplicas counts replicated facts owned by an account other
+// than account. This account's own memory pulled from its other
+// machines is a replica too, but not someone else's.
+func othersReplicas(replicas map[string]int, account string) int {
 	n := 0
-	for _, c := range counts {
-		n += c
+	for owner, c := range replicas {
+		if owner != account {
+			n += c
+		}
 	}
 	return n
 }

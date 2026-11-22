@@ -53,14 +53,16 @@ the backfill that fixes it.`,
 						}
 					}
 					drift = counts[r.LocalUser]
-					fmt.Printf("\nfacts owned by %q: %d\n", r.Account, counts[r.Account])
+					// Pulled from this account's other machines: replicas,
+					// but owned by the account all the same.
+					fmt.Printf("\nfacts owned by %q: %d\n", r.Account, counts[r.Account]+replicas[r.Account])
 					if stale > 0 {
 						fmt.Printf("facts owned by another identity: %d  (owner filters won't match them)\n", stale)
 					}
 					// Replicas are other accounts' facts by design, not
 					// a backlog to fix — call them out separately so
 					// they don't read as a problem.
-					if n := totalOf(replicas); n > 0 {
+					if n := othersReplicas(replicas, r.Account); n > 0 {
 						fmt.Printf("replicated from other accounts: %d  (left as-is)\n", n)
 					}
 				}

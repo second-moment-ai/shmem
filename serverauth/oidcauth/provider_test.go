@@ -295,6 +295,11 @@ func TestCallbackPage(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
+	// The page shows before the terminal has the code, so it doesn't
+	// claim the sign-in is done.
+	if !strings.Contains(body, "Almost done") || strings.Contains(body, "Signed in to") {
+		t.Error("page says signed in before the code is pasted")
+	}
 	for _, bad := range []string{"src=\"http", "href=\"http", "<link"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("page loads from elsewhere: %q", bad)

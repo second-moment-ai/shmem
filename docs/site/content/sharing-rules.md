@@ -40,8 +40,10 @@ that works:
 2. **Redacted**: when some parts can't go but the rest can, the span
    itself with just those parts replaced: a name or figure by a
    placeholder such as `[client]`, `[amount]`, or `[person]`, a whole
-   sentence or paragraph (a proposed fix, an offer to do more, a
-   tool-output dump) by `[omitted]`. It ships fact by fact, so readers
+   sentence or paragraph that holds something a `never` rule covers, or
+   is noise (an offer to do more, a tool-output dump), by `[omitted]`.
+   Everything else, explanations and proposed fixes included, ships as
+   written. It ships fact by fact, so readers
    still see who said what and when: a fact the redaction changed ships
    as a new fact with its redacted text, in its place and under its
    speaker, and a fact with nothing shareable left ships as `[omitted]`.

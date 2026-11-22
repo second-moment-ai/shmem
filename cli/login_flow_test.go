@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -68,7 +69,7 @@ func TestLogin_FirstLoginOutput(t *testing.T) {
 		"✓ signed in as dana@example.com",
 		"✓ uploaded 3 memories from this machine",
 		"– today)",
-		"· nothing to download: no other machines on this account yet",
+		"· nothing from the last 30 days; looking for older memories in the background",
 		"Your memory now lives in your account",
 		"In the Claude app: add the connector\n  https://memory.example.com/mcp",
 	} {
@@ -117,6 +118,41 @@ func TestLogin_NewMachineCatchesUp(t *testing.T) {
 	}
 	if strings.Contains(out, "uploaded") {
 		t.Errorf("a machine with nothing to upload says it uploaded:\n%s", out)
+	}
+}
+
+// Machines are named only when named ones wrote most of what came
+// down: memories with no machine recorded leave the names out.
+func TestLogin_CatchUpOmitsMachineWhenMostUnnamed(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 1)
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"unnamed one", "unnamed two"} {
+		if _, err := memDB.Insert(c, types.SourceUser, time.Now().Add(-time.Hour),
+			map[string]string{"caller_user": "dana@example.com", "caller_agent": "claude-code"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	seedMachine(t, "dana@desktop", 0)
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if !strings.Contains(out, "✓ downloaded 3 memories from the last 30 days\n") {
+		t.Errorf("want the count without a machine name:\n%s", out)
 	}
 }
 
@@ -336,6 +372,13 @@ func TestLogin_DeniedShowsAccessNote(t *testing.T) {
 		!strings.Contains(msg, "Nothing changed") || strings.Contains(msg, "access_denied") {
 		t.Errorf("err = %q", msg)
 	}
+	// It's a sentence for the user, so it prints without "Error:".
+	if got := errorText(err); got != msg {
+		t.Errorf("printed as %q", got)
+	}
+	if got := errorText(errors.New("boom")); got != "Error: boom" {
+		t.Errorf("other errors print as %q", got)
+	}
 }
 
 // The detached first sync the MCP tool starts is a real command.
@@ -397,7 +440,7 @@ func TestLogin_HistoryDownloadOnFirstSync(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if started != 1 || !strings.Contains(out, "downloading older memories in the background") {
+	if started != 1 || !strings.Contains(out, "looking for older memories in the background") || strings.Contains(out, "nothing to download") {
 		t.Errorf("first machine: %d downloads started; output:\n%s", started, out)
 	}
 

@@ -217,6 +217,17 @@ func defaultRemoteURL() string {
 	return r.URL
 }
 
+// remoteLabel names a remote the way other surfaces do, by its host:
+// "shmem.example.com", or "work (shmem.example.com)" when the remote's
+// name differs from its host.
+func remoteLabel(r remotes.Remote) string {
+	host := login.HostOf(r.URL)
+	if r.Name == "" || r.Name == host {
+		return host
+	}
+	return r.Name + " (" + host + ")"
+}
+
 // remoteRefusedError turns a credential refusal (sync.IsRefusal) into
 // the message push and pull report: which server, what it means, and
 // how to sign back in. Any other error is returned unchanged.

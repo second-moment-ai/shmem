@@ -110,7 +110,7 @@ func scanDelta() string {
 			}
 			kind := fmt.Sprintf("span of %d fact(s)", it.Facts)
 			if it.Distilled {
-				kind = "distilled fact"
+				kind = fmt.Sprintf("narrated from %d fact(s)", it.Facts)
 			}
 			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, kind)
 		}

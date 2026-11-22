@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -131,6 +132,25 @@ func TestRefresh(t *testing.T) {
 
 	if _, err := Refresh(context.Background(), nil, srv.URL, "cid", "", "rt-old"); !errors.Is(err, ErrSessionEnded) {
 		t.Errorf("refused refresh: err = %v, want ErrSessionEnded", err)
+	}
+}
+
+// A server that doesn't answer is named by host in a sentence, not a
+// raw dial error.
+func TestDiscover_Unreachable(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	_, err = Discover(context.Background(), nil, "http://"+addr+"/mcp")
+	var u *UnreachableError
+	if !errors.As(err, &u) || u.Host != addr {
+		t.Fatalf("err = %v, want UnreachableError for %s", err, addr)
+	}
+	if msg := err.Error(); !strings.HasPrefix(msg, "can't reach "+addr+".") || strings.Contains(msg, "dial tcp") {
+		t.Errorf("message = %q", msg)
 	}
 }
 
@@ -377,7 +397,9 @@ func TestStart_CodeMode(t *testing.T) {
 		r.ParseForm()
 		verifierSeen = r.Form.Get("code_verifier")
 		if r.Form.Get("redirect_uri") != "https://m.example.com/auth/callback" || r.Form.Get("code") != "the-code" {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"invalid_grant"}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -397,6 +419,13 @@ func TestStart_CodeMode(t *testing.T) {
 	}
 	if err := a.Submit("shm1.other-state.the-code"); !errors.Is(err, ErrWrongSignIn) {
 		t.Errorf("wrong state: err = %v", err)
+	}
+	// A mistyped code is refused, and the sign-in waits for another.
+	if err := a.Submit("shm1." + u.Query().Get("state") + ".the-cod"); !errors.Is(err, ErrCodeRejected) {
+		t.Errorf("wrong code: err = %v, want ErrCodeRejected", err)
+	}
+	if a.Done() {
+		t.Fatal("a wrong code ended the sign-in")
 	}
 	if err := a.Submit("shm1." + u.Query().Get("state") + ".the-code"); err != nil {
 		t.Fatal(err)

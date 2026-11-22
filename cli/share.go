@@ -43,7 +43,7 @@ another user's project, which needs a write grant there.
 
 Examples:
   shmem share                                # status: nominations, auto-shares, config
-  shmem share n-1a2b3c4d                     # share a nomination (span or distilled fact)
+  shmem share n-1a2b3c4d                     # share a nomination (span or narration)
   shmem share 25c87a9d-…                     # share one fact → default target
   shmem share 25c87a9d-… eb4955b3-… --to dan/team-wiki   # a span, elsewhere
   shmem share --since 2h --about "flock bug" # distill a window into one fact, share it
@@ -452,7 +452,7 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 func renderNominationPreview(b *strings.Builder, v showView) {
 	kind := fmt.Sprintf("span of %d fact(s)", v.SourceCount)
 	if v.Distilled {
-		kind = "distilled fact"
+		kind = fmt.Sprintf("narrated from %d fact(s)", v.SourceCount)
 	}
 	target := v.Target
 	if target == "" {
@@ -486,16 +486,28 @@ func writeBody(b *strings.Builder, content string) {
 }
 
 func printShareResult(res shareResult) {
-	fmt.Printf("Shared %d fact(s) → %s\n", len(res.FactIDs), res.Target)
-	if len(res.FactIDs) > 0 {
-		fmt.Printf("  %q (%s)\n", res.Snippet, res.FactIDs[0])
-	}
+	fmt.Print(shareResultHead(res))
 	for _, note := range res.RedactionNotes {
 		fmt.Printf("  note: %s\n", note)
 	}
 	if res.GrantWarning != "" {
 		fmt.Printf("  note: %s\n", res.GrantWarning)
 	}
+}
+
+// shareResultHead says what a share placed. Several facts ship as one
+// span, titled by its first fact, so the count says so rather than
+// promising a title for each.
+func shareResultHead(res shareResult) string {
+	n := len(res.FactIDs)
+	switch n {
+	case 0:
+		return fmt.Sprintf("Shared nothing → %s\n", res.Target)
+	case 1:
+		return fmt.Sprintf("Shared 1 fact → %s\n  %q (%s)\n", res.Target, res.Snippet, res.FactIDs[0])
+	}
+	return fmt.Sprintf("Shared %d facts as one span → %s\n  %q (%s, and %d more)\n",
+		n, res.Target, res.Snippet, res.FactIDs[0], n-1)
 }
 
 func newShareProjectCmd() *cobra.Command {
