@@ -135,8 +135,6 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
-// Sign-in sends credentials, so everything it talks to must be https,
-// loopback aside.
 // A server that doesn't answer is named by host in a sentence, not a
 // raw dial error.
 func TestDiscover_Unreachable(t *testing.T) {
@@ -156,6 +154,8 @@ func TestDiscover_Unreachable(t *testing.T) {
 	}
 }
 
+// Sign-in sends credentials, so everything it talks to must be https,
+// loopback aside.
 func TestDiscover_RequiresHTTPS(t *testing.T) {
 	if _, err := Discover(context.Background(), nil, "http://shmem.example.com/mcp"); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Errorf("plain-http server: err = %v, want an https error", err)

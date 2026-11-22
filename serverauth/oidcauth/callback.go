@@ -94,16 +94,16 @@ func callbackPage(name, accessNote string) (page []byte, scriptHash string) {
 		`#code{display:block;font:1.05rem/1.4 ui-monospace,monospace;background:var(--box);padding:1rem;border-radius:8px;word-break:break-all;user-select:all;cursor:text}` +
 		`button{font:inherit;font-weight:600;margin-top:1rem;padding:.7rem 1.6rem;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}` +
 		`#copied{margin-left:.8rem}</style></head><body>`)
-	b.WriteString(`<div id="ok" hidden><h1>Almost done: paste this code into your terminal</h1>` +
-		`<p>To finish signing in to ` + esc(name) + `, paste it into the terminal where you ran <code>shmem login</code>:</p>` +
+	b.WriteString(`<div id="ok" hidden><h1>Almost done: paste this code where you started signing in</h1>` +
+		`<p>To finish signing in to ` + esc(name) + `, paste it where you started: the terminal running <code>shmem login</code>, or the chat with your agent.</p>` +
 		`<code id="code"></code><button id="copy" type="button">Copy code</button><span id="copied" hidden>copied ✓</span>` +
 		`<p class="dim">It only works on that machine, once, for the next 10 minutes.</p></div>`)
 	b.WriteString(`<div id="denied" hidden><h1>` + esc(name) + ` didn't let you in</h1>` + note +
 		`<p class="dim">Nothing changed on your machine. <span id="why"></span></p></div>`)
 	b.WriteString(`<div id="empty" hidden><h1>No sign-in code here</h1>` +
 		`<p>This page shows a code after you sign in with <code>shmem login</code> on a machine without a browser. Run it there and open the link it prints.</p></div>`)
-	b.WriteString(`<div id="nojs"><h1>Almost done: finish in your terminal</h1>` +
-		`<p>Copy the full address of this page from the address bar and paste it into the terminal on the machine you're signing in.</p></div>`)
+	b.WriteString(`<div id="nojs"><h1>Almost done: finish where you started signing in</h1>` +
+		`<p>Copy the full address of this page from the address bar and paste it where you started signing in: the terminal running <code>shmem login</code>, or the chat with your agent.</p></div>`)
 	b.WriteString(`<script>` + callbackScript + `</script></body></html>`)
 	return []byte(b.String()), base64.StdEncoding.EncodeToString(sum[:])
 }
