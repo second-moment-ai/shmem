@@ -273,7 +273,11 @@ func ShareProject(shmemRoot, projectPath, callerUser, projectOwner, groupName, p
 		return fmt.Errorf("%w: only the project owner can share", ErrPermissionDenied)
 	}
 
-	// Validate group exists
+	// Validate group exists; a bare name is the caller's own group.
+	groupName, err := ownGroupExists(shmemRoot, callerUser, groupName)
+	if err != nil {
+		return err
+	}
 	isMember, err := IsGroupMember(shmemRoot, callerUser, groupName)
 	if err != nil {
 		return err

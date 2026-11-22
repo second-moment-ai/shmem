@@ -726,3 +726,45 @@ func TestGroupBareNameIsTheCallersOwn(t *testing.T) {
 		t.Fatalf("delete by bare name: %v", err)
 	}
 }
+
+// Every bare-name miss says to use owner/name: the owner's own missing
+// group, and a member naming someone else's group bare.
+func TestGroupBareNameMissSaysOwnerName(t *testing.T) {
+	root := tmpRoot(t)
+	if err := CreateGroup(root, "alice", "rteam"); err != nil {
+		t.Fatal(err)
+	}
+	_ = InviteToGroup(root, "alice", "rteam", "bob")
+	_ = AcceptInvitation(root, "bob", "alice/rteam")
+	for name, err := range map[string]error{
+		"owner, no such group": func() error { _, _, err := GetGroupMembers(root, "alice", "nosuch"); return err }(),
+		"member, bare name":    func() error { _, _, err := GetGroupMembers(root, "bob", "rteam"); return err }(),
+		"invite, no such":      InviteToGroup(root, "alice", "nosuch", "carol"),
+		"delete, no such":      DeleteGroup(root, "alice", "nosuch"),
+	} {
+		if !errors.Is(err, ErrGroupNotFound) || !strings.Contains(err.Error(), "owner/name") {
+			t.Errorf("%s: %v; want group not found, naming owner/name", name, err)
+		}
+	}
+}
+
+// project share takes the owner's bare group name, as invite and
+// members do, and records the full owner/name.
+func TestShareProjectBareGroupName(t *testing.T) {
+	root := tmpRoot(t)
+	projectPath := mkProject(t, root, "my-app")
+	if err := CreateGroup(root, "alice", "rteam"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ShareProject(root, projectPath, "alice", "alice", "rteam", PermRead); err != nil {
+		t.Fatalf("share by bare name: %v", err)
+	}
+	pp, err := LoadProjectPermissions(projectPath)
+	if err != nil || len(pp.Grants) != 1 || pp.Grants[0].Group != "alice/rteam" {
+		t.Errorf("grants = %+v (%v), want alice/rteam", pp, err)
+	}
+	err = ShareProject(root, projectPath, "alice", "alice", "nosuch", PermRead)
+	if !errors.Is(err, ErrGroupNotFound) || !strings.Contains(err.Error(), "owner/name") {
+		t.Errorf("share with a missing bare group: %v", err)
+	}
+}

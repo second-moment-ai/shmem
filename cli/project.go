@@ -471,7 +471,13 @@ func newProjectShareCmd() *cobra.Command {
 					return err
 				}
 				printIfNonEmpty(out)
-				projects.MirrorGrant(args[0], group, perm, getCallerUser())
+				// A bare group name is the account's own group, as the
+				// server resolved it.
+				owner := cachedAccountIdentity()
+				if owner == "" {
+					owner = getCallerUser()
+				}
+				projects.MirrorGrant(args[0], permissions.OwnGroup(owner, group), perm, getCallerUser())
 				return nil
 			}
 
@@ -493,12 +499,12 @@ func newProjectShareCmd() *cobra.Command {
 			if err := permissions.ShareProject(root, projectPath, user, user, group, perm); err != nil {
 				return err
 			}
-			fmt.Printf("Shared %s with %s (%s)\n", projectName, group, perm)
+			fmt.Printf("Shared %s with %s (%s)\n", projectName, permissions.OwnGroup(user, group), perm)
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVarP(&group, "group", "g", "", "Group to share with (required)")
+	cmd.Flags().StringVarP(&group, "group", "g", "", "Group to share with, as owner/name or the bare name of a group you own (required)")
 	cmd.Flags().StringVarP(&perm, "permission", "p", "r", "Permission: r (read) or rw (read-write)")
 	_ = cmd.MarkFlagRequired("group")
 	return cmd

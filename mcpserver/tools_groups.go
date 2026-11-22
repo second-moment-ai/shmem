@@ -169,11 +169,11 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "share_project",
 			Annotations: annAdditive,
-			Description: "Use on multi-user servers to grant a group read or read-write access to one of your projects.\n\nArgs:\n    project: Project name\n    group: Full group name (owner/name)\n    permission: Access level — \"r\" (read) or \"rw\" (read-write)",
+			Description: "Use on multi-user servers to grant a group read or read-write access to one of your projects.\n\nArgs:\n    project: Project name\n    group: Group name (owner/name, or the bare name of a group you own)\n    permission: Access level — \"r\" (read) or \"rw\" (read-write)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Project    string `json:"project" jsonschema:"Project name"`
-			Group      string `json:"group" jsonschema:"Full group name (owner/name)"`
+			Group      string `json:"group" jsonschema:"Group name (owner/name, or the bare name of a group you own)"`
 			Permission string `json:"permission" jsonschema:"Access level: r (read) or rw (read-write)"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
@@ -192,7 +192,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Shared %s with %s (%s).", projectName, input.Group, input.Permission)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Shared %s with %s (%s).", projectName, permissions.OwnGroup(scope.User, input.Group), input.Permission)}},
 			}, nil, nil
 		},
 	)
