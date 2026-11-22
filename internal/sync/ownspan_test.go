@@ -8,8 +8,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// FactStore.OwnSpan is OwnFact in SQL; the two must agree on every
-// kind of fact a store holds, for every combination of identities.
+// FactStore.OwnSpan is UploadableFact in SQL; the two must agree on
+// every kind of fact a store holds, for every combination of identities.
 func TestOwnSpanMatchesOwnFact(t *testing.T) {
 	s, err := store.Open(t.TempDir())
 	if err != nil {
@@ -30,6 +30,8 @@ func TestOwnSpanMatchesOwnFact(t *testing.T) {
 		{"sam@example.com", "sam@example.com", map[string]string{store.ViaKey: "sam/proj"}},      // own replica pulled back
 		{"", "", map[string]string{store.ViaKey: ""}},                                            // empty via is no marker
 		{"sam@example.com", "", map[string]string{"kind": "share-event"}},
+		{"sam@example.com", "sam@example.com", map[string]string{"kind": "share-event", "event": "delete"}},
+		{"", "", map[string]string{"kind": "note"}},
 	}
 	for i, f := range facts {
 		if err := s.Add(types.Fact{
@@ -55,7 +57,7 @@ func TestOwnSpanMatchesOwnFact(t *testing.T) {
 			var want int
 			var first, last time.Time
 			for _, f := range all {
-				if !OwnFact(f, account, stamp) {
+				if !UploadableFact(f, account, stamp) {
 					continue
 				}
 				want++
@@ -71,7 +73,7 @@ func TestOwnSpanMatchesOwnFact(t *testing.T) {
 				t.Fatalf("own span: %v", err)
 			}
 			if n != want || !gotFirst.Equal(first) || !gotLast.Equal(last) {
-				t.Errorf("OwnSpan(%q, %q) = %d [%v, %v], OwnFact gives %d [%v, %v]",
+				t.Errorf("OwnSpan(%q, %q) = %d [%v, %v], UploadableFact gives %d [%v, %v]",
 					account, stamp, n, gotFirst, gotLast, want, first, last)
 			}
 		}

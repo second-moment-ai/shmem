@@ -200,15 +200,14 @@ func TestPushAll_PreservesFactIDs(t *testing.T) {
 	}
 }
 
-// A fact's metadata (a share-event's kind, event and fact_ids) must
-// reach the server, minus the fields the server stamps or the wire
-// carries on its own.
+// A fact's metadata must reach the server, minus the fields the server
+// stamps or the wire carries on its own.
 func TestPushAll_SendsFactMetadata(t *testing.T) {
 	rec, url := stubBatchServer(t)
 	configureRemote(t, url)
 	memDB := seedLocal(t, 0)
-	if _, err := memDB.Insert("[share-event] unshare 1 fact(s)", types.SourceUser, time.Now().Add(-time.Hour),
-		map[string]string{"caller_user": "alice", "kind": "share-event", "event": "unshare", "fact_ids": "f1"}); err != nil {
+	if _, err := memDB.Insert("a note", types.SourceUser, time.Now().Add(-time.Hour),
+		map[string]string{"caller_user": "alice", "kind": "note", "event": "standup", "fact_ids": "f1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,7 +219,7 @@ func TestPushAll_SendsFactMetadata(t *testing.T) {
 		t.Fatalf("uploaded %d facts, want 1", len(got))
 	}
 	m := got[0].Metadata
-	if m["kind"] != "share-event" || m["event"] != "unshare" || m["fact_ids"] != "f1" {
+	if m["kind"] != "note" || m["event"] != "standup" || m["fact_ids"] != "f1" {
 		t.Errorf("metadata = %v, want kind, event and fact_ids", m)
 	}
 	if _, ok := m["caller_user"]; ok {
@@ -392,5 +391,34 @@ func TestPushAll_SkipsReplicasAndOthersFacts(t *testing.T) {
 		if !strings.HasPrefix(f.Content, "local fact") {
 			t.Errorf("uploaded a fact this root did not write: %q", f.Content)
 		}
+	}
+}
+
+// Share events (the share ledger, and the server's own-root delete
+// events pulled down) are bookkeeping, not memories: push --all leaves
+// them out, as the push queue does.
+func TestPushAll_SkipsShareEvents(t *testing.T) {
+	rec, url := stubBatchServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 2)
+	for _, meta := range []map[string]string{
+		{"kind": "share-event", "event": "share", "project": "notes"},
+		{"kind": "share-event", "event": "delete", "fact_ids": string(types.NewFactID())},
+	} {
+		f := types.Fact{ID: types.NewFactID(), Content: "event", Source: types.SourceTool, Timestamp: time.Now(), OwnerUser: "alice", CallerUser: "alice", Metadata: meta}
+		if _, err := memDB.InsertFact(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runPushAll("", 100, 1); err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	for _, f := range rec.snapshot() {
+		if f.Metadata["kind"] == "share-event" {
+			t.Errorf("uploaded a share event: %+v", f)
+		}
+	}
+	if got := len(rec.snapshot()); got != 2 {
+		t.Errorf("uploaded %d facts, want the 2 memories", got)
 	}
 }

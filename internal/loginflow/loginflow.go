@@ -378,7 +378,7 @@ func ReconcileOwner(account string, claimUnowned bool, prevAccount string) (move
 }
 
 // LocalMemories counts this machine's own memories (the ones a first
-// sign-in uploads; sync.OwnFact) and the span of their timestamps.
+// sign-in uploads; sync.UploadableFact) and the span of their timestamps.
 func LocalMemories(account string) (n int, first, last time.Time, err error) {
 	s, err := openStore()
 	if os.IsNotExist(err) {

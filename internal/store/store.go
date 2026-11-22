@@ -2345,25 +2345,27 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 	return local, replica, rows.Err()
 }
 
-// OwnSpan counts the facts this root's own user wrote, and the span of
-// their timestamps, reading only the columns that decide it, never fact
-// content. It is sync.OwnFact in SQL: no via marker, and owned by
-// account, by the author stamp, or by no one.
+// OwnSpan counts the facts a full upload sends, and the span of their
+// timestamps, reading only the columns that decide it, never fact
+// content. It is sync.UploadableFact in SQL: no via marker, not a share
+// event, and owned by account, by the author stamp, or by no one.
 func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	// A via marker counts only where scanFact would read it: metadata
-	// that is valid JSON, an object, and holds nothing but strings (or
-	// nulls). Anything else fails to decode into map[string]string, so
-	// scanFact drops the whole of it and OwnFact sees no marker. CASE
-	// evaluates in order, keeping the JSON functions off malformed text.
+	// A via marker or share-event kind counts only where scanFact would
+	// read it: metadata that is valid JSON, an object, and holds nothing
+	// but strings (or nulls). Anything else fails to decode into
+	// map[string]string, so scanFact drops the whole of it and
+	// UploadableFact sees neither. CASE evaluates in order, keeping the
+	// JSON functions off malformed text.
 	rows, err := s.db.Query(`SELECT timestamp FROM facts
 		WHERE CASE
 			WHEN NOT json_valid(metadata) THEN 0
 			WHEN json_type(metadata) != 'object' THEN 0
 			WHEN EXISTS (SELECT 1 FROM json_each(facts.metadata) WHERE type NOT IN ('text', 'null')) THEN 0
 			WHEN json_type(metadata, '$.`+ViaKey+`') = 'text' AND json_extract(metadata, '$.`+ViaKey+`') != '' THEN 1
+			WHEN json_type(metadata, '$.kind') = 'text' AND json_extract(metadata, '$.kind') = 'share-event' THEN 1
 			ELSE 0 END = 0
 		AND owner_user IN ('', ?, ?)`, account, stamp)
 	if err != nil {

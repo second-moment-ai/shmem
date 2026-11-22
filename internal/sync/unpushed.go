@@ -24,6 +24,14 @@ func OwnFact(f types.Fact, account, stamp string) bool {
 	return f.OwnerUser == account || f.OwnerUser == stamp
 }
 
+// UploadableFact reports whether a full upload sends f: an own fact
+// (OwnFact) that is not a share event. Share events (the share ledger,
+// and own-root delete events pulled from the server) are bookkeeping
+// the server writes or places itself, never uploaded as memories.
+func UploadableFact(f types.Fact, account, stamp string) bool {
+	return f.Metadata["kind"] != "share-event" && OwnFact(f, account, stamp)
+}
+
 // Unpushed returns this root's own facts (OwnFact) that carry no
 // dedup key — written before a remote was configured, imported, or by
 // a path that bypassed the sync layer — the candidates QueueFacts
@@ -58,7 +66,7 @@ func (s *SyncedMemoryDB) Unpushed(stamp string) ([]types.Fact, error) {
 	}
 	var out []types.Fact
 	for _, f := range facts {
-		if f.DedupKey == "" && f.Metadata["kind"] != "share-event" && OwnFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil &&
+		if f.DedupKey == "" && UploadableFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil &&
 			!held[ComputeDedupKey(f.Content, f.CallerUser, f.Timestamp)] {
 			out = append(out, f)
 		}

@@ -335,7 +335,8 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		return st, fmt.Errorf("read local facts: %w", err)
 	}
 	// Only facts this root wrote: a replica uploaded here would be
-	// filed under the pusher's account. Refresh the account first, as
+	// filed under the pusher's account. Share events are left out too,
+	// as the push queue leaves them out. Refresh the account first, as
 	// the queue drain does, so ownership is judged against it.
 	account := sync.CachedAccount(remoteName)
 	if synced, closer := openHostedSyncFor(memDB, remoteName); synced != nil {
@@ -349,7 +350,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	own := facts[:0]
 	for _, f := range facts {
-		if sync.OwnFact(f, account, stamp) {
+		if sync.UploadableFact(f, account, stamp) {
 			own = append(own, f)
 		}
 	}
@@ -361,7 +362,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 
 	printf("Local facts: %d", total)
 	if notOwn > 0 {
-		printf(" (%d replicas and other users' facts left out)", notOwn)
+		printf(" (%d replicas, share events and other users' facts left out)", notOwn)
 	}
 	printf("\n")
 	printf("Remote:      %s\n", remoteLabel(r))
