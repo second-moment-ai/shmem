@@ -75,6 +75,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		}
 	}
 	var result string
+	var placed *types.Fact // a fact this call inserted
 	err := withWriteLockScoped(scope, func() error {
 		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
@@ -184,6 +185,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			if _, ierr := memDB.InsertFact(newFact); ierr != nil {
 				return fmt.Errorf("insert shared fact: %w", ierr)
 			}
+			placed = &newFact
 		}
 		added, err := memDB.Store.AddMembership(types.FactID(factID), project, scope.User, time.Time{})
 		if err != nil {
@@ -198,6 +200,12 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		result = fmt.Sprintf("Membership added: %s → %s.", factID, project)
 		return nil
 	})
+	if err == nil && placed != nil {
+		// A share event placed in another account's project is the
+		// caller's act too: record it in their own root (see
+		// recordForSharer), after the target's lock is released.
+		recordForSharer(l, scope, *placed)
+	}
 	return result, err
 }
 

@@ -119,8 +119,8 @@ func planRetractions(memDB *db.MemoryDB, scope RequestScope, ids []types.FactID,
 // their sweep sees they hold more of the space than the server reports
 // and reconciles.
 //
-// Returns the ids retracted per project.
-func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionPlan, done map[types.FactID]bool) (map[string][]string, error) {
+// Returns the ids retracted per project, and the events written.
+func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionPlan, done map[types.FactID]bool) (map[string][]string, []types.Fact, error) {
 	names := make([]string, 0, len(plan))
 	for p := range plan {
 		names = append(names, p)
@@ -128,6 +128,7 @@ func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionP
 	sort.Strings(names)
 
 	retracted := map[string][]string{}
+	var events []types.Fact
 	actor := retractionActor(scope)
 	for _, project := range names {
 		var pids []string
@@ -146,14 +147,15 @@ func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionP
 				ev.Metadata[store.ViaKey] = store.ViaWire
 			}
 			if _, err := memDB.InsertFact(ev); err != nil {
-				return retracted, fmt.Errorf("retract from %s: %w", project, err)
+				return retracted, events, fmt.Errorf("retract from %s: %w", project, err)
 			}
+			events = append(events, ev)
 		}
 		if len(pids) > 0 {
 			retracted[project] = pids
 		}
 	}
-	return retracted, nil
+	return retracted, events, nil
 }
 
 // publishOwnDeletes writes the delete events that carry a delete to the
