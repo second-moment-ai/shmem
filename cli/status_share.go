@@ -106,7 +106,12 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 			case len(it.ShipIDs) > 0:
 				label = "redacted"
 			}
-			detail := fmt.Sprintf("(%s · %d facts", it.ID, len(it.SourceIDs))
+			count := fmt.Sprintf("%d facts", len(it.SourceIDs))
+			if it.Form == staging.FormNarrate && it.DistilledID == "" {
+				// As scan and share show count it.
+				count = narratedKind(len(it.SourceIDs), len(it.Shipping()))
+			}
+			detail := fmt.Sprintf("(%s · %s", it.ID, count)
 			if it.Rule != "" {
 				detail += " · rule: " + truncateMiddle(it.Rule, 24)
 			}

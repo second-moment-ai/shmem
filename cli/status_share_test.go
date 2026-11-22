@@ -141,3 +141,22 @@ func TestScanResultCountsNarratedFacts(t *testing.T) {
 		t.Fatalf("label should count both: %q", out)
 	}
 }
+
+// The status list counts the facts a narration ships, as scan and
+// share show do.
+func TestPrintShareStatusCountsNarratedFacts(t *testing.T) {
+	now := time.Now()
+	sum := sharestatus.Compute(sharestatus.Input{
+		Config: staging.RulesConfig{Settings: staging.Settings{DefaultTarget: "team-notes"}},
+		Pending: []staging.Item{{ID: "n-1a2b3c4d", Title: "Narrated", SourceIDs: make([]string, 3),
+			ShipIDs: make([]string, 4), Form: staging.FormNarrate, Rule: "default"}},
+		You:    []string{"dan"},
+		Roster: fixedRoster{"team-notes": {"dan"}},
+		Now:    now,
+	})
+	var buf bytes.Buffer
+	printShareStatus(&buf, sum, now, nil)
+	if !strings.Contains(buf.String(), "(n-1a2b3c4d · narrated from 3 fact(s) as 4 facts") {
+		t.Errorf("want the narrated count in the status list:\n%s", buf.String())
+	}
+}
