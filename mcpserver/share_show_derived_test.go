@@ -84,6 +84,21 @@ func TestShareShowFactSharedToCaller(t *testing.T) {
 	if out["shared_by"] != "alice" || out["derived"] != nil || !strings.Contains(fmt.Sprint(out["content"]), "Capped at 3.") {
 		t.Errorf("bob's view of alice's share = %v", out)
 	}
+	// The space is all bob's view knows of the placement: no zero-valued
+	// actor or timestamp stands in for what it doesn't.
+	pls, _ := out["placements"].([]any)
+	if len(pls) != 1 {
+		t.Fatalf("placements = %v, want one", out["placements"])
+	}
+	pl, _ := pls[0].(map[string]any)
+	if pl["project"] == "" || pl["project"] == nil {
+		t.Errorf("placement lacks its space: %v", pl)
+	}
+	for _, k := range []string{"actor", "ts"} {
+		if v, ok := pl[k]; ok {
+			t.Errorf("placement carries an empty %s: %v", k, v)
+		}
+	}
 	if _, err := bob.CallTool(context.Background(), "share_show", map[string]any{"fact_id": src}); err == nil {
 		t.Error("bob could show a fact alice never shared")
 	}
