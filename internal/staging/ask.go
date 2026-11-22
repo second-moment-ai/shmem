@@ -1,6 +1,9 @@
 package staging
 
 import (
+	"slices"
+
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -162,25 +165,80 @@ func claimedFacts(ib *DB, sharedSources map[string]map[string]string) map[string
 	return out
 }
 
-// requestAllowed is a scan's allow for startAtAsk. A nomination its rule
-// auto-shares goes through the share check, which reads the whole span,
-// request included, before anything ships, so it needs nothing more
-// here. Any other nomination is staged for review with no check, so the
-// request is read on its own against the never-rules first, and added
-// only when the check says it breaks none. A failed or unreadable check
-// keeps the request out: the moment then ships as the evaluator chose
-// it.
+// requestAllowed is a scan's allow for startAtAsk: the request is read
+// on its own against the never-rules first, and added only when the
+// check read all of it and says it breaks none. Whether the moment is
+// shared at once or staged for review is settled only later (an
+// unknown target, or a merge into a staged item, turns an auto-share
+// into a draft no share check reads), so every nomination is checked
+// alike. A request longer than the check reads, or a failed or
+// unreadable check, keeps the request out: the moment then ships as
+// the evaluator chose it.
 func requestAllowed(l llm.LLM, cfg RulesConfig) func(types.Fact, Nomination) bool {
 	return func(ask types.Fact, n Nomination) bool {
-		mode, target := cfg.ModeFor(n.Rule, n.Project)
-		if mode == ModeShare && target != "" {
-			return true
-		}
+		_, target := cfg.ModeFor(n.Rule, n.Project)
 		never := expandedNever(cfg, target)
 		if len(never) == 0 {
 			return true
 		}
+		if len(ask.Content) > distill.MaxFactChars {
+			return false
+		}
 		sig := CheckRaw(l, []types.Fact{ask}, n.Rule, target, cfg.aimedRulesFor(n.Project), never)
 		return sig.Judged && len(sig.Leaks) == 0
 	}
+}
+
+// oneMomentPerRequest keeps each request in at most one moment. The
+// evaluator starts every moment at the request that set it going, so
+// two moments one request began would both hold it, and sharing a fact
+// merges them into one nomination. The first keeps the request; a later
+// moment that starts at it, with a different span, loses it.
+// Nominations of the same moment aimed at different targets keep it
+// alike. A request a nomination the user discarded holds is left out of
+// a new moment that starts at it: holding it would drop the new moment
+// as a discarded span.
+//
+// A request here is what startAtAsk would add: a moment's earliest
+// fact, typed by the person, in a session. Facts the moments share
+// anywhere else still overlap, and overlapping moments merge as before.
+func oneMomentPerRequest(noms []Nomination, facts []types.Fact, discarded map[string]bool) []Nomination {
+	pos := make(map[string]int, len(facts))
+	for i, f := range facts {
+		pos[string(f.ID)] = i
+	}
+	// request is the id of the request n starts at, or "".
+	request := func(n Nomination) string {
+		first := -1
+		for _, id := range n.SourceIDs {
+			if p, ok := pos[id]; ok && (first < 0 || p < first) {
+				first = p
+			}
+		}
+		if first < 0 || len(n.SourceIDs) < 2 {
+			return ""
+		}
+		if f := facts[first]; isPrompt(f) && f.Metadata["session_id"] != "" {
+			return string(f.ID)
+		}
+		return ""
+	}
+	rest := func(ids []string, drop string) string {
+		return spanHash(slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == drop }))
+	}
+	owner := map[string]string{} // request id -> the rest of the first moment holding it
+	for i := range noms {
+		n := &noms[i]
+		req := request(*n)
+		if req == "" {
+			continue
+		}
+		r := rest(n.SourceIDs, req)
+		if o, ok := owner[req]; (ok && o != r) || discarded[req] {
+			n.SourceIDs = slices.DeleteFunc(n.SourceIDs, func(id string) bool { return id == req })
+			continue
+		}
+		owner[req] = r
+	}
+	return noms
 }

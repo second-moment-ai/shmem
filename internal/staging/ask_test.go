@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -242,7 +243,7 @@ func TestRequestAllowed(t *testing.T) {
 		want       bool
 		calls      int
 	}{
-		{"share mode: the share check covers it", "shared", nil, true, 0},
+		{"share mode is checked too: routing can still turn it into a draft", "shared", []string{flaggedAsk}, false, 1},
 		{"draft, clean", "drafted", []string{cleanAsk}, true, 1},
 		{"draft, flagged", "drafted", []string{flaggedAsk}, false, 1},
 		{"draft, unreadable twice", "drafted", []string{"no json", "still none"}, false, 2},
@@ -262,6 +263,13 @@ func TestRequestAllowed(t *testing.T) {
 		}
 	}
 
+	long := ask
+	long.Content = strings.Repeat("a stack trace line\n", 200) + "Also, Priya is on a PIP."
+	l0 := newCheckLLM("[]", []string{cleanAsk}, nil)
+	if requestAllowed(l0, cfg)(long, n("drafted")) || len(*l0.checked) != 0 {
+		t.Error("a request longer than the check reads must be left out, unchecked")
+	}
+
 	none, _ := ParseRules([]byte("rules:\n  - title: drafted\n    criteria: fixes\n    target: team\n"))
 	l := newCheckLLM("[]", nil, nil)
 	if !requestAllowed(l, none)(ask, n("drafted")) || len(*l.checked) != 0 {
@@ -273,3 +281,86 @@ const (
 	cleanAsk   = `{"rule": "none", "leaks": [], "confidence": 0.9, "reason": "a plain request"}`
 	flaggedAsk = `{"rule": "none", "leaks": ["hr"], "confidence": 0.2, "reason": "names an HR matter"}`
 )
+
+// Two moments one request began both start at it; only the first keeps
+// it, so sharing the request doesn't merge them. Nominations of the
+// same moment aimed at different targets keep it alike.
+func TestOneMomentPerRequest(t *testing.T) {
+	facts := askWindow()
+	a, b := nom("ask", "reply"), nom("ask", "run", "done")
+	got := oneMomentPerRequest([]Nomination{a, b}, facts, nil)
+	if !slices.Equal(got[0].SourceIDs, []string{"ask", "reply"}) || !slices.Equal(got[1].SourceIDs, []string{"run", "done"}) {
+		t.Errorf("two moments: %v, %v", got[0].SourceIDs, got[1].SourceIDs)
+	}
+	s1, s2 := nom("ask", "run", "done"), nom("ask", "run", "done")
+	s1.Rule, s2.Rule = "to-team", "to-public"
+	got = oneMomentPerRequest([]Nomination{s1, s2}, facts, nil)
+	for _, n := range got {
+		if !slices.Equal(n.SourceIDs, []string{"ask", "run", "done"}) {
+			t.Errorf("sibling %s lost the request: %v", n.Rule, n.SourceIDs)
+		}
+	}
+	// startAtAsk then can't hand the request to the second moment.
+	got = startAtAsk(oneMomentPerRequest([]Nomination{nom("ask", "reply"), nom("ask", "run", "done")}, facts, nil), facts, nil, nil)
+	if !slices.Equal(got[1].SourceIDs, []string{"run", "done"}) {
+		t.Errorf("second moment got the request back: %v", got[1].SourceIDs)
+	}
+	// A request an earlier nomination already holds stays out.
+	got = oneMomentPerRequest([]Nomination{nom("ask", "run", "done")}, facts, map[string]bool{"ask": true})
+	if !slices.Equal(got[0].SourceIDs, []string{"run", "done"}) {
+		t.Errorf("claimed request kept: %v", got[0].SourceIDs)
+	}
+}
+
+// In a real scan, two moments the evaluator starts at the same request
+// stay two nominations, and after one is discarded, a new moment
+// started at that request goes ahead without it.
+func TestScanTwoMomentsOneRequest(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i, src := range []types.Source{types.SourceUser, types.SourceLLM, types.SourceLLM, types.SourceLLM} {
+		id, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: fmt.Sprintf("%s says thing %d", src, i),
+			Source: src, Timestamp: time.Now().Add(time.Duration(i-60) * time.Minute), Project: "proj",
+			Metadata: map[string]string{"session_id": "s1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, string(id))
+	}
+	memDB.Save()
+	memDB.Close()
+
+	l := scanLLM{nomination: `[{"title": "One", "summary": "s", "rule": "gotchas", "fact_indices": [0, 1], "form": "raw"},
+		{"title": "Two", "summary": "s", "rule": "gotchas", "fact_indices": [0, 2], "form": "raw"}]`}
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	if len(pending) != 2 {
+		ib.Close()
+		t.Fatalf("want two nominations, got %d: %+v", len(pending), pending)
+	}
+	for _, it := range pending {
+		if err := ib.SetStatus(it.ID, StatusDiscarded, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ib.Close()
+
+	l = scanLLM{nomination: `[{"title": "Three", "summary": "s", "rule": "gotchas", "fact_indices": [0, 3], "form": "raw"}]`}
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ = Open(root)
+	pending, _ = ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || !slices.Equal(pending[0].SourceIDs, []string{ids[3]}) {
+		t.Fatalf("want the new moment nominated without the discarded request, got %+v", pending)
+	}
+}

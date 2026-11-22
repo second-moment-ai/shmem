@@ -105,10 +105,11 @@ A nominated span starts with the request that set the work going. The
 evaluator includes your message in the span and judges it against
 `never` like everything else. If its pick still begins at the agent's
 first step, the nearest earlier message from you in the same session
-is added, unless another nomination or share already holds it. For a
-rule that doesn't auto-share, that message is first checked on its own
-against `never`, and left out if it breaks one or can't be checked. An
-auto-share rule's share check reads the whole span, message included.
+is added, unless another nomination or share already holds it. That
+message is first checked on its own against `never`, and left out if
+it breaks one, can't be checked, or is too long for the check to read
+whole. One request starts at most one moment, so two pieces of work
+you asked for in one message stay separate nominations.
 
 Deduplication is built in: a span you discarded never re-nominates;
 overlapping nominations for the same target merge, and a merged
