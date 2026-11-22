@@ -89,3 +89,17 @@ func TestSyncIgnoreRules_ServerDownSaysUnreachable(t *testing.T) {
 	_, err := syncIgnoreRules(context.Background(), true)
 	wantUnreachable(t, ".shmemignore sync", err, url)
 }
+
+// --stranded queues this machine's never-pushed facts even with the
+// server down, since queuing needs no server, and the unreachable error
+// counts them among what stays queued.
+func TestPushStranded_ServerDownStillQueues(t *testing.T) {
+	url := deadServerURL(t)
+	configureRemote(t, url)
+	_ = seedLocal(t, 2)
+	err := runPushQueue("", 5*time.Second, strandedMode{on: true, yes: true})
+	wantUnreachable(t, "push --stranded", err, url)
+	if !strings.Contains(err.Error(), "2 memories still queued") {
+		t.Errorf("push --stranded: %q, want the 2 stranded facts queued", err)
+	}
+}

@@ -308,6 +308,10 @@ type firstSyncOutput struct {
 	print    func(string) // result lines; nil prints nothing
 }
 
+// loginCatchUp is login's catch-up pull; tests swap it to fail the
+// download after a sign-in that worked.
+var loginCatchUp = pullSinceCursor
+
 // syncAfterLogin uploads this machine's memory on a first sync with
 // the account, catches up from the account, and reports both as result
 // lines. It reports whether anything was uploaded.
@@ -384,7 +388,7 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 	if out.progress {
 		fmt.Print("\r\033[K" + loginflow.DownloadProgress(0, res.FirstSync))
 	}
-	imported, err := pullSinceCursor(res.Name, loginPullTimeout, out.verbose, func(f types.Fact) {
+	imported, err := loginCatchUp(res.Name, loginPullTimeout, out.verbose, func(f types.Fact) {
 		if m := f.Machine(); m != "" && m != me {
 			named++
 			if !seen[m] {
@@ -400,6 +404,11 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		fmt.Print("\r\033[K")
 	}
 	if err != nil {
+		// Record a first sync's history request anyway: it is what makes
+		// a later `shmem pull` fetch the memory older than the catch-up.
+		if res.FirstSync {
+			startHistoryDownload(res.Name)
+		}
 		warnf("warning: downloading from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
 		return uploaded
 	}

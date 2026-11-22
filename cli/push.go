@@ -145,16 +145,6 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 	// hooks use the cache to stamp owner_user at write time.
 	_, _ = synced.RefreshAccount(ctx)
 
-	// Without a connection the drain below sends nothing and reads as
-	// clean; say what happened instead.
-	if derr := synced.Unreachable(); derr != nil {
-		uerr := unreachableError(remoteURL(remoteName), derr)
-		if n, qerr := synced.Queued(); qerr == nil && n > 0 {
-			return fmt.Errorf("%w (%s still queued here)", uerr, loginflow.Count(n, "memory", "memories"))
-		}
-		return uerr
-	}
-
 	if stranded.on {
 		facts, uerr := synced.Unpushed(os.Getenv("SHMEM_CALLER_USER"))
 		if uerr != nil {
@@ -172,6 +162,17 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 		} else {
 			fmt.Println("No stranded facts: every fact this machine wrote has been queued.")
 		}
+	}
+
+	// Without a connection the drain below sends nothing and reads as
+	// clean; say what happened instead. Stranded facts are queued
+	// above first, since queuing needs no server.
+	if derr := synced.Unreachable(); derr != nil {
+		uerr := unreachableError(remoteURL(remoteName), derr)
+		if n, qerr := synced.Queued(); qerr == nil && n > 0 {
+			return fmt.Errorf("%w (%s still queued here)", uerr, loginflow.Count(n, "memory", "memories"))
+		}
+		return uerr
 	}
 
 	res, err := synced.FlushPending(ctx, opts...)
