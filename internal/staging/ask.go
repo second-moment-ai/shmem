@@ -1,6 +1,9 @@
 package staging
 
-import "github.com/second-moment-ai/shmem/internal/types"
+import (
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
 
 // The evaluator picks the facts that make a moment, and it usually
 // starts at the agent's first step, after the request that set the work
@@ -20,13 +23,44 @@ import "github.com/second-moment-ai/shmem/internal/types"
 // The request is a message the person typed. A note an agent wrote
 // with add_memory is stored as the user's too, but marked (capture), and
 // is passed over.
+//
+// The evaluator judged the moment's facts against the never-rules, but
+// not a request it left out, so a request is added only when allow says
+// it may ship (see requestAllowed). A moment aimed at several targets
+// takes the request only when every one of its nominations allows it,
+// so they stay alike.
 
 // startAtAsk extends each nomination in noms (resolved against facts,
 // the window in order) back to the user message that began it. claimed
 // holds fact ids other nominations or shares already account for.
 // Nominations of the same moment (the same span, aimed at different
-// targets) are extended alike.
-func startAtAsk(noms []Nomination, facts []types.Fact, claimed map[string]bool) []Nomination {
+// targets) are extended alike. allow, when not nil, decides whether a
+// request may join a nomination.
+func startAtAsk(noms []Nomination, facts []types.Fact, claimed map[string]bool, allow func(ask types.Fact, n Nomination) bool) []Nomination {
+	// The span each nomination had as the evaluator chose it, before any
+	// is extended: what groups a moment's nominations together.
+	spans := make([]string, len(noms))
+	for i, n := range noms {
+		spans[i] = spanHash(n.SourceIDs)
+	}
+	allowed := map[string]bool{} // span -> every nomination of it allows its request
+	mayAdd := func(span string, ask types.Fact) bool {
+		if allow == nil {
+			return true
+		}
+		ok, seen := allowed[span]
+		if !seen {
+			ok = true
+			for j, m := range noms {
+				if spans[j] == span && !allow(ask, m) {
+					ok = false
+					break
+				}
+			}
+			allowed[span] = ok
+		}
+		return ok
+	}
 	pos := make(map[string]int, len(facts))
 	for i, f := range facts {
 		pos[string(f.ID)] = i
@@ -59,12 +93,15 @@ func startAtAsk(noms []Nomination, facts []types.Fact, claimed map[string]bool) 
 			continue
 		}
 		id := string(facts[ask].ID)
-		span := spanHash(n.SourceIDs)
+		span := spans[i]
 		if claimed[id] || n.CrossProject || facts[ask].Project != n.Project {
 			continue
 		}
 		if by, ok := takenBy[id]; ok && by != span {
 			continue // part of, or already added to, another moment in this scan
+		}
+		if !mayAdd(span, facts[ask]) {
+			continue // the request holds what its rules keep back, or couldn't be checked
 		}
 		takenBy[id] = span
 		n.SourceIDs = append([]string{id}, n.SourceIDs...)
@@ -123,4 +160,27 @@ func claimedFacts(ib *DB, sharedSources map[string]map[string]string) map[string
 		}
 	}
 	return out
+}
+
+// requestAllowed is a scan's allow for startAtAsk. A nomination its rule
+// auto-shares goes through the share check, which reads the whole span,
+// request included, before anything ships, so it needs nothing more
+// here. Any other nomination is staged for review with no check, so the
+// request is read on its own against the never-rules first, and added
+// only when the check says it breaks none. A failed or unreadable check
+// keeps the request out: the moment then ships as the evaluator chose
+// it.
+func requestAllowed(l llm.LLM, cfg RulesConfig) func(types.Fact, Nomination) bool {
+	return func(ask types.Fact, n Nomination) bool {
+		mode, target := cfg.ModeFor(n.Rule, n.Project)
+		if mode == ModeShare && target != "" {
+			return true
+		}
+		never := expandedNever(cfg, target)
+		if len(never) == 0 {
+			return true
+		}
+		sig := CheckRaw(l, []types.Fact{ask}, n.Rule, target, cfg.aimedRulesFor(n.Project), never)
+		return sig.Judged && len(sig.Leaks) == 0
+	}
 }

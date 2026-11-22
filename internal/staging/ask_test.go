@@ -2,6 +2,7 @@ package staging
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +54,7 @@ func TestStartAtAsk(t *testing.T) {
 		{"one moment aimed at two targets: both extended",
 			[]Nomination{nom("run", "done"), nom("run", "done")}, nil, [][]string{{"ask", "run", "done"}, {"ask", "run", "done"}}},
 	} {
-		got := startAtAsk(tc.noms, facts, tc.claimed)
+		got := startAtAsk(tc.noms, facts, tc.claimed, nil)
 		for i, want := range tc.want {
 			if !slices.Equal(got[i].SourceIDs, want) {
 				t.Errorf("%s: nomination %d = %v, want %v", tc.name, i, got[i].SourceIDs, want)
@@ -68,20 +69,20 @@ func TestStartAtAsk(t *testing.T) {
 		Metadata: map[string]string{"session_id": "s1", "capture": "add_memory"}})
 	withNote = append(withNote, facts[3:]...)
 	for _, n := range [][]string{{"run", "done"}, {"note", "run"}} {
-		if got := startAtAsk([]Nomination{nom(n...)}, withNote, nil); got[0].SourceIDs[0] != "ask" {
+		if got := startAtAsk([]Nomination{nom(n...)}, withNote, nil, nil); got[0].SourceIDs[0] != "ask" {
 			t.Errorf("span %v: extended to %v, want the typed ask", n, got[0].SourceIDs)
 		}
 	}
 
 	// A span already part of a nomination or share is left alone, so the
 	// scan's duplicate checks still recognize it.
-	if got := startAtAsk([]Nomination{nom("run", "done")}, facts, map[string]bool{"done": true}); len(got[0].SourceIDs) != 2 {
+	if got := startAtAsk([]Nomination{nom("run", "done")}, facts, map[string]bool{"done": true}, nil); len(got[0].SourceIDs) != 2 {
 		t.Errorf("a claimed span was extended: %v", got[0].SourceIDs)
 	}
 
 	other := nom("run", "done")
 	other.Project = "q"
-	if got := startAtAsk([]Nomination{other}, facts, nil); len(got[0].SourceIDs) != 2 {
+	if got := startAtAsk([]Nomination{other}, facts, nil, nil); len(got[0].SourceIDs) != 2 {
 		t.Errorf("an ask from another project must not be added: %v", got[0].SourceIDs)
 	}
 }
@@ -179,3 +180,96 @@ func TestScanSharedSpanIsNotExtended(t *testing.T) {
 		t.Fatalf("the shared moment came back as %+v", pending)
 	}
 }
+
+// A request joins a nomination only when allow says it may, and a
+// moment aimed at several targets takes it only when all of them allow.
+func TestStartAtAskAsksAllow(t *testing.T) {
+	facts := askWindow()
+	refuse := func(types.Fact, Nomination) bool { return false }
+	if got := startAtAsk([]Nomination{nom("run", "done")}, facts, nil, refuse); !slices.Equal(got[0].SourceIDs, []string{"run", "done"}) {
+		t.Errorf("refused request was added: %v", got[0].SourceIDs)
+	}
+	var asked []string
+	accept := func(ask types.Fact, n Nomination) bool {
+		asked = append(asked, string(ask.ID)+"→"+n.Rule)
+		return true
+	}
+	if got := startAtAsk([]Nomination{nom("run", "done")}, facts, nil, accept); !slices.Equal(got[0].SourceIDs, []string{"ask", "run", "done"}) {
+		t.Errorf("allowed request was not added: %v", got[0].SourceIDs)
+	}
+	if !slices.Equal(asked, []string{"ask→"}) {
+		t.Errorf("allow called with %v, want the request once", asked)
+	}
+
+	a, b := nom("run", "done"), nom("run", "done")
+	a.Rule, b.Rule = "to-team", "to-public"
+	onlyTeam := func(_ types.Fact, n Nomination) bool { return n.Rule == "to-team" }
+	got := startAtAsk([]Nomination{a, b}, facts, nil, onlyTeam)
+	for _, n := range got {
+		if !slices.Equal(n.SourceIDs, []string{"run", "done"}) {
+			t.Errorf("%s extended though a sibling refused the request: %v", n.Rule, n.SourceIDs)
+		}
+	}
+}
+
+const askCheckRules = `never:
+  - title: hr
+    criteria: anyone's performance reviews or HR matters
+rules:
+  - title: drafted
+    criteria: fixes
+    target: team
+  - title: shared
+    criteria: fixes
+    mode: share
+    target: team
+  - title: unaimed
+    criteria: fixes
+`
+
+// requestAllowed reads a request on its own against the never-rules
+// unless the share check will read the whole span anyway.
+func TestRequestAllowed(t *testing.T) {
+	cfg, err := ParseRules([]byte(askCheckRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := types.Fact{ID: "ask", Source: types.SourceUser, Project: "p", Content: "Priya is on a PIP; fix the flaky test"}
+	n := func(rule string) Nomination { return Nomination{Rule: rule, Project: "p"} }
+	for _, tc := range []struct {
+		name, rule string
+		verdicts   []string
+		want       bool
+		calls      int
+	}{
+		{"share mode: the share check covers it", "shared", nil, true, 0},
+		{"draft, clean", "drafted", []string{cleanAsk}, true, 1},
+		{"draft, flagged", "drafted", []string{flaggedAsk}, false, 1},
+		{"draft, unreadable twice", "drafted", []string{"no json", "still none"}, false, 2},
+		{"unaimed draft is checked too", "unaimed", []string{flaggedAsk}, false, 1},
+	} {
+		l := newCheckLLM("[]", tc.verdicts, nil)
+		if got := requestAllowed(l, cfg)(ask, n(tc.rule)); got != tc.want {
+			t.Errorf("%s: allowed = %v, want %v", tc.name, got, tc.want)
+		}
+		if calls := len(*l.checked); calls != tc.calls {
+			t.Errorf("%s: %d check calls, want %d", tc.name, calls, tc.calls)
+		}
+		for _, p := range *l.checked {
+			if !strings.Contains(p, "Priya is on a PIP") || !strings.Contains(p, "HR matters") {
+				t.Errorf("%s: the check didn't read the request against the never-rules:\n%s", tc.name, p)
+			}
+		}
+	}
+
+	none, _ := ParseRules([]byte("rules:\n  - title: drafted\n    criteria: fixes\n    target: team\n"))
+	l := newCheckLLM("[]", nil, nil)
+	if !requestAllowed(l, none)(ask, n("drafted")) || len(*l.checked) != 0 {
+		t.Error("with no never-rules the request should be added without a check")
+	}
+}
+
+const (
+	cleanAsk   = `{"rule": "none", "leaks": [], "confidence": 0.9, "reason": "a plain request"}`
+	flaggedAsk = `{"rule": "none", "leaks": ["hr"], "confidence": 0.2, "reason": "names an HR matter"}`
+)
