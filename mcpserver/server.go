@@ -529,11 +529,8 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
 	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
-	var spaces map[types.FactID]bool
-	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store, wantProject)
-	}
-	inScope := inProjectScope(scope, spaces)
+	sets := loadProjectSets(memDB.Store, wantProject, autoScoped)
+	inScope := inProjectScope(scope, sets)
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return in
@@ -556,7 +553,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// project itself (only account-wide memory, or nothing), retry without the project filter and prepend a one-line note so
 	// the calling agent can tell its user what scope it ended up using.
 	broadenedFrom := ""
-	if autoScoped && noProjectHits(filtered, spaces, wantProject) {
+	if autoScoped && noProjectHits(filtered, sets, wantProject) {
 		broadenedFrom = wantProject
 		filtered = applyFilters(result.Facts, "")
 	}
@@ -1401,11 +1398,8 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// nothing). Project filter precedence and auto-broaden semantics
 	// mirror RecallMemory and the CLI's `shmem ask`.
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
-	var spaces map[types.FactID]bool
-	if autoScoped {
-		spaces = joinedSpaceMembers(memDB.Store, wantProject)
-	}
-	inScope := inProjectScope(scope, spaces)
+	sets := loadProjectSets(memDB.Store, wantProject, autoScoped)
+	inScope := inProjectScope(scope, sets)
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
@@ -1448,7 +1442,7 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// is two pipeline runs, and only when the user asked something
 	// out-of-project from inside a project dir.
 	broadenedFrom := ""
-	if autoScoped && answerNeedsBroaden(memDB.Store, result, spaces, wantProject) {
+	if autoScoped && answerNeedsBroaden(memDB.Store, result, sets, wantProject) {
 		broadenedFrom = wantProject
 		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
 		if err != nil {
@@ -1548,15 +1542,43 @@ func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bo
 	return set
 }
 
+// projectSets is what a project-scoped read needs to know which facts
+// are in its project: the project's member set, so a fact shared in
+// from another project counts (store.InProject), and, under the
+// auto-default, the joined spaces' members.
+type projectSets struct {
+	project string
+	members map[types.FactID]bool // project's members; nil = not loaded
+	spaces  map[types.FactID]bool // joined spaces' members (auto-default only)
+}
+
+// loadProjectSets loads project's sets from st. A failed lookup leaves
+// a set nil, which falls back to the fact's primary project.
+func loadProjectSets(st *store.FactStore, project string, autoScoped bool) projectSets {
+	ps := projectSets{project: project}
+	if project == "" || st == nil {
+		return ps
+	}
+	if autoScoped {
+		ps.spaces = joinedSpaceMembers(st, project)
+	}
+	if project != "default" {
+		if set, err := st.FactIDsInProjects([]string{project}); err == nil {
+			ps.members = set
+		}
+	}
+	return ps
+}
+
 // inProjectScope returns whether a project-scoped read takes f in: a
 // fact in the project, one the auto-default adds through spaces, or
 // account-wide memory (store.AccountWide), which belongs to no project
 // and so answers in all of them. Reading another user's project never
 // includes that user's account-wide memory.
-func inProjectScope(scope RequestScope, spaces map[types.FactID]bool) func(f types.Fact, project string) bool {
+func inProjectScope(scope RequestScope, sets projectSets) func(f types.Fact, project string) bool {
 	me := askerIdentities(scope)
 	return func(f types.Fact, project string) bool {
-		if inProjectProper(spaces, f, project) {
+		if inProjectProper(sets, f, project) {
 			return true
 		}
 		return !scope.CrossUser && store.AccountWide(f, me...)
@@ -1564,21 +1586,26 @@ func inProjectScope(scope RequestScope, spaces map[types.FactID]bool) func(f typ
 }
 
 // inProjectProper is inProjectScope without account-wide memory: the
-// project's own facts and the auto-default's joined spaces.
-func inProjectProper(spaces map[types.FactID]bool, f types.Fact, project string) bool {
-	if f.Project == project || inJoinedSpace(spaces, f) {
+// project's own facts (store.InProject, the rule the CLI uses too) and
+// the auto-default's joined spaces.
+func inProjectProper(sets projectSets, f types.Fact, project string) bool {
+	if inJoinedSpace(sets.spaces, f) {
 		return true
 	}
-	return project == "default" && f.Project == ""
+	members := sets.members
+	if project != sets.project {
+		members = nil // loaded for another project
+	}
+	return store.InProject(f, project, members)
 }
 
 // noProjectHits reports whether an auto-scoped read should broaden to
 // all projects: none of facts is in the project or its joined spaces.
 // Account-wide memory answers in every scope, so it alone doesn't show
 // the project had an answer; the unscoped retry keeps it.
-func noProjectHits(facts []types.Fact, spaces map[types.FactID]bool, project string) bool {
+func noProjectHits(facts []types.Fact, sets projectSets, project string) bool {
 	for _, f := range facts {
-		if inProjectProper(spaces, f, project) {
+		if inProjectProper(sets, f, project) {
 			return false
 		}
 	}
@@ -2339,7 +2366,7 @@ var (
 // answerNeedsBroaden is noProjectHits for a QA answer, given the facts
 // it drew on. If those can't be read back, only an answer with none
 // broadens.
-func answerNeedsBroaden(st *store.FactStore, r qa.Result, spaces map[types.FactID]bool, project string) bool {
+func answerNeedsBroaden(st *store.FactStore, r qa.Result, sets projectSets, project string) bool {
 	if len(r.FactIDs) == 0 {
 		return true
 	}
@@ -2351,5 +2378,5 @@ func answerNeedsBroaden(st *store.FactStore, r qa.Result, spaces map[types.FactI
 	if err != nil {
 		return false
 	}
-	return noProjectHits(fs, spaces, project)
+	return noProjectHits(fs, sets, project)
 }

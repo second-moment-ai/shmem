@@ -284,6 +284,23 @@ func (s *FactStore) ScopeSpaces(account string, aliases, skip []string) ([]strin
 	return append(spaces, own...), set, nil
 }
 
+// InProject reports whether f belongs to project. A fact can hold
+// memberships in several projects (one written in a repo's project and
+// shared into a team's holds both), and f.Project is only the oldest, so
+// members, the project's member set (FactIDsInProjects), decides when it
+// is loaded. nil members falls back to the primary project. "default"
+// holds the facts with no project. Every project-scoped read, the CLI's
+// and the MCP server's, goes through this one rule.
+func InProject(f types.Fact, project string, members map[types.FactID]bool) bool {
+	if project == "default" {
+		return f.Project == "" || f.Project == "default"
+	}
+	if members != nil {
+		return members[f.ID]
+	}
+	return f.Project == project
+}
+
 // FactIDsInProjects returns the set of fact ids holding a membership in
 // any of the given projects. Used by the shared/private scoping filters.
 func (s *FactStore) FactIDsInProjects(projects []string) (map[types.FactID]bool, error) {
