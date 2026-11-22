@@ -212,12 +212,14 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 		// and `share show` see it immediately (the sweep would add it
 		// on the next pull anyway; AddMembership is idempotent). The
 		// server keeps no such mirror: an account's root holds only its
-		// own projects' memberships.
+		// own projects' memberships, and the server records the event
+		// in it itself.
 		if p.Host == nil {
 			p.withLocalDB(func(memDB *db.MemoryDB) {
 				for _, id := range ids {
 					_, _ = memDB.Store.AddMembership(types.FactID(id), target, p.ActorUser, time.Time{})
 				}
+				p.recordForeignEvent(memDB, target, eventFact)
 			})
 		}
 	} else {
@@ -310,6 +312,7 @@ func (p Publisher) Unshare(factIDs []string, target string) (Result, error) {
 					_, _ = memDB.Store.DeleteIfOrphanReplica(types.FactID(id))
 				}
 			}
+			p.recordForeignEvent(memDB, target, eventFact)
 			memDB.Save()
 		})
 	} else {
@@ -715,6 +718,28 @@ func (p Publisher) shareRemote(target string, outgoing []types.Fact, eventFact t
 		return enrichUnknownTarget(ctx, conn, target, err)
 	}
 	return nil
+}
+
+// recordForeignEvent records a share or unshare into another account's
+// project in the local store, so this machine's share log shows it at
+// once. The event lives in that account's root; the server also records
+// it in the sharer's own root, and both copies reach this store later
+// (the sweep and the own-root pull) under the same id, so they dedup
+// against this one. It is placed under the full ref, as a sweep places
+// replicas, and is not queued: the server already holds it.
+// Best-effort, like the placement mirror beside it.
+func (p Publisher) recordForeignEvent(memDB *db.MemoryDB, target string, eventFact types.Fact) {
+	if existing, err := memDB.Store.Get(eventFact.ID); err != nil {
+		return
+	} else if existing == nil {
+		ev := p.stampEventOwner(eventFact)
+		ev.Project = ""
+		if _, err := memDB.InsertFact(ev); err != nil {
+			return
+		}
+	}
+	_, _ = memDB.Store.AddMembership(eventFact.ID, target, p.ActorUser, time.Time{})
+	memDB.Save()
 }
 
 // enrichUnknownTarget decorates a remote share rejection with the

@@ -1114,6 +1114,7 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 	}
 
 	var result string
+	var events []types.Fact // retraction events written
 	err := withWriteLockScoped(scope, func() error {
 		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
@@ -1183,7 +1184,7 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 				deleted++
 			}
 		}
-		retracted, perr := publishRetractions(memDB, scope, plan, done)
+		retracted, written, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
 		}
@@ -1195,6 +1196,7 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 			if err := memDB.Save(); err != nil {
 				return fmt.Errorf("facts deleted but failed to persist to disk: %w — deleted facts may reappear on restart", err)
 			}
+			events = written
 		}
 
 		if scope.CrossUser {
@@ -1211,6 +1213,12 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		result = fmt.Sprintf("Deleted %d of %d requested facts.", deleted, len(factIDs)) + retractionNotes(retracted)
 		return nil
 	})
+	// A cross-user retraction is the deleter's act too: record the
+	// events that persisted in their own root, once the owner's lock is
+	// released.
+	for _, ev := range events {
+		recordForSharer(l, scope, ev)
+	}
 	return result, err
 }
 

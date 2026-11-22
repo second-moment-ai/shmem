@@ -76,6 +76,9 @@ actor only — never content snippets**. The log renders titles by joining
 each event to the *live* fact; when the fact has been retracted, the log
 shows `(retracted)`. That closes the redaction hole: pulling a fact back
 leaves no residue of its content in the history the audience can see.
+When you share into, or unshare from, someone else's project, the event
+goes into their space and a copy into your own account, so the act
+shows in your `share log` too, named by the space's `owner/name`.
 Your **private ledger** (`shares.db`, in your account on the server and
 never replicated) keeps snippets, provenance, and your discard
 decisions.
