@@ -35,7 +35,7 @@ var ErrSignedOut = errors.New("signed out")
 type SignedOutError struct{ URL string }
 
 func (e *SignedOutError) Error() string {
-	return fmt.Sprintf("signed out of %s: run `shmem login` to sign in again", e.URL)
+	return fmt.Sprintf("signed out of %s: run `shmem login` to sign in again", login.HostOf(e.URL))
 }
 
 func (e *SignedOutError) Is(target error) bool { return target == ErrSignedOut }
