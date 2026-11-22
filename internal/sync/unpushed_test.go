@@ -1,8 +1,8 @@
 package sync
 
 import (
-	"database/sql"
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"

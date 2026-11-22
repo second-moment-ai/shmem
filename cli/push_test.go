@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"path/filepath"
-	"os"
-	"database/sql"
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	stdsync "sync"
 	"sync/atomic"
