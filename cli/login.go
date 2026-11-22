@@ -351,11 +351,11 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 				fmt.Print("\r\033[K")
 			}
 			switch {
-			case st.Stored > 0:
-				say(loginflow.UploadLine(st.Stored, first, last, false, now))
+			case st.StoredMemories > 0:
+				say(loginflow.UploadLine(st.StoredMemories, first, last, false, now))
 				uploaded = true
-			case st.Deduped > 0:
-				say(loginflow.AlreadyUploadedLine(st.Deduped))
+			case st.DedupedMemories > 0:
+				say(loginflow.AlreadyUploadedLine(st.DedupedMemories))
 			}
 			if err != nil {
 				warnf("warning: uploading this machine's memory didn't finish: %v\nRun `shmem push --all` to retry; it skips what's already there.\n", err)

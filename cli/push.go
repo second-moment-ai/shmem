@@ -300,6 +300,10 @@ type pushAllStats struct {
 	Deduped int // the server already had
 	Skipped int
 	Failed  int
+	// Of Stored and Deduped, the memories: share events ride along in
+	// a full upload but are bookkeeping, so reports count these.
+	StoredMemories  int
+	DedupedMemories int
 }
 
 func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (pushAllStats, error) {
@@ -349,14 +353,22 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		closer()
 	}
 	stamp := os.Getenv("SHMEM_CALLER_USER")
-	own := facts[:0]
+	// Memories first, then share events, so no batch mixes the two and
+	// the per-batch counts say how many memories were stored.
+	var own, events []types.Fact
 	for _, f := range facts {
-		if sync.FullUploadFact(f, account, stamp) {
+		if !sync.FullUploadFact(f, account, stamp) {
+			continue
+		}
+		if f.Metadata["kind"] == "share-event" {
+			events = append(events, f)
+		} else {
 			own = append(own, f)
 		}
 	}
-	notOwn := len(facts) - len(own)
-	facts = own
+	notOwn := len(facts) - len(own) - len(events)
+	memories := len(own)
+	facts = append(own, events...)
 	total := len(facts)
 
 	st.Total = total
@@ -420,21 +432,22 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			f.Metadata = m
 		}
 	}
-	batches := make([][]types.Fact, 0, (total+batchSize-1)/batchSize)
-	for i := 0; i < total; i += batchSize {
-		end := i + batchSize
-		if end > total {
-			end = total
+	type job struct {
+		idx      int
+		batch    []types.Fact
+		memories bool
+	}
+	var batches []job
+	for _, part := range [][2]int{{0, memories}, {memories, total}} {
+		for i := part[0]; i < part[1]; i += batchSize {
+			end := min(i+batchSize, part[1])
+			batches = append(batches, job{idx: len(batches), batch: facts[i:end], memories: part[0] == 0})
 		}
-		batches = append(batches, facts[i:end])
 	}
 
-	type job struct {
-		idx   int
-		batch []types.Fact
-	}
 	jobs := make(chan job, workers*2)
 	var stored, deduped, skipped, failedFacts, doneBatches atomic.Int64
+	var storedMem, dedupedMem atomic.Int64
 	var wg stdsync.WaitGroup
 	start := time.Now()
 
@@ -487,6 +500,10 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 				}
 				stored.Add(int64(res.Stored))
 				deduped.Add(int64(res.Deduped))
+				if j.memories {
+					storedMem.Add(int64(res.Stored))
+					dedupedMem.Add(int64(res.Deduped))
+				}
 				skipped.Add(int64(res.Skipped))
 				failedFacts.Add(int64(res.Failed))
 				doneBatches.Add(1)
@@ -494,8 +511,8 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		}(w)
 	}
 
-	for i, batch := range batches {
-		jobs <- job{idx: i, batch: batch}
+	for _, j := range batches {
+		jobs <- j
 	}
 	close(jobs)
 	wg.Wait()
@@ -508,6 +525,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 
 	st.Stored, st.Deduped = int(stored.Load()), int(deduped.Load())
 	st.Skipped, st.Failed = int(skipped.Load()), int(failedFacts.Load())
+	st.StoredMemories, st.DedupedMemories = int(storedMem.Load()), int(dedupedMem.Load())
 	if out.progress != nil {
 		out.progress(st.Stored+st.Deduped+st.Skipped+st.Failed, total)
 	}

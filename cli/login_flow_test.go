@@ -579,3 +579,33 @@ func TestLogin_HistoryRequestedWhenCatchUpFails(t *testing.T) {
 		t.Errorf("missing the retry advice:\n%s", errOut)
 	}
 }
+
+// The upload line counts memories only: the share events a full upload
+// also sends are bookkeeping, not memories.
+func TestLogin_UploadLineCountsMemoriesNotShareEvents(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 3)
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []string{"share", "unshare"} {
+		f := types.Fact{ID: types.NewFactID(), Content: "[share-event] " + ev, Source: types.SourceTool,
+			Timestamp: time.Now(), CallerUser: "dana@laptop",
+			Metadata: map[string]string{"kind": "share-event", "event": ev, "project": "notes", "fact_ids": "f1"}}
+		if _, err := memDB.InsertFact(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if !strings.Contains(out, "✓ uploaded 3 memories from this machine") {
+		t.Errorf("want 3 memories uploaded, share events not counted:\n%s", out)
+	}
+}
