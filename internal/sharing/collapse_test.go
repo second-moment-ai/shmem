@@ -169,3 +169,20 @@ func TestShareStandInBlocksItsSourceRaw(t *testing.T) {
 		t.Fatalf("sharing a second stand-in for the source: err = %v, want refused", err)
 	}
 }
+
+func TestStandInKeepsNarratedMark(t *testing.T) {
+	p, _ := newTestPublisher(t)
+	f := types.Fact{Content: "Dan said the deploy key lives in ~/.keys.", Source: types.SourceUser,
+		Metadata: map[string]string{types.MetaNarrated: "true", "session_id": "s1", "narration_title": "t"}}
+	s := p.standIn(f, "Dan said the deploy key lives in [redacted].", "share-filter")
+	if !types.IsNarrated(s) {
+		t.Fatalf("stand-in for a narrated line lost its mark: %v", s.Metadata)
+	}
+	if s.Metadata["narration_title"] != "" {
+		t.Fatalf("stand-in copied the narration title: %v", s.Metadata)
+	}
+	plain := p.standIn(types.Fact{Content: "x", Source: types.SourceUser}, "y", "share-filter")
+	if types.IsNarrated(plain) {
+		t.Fatal("stand-in for an ordinary fact is marked narrated")
+	}
+}

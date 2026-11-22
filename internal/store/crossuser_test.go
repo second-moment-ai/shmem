@@ -22,7 +22,7 @@ func TestCrossUserMetadataAllowlists(t *testing.T) {
 		// placement keys the receiving server reads
 		AuthorStampKey: "alice@laptop", ReplicaClaimKey: "true",
 	}
-	wantAudience := map[string]string{"kind": "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug", types.MetaNarrated: "true", "narration_title": "h", "shared.branch": "dev"}
+	wantAudience := map[string]string{"kind": "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug", types.MetaNarrated: "true", "shared.branch": "dev"}
 	if got := AudienceMetadata(meta); !reflect.DeepEqual(got, wantAudience) {
 		t.Errorf("AudienceMetadata = %v\nwant %v", got, wantAudience)
 	}

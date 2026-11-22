@@ -938,7 +938,9 @@ func (p Publisher) standIn(f types.Fact, content, by string) types.Fact {
 	if s.Timestamp.IsZero() {
 		s.Timestamp = time.Now()
 	}
-	for _, k := range []string{"session_id", "turn_idx"} {
+	// A narrated line stays marked as narrated through a rewrite, so a
+	// reader never takes shmem's paraphrase for the speaker's words.
+	for _, k := range []string{"session_id", "turn_idx", types.MetaNarrated} {
 		if v := f.Metadata[k]; v != "" {
 			s.Metadata[k] = v
 		}
