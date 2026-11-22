@@ -26,6 +26,8 @@ func TestOwnSpanUndecodableMetadata(t *testing.T) {
 		`not json`:                         true,  // malformed
 		`{"via":"team/proj","note":null}`:  false, // null decodes; the marker stands
 		`{"via":"team/proj"}`:              false, // a plain replica
+		`{"kind":"share-event"}`:           false, // a share event
+		`{"kind":"share-event","n":3}`:     true,  // undecodable: no kind either
 	}
 	want := 0
 	for meta, own := range raw {
@@ -40,8 +42,8 @@ func TestOwnSpanUndecodableMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get: %v", err)
 		}
-		if decoded := f.Metadata[ViaKey] != ""; decoded == own {
-			t.Fatalf("%s: scanFact via=%q, test expects own=%v", meta, f.Metadata[ViaKey], own)
+		if skipped := f.Metadata[ViaKey] != "" || f.Metadata["kind"] == "share-event"; skipped == own {
+			t.Fatalf("%s: scanFact metadata=%v, test expects own=%v", meta, f.Metadata, own)
 		}
 		if own {
 			want++

@@ -248,6 +248,27 @@ func remoteRefusedError(remoteName string, err error) error {
 	return &refusedError{server: where}
 }
 
+// unreachableError says plainly that the server at serverURL couldn't
+// be reached, as login does (login.UnreachableError), when err is the
+// network failing; any other error is returned unchanged.
+func unreachableError(serverURL string, err error) error {
+	if !login.IsUnreachable(err) {
+		return err
+	}
+	return &login.UnreachableError{Host: login.HostOf(serverURL), Err: err}
+}
+
+// remoteURL is the named remote's URL ("" for the default; "" when
+// there is none).
+func remoteURL(remoteName string) string {
+	s, err := remotes.Load()
+	if err != nil {
+		return ""
+	}
+	r, _ := s.Get(remoteName)
+	return r.URL
+}
+
 // refusedError is a 401 from the server, said plainly. It matches
 // remotedb.ErrUnauthorized.
 type refusedError struct{ server string }

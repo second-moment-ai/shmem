@@ -31,8 +31,8 @@ In the Claude app: add the connector
 The lines about access and the Claude app come from the server, so a self-hosted server shows its own (or none). Check where you stand any time with `shmem status`:
 
 ```
-Account:  you@example.com on shmem.secondmoment.ai
-          synced 2 min ago · 2 machines
+Account: you@example.com on shmem.secondmoment.ai
+         synced 2 min ago
 ```
 
 Running `shmem login` again while signed in just says so; `shmem login --switch-account` signs in as someone else.

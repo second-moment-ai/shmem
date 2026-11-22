@@ -130,3 +130,14 @@ func TestPrintShareStatusUnreadableSkips(t *testing.T) {
 		t.Errorf("status should say scans stopped at the cap:\n%s", buf.String())
 	}
 }
+
+// The scan's narrated label counts the facts it ships, as share show does.
+func TestScanResultCountsNarratedFacts(t *testing.T) {
+	out := captureStdout(t, func() {
+		printScanResult(staging.ScanResult{Evaluated: 3, Nominations: []staging.NomInfo{
+			{ID: "n-1", Title: "t", Rule: "r", Facts: 3, Ships: 4, Distilled: true}}})
+	})
+	if !strings.Contains(out, "narrated from 3 fact(s) as 4 facts") {
+		t.Fatalf("label should count both: %q", out)
+	}
+}

@@ -106,7 +106,7 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 		prompt += "\nYour previous answer could not be read. Respond with ONLY the JSON object, no prose or code fences.\n"
 	}
 	causes := unreadableCauses(why)
-	log.Printf("shmem: share check for %q held a nomination: answer unreadable twice: %s", target, causes)
+	log.Printf("shmem: share check for %q held a nomination: answer did not parse (%s)", target, causes)
 	return Signals{Reason: "share check answer did not parse (" + causes + ")"}
 }
 

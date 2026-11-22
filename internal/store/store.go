@@ -2289,19 +2289,29 @@ func (s *FactStore) DistinctCallers(project string) ([]string, error) {
 	return callers, rows.Err()
 }
 
-// replicaCond matches facts that arrived from somewhere else, and its
-// negation matches locally-authored ones. The unified DB holds both:
-// a shared-space sweep or a pull inserts other people's facts here,
-// carrying their real owner_user and a ViaKey marker. Ownership
-// backfills must never touch those, so the marker — local trust state
-// that never travels — is the filter.
+// localCond matches locally-authored facts, and replicaCond everything
+// else. The unified DB holds both: a shared-space sweep or a pull
+// inserts other people's facts here, carrying their real owner_user and
+// a ViaKey marker. Ownership backfills must never touch those, so the
+// marker — local trust state that never travels — is the filter.
+//
+// Metadata that isn't JSON can't show whether the marker is there, so
+// such a fact is neither local nor a replica for certain: backfills
+// leave it alone, and OwnerCounts reports it apart (malformedCond,
+// MalformedOwners), never as another account's. CASE evaluates in
+// order, keeping the JSON functions off malformed text, which would
+// otherwise fail the whole statement.
 const (
-	replicaCond = `json_extract(metadata, '$.` + ViaKey + `') IS NOT NULL`
-	localCond   = `json_extract(metadata, '$.` + ViaKey + `') IS NULL`
+	localCond = `CASE WHEN metadata IS NULL OR metadata = '' THEN 1
+		WHEN NOT json_valid(metadata) THEN 0
+		ELSE json_extract(metadata, '$.` + ViaKey + `') IS NULL END`
+	replicaCond   = `NOT (` + localCond + `)`
+	malformedCond = `(metadata IS NOT NULL AND metadata != '' AND NOT json_valid(metadata))`
 )
 
 // OwnerCounts tallies facts by owner_user across the whole store,
-// separating locally-authored facts from replicas. owner_user is the
+// separating locally-authored facts from replicas. Facts with malformed
+// metadata are in neither (see MalformedOwners). owner_user is the
 // CANONICAL account identity (see types.Fact) — the field authorization
 // is checked against — as distinct from caller_user, which records who
 // wrote the fact and is routinely device-qualified. Facts with an empty
@@ -2315,7 +2325,7 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 
 	local = make(map[string]int)
 	replica = make(map[string]int)
-	rows, err := s.db.Query(`SELECT owner_user, ` + replicaCond + `, COUNT(*) FROM facts GROUP BY owner_user, ` + replicaCond)
+	rows, err := s.db.Query(`SELECT owner_user, ` + replicaCond + `, COUNT(*) FROM facts WHERE NOT ` + malformedCond + ` GROUP BY owner_user, ` + replicaCond)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2337,25 +2347,51 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 	return local, replica, rows.Err()
 }
 
-// OwnSpan counts the facts this root's own user wrote, and the span of
-// their timestamps, reading only the columns that decide it, never fact
-// content. It is sync.OwnFact in SQL: no via marker, and owned by
-// account, by the author stamp, or by no one.
+// MalformedOwners counts, by owner_user, the facts whose metadata isn't
+// JSON. OwnerCounts leaves them out: whether one is this machine's own
+// or a replica can't be read, so a backfill never renames it, and it
+// is reported as neither.
+func (s *FactStore) MalformedOwners() (map[string]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]int)
+	rows, err := s.db.Query(`SELECT owner_user, COUNT(*) FROM facts WHERE ` + malformedCond + ` GROUP BY owner_user`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner string
+		var n int
+		if err := rows.Scan(&owner, &n); err != nil {
+			return nil, err
+		}
+		out[owner] = n
+	}
+	return out, rows.Err()
+}
+
+// OwnSpan counts this machine's own memories, and the span of their
+// timestamps, reading only the columns that decide it, never fact
+// content. It is sync.UploadableFact in SQL: no via marker, not a share
+// event, and owned by account, by the author stamp, or by no one.
 func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	// A via marker counts only where scanFact would read it: metadata
-	// that is valid JSON, an object, and holds nothing but strings (or
-	// nulls). Anything else fails to decode into map[string]string, so
-	// scanFact drops the whole of it and OwnFact sees no marker. CASE
-	// evaluates in order, keeping the JSON functions off malformed text.
+	// A via marker or share-event kind counts only where scanFact would
+	// read it: metadata that is valid JSON, an object, and holds nothing
+	// but strings (or nulls). Anything else fails to decode into
+	// map[string]string, so scanFact drops the whole of it and
+	// UploadableFact sees neither. CASE evaluates in order, keeping the
+	// JSON functions off malformed text.
 	rows, err := s.db.Query(`SELECT timestamp FROM facts
 		WHERE CASE
 			WHEN NOT json_valid(metadata) THEN 0
 			WHEN json_type(metadata) != 'object' THEN 0
 			WHEN EXISTS (SELECT 1 FROM json_each(facts.metadata) WHERE type NOT IN ('text', 'null')) THEN 0
 			WHEN json_type(metadata, '$.`+ViaKey+`') = 'text' AND json_extract(metadata, '$.`+ViaKey+`') != '' THEN 1
+			WHEN json_type(metadata, '$.kind') = 'text' AND json_extract(metadata, '$.kind') = 'share-event' THEN 1
 			ELSE 0 END = 0
 		AND owner_user IN ('', ?, ?)`, account, stamp)
 	if err != nil {
@@ -2394,23 +2430,30 @@ func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time
 // would make their content read as locally owned — mixing it into
 // --mine and destroying the very distinction owner_user exists to draw.
 //
+// A fact whose metadata isn't JSON can't be told apart from a replica,
+// so it is left as it is and counted in skipped, rather than failing
+// the rename for every other fact.
+//
 // from="" matches facts with no owner recorded at all.
-func (s *FactStore) RenameOwner(from, to string) (int, error) {
+func (s *FactStore) RenameOwner(from, to string) (renamed, skipped int, err error) {
 	if to == "" {
-		return 0, fmt.Errorf("rename owner: target identity must not be empty")
+		return 0, 0, fmt.Errorf("rename owner: target identity must not be empty")
 	}
 	if from == to {
-		return 0, nil
+		return 0, 0, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	result, err := s.db.Exec(`UPDATE facts SET owner_user = ? WHERE owner_user = ? AND `+localCond, to, from)
 	if err != nil {
-		return 0, fmt.Errorf("rename owner: %w", err)
+		return 0, 0, fmt.Errorf("rename owner: %w", err)
 	}
 	rows, _ := result.RowsAffected()
-	return int(rows), nil
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE owner_user = ? AND `+malformedCond, from).Scan(&skipped); err != nil {
+		return int(rows), 0, fmt.Errorf("rename owner: count skipped: %w", err)
+	}
+	return int(rows), skipped, nil
 }
 
 // FactsByDay returns daily fact counts for the last N days, leaving out
@@ -2801,6 +2844,11 @@ func parseTimestamp(s string) (time.Time, error) {
 		return t, nil
 	}
 	if t, err := time.Parse("2006-01-02T15:04:05", s); err == nil {
+		return t, nil
+	}
+	// SQLite's datetime() format: space separator, no zone. SQLite reads
+	// it as UTC (so fact_times does), and time.Parse does the same.
+	if t, err := time.Parse("2006-01-02 15:04:05.999999999", s); err == nil {
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("unsupported timestamp format: %s", s)

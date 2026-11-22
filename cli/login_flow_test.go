@@ -85,7 +85,7 @@ func TestLogin_FirstLoginOutput(t *testing.T) {
 
 	// whoami is clean afterwards: the memories written before sign-in
 	// are the account's (shmem#179).
-	counts, _, err := ownerCounts()
+	counts, _, _, err := ownerCounts()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestLogin_SwitchAccountUploadsMemory(t *testing.T) {
 	if !strings.Contains(out, "✓ signed in as erin@example.com") || !strings.Contains(out, "✓ uploaded 3 memories from this machine") {
 		t.Errorf("output:\n%s", out)
 	}
-	counts, _, err := ownerCounts()
+	counts, _, _, err := ownerCounts()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,14 +406,14 @@ func TestLogin_ClaimsUnownedMemories(t *testing.T) {
 		}
 	}
 	memDB.Close()
-	if counts, _, _ := ownerCounts(); counts[""] != 3 {
+	if counts, _, _, _ := ownerCounts(); counts[""] != 3 {
 		t.Fatalf("seeded owners = %v, want 3 unowned", counts)
 	}
 	approveWhenAsked(t, iss, "dana@example.com")
 	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
 		t.Fatal(err)
 	}
-	counts, _, err := ownerCounts()
+	counts, _, _, err := ownerCounts()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,5 +545,37 @@ func TestLogin_UploadsWhatWasSavedWhileSignedOut(t *testing.T) {
 	}
 	if n := queueLen(t); n != 0 {
 		t.Errorf("%d still queued after sign-in", n)
+	}
+}
+
+// A first sync whose catch-up download fails still records the request
+// for the older history, so the `shmem pull` the warning suggests
+// fetches it too.
+func TestLogin_HistoryRequestedWhenCatchUpFails(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	started := 0
+	origStart, origPull := startHistoryDownload, loginCatchUp
+	startHistoryDownload = func(string) bool { started++; return true }
+	loginCatchUp = func(string, time.Duration, bool, func(types.Fact)) (int, error) {
+		return 0, errors.New("can't reach the server")
+	}
+	t.Cleanup(func() { startHistoryDownload, loginCatchUp = origStart, origPull })
+
+	seedMachine(t, "dana@laptop", 2)
+	approveWhenAsked(t, iss, "dana@example.com")
+	var out string
+	errOut := captureStderr(t, func() {
+		out = captureStdout(t, func() {
+			if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	if started != 1 {
+		t.Errorf("older history requested %d times after a failed catch-up, want 1\nstdout:\n%s\nstderr:\n%s", started, out, errOut)
+	}
+	if !strings.Contains(errOut, "Re-run `shmem pull` to retry") {
+		t.Errorf("missing the retry advice:\n%s", errOut)
 	}
 }

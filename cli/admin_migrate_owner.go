@@ -81,6 +81,10 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	if err != nil {
 		return fmt.Errorf("read owners: %w", err)
 	}
+	malformed, err := s.MalformedOwners()
+	if err != nil {
+		return fmt.Errorf("read owners: %w", err)
+	}
 
 	// Decide the source set: an explicit --from, or — by default — ONLY
 	// the current author stamp. "Every owner that isn't the target" was
@@ -91,6 +95,9 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	var sources, skipped []string
 	if from != "" {
 		if _, ok := counts[from]; !ok {
+			if n := malformed[from]; n > 0 {
+				return fmt.Errorf("%q owns only facts with unreadable metadata here (%d), which can't be renamed", from, n)
+			}
 			if n := replicas[from]; n > 0 {
 				return fmt.Errorf("%q owns only replicated facts here (%d) — those belong to another account and are never rewritten", from, n)
 			}
@@ -139,15 +146,19 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 		return fmt.Errorf("database is open read-only; cannot rewrite owner_user")
 	}
 
-	changed := 0
+	changed, skippedRows := 0, 0
 	for _, owner := range sources {
-		n, err := s.RenameOwner(owner, to)
+		n, k, err := s.RenameOwner(owner, to)
 		if err != nil {
 			return fmt.Errorf("rewrite owner %q: %w", owner, err)
 		}
 		changed += n
+		skippedRows += k
 	}
 	fmt.Printf("\nRewrote owner_user on %d fact(s) → %q.\n", changed, to)
+	if skippedRows > 0 {
+		fmt.Printf("Left %d fact(s) whose metadata isn't valid JSON unchanged.\n", skippedRows)
+	}
 	fmt.Println("Run `shmem whoami` to confirm, then retry your share.")
 	return nil
 }

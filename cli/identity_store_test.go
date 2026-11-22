@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -111,5 +115,42 @@ func TestStampDrift(t *testing.T) {
 	s.Close()
 	if got := stampDrift("alice@laptop"); got != 1 {
 		t.Errorf("drifted store: stampDrift = %d, want 1", got)
+	}
+}
+
+// A stamp whose only facts have unreadable metadata isn't another
+// account's: migrate-owner-identity says why it can't rename them, and
+// whoami counts them as drift rather than reporting a finished backfill.
+func TestMalformedMetadataIsNotAReplica(t *testing.T) {
+	root := withShmemRoot(t)
+	seeded, err := store.Open(filepath.Join(root, "db", "facts"))
+	if err != nil {
+		t.Fatalf("seed store: %v", err)
+	}
+	id := types.NewFactID()
+	if err := seeded.Add(types.Fact{ID: id, Content: "note", Source: types.SourceUser, Timestamp: time.Now(),
+		OwnerUser: "alice@laptop", Metadata: map[string]string{"k": "v"}}); err != nil {
+		t.Fatalf("seed fact: %v", err)
+	}
+	seeded.Close()
+	raw, err := sql.Open("sqlite", filepath.Join(root, "db", "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE facts SET metadata = 'not json' WHERE id = ?`, string(id)); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	local, replicas, malformed, err := ownerCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local["alice@laptop"] != 0 || replicas["alice@laptop"] != 0 || malformed["alice@laptop"] != 1 {
+		t.Errorf("local=%v replicas=%v malformed=%v; want the row counted apart", local, replicas, malformed)
+	}
+	err = runMigrateOwnerIdentity(&cobra.Command{}, "alice@laptop", "alice@example.com", false)
+	if err == nil || !strings.Contains(err.Error(), "unreadable metadata") || strings.Contains(err.Error(), "another account") {
+		t.Errorf("migrate-owner-identity --from the stamp: %v", err)
 	}
 }

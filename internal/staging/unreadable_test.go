@@ -1,7 +1,10 @@
 package staging
 
 import (
+	"bytes"
 	"errors"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -184,5 +187,17 @@ func TestScanStopsSkippingAfterUnreadableRun(t *testing.T) {
 	}
 	if ScansStopped(root) {
 		t.Fatal("ScansStopped is still true after recovery")
+	}
+}
+
+// The log line for a held check says "twice" at most once.
+func TestUnreadableCheckLogSaysTwiceOnce(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	var calls int
+	CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
+	if n := strings.Count(buf.String(), "twice"); n != 1 {
+		t.Fatalf("the log line should say twice once, said it %d times: %q", n, buf.String())
 	}
 }

@@ -83,7 +83,7 @@ func newGroupCreateCmd() *cobra.Command {
 
 func newGroupDeleteCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "delete <owner/name>",
+		Use:   "delete <[owner/]name>",
 		Short: "Delete a group you own",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -103,7 +103,7 @@ func newGroupDeleteCmd() *cobra.Command {
 			if err := permissions.DeleteGroup(root, user, args[0]); err != nil {
 				return err
 			}
-			fmt.Printf("Deleted group %s\n", args[0])
+			fmt.Printf("Deleted group %s\n", permissions.OwnGroup(user, args[0]))
 			return nil
 		},
 	}
@@ -111,7 +111,7 @@ func newGroupDeleteCmd() *cobra.Command {
 
 func newGroupInviteCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "invite <owner/name> <user>",
+		Use:   "invite <[owner/]name> <user>",
 		Short: "Invite a user to a group you own",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -134,7 +134,7 @@ func newGroupInviteCmd() *cobra.Command {
 			if err := permissions.InviteToGroup(root, user, args[0], args[1]); err != nil {
 				return err
 			}
-			fmt.Printf("Invited %s to %s\n", args[1], args[0])
+			fmt.Printf("Invited %s to %s\n", args[1], permissions.OwnGroup(user, args[0]))
 			return nil
 		},
 	}
@@ -219,7 +219,7 @@ func newGroupListCmd() *cobra.Command {
 
 func newGroupMembersCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "members <owner/name>",
+		Use:   "members <[owner/]name>",
 		Short: "Show members of a group",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -240,7 +240,7 @@ func newGroupMembersCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Group: %s\n", args[0])
+			fmt.Printf("Group: %s\n", permissions.OwnGroup(user, args[0]))
 			fmt.Println("Members:")
 			for _, m := range members {
 				fmt.Printf("  %s\n", m)

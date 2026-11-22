@@ -16,6 +16,8 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -160,6 +162,17 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 		} else {
 			fmt.Println("No stranded facts: every fact this machine wrote has been queued.")
 		}
+	}
+
+	// Without a connection the drain below sends nothing and reads as
+	// clean; say what happened instead. Stranded facts are queued
+	// above first, since queuing needs no server.
+	if derr := synced.Unreachable(); derr != nil {
+		uerr := unreachableError(remoteURL(remoteName), derr)
+		if n, qerr := synced.Queued(); qerr == nil && n > 0 {
+			return fmt.Errorf("%w (%s still queued here)", uerr, loginflow.Count(n, "memory", "memories"))
+		}
+		return uerr
 	}
 
 	res, err := synced.FlushPending(ctx, opts...)
@@ -323,7 +336,8 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		return st, fmt.Errorf("read local facts: %w", err)
 	}
 	// Only facts this root wrote: a replica uploaded here would be
-	// filed under the pusher's account. Refresh the account first, as
+	// filed under the pusher's account. Share events are left out too,
+	// as the push queue leaves them out. Refresh the account first, as
 	// the queue drain does, so ownership is judged against it.
 	account := sync.CachedAccount(remoteName)
 	if synced, closer := openHostedSyncFor(memDB, remoteName); synced != nil {
@@ -337,7 +351,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	own := facts[:0]
 	for _, f := range facts {
-		if sync.OwnFact(f, account, stamp) {
+		if sync.FullUploadFact(f, account, stamp) {
 			own = append(own, f)
 		}
 	}
@@ -349,7 +363,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 
 	printf("Local facts: %d", total)
 	if notOwn > 0 {
-		printf(" (%d replicas and other users' facts left out)", notOwn)
+		printf(" (%d replicas, share events and other users' facts left out)", notOwn)
 	}
 	printf("\n")
 	printf("Remote:      %s\n", remoteLabel(r))
@@ -374,6 +388,9 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			}
 			if sync.IsRefusal(cerr) {
 				return st, remoteRefusedError(remoteName, cerr)
+			}
+			if login.IsUnreachable(cerr) {
+				return st, unreachableError(r.URL, cerr)
 			}
 			return st, fmt.Errorf("connect to remote (worker %d): %w", i, cerr)
 		}

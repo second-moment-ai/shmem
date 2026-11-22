@@ -48,8 +48,14 @@ func TestFactTimes_MatchesGoMilliseconds(t *testing.T) {
 	for id, ts := range stamps {
 		addFactAt(t, s, id, "note", ts)
 	}
-	// Naive timestamps (no zone), as older Python writers stored them.
-	for id, raw := range map[string]string{"naive-frac": "2026-03-01T12:00:05.25", "naive-whole": "2026-03-01T12:00:05"} {
+	// Naive timestamps (no zone), as older Python writers and SQLite's
+	// datetime() stored them.
+	for id, raw := range map[string]string{
+		"naive-frac":      "2026-03-01T12:00:05.25",
+		"naive-whole":     "2026-03-01T12:00:05",
+		"sqlite-datetime": "2026-03-01 12:00:05",
+		"sqlite-frac":     "2026-03-01 12:00:05.25",
+	} {
 		if _, err := s.db.Exec(`INSERT INTO facts (id, content, source, timestamp) VALUES (?, 'note', 'llm', ?)`, id, raw); err != nil {
 			t.Fatal(err)
 		}

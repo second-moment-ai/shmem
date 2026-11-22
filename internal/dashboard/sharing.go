@@ -126,10 +126,10 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 		// The frontend passes no space: the user's default target.
 		space = st.DefaultTarget
 	}
-	held := 0
+	held, placed := 0, 0
 	for _, sp := range st.Spaces {
 		if sp.Target == space {
-			held = sp.Shared
+			held, placed = sp.Shared, sp.SharedFacts
 		}
 	}
 	log, err := shareLog(r, space, false)
@@ -152,7 +152,9 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 			Event: e.Event, FactID: e.FactID, Count: e.Count, Title: e.Snippet,
 		})
 	}
-	writeJSON(w, map[string]any{"space": space, "memories": held, "events": events})
+	// memories counts standing shares (a span once), facts what they
+	// placed: the log's Placed column.
+	writeJSON(w, map[string]any{"space": space, "memories": held, "facts": placed, "events": events})
 }
 
 func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {

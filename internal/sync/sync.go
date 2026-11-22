@@ -43,6 +43,8 @@ type SyncedMemoryDB struct {
 	// as opposed to being unreachable. Pulls and pushes report it instead of
 	// treating the remote as offline.
 	refused error
+	// dialErr is why dialing Remote failed otherwise (see Unreachable).
+	dialErr error
 
 	// account is the cached account identity for this remote (from a
 	// previous whoami/push/pull; "" when never learned). Used to stamp
@@ -105,12 +107,17 @@ func New(cfg Config) (*SyncedMemoryDB, error) {
 	if pullT == 0 {
 		pullT = 2 * time.Second
 	}
-	var refused error
-	if cfg.Remote == nil && IsRefusal(cfg.DialErr) {
-		refused = cfg.DialErr
+	var refused, dialErr error
+	if cfg.Remote == nil {
+		if IsRefusal(cfg.DialErr) {
+			refused = cfg.DialErr
+		} else {
+			dialErr = cfg.DialErr
+		}
 	}
 	return &SyncedMemoryDB{
 		refused:     refused,
+		dialErr:     dialErr,
 		local:       cfg.Local,
 		remote:      cfg.Remote,
 		queue:       cfg.Queue,
@@ -125,6 +132,26 @@ func New(cfg Config) (*SyncedMemoryDB, error) {
 // (see IsRefusal), or nil when the remote accepted them or was never
 // reached.
 func (s *SyncedMemoryDB) Refused() error { return s.refused }
+
+// Unreachable returns why there is no connection to the remote, when
+// dialing it failed for a reason other than a refusal (see Refused),
+// such as the server not answering; nil when connected. Pulls and
+// pushes skip as if offline then, leaving writes queued.
+func (s *SyncedMemoryDB) Unreachable() error {
+	if s.remote != nil || s.refused != nil {
+		return nil
+	}
+	if s.dialErr == nil {
+		return errors.New("sync: no connection to the remote")
+	}
+	return s.dialErr
+}
+
+// Queued is how many writes wait in the push queue.
+func (s *SyncedMemoryDB) Queued() (int, error) {
+	st, err := s.queue.Stats()
+	return st.Pending, err
+}
 
 // IsRefusal reports whether err means the remote will not accept this
 // machine until it signs in again: the server answered 401

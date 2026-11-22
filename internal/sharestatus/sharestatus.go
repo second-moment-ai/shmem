@@ -54,12 +54,14 @@ type Space struct {
 	// the global ones plus the space's own.
 	Never []string `json:"never,omitempty"`
 	// Shared counts share acts still standing (a span counts once);
-	// Retracted counts the ones later unshared. Recent is the standing
-	// shares inside the window; First is the oldest standing share.
-	Shared    int       `json:"shared"`
-	Retracted int       `json:"retracted"`
-	Recent    int       `json:"recent"`
-	First     time.Time `json:"first_share,omitempty"`
+	// SharedFacts counts the facts they placed. Retracted counts the
+	// ones later unshared. Recent is the standing shares inside the
+	// window; First is the oldest standing share.
+	Shared      int       `json:"shared"`
+	SharedFacts int       `json:"shared_facts"`
+	Retracted   int       `json:"retracted"`
+	Recent      int       `json:"recent"`
+	First       time.Time `json:"first_share,omitempty"`
 }
 
 // Person is someone who can read a space or has shared into it.
@@ -322,6 +324,7 @@ func tally(s *Space, events []sharing.LogEntry, readers []string, isYou map[stri
 			continue
 		}
 		s.Shared++
+		s.SharedFacts += max(len(e.FactIDs), 1)
 		if !e.When.Before(recentFrom) {
 			s.Recent++
 		}

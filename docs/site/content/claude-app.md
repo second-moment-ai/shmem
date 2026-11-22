@@ -47,9 +47,9 @@ Claude Code can see claude.ai connectors too, so a computer with both local shme
 - **Signed in here: the connector is turned off in Claude Code.** When this machine is signed in with `shmem login`, shmem adds a permissions deny rule for the connector's tools (`mcp__claude_ai_shmem__*`, or the name your connector has) to `~/.claude/settings.json`. Claude Code then hides those tools, and every other connector keeps working. Local shmem already syncs with the account, so nothing is lost. `shmem login` and `shmem install` add the rule for a connector they find, the capture hook checks for a newly added connector at most once a day, and `shmem logout` removes the rule. `shmem status` shows it:
 
   ```
-  Account:  you@example.com on shmem.secondmoment.ai
-            synced 2 min ago · 2 machines · Claude app
-            claude.ai shmem connector off here (this machine covers it)
+  Account: you@example.com on shmem.secondmoment.ai
+           synced 2 min ago
+           claude.ai shmem connector off here (this machine covers it)
   ```
 
 - **Not signed in here: the connector stays on, and shmem asks you to sign in.** The connector is then the only way this machine's agents reach your account, and memory saved on this machine isn't reaching it. `shmem install` offers to sign in right away, `shmem status` reads `Account: not signed in · you have an account (Claude app)`, and commands and agent answers end with a one-line reminder until you run `shmem login`. Signing in is usually one click, since your browser already holds the session from connecting the app. Nothing saved before then is lost: it uploads at that first sign-in.
