@@ -300,6 +300,23 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue
 		}
 		if merged != nil {
+			// A merge mints the union again; a redacted draft that ships
+			// the person's request gets the same check a fresh one does.
+			for i := range pending {
+				if pending[i].ID != merged.ID {
+					continue
+				}
+				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && (mode != ModeShare || target == "") {
+					var held string
+					pending[i], held, _ = recheck(ib, pub, l, dbPath, cfg, pending[i], nom, checkTarget)
+					merged.Distilled, merged.Ships = pending[i].Narrated(), len(pending[i].Shipping())
+					if held != "" {
+						ib.SetNote(pending[i].ID, draftHeld(held))
+						res.Blocked = append(res.Blocked, pending[i].ID)
+					}
+				}
+				break
+			}
 			res.Updated = append(res.Updated, *merged)
 			continue
 		}
@@ -393,32 +410,35 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		it.Status = StatusStaged
 		pending = append(pending, it)
 
-		if mode == ModeShare && target != "" {
-			// The share check: what ships is read against the target's
-			// never-rules first. A flagged draft gets one redraft; one
-			// still flagged is held for review with the reason.
-			checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
-			if checked.Narrated() && !it.Narrated() {
+		// runCheck is the share check against checkTarget's never-rules
+		// (see recheck); it points it, and its pending entry, at a redraft.
+		runCheck := func(checkTarget string) (held string) {
+			var redrafted bool
+			it, held, redrafted = recheck(ib, pub, l, dbPath, cfg, it, nom, checkTarget)
+			pending[len(pending)-1] = it
+			if redrafted {
 				why = narratedByCheck
 			}
-			if !slices.Equal(checked.Shipping(), it.Shipping()) {
-				// Point the item at the redraft before dropping the
-				// rejected draft; if that fails, drop the redraft and
-				// keep what the item points at.
-				if err := ib.UpdateSpanDistilled(checked); err == nil {
-					it = checked
-					pending[len(pending)-1] = it
-					if len(rejected) > 0 {
-						_, _ = pub.Delete(rejected)
-					}
-				} else {
-					if made := without(standIns(checked), it.Shipping()); len(made) > 0 {
-						_, _ = pub.Delete(made)
-					}
-					held = "auto-share held: " + err.Error()
+			return held
+		}
+
+		if mode != ModeShare || target == "" {
+			// A draft isn't checked: the person reviews it. A redacted one
+			// that ships the person's own request is, though. Nothing read
+			// that request against the never-rules but the evaluator, and
+			// a redaction that misses what it was told to hide (a name
+			// replaced in a sentence it was told to cut) would show it in
+			// the draft and ship it on approval.
+			if checkTarget, ok := draftNeedsCheck(cfg, it, target, facts); ok {
+				if held := runCheck(checkTarget); held != "" {
+					ib.SetNote(it.ID, draftHeld(held))
+					res.Blocked = append(res.Blocked, it.ID)
 				}
 			}
-			if held != "" {
+		}
+
+		if mode == ModeShare && target != "" {
+			if held := runCheck(target); held != "" {
 				ib.SetNote(it.ID, held)
 				res.Blocked = append(res.Blocked, it.ID)
 				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
@@ -958,12 +978,19 @@ func evaluatorNever(cfg RulesConfig, rules []Rule) []Rule {
 	out := append([]Rule{}, cfg.Never...)
 	seen := map[string]bool{}
 	for _, r := range rules {
-		if r.Target == "" || seen[r.Target] {
+		// A rule with no target mints for the default target (see
+		// mintTarget), so its moments are judged against that target's
+		// never-rules too.
+		target := r.Target
+		if target == "" {
+			target = cfg.DefaultTarget()
+		}
+		if seen[target] {
 			continue
 		}
-		seen[r.Target] = true
-		for _, n := range expandedNever(cfg, r.Target)[len(cfg.Never):] {
-			n.Target = r.Target
+		seen[target] = true
+		for _, n := range expandedNever(cfg, target)[len(cfg.Never):] {
+			n.Target = target
 			out = append(out, n)
 		}
 	}
@@ -1119,4 +1146,54 @@ func unionIDs(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+// recheck runs the share check on it against target's never-rules and
+// points it at the redraft when the check made one (redrafted: as a
+// narration where it wasn't). held is why a draft still flagged is held,
+// "" when it passed.
+func recheck(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (out Item, held string, redrafted bool) {
+	checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
+	redrafted = checked.Narrated() && !it.Narrated()
+	if slices.Equal(checked.Shipping(), it.Shipping()) {
+		return it, held, false
+	}
+	// Point the item at the redraft before dropping the rejected draft;
+	// if that fails, drop the redraft and keep what the item points at.
+	if err := ib.UpdateSpanDistilled(checked); err != nil {
+		if made := without(standIns(checked), it.Shipping()); len(made) > 0 {
+			_, _ = pub.Delete(made)
+		}
+		return it, "auto-share held: " + err.Error(), false
+	}
+	if len(rejected) > 0 {
+		_, _ = pub.Delete(rejected)
+	}
+	return checked, held, redrafted
+}
+
+// draftNeedsCheck reports whether a draft gets the share check, and the
+// target to check it for. A draft isn't checked: the person reviews it.
+// A redacted one that ships the person's own request is, though: nothing
+// but the evaluator read that request against the never-rules, and a
+// redaction that misses what it was told to hide (a name replaced in a
+// sentence it was told to cut) would show in the draft and ship on
+// approval. It is checked for the target it was minted for (the default
+// target when it has none), and only when that target has never-rules.
+func draftNeedsCheck(cfg RulesConfig, it Item, target string, facts []types.Fact) (string, bool) {
+	if len(it.ShipIDs) == 0 || it.Narrated() || !startsAtRequest(it.SourceIDs, facts) {
+		return "", false
+	}
+	if target == "" {
+		target = cfg.DefaultTarget()
+	}
+	if len(expandedNever(cfg, target)) == 0 {
+		return "", false
+	}
+	return target, true
+}
+
+// draftHeld words a held share check's note for a draft.
+func draftHeld(held string) string {
+	return strings.Replace(held, "auto-share held", "draft held", 1)
 }
