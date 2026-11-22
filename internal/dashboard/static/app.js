@@ -1258,7 +1258,7 @@
       return;
     }
     container.innerHTML = `
-      <p class="muted">${data.memories} memor${data.memories === 1 ? 'y' : 'ies'} currently shared</p>
+      <p class="muted">${data.memories} share${data.memories === 1 ? '' : 's'} standing${data.facts ? `, ${data.facts} fact${data.facts === 1 ? '' : 's'} placed` : ''}</p>
       <table class="shares-table">
         <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Placed</th></tr></thead>
         <tbody>

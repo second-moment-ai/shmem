@@ -117,7 +117,7 @@ func TestSharingViewsShowStandingShares(t *testing.T) {
 	callShareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
 		switch tool {
 		case "share_status":
-			return `{"spaces":[{"target":"team","shared":1},{"target":"notes","shared":4}],"auto_shared":[{"id":"n-9","title":"an auto-share","source_ids":["x"],"status":"auto_shared"}],"default_target":"team"}`, nil
+			return `{"spaces":[{"target":"team","shared":1},{"target":"notes","shared":4,"shared_facts":9}],"auto_shared":[{"id":"n-9","title":"an auto-share","source_ids":["x"],"status":"auto_shared"}],"default_target":"team"}`, nil
 		case "share_log":
 			return `{"log":[` +
 				`{"when":"2026-10-02T10:00:00Z","actor":"alice","event":"unshare","fact_id":"gone","target":"team","snippet":"retracted thing"},` +
@@ -152,7 +152,7 @@ func TestSharingViewsShowStandingShares(t *testing.T) {
 	if len(active.Entries) != 1 || active.Entries[0].Selector != string(kept) {
 		t.Errorf("/api/shares?active=1 = %+v; want only the kept share", active.Entries)
 	}
-	if body := get("/api/spacelog?space=notes"); !strings.Contains(body, `"memories":4`) {
-		t.Errorf("/api/spacelog?space=notes = %s; want the space's standing count", body)
+	if body := get("/api/spacelog?space=notes"); !strings.Contains(body, `"memories":4`) || !strings.Contains(body, `"facts":9`) {
+		t.Errorf("/api/spacelog?space=notes = %s; want the space's standing shares and facts", body)
 	}
 }
