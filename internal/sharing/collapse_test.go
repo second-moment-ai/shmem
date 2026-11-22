@@ -91,6 +91,9 @@ func TestShareCollapsesToolOutput(t *testing.T) {
 		t.Fatalf("stand-in at %v %v, want the source's time %v, session s-1, turn 4",
 			facts[0].Timestamp, facts[0].Metadata, orig[0].Timestamp)
 	}
+	if want := "tool output left out: " + string(tool) + " → " + res.FactIDs[1]; len(res.RedactionNotes) != 1 || res.RedactionNotes[0] != want {
+		t.Fatalf("notes = %q, want [%q]: a collapse is not a redaction", res.RedactionNotes, want)
+	}
 	if res.LedgerEntries[1].Refs["redacted_source"] != string(tool) {
 		t.Fatalf("ledger refs = %v, want redacted_source naming the tool fact", res.LedgerEntries[1].Refs)
 	}

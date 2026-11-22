@@ -133,7 +133,8 @@ type Result struct {
 	// of a single span member exact).
 	LedgerEntries []shares.Entry
 	// RedactionNotes lists per-fact "redacted: <old-id> → <new-id>"
-	// substitutions the share filters performed.
+	// substitutions the share filters performed ("tool output left
+	// out: …" for a tool call that was only collapsed).
 	RedactionNotes []string
 	// GrantWarning is set when the target is an own project with no
 	// group grants — the share succeeded but nobody can read it yet.
@@ -915,7 +916,13 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)
 		}
 		redactedFrom[string(redacted.ID)] = string(f.ID)
-		notes = append(notes, fmt.Sprintf("redacted: %s → %s", f.ID, redacted.ID))
+		// A tool call that only lost its output was collapsed, not
+		// redacted; say which, so a reader doesn't look for a rule.
+		what := "redacted"
+		if filtered[i] == p.ShipContent(f) {
+			what = "tool output left out"
+		}
+		notes = append(notes, fmt.Sprintf("%s: %s → %s", what, f.ID, redacted.ID))
 		outgoing = append(outgoing, redacted)
 	}
 	return outgoing, redactedFrom, notes, nil
