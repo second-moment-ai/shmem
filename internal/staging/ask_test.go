@@ -264,7 +264,7 @@ func TestRequestAllowed(t *testing.T) {
 	}
 
 	long := ask
-	long.Content = strings.Repeat("a stack trace line\n", 200) + "Also, Priya is on a PIP."
+	long.Content = strings.Repeat("a stack trace line\n", 500) + "Also, Priya is on a PIP."
 	l0 := newCheckLLM("[]", []string{cleanAsk}, nil)
 	if requestAllowed(l0, cfg)(long, n("drafted")) || len(*l0.checked) != 0 {
 		t.Error("a request longer than the check reads must be left out, unchecked")

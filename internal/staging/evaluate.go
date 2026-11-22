@@ -181,9 +181,25 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 const evaluatorBudget = 120000
 
 // numberedFact renders the fact at index i with the [i] marker the
-// model cites back. Reuses the distillation clipping budgets.
+// model cites back, clipped at evaluatorReads.
 func numberedFact(i int, f types.Fact) string {
-	return fmt.Sprintf("[%d] %s", i, distill.FormatFactsForDistill([]types.Fact{f}))
+	return fmt.Sprintf("[%d] %s", i, distill.FormatFactsWithin([]types.Fact{f}, evaluatorReads))
+}
+
+// toolReadChars is how much of a tool call the evaluator reads. A call
+// ships as its call line, its output left out (unless a rule keeps it),
+// so a long log needn't crowd the window.
+const toolReadChars = 2000
+
+// evaluatorReads is how much of f the evaluator reads: what a raw share
+// can hold (maxRawChars) of anything a person or agent wrote, since
+// every word of that can ship and the evaluator judges it against the
+// NEVER rules, and toolReadChars of a tool call.
+func evaluatorReads(f types.Fact) int {
+	if f.Source == types.SourceTool {
+		return toolReadChars
+	}
+	return maxRawChars
 }
 
 // evaluatorFit is how many of facts, from the first, one evaluator

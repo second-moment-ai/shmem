@@ -3,7 +3,6 @@ package staging
 import (
 	"slices"
 
-	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -181,8 +180,8 @@ func requestAllowed(l llm.LLM, cfg RulesConfig) func(types.Fact, Nomination) boo
 		if len(never) == 0 {
 			return true
 		}
-		if len(ask.Content) > distill.MaxFactChars {
-			return false
+		if len(ask.Content) > maxRawChars {
+			return false // longer than the check reads, and than a raw share holds
 		}
 		sig := CheckRaw(l, []types.Fact{ask}, n.Rule, target, cfg.aimedRulesFor(n.Project), never)
 		return sig.Judged && len(sig.Leaks) == 0
@@ -241,4 +240,23 @@ func oneMomentPerRequest(noms []Nomination, facts []types.Fact, discarded map[st
 		owner[req] = r
 	}
 	return noms
+}
+
+// startsAtRequest reports whether the span ids starts at the person's
+// request, as oneMomentPerRequest reads one: its earliest fact (by
+// position in facts, the window) is a message the person typed, in a
+// session.
+func startsAtRequest(ids []string, facts []types.Fact) bool {
+	first := -1
+	for i, f := range facts {
+		if slices.Contains(ids, string(f.ID)) {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return false
+	}
+	f := facts[first]
+	return isPrompt(f) && f.Metadata["session_id"] != ""
 }

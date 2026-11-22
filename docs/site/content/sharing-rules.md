@@ -107,9 +107,18 @@ evaluator includes your message in the span and judges it against
 first step, the nearest earlier message from you in the same session
 is added, unless another nomination or share already holds it. That
 message is first checked on its own against `never`, and left out if
-it breaks one, can't be checked, or is too long for the check to read
-whole. One request starts at most one moment, so two pieces of work
-you asked for in one message stay separate nominations.
+it breaks one, can't be checked, or is longer than a raw share holds
+(8,000 characters). One request starts at most one moment, so two
+pieces of work you asked for in one message stay separate nominations.
+
+The scan and the share check read everything you and your agents wrote
+in a span, up to that 8,000-character limit, so nothing that ships goes
+unread. Tool output, which ships as its call line unless a rule keeps
+it, is read only in part. A draft isn't checked, since you review it,
+with one exception: a redacted draft that ships your own request goes
+through the share check first. If the redaction missed something it
+was told to hide, the draft gets one redraft, and if that is flagged
+too it is held with a note saying why.
 
 Deduplication is built in: a span you discarded never re-nominates;
 overlapping nominations for the same target merge, and a merged

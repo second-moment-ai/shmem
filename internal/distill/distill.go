@@ -18,11 +18,6 @@ const (
 	maxContextChars = 120000
 )
 
-// MaxFactChars is how much of each fact a model reads through
-// FormatFactsForDistill; the rest is clipped. A check that must have
-// read a fact whole can't vouch for a longer one.
-const MaxFactChars = maxFactChars
-
 // distillPrompt frames the drafting task: a transcript of the session
 // in reported speech, one line per step, each labeled with who took it
 // and citing the record it reports. The labels keep every step with
@@ -116,7 +111,7 @@ func DistillLines(l llm.LLM, facts []types.Fact, about string, omissions []strin
 			prompt += "- " + o + "\n"
 		}
 	}
-	prompt += "\nFACTS:\n" + formatFacts(facts, true)
+	prompt += "\nFACTS:\n" + formatFacts(facts, true, nil)
 
 	out, err := l.Generate(prompt)
 	if err != nil {
@@ -162,17 +157,30 @@ func DistillLines(l llm.LLM, facts []types.Fact, about string, omissions []strin
 // that reported a stale mid-session state as the result would be wrong,
 // not just incomplete. Exported for reuse by the staging evaluator, so
 // every LLM surface sees facts the same way.
-func FormatFactsForDistill(facts []types.Fact) string { return formatFacts(facts, false) }
+func FormatFactsForDistill(facts []types.Fact) string { return formatFacts(facts, false, nil) }
+
+// FormatFactsWithin is FormatFactsForDistill with each fact clipped at
+// limit(f) characters instead of the distillation's 2,000. A check that
+// must read what ships passes the most that can ship, so nothing goes
+// out unread.
+func FormatFactsWithin(facts []types.Fact, limit func(types.Fact) int) string {
+	return formatFacts(facts, false, limit)
+}
 
 // formatFacts is FormatFactsForDistill, each line led by the fact's
-// index ([n]) when numbered.
-func formatFacts(facts []types.Fact, numbered bool) string {
+// index ([n]) when numbered, and each fact clipped at limit(f) (nil:
+// maxFactChars).
+func formatFacts(facts []types.Fact, numbered bool, limit func(types.Fact) int) string {
 	lines := make([]string, len(facts))
 	total := 0
 	for i, f := range facts {
 		content := f.Content
-		if len(content) > maxFactChars {
-			content = content[:maxFactChars] + " …[clipped]"
+		max := maxFactChars
+		if limit != nil {
+			max = limit(f)
+		}
+		if len(content) > max {
+			content = content[:max] + " …[clipped]"
 		}
 		lines[i] = fmt.Sprintf("[%s] (%s) %s\n",
 			f.Timestamp.UTC().Format(time.RFC3339), types.Speaker(f), content)

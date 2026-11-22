@@ -393,10 +393,10 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		it.Status = StatusStaged
 		pending = append(pending, it)
 
-		if mode == ModeShare && target != "" {
-			// The share check: what ships is read against the target's
-			// never-rules first. A flagged draft gets one redraft; one
-			// still flagged is held for review with the reason.
+		// runCheck is the share check: what ships is read against the
+		// target's never-rules. A flagged draft gets one redraft; held is
+		// why one still flagged is held for review, "" when it passed.
+		runCheck := func() (held string) {
 			checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
 			if checked.Narrated() && !it.Narrated() {
 				why = narratedByCheck
@@ -418,7 +418,26 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 					held = "auto-share held: " + err.Error()
 				}
 			}
-			if held != "" {
+			return held
+		}
+
+		if mode != ModeShare || target == "" {
+			// A draft isn't checked: the person reviews it. A redacted one
+			// that ships the person's own request is, though. Nothing read
+			// that request against the never-rules but the evaluator, and
+			// a redaction that misses what it was told to hide (a name
+			// replaced in a sentence it was told to cut) would show it in
+			// the draft and ship it on approval.
+			if len(it.ShipIDs) > 0 && !it.Narrated() && startsAtRequest(it.SourceIDs, facts) {
+				if held := runCheck(); held != "" {
+					ib.SetNote(it.ID, strings.Replace(held, "auto-share held", "draft held", 1))
+					res.Blocked = append(res.Blocked, it.ID)
+				}
+			}
+		}
+
+		if mode == ModeShare && target != "" {
+			if held := runCheck(); held != "" {
 				ib.SetNote(it.ID, held)
 				res.Blocked = append(res.Blocked, it.ID)
 				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,

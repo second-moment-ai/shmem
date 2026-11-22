@@ -69,8 +69,10 @@ func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule, target string,
 
 // CheckRaw is CheckDraft for a span shared verbatim: the draft IS the
 // facts, so they are sent once, as the draft.
+// The draft is read whole: a fact is clipped only past what a raw share
+// can hold (maxRawChars), so the check reads everything that ships.
 func CheckRaw(l llm.LLM, facts []types.Fact, rule, target string, rules, never []Rule) Signals {
-	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsForDistill(facts)
+	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsWithin(facts, func(types.Fact) int { return maxRawChars })
 	return check(l, "The draft below IS the raw facts, shared verbatim, and is", material, "DRAFT", "", rule, target, rules, never)
 }
 
