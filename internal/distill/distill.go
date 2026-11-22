@@ -18,6 +18,11 @@ const (
 	maxContextChars = 120000
 )
 
+// MaxFactChars is how much of each fact a model reads through
+// FormatFactsForDistill; the rest is clipped. A check that must have
+// read a fact whole can't vouch for a longer one.
+const MaxFactChars = maxFactChars
+
 // distillPrompt frames the drafting task: a transcript of the session
 // in reported speech, one line per step, each labeled with who took it
 // and citing the record it reports. The labels keep every step with
