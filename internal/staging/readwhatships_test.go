@@ -148,3 +148,102 @@ func TestScanRedactedDraftWithoutRequestIsNotChecked(t *testing.T) {
 		t.Errorf("want the draft staged: %+v", res)
 	}
 }
+
+// promptLog records every share-check prompt a wrapped formLLM answers.
+type promptLog struct {
+	formLLM
+	checks *[]string
+}
+
+func (p promptLog) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		*p.checks = append(*p.checks, prompt)
+	}
+	return p.formLLM.Generate(prompt)
+}
+
+// A draft with no target is redacted for the default target, so it is
+// checked against the default target's never-rules too, including a
+// project-level one.
+func TestDraftCheckUsesTheTargetItWasMintedFor(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: fixes\nprojects:\n  - project: team-memories\n    never:\n      - title: hr\n        criteria: anyone's HR matters\n")
+	seedSession(t, dbPath, "s1", "Lena Fischer is on a PIP, keep that between us. Fix TestSearchRank?", "Fixed: each subtest gets its own temp dir.")
+	nameOnly := func(s string) string { return strings.ReplaceAll(s, "Lena Fischer", "[person]") }
+	l := promptLog{newFormLLM(redactHRNom, nameOnly), &[]string{}}
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*l.checks) == 0 {
+		t.Fatal("the draft wasn't checked")
+	}
+	if !strings.Contains((*l.checks)[0], "anyone's HR matters") || !strings.Contains((*l.checks)[0], `"team-memories"`) {
+		t.Errorf("the check didn't read the draft against the default target's never-rules:\n%s", (*l.checks)[0])
+	}
+}
+
+// With no never-rules for the draft's target there is nothing to check
+// against, so no call is made.
+func TestDraftCheckSkippedWithoutNeverRules(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: fixes\n    target: team\n")
+	seedSession(t, dbPath, "s1", "Lena Fischer is on a PIP, keep that between us. Fix TestSearchRank?", "Fixed: each subtest gets its own temp dir.")
+	l := promptLog{newFormLLM(redactHRNom, func(s string) string { return strings.ReplaceAll(s, "Lena Fischer", "[person]") }), &[]string{}}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*l.checks) != 0 || len(res.Blocked) != 0 {
+		t.Errorf("checked a draft with no never-rules to check against: %d calls, %+v", len(*l.checks), res)
+	}
+}
+
+// A subagent's report ships whole, so the evaluator reads it as it does
+// anything else written, not clipped like a tool call's output.
+func TestEvaluatorReadsSubagentReportWhole(t *testing.T) {
+	report := types.Fact{ID: "r", Source: types.SourceTool, Content: "[Agent] " + longWith("Lena is on a PIP.")}
+	if !types.IsSubagentReport(report) {
+		t.Fatal("test fact isn't a subagent report")
+	}
+	if got := numberedFact(0, report); !strings.Contains(got, "Lena is on a PIP.") {
+		t.Errorf("the evaluator clips a subagent report like a tool call")
+	}
+}
+
+// A redacted draft merged with a new moment is minted again; when it
+// ships the person's request it gets the same check a fresh one does.
+func TestMergedRedactedDraftWithRequestIsChecked(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, draftHRRules)
+	seedSession(t, dbPath, "s1", "Lena Fischer is on a PIP, keep that between us. Fix TestSearchRank?", "Fixed: each subtest gets its own temp dir.")
+	cut := func(s string) string {
+		return strings.ReplaceAll(s, "Lena Fischer is on a PIP, keep that between us.", "[omitted]")
+	}
+	if _, err := Scan(root, dbPath, newFormLLM(redactHRNom, cut), time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: "Also added a regression test.", Source: types.SourceLLM,
+		Timestamp: time.Now().Add(-time.Hour + 5*time.Second), Project: "proj", Metadata: map[string]string{"session_id": "s1"}}); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Save()
+	memDB.Close()
+
+	widen := `[{"title": "Flake fixed", "summary": "s", "rule": "gotchas", "fact_indices": [0, 1, 2], "form": "redact", "redact": ["the sentence about Lena's PIP"]}]`
+	nameOnly := func(s string) string { return strings.ReplaceAll(s, "Lena Fischer", "[person]") }
+	l := newFormLLM(widen, nameOnly, leakCheck, leakCheck, leakCheck, leakCheck)
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Updated) != 1 {
+		t.Fatalf("want the draft widened by a merge: %+v", res)
+	}
+	if !slices.ContainsFunc(l.called(), func(c string) bool { return strings.HasPrefix(c, "check:") }) || len(res.Blocked) != 1 {
+		t.Errorf("the merged draft wasn't checked and held: calls %v, %+v", l.called(), res)
+	}
+}

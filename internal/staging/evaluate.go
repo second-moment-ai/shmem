@@ -8,6 +8,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -191,12 +192,13 @@ func numberedFact(i int, f types.Fact) string {
 // so a long log needn't crowd the window.
 const toolReadChars = 2000
 
-// evaluatorReads is how much of f the evaluator reads: what a raw share
-// can hold (maxRawChars) of anything a person or agent wrote, since
-// every word of that can ship and the evaluator judges it against the
-// NEVER rules, and toolReadChars of a tool call.
+// evaluatorReads is how much of f the evaluator reads: toolReadChars of
+// a tool call, which ships as its call line, and what a raw share can
+// hold (maxRawChars) of anything else, which ships whole: what a person
+// or agent wrote, a subagent's report, an imported file. The evaluator
+// judges every word of that against the NEVER rules.
 func evaluatorReads(f types.Fact) int {
-	if f.Source == types.SourceTool {
+	if sharing.IsToolCall(f) {
 		return toolReadChars
 	}
 	return maxRawChars
