@@ -328,8 +328,14 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 	}
 	now := time.Now()
 	if res.FirstSync {
-		n, first, last, _ := loginflow.LocalMemories(res.Account)
-		if n > 0 {
+		// The count only sizes the report; a store it can't read
+		// (an odd timestamp, say) must not skip the upload itself.
+		n, first, last, err := loginflow.LocalMemories(res.Account)
+		if err != nil {
+			warnf("warning: couldn't count this machine's memories (%v); uploading them anyway\n", err)
+			first, last = time.Time{}, time.Time{}
+		}
+		if n > 0 || err != nil {
 			po := pushAllOutput{verbose: out.verbose}
 			if out.progress {
 				po.progress = func(done, total int) {
