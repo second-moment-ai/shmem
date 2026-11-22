@@ -446,13 +446,23 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 	writeBody(b, v.Content)
 }
 
+// narratedKind labels a narrated nomination. A narration can ship more
+// facts than it was made from, so past one it counts both.
+func narratedKind(sources, ships int) string {
+	kind := fmt.Sprintf("narrated from %d fact(s)", sources)
+	if ships > 1 {
+		kind += fmt.Sprintf(" as %d facts", ships)
+	}
+	return kind
+}
+
 // renderNominationPreview renders a staged nomination: its metadata and
 // next steps in the header, then the exact content sharing it would ship
 // (the distilled fact, or every fact in the verbatim span).
 func renderNominationPreview(b *strings.Builder, v showView) {
 	kind := fmt.Sprintf("span of %d fact(s)", v.SourceCount)
 	if v.Distilled {
-		kind = fmt.Sprintf("narrated from %d fact(s)", v.SourceCount)
+		kind = narratedKind(v.SourceCount, len(v.Facts))
 	}
 	target := v.Target
 	if target == "" {

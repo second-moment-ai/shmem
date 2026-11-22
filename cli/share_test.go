@@ -199,3 +199,24 @@ func TestShareLogSendsTheParsedTime(t *testing.T) {
 		t.Errorf("since sent = %q; want three days ago, in RFC3339", since)
 	}
 }
+
+// A narrated nomination's label counts the facts it ships as well as
+// the ones it was narrated from, so "from 3" over four facts reads.
+func TestNominationPreviewCountsNarratedFacts(t *testing.T) {
+	v := showView{ID: "n-1", Title: "t", Rule: "r", Staged: true, Distilled: true, SourceCount: 3}
+	v.Facts = make([]struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}, 4)
+	var b strings.Builder
+	renderNominationPreview(&b, v)
+	if !strings.Contains(b.String(), "narrated from 3 fact(s) as 4 facts") {
+		t.Fatalf("label should count both: %q", b.String())
+	}
+	v.Facts = v.Facts[:1]
+	b.Reset()
+	renderNominationPreview(&b, v)
+	if !strings.Contains(b.String(), "narrated from 3 fact(s) ·") {
+		t.Fatalf("one narrated fact keeps the short label: %q", b.String())
+	}
+}
