@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -607,5 +609,54 @@ func TestLogin_UploadLineCountsMemoriesNotShareEvents(t *testing.T) {
 	})
 	if !strings.Contains(out, "✓ uploaded 3 memories from this machine") {
 		t.Errorf("want 3 memories uploaded, share events not counted:\n%s", out)
+	}
+}
+
+// A failed catch-up says so in a plain sentence: the raw error chain
+// is kept for --verbose, and an unreachable server is named.
+func TestLogin_CatchUpFailureIsPlain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		verbose bool
+		want    []string
+		not     []string
+	}{
+		{"other", errors.New(`pull: sync: pull: remotedb: list_facts_since: calling "tools/call": rejected by transport`), false,
+			[]string{"warning: downloading from your account on ", " didn't finish", "Re-run `shmem pull` to retry"},
+			[]string{"remotedb", "tools/call"}},
+		{"other, verbose", errors.New(`remotedb: list_facts_since: rejected by transport`), true,
+			[]string{"didn't finish", "rejected by transport"}, nil},
+		{"unreachable", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, false,
+			[]string{"can't reach 127.0.0.1:"}, []string{"dial", "connection refused"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			iss := oidctest.New(t)
+			base := loginServer(t, iss, nil)
+			orig := loginCatchUp
+			loginCatchUp = func(string, time.Duration, bool, func(types.Fact)) (int, error) {
+				return 0, fmt.Errorf("pull: %w", tc.err)
+			}
+			t.Cleanup(func() { loginCatchUp = orig })
+			seedMachine(t, "dana@laptop", 0)
+			approveWhenAsked(t, iss, "dana@example.com")
+			errOut := captureStderr(t, func() {
+				captureStdout(t, func() {
+					if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Verbose: tc.verbose}); err != nil {
+						t.Error(err)
+					}
+				})
+			})
+			for _, w := range tc.want {
+				if !strings.Contains(errOut, w) {
+					t.Errorf("warning lacks %q:\n%s", w, errOut)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(errOut, w) {
+					t.Errorf("warning shows %q:\n%s", w, errOut)
+				}
+			}
+		})
 	}
 }

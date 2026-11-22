@@ -312,6 +312,31 @@ type firstSyncOutput struct {
 // download after a sign-in that worked.
 var loginCatchUp = pullSinceCursor
 
+// catchUpFailure says in a sentence why login's catch-up download
+// failed: a server that didn't answer, or a sign-in it refused, as the
+// sync commands say it; anything else plainly, with the error chain
+// only under --verbose.
+func catchUpFailure(res *loginflow.Result, err error, verbose bool) string {
+	var unreachable *login.UnreachableError
+	var refused *refusedError
+	var signedOut *remotes.SignedOutError
+	switch {
+	case errors.As(err, &unreachable):
+		return "downloading from your account didn't finish: " + unreachable.Error()
+	case login.IsUnreachable(err):
+		return "downloading from your account didn't finish: " + unreachableError(res.URL, err).Error()
+	case errors.As(err, &refused):
+		return refused.Error()
+	case errors.As(err, &signedOut):
+		return signedOut.Error()
+	}
+	msg := "downloading from your account on " + login.HostOf(res.URL) + " didn't finish"
+	if verbose {
+		return msg + ": " + err.Error()
+	}
+	return msg + " (shmem login --verbose shows why)"
+}
+
 // syncAfterLogin uploads this machine's memory on a first sync with
 // the account, catches up from the account, and reports both as result
 // lines. It reports whether anything was uploaded.
@@ -413,7 +438,7 @@ func syncAfterLogin(res *loginflow.Result, out firstSyncOutput) (uploaded bool) 
 		if res.FirstSync {
 			startHistoryDownload(res.Name)
 		}
-		warnf("warning: downloading from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
+		warnf("warning: %s\nRe-run `shmem pull` to retry.\n", catchUpFailure(res, err, out.verbose))
 		return uploaded
 	}
 	// Name the machines only when named ones wrote most of what came
