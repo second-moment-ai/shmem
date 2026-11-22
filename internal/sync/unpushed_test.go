@@ -111,6 +111,10 @@ func TestUnpushedQueue(t *testing.T) {
 	if n, _ = queueUnpushed(t, s, stamp); n != 0 {
 		t.Errorf("re-run with the facts still queued queued %d more, want 0", n)
 	}
+	// Facts sitting in the queue aren't stranded: a re-run lists none.
+	if facts, _, err := s.Unpushed(stamp); err != nil || len(facts) != 0 {
+		t.Errorf("re-run with the facts still queued lists %d as stranded (err %v), want 0", len(facts), err)
+	}
 }
 
 // An unkeyed fact whose computed dedup key another local row already

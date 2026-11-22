@@ -265,7 +265,8 @@ func TestPushStranded_ListsAndConfirms(t *testing.T) {
 }
 
 // A stranded fact the server confirms is marked pushed and not listed
-// again; one whose push fails stays a candidate until it goes through.
+// again; one whose push fails stays in the queue, so it isn't listed
+// either, and the drain retries it until it goes through.
 // Share-event facts, which the share flow places on the server itself,
 // are never candidates.
 func TestPushStranded_ConfirmedFactsLeaveTheList(t *testing.T) {
@@ -304,9 +305,12 @@ func TestPushStranded_ConfirmedFactsLeaveTheList(t *testing.T) {
 	if n := rec.count(); n != 1 {
 		t.Fatalf("server holds %d facts, want 1", n)
 	}
+	// The failed fact waits in the queue for the drain's retry, so it
+	// isn't stranded: the re-run lists nothing and retries it.
 	out := push(false)
-	if !strings.Contains(out, "1 fact(s)") || !strings.Contains(out, string(failed)[:8]) || strings.Contains(out, string(pushed)[:8]) {
-		t.Fatalf("re-run should list only the failed fact:\n%s", out)
+	if !strings.Contains(out, "No stranded facts") || strings.Contains(out, string(failed)[:8]) ||
+		strings.Contains(out, string(pushed)[:8]) || !strings.Contains(out, "failed=1") {
+		t.Fatalf("re-run should list nothing and retry the queued fact:\n%s", out)
 	}
 
 	rec.mu.Lock()

@@ -173,6 +173,29 @@ func (q *Queue) Append(fact types.Fact) (int64, error) {
 	return id, nil
 }
 
+// Keys returns the dedup key of every queued row.
+func (q *Queue) Keys() (map[string]bool, error) {
+	if q == nil || q.db == nil {
+		return nil, fmt.Errorf("pending: Keys on closed queue")
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	rows, err := q.db.Query(`SELECT dedup_key FROM queue`)
+	if err != nil {
+		return nil, fmt.Errorf("pending: keys: %w", err)
+	}
+	defer rows.Close()
+	keys := make(map[string]bool)
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, fmt.Errorf("pending: keys: %w", err)
+		}
+		keys[k] = true
+	}
+	return keys, rows.Err()
+}
+
 // Remove withdraws queued rows for deleted facts, matched by the fact id
 // the queued copy carries in its metadata or by dedup key (rows queued
 // before ids rode the queue carry only the key). It returns the removed
