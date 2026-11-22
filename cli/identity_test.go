@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/remotes"
@@ -55,5 +56,23 @@ func TestIdentityReportMismatch(t *testing.T) {
 				t.Errorf("Mismatch() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// When the only drift is facts with unreadable metadata, whoami doesn't
+// point at the migration, which refuses them, but says what to do.
+func TestDriftAdviceUnreadableOnly(t *testing.T) {
+	r := identityReport{LocalUser: "sparks@sandcircle", Account: "sparks"}
+	got := r.driftAdvice(0, []string{"f-one", "f-two"})
+	if strings.Contains(got, "migrate-owner-identity") {
+		t.Errorf("advice points at the migration, which can't rename these:\n%s", got)
+	}
+	for _, want := range []string{"2 facts", "unreadable metadata", "can't be renamed", "shmem delete f-one f-two"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("advice lacks %q:\n%s", want, got)
+		}
+	}
+	if got := r.driftAdvice(3, []string{"f-one", "f-two"}); !strings.Contains(got, "--execute") {
+		t.Errorf("with renamable facts the advice should still give the migration:\n%s", got)
 	}
 }

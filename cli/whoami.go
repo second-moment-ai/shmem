@@ -43,6 +43,7 @@ the backfill that fixes it.`,
 			// for what is actually stored, and after a partial backfill
 			// the two can disagree.
 			drift := -1 // facts owned by the author stamp; -1 = unknown
+			renamable, unreadable := 0, []string(nil)
 			if r.Account != "" {
 				counts, replicas, malformed, err := ownerCounts()
 				if err == nil && len(counts)+len(malformed) > 0 {
@@ -54,7 +55,11 @@ the backfill that fixes it.`,
 					}
 					// A row owned by the stamp whose metadata can't be read
 					// can't be renamed either: still drift, said plainly.
-					drift = counts[r.LocalUser] + malformed[r.LocalUser]
+					renamable = counts[r.LocalUser]
+					drift = renamable + malformed[r.LocalUser]
+					if renamable == 0 && malformed[r.LocalUser] > 0 {
+						unreadable = malformedIDs(r.LocalUser)
+					}
 					// Pulled from this account's other machines: replicas,
 					// but owned by the account all the same.
 					fmt.Printf("\nfacts owned by %q: %d\n", r.Account, counts[r.Account]+replicas[r.Account])
@@ -84,7 +89,7 @@ the backfill that fixes it.`,
 					fmt.Printf("Author stamp and account differ — that's expected device provenance.\nowner_user is fully backfilled (no facts owned by the stamp); nothing to do.\n")
 					return nil
 				}
-				fmt.Print(r.explain())
+				fmt.Print(r.driftAdvice(renamable, unreadable))
 				// Unresolved drift (or an unreadable store) is a real
 				// misconfiguration — exit non-zero for scripts.
 				return ErrIdentityMismatch
@@ -104,6 +109,25 @@ func orUnset(s string) string {
 		return "(unset)"
 	}
 	return s
+}
+
+// malformedIDs lists the IDs of owner's facts whose metadata can't be
+// read, or nil if the store can't be read.
+func malformedIDs(owner string) []string {
+	s, err := openActiveFactStore()
+	if err != nil {
+		return nil
+	}
+	defer s.Close()
+	ids, err := s.MalformedIDs(owner)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
+	return out
 }
 
 // ownerCounts tallies facts by owner_user in the active database,

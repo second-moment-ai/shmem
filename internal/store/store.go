@@ -2403,6 +2403,27 @@ func (s *FactStore) MalformedOwners() (map[string]int, error) {
 	return out, rows.Err()
 }
 
+// MalformedIDs lists the IDs of owner's facts whose metadata can't be
+// read (MalformedOwners counts them).
+func (s *FactStore) MalformedIDs(owner string) ([]types.FactID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT id FROM facts WHERE `+malformedCond+` AND owner_user = ? ORDER BY created_at`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []types.FactID
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, types.FactID(id))
+	}
+	return ids, rows.Err()
+}
+
 // OwnSpan counts this machine's own memories, and the span of their
 // timestamps, reading only the columns that decide it, never fact
 // content. It is sync.UploadableFact in SQL: no via marker, not a share
