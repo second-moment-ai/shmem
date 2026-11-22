@@ -16,6 +16,8 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -142,6 +144,16 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 	// Refresh the cached account identity while a session is open —
 	// hooks use the cache to stamp owner_user at write time.
 	_, _ = synced.RefreshAccount(ctx)
+
+	// Without a connection the drain below sends nothing and reads as
+	// clean; say what happened instead.
+	if derr := synced.Unreachable(); derr != nil {
+		uerr := unreachableError(remoteURL(remoteName), derr)
+		if n, qerr := synced.Queued(); qerr == nil && n > 0 {
+			return fmt.Errorf("%w (%s still queued here)", uerr, loginflow.Count(n, "memory", "memories"))
+		}
+		return uerr
+	}
 
 	if stranded.on {
 		facts, uerr := synced.Unpushed(os.Getenv("SHMEM_CALLER_USER"))
@@ -374,6 +386,9 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			}
 			if sync.IsRefusal(cerr) {
 				return st, remoteRefusedError(remoteName, cerr)
+			}
+			if login.IsUnreachable(cerr) {
+				return st, unreachableError(r.URL, cerr)
 			}
 			return st, fmt.Errorf("connect to remote (worker %d): %w", i, cerr)
 		}

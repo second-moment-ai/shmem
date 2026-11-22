@@ -11,6 +11,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -158,6 +159,12 @@ func pullSinceCursor(remoteName string, timeout time.Duration, verbose bool, onI
 	// Refresh the cached account identity while a session is open —
 	// hooks use the cache to stamp owner_user at write time.
 	_, _ = synced.RefreshAccount(ctx)
+
+	// Without a connection the pull below finds nothing and reads as
+	// up to date; say what happened instead.
+	if derr := synced.Unreachable(); derr != nil {
+		return 0, unreachableError(remoteURL(remoteName), derr)
+	}
 
 	totalImported := 0
 	totalDeduped := 0
@@ -352,6 +359,9 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	if cerr != nil {
 		if sync.IsRefusal(cerr) {
 			return remoteRefusedError(remoteName, cerr)
+		}
+		if login.IsUnreachable(cerr) {
+			return unreachableError(r.URL, cerr)
 		}
 		return fmt.Errorf("connect to remote: %w", cerr)
 	}

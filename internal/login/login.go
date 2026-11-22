@@ -151,11 +151,17 @@ func (e *UnreachableError) Error() string {
 
 func (e *UnreachableError) Unwrap() error { return e.Err }
 
-// unreachable reports whether err is the network failing to reach the
-// server (a refused or failed dial, a name that doesn't resolve, a
-// timeout), not the caller giving up or the server answering badly.
+// unreachable is IsUnreachable for a call made under ctx: the caller
+// giving up is not the server being unreachable.
 func unreachable(ctx context.Context, err error) bool {
-	if err == nil || ctx.Err() != nil {
+	return ctx.Err() == nil && IsUnreachable(err)
+}
+
+// IsUnreachable reports whether err is the network failing to reach a
+// server (a refused or failed dial, a name that doesn't resolve, a
+// timeout), not the server answering badly.
+func IsUnreachable(err error) bool {
+	if err == nil {
 		return false
 	}
 	var op *net.OpError
