@@ -24,12 +24,23 @@ func OwnFact(f types.Fact, account, stamp string) bool {
 	return f.OwnerUser == account || f.OwnerUser == stamp
 }
 
-// UploadableFact reports whether a full upload sends f: an own fact
-// (OwnFact) that is not a share event. Share events (the share ledger,
-// and own-root delete events pulled from the server) are bookkeeping
-// the server writes or places itself, never uploaded as memories.
+// UploadableFact reports whether f is one of this root's own memories
+// to upload: an own fact (OwnFact) that is not a share event. It is
+// what the push queue sends and what login counts; share events are
+// bookkeeping, not memories.
 func UploadableFact(f types.Fact, account, stamp string) bool {
 	return f.Metadata["kind"] != "share-event" && OwnFact(f, account, stamp)
+}
+
+// FullUploadFact reports whether a full upload (push --all, a first
+// sign-in's upload) sends f: an own fact, share and unshare events
+// included, but not an own-root delete event. A share made before this
+// machine ever signed in exists only here, and a full upload is the
+// one path that takes it to the account, so other machines and the
+// share log see it. Delete events are written on the server by
+// delete_memory itself.
+func FullUploadFact(f types.Fact, account, stamp string) bool {
+	return !IsDeleteEvent(f) && OwnFact(f, account, stamp)
 }
 
 // Unpushed returns this root's own facts (OwnFact) that carry no

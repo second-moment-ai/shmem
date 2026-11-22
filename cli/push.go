@@ -351,7 +351,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	own := facts[:0]
 	for _, f := range facts {
-		if sync.UploadableFact(f, account, stamp) {
+		if sync.FullUploadFact(f, account, stamp) {
 			own = append(own, f)
 		}
 	}

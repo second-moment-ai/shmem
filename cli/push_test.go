@@ -394,15 +394,15 @@ func TestPushAll_SkipsReplicasAndOthersFacts(t *testing.T) {
 	}
 }
 
-// Share events (the share ledger, and the server's own-root delete
-// events pulled down) are bookkeeping, not memories: push --all leaves
-// them out, as the push queue does.
-func TestPushAll_SkipsShareEvents(t *testing.T) {
+// A full upload takes this machine's share and unshare events to the
+// account: one made before the first sign-in exists only here. An
+// own-root delete event is left out, since the server writes those.
+func TestPushAll_SendsShareEventsButNotDeletes(t *testing.T) {
 	rec, url := stubBatchServer(t)
 	configureRemote(t, url)
 	memDB := seedLocal(t, 2)
 	for _, meta := range []map[string]string{
-		{"kind": "share-event", "event": "share", "project": "notes"},
+		{"kind": "share-event", "event": "share", "project": "notes", "fact_ids": "f1"},
 		{"kind": "share-event", "event": "delete", "fact_ids": string(types.NewFactID())},
 	} {
 		f := types.Fact{ID: types.NewFactID(), Content: "event", Source: types.SourceTool, Timestamp: time.Now(), OwnerUser: "alice", CallerUser: "alice", Metadata: meta}
@@ -413,12 +413,19 @@ func TestPushAll_SkipsShareEvents(t *testing.T) {
 	if err := runPushAll("", 100, 1); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
+	var shares, deletes int
 	for _, f := range rec.snapshot() {
-		if f.Metadata["kind"] == "share-event" {
-			t.Errorf("uploaded a share event: %+v", f)
+		switch f.Metadata["event"] {
+		case "share":
+			shares++
+			if f.Metadata["kind"] != "share-event" || f.Metadata["fact_ids"] != "f1" {
+				t.Errorf("share event uploaded without its metadata: %v", f.Metadata)
+			}
+		case "delete":
+			deletes++
 		}
 	}
-	if got := len(rec.snapshot()); got != 2 {
-		t.Errorf("uploaded %d facts, want the 2 memories", got)
+	if shares != 1 || deletes != 0 || len(rec.snapshot()) != 3 {
+		t.Errorf("uploaded %d facts (%d share, %d delete events), want the 2 memories and the share event", len(rec.snapshot()), shares, deletes)
 	}
 }
