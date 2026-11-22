@@ -978,12 +978,19 @@ func evaluatorNever(cfg RulesConfig, rules []Rule) []Rule {
 	out := append([]Rule{}, cfg.Never...)
 	seen := map[string]bool{}
 	for _, r := range rules {
-		if r.Target == "" || seen[r.Target] {
+		// A rule with no target mints for the default target (see
+		// mintTarget), so its moments are judged against that target's
+		// never-rules too.
+		target := r.Target
+		if target == "" {
+			target = cfg.DefaultTarget()
+		}
+		if seen[target] {
 			continue
 		}
-		seen[r.Target] = true
-		for _, n := range expandedNever(cfg, r.Target)[len(cfg.Never):] {
-			n.Target = r.Target
+		seen[target] = true
+		for _, n := range expandedNever(cfg, target)[len(cfg.Never):] {
+			n.Target = target
 			out = append(out, n)
 		}
 	}

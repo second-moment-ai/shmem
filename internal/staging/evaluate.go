@@ -31,7 +31,7 @@ Requirements:
 - When you emit one nomination per target for the same facts, don't use "form" or "redact" to separate what each target gets: each target is sent only the parts its rule covers. Use them for NEVER content only.
 - If a moment matches a NEVER rule and cannot be usefully shared even as a narrated record, do not nominate it at all.
 - The summary is one sentence a busy teammate reads to decide interest.
-- "rule" must be the exact rule title that matched.
+- "rule" is the matched rule's title alone, exactly as quoted in the rules list above: never its criteria or target.
 
 Respond with ONLY a JSON array (no prose, no code fences):
 [{"title": "<headline, under 10 words>", "summary": "<one sentence>", "rule": "<matching rule title>", "fact_indices": [3, 5, 8], "form": "raw", "redact": []}]
@@ -102,7 +102,7 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		if r.Target != "" {
 			aim = " (target: " + r.Target + ")"
 		}
-		ruleBlock += fmt.Sprintf("- %s: %s%s\n", r.Title, r.Criteria, aim)
+		ruleBlock += fmt.Sprintf("- %q: %s%s\n", r.Title, r.Criteria, aim)
 	}
 	neverBlock := ""
 	if len(never) > 0 {
@@ -144,6 +144,7 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 
 	var valid []Nomination
 	for _, n := range noms {
+		n.Rule = ruleTitle(n.Rule, rules)
 		// Collect the cited facts' projects. Deriving n.Project from the
 		// first index alone lets a span whose facts mostly belong to a
 		// stricter (draft-only) project inherit a laxer project's tag by
@@ -307,4 +308,32 @@ func (h *hideList) UnmarshalJSON(b []byte) error {
 		*h = nil
 	}
 	return nil
+}
+
+// ruleTitle maps the evaluator's "rule" to a rule's title. A model will
+// sometimes copy the whole line it matched ("gotchas: bugs and their
+// fixes (target: team)") or keep the quotes the list puts around the
+// title; an unknown name would lose the rule's mode and target, so such
+// an answer is read as the title it starts with (the longest, when one
+// title begins another). Anything else is kept as given.
+func ruleTitle(got string, rules []Rule) string {
+	name := strings.TrimSpace(got)
+	best := ""
+	for _, r := range rules {
+		t := r.Title
+		if name == t {
+			return t
+		}
+		rest, ok := strings.CutPrefix(strings.TrimPrefix(name, `"`), t)
+		if !ok || len(t) <= len(best) {
+			continue
+		}
+		if rest == "" || rest == `"` || strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, `":`) || strings.HasPrefix(rest, " (") {
+			best = t
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return got
 }

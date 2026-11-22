@@ -281,9 +281,9 @@ func TestEvaluatePromptLabelsTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"- bugs: storage misbehavior (target: bug-reports)",
-		"- team: storage work (target: team-memories)",
-		"- ideas: loose ideas\n",
+		`- "bugs": storage misbehavior (target: bug-reports)`,
+		`- "team": storage work (target: team-memories)`,
+		"- \"ideas\": loose ideas\n",
 		"- Pending moment (nominated for team-notes)",
 		"one nomination per such target",
 	} {
@@ -445,7 +445,7 @@ func TestEvaluatePromptHasOnlyUserRules(t *testing.T) {
 	if _, err := Evaluate(l, testFacts(1), rules, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(prompt, "- team: work on the storage layer (target: team-notes)\n") {
+	if !strings.Contains(prompt, "- \"team\": work on the storage layer (target: team-notes)\n") {
 		t.Errorf("prompt lacks the user's rule:\n%s", prompt)
 	}
 	if strings.Contains(prompt, "- default:") {
