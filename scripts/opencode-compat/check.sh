@@ -147,17 +147,43 @@ echo "attached body $TOKEN-filebody" >"$ATTACHED"
 (cd "$W/work" && env -u SHMEM_ROOT perl -e 'alarm 180; exec @ARGV' \
   "$OPENCODE" run -m fake/fake "Delegate the caller search for $TOKEN-delegate." -f "$ATTACHED") </dev/null >"$W/run-delegate.log" 2>&1 || true
 sleep 1
-grep -q "subagent brief $TOKEN" "$W/requests.log" ||
-  { echo "FAIL: the fake model's subagent call did not start a subagent session"; tail -5 "$W/run-delegate.log"; fail=1; }
+# The brief is in the parent's own requests too (its task call), so only a
+# request with the brief as a user turn shows the subagent session ran.
+child_requests=$(python3 - "$W/requests.log" "$BRIEF" <<'PY'
+import json, sys
+n = 0
+for line in open(sys.argv[1]):
+    try:
+        msgs = json.loads(line).get("messages", [])
+    except ValueError:
+        continue
+    n += any(m.get("role") == "user" and sys.argv[2] in json.dumps(m.get("content")) for m in msgs)
+print(n)
+PY
+)
+delegate_fail=0
+[ "${child_requests:-0}" -ge 1 ] ||
+  { echo "FAIL: the fake model's subagent call did not start a subagent session"; delegate_fail=1; }
 user_facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --source user --full 2>/dev/null || true)
-grep -q "$TOKEN-delegate" <<<"$user_facts" || { echo "FAIL: the delegating prompt was not saved"; fail=1; }
+llm_facts=$(SHMEM_ROOT="$ROOT" shmem query "subagent brief $TOKEN" --source llm --full 2>/dev/null || true)
+grep -q "$TOKEN-delegate" <<<"$user_facts" || { echo "FAIL: the delegating prompt was not saved"; delegate_fail=1; }
 if grep -q "subagent brief $TOKEN" <<<"$user_facts"; then
-  echo "FAIL: the subagent's brief was saved as the user's words"; fail=1
+  echo "FAIL: the subagent's brief was saved as the user's words"; delegate_fail=1
 fi
-SHMEM_ROOT="$ROOT" shmem query "subagent brief $TOKEN" --source llm --full 2>/dev/null | grep -q "subagent brief $TOKEN" ||
-  { echo "FAIL: the subagent's brief was not kept as an llm fact"; fail=1; }
+grep -q "subagent brief $TOKEN" <<<"$llm_facts" ||
+  { echo "FAIL: the subagent's brief was not kept as an llm fact"; delegate_fail=1; }
 if grep -q "$TOKEN-filebody" <<<"$user_facts"; then
-  echo "FAIL: an attached file's contents were saved as the user's words"; fail=1
+  echo "FAIL: an attached file's contents were saved as the user's words"; delegate_fail=1
+fi
+if [ "$delegate_fail" = 1 ]; then
+  fail=1
+  echo "--- delegate run: $child_requests subagent request(s)"
+  cat "$W/run-delegate.log"
+  echo "--- user facts"; echo "$user_facts"
+  echo "--- llm facts"; echo "$llm_facts"
+  echo "--- capture failures"; cat "$ROOT/hook-errors.log" 2>/dev/null || true
+  echo "--- OpenCode warnings and errors, delegate run"
+  grep -E "level=(WARN|ERROR)" "$(ls -t "$XDG_DATA_HOME"/opencode/log/*.log 2>/dev/null | head -1)" 2>/dev/null | tail -n 30 || true
 fi
 
 # Successful captures, notices on stderr and all, must record no failure.
