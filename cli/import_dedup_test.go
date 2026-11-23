@@ -130,7 +130,7 @@ func TestRunImportClaude_SkipsTurnsHooksCaptured(t *testing.T) {
 
 // Real repeats stay separate events: the same text at another time in a
 // session the store has not seen is imported.
-func TestImportDedup_KeepsRepeatsOutsideCoveredSpan(t *testing.T) {
+func TestImportDedup_KeepsRepeats(t *testing.T) {
 	d := newImportDedup()
 	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	f := types.Fact{Content: "ok", Timestamp: t0, Metadata: map[string]string{"session_id": "s"}}
