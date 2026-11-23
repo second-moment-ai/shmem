@@ -190,3 +190,72 @@ func TestImportDedup_SameTurn(t *testing.T) {
 		t.Fatal("rerun matched an already-used capture")
 	}
 }
+
+// Re-importing a session that grew since the last import keeps a real
+// repeat: facts an earlier import wrote are matched by hash only, so they
+// cannot absorb the same text said again minutes later.
+func TestRunImportClaude_ReimportKeepsRepeats(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHMEM_ROOT", filepath.Join(t.TempDir(), "shmem"))
+
+	const sid = "6f1c9a52-0000-4000-8000-000000000002"
+	dir := filepath.Join(home, ".claude", "projects", "-home-user-repos-alpha")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, sid+".jsonl")
+	first := []any{
+		makeUserRecord("please run the test suite now", "2026-03-01T10:00:00.000Z"),
+		makeToolUseRecord("Bash", map[string]any{"command": "go test ./..."}, "2026-03-01T10:00:03.000Z"),
+		makeAssistantRecord("The suite passes on this branch.", "2026-03-01T10:00:10.000Z"),
+	}
+	writeJSONL(t, path, first...)
+	if err := runImportClaude("", time.Time{}, false, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	writeJSONL(t, path, append(first,
+		makeUserRecord("please run the test suite now", "2026-03-01T10:04:00.000Z"),
+		makeToolUseRecord("Bash", map[string]any{"command": "go test ./..."}, "2026-03-01T10:04:03.000Z"),
+		makeAssistantRecord("The suite passes on this branch.", "2026-03-01T10:04:10.000Z"),
+	)...)
+	if err := runImportClaude("", time.Time{}, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedContents(t); len(got) != 6 {
+		t.Fatalf("after re-import: %d facts, want 6:\n%q", len(got), got)
+	}
+}
+
+// A fact matched to a live capture still records its hash, so a second
+// copy of it in the same run (a resumed session file repeating earlier
+// history) is skipped too.
+func TestImportDedup_SameTurnRecordsHash(t *testing.T) {
+	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	d := newImportDedup()
+	d.sessions["s"] = []*storedTurn{{content: "[Bash] ls\nREADME.md", source: types.SourceTool, ts: t0}}
+	f := types.Fact{Content: "[Bash] ls", Source: types.SourceTool, Timestamp: t0, Metadata: map[string]string{"session_id": "s"}}
+	if !d.seen(f) {
+		t.Fatal("captured call not seen")
+	}
+	f.Metadata = map[string]string{"session_id": "resumed"}
+	if !d.seen(f) {
+		t.Fatal("copy in a resumed session file not seen")
+	}
+}
+
+// An exact text match wins over a line-prefix one, whatever the times.
+func TestImportDedup_PrefersExactMatch(t *testing.T) {
+	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	exact := &storedTurn{content: "yes", source: types.SourceUser, ts: t0.Add(time.Minute)}
+	prefix := &storedTurn{content: "yes\n\n[replying to the assistant: …]", source: types.SourceUser, ts: t0}
+	d := newImportDedup()
+	d.sessions["s"] = []*storedTurn{prefix, exact}
+	if !d.seen(types.Fact{Content: "yes", Source: types.SourceUser, Timestamp: t0, Metadata: map[string]string{"session_id": "s"}}) {
+		t.Fatal("not seen")
+	}
+	if !exact.used || prefix.used {
+		t.Fatalf("matched the wrong capture: exact.used=%v prefix.used=%v", exact.used, prefix.used)
+	}
+}

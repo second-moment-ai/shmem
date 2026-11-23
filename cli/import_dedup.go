@@ -27,7 +27,8 @@ const sameTurnWindow = 10 * time.Minute
 //     the importer produces for the turn (a tool call's output, a short
 //     prompt's reply context), so the hash never matches.
 //
-// Each stored fact stands for one imported fact at most, so a real repeat
+// Only live captures (facts without imported_from) take part in the second
+// check. Each stands for one imported fact at most, so a real repeat
 // (the same tool output from a rerun command) stays a separate event,
 // and transcript content the hooks never stored (an assistant message
 // between tool calls, a turn whose capture failed) still comes in.
@@ -57,7 +58,10 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	d := newImportDedup()
 	for _, f := range existing {
 		d.hashes[dedupHash(f.Content, f.Timestamp)] = true
-		if sid := f.Metadata["session_id"]; sid != "" {
+		// Only live captures stand for turns. An earlier import's fact is
+		// already caught by its hash; as a stored turn it would also absorb
+		// a real repeat of itself in a later stretch of the session.
+		if sid := f.Metadata["session_id"]; sid != "" && f.Metadata["imported_from"] == "" {
 			d.sessions[sid] = append(d.sessions[sid], &storedTurn{content: f.Content, source: f.Source, ts: f.Timestamp})
 		}
 	}
@@ -71,16 +75,17 @@ func (d *importDedup) seen(f types.Fact) bool {
 	if d.hashes[key] {
 		return true
 	}
+	d.hashes[key] = true
 	if t := d.sameTurn(f); t != nil {
 		t.used = true
 		return true
 	}
-	d.hashes[key] = true
 	return false
 }
 
-// sameTurn returns the unused stored fact nearest in time that records the
-// same turn as f, or nil.
+// sameTurn returns the unused stored fact that records the same turn as f,
+// or nil: an exact text match before a line-prefix one, then the nearest
+// in time.
 func (d *importDedup) sameTurn(f types.Fact) *storedTurn {
 	sid := f.Metadata["session_id"]
 	if sid == "" || f.Content == "" {
@@ -88,11 +93,13 @@ func (d *importDedup) sameTurn(f types.Fact) *storedTurn {
 	}
 	var best *storedTurn
 	var bestGap time.Duration
+	bestExact := false
 	for _, t := range d.sessions[sid] {
 		if t.used || t.source != f.Source {
 			continue
 		}
-		if t.content != f.Content && !strings.HasPrefix(t.content, f.Content+"\n") {
+		exact := t.content == f.Content
+		if !exact && !strings.HasPrefix(t.content, f.Content+"\n") {
 			continue
 		}
 		gap := t.ts.Sub(f.Timestamp)
@@ -102,8 +109,8 @@ func (d *importDedup) sameTurn(f types.Fact) *storedTurn {
 		if gap > sameTurnWindow {
 			continue
 		}
-		if best == nil || gap < bestGap {
-			best, bestGap = t, gap
+		if best == nil || (exact && !bestExact) || (exact == bestExact && gap < bestGap) {
+			best, bestGap, bestExact = t, gap, exact
 		}
 	}
 	return best
