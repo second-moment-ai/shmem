@@ -2972,21 +2972,28 @@ func joinStrings(strs []string, sep string) string {
 	return result
 }
 
-// LatestInSession returns the most recently inserted fact from source whose
-// metadata carries session_id = sessionID, or nil if there is none. Only the
-// last lookback inserted rows are searched, newest first, so the cost stays
-// flat as the store grows: the caller wants a fact written moments ago.
-func (s *FactStore) LatestInSession(sessionID string, source types.Source, lookback int) (*types.Fact, error) {
+// LatestTurnInSession returns the most recently inserted user or llm fact
+// in project whose metadata carries session_id = sessionID, or nil if there
+// is none. Rows made by the sharing pipeline (stand-ins and narration, which
+// copy session_id and carry redacted_by) are not turns of the session and
+// are skipped. Only the last lookback inserted rows are searched, newest
+// first, so the cost stays flat as the store grows: the caller wants a fact
+// written moments ago.
+func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int) (*types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	projCond, projArgs := projectCondition(project)
+	args := append([]any{lookback, string(types.SourceUser), string(types.SourceLLM), sessionID}, projArgs...)
 	rows, err := s.db.Query(`SELECT `+factColumns+` FROM facts
 		WHERE rowid > (SELECT COALESCE(MAX(rowid), 0) FROM facts) - ?
-		  AND source = ?
+		  AND source IN (?, ?)
 		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.session_id') = ?
-		ORDER BY rowid DESC LIMIT 1`, lookback, string(source), sessionID)
+		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.redacted_by') IS NULL
+		  AND `+projCond+`
+		ORDER BY rowid DESC LIMIT 1`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("latest in session: %w", err)
+		return nil, fmt.Errorf("latest turn in session: %w", err)
 	}
 	defer rows.Close()
 	facts, err := scanFacts(rows)

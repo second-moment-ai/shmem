@@ -1089,7 +1089,7 @@ func saveToMemory(content string, source types.Source, cwd string, callerAgent s
 	defer memDB.Close()
 
 	if source == types.SourceUser {
-		content = withReplyContext(memDB.Store, content, sessionID)
+		content = withReplyContext(memDB.Store, content, sessionID, projectTag, matcher.Apply)
 	}
 
 	fact := types.Fact{
@@ -1190,19 +1190,28 @@ const (
 	replyLookbackFacts = 500 // how far back to look for that reply
 )
 
-// withReplyContext appends the tail of the session's last captured
-// assistant reply to a short prompt. Long prompts, prompts with no session,
-// and sessions with no captured reply are returned unchanged; a failed
-// lookup costs the context, never the prompt.
-func withReplyContext(st *store.FactStore, prompt, sessionID string) string {
+// withReplyContext appends the tail of the assistant reply a short prompt
+// answers. That reply must be the session's newest captured turn in this
+// project: if the newest is a user prompt, the reply in between was never
+// captured (too short, dropped, interrupted) and an older one would be
+// misattributed. The excerpt passes through filter, this project's
+// .shmemignore rules, so a reply captured under other rules cannot carry
+// text past them; if filter drops it, the prompt is saved alone. Long
+// prompts, prompts with no session, and failed lookups are returned
+// unchanged: a lookup failure costs the context, never the prompt.
+func withReplyContext(st *store.FactStore, prompt, sessionID, project string, filter func(string) (string, error)) string {
 	if st == nil || sessionID == "" || utf8.RuneCountInString(prompt) >= shortPromptRunes {
 		return prompt
 	}
-	prev, err := st.LatestInSession(sessionID, types.SourceLLM, replyLookbackFacts)
-	if err != nil || prev == nil {
+	prev, err := st.LatestTurnInSession(sessionID, project, replyLookbackFacts)
+	if err != nil || prev == nil || prev.Source != types.SourceLLM {
 		return prompt
 	}
-	tail := tailExcerpt(prev.Content, replyContextRunes)
+	reply, err := filter(prev.Content)
+	if err != nil {
+		return prompt
+	}
+	tail := tailExcerpt(reply, replyContextRunes)
 	if tail == "" {
 		return prompt
 	}
