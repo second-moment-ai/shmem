@@ -360,21 +360,19 @@ func TestDeduplication(t *testing.T) {
 	}
 	defer memDB2.Close()
 
-	dedupSet, err := buildDedupSet(memDB2)
+	dedup, err := loadImportDedup(memDB2)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// The existing fact should be in the dedup set
-	existingHash := dedupHash("What is the architecture?", existingTime)
-	if !dedupSet[existingHash] {
-		t.Fatal("existing fact not found in dedup set")
+	// The existing fact is seen.
+	if !dedup.seen(types.Fact{Content: "What is the architecture?", Timestamp: existingTime}) {
+		t.Fatal("existing fact not seen")
 	}
 
-	// A different fact should NOT be in the dedup set
-	newHash := dedupHash("What is the architecture?", existingTime.Add(time.Second))
-	if dedupSet[newHash] {
-		t.Fatal("non-existing fact found in dedup set")
+	// The same text at another time is not.
+	if dedup.seen(types.Fact{Content: "What is the architecture?", Timestamp: existingTime.Add(time.Second)}) {
+		t.Fatal("same text at another time seen as a duplicate")
 	}
 }
 
