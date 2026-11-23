@@ -68,13 +68,67 @@ func TestDistillAsksForReportedTurns(t *testing.T) {
 func TestSplitTitle(t *testing.T) {
 	for _, tc := range []struct{ out, title, body string }{
 		{"TITLE: A thing\n\nBody text.", "A thing", "Body text."},
+		{"  TITLE: A thing  \nBody text.", "A thing", "Body text."},
 		{"TITLE:\nBody only.", "Untitled note", "Body only."},
-		{"# Heading\n\nBody.", "Heading", "# Heading\n\nBody."},
-		{"Just prose.", "Untitled note", "Just prose."},
+		{"TITLE:\n# Heading\n\nBody.", "Heading", "# Heading\n\nBody."},
+		// A restyled label is still the title line.
+		{"Title: A thing\n\nBody text.", "A thing", "Body text."},
+		{"title : A thing\nBody text.", "A thing", "Body text."},
+		{"**TITLE:** A thing\n\nBody text.", "A thing", "Body text."},
+		{"**Title**: A thing\n\nBody text.", "A thing", "Body text."},
+		{"**TITLE: A thing**\n\nBody text.", "A thing", "Body text."},
+		{"# TITLE: A thing\n\nBody text.", "A thing", "Body text."},
+		// Emphasis that belongs to the title stays.
+		{"TITLE: _test.go files are skipped\nBody text.", "_test.go files are skipped", "Body text."},
+		{"TITLE: globbing *.go and *\nBody text.", "globbing *.go and *", "Body text."},
+		// A title can carry angle brackets of its own.
+		{"TITLE: <Suspense> fallback flickers inside <Router>\nBody text.", "<Suspense> fallback flickers inside <Router>", "Body text."},
+		// A reasoning block before the draft, or a fence around it.
+		{"<think>\nThey want a record.\nTITLE: not this\n</think>\n\nTITLE: A thing\n\nBody text.", "A thing", "Body text."},
+		{"```\nTITLE: A thing\n\nBody text.\n```", "A thing", "Body text."},
+		{"```text\nTITLE: A thing\n\nBody text.\n```", "A thing", "Body text."},
 	} {
 		title, body, err := splitTitle(tc.out)
 		if err != nil || title != tc.title || body != tc.body {
 			t.Errorf("splitTitle(%q) = %q, %q, %v; want %q, %q", tc.out, title, body, err, tc.title, tc.body)
+		}
+	}
+}
+
+// A refusal, a question, or the template handed back is not a draft.
+func TestSplitTitleRejectsNonDrafts(t *testing.T) {
+	for name, out := range map[string]string{
+		"clarifying question": "I need more context before I can summarize this. The facts reference a design doc\n" +
+			"that isn't included. Could you paste it, or should I summarize only the two replies?",
+		"heading without a title line":  "# Heading\n\nBody.",
+		"prose":                         "Just prose.",
+		"empty":                         "",
+		"placeholder word":              "TITLE: TITLE\n\nUser asked.",
+		"placeholder word, heading":     "# TITLE\n\nUser asked.",
+		"placeholder from the template": "TITLE: <specific title, under 10 words>\n\n<the steps, one per line>",
+		"placeholder, restyled":         "**Title:** <Specific title, under 10 words>\n\nUser asked.",
+		"reasoning and no draft":        "<think>\nThey want a record.\n</think>\n\nI can't tell which session you mean.",
+		"reasoning never closed":        "<think>\nTITLE: A thing\n\nUser asked.",
+		"fenced prose":                  "```\nJust prose.\n```",
+		"a word ending in title":        "Subtitle: A thing\n\nUser asked.",
+	} {
+		if title, body, err := splitTitle(out); !errors.Is(err, ErrNotADraft) {
+			t.Errorf("%s: splitTitle = %q, %q, %v; want ErrNotADraft", name, title, body, err)
+		}
+	}
+}
+
+// Both entry points reject a reply that is not a draft.
+func TestDistillRejectsNonDrafts(t *testing.T) {
+	for name, out := range map[string]string{
+		"clarifying question": "I need more context before I can summarize this. Could you paste the design doc?",
+		"placeholder title":   "TITLE: TITLE\n\n[0] User asked why the importer drops rows.",
+	} {
+		if title, lines, err := DistillLines(newFake(out), sessionFacts(), "", nil); !errors.Is(err, ErrNotADraft) || title != "" || lines != nil {
+			t.Errorf("%s: DistillLines = %q, %+v, %v; want ErrNotADraft and nothing else", name, title, lines, err)
+		}
+		if title, body, err := Distill(newFake(out), sessionFacts(), "", nil); !errors.Is(err, ErrNotADraft) || title != "" || body != "" {
+			t.Errorf("%s: Distill = %q, %q, %v; want ErrNotADraft and nothing else", name, title, body, err)
 		}
 	}
 }
