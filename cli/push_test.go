@@ -142,7 +142,7 @@ func TestPushAll_UploadsEveryFact(t *testing.T) {
 	_ = seedLocal(t, seed)
 
 	// batch=4 → ceil(10/4)=3 batches
-	if err := runPushAll("", 4, 1); err != nil {
+	if err := runPushAll("", 4, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	if got := rec.calls.Load(); got != 3 {
@@ -160,7 +160,7 @@ func TestPushAll_EveryFactHasDedupKey(t *testing.T) {
 	configureRemote(t, url)
 	_ = seedLocal(t, 5)
 
-	if err := runPushAll("", 100, 1); err != nil {
+	if err := runPushAll("", 100, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	for i, f := range rec.snapshot() {
@@ -178,7 +178,7 @@ func TestPushAll_PreservesFactIDs(t *testing.T) {
 	configureRemote(t, url)
 	memDB := seedLocal(t, 3)
 
-	if err := runPushAll("", 100, 1); err != nil {
+	if err := runPushAll("", 100, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	local, err := memDB.Store.All()
@@ -211,7 +211,7 @@ func TestPushAll_SendsFactMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runPushAll("", 100, 1); err != nil {
+	if err := runPushAll("", 100, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	got := rec.snapshot()
@@ -233,7 +233,7 @@ func TestPushAll_PreservesOriginalTimestamp(t *testing.T) {
 	configureRemote(t, url)
 	_ = seedLocal(t, 3)
 
-	if err := runPushAll("", 100, 1); err != nil {
+	if err := runPushAll("", 100, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	for i, f := range rec.snapshot() {
@@ -256,7 +256,7 @@ func TestPushAll_RequiresRemote(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
 
-	err := runPushAll("", 100, 1)
+	err := runPushAll("", 100, 1, nil)
 	if err == nil {
 		t.Fatal("expected error when no remote is configured")
 	}
@@ -274,7 +274,7 @@ func TestPushAll_DoesNotSendCallerFields(t *testing.T) {
 	configureRemote(t, url)
 	_ = seedLocal(t, 1)
 
-	if err := runPushAll("", 100, 1); err != nil {
+	if err := runPushAll("", 100, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	if len(rec.snapshot()) != 1 {
@@ -292,7 +292,7 @@ func TestPushAll_ConcurrentWorkers_UploadsEveryFact(t *testing.T) {
 	_ = seedLocal(t, seed)
 
 	// batch=10 → 5 batches × 4 workers in parallel.
-	if err := runPushAll("", 10, 4); err != nil {
+	if err := runPushAll("", 10, 4, nil); err != nil {
 		t.Fatalf("push --all (parallel): %v", err)
 	}
 	if got := rec.calls.Load(); got != 5 {
@@ -318,7 +318,7 @@ func TestPushAll_NamedRemoteRouted(t *testing.T) {
 	}
 	_ = seedLocal(t, 3)
 
-	if err := runPushAll("staging", 100, 1); err != nil {
+	if err := runPushAll("staging", 100, 1, nil); err != nil {
 		t.Fatalf("push staging --all: %v", err)
 	}
 	if got := rec.calls.Load(); got != 1 {
@@ -337,7 +337,7 @@ func TestPushAll_CompletionDoesNotDoubleCloseProgress(t *testing.T) {
 	_ = seedLocal(t, 8)
 
 	for i := 0; i < 25; i++ {
-		if err := runPushAll("", 2, 4); err != nil {
+		if err := runPushAll("", 2, 4, nil); err != nil {
 			t.Fatalf("iteration %d: push --all: %v", i, err)
 		}
 	}
@@ -352,7 +352,7 @@ func TestPushAll_UnknownRemoteRejected(t *testing.T) {
 	t.Setenv("SHMEM_ROOT", root)
 	_ = remotes.Add("origin", "https://x.example.com/mcp", "tok")
 
-	err := runPushAll("nope", 100, 1)
+	err := runPushAll("nope", 100, 1, nil)
 	if err == nil {
 		t.Fatal("expected error for unknown remote")
 	}
@@ -380,7 +380,7 @@ func TestPushAll_SkipsReplicasAndOthersFacts(t *testing.T) {
 		}
 	}
 
-	if err := runPushAll("", 100, 1); err != nil {
+	if err := runPushAll("", 100, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	got := rec.snapshot()
@@ -410,7 +410,7 @@ func TestPushAll_SendsShareEventsButNotDeletes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := runPushAll("", 100, 1); err != nil {
+	if err := runPushAll("", 100, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	var shares, deletes int

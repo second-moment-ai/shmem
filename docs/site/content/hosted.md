@@ -20,7 +20,7 @@ On a machine with shmem installed:
 shmem login
 ```
 
-It opens your browser to sign in, then uploads this machine's memory to your account. On another machine, install shmem and run `shmem login` with the same email, and it catches up on what your other machines saved. Your agent can do it for you: tell it *"set up shmem, I already use it on my laptop"*. [Signing in](../hosted-setup/) has the details: new machines, signing in over SSH, other servers, and signing out.
+It opens your browser to sign in, then asks what to upload of the memory already on this machine: all of it, none, or the projects you pick. On another machine, install shmem and run `shmem login` with the same email, and it catches up on what your other machines saved. Your agent can do it for you: tell it *"set up shmem, I already use it on my laptop"*. [Signing in](../hosted-setup/) has the details: new machines, signing in over SSH, other servers, and signing out.
 
 In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` and sign in with the same email. See [The Claude app](../claude-app/).
 

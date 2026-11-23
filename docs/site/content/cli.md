@@ -55,9 +55,11 @@ shmem logout
 | `--token <token>` | Use a token from the server's operator (its `keys.json`) instead of signing in. |
 | `--verbose` | Show the sync statistics behind the result lines. |
 
-`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. The output is a few result lines: who you're signed in as, how many memories uploaded from this machine (on the first sign-in to an account), what arrived from your other machines, and where else to use the account. Any line about access (such as an invite-only notice with a request-access link) or about the Claude app connector comes from the server, so another server shows its own or none. While a session works, running `shmem login` again prints the account, server and last sync instead of signing in again.
+`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. The output is a few result lines: who you're signed in as, how many memories uploaded from this machine (on the first sign-in to an account), what arrived from your other machines, and where else to use the account.
 
-**Which server.** With no `--remote`, login uses the server this machine already syncs with; on a machine that has never signed in, `SHMEM_LOGIN_SERVER` if set; otherwise hosted (`https://shmem.secondmoment.ai/mcp`). Signing in to a different server than the one this machine syncs with, or as a different account, asks first, since it moves syncing there and uploads this machine's memory to it; `--switch-server` and `--switch-account` answer yes.
+**Memory already on the machine.** The first time a machine syncs with an account, login lists the memory already on it by project (it can include past agent sessions `shmem install` imported) and asks what to upload: all of it, none of it, or the projects you pick. Enter means none. Memory not uploaded stays on this machine only, still searchable here, and nothing uploads it later unless you run `shmem push --all` (`--project <name>` for one project). Memory saved after sign-in syncs either way, in every project. With no terminal to ask on (an agent or a script running login), nothing uploads; `--upload all`, `--upload none`, or `--upload-project <name>` (repeatable) answers for scripts. Any line about access (such as an invite-only notice with a request-access link) or about the Claude app connector comes from the server, so another server shows its own or none. While a session works, running `shmem login` again prints the account, server and last sync instead of signing in again.
+
+**Which server.** With no `--remote`, login uses the server this machine already syncs with; on a machine that has never signed in, `SHMEM_LOGIN_SERVER` if set; otherwise hosted (`https://shmem.secondmoment.ai/mcp`). Signing in to a different server than the one this machine syncs with, or as a different account, asks first, since it moves syncing there; `--switch-server` and `--switch-account` answer yes. That account's first sync then asks what to upload, as above.
 
 **New machines get everything.** The first sync downloads the last 30 days, so answers work within seconds, then the rest of the account's history in the background; `shmem status` shows `older memories: downloading` until it's done.
 
@@ -94,6 +96,7 @@ Manually push local writes to a remote. Default mode drains the pending-write qu
 shmem push                # drain queue to default
 shmem push --stranded     # list own facts that never reached the queue, confirm, push (--yes skips the prompt)
 shmem push --all          # full upload of facts written here (never replicas)
+shmem push --all --project work  # only one project's facts (repeatable)
 shmem push staging --all  # explicit remote
 ```
 

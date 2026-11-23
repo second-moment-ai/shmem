@@ -127,7 +127,7 @@ You've got shmem working locally. Sign in to a [hosted](../hosted/) account when
 shmem login
 ```
 
-It opens your browser to sign in and uploads this machine's memory to your account. Hosted access is invite-only for now: [request access](../signup/), then sign in with that email. See [Signing in](../hosted-setup/) for new machines, SSH, and other servers.
+It opens your browser to sign in, then asks what to upload of the memory already on this machine: all of it, none, or the projects you pick. Hosted access is invite-only for now: [request access](../signup/), then sign in with that email. See [Signing in](../hosted-setup/) for new machines, SSH, and other servers.
 
 ### Optional: per-repo projects with `shmem init`
 

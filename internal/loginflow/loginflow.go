@@ -144,19 +144,19 @@ type Question struct {
 func (q *Question) Error() string { return q.Text + "\n" + q.NoText }
 
 // ServerSwitchQuestion is the question a login to another server asks:
-// syncing moves there, and this machine's memory uploads to it.
+// syncing moves there, and this machine's memory may upload to it.
 func (t *Target) ServerSwitchQuestion() *Question {
 	from, to := login.HostOf(t.Current.URL), login.HostOf(t.Server)
 	as := ""
 	if a := shsync.CachedAccount(t.Name); a != "" {
 		as = " as " + a
 	}
-	what := "uploads this machine's memory to it"
-	if n, _, _, err := LocalMemories(shsync.CachedAccount(t.Name)); err == nil {
-		what = fmt.Sprintf("uploads this machine's %s to it", Count(n, "memory", "memories"))
+	what := "you then choose whether this machine's memory uploads to it"
+	if n, _, _, err := LocalMemories(shsync.CachedAccount(t.Name)); err == nil && n > 0 {
+		what = fmt.Sprintf("you then choose whether this machine's %s upload to it", Count(n, "memory", "memories"))
 	}
 	return &Question{
-		Text:    fmt.Sprintf("This machine syncs with %s%s. Signing in to %s moves syncing there and %s.", from, as, to, what),
+		Text:    fmt.Sprintf("This machine syncs with %s%s. Signing in to %s moves syncing there; %s.", from, as, to, what),
 		Prompt:  "Continue?",
 		CLIFlag: "--switch-server",
 		NoText:  fmt.Sprintf("Not switched: this machine still syncs with %s. To move it anyway: shmem login --remote %s --switch-server", from, t.Server),
@@ -209,12 +209,12 @@ func (c *Checked) SwitchingAccounts() bool {
 }
 
 // AccountSwitchQuestion is the question signing in as another account
-// asks: switching uploads this machine's memory to that account.
+// asks: switching moves this machine to that account.
 func (c *Checked) AccountSwitchQuestion() *Question {
 	from, to := c.PrevAccount, c.Account
 	return &Question{
 		Text: fmt.Sprintf("This machine syncs as %s, but you signed in as %s.\n"+
-			"Switching makes it sync as %s and uploads its local memory to that account.\n"+
+			"Switching makes it sync as %s; you then choose whether its local memory uploads to that account.\n"+
 			"If you meant %s, answer no and sign in again with that account's email.", from, to, to, from),
 		Prompt:  fmt.Sprintf("Switch to %s?", to),
 		CLIFlag: "--switch-account",
@@ -235,7 +235,7 @@ type Result struct {
 	Name      string // the remote's name
 	URL       string // the server's MCP URL
 	Host      string // how output names the server
-	FirstSync bool   // this machine's memory has yet to upload to this account
+	FirstSync bool   // this machine's first sync with this account: its memory is offered for upload
 	// Moved is how many memories written here before sign-in became
 	// the account's (ReconcileOwner).
 	Moved        int
@@ -284,7 +284,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 	if c.SwitchingAccounts() {
 		// Another account on the same server: its history starts over
 		// rather than resuming at the old account's cursor.
-		fmt.Fprintf(warn, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", c.PrevAccount, c.Account)
+		fmt.Fprintf(warn, "note: this machine synced as %s; it now syncs as %s.\n", c.PrevAccount, c.Account)
 		if err := shsync.ResetAccountState(t.Name, c.Account); err != nil {
 			fmt.Fprintf(warn, "warning: resetting sync state: %v\n", err)
 		}
