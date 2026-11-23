@@ -360,7 +360,7 @@ func syncAfterLogin(res *loginflow.Result, up loginflow.Upload, out firstSyncOut
 		}
 	}
 	now := time.Now()
-	if res.FirstSync && !up.Any() {
+	if res.OffersUpload() && !up.Any() {
 		if n, _, _, err := loginflow.LocalMemories(res.Account); err == nil && n > 0 {
 			say(loginflow.KeptLine(n))
 		}
@@ -405,11 +405,12 @@ func syncAfterLogin(res *loginflow.Result, up loginflow.Upload, out firstSyncOut
 	}
 
 	// Memory saved while signed out waits in the push queue; send it
-	// now rather than at some later write. A first sync's full upload
-	// already covered it, so only drain quietly then.
+	// now rather than at some later write. A first sync that offered an
+	// upload emptied the queue first (loginflow.Commit): what it held
+	// went up only if the person chose it, so drain quietly then.
 	if sent, err := drainQueue(res.Name, loginPullTimeout); err != nil {
 		warnf("warning: uploading memory saved while signed out didn't finish: %v\nRun `shmem push` to retry.\n", err)
-	} else if sent > 0 && !res.FirstSync {
+	} else if sent > 0 && !res.OffersUpload() {
 		say(loginflow.SavedWhileSignedOutLine(sent))
 		uploaded = true
 	}

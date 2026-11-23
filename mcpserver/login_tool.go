@@ -15,6 +15,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // loginWait is how long one login call waits for the person to finish
@@ -302,11 +303,16 @@ func (s *loginSession) commit(ctx context.Context, c *loginflow.Checked) string 
 		return "Couldn't save the sign-in: " + err.Error()
 	}
 	lines := []string{loginflow.SignedInLine(res.Account)}
+	// A new sign-in replaces any question an earlier one left open.
+	s.offered = nil
 	var local []loginflow.ProjectCount
 	total := 0
+	var countErr error
 	if res.FirstSync {
-		local, total, _ = loginflow.LocalProjects(res.Account)
 		lines = append(lines, loginflow.DownloadingInBackgroundLine)
+	}
+	if res.OffersUpload() {
+		local, total, countErr = loginflow.LocalProjects(res.Account)
 	}
 	// The download starts now; an upload waits for the person's answer.
 	if err := loginflow.SpawnSync(res.FirstSync, loginflow.Upload{}); err != nil {
@@ -315,6 +321,10 @@ func (s *loginSession) commit(ctx context.Context, c *loginflow.Checked) string 
 	out := strings.Join(lines, "\n") + "\n\n" + loginflow.Closing(res, false)
 	if n := notes.String(); n != "" {
 		out += "\n\n" + n
+	}
+	if countErr != nil {
+		out += "\n\nCouldn't read this machine's memory to offer uploading it (" + countErr.Error() + "), so nothing was uploaded. " +
+			"Tell the user; they can upload it with shmem push --all, or shmem push --all --project <name>, in a terminal."
 	}
 	if total > 0 {
 		s.offered = res
@@ -329,9 +339,17 @@ func (s *loginSession) commit(ctx context.Context, c *loginflow.Checked) string 
 // memory already on this machine, for the first sync that asked, and
 // starts the upload detached.
 func (s *loginSession) answerUpload(in loginInput) string {
+	const notWaiting = "No upload is waiting for an answer, so nothing was uploaded. To upload this machine's memory, the user can run shmem push --all, or shmem push --all --project <name>, in a terminal."
 	res := s.offered
 	if res == nil {
-		return "No upload is waiting for an answer, so nothing was uploaded. To upload this machine's memory, the user can run shmem push --all, or shmem push --all --project <name>, in a terminal."
+		return notWaiting
+	}
+	// The answer is for the account and server it was asked about. If
+	// this machine has signed in elsewhere since (in a terminal, say),
+	// the question no longer stands.
+	if t, err := loginflow.Resolve(""); err != nil || !t.HasRemote || t.Current.URL != res.URL || shsync.CachedAccount(t.Name) != res.Account {
+		s.offered = nil
+		return notWaiting
 	}
 	var up loginflow.Upload
 	switch {

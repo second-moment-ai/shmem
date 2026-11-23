@@ -39,20 +39,34 @@ var loginUploadInteractive = isInteractive
 // on this machine (loginflow.Upload): what the flags say, else what the
 // person answers. With no terminal to ask on, nothing uploads.
 func chooseUpload(ctx context.Context, res *loginflow.Result, o loginOptions) loginflow.Upload {
-	if !res.FirstSync {
+	if !res.OffersUpload() {
 		return loginflow.Upload{}
 	}
-	switch {
-	case o.Upload == uploadAll:
+	switch o.Upload {
+	case uploadAll:
 		return loginflow.Upload{All: true}
-	case o.Upload == uploadNone:
+	case uploadNone:
 		return loginflow.Upload{}
-	case len(o.UploadProjects) > 0:
-		return loginflow.Upload{Projects: o.UploadProjects}
 	}
 	local, total, err := loginflow.LocalProjects(res.Account)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: couldn't list this machine's memories by project: %v\n", err)
+	}
+	if len(o.UploadProjects) > 0 {
+		if err != nil {
+			// Nothing to check the names against; push --all leaves
+			// out what isn't there.
+			return loginflow.Upload{Projects: o.UploadProjects}
+		}
+		var known []string
+		for _, p := range o.UploadProjects {
+			if !hasProject(local, p) {
+				fmt.Fprintf(os.Stderr, "warning: no memory on this machine is in project %q; skipping it\n", p)
+			} else if !containsString(known, p) {
+				known = append(known, p)
+			}
+		}
+		return loginflow.Upload{Projects: known}
 	}
 	if err == nil && total == 0 {
 		return loginflow.Upload{}
@@ -125,13 +139,8 @@ func pickProjects(answer string, local []loginflow.ProjectCount) []string {
 		name := ""
 		if n, err := strconv.Atoi(tok); err == nil && n >= 1 && n <= len(local) {
 			name = local[n-1].Name
-		} else {
-			for _, p := range local {
-				if p.Name == tok {
-					name = tok
-					break
-				}
-			}
+		} else if hasProject(local, tok) {
+			name = tok
 		}
 		if name == "" {
 			fmt.Printf("  no project %q here; skipping it\n", tok)
@@ -142,6 +151,15 @@ func pickProjects(answer string, local []loginflow.ProjectCount) []string {
 		}
 	}
 	return out
+}
+
+func hasProject(local []loginflow.ProjectCount, name string) bool {
+	for _, p := range local {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func containsString(list []string, s string) bool {

@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
@@ -230,5 +232,96 @@ func TestCheckUploadFlags(t *testing.T) {
 		if err := checkUploadFlags(tc.o); (err == nil) != tc.ok {
 			t.Errorf("checkUploadFlags(%+v) = %v", tc.o, err)
 		}
+	}
+}
+
+// Signing in as another account and answering none sends nothing to
+// it, not even writes that were waiting in the push queue for the old
+// account.
+func TestLogin_SwitchAccountNoneHoldsTheQueue(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 2)
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		t.Fatal(err)
+	}
+	q, err := pending.Open(filepath.Join(projects.GetShmemRoot(), "pending"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Append(types.Fact{Content: "queued for dana", Source: types.SourceUser, Timestamp: time.Now(), DedupKey: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	q.Close()
+
+	approveWhenAsked(t, iss, "erin@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true}); err != nil {
+			t.Errorf("switch: %v", err)
+		}
+	})
+	if strings.Contains(out, "✓ uploaded") {
+		t.Errorf("the switch uploaded unasked:\n%s", out)
+	}
+	if n := unsentCount(); n != 0 {
+		t.Errorf("queue after the switch holds %d", n)
+	}
+
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	seedMachine(t, "erin@desktop", 0)
+	approveWhenAsked(t, iss, "erin@example.com")
+	out = captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Errorf("erin's machine: %v", err)
+		}
+	})
+	if strings.Contains(out, "✓ downloaded") {
+		t.Errorf("the new account holds memory nobody chose to upload:\n%s", out)
+	}
+}
+
+// Signing back in to the account this machine synced as before signing
+// out doesn't ask again: that choice stands.
+func TestLogin_SignBackInAfterLogoutAsksNothing(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 2)
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		t.Fatal(err)
+	}
+	captureStdout(t, func() {
+		if err := runLogout(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if strings.Contains(out, "already has") || strings.Contains(out, "kept") || strings.Contains(out, "Nothing uploaded") {
+		t.Errorf("signing back in asked about uploading again:\n%s", out)
+	}
+}
+
+// A mistyped --upload-project uploads nothing and says what stayed.
+func TestLogin_UploadProjectFlagUnknown(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedProjects(t, "dana@laptop", map[string]int{"work": 2})
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", UploadProjects: []string{"wrok"}}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if strings.Contains(out, "✓ uploaded") || !strings.Contains(out, "· kept 2 memories on this machine only") {
+		t.Errorf("output:\n%s", out)
 	}
 }

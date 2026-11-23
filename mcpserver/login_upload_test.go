@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
 )
@@ -122,5 +123,21 @@ func TestLoginTool_UploadUnasked(t *testing.T) {
 	mustContain(t, "answer", got, "No upload is waiting for an answer, so nothing was uploaded")
 	if len(spawnedUploads) != 0 {
 		t.Errorf("an unasked upload started: %v", spawnedUploads)
+	}
+}
+
+// An answer after this machine signed in elsewhere (or out) uploads
+// nothing: the question was about another account or server.
+func TestLoginTool_UploadAfterSigningElsewhere(t *testing.T) {
+	signInWithMemory(t)
+	s, _ := remotes.Load()
+	r, _ := s.DefaultRemote()
+	if _, err := remotes.Take(r.Name); err != nil {
+		t.Fatal(err)
+	}
+	got := loginState.call(context.Background(), loginInput{Upload: "all"})
+	mustContain(t, "answer", got, "No upload is waiting for an answer, so nothing was uploaded")
+	if len(spawnedUploads) != 1 {
+		t.Errorf("an upload started for a sign-in that no longer stands: %v", spawnedUploads)
 	}
 }
