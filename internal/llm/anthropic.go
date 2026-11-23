@@ -99,6 +99,28 @@ func (a *AnthropicLLM) identity() providerIdentity {
 	}
 }
 
+// anthropicDefaultBaseURL is the SDK's own production endpoint.
+const anthropicDefaultBaseURL = "https://api.anthropic.com/"
+
+// anthropicClientOptions returns the options for a first-party Anthropic
+// client, applied on top of what the SDK reads from the environment.
+//
+// The SDK takes ANTHROPIC_BASE_URL whenever the variable is defined, so a
+// defined-but-empty one (`ANTHROPIC_BASE_URL=` in an env file, or
+// `${ANTHROPIC_BASE_URL:-}` passed through by a container setup) becomes the
+// endpoint and every request fails with `unsupported protocol scheme ""`.
+// Treat empty as unset.
+func anthropicClientOptions() []option.RequestOption {
+	opts := []option.RequestOption{option.WithMaxRetries(3)}
+	if key := os.Getenv("SHMEM_ANTHROPIC_KEY"); key != "" {
+		opts = append(opts, option.WithAPIKey(key))
+	}
+	if v, ok := os.LookupEnv("ANTHROPIC_BASE_URL"); ok && strings.TrimSpace(v) == "" {
+		opts = append(opts, option.WithBaseURL(anthropicDefaultBaseURL))
+	}
+	return opts
+}
+
 // NewAnthropicLLM creates a new AnthropicLLM client.
 // model defaults to DefaultAnthropicModel. maxTokens defaults to 512.
 // Reads API key from SHMEM_ANTHROPIC_KEY first, then falls back to ANTHROPIC_API_KEY.
@@ -110,12 +132,7 @@ func NewAnthropicLLM(model string, maxTokens int) (*AnthropicLLM, error) {
 		maxTokens = DefaultRoutingMaxTokens
 	}
 
-	opts := []option.RequestOption{option.WithMaxRetries(3)}
-	if key := os.Getenv("SHMEM_ANTHROPIC_KEY"); key != "" {
-		opts = append(opts, option.WithAPIKey(key))
-	}
-
-	client := anthropic.NewClient(opts...)
+	client := anthropic.NewClient(anthropicClientOptions()...)
 
 	a := &AnthropicLLM{
 		Model:      model,
