@@ -61,6 +61,18 @@ var markers = []marker{
 	{"[Cross-session idle notice]", false, Harness},
 }
 
+// HarnessTags are the XML blocks a harness wraps around a turn with nothing
+// the person said: notifications, scheduled runs, and system reminders.
+// Capture strips them before classifying, so a typed prompt delivered after
+// one is still recognised, and a turn that was nothing but them is empty.
+var HarnessTags = []string{
+	"system-reminder",
+	"task-notification",
+	"side-sessions-event",
+	"ci-monitor-event",
+	"scheduled-task",
+}
+
 // Classify reports who wrote content, from its opening framing alone. Only a
 // prefix counts, so a real prompt that mentions a tag mid-sentence stays
 // Human.

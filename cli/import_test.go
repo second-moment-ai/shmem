@@ -594,6 +594,12 @@ func TestParseClaudeSession_InjectedTurns(t *testing.T) {
 		rec(`<ci-monitor-event pr="3">checks are green</ci-monitor-event>`, nil),                    // 5 drop (prefix)
 		rec("please use option B for the cache", human),                                             // 6 user
 		rec("please use option C for the cache", nil),                                               // 7 user (old)
+		// 8 agent: markers without origin.kind do not hide an agent's framing
+		rec(`<agent-message from="w2">Lint is clean on main.</agent-message>`, map[string]any{"isMeta": true, "promptSource": "system"}),
+		// 9 user: a typed prompt after a notification, no markers
+		rec("<task-notification>\n<status>done</status>\n</task-notification>\nplease rerun the nightly job", nil),
+		// 10 user: a marker of an unexpected type costs only the classification
+		rec("please keep the old cache path", map[string]any{"isMeta": "yes", "origin": "cli"}),
 	)
 
 	facts, err := parseClaudeSession(path, "test-session", &ignore.Matcher{})
@@ -613,6 +619,9 @@ func TestParseClaudeSession_InjectedTurns(t *testing.T) {
 		`<agent-message from="w1">Old transcript: tests pass.</agent-message>`: {types.SourceLLM, "agent"},
 		"please use option B for the cache":                                    {types.SourceUser, ""},
 		"please use option C for the cache":                                    {types.SourceUser, ""},
+		`<agent-message from="w2">Lint is clean on main.</agent-message>`:      {types.SourceLLM, "agent"},
+		"please rerun the nightly job":                                         {types.SourceUser, ""},
+		"please keep the old cache path":                                       {types.SourceUser, ""},
 	}
 	if len(got) != len(want) {
 		t.Errorf("got %d facts, want %d: %v", len(got), len(want), got)

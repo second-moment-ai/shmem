@@ -637,12 +637,14 @@ type claudeRecord struct {
 	SessionID string          `json:"sessionId"`
 	PromptID  string          `json:"promptId"`
 	Message   json.RawMessage `json:"message"`
+}
 
-	// Provenance markers on user records. Recent Claude Code writes
-	// origin.kind ("human", "peer", "task-notification") and promptSource
-	// ("typed", "sdk", "queued", "system"); isMeta marks harness-written
-	// turns such as skill expansions and command caveats. Older
-	// transcripts carry none of them.
+// claudeMarkers are the provenance markers on a Claude Code user record.
+// Recent Claude Code writes origin.kind ("human", "peer",
+// "task-notification") and promptSource ("typed", "sdk", "queued",
+// "system"); isMeta marks harness-written turns such as skill expansions
+// and command caveats. Older transcripts carry none of them.
+type claudeMarkers struct {
 	IsMeta       bool   `json:"isMeta"`
 	PromptSource string `json:"promptSource"`
 	Origin       struct {
@@ -650,22 +652,39 @@ type claudeRecord struct {
 	} `json:"origin"`
 }
 
-// claudeUserOrigin says who wrote a Claude Code user record: the
-// transcript's own markers when present, else the content's framing.
-func claudeUserOrigin(rec claudeRecord, content string) injected.Kind {
-	switch rec.Origin.Kind {
+// readClaudeMarkers decodes line's markers on their own, so a marker of an
+// unexpected type costs only the classification, never the record.
+func readClaudeMarkers(line []byte) claudeMarkers {
+	var m claudeMarkers
+	if json.Unmarshal(line, &m) != nil {
+		return claudeMarkers{}
+	}
+	return m
+}
+
+// claudeUserTurn says who wrote a Claude Code user record and returns its
+// text with harness blocks stripped. The transcript's origin.kind decides
+// when present. Without it, an agent message is recognised by its framing
+// first, so isMeta and promptSource only separate harness turns from the
+// person's.
+func claudeUserTurn(m claudeMarkers, content string) (injected.Kind, string) {
+	kind, rest := classifyUserTurn(content)
+	switch m.Origin.Kind {
 	case "human":
-		return injected.Human
+		return injected.Human, rest
 	case "task-notification":
-		return injected.Harness
+		return injected.Harness, rest
 	case "":
 	default: // "peer" and any kind added later: not the person
-		return injected.Agent
+		return injected.Agent, rest
 	}
-	if rec.IsMeta || rec.PromptSource == "system" {
-		return injected.Harness
+	if kind == injected.Agent {
+		return kind, rest
 	}
-	return injected.Classify(content)
+	if m.IsMeta || m.PromptSource == "system" {
+		return injected.Harness, rest
+	}
+	return kind, rest
 }
 
 type claudeMessage struct {
@@ -703,7 +722,7 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 			}
 			// A turn the harness injected is not the user's words: drop
 			// notifications and harness framing, keep agent messages as llm.
-			origin := claudeUserOrigin(rec, content)
+			origin, content := claudeUserTurn(readClaudeMarkers(scanner.Bytes()), content)
 			if origin == injected.Harness {
 				continue
 			}
@@ -713,8 +732,6 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 				source = types.SourceLLM
 				meta["origin"] = origin.String()
 			}
-			// Strip system injections
-			content = stripXMLBlocks(content, "system-reminder", "task-notification")
 			if len(strings.TrimSpace(content)) < 10 {
 				continue
 			}

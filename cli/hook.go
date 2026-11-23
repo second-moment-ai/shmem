@@ -95,18 +95,15 @@ func newHookUserMessageCmd() *cobra.Command {
 			}
 			// A turn the harness injected (another agent's message, a
 			// notification, a scheduled run) is not the user's words. Agent
-			// messages carry content, so they are kept as llm; framing with
-			// nothing the person said is dropped below.
-			origin := injected.Classify(raw)
+			// messages carry content, so they are kept as llm; a turn that
+			// was only harness framing is dropped below.
+			origin, prompt := classifyUserTurn(raw)
 			source := types.SourceUser
 			var extra map[string]string
 			if origin == injected.Agent {
 				source = types.SourceLLM
 				extra = map[string]string{"origin": origin.String()}
 			}
-
-			// Strip system-injected blocks (task notifications, system reminders)
-			prompt := stripXMLBlocks(raw, "task-notification", "system-reminder")
 
 			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
 				return nil
@@ -1183,6 +1180,19 @@ func isShmemQueryInvocation(content string) bool {
 	return false
 }
 
+// classifyUserTurn strips the harness blocks from a user-role turn and
+// classifies what is left, returning the kind and the stripped text.
+// Classifying after the strip keeps a typed prompt that was delivered after
+// a notification, and catches an agent message behind a system reminder. A
+// turn with nothing left is Harness.
+func classifyUserTurn(raw string) (injected.Kind, string) {
+	rest := stripXMLBlocks(raw, injected.HarnessTags...)
+	if rest == "" {
+		return injected.Harness, ""
+	}
+	return injected.Classify(rest), rest
+}
+
 // stripXMLBlocks removes <tag>...</tag> blocks for each named tag. The
 // opening tag may carry attributes (<tag attr="…">).
 func stripXMLBlocks(s string, tags ...string) string {
@@ -1230,7 +1240,10 @@ func withReplyContext(st *store.FactStore, prompt, sessionID, project string, fi
 		return prompt
 	}
 	prev, err := st.LatestTurnInSession(sessionID, project, replyLookbackFacts)
-	if err != nil || prev == nil || prev.Source != types.SourceLLM {
+	// An llm fact with an origin is another agent's message, not the
+	// assistant's reply; quoting it would put agent text back into a user
+	// fact.
+	if err != nil || prev == nil || prev.Source != types.SourceLLM || prev.Metadata["origin"] != "" {
 		return prompt
 	}
 	reply, err := filter(prev.Content)

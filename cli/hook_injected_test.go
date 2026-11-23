@@ -33,6 +33,10 @@ func TestHookUserMessage_InjectedTurns(t *testing.T) {
 		`<scheduled-task name="daily">run the report</scheduled-task>`,
 		`[Cross-session idle notice] "are you done?"`,
 		"why does <agent-message> end up as a user fact?",
+		// A typed prompt delivered after a notification is kept.
+		"<task-notification>\n<status>completed</status>\n</task-notification>\nplease ship the branch now",
+		// An agent message behind a system reminder is still an agent's.
+		"<system-reminder>be brief</system-reminder>\n<agent-message from=\"w2\">Lint is clean.</agent-message>",
 	}
 	for _, p := range prompts {
 		in, _ := json.Marshal(map[string]string{"prompt": p, "session_id": "s1", "cwd": cwd})
@@ -64,9 +68,11 @@ func TestHookUserMessage_InjectedTurns(t *testing.T) {
 		got[f.Content] = saved{f.Source, f.Metadata["origin"]}
 	}
 	want := map[string]saved{
-		prompts[0]: {types.SourceLLM, "agent"},
-		prompts[1]: {types.SourceLLM, "agent"},
-		prompts[8]: {types.SourceUser, ""},
+		prompts[0]:                   {types.SourceLLM, "agent"},
+		prompts[1]:                   {types.SourceLLM, "agent"},
+		prompts[8]:                   {types.SourceUser, ""},
+		"please ship the branch now": {types.SourceUser, ""},
+		`<agent-message from="w2">Lint is clean.</agent-message>`: {types.SourceLLM, "agent"},
 	}
 	if len(got) != len(want) {
 		t.Errorf("saved %d facts, want %d: %v", len(got), len(want), got)
