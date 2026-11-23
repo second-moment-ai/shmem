@@ -71,6 +71,22 @@ func TestSplitTitle(t *testing.T) {
 		{"  TITLE: A thing  \nBody text.", "A thing", "Body text."},
 		{"TITLE:\nBody only.", "Untitled note", "Body only."},
 		{"TITLE:\n# Heading\n\nBody.", "Heading", "# Heading\n\nBody."},
+		// A restyled label is still the title line.
+		{"Title: A thing\n\nBody text.", "A thing", "Body text."},
+		{"title : A thing\nBody text.", "A thing", "Body text."},
+		{"**TITLE:** A thing\n\nBody text.", "A thing", "Body text."},
+		{"**Title**: A thing\n\nBody text.", "A thing", "Body text."},
+		{"**TITLE: A thing**\n\nBody text.", "A thing", "Body text."},
+		{"# TITLE: A thing\n\nBody text.", "A thing", "Body text."},
+		// Emphasis that belongs to the title stays.
+		{"TITLE: _test.go files are skipped\nBody text.", "_test.go files are skipped", "Body text."},
+		{"TITLE: globbing *.go and *\nBody text.", "globbing *.go and *", "Body text."},
+		// A title can carry angle brackets of its own.
+		{"TITLE: <Suspense> fallback flickers inside <Router>\nBody text.", "<Suspense> fallback flickers inside <Router>", "Body text."},
+		// A reasoning block before the draft, or a fence around it.
+		{"<think>\nThey want a record.\nTITLE: not this\n</think>\n\nTITLE: A thing\n\nBody text.", "A thing", "Body text."},
+		{"```\nTITLE: A thing\n\nBody text.\n```", "A thing", "Body text."},
+		{"```text\nTITLE: A thing\n\nBody text.\n```", "A thing", "Body text."},
 	} {
 		title, body, err := splitTitle(tc.out)
 		if err != nil || title != tc.title || body != tc.body {
@@ -92,6 +108,11 @@ func TestSplitTitleRejectsNonDrafts(t *testing.T) {
 		"placeholder word":              "TITLE: TITLE\n\nUser asked.",
 		"placeholder word, heading":     "# TITLE\n\nUser asked.",
 		"placeholder from the template": "TITLE: <specific title, under 10 words>\n\n<the steps, one per line>",
+		"placeholder, restyled":         "**Title:** <Specific title, under 10 words>\n\nUser asked.",
+		"reasoning and no draft":        "<think>\nThey want a record.\n</think>\n\nI can't tell which session you mean.",
+		"reasoning never closed":        "<think>\nTITLE: A thing\n\nUser asked.",
+		"fenced prose":                  "```\nJust prose.\n```",
+		"a word ending in title":        "Subtitle: A thing\n\nUser asked.",
 	} {
 		if title, body, err := splitTitle(out); !errors.Is(err, ErrNotADraft) {
 			t.Errorf("%s: splitTitle = %q, %q, %v; want ErrNotADraft", name, title, body, err)

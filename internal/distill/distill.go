@@ -50,10 +50,14 @@ Requirements:
 - No headings, bullets, blank lines, or commentary beyond the steps. About one screen at most.
 
 Output format:
-TITLE: <specific title, under 10 words>
+TITLE: ` + titlePlaceholder + `
 
 <the steps, one per line>
 `
+
+// titlePlaceholder stands for the title in distillPrompt's output
+// format. A draft that hands it back has no title of its own.
+const titlePlaceholder = "<specific title, under 10 words>"
 
 // FocusInstruction is appended when the user gives an --about topic.
 const focusInstruction = "\nFocus only on material related to: %s\n"
@@ -209,21 +213,39 @@ func formatFacts(facts []types.Fact, numbered bool, limit func(types.Fact) int) 
 // distill format, so there is nothing to mint from it.
 var ErrNotADraft = errors.New("distill: the reply is not a draft")
 
+// titleLineRe matches the draft's title line however the model styled
+// the label: any case, as a heading, or in markdown emphasis that closes
+// before or after the colon. It captures the opening emphasis, the
+// emphasis closed before the colon, and the rest of the line.
+var titleLineRe = regexp.MustCompile(`(?i)^#*\s*([*_]*)title([*_]*)\s*:(.*)$`)
+
 // splitTitle separates the TITLE: line from the body. A reply that
-// doesn't open with a TITLE: line is not a draft at all: the model
+// doesn't open with a title line is not a draft at all: the model
 // declined, or asked a question, and minting its words would stage (or
 // auto-share) them as if they were a record of the session. The same
 // goes for a title that is still the template's placeholder. Both fail
-// with ErrNotADraft. An empty title over a real body is only a
-// formatting slip, and gets a title from the first heading or a stub.
+// with ErrNotADraft. What only dresses a real draft is looked past: a
+// reasoning block before it, a code fence around it, and a restyled
+// label ("Title:", "**TITLE:**"). An empty title over a real body is a
+// formatting slip too, and gets a title from the first heading or a
+// stub.
 func splitTitle(out string) (string, string, error) {
-	out = strings.TrimSpace(out)
-	first, rest, _ := strings.Cut(out, "\n")
-	first = strings.TrimSpace(first)
-	if !strings.HasPrefix(first, "TITLE:") {
+	first, rest, _ := strings.Cut(unwrapDraft(out), "\n")
+	m := titleLineRe.FindStringSubmatch(strings.TrimSpace(first))
+	if m == nil {
 		return "", "", fmt.Errorf("%w: it has no TITLE: line", ErrNotADraft)
 	}
-	title := strings.TrimSpace(strings.TrimPrefix(first, "TITLE:"))
+	title := strings.TrimSpace(m[3])
+	if open := m[1]; open != "" && m[2] == "" {
+		// Emphasis opened before the label and not closed before the
+		// colon closes right after it ("**TITLE:** x") or at the end of
+		// the line ("**TITLE: x**").
+		if strings.HasPrefix(title, open) {
+			title = strings.TrimSpace(strings.TrimPrefix(title, open))
+		} else {
+			title = strings.TrimSpace(strings.TrimSuffix(title, open))
+		}
+	}
 	body := strings.TrimSpace(rest)
 	if isPlaceholderTitle(title) {
 		return "", "", fmt.Errorf("%w: its title is the template placeholder %q", ErrNotADraft, title)
@@ -237,14 +259,29 @@ func splitTitle(out string) (string, string, error) {
 	return title, body, nil
 }
 
-// isPlaceholderTitle reports whether title is the prompt's own
-// placeholder copied back: the word TITLE, or anything still wrapped in
-// the template's angle brackets.
-func isPlaceholderTitle(title string) bool {
-	if strings.EqualFold(title, "TITLE") {
-		return true
+// unwrapDraft returns the model's reply without what some models put
+// around a draft: a leading <think>…</think> reasoning block, which not
+// every provider strips, and a code fence around the whole reply.
+func unwrapDraft(out string) string {
+	out = strings.TrimSpace(out)
+	if strings.HasPrefix(out, "<think>") {
+		if _, after, ok := strings.Cut(out, "</think>"); ok {
+			out = strings.TrimSpace(after)
+		}
 	}
-	return strings.HasPrefix(title, "<") && strings.HasSuffix(title, ">")
+	if strings.HasPrefix(out, "```") {
+		_, out, _ = strings.Cut(out, "\n")
+		out = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(out), "```"))
+	}
+	return out
+}
+
+// isPlaceholderTitle reports whether title is the prompt's own
+// placeholder copied back: the word TITLE, or the template's
+// angle-bracketed text. Only that text: a real title can open and close
+// with angle brackets of its own ("<Suspense> flickers inside <Router>").
+func isPlaceholderTitle(title string) bool {
+	return strings.EqualFold(title, "TITLE") || strings.EqualFold(title, titlePlaceholder)
 }
 
 func firstHeading(s string) string {
