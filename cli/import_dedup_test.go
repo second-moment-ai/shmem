@@ -46,20 +46,26 @@ func TestRunImportClaude_SkipsTurnsHooksCaptured(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Turn 1 predates the hooks; turn 2 the hooks captured; turn 3 came
+	// Turn 1 predates the hooks; turn 2 the hooks captured, except the
+	// message between tool calls (the Stop hook saves only the last one)
+	// and a rerun of the same command whose capture failed; turn 3 came
 	// after the hooks stopped.
 	writeJSONL(t, filepath.Join(dir, sid+".jsonl"),
 		makeUserRecord("Before hooks: what does the importer do?", "2026-03-01T10:00:00.000Z"),
 		makeAssistantRecord("Before hooks: it parses transcripts into facts.", "2026-03-01T10:00:05.000Z"),
 		makeUserRecord("During hooks: run the test suite please", "2026-03-01T10:05:00.000Z"),
+		makeAssistantRecord("During hooks: running the suite now, one moment.", "2026-03-01T10:05:02.000Z"),
+		makeToolUseRecord("Bash", map[string]any{"command": "go test ./..."}, "2026-03-01T10:05:03.000Z"),
 		makeAssistantRecord("During hooks: all tests pass on this branch.", "2026-03-01T10:05:30.000Z"),
+		makeToolUseRecord("Bash", map[string]any{"command": "go test ./..."}, "2026-03-01T10:06:00.000Z"),
 		makeUserRecord("After hooks: anything else left to do?", "2026-03-01T10:20:00.000Z"),
 		makeAssistantRecord("After hooks: nothing else, the work is done.", "2026-03-01T10:20:05.000Z"),
 	)
 
 	// The live captures: local-offset capture times a moment after the
-	// transcript's, and the user prompt carries reply context the
-	// importer never adds.
+	// transcript's, the user prompt carries reply context and the tool
+	// call its output, neither of which the importer adds. A remember
+	// call through MCP carries the session id too.
 	pst := time.FixedZone("PST", -8*3600)
 	live := []types.Fact{
 		{Content: "During hooks: run the test suite please\n\n[replying to the assistant: …]", Source: types.SourceUser,
@@ -68,6 +74,8 @@ func TestRunImportClaude_SkipsTurnsHooksCaptured(t *testing.T) {
 			Timestamp: time.Date(2026, 3, 1, 2, 5, 20, 0, pst)},
 		{Content: "During hooks: all tests pass on this branch.", Source: types.SourceLLM,
 			Timestamp: time.Date(2026, 3, 1, 2, 5, 31, 0, pst)},
+		{Content: "Remember: the suite takes twenty seconds.", Source: types.SourceUser,
+			Timestamp: time.Date(2026, 3, 1, 2, 30, 0, 0, pst)},
 	}
 	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
 	if err != nil {
@@ -97,6 +105,9 @@ func TestRunImportClaude_SkipsTurnsHooksCaptured(t *testing.T) {
 		"Before hooks: what does the importer do?",
 		"During hooks: all tests pass on this branch.",
 		"During hooks: run the test suite please\n\n[replying to the assistant: …]",
+		"During hooks: running the suite now, one moment.",
+		"Remember: the suite takes twenty seconds.",
+		"[Bash] go test ./...",
 		"[Bash] go test ./...\nok",
 	}
 	if len(got) != len(want) {
@@ -136,50 +147,46 @@ func TestImportDedup_KeepsRepeatsOutsideCoveredSpan(t *testing.T) {
 	}
 }
 
-// A session span reaches back liveCaptureSlack from a live capture, but
-// not from an imported fact, whose timestamp is the transcript's own.
-func TestLoadImportDedup_SessionSpans(t *testing.T) {
-	t.Setenv("SHMEM_ROOT", filepath.Join(t.TempDir(), "shmem"))
-	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer memDB.Close()
+// A stored fact matches an imported one only for the same session and
+// source, text that is the imported text or extends it by a line, and a
+// time within sameTurnWindow; and it matches one imported fact at most.
+func TestImportDedup_SameTurn(t *testing.T) {
 	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	for _, f := range []types.Fact{
-		{Content: "live capture", Timestamp: t0, Metadata: map[string]string{"session_id": "live"}},
-		{Content: "imported turn", Timestamp: t0, Metadata: map[string]string{"session_id": "imp", "imported_from": "claude"}},
-		{Content: "later imported turn", Timestamp: t0.Add(time.Hour), Metadata: map[string]string{"session_id": "imp", "imported_from": "claude"}},
-	} {
-		f.ID = types.NewFactID()
-		f.Source = types.SourceUser
-		if _, err := memDB.InsertFact(f); err != nil {
-			t.Fatal(err)
-		}
-	}
-	d, err := loadImportDedup(memDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := func(sid string, ts time.Time) types.Fact {
-		return types.Fact{Content: "new text", Timestamp: ts, Metadata: map[string]string{"session_id": sid}}
+	fact := func(sid string, src types.Source, content string, ts time.Time) types.Fact {
+		return types.Fact{Content: content, Source: src, Timestamp: ts, Metadata: map[string]string{"session_id": sid}}
 	}
 	cases := []struct {
 		name string
 		f    types.Fact
 		want bool
 	}{
-		{"live, within slack before", at("live", t0.Add(-30*time.Second)), true},
-		{"live, before slack", at("live", t0.Add(-2*time.Minute)), false},
-		{"live, after last capture", at("live", t0.Add(time.Second)), false},
-		{"imported, before first", at("imp", t0.Add(-30*time.Second)), false},
-		{"imported, between", at("imp", t0.Add(30*time.Minute)), true},
-		{"imported, after last", at("imp", t0.Add(time.Hour+time.Second)), false},
-		{"other session", at("other", t0), false},
+		{"tool call with output", fact("s", types.SourceTool, "[Bash] ls", t0), true},
+		{"prompt with reply context", fact("s", types.SourceUser, "go ahead", t0), true},
+		{"same text, other session", fact("other", types.SourceTool, "[Bash] ls", t0), false},
+		{"same text, other source", fact("s", types.SourceLLM, "[Bash] ls", t0), false},
+		{"prefix without a line break", fact("s", types.SourceTool, "[Bash] l", t0), false},
+		{"outside the window", fact("s", types.SourceLLM, "done", t0.Add(-sameTurnWindow-time.Second)), false},
 	}
 	for _, c := range cases {
+		d := newImportDedup()
+		d.sessions["s"] = []*storedTurn{
+			{content: "[Bash] ls\nREADME.md", source: types.SourceTool, ts: t0.Add(5 * time.Second)},
+			{content: "go ahead\n\n[replying to the assistant: …]", source: types.SourceUser, ts: t0},
+			{content: "done", source: types.SourceLLM, ts: t0},
+		}
 		if got := d.seen(c.f); got != c.want {
 			t.Errorf("%s: seen = %v, want %v", c.name, got, c.want)
 		}
+	}
+
+	// One stored capture stands for one imported fact: a rerun of the same
+	// command in the window comes in.
+	d := newImportDedup()
+	d.sessions["s"] = []*storedTurn{{content: "[Bash] ls\nREADME.md", source: types.SourceTool, ts: t0}}
+	if !d.seen(fact("s", types.SourceTool, "[Bash] ls", t0)) {
+		t.Fatal("captured call not seen")
+	}
+	if d.seen(fact("s", types.SourceTool, "[Bash] ls", t0.Add(time.Minute))) {
+		t.Fatal("rerun matched an already-used capture")
 	}
 }
