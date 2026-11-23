@@ -140,11 +140,12 @@ grep -q "shmem is signed out of 127.0.0.1:1" "$W/requests.log" && [ "${reminded:
 
 # Text OpenCode puts into a user turn that the person did not type is not
 # saved as theirs (#300): the brief the parent agent writes for a subagent
-# session, and the contents of a file attached to the prompt.
+# session, which is kept as llm, and the contents of a file attached to the
+# prompt. The prompt goes before -f, which 1.x reads as a list of files.
 ATTACHED="$W/work/attached-$TOKEN.txt"
 echo "attached body $TOKEN-filebody" >"$ATTACHED"
 (cd "$W/work" && env -u SHMEM_ROOT perl -e 'alarm 180; exec @ARGV' \
-  "$OPENCODE" run -m fake/fake -f "$ATTACHED" "Delegate the caller search for $TOKEN-delegate.") </dev/null >"$W/run-delegate.log" 2>&1 || true
+  "$OPENCODE" run -m fake/fake "Delegate the caller search for $TOKEN-delegate." -f "$ATTACHED") </dev/null >"$W/run-delegate.log" 2>&1 || true
 sleep 1
 grep -q "subagent brief $TOKEN" "$W/requests.log" ||
   { echo "FAIL: the fake model's subagent call did not start a subagent session"; tail -5 "$W/run-delegate.log"; fail=1; }
@@ -153,6 +154,8 @@ grep -q "$TOKEN-delegate" <<<"$user_facts" || { echo "FAIL: the delegating promp
 if grep -q "subagent brief $TOKEN" <<<"$user_facts"; then
   echo "FAIL: the subagent's brief was saved as the user's words"; fail=1
 fi
+SHMEM_ROOT="$ROOT" shmem query "subagent brief $TOKEN" --source llm --full 2>/dev/null | grep -q "subagent brief $TOKEN" ||
+  { echo "FAIL: the subagent's brief was not kept as an llm fact"; fail=1; }
 if grep -q "$TOKEN-filebody" <<<"$user_facts"; then
   echo "FAIL: an attached file's contents were saved as the user's words"; fail=1
 fi

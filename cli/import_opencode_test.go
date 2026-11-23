@@ -722,8 +722,8 @@ func TestProbeOpenCode_Layouts(t *testing.T) {
 }
 
 // A subagent's session (parent_id set) opens with the parent agent's brief
-// as a user turn. That brief is not the person's words, and is skipped; the
-// subagent's replies are kept. Synthetic text parts, such as an attached
+// as a user turn. That brief is not the person's words: it is kept as llm
+// with origin=agent. Synthetic text parts, such as an attached
 // file's contents, are left out of the user's turn. Both layouts.
 func TestParseOpenCodeSession_SubagentAndSynthetic(t *testing.T) {
 	f := newOpenCodeFixture(t)
@@ -749,7 +749,7 @@ func TestParseOpenCodeSession_SubagentAndSynthetic(t *testing.T) {
 	f.addV2Message(t, "ses_sub2", "assistant", 2, 3200, `{"content":[{"type":"text","text":"The ceiling is fixed at thirty seconds in backoff.go."}]}`)
 	// 2.x: a top-level turn with a file inlined by `opencode run -f`.
 	mustExecDB(t, f.dbConn, `INSERT INTO session_v2 (id, parent_id, title, directory, time_created, time_updated) VALUES ('ses_top2', NULL, 'top2', '', 4000, 4000)`)
-	f.addV2Message(t, "ses_top2", "user", 1, 4100, `{"text":"Summarise the attached notes\n\n<file name=\"notes.txt\">\nsecret file body\n\n</file>","files":[]}`)
+	f.addV2Message(t, "ses_top2", "user", 1, 4100, `{"text":"Summarise the attached notes\n\n<file name=\"notes.txt\">\nsecret file body </file> more body\n\n</file>","files":[]}`)
 
 	sessions, err := discoverOpenCodeSessions(f.dbPath, time.Time{})
 	if err != nil {
@@ -757,6 +757,7 @@ func TestParseOpenCodeSession_SubagentAndSynthetic(t *testing.T) {
 	}
 	type saved struct {
 		source  types.Source
+		origin  string
 		content string
 	}
 	var got []saved
@@ -766,14 +767,16 @@ func TestParseOpenCodeSession_SubagentAndSynthetic(t *testing.T) {
 			t.Fatalf("parse %s: %v", s.ID, err)
 		}
 		for _, fact := range facts {
-			got = append(got, saved{fact.Source, fact.Content})
+			got = append(got, saved{fact.Source, fact.Metadata["origin"], fact.Content})
 		}
 	}
 	want := []saved{
-		{types.SourceLLM, "The ceiling is fixed at thirty seconds in backoff.go."},
-		{types.SourceUser, "Summarise the attached notes"},
-		{types.SourceUser, "Review the retry policy in this file please"},
-		{types.SourceLLM, "retry.Do has three callers: the uploader, the syncer, and the pinger."},
+		{types.SourceLLM, "agent", "Check whether the backoff ceiling is configurable"},
+		{types.SourceLLM, "", "The ceiling is fixed at thirty seconds in backoff.go."},
+		{types.SourceUser, "", "Summarise the attached notes"},
+		{types.SourceUser, "", "Review the retry policy in this file please"},
+		{types.SourceLLM, "agent", "Find every caller of retry.Do and report back"},
+		{types.SourceLLM, "", "retry.Do has three callers: the uploader, the syncer, and the pinger."},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("facts = %+v\nwant %+v", got, want)

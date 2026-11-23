@@ -217,10 +217,8 @@ function userMessage(text: string, cwd: string, sessionID: string) {
 
 // subagentCheck answers, once per session, whether a session is a
 // subagent's. OpenCode's task tool starts a child session (one with a
-// parentID) whose user turns the parent agent writes: they are not the
-// person's words, and the brief is already captured from the parent as the
-// task tool's input. A failed lookup counts as top-level, so it costs the
-// label, never the person's prompt.
+// parentID) whose user turns the parent agent writes, so they are not the
+// person's words. A failed lookup counts as top-level.
 function subagentCheck(parentOf: (sessionID: string) => Promise<string | undefined>) {
   const known = new Map<string, Promise<boolean>>()
   return (sessionID: string): Promise<boolean> => {
@@ -239,7 +237,19 @@ function subagentCheck(parentOf: (sessionID: string) => Promise<string | undefin
 // ATTACHED_FILE matches a file OpenCode 2.x inlined into a prompt's text
 // (`opencode run -f`): its contents, not what the person typed. The importer
 // strips the same blocks (cli/import_opencode.go).
-const ATTACHED_FILE = /\s*<file name="[^"]*">[\s\S]*?<\/file>/g
+// OpenCode appends the blocks after the typed text, so the match runs from
+// the first block to the end: a file whose body holds "</file>" is still
+// stripped whole.
+const ATTACHED_FILE = /\s*<file name="[^"]*">[\s\S]*<\/file>\s*$/
+
+// promptText is what to capture from a prompt: in a subagent's session, the
+// parent agent's brief, framed as another agent's message so shmem hook
+// saves it as llm (origin=agent), not as the person's words. It still goes
+// through the hook, so the subagent gets shmem's context too.
+function promptText(text: string, subagent: boolean): string {
+  if (!subagent || !text.trim()) return text
+  return `<agent-message from="opencode-subagent">\n${text}\n</agent-message>`
+}
 
 function response(text: string, cwd: string, sessionID: string) {
   if (text.trim()) shmemHookAsync("response", { last_assistant_message: text, session_id: sessionID, cwd })
@@ -309,8 +319,8 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   await ctx.mcp.transform((mcp) => rootFrom(mcp.get("shmem")))
   const isSubagent = subagentCheck(async (sessionID) => (await ctx.session.get({ sessionID })).parentID)
   await ctx.session.hook("prompt", async (input) => {
-    if (await isSubagent(input.sessionID)) return
-    userMessage(input.prompt.text.replace(ATTACHED_FILE, ""), cwd, input.sessionID)
+    const text = input.prompt.text.replace(ATTACHED_FILE, "")
+    userMessage(promptText(text, await isSubagent(input.sessionID)), cwd, input.sessionID)
   })
   await ctx.session.hook("context", (input) => {
     const extra = contextFor(input.sessionID)
@@ -441,12 +451,11 @@ const hooksV1 = (directory: string, isSubagent: (sessionID: string) => Promise<b
   // Synthetic parts are text OpenCode added to the message, such as an
   // attached file's contents, not what the person typed.
   "chat.message": async (input, output) => {
-    if (await isSubagent(input.sessionID)) return
     const text = output.parts
       .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text" && !p.synthetic)
       .map((p) => p.text)
       .join("")
-    userMessage(text, directory, input.sessionID)
+    userMessage(promptText(text, await isSubagent(input.sessionID)), directory, input.sessionID)
   },
 
   // The 1.x counterpart of 2.x's context hook: the only place a plugin can

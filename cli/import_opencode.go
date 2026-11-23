@@ -29,8 +29,8 @@
 //	  Other types (e.g. "idle") carry no conversation text.
 //
 // A session with a parent_id is a subagent's: its user turns are the
-// parent agent's brief, not the person's words, and are skipped. The brief
-// is already in the parent session as the task tool's input.
+// parent agent's brief, not the person's words, and are saved as llm with
+// origin=agent, as capture saves other agents' messages.
 //
 // A database may hold either layout, or both; both are read, and a session
 // in both is read once, from session_v2.
@@ -389,11 +389,11 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 		var minLen int
 		switch a.role {
 		case "user":
-			if sess.ParentID != "" {
-				continue // the parent agent's brief to a subagent
-			}
 			src = types.SourceUser
 			minLen = 10
+			if sess.ParentID != "" {
+				src = types.SourceLLM // the parent agent's brief to a subagent
+			}
 		case "assistant":
 			src = types.SourceLLM
 			minLen = 20
@@ -412,6 +412,10 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 			content = filtered
 		}
 
+		meta := copyMeta(baseMeta)
+		if a.role == "user" && sess.ParentID != "" {
+			meta["origin"] = "agent"
+		}
 		facts = append(facts, types.Fact{
 			ID:          types.NewFactID(),
 			Content:     content,
@@ -419,7 +423,7 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 			Timestamp:   ts,
 			CallerUser:  callerUser,
 			CallerAgent: "opencode",
-			Metadata:    copyMeta(baseMeta),
+			Metadata:    meta,
 		})
 	}
 	return facts, nil
@@ -428,7 +432,9 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 // openCodeAttachedFile matches a file OpenCode 2.x inlined into a user
 // turn's text (`opencode run -f`): its contents, not what the person typed.
 // The capture plugin strips the same blocks (packages/shmem-opencode).
-var openCodeAttachedFile = regexp.MustCompile(`(?s)\s*<file name="[^"]*">.*?</file>`)
+// The blocks follow the typed text, so the match runs to the end: a file
+// whose body holds "</file>" is still stripped whole.
+var openCodeAttachedFile = regexp.MustCompile(`(?s)\s*<file name="[^"]*">.*</file>\s*$`)
 
 // openCodeHasColumn reports whether table has column. Older OpenCode
 // databases, and test fixtures, may lack parent_id.
