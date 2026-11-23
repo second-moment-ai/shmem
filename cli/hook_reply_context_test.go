@@ -77,6 +77,10 @@ func TestHookUserMessage_ShortPromptCarriesReplyContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt("s4", repoA, "rotate it")
+	// Another agent's message is stored as llm but is not the assistant's
+	// reply: the short prompt after it is saved alone.
+	prompt("s5", repoA, `<agent-message from="w1">Shall I merge the branch?</agent-message>`)
+	prompt("s5", repoA, "sure")
 
 	st, err := store.Open(filepath.Join(dbPath, "facts"))
 	if err != nil {
@@ -101,6 +105,7 @@ func TestHookUserMessage_ShortPromptCarriesReplyContext(t *testing.T) {
 		"yes":       "yes",
 		"go ahead":  "go ahead",
 		"rotate it": "rotate it\n\n[replying to the assistant: The staging password is . Rotate it now?]",
+		"sure":      "sure",
 	} {
 		if got := saved[start]; got != want {
 			t.Errorf("prompt %q saved as %q, want %q", start, got, want)

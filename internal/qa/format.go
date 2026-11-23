@@ -61,6 +61,11 @@ var structuralMeta = map[string]bool{
 	types.StampCloud:         true,
 	types.StampProjectSource: true,
 	types.StampAppProject:    true,
+
+	// Who wrote a captured user-role turn ("agent"). Capture bookkeeping
+	// like the stamps: as attribution it would flip plain conversation to
+	// "Records from" framing.
+	"origin": true,
 }
 
 // isStructural reports whether a metadata key stays out of attribution:

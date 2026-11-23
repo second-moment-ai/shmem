@@ -18,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/injected"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/stamps"
@@ -92,8 +93,17 @@ func newHookUserMessageCmd() *cobra.Command {
 			if raw == "" || strings.HasPrefix(raw, "/") {
 				return nil
 			}
-			// Strip system-injected blocks (task notifications, system reminders)
-			prompt := stripXMLBlocks(raw, "task-notification", "system-reminder")
+			// A turn the harness injected (another agent's message, a
+			// notification, a scheduled run) is not the user's words. Agent
+			// messages carry content, so they are kept as llm; a turn that
+			// was only harness framing is dropped below.
+			origin, prompt := classifyUserTurn(raw)
+			source := types.SourceUser
+			var extra map[string]string
+			if origin == injected.Agent {
+				source = types.SourceLLM
+				extra = map[string]string{"origin": origin.String()}
+			}
 
 			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
 				return nil
@@ -112,8 +122,9 @@ func newHookUserMessageCmd() *cobra.Command {
 
 			// No length floor: a short prompt ("no", "ship it", "use B")
 			// is often the decision the session turns on. Only a prompt
-			// that was nothing but injected blocks has nothing to save.
-			if strings.TrimSpace(prompt) == "" {
+			// that was nothing but injected blocks, or a notification, has
+			// nothing to save.
+			if origin == injected.Harness || strings.TrimSpace(prompt) == "" {
 				return nil
 			}
 
@@ -121,7 +132,7 @@ func newHookUserMessageCmd() *cobra.Command {
 			// explicit reads, without blocking the prompt.
 			maybeSpawnSweep()
 
-			return saveToMemory(prompt, types.SourceUser, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
+			return saveToMemoryMeta(prompt, source, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, extra)
 		},
 	}
 }
@@ -1019,6 +1030,11 @@ func formatToolUse(name string, rawInput json.RawMessage) string {
 // be grouped and counted exactly rather than by time gaps. Empty means
 // the agent sent none.
 func saveToMemory(content string, source types.Source, cwd string, callerAgent string, sessionID string) error {
+	return saveToMemoryMeta(content, source, cwd, callerAgent, sessionID, nil)
+}
+
+// saveToMemoryMeta is saveToMemory with extra metadata keys on the fact.
+func saveToMemoryMeta(content string, source types.Source, cwd string, callerAgent string, sessionID string, extra map[string]string) error {
 	// Incognito mode: suppress all writes for the duration of this session.
 	// Useful when the user wants to run shmem commands without capturing
 	// the session into the corpus (e.g. during benchmark runs, demos).
@@ -1052,6 +1068,9 @@ func saveToMemory(content string, source types.Source, cwd string, callerAgent s
 	}
 	if sessionID != "" {
 		meta["session_id"] = sessionID
+	}
+	for k, v := range extra {
+		meta[k] = v
 	}
 
 	// Apply .shmemignore filtering — per-project rules at
@@ -1161,20 +1180,37 @@ func isShmemQueryInvocation(content string) bool {
 	return false
 }
 
-// stripXMLBlocks removes <tag>...</tag> blocks for each named tag.
+// classifyUserTurn strips the harness blocks from a user-role turn and
+// classifies what is left, returning the kind and the stripped text.
+// Classifying after the strip keeps a typed prompt that was delivered after
+// a notification, and catches an agent message behind a system reminder. A
+// turn with nothing left is Harness.
+func classifyUserTurn(raw string) (injected.Kind, string) {
+	rest := stripXMLBlocks(raw, injected.HarnessTags...)
+	if rest == "" {
+		return injected.Harness, ""
+	}
+	return injected.Classify(rest), rest
+}
+
+// stripXMLBlocks removes <tag>...</tag> blocks for each named tag. The
+// opening tag may carry attributes (<tag attr="…">).
 func stripXMLBlocks(s string, tags ...string) string {
 	for _, tag := range tags {
+		from := 0
 		for {
-			start := strings.Index(s, "<"+tag+">")
+			start := indexOpenTag(s, tag, from)
 			if start == -1 {
 				break
 			}
-			end := strings.Index(s, "</"+tag+">")
+			closeTag := "</" + tag + ">"
+			end := strings.Index(s[start:], closeTag)
 			if end == -1 {
 				break
 			}
-			end += len("</" + tag + ">")
+			end += start + len(closeTag)
 			s = s[:start] + s[end:]
+			from = start
 		}
 	}
 	return strings.TrimSpace(s)
@@ -1204,7 +1240,10 @@ func withReplyContext(st *store.FactStore, prompt, sessionID, project string, fi
 		return prompt
 	}
 	prev, err := st.LatestTurnInSession(sessionID, project, replyLookbackFacts)
-	if err != nil || prev == nil || prev.Source != types.SourceLLM {
+	// An llm fact with an origin is another agent's message, not the
+	// assistant's reply; quoting it would put agent text back into a user
+	// fact.
+	if err != nil || prev == nil || prev.Source != types.SourceLLM || prev.Metadata["origin"] != "" {
 		return prompt
 	}
 	reply, err := filter(prev.Content)
@@ -1234,4 +1273,23 @@ func tailExcerpt(s string, n int) string {
 		return "…" + string(cut)[i+1:]
 	}
 	return "…" + string(cut)
+}
+
+// indexOpenTag returns the index of the first opening <tag> or <tag …> at or
+// after from, or -1. A longer tag name (<tagx>) does not match.
+func indexOpenTag(s, tag string, from int) int {
+	open := "<" + tag
+	for from <= len(s) {
+		i := strings.Index(s[from:], open)
+		if i == -1 {
+			return -1
+		}
+		i += from
+		rest := s[i+len(open):]
+		if rest != "" && (rest[0] == '>' || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r') {
+			return i
+		}
+		from = i + len(open)
+	}
+	return -1
 }

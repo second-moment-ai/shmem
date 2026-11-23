@@ -289,3 +289,13 @@ func TestFactAttribution_RealCorpusShape(t *testing.T) {
 		t.Errorf("unknown keys dropped: %s", got)
 	}
 }
+
+// A captured agent message carries origin=agent. That is capture
+// bookkeeping, not attribution, so it must not flip a conversation to
+// "Records from" framing.
+func TestOriginIsStructural(t *testing.T) {
+	f := types.Fact{Metadata: map[string]string{"origin": "agent", "session_id": "s1"}}
+	if hasAttribution(f) {
+		t.Error("origin=agent counted as attribution")
+	}
+}

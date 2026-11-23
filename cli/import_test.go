@@ -569,3 +569,66 @@ func TestParseClaudeSession_ArrayContentUser(t *testing.T) {
 		t.Errorf("expected text content, got %q", facts[0].Content)
 	}
 }
+
+// Injected user-role turns are not the user's words. The transcript's own
+// markers decide when present; otherwise the content's framing does.
+func TestParseClaudeSession_InjectedTurns(t *testing.T) {
+	rec := func(content string, fields map[string]any) map[string]any {
+		r := makeUserRecord(content, "2026-03-01T10:00:00.000Z")
+		for k, v := range fields {
+			r[k] = v
+		}
+		return r
+	}
+	peer := map[string]any{"isMeta": true, "promptSource": "system", "origin": map[string]any{"kind": "peer"}}
+	notif := map[string]any{"promptSource": "system", "origin": map[string]any{"kind": "task-notification"}}
+	human := map[string]any{"promptSource": "typed", "origin": map[string]any{"kind": "human"}}
+
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	writeJSONL(t, path,
+		rec("Done: tests pass on the branch.", peer),                                                // 0 agent (marker)
+		rec("<task-notification>\n<task-id>a</task-id>\n</task-notification>", notif),               // 1 drop
+		rec(`<scheduled-task name="daily">run the weekly report</scheduled-task>`, notif),           // 2 drop
+		rec("Base directory for this skill: /x/y\n\nDo the thing.", map[string]any{"isMeta": true}), // 3 drop
+		rec(`<agent-message from="w1">Old transcript: tests pass.</agent-message>`, nil),            // 4 agent (prefix)
+		rec(`<ci-monitor-event pr="3">checks are green</ci-monitor-event>`, nil),                    // 5 drop (prefix)
+		rec("please use option B for the cache", human),                                             // 6 user
+		rec("please use option C for the cache", nil),                                               // 7 user (old)
+		// 8 agent: markers without origin.kind do not hide an agent's framing
+		rec(`<agent-message from="w2">Lint is clean on main.</agent-message>`, map[string]any{"isMeta": true, "promptSource": "system"}),
+		// 9 user: a typed prompt after a notification, no markers
+		rec("<task-notification>\n<status>done</status>\n</task-notification>\nplease rerun the nightly job", nil),
+		// 10 user: a marker of an unexpected type costs only the classification
+		rec("please keep the old cache path", map[string]any{"isMeta": "yes", "origin": "cli"}),
+	)
+
+	facts, err := parseClaudeSession(path, "test-session", &ignore.Matcher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type saved struct {
+		source types.Source
+		origin string
+	}
+	got := map[string]saved{}
+	for _, f := range facts {
+		got[f.Content] = saved{f.Source, f.Metadata["origin"]}
+	}
+	want := map[string]saved{
+		"Done: tests pass on the branch.":                                      {types.SourceLLM, "agent"},
+		`<agent-message from="w1">Old transcript: tests pass.</agent-message>`: {types.SourceLLM, "agent"},
+		"please use option B for the cache":                                    {types.SourceUser, ""},
+		"please use option C for the cache":                                    {types.SourceUser, ""},
+		`<agent-message from="w2">Lint is clean on main.</agent-message>`:      {types.SourceLLM, "agent"},
+		"please rerun the nightly job":                                         {types.SourceUser, ""},
+		"please keep the old cache path":                                       {types.SourceUser, ""},
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %d facts, want %d: %v", len(got), len(want), got)
+	}
+	for c, w := range want {
+		if g, ok := got[c]; !ok || g != w {
+			t.Errorf("%q: got %+v (present=%v), want %+v", c, g, ok, w)
+		}
+	}
+}
