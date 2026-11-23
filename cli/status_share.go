@@ -114,6 +114,9 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 				detail += " · unknown target " + it.Target + " — re-aim with --to"
 			}
 			detail += ")"
+			if it.NarratedWhy != "" && it.Narrated() {
+				detail += " — narrated: " + it.NarratedWhy
+			}
 			if it.Note != "" {
 				// Only a failed auto-share is BLOCKED; other notes (e.g.
 				// a dropped aim) annotate a normal pending nomination.

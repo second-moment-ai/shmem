@@ -319,6 +319,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		rejected = append(standIns(it), redone...)
 	}
 	it.DistilledID, it.ShipIDs, it.Form, it.Title = "", ship, FormNarrate, nt
+	it.NarratedWhy = narratedByCheck
 	it.Hide = unionIDs(it.Hide, flag)
 
 	if second.Clean() && !emptyDraft(nt, nb) {

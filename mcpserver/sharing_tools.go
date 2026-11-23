@@ -466,6 +466,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				out["status"] = p.Status
 				out["staged"] = p.Status == staging.StatusStaged // false once shared/discarded
 				out["distilled"] = p.Distilled
+				if p.NarratedWhy != "" {
+					out["narrated_why"] = p.NarratedWhy // why it ships narrated, not raw or redacted
+				}
 				out["source_count"] = p.SourceCount
 				if len(p.Dropped) > 0 {
 					out["dropped"] = p.Dropped // fact ids a drop rule would block from shipping

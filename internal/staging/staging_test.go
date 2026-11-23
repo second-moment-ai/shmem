@@ -213,7 +213,7 @@ func TestStagingShipIDs(t *testing.T) {
 	// The v2 schema: the current one without the v3 columns.
 	var lines []string
 	for _, line := range strings.Split(schema, "\n") {
-		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") || strings.Contains(line, "siblings ") {
+		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") || strings.Contains(line, "siblings ") || strings.Contains(line, "narrated_why") {
 			continue
 		}
 		if strings.Contains(line, "placed_id") {
@@ -251,5 +251,30 @@ func TestStagingShipIDs(t *testing.T) {
 	}
 	if it, _ := d.Get("n-1"); it.ShipIDs != nil || !slices.Equal(it.Shipping(), []string{"d"}) || !slices.Equal(it.Hide, []string{"x", "y"}) {
 		t.Fatalf("after a narrated redraft: ship %v, shipping %v, hide %q; want none, the distilled fact, [x y]", it.ShipIDs, it.Shipping(), it.Hide)
+	}
+}
+
+// Why a nomination is narrated is stored with it, and dropped when it
+// ships otherwise.
+func TestStagingNarratedWhy(t *testing.T) {
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Add(Item{ID: "n-1", Title: "t", SourceIDs: []string{"a"}, ShipIDs: []string{"l1"}, Form: FormNarrate,
+		NarratedWhy: narratedByEvaluator}); err != nil {
+		t.Fatal(err)
+	}
+	it, err := d.Get("n-1")
+	if err != nil || it.NarratedWhy != narratedByEvaluator {
+		t.Fatalf("narrated_why = %q, %v", it.NarratedWhy, err)
+	}
+	it.Form, it.ShipIDs = FormRedact, []string{"a"}
+	if err := d.UpdateSpanDistilled(it); err != nil {
+		t.Fatal(err)
+	}
+	if it, _ := d.Get("n-1"); it.NarratedWhy != "" {
+		t.Errorf("a redacted item kept narrated_why %q", it.NarratedWhy)
 	}
 }

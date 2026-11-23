@@ -369,6 +369,12 @@ func TestScanFlaggedRedactionFallsBackToNarration(t *testing.T) {
 			if len(res.AutoShared) == 1 && res.AutoShared[0].Narrated != narratedByCheck {
 				t.Errorf("narrated because %q, want %q", res.AutoShared[0].Narrated, narratedByCheck)
 			}
+			ib0, _ := Open(root)
+			shared, _ := ib0.List(StatusAutoShared)
+			ib0.Close()
+			if len(shared) != 1 || shared[0].NarratedWhy != narratedByCheck {
+				t.Errorf("stored narrated_why %+v, want %q", shared, narratedByCheck)
+			}
 			if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Narrated account" {
 				t.Fatalf("want the narrated redraft shared: %+v", res)
 			}
@@ -669,6 +675,12 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	}
 	if len(res.Nominations) != 1 || res.Nominations[0].Narrated != narratedByEvaluator {
 		t.Errorf("narrated because %+v, want %q", res.Nominations, narratedByEvaluator)
+	}
+	ib0, _ := Open(root)
+	stored, _ := ib0.List(StatusStaged)
+	ib0.Close()
+	if len(stored) != 1 || stored[0].NarratedWhy != narratedByEvaluator {
+		t.Errorf("stored narrated_why %+v, want %q", stored, narratedByEvaluator)
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
