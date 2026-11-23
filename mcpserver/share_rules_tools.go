@@ -180,10 +180,23 @@ func importShares(root string, entries []shares.Entry) (int, error) {
 	return n, nil
 }
 
+// allHeld reports whether every id is in held.
+func allHeld(ids []string, held map[string]bool) bool {
+	for _, id := range ids {
+		if !held[id] {
+			return false
+		}
+	}
+	return true
+}
+
 // heldHere trims imported nominations to the facts this account holds,
 // since a nomination can only share facts that are here: source ids not
 // here are dropped (a nomination left with none is dropped), and a
-// distilled fact not here leaves the nomination sharing its span.
+// distilled fact not here leaves the nomination sharing its span. A
+// redacted nomination whose stand-ins are not all here is dropped: its
+// span must not ship in their place, and a later scan can nominate it
+// again.
 func heldHere(ws sharingWorkspace, items []staging.Item) ([]staging.Item, error) {
 	if len(items) == 0 {
 		return nil, nil
@@ -195,6 +208,9 @@ func heldHere(ws sharingWorkspace, items []staging.Item) ([]staging.Item, error)
 		}
 		if it.DistilledID != "" {
 			ids = append(ids, types.FactID(it.DistilledID))
+		}
+		for _, id := range it.ShipIDs {
+			ids = append(ids, types.FactID(id))
 		}
 	}
 	memDB, err := db.Open(ws.Pub.DBPath, llm.NewMockLLM(), nil)
@@ -218,7 +234,7 @@ func heldHere(ws sharingWorkspace, items []staging.Item) ([]staging.Item, error)
 				src = append(src, id)
 			}
 		}
-		if len(src) == 0 {
+		if len(src) == 0 || !allHeld(it.ShipIDs, held) {
 			continue
 		}
 		it.SourceIDs = src

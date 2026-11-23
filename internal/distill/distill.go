@@ -2,6 +2,8 @@ package distill
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,50 +18,87 @@ const (
 	maxContextChars = 120000
 )
 
-// distillPrompt frames the drafting task. The draft is a *proposal* —
-// the author edits it before sharing; the prompt optimizes for
-// groundedness and for capturing decisions + rationale + dead-ends (the
-// knowledge git and transcripts don't hold well).
-const distillPrompt = `You are distilling a working session's raw records into a short, shareable team note.
+// distillPrompt frames the drafting task: a transcript of the session
+// in reported speech, one line per step, each labeled with who took it
+// and citing the record it reports. The labels keep every step with
+// whoever took it, the citations let each line be placed where its
+// record happened, and the reported speech (asked, ran, decided) makes
+// it plain the lines paraphrase, so no one is quoted saying words they
+// never wrote. The draft is a proposal the author can edit before
+// sharing.
+const distillPrompt = `You are writing a short record of a working session, from its raw records, for teammates who were not there.
 
-Write a draft the author will review and edit before sharing with teammates. Requirements:
-- Ground every statement in the FACTS below. Never invent names, numbers, or outcomes.
-- Capture what a teammate needs: the outcome, the decisions made and WHY, approaches tried and rejected (dead-ends are the most valuable part), and open follow-ups.
-- Omit routine mechanics (file listings, command noise) unless they carry a decision.
+Write it as a transcript in reported speech: one line per step, in the order it happened, each starting with the record it reports and who took it. Each record is numbered [n] and marked with its source: (user) is the person, labeled "User"; (llm) is the AI agent working with them, labeled "Agent"; (tool) is a tool call the agent made and its result.
+
+Example of the shape (not the content):
+[0] User asked why the importer drops rows on large files.
+[3] Agent ran the importer tests: 3 of 40 fail on files over 10MB.
+[7] Agent found the batch size caps each read at 500 rows and raised it in importer.go; the failures stayed.
+[9] User decided to switch the importer to streaming.
+
+Requirements:
+- Every line starts with the number of the record it reports, in brackets, then "User " or "Agent ", then a verb. A step drawn from several records takes the number of the last one. No other labels.
+- A User line is one thing the person said: their consecutive records make one line. A User line always starts a new turn and never carries the Agent's work.
+- An Agent turn may take several lines, one per meaningful step (ran, edited, found, proposed, filed). A tool call appears only as the action in a step ("Agent ran make test: 3 failures in internal/qa"), never as its own label or as a quoted dump.
+- Leave out routine reads, listings, and searches unless they found something that changed the course of the work.
+- Reported speech with a summarizing verb (asked, said, decided, tried, ran, found, proposed). Never put quotation marks around words nobody wrote verbatim.
+- Keep code identifiers, file names, commands, and numbers exactly as written.
+- Ground every line in the FACTS below. Never invent names, numbers, or outcomes, and never credit the Agent with a decision the User made, or the User with one the Agent made.
+- Keep what was tried and abandoned, and why.
 - Do not include secrets, tokens, keys, or personal details about individuals.
-- Length: about one screen of markdown.
+- No headings, bullets, blank lines, or commentary beyond the steps. About one screen at most.
 
-Output format — exactly this structure:
+Output format:
 TITLE: <specific title, under 10 words>
 
-## Outcome
-<what was achieved or concluded>
-
-## Decisions
-<each decision with its rationale>
-
-## Dead-ends tried
-<approaches attempted and why they were abandoned; write "None recorded." if none>
-
-## Follow-ups
-<open questions or next steps; write "None." if none>
+<the steps, one per line>
 `
 
 // FocusInstruction is appended when the user gives an --about topic.
 const focusInstruction = "\nFocus only on material related to: %s\n"
 
-// Distill drafts a shareable fact from a span of source facts. Facts
-// should be in chronological order. omissions are the sharer's never-
-// rules (global + target-project), passed through as strict content
-// exclusions so the draft never contains what the author has said must
-// not leave the machine. Returns title and body; the caller mints the
-// fact (id, author, distilled_from provenance).
+// Line is one step of a narrated record: the index (into the facts it
+// was drafted from) of the record it reports, who took the step, and
+// its text, label included ("User asked …").
+type Line struct {
+	Record  int
+	Speaker types.Source
+	Text    string
+}
+
+// Distill drafts a shareable record of a span of source facts as one
+// text: one reported-speech line per step, labeled User or Agent. See
+// DistillLines. Returns title and body; the caller mints the fact (id,
+// author, distilled_from provenance).
 func Distill(l llm.LLM, facts []types.Fact, about string, omissions []string) (title, body string, err error) {
+	title, lines, err := DistillLines(l, facts, about, omissions)
+	if err != nil {
+		return "", "", err
+	}
+	texts := make([]string, len(lines))
+	for i, ln := range lines {
+		texts[i] = ln.Text
+	}
+	return title, strings.Join(texts, "\n"), nil
+}
+
+var lineRe = regexp.MustCompile(`^\[(\d+)\]\s*(.*)$`)
+
+// DistillLines drafts a shareable record of a span of source facts:
+// one reported-speech line per step, labeled User or Agent, each citing
+// the record it reports, so it can be placed where that record
+// happened. Facts should be in chronological order. omissions are the
+// sharer's never-rules (global + target-project), passed through as
+// strict content exclusions so the draft never contains what the
+// author has said must not leave the machine. A line whose citation is
+// missing or out of range takes the line before it's (the first record
+// for the first line); its speaker is its label, else its record's.
+func DistillLines(l llm.LLM, facts []types.Fact, about string, omissions []string) (string, []Line, error) {
 	if len(facts) == 0 {
-		return "", "", fmt.Errorf("no facts to distill")
+		return "", nil, fmt.Errorf("no facts to distill")
 	}
 	if !l.CanGenerate() {
-		return "", "", fmt.Errorf("configured LLM does not support generation; set SHMEM_QA_PROVIDER")
+		return "", nil, fmt.Errorf("configured LLM does not support generation; set SHMEM_QA_PROVIDER")
 	}
 
 	prompt := distillPrompt
@@ -72,32 +111,82 @@ func Distill(l llm.LLM, facts []types.Fact, about string, omissions []string) (t
 			prompt += "- " + o + "\n"
 		}
 	}
-	prompt += "\nFACTS:\n" + FormatFactsForDistill(facts)
+	prompt += "\nFACTS:\n" + formatFacts(facts, true, nil)
 
 	out, err := l.Generate(prompt)
 	if err != nil {
-		return "", "", fmt.Errorf("distill: %w", err)
+		return "", nil, fmt.Errorf("distill: %w", err)
 	}
-	return splitTitle(out)
+	title, body, err := splitTitle(out)
+	if err != nil {
+		return "", nil, err
+	}
+	var lines []Line
+	rec := 0
+	for _, raw := range strings.Split(body, "\n") {
+		text := strings.TrimSpace(raw)
+		if text == "" {
+			continue
+		}
+		if m := lineRe.FindStringSubmatch(text); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n < len(facts) {
+				rec = n
+			}
+			text = strings.TrimSpace(m[2])
+		}
+		speaker := types.Speaker(facts[rec])
+		switch {
+		case strings.HasPrefix(text, "User "):
+			speaker = types.SourceUser
+		case strings.HasPrefix(text, "Agent "):
+			speaker = types.SourceLLM
+		}
+		lines = append(lines, Line{Record: rec, Speaker: speaker, Text: text})
+	}
+	if len(lines) == 0 {
+		return "", nil, fmt.Errorf("distill: the draft has no steps")
+	}
+	return title, lines, nil
 }
 
-// FormatFactsForDistill renders facts as timestamped attribution lines,
+// FormatFactsForDistill renders facts as timestamped attribution lines
+// (a subagent's report is attributed to the agent, see types.Speaker),
 // clipped to the distillation budget. Callers pass facts in
 // chronological order; when the budget forces a cut, the OLDEST facts
 // are dropped — a session's outcome lives at the end, and a distillation
 // that reported a stale mid-session state as the result would be wrong,
 // not just incomplete. Exported for reuse by the staging evaluator, so
 // every LLM surface sees facts the same way.
-func FormatFactsForDistill(facts []types.Fact) string {
+func FormatFactsForDistill(facts []types.Fact) string { return formatFacts(facts, false, nil) }
+
+// FormatFactsWithin is FormatFactsForDistill with each fact clipped at
+// limit(f) characters instead of the distillation's 2,000. A check that
+// must read what ships passes the most that can ship, so nothing goes
+// out unread.
+func FormatFactsWithin(facts []types.Fact, limit func(types.Fact) int) string {
+	return formatFacts(facts, false, limit)
+}
+
+// formatFacts is FormatFactsForDistill, each line led by the fact's
+// index ([n]) when numbered, and each fact clipped at limit(f) (nil:
+// maxFactChars).
+func formatFacts(facts []types.Fact, numbered bool, limit func(types.Fact) int) string {
 	lines := make([]string, len(facts))
 	total := 0
 	for i, f := range facts {
 		content := f.Content
-		if len(content) > maxFactChars {
-			content = content[:maxFactChars] + " …[clipped]"
+		max := maxFactChars
+		if limit != nil {
+			max = limit(f)
+		}
+		if len(content) > max {
+			content = content[:max] + " …[clipped]"
 		}
 		lines[i] = fmt.Sprintf("[%s] (%s) %s\n",
-			f.Timestamp.UTC().Format(time.RFC3339), f.Source, content)
+			f.Timestamp.UTC().Format(time.RFC3339), types.Speaker(f), content)
+		if numbered {
+			lines[i] = fmt.Sprintf("[%d] ", i) + lines[i]
+		}
 		total += len(lines[i])
 	}
 	start := 0

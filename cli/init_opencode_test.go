@@ -285,6 +285,12 @@ func TestSetOpenCodePlugin(t *testing.T) {
 		"duplicates": {[]any{"shmem-opencode", "a", "shmem-opencode@0.3.28"}, []any{"shmem-opencode@0.3.29", "a"}},
 		"lookalike":  {[]any{"shmem-opencode-extra"}, []any{"shmem-opencode-extra", "shmem-opencode@0.3.29"}},
 		"tuple":      {[]any{tuple, "shmem-opencode"}, []any{tuple, "shmem-opencode@0.3.29"}},
+		// A local checkout of the plugin is kept, and no npm copy is added
+		// beside it, which would load the plugin twice.
+		"local":           {[]any{"a", "file:///src/shmem/packages/shmem-opencode"}, []any{"a", "file:///src/shmem/packages/shmem-opencode"}},
+		"local index.ts":  {[]any{"file:///src/shmem-opencode/index.ts"}, []any{"file:///src/shmem-opencode/index.ts"}},
+		"local and npm":   {[]any{"shmem-opencode", "file:///src/shmem-opencode/", "b"}, []any{"file:///src/shmem-opencode/", "b"}},
+		"local lookalike": {[]any{"file:///src/shmem-opencode-extra"}, []any{"file:///src/shmem-opencode-extra", "shmem-opencode@0.3.29"}},
 	} {
 		config := map[string]any{}
 		if tc.in != nil {
@@ -369,6 +375,22 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 		t.Errorf("plugin = %v, want %v", plugins(), want)
 	}
 
+	// A local checkout of the plugin stays; an npm entry beside it, as an
+	// upgrade or install could add, is dropped without asking npm.
+	write(`{"plugin": ["file:///src/shmem-opencode", "shmem-opencode", "other"]}`)
+	asked = false
+	openCodePluginPublished = func(v string) bool { asked = true; return check(v) }
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || !changed || asked {
+		t.Fatalf("local and npm: changed=%v err=%v asked npm=%v", changed, err, asked)
+	}
+	openCodePluginPublished = check
+	if want := []string{"file:///src/shmem-opencode", "other"}; !reflect.DeepEqual(plugins(), want) {
+		t.Errorf("plugin = %v, want %v", plugins(), want)
+	}
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Fatalf("local only: changed=%v err=%v", changed, err)
+	}
+
 	// A config that can't be parsed is reported with the entry to set by
 	// hand, not overwritten; one that doesn't mention shmem is ignored.
 	write(`{"plugin": ["shmem-opencode"], // mine
@@ -380,6 +402,18 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
 		t.Errorf("unparseable config without shmem: changed=%v err=%v", changed, err)
 	}
+	// One that loads the plugin from a local checkout needs nothing; one
+	// that also has the npm entry is told to drop that, not to pin it.
+	write(`{"plugin": ["file:///src/shmem-opencode"], // mine
+}`)
+	if _, changed, err := refreshOpenCodePlugin("0.3.29"); err != nil || changed {
+		t.Errorf("commented config, local entry: changed=%v err=%v", changed, err)
+	}
+	write(`{"plugin": ["file:///src/shmem-opencode/index.ts", "shmem-opencode@0.3.28"], // mine
+}`)
+	if _, _, err := refreshOpenCodePlugin("0.3.29"); err == nil || !strings.Contains(err.Error(), "remove the npm") {
+		t.Errorf("commented config, local and npm: err = %v, want a hint to remove the npm entry", err)
+	}
 
 	// opencode.jsonc is checked too.
 	os.Remove(path)
@@ -390,5 +424,51 @@ func TestRefreshOpenCodePlugin(t *testing.T) {
 }`), 0600)
 	if got, _, err := refreshOpenCodePlugin("0.3.29"); got != jsonc || err == nil {
 		t.Errorf("jsonc: path=%q err=%v, want a hint for %s", got, err, jsonc)
+	}
+}
+
+// TestWriteOpenCodeMCPConfig_WritesPrimer verifies that install writes the
+// memory primer beside opencode.json and lists it under "instructions"
+// exactly once, keeping the user's own instructions entries.
+func TestWriteOpenCodeMCPConfig_WritesPrimer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "opencode.json")
+	if err := os.WriteFile(path, []byte(`{"instructions":["docs/rules.md"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := writeOpenCodeMCPConfig(path, "shmem-mcp", true); err != nil {
+			t.Fatalf("writeOpenCodeMCPConfig: %v", err)
+		}
+	}
+
+	primer := filepath.Join(dir, openCodePrimerFile)
+	got, err := os.ReadFile(primer)
+	if err != nil {
+		t.Fatalf("primer not written: %v", err)
+	}
+	if string(got) != claudeMDSnippet {
+		t.Errorf("primer content is not the MCP memory snippet")
+	}
+
+	data, _ := os.ReadFile(path)
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := []any{"docs/rules.md", primer}
+	if !reflect.DeepEqual(cfg["instructions"], want) {
+		t.Errorf("instructions = %v, want %v", cfg["instructions"], want)
+	}
+}
+
+// TestAddOpenCodeInstruction_StringValue keeps a single-string
+// "instructions" value and adds the primer beside it.
+func TestAddOpenCodeInstruction_StringValue(t *testing.T) {
+	cfg := map[string]any{"instructions": "rules.md"}
+	addOpenCodeInstruction(cfg, "/x/shmem.md")
+	want := []any{"rules.md", "/x/shmem.md"}
+	if !reflect.DeepEqual(cfg["instructions"], want) {
+		t.Errorf("instructions = %v, want %v", cfg["instructions"], want)
 	}
 }

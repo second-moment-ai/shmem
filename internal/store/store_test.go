@@ -413,6 +413,23 @@ func TestTimestampParsing_PythonNaiveISO_Microseconds(t *testing.T) {
 	}
 }
 
+// SQLite's datetime() writes a space separator and no zone, which
+// SQLite itself reads as UTC; so must parseTimestamp.
+func TestTimestampParsing_SQLiteDatetime(t *testing.T) {
+	for raw, want := range map[string]time.Time{
+		"2025-03-03 10:00:00":     time.Date(2025, 3, 3, 10, 0, 0, 0, time.UTC),
+		"2025-03-03 10:00:00.250": time.Date(2025, 3, 3, 10, 0, 0, 250000000, time.UTC),
+	} {
+		got, err := parseTimestamp(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		if !got.Equal(want) {
+			t.Errorf("parse %q = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 func TestTimestampParsing_Invalid(t *testing.T) {
 	_, err := parseTimestamp("not-a-timestamp")
 	if err == nil {

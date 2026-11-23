@@ -1,53 +1,63 @@
 # Hosted shmem
 
-Hosted shmem is the same memory you run locally, but on a server we operate. You've probably already [installed shmem locally](../get-started/) — that's the right place to start, because a local install sets up capture and imports your history so your agent remembers your work immediately.
+Hosted shmem is a shmem **account** on a server we operate. It's the same memory you run locally, kept in your account as well as on your machine, so it can follow you. You've probably already [installed shmem locally](../get-started/), and that's the right place to start: a local install sets up capture and imports your history, so your agent remembers your work immediately.
 
-Move to hosted when local isn't enough — specifically, when you want to:
+Sign in when local isn't enough, specifically when you want to:
 
-1. **Share memory with your team.** Teammates' agents draw on the same context, so the knowledge one person's sessions capture is available to everyone's.
-2. **Use one memory across machines.** Laptop, desktop, a cloud dev box — all reading and writing the same memory instead of a separate silo per device.
-3. **Run where you can't install a binary.** Sandboxed agents, hosted IDEs, CI jobs — anywhere the local binary isn't an option, a hosted MCP URL still works.
+1. **Use one memory across machines.** Laptop, desktop, a cloud dev box: sign each one in, and they all stay in sync with your account.
+2. **Use it in the Claude app.** The [shmem connector](../claude-app/) answers from the same account on claude.ai, Claude Desktop and mobile.
+3. **Share memory with your team.** Share a project, and teammates' agents draw on the context your sessions captured, and vice versa.
 
-If none of those apply yet, stay local — there's no benefit to hosting until you hit one of them.
+If none of those apply yet, stay local: there's no benefit to an account until you hit one of them.
 
 [**Request access →**](../signup/)
 
-## What changes when you go hosted
+## Sign in
 
-| | Local (start here) | Hosted (the upgrade) |
-|---|---|---|
-| Setup | One-line install (runs `shmem install`) | Paste one MCP URL — no binary |
-| Where memory lives | Your machine (`~/.shmem`) | Our server, isolated per user |
-| LLM API key | Yours | Ours — we cover the synthesis cost |
-| Capture | Local hooks on your machine | Your agent writes through the MCP URL |
-| Team sharing | — | Yes, via the web console |
-
-The one-time setup, once your access is approved:
+On a machine with shmem installed:
 
 ```bash
-claude mcp add --transport http shmem \
-  https://shmem.secondmoment.ai/mcp \
-  --header "Authorization: Bearer <your-token>"
+shmem login
 ```
 
-That's the whole thing — no binary, no config file, no API key of your own. Then ask your agent *"do you remember what we worked on yesterday?"* and it answers from your stored history. Any MCP-capable agent works; for non–Claude Code clients, point the HTTP MCP config at the same URL and `Authorization` header.
+It opens your browser to sign in, then uploads this machine's memory to your account. On another machine, install shmem and run `shmem login` with the same email, and it catches up on what your other machines saved. Your agent can do it for you: tell it *"set up shmem, I already use it on my laptop"*. [Signing in](../hosted-setup/) has the details: new machines, signing in over SSH, other servers, and signing out.
+
+In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` and sign in with the same email. See [The Claude app](../claude-app/).
+
+## What changes when you sign in
+
+| | Local (start here) | Signed in |
+|---|---|---|
+| Setup | One-line install (runs `shmem install`) | `shmem login` on each machine; the connector in the Claude app |
+| Where memory lives | Your machine (`~/.shmem`) | Your machine, plus your account on our server, isolated per user |
+| Other machines | — | Stay in sync with the account, full history included |
+| LLM for answers | Yours | Yours, or ours when the machine has none: we cover the synthesis cost |
+| Capture | Local hooks on your machine | The same hooks; what they save syncs |
+| Team sharing | — | Yes, per project ([Sharing](../sharing/)) |
+
+### Claude.ai and Cowork
+
+Add shmem as a custom connector with the URL `https://shmem.secondmoment.ai/mcp`, and sign in when asked.
+
+There are no hooks here, so the agent records your session itself with `session_digest`, usually once in each turn that settles a decision. Cowork asks you to approve each call. Choose **Allow for this task** on the first prompt so the rest of the session records without asking again; **Allow once** brings the prompt back on every call.
 
 ## What we store, and where
 
-- **What:** the conversation turns your agent captures (the same facts you'd store locally), plus the retrieval structures shmem builds over them.
-- **Where:** on our server, in a database **isolated per user** and keyed to your bearer token. Your memories are not visible to other users.
-- **LLM synthesis:** when your agent calls `ask_memory`, we run the synthesis on our own key and cover the cost. Your stored facts are sent to the model to generate the answer and used for nothing else.
+- **What:** the memories your machines upload and what the Claude app saves through the connector, plus the retrieval structures shmem builds over them.
+- **Where:** on our server, in a database **isolated per account**. Your memories are not visible to other users unless you share a project with them.
+- **LLM synthesis:** when an answer runs on our server (the connector's `ask_memory`, or a machine with no LLM of its own), we run the synthesis on our own key and cover the cost. Your stored memories are sent to the model to generate the answer and used for nothing else.
 
 To keep something out of memory, set `SHMEM_INCOGNITO=1` for that session, or exclude it with a [`.shmemignore`](../reference/) rule.
 
 ## Team sharing
 
-The hosted web console lets you create a group, invite teammates by email, and share specific projects with the group. Sharing is per-project and revocable — a project you haven't shared stays private to you. Once shared, a teammate's agent can answer from context your sessions captured, and vice versa.
+Sharing is per project and revocable: create a group, invite teammates by email, and share specific projects with the group. A project you haven't shared stays private to you. Your agent can do all of this through shmem's sharing tools, or you can use the `shmem group` and `shmem share` commands. See [Sharing](../sharing/).
 
 ## Managing and deleting your data
 
-- **Browse and prune** your memories from the console — delete individual facts or bulk-prune by date range or project.
-- **Delete everything:** ask and we'll remove your database entirely.
+- **Delete memories** with `shmem delete` (or your agent's `delete_memory` tool). A delete leaves your account and reaches your other signed-in machines on their next sync.
+- **Sign a machine out** with `shmem logout`. Its memory stays on that machine and stops syncing.
+- **Delete everything:** ask and we'll remove your account's database entirely.
 
 ## Pricing
 
@@ -55,7 +65,7 @@ While the service is in its early period, access is approved manually and we cov
 
 ## Running it yourself
 
-You can run the multi-user server on your own infrastructure. There's no license key and no separate build — team sharing, groups and project grants are in the same binary you already have, and self-hosting needs nothing from us.
+You can run the multi-user server on your own infrastructure. There's no license key and no separate build — team sharing, groups and project grants are in the same binary you already have, and self-hosting needs nothing from us. Machines sign in to it with `shmem login --remote https://<your server>/mcp`.
 
 What this hosted service sells is the operating, not the software: we run the server, keep it up, and cover the LLM synthesis cost. If you'd rather not do that yourself, email [hello@secondmoment.ai](mailto:hello@secondmoment.ai).
 

@@ -31,6 +31,13 @@ type Summary struct {
 	Window       string            `json:"window"`
 	AutoProjects map[string]string `json:"auto_projects,omitempty"`
 	LastScan     time.Time         `json:"last_scan,omitempty"`
+	// Unreadable counts facts scans skipped because the model's answer
+	// could not be read; UnreadableAt is the latest skip.
+	Unreadable   int       `json:"unreadable,omitempty"`
+	UnreadableAt time.Time `json:"unreadable_at,omitempty"`
+	// ScansStopped: scans skipped as many unreadable windows in a row
+	// as they will, and now stop at the next one.
+	ScansStopped bool `json:"scans_stopped,omitempty"`
 }
 
 // Space is one target the user shares into.
@@ -47,12 +54,14 @@ type Space struct {
 	// the global ones plus the space's own.
 	Never []string `json:"never,omitempty"`
 	// Shared counts share acts still standing (a span counts once);
-	// Retracted counts the ones later unshared. Recent is the standing
-	// shares inside the window; First is the oldest standing share.
-	Shared    int       `json:"shared"`
-	Retracted int       `json:"retracted"`
-	Recent    int       `json:"recent"`
-	First     time.Time `json:"first_share,omitempty"`
+	// SharedFacts counts the facts they placed. Retracted counts the
+	// ones later unshared. Recent is the standing shares inside the
+	// window; First is the oldest standing share.
+	Shared      int       `json:"shared"`
+	SharedFacts int       `json:"shared_facts"`
+	Retracted   int       `json:"retracted"`
+	Recent      int       `json:"recent"`
+	First       time.Time `json:"first_share,omitempty"`
 }
 
 // Person is someone who can read a space or has shared into it.
@@ -97,6 +106,10 @@ type Input struct {
 	Roster   Roster
 	Now      time.Time
 	LastScan time.Time
+	// Unreadable and UnreadableAt are the scans' skip record.
+	Unreadable   int
+	UnreadableAt time.Time
+	ScansStopped bool
 }
 
 // LoadFor gathers the Input from the workspace pub names and computes the
@@ -120,9 +133,11 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	if err != nil {
 		return Summary{}, err
 	}
+	unreadable, unreadableAt := staging.Unreadable(root)
 	return Compute(Input{
 		Config: cfg, Pending: pending, AutoShared: autoShared, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
 		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root),
+		Unreadable: unreadable, UnreadableAt: unreadableAt, ScansStopped: staging.ScansStopped(root),
 	}), nil
 }
 
@@ -246,6 +261,7 @@ func Compute(in Input) Summary {
 	return Summary{
 		Spaces: out, Nominations: in.Pending, AutoShared: auto, Window: formatWindow(cfg.Settings.StatusWindow, window),
 		AutoProjects: autoProjects(cfg), LastScan: in.LastScan,
+		Unreadable: in.Unreadable, UnreadableAt: in.UnreadableAt, ScansStopped: in.ScansStopped,
 	}
 }
 
@@ -308,6 +324,7 @@ func tally(s *Space, events []sharing.LogEntry, readers []string, isYou map[stri
 			continue
 		}
 		s.Shared++
+		s.SharedFacts += max(len(e.FactIDs), 1)
 		if !e.When.Before(recentFrom) {
 			s.Recent++
 		}

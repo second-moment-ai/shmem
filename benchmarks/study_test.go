@@ -27,7 +27,6 @@ import (
 	"time"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -369,6 +368,15 @@ func requireAnswers(t *testing.T, name string, results []StudyQuestionResult) {
 // --- Main study test ---
 
 func TestLongMemEvalStudy(t *testing.T) {
+	// A study arm costs real money, so prove the embedder the arm claims is
+	// the one it will use before spending it. shmem degrades to keyword-only
+	// when the embedder cannot load, which would bill a full run for the
+	// keyword arm under another name.
+	requireWorkingEmbedder(t)
+	if os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") == "1" {
+		t.Logf("Retrieval budget: per question type %v", typeBudgets)
+	}
+
 	// Load config
 	configPath := os.Getenv("STUDY_CONFIG")
 	if configPath == "" {
@@ -976,14 +984,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 	t.Logf("Running %s in BATCH mode (Anthropic Batch API)", model.Name)
 
-	// Create Anthropic client
-	opts := []option.RequestOption{option.WithMaxRetries(3)}
-	if apiKey != "" {
-		opts = append(opts, option.WithAPIKey(apiKey))
-	} else if key := os.Getenv("SHMEM_ANTHROPIC_KEY"); key != "" {
-		opts = append(opts, option.WithAPIKey(key))
-	}
-	client := anthropic.NewClient(opts...)
+	client := anthropic.NewClient(llm.AnthropicClientOptions(apiKey)...)
 
 	batchStatePath := outputPath + ".batch"
 	state := loadBatchState(batchStatePath)
@@ -1128,7 +1129,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		for _, w := range work {
 			if w.item.QuestionID == qid {
 				questionType := mapQuestionType(w.item.QuestionType)
-				qaExtracted[qid] = qa.ExtractAnswer(rawResponse, questionType)
+				qaExtracted[qid] = qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
 				break
 			}
 		}

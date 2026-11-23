@@ -66,3 +66,12 @@ func TestOwnedByMe_AcceptsAccountAndStamp(t *testing.T) {
 		t.Error("without a cached account the bare name must not match")
 	}
 }
+
+// This account's own pulled memory is a replica but not another
+// account's, so it isn't counted as one.
+func TestOthersReplicas(t *testing.T) {
+	replicas := map[string]int{"alice@example.com": 40, "bob@example.com": 3}
+	if n := othersReplicas(replicas, "alice@example.com"); n != 3 {
+		t.Errorf("othersReplicas = %d, want 3", n)
+	}
+}

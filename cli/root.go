@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -44,6 +45,7 @@ func NewRootCmd(version string) *cobra.Command {
 	// setup/hook commands. See internal/update for the full gating
 	// matrix.
 	root.PersistentPostRun = func(cmd *cobra.Command, args []string) {
+		printAccountNotice(cmd)
 		update.MaybeNotify(version, os.Stderr, cmd.Name())
 	}
 
@@ -71,11 +73,12 @@ func NewRootCmd(version string) *cobra.Command {
 		newUnshareCmd(),
 		newWhoamiCmd(),
 		newLoginCmd(),
+		newSyncCmd(),
 		newLogoutCmd(),
 	)
 
 	// Hidden aliases for backward compatibility (shmem status, shmem project, etc.)
-	for _, mkCmd := range []func() *cobra.Command{newStatusCmd, newProjectCmd, newGroupCmd} {
+	for _, mkCmd := range []func() *cobra.Command{newPlainStatusCmd, newProjectCmd, newGroupCmd} {
 		alias := mkCmd()
 		alias.Hidden = true
 		root.AddCommand(alias)
@@ -124,9 +127,25 @@ func Execute(version, commit string) {
 	sendHeartbeat()
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprintln(os.Stderr, errorText(err))
 		os.Exit(1)
 	}
+}
+
+// plainError is an error whose message is already a complete sentence
+// for the user, such as a sign-in the server refused. It prints
+// without the "Error:" prefix; the command still exits non-zero.
+type plainError struct{ msg string }
+
+func (e *plainError) Error() string { return e.msg }
+
+// errorText is how a command's error prints on stderr.
+func errorText(err error) string {
+	var p *plainError
+	if errors.As(err, &p) {
+		return p.msg
+	}
+	return "Error: " + err.Error()
 }
 
 // sendHeartbeat reports the daily usage heartbeat from the CLI.

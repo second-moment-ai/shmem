@@ -41,7 +41,37 @@ var structuralMeta = map[string]bool{
 	"dedup_key":    true,
 	"id":           true, // sync-plumbing mirror; never useful to a synthesis model
 	"via":          true, // replica-arrival marker (sweep/pull/wire); local trust state
+	"author_stamp": true, // device-qualified author (alice@laptop); caller_user's twin
+
+	// Share pipeline bookkeeping. A narrated line says so in its own
+	// label (see the session formatter), and its provenance would repeat
+	// the whole span's fact ids on every line.
+	types.MetaNarrated: true,
+	"redacted_by":      true,
+	"distilled_from":   true,
+
+	// Capture provenance. It reaches the model only as an own fact's
+	// stamp line (see stampLine), never as attribution: as attribution it
+	// would also flip the context to "Records from" framing, and a
+	// teammate's stamps must not reach the model at all.
+	types.StampRepo:          true,
+	types.StampBranch:        true,
+	types.StampDir:           true,
+	types.StampHost:          true,
+	types.StampCloud:         true,
+	types.StampProjectSource: true,
+	types.StampAppProject:    true,
+
+	// Who wrote a captured user-role turn ("agent"). Capture bookkeeping
+	// like the stamps: as attribution it would flip plain conversation to
+	// "Records from" framing.
+	"origin": true,
 }
+
+// isStructural reports whether a metadata key stays out of attribution:
+// a structuralMeta key, or any provenance stamp, including ones added
+// after this list was written.
+func isStructural(k string) bool { return structuralMeta[k] || types.IsStampKey(k) }
 
 // attributionOrder fixes the order of the provenance fields most likely to
 // help a synthesis model rank and discard facts. Keys outside this list are
@@ -58,7 +88,7 @@ var attributionOrder = []string{
 // check doesn't build and throw away a string per fact.
 func hasAttribution(f types.Fact) bool {
 	for k, v := range f.Metadata {
-		if v != "" && !structuralMeta[k] {
+		if v != "" && !isStructural(k) {
 			return true
 		}
 	}
@@ -89,7 +119,7 @@ func factAttribution(f types.Fact, skip map[string]bool) string {
 	parts := make([]string, 0, len(f.Metadata))
 	add := func(k string) {
 		v := f.Metadata[k]
-		if v == "" || structuralMeta[k] || seen[k] || skip[k] {
+		if v == "" || isStructural(k) || seen[k] || skip[k] {
 			return
 		}
 		seen[k] = true
@@ -106,7 +136,7 @@ func factAttribution(f types.Fact, skip map[string]bool) string {
 	}
 	rest := make([]string, 0, len(f.Metadata))
 	for k, v := range f.Metadata {
-		if v != "" && !structuralMeta[k] && !seen[k] {
+		if v != "" && !isStructural(k) && !seen[k] {
 			rest = append(rest, k)
 		}
 	}
@@ -140,7 +170,7 @@ func constantMeta(facts []types.Fact) (skip map[string]bool, preamble []string) 
 	varying := make(map[string]bool)
 	for _, f := range facts {
 		for k, v := range f.Metadata {
-			if structuralMeta[k] || v == "" {
+			if isStructural(k) || v == "" {
 				continue
 			}
 			if prev, ok := vals[k]; ok && prev != v {
@@ -188,7 +218,29 @@ func hasProvenance(facts []types.Fact) bool {
 type sessionGroup struct {
 	sessionID string
 	person    string
+	machine   string
 	facts     []types.Fact
+}
+
+// labelMachines reports whether groups should name the machine they were
+// written on: only when the facts name more than one, so a question like
+// "what did I do on my laptop?" can be answered. A set from one machine,
+// or with no machine stamps at all (the benchmark corpus, the Claude
+// app), formats exactly as before.
+func labelMachines(facts []types.Fact) bool {
+	first := ""
+	for _, f := range facts {
+		m := f.Machine()
+		if m == "" {
+			continue
+		}
+		if first == "" {
+			first = m
+		} else if m != first {
+			return true
+		}
+	}
+	return false
 }
 
 // factPerson returns the person a fact belongs to (see types.Fact.Person).
@@ -361,10 +413,29 @@ func FormatContextFor(facts []types.Fact, maxCharsPerFact int, asker []string) s
 // person's name by account ("" when unknown), and labels use it in place of
 // the account.
 func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) string {
+	context, _ := formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), false)
+	return context
+}
+
+// FormatContextNumbered is FormatContextNamed with each record labeled by
+// a reference — "⟦3⟧ 15:04 …" in place of "[15:04] …" — so an answer can
+// cite records (see citationClause). It returns the facts in the order
+// they are labeled: records[n-1] is record ⟦n⟧. Labels follow the rendered
+// order (by date, then session), not the order facts were passed in.
+func FormatContextNumbered(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) (context string, records []types.Fact) {
+	return formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), true)
+}
+
+// formatContext renders facts as context. An own fact (per own) with
+// capture provenance gets a stamp line: its header carries the stamps and
+// its content moves to the next line. Nobody else's stamps are rendered.
+func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, own ownership, numbered bool) (string, []types.Fact) {
 	if len(facts) == 0 {
-		return ""
+		return "", nil
 	}
+	var records []types.Fact
 	labels, peoplePreamble := people(facts, asker, names)
+	machines := labelMachines(facts)
 
 	dateMap := make(map[string]*[]sessionGroup)
 	var dateOrder []string
@@ -388,26 +459,30 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 		if labels != nil {
 			person = factPerson(fact)
 		}
+		machine := ""
+		if machines {
+			machine = fact.Machine()
+		}
 
 		sid := ""
 		if fact.Metadata != nil {
 			sid = fact.Metadata["session_id"]
 		}
 		if sid == "" {
-			sid = assignSession(fact, *sessions, person)
+			sid = assignSession(fact, *sessions, person, machine)
 		}
 
 		// Find or create session
 		found := false
 		for i := range *sessions {
-			if (*sessions)[i].sessionID == sid && (*sessions)[i].person == person {
+			if (*sessions)[i].sessionID == sid && (*sessions)[i].person == person && (*sessions)[i].machine == machine {
 				(*sessions)[i].facts = append((*sessions)[i].facts, fact)
 				found = true
 				break
 			}
 		}
 		if !found {
-			*sessions = append(*sessions, sessionGroup{sessionID: sid, person: person, facts: []types.Fact{fact}})
+			*sessions = append(*sessions, sessionGroup{sessionID: sid, person: person, machine: machine, facts: []types.Fact{fact}})
 		}
 	}
 
@@ -446,6 +521,9 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 	if peoplePreamble != "" {
 		parts = append(parts, peoplePreamble, "")
 	}
+	if machines {
+		parts = append(parts, `(These memories come from more than one machine. A group labeled "on <machine>" was written on that machine; an unlabeled group doesn't say where it was written.)`, "")
+	}
 	if provenance {
 		var preamble []string
 		skip, preamble = constantMeta(facts)
@@ -480,6 +558,9 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 			if agent != "" {
 				tags = append(tags, agent)
 			}
+			if sess.machine != "" {
+				tags = append(tags, "on "+sess.machine)
+			}
 			if len(tags) > 0 {
 				parts = append(parts, fmt.Sprintf("--- %s %s (%s) ---", groupLabel, startTime, strings.Join(tags, ", ")))
 			} else {
@@ -494,13 +575,33 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 				// A person's own words carry their name, not just the group
 				// header: in a long session the header is far from the line,
 				// and a quote read alone is otherwise credited to the asker.
-				if labels != nil && fact.Source == types.SourceUser {
+				// A narrated line is shmem's paraphrase of what happened, so
+				// it says so: still the speaker's turn, not their words.
+				narrated := types.IsNarrated(fact)
+				switch {
+				case labels != nil && fact.Source == types.SourceUser && narrated:
+					content = labels.name(sess.person) + " [narrated]: " + content
+				case labels != nil && fact.Source == types.SourceUser:
 					content = labels.name(sess.person) + ": " + content
+				case narrated:
+					content = "[narrated] " + content
+				}
+				head := "[" + ts + "]"
+				if numbered {
+					records = append(records, fact)
+					head = recordRef(len(records)) + " " + ts
 				}
 				if attr := factAttribution(fact, skip); attr != "" {
-					parts = append(parts, fmt.Sprintf("[%s] %s %s", ts, attr, content))
+					content = attr + " " + content
+				}
+				line := ""
+				if !own.foreign(fact) {
+					line = stampLine(fact)
+				}
+				if line != "" {
+					parts = append(parts, head+" · "+line, content)
 				} else {
-					parts = append(parts, fmt.Sprintf("[%s] %s", ts, content))
+					parts = append(parts, head+" "+content)
 				}
 			}
 			parts = append(parts, "")
@@ -508,16 +609,16 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 		parts = append(parts, "")
 	}
 
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), records
 }
 
-// assignSession assigns a fact to an existing session of the same person based
-// on timestamp proximity, or generates a new auto-session ID.
-func assignSession(fact types.Fact, sessions []sessionGroup, person string) string {
+// assignSession assigns a fact to an existing session of the same person and
+// machine based on timestamp proximity, or generates a new auto-session ID.
+func assignSession(fact types.Fact, sessions []sessionGroup, person, machine string) string {
 	// Walk sessions in reverse order
 	for i := len(sessions) - 1; i >= 0; i-- {
 		sess := sessions[i]
-		if sess.person != person {
+		if sess.person != person || sess.machine != machine {
 			continue
 		}
 		if len(sess.facts) > 0 {

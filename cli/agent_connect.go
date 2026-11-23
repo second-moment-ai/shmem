@@ -32,6 +32,37 @@ type agentsSeenFile struct {
 	// NoImport carries `install --no-import` forward: agents connected
 	// later are wired, but their history isn't imported.
 	NoImport bool `json:"no_import,omitempty"`
+	// Hosts are the agents shmem could wire when the file was written. An
+	// agent a later release learns to wire may have been on the machine
+	// all along, so it is not "installed since setup": it is recorded and
+	// suggested, never wired unasked. Files from before this field get
+	// legacyKnownHosts.
+	Hosts []string `json:"hosts,omitempty"`
+}
+
+// legacyKnownHosts are the agents shmem could wire before agents.json
+// recorded Hosts.
+var legacyKnownHosts = []string{"claude-code", "codex-cli", "gemini-cli", "opencode"}
+
+// knownHosts is the set of agents f was written with.
+func (f agentsSeenFile) knownHosts() map[string]bool {
+	hosts := f.Hosts
+	if len(hosts) == 0 {
+		hosts = legacyKnownHosts
+	}
+	out := map[string]bool{}
+	for _, h := range hosts {
+		out[h] = true
+	}
+	return out
+}
+
+func installHostNames() []string {
+	var out []string
+	for _, h := range installHosts() {
+		out = append(out, h.name)
+	}
+	return out
 }
 
 // hookConnectInterval spaces out the check when a hook runs it: hooks fire
@@ -114,14 +145,17 @@ func recordPresentAgents(noImport bool, failed map[string]bool) {
 	}
 	f.CheckedAt = now
 	f.NoImport = noImport
+	f.Hosts = installHostNames()
 	saveAgentsSeen(f)
 }
 
-// freshAgents are the agents present now that f hasn't seen.
+// freshAgents are the agents present now that f hasn't seen, among those
+// shmem could already wire when f was written (see agentsSeenFile.Hosts).
 func freshAgents(f agentsSeenFile) []installHost {
+	known := f.knownHosts()
 	var out []installHost
 	for _, h := range installHosts() {
-		if _, ok := f.Seen[h.name]; !ok && h.present() {
+		if _, ok := f.Seen[h.name]; !ok && known[h.name] && h.present() {
 			out = append(out, h)
 		}
 	}
@@ -152,11 +186,24 @@ func connectNewAgents(out io.Writer) {
 			}
 		}
 		f.CheckedAt = now
+		f.Hosts = installHostNames()
 		saveAgentsSeen(f)
 		return
 	}
 	f.CheckedAt = now
+	// Agents this release newly supports: record and suggest, don't wire.
+	supported := f.knownHosts()
+	for _, h := range installHosts() {
+		if supported[h.name] {
+			continue
+		}
+		if _, seen := f.Seen[h.name]; !seen && h.present() {
+			f.Seen[h.name] = now
+			fmt.Fprintf(out, "shmem: %s is now supported. To save its sessions to memory: shmem install --for %s\n", h.label, h.name)
+		}
+	}
 	fresh := freshAgents(f)
+	f.Hosts = installHostNames()
 	if len(fresh) == 0 {
 		saveAgentsSeen(f)
 		return

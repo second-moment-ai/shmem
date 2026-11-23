@@ -41,8 +41,8 @@ error. Flags drive specific actions:
   --clear     drop every queued entry (destructive)
   --tail-log  print the queue's warning log
 
-No-op with a brief explainer when no remote is configured. Configure
-one with: shmem remote add origin <url> --token <token>`,
+No-op with a brief explainer when this machine isn't signed in. Sign
+in with: shmem login`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runAdminQueue(flush, clear, tailLog)
 		},
@@ -55,10 +55,8 @@ one with: shmem remote add origin <url> --token <token>`,
 
 func runAdminQueue(flush, clear, tailLog bool) error {
 	if !hostedEnabled() {
-		fmt.Println("Hosted mode is not configured (no default remote in ~/.shmem/remotes.json).")
-		fmt.Println("The pending queue only exists when shmem is wired to a remote server.")
-		fmt.Println()
-		fmt.Println("Configure with: shmem remote add origin <url> --token <token>")
+		fmt.Println("This machine isn't signed in, so nothing waits to upload.")
+		fmt.Println("To sync its memory with your account: shmem login")
 		return nil
 	}
 

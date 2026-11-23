@@ -119,8 +119,8 @@ func planRetractions(memDB *db.MemoryDB, scope RequestScope, ids []types.FactID,
 // their sweep sees they hold more of the space than the server reports
 // and reconciles.
 //
-// Returns the ids retracted per project.
-func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionPlan, done map[types.FactID]bool) (map[string][]string, error) {
+// Returns the ids retracted per project, and the events written.
+func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionPlan, done map[types.FactID]bool) (map[string][]string, []types.Fact, error) {
 	names := make([]string, 0, len(plan))
 	for p := range plan {
 		names = append(names, p)
@@ -128,6 +128,7 @@ func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionP
 	sort.Strings(names)
 
 	retracted := map[string][]string{}
+	var events []types.Fact
 	actor := retractionActor(scope)
 	for _, project := range names {
 		var pids []string
@@ -146,14 +147,43 @@ func publishRetractions(memDB *db.MemoryDB, scope RequestScope, plan retractionP
 				ev.Metadata[store.ViaKey] = store.ViaWire
 			}
 			if _, err := memDB.InsertFact(ev); err != nil {
-				return retracted, fmt.Errorf("retract from %s: %w", project, err)
+				return retracted, events, fmt.Errorf("retract from %s: %w", project, err)
 			}
+			events = append(events, ev)
 		}
 		if len(pids) > 0 {
 			retracted[project] = pids
 		}
 	}
-	return retracted, nil
+	return retracted, events, nil
+}
+
+// publishOwnDeletes writes the delete events that carry a delete to the
+// root owner's other machines (sync.ApplyDeleteEvents): their own-root
+// pull only adds, so without an event a pulled copy of a deleted fact
+// stays there for good. Only ids the delete actually removed (done) are
+// named, so the events never advertise an id the root did not hold.
+// A cross-user delete writes none: it is an unshare from one project,
+// already carried by its unshare event, never a delete from the
+// owner's root.
+func publishOwnDeletes(memDB *db.MemoryDB, scope RequestScope, ids []types.FactID, done map[types.FactID]bool) error {
+	if scope.CrossUser {
+		return nil
+	}
+	var gone []string
+	seen := map[types.FactID]bool{}
+	for _, id := range ids {
+		if done[id] && !seen[id] {
+			seen[id] = true
+			gone = append(gone, string(id))
+		}
+	}
+	for _, ev := range sharing.DeleteEventFacts(retractionActor(scope), gone) {
+		if _, err := memDB.InsertFact(ev); err != nil {
+			return fmt.Errorf("record the delete for your other machines: %w", err)
+		}
+	}
+	return nil
 }
 
 // retractionNotes renders one line per project facts were retracted

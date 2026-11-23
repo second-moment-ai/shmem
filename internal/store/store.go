@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -37,6 +38,13 @@ import (
 // exec reaches only the single connection it happened to run on.
 const busyTimeoutPragma = "_pragma=busy_timeout(5000)"
 
+// synchronousPragma relaxes fsync to WAL commits' safe level: a commit
+// survives a process crash, and only an OS crash or power loss can roll
+// back the last ones. Per-connection like busy_timeout, so it too goes in
+// the DSN; set by exec, it reached one pooled connection and the rest
+// kept the default FULL.
+const synchronousPragma = "_pragma=synchronous(NORMAL)"
+
 // The project a fact displays under is its PRIMARY MEMBERSHIP (oldest
 // membership row), computed at read time — facts have no project column.
 // A fact with no memberships lives in the default project (absence means
@@ -68,6 +76,11 @@ type FactStore struct {
 	// migration never ran. Windowed reads then fall back to scanning
 	// timestamps in Go.
 	noFactTimes bool
+
+	// noArrivals records that fact_arrivals is missing, for the same
+	// reason: FactsArrivedAfter then answers ErrNoArrivals and callers
+	// page by timestamp.
+	noArrivals bool
 
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
@@ -243,7 +256,7 @@ func Open(dir string) (*FactStore, error) {
 	}
 
 	dbPath := filepath.Join(dir, "shmem.db")
-	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&"+busyTimeoutPragma)
+	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&"+busyTimeoutPragma+"&"+synchronousPragma)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -298,16 +311,6 @@ func Open(dir string) (*FactStore, error) {
 			return nil, fmt.Errorf("set WAL mode: %w", err)
 		}
 		readOnly = true
-	}
-	if !readOnly {
-		// NORMAL sync is safe with WAL (data survives process crash, not OS crash)
-		if _, err := db.Exec("PRAGMA synchronous=NORMAL"); err != nil {
-			if !isReadOnlyErr(err) {
-				db.Close()
-				return nil, fmt.Errorf("set synchronous: %w", err)
-			}
-			readOnly = true
-		}
 	}
 
 	// Tighten the file modes SQLite just created. SQLite makes shmem.db and
@@ -412,12 +415,13 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		var hasTimes int
+		var hasTimes, hasArrivals int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -442,6 +446,13 @@ func createTables(db *sql.DB) error {
 		-- Listing all three columns makes it index-only: no table pages read.
 		CREATE INDEX IF NOT EXISTS idx_facts_created_ts ON facts(created_at, timestamp, id);
 		CREATE INDEX IF NOT EXISTS idx_facts_source ON facts(source);
+		-- Share events (share, unshare and delete bookkeeping) are not
+		-- memories, and the counts that leave them out subtract them from
+		-- index-only totals. This partial index holds only them, so
+		-- finding them never reads a fact row: its WHERE must match
+		-- isShareEvent exactly for SQLite to use it.
+		CREATE INDEX IF NOT EXISTS idx_facts_share_events ON facts(source, timestamp, id)
+			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event';
 
 		-- Memberships: which projects a fact belongs to. Projects are
 		-- SETS of facts; the fact table carries no project column. A
@@ -492,6 +503,9 @@ func createTables(db *sql.DB) error {
 	if err := migrateFactTimes(db); err != nil {
 		return err
 	}
+	if err := migrateFactArrivals(db); err != nil {
+		return err
+	}
 	if err := migrateEmbeddings(db); err != nil {
 		return err
 	}
@@ -515,59 +529,78 @@ func createTables(db *sql.DB) error {
 // every format parseTimestamp accepts. Idempotent; the backfill runs only
 // when the table is first created.
 func migrateFactTimes(db *sql.DB) error {
+	// Probe before taking any lock, so every open after the first only
+	// reads here.
+	need, err := factTimesMissing(db)
+	if err != nil || !need {
+		return err
+	}
 	// One transaction, so the table never commits without its backfill: the
 	// backfill runs only when the table is new, and a table left empty by an
-	// interrupted first open would never be filled.
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("migrate fact_times: begin: %w", err)
-	}
-	defer tx.Rollback()
-
-	var existed int
-	if err := tx.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
-	).Scan(&existed); err != nil {
-		return fmt.Errorf("migrate fact_times: probe: %w", err)
-	}
-	const tsMs = `CAST(round(unixepoch(%s, 'subsec') * 1000) AS INTEGER)`
-	newTs := fmt.Sprintf(tsMs, "new.timestamp")
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS fact_times (
-			rid   INTEGER PRIMARY KEY,
-			ts_ms INTEGER NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_fact_times_ts ON fact_times(ts_ms)`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_ai AFTER INSERT ON facts
-			WHEN unixepoch(new.timestamp) IS NOT NULL BEGIN
-			INSERT OR REPLACE INTO fact_times(rid, ts_ms) VALUES (new.rowid, ` + newTs + `);
-		END`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_ad AFTER DELETE ON facts BEGIN
-			DELETE FROM fact_times WHERE rid = old.rowid;
-		END`,
-		`CREATE TRIGGER IF NOT EXISTS fact_times_au AFTER UPDATE OF timestamp ON facts BEGIN
-			DELETE FROM fact_times WHERE rid = old.rowid;
-			INSERT INTO fact_times(rid, ts_ms) SELECT new.rowid, ` + newTs + `
-				WHERE unixepoch(new.timestamp) IS NOT NULL;
-		END`,
-	}
-	if existed == 0 {
-		// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
-		// timestamp sits after content in each row, so a table scan would
-		// read every fact's content to reach it.
-		stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
-			SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
-			WHERE unixepoch(timestamp) IS NOT NULL`)
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate fact_times: %w", err)
+	// interrupted first open would never be filled. BEGIN IMMEDIATE takes
+	// the write lock up front, so a process opening the store at the same
+	// moment waits out busy_timeout rather than failing at the upgrade from
+	// read to write (see withImmediateTx).
+	return withImmediateTx(db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var existed int
+		if err := c.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`,
+		).Scan(&existed); err != nil {
+			return fmt.Errorf("migrate fact_times: probe: %w", err)
 		}
+		const tsMs = `CAST(round(unixepoch(%s, 'subsec') * 1000) AS INTEGER)`
+		newTs := fmt.Sprintf(tsMs, "new.timestamp")
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS fact_times (
+				rid   INTEGER PRIMARY KEY,
+				ts_ms INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_fact_times_ts ON fact_times(ts_ms)`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_ai AFTER INSERT ON facts
+				WHEN unixepoch(new.timestamp) IS NOT NULL BEGIN
+				INSERT OR REPLACE INTO fact_times(rid, ts_ms) VALUES (new.rowid, ` + newTs + `);
+			END`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_ad AFTER DELETE ON facts BEGIN
+				DELETE FROM fact_times WHERE rid = old.rowid;
+			END`,
+			`CREATE TRIGGER IF NOT EXISTS fact_times_au AFTER UPDATE OF timestamp ON facts BEGIN
+				DELETE FROM fact_times WHERE rid = old.rowid;
+				INSERT INTO fact_times(rid, ts_ms) SELECT new.rowid, ` + newTs + `
+					WHERE unixepoch(new.timestamp) IS NOT NULL;
+			END`,
+		}
+		// Another process may have created the table while this one waited
+		// for the lock; the backfill runs only with the table it creates.
+		if existed == 0 {
+			// Reads (timestamp, rowid) from idx_facts_timestamp, not the table:
+			// timestamp sits after content in each row, so a table scan would
+			// read every fact's content to reach it.
+			stmts = append(stmts, `INSERT OR REPLACE INTO fact_times(rid, ts_ms)
+				SELECT rowid, `+fmt.Sprintf(tsMs, "timestamp")+` FROM facts
+				WHERE unixepoch(timestamp) IS NOT NULL`)
+		}
+		for _, stmt := range stmts {
+			if _, err := c.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migrate fact_times: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// factTimesMissing reports whether the store lacks fact_times, its index,
+// or any of its triggers, reading only.
+func factTimesMissing(db *sql.DB) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
+		(type='table' AND name='fact_times') OR
+		(type='index' AND name='idx_fact_times_ts') OR
+		(type='trigger' AND name IN ('fact_times_ai', 'fact_times_ad', 'fact_times_au'))`,
+	).Scan(&n); err != nil {
+		return false, fmt.Errorf("migrate fact_times: probe: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("migrate fact_times: commit: %w", err)
-	}
-	return nil
+	return n < 5, nil
 }
 
 // TimeWindow bounds facts by timestamp, inclusive at both ends. A zero
@@ -1510,32 +1543,65 @@ func (s *FactStore) RenameProject(from, to string) (int, error) {
 }
 
 // FactCountsByProject returns a map of project tag → fact count for every
-// distinct project tag present in the store. Tags that have never been
-// used (registered in projects.json but with zero facts) are not in the
-// returned map; callers can union with the registry to show those.
+// distinct project tag present in the store, with "" counting the facts in
+// no project. Tags that have never been used (registered in projects.json
+// but with zero facts) are not in the returned map; callers can union with
+// the registry to show those.
+//
+// Share events (kind=share-event: share, unshare and delete bookkeeping)
+// are not counted. Each share places one in its target, so counting them
+// reported a one-fact share as two facts.
 func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`SELECT project, COUNT(*) FROM memberships GROUP BY project
-		UNION ALL
-		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`)
-	if err != nil {
-		return nil, fmt.Errorf("count facts by project: %w", err)
-	}
-	defer rows.Close()
-
+	// Index-only totals, then the share events among them (from their
+	// partial index) taken off. A project whose rows are all share events
+	// stays listed, with 0.
 	out := make(map[string]int)
-	for rows.Next() {
-		var project string
-		var count int
-		if err := rows.Scan(&project, &count); err != nil {
-			return nil, err
+	add := func(q string, sign int) error {
+		rows, err := s.db.Query(q)
+		if err != nil {
+			return fmt.Errorf("count facts by project: %w", err)
 		}
-		out[project] = count
+		defer rows.Close()
+		for rows.Next() {
+			var project string
+			var count int
+			if err := rows.Scan(&project, &count); err != nil {
+				return err
+			}
+			out[project] += sign * count
+		}
+		return rows.Err()
 	}
-	return out, rows.Err()
+	if err := add(`SELECT project, COUNT(*) FROM memberships GROUP BY project
+		UNION ALL
+		SELECT '', COUNT(*) FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships) HAVING COUNT(*) > 0`, 1); err != nil {
+		return nil, err
+	}
+	if err := add(`SELECT project, COUNT(*) FROM memberships
+		WHERE fact_id IN (SELECT id FROM facts WHERE `+isShareEvent+`) GROUP BY project
+		UNION ALL
+		SELECT '', COUNT(*) FROM facts WHERE `+isShareEvent+` AND id NOT IN (SELECT fact_id FROM memberships)
+		HAVING COUNT(*) > 0`, -1); err != nil {
+		return nil, err
+	}
+	if out[""] <= 0 {
+		delete(out, "") // no facts in no project
+	}
+	return out, nil
 }
+
+// isShareEvent is a WHERE condition on facts that holds for share events
+// (kind=share-event: share, unshare and delete bookkeeping), which are not
+// memories. It matches idx_facts_share_events' WHERE exactly, so queries
+// that use it read only that index. Use it on the unaliased facts table.
+const isShareEvent = `json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event'`
+
+// notShareEvent leaves share events out, for queries that read fact rows
+// anyway. Metadata that is NULL or not JSON is not a share event.
+const notShareEvent = `IFNULL(CASE WHEN json_valid(facts.metadata) THEN json_extract(facts.metadata, '$.kind') END, '') != 'share-event'`
 
 // Delete removes a fact by ID. Returns true if the fact existed.
 func (s *FactStore) Delete(id types.FactID) (bool, error) {
@@ -1709,6 +1775,15 @@ func (s *FactStore) MarkDedupKey(id types.FactID, key string) (bool, error) {
 // query against its FactStore and returns the result via the
 // list_facts_since MCP tool.
 func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]types.Fact, error) {
+	return s.FactsSinceMatching(since, limit, project, nil)
+}
+
+// FactsSinceMatching is FactsSince restricted to facts whose metadata matches
+// meta. The filter is applied before the limit, so a page holds up to limit
+// matching facts and a cursor taken from its last timestamp pages through the
+// matching set alone. A zero filter leaves the statement exactly as
+// FactsSince's. Call meta.Validate first (see types.MetaFilter.SQL).
+func (s *FactStore) FactsSinceMatching(since time.Time, limit int, project string, meta types.MetaFilter) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1716,26 +1791,68 @@ func (s *FactStore) FactsSince(since time.Time, limit int, project string) ([]ty
 	// mixed offsets ("…Z" from imports/seeds, "…-04:00" from live
 	// writes), and lexicographic comparison across offsets silently
 	// drops same-day facts (a scan cursor at 19:32Z excludes a fact
-	// written at 15:32-04:00). datetime() normalizes both sides.
-	query := `SELECT ` + factColumns + ` FROM facts WHERE datetime(timestamp) > datetime(?)`
-	args := []any{since.UTC().Format(time.RFC3339Nano)}
+	// written at 15:32-04:00). julianday() normalizes both sides and,
+	// unlike datetime(), keeps fractional seconds: datetime() truncates
+	// to the second, so a cursor inside a second skipped every later
+	// fact in it (see MembershipsSince for the same hazard).
+	var conds []string
+	var condArgs []any
 	if project != "" {
-		cond, condArgs := projectCondition(project)
-		query += ` AND ` + cond
-		args = append(args, condArgs...)
+		c, a := projectCondition(project)
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
 	}
-	query += ` ORDER BY datetime(timestamp) ASC`
-	if limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, limit)
+	if !meta.IsZero() {
+		c, a := meta.SQL("metadata")
+		conds = append(conds, c)
+		condArgs = append(condArgs, a...)
+	}
+	filter := ""
+	for _, c := range conds {
+		filter += ` AND ` + c
+	}
+	order := ` ORDER BY julianday(timestamp) ASC, rowid` // rowid: ties keep arrival order
+
+	query := func(q string, args ...any) ([]types.Fact, error) {
+		rows, err := s.db.Query(q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("facts since: %w", err)
+		}
+		defer rows.Close()
+		return scanFacts(rows)
 	}
 
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("facts since: %w", err)
+	q := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) > julianday(?)` + filter + order
+	args := append([]any{since.UTC().Format(time.RFC3339Nano)}, condArgs...)
+	if limit <= 0 {
+		return query(q, args...)
 	}
-	defer rows.Close()
-	return scanFacts(rows)
+	out, err := query(q+` LIMIT ?`, append(args, limit)...)
+	if err != nil || len(out) < limit {
+		return out, err
+	}
+
+	// Tie-safe pagination: callers cursor on the last fact's timestamp
+	// with a strict > comparison, so facts sharing that timestamp beyond
+	// the limit would be skipped forever. Extend the page with every
+	// fact tying the boundary (at julianday precision, matching the
+	// cursor comparison) that didn't fit, so a page can exceed limit.
+	boundary := out[len(out)-1].Timestamp.UTC().Format(time.RFC3339Nano)
+	tq := `SELECT ` + factColumns + ` FROM facts WHERE julianday(timestamp) = julianday(?)` + filter + order
+	ties, err := query(tq, append([]any{boundary}, condArgs...)...)
+	if err != nil {
+		return out, err
+	}
+	seen := make(map[types.FactID]bool, len(out))
+	for _, f := range out {
+		seen[f.ID] = true
+	}
+	for _, f := range ties {
+		if !seen[f.ID] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // LastReceived is the arrival cursor past every fact the store holds
@@ -1753,16 +1870,21 @@ func (s *FactStore) LastReceived() (int64, error) {
 // in a later second, oldest first, whose timestamp is at or after
 // notBefore — a cursor by arrival rather than by fact time, so a fact
 // that arrives late (queued offline, pushed later) is still seen.
-// next is the cursor to resume from: past every row read, or, when
-// fewer than limit matched, past every row in the store, so rows the
-// notBefore floor skipped are not read again.
-func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, next int64, err error) {
+// A row read for its receipt time sits at or below seq only when its
+// rowid was reused; reReadAfter resumes those past a rowid, for a
+// caller that stopped among them. seqs holds each returned fact's own
+// place in the insertion order, for a caller that stops short of the
+// last one. next is the cursor to resume from:
+// past every row read, or, when fewer than limit matched, past every
+// row in the store, so rows the notBefore floor skipped are not read
+// again.
+func (s *FactStore) FactsReceivedAfter(seq, reReadAfter int64, receivedSince, notBefore time.Time, limit int, project string) (facts []types.Fact, seqs []int64, next int64, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	var top sql.NullInt64
 	if err := s.db.QueryRow(`SELECT MAX(rowid) FROM facts`).Scan(&top); err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	query := `SELECT facts.rowid, ` + factColumns + ` FROM facts WHERE facts.rowid <= ? AND datetime(timestamp) >= datetime(?)`
 	args := []any{top.Int64, notBefore.UTC().Format(time.RFC3339Nano)}
@@ -1772,8 +1894,8 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	} else {
 		// created_at has whole seconds: from the second after
 		// receivedSince (rows within its second have rowids past seq).
-		query += ` AND (facts.rowid > ? OR created_at > ?)`
-		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"))
+		query += ` AND (facts.rowid > ? OR (created_at > ? AND facts.rowid > ?))`
+		args = append(args, seq, receivedSince.UTC().Format("2006-01-02 15:04:05"), reReadAfter)
 	}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
@@ -1787,7 +1909,7 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, seq, fmt.Errorf("facts received after: %w", err)
+		return nil, nil, seq, fmt.Errorf("facts received after: %w", err)
 	}
 	defer rows.Close()
 	next = seq
@@ -1795,18 +1917,19 @@ func (s *FactStore) FactsReceivedAfter(seq int64, receivedSince, notBefore time.
 		var rowid int64
 		f, err := scanFact(prefixScanner{rows, []any{&rowid}})
 		if err != nil {
-			return nil, seq, err
+			return nil, nil, seq, err
 		}
 		facts = append(facts, *f)
+		seqs = append(seqs, rowid)
 		next = rowid
 	}
 	if err := rows.Err(); err != nil {
-		return nil, seq, err
+		return nil, nil, seq, err
 	}
 	if limit <= 0 || len(facts) < limit {
 		next = max(next, top.Int64)
 	}
-	return facts, next, nil
+	return facts, seqs, next, nil
 }
 
 // Len returns the number of facts.
@@ -2063,37 +2186,58 @@ func (s *FactStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 	return result, nil
 }
 
-// Stats returns counts by source. Pass project="" for the whole store;
-// non-empty filters to facts tagged with that project.
+// Stats returns counts by source, leaving out share events. Pass
+// project="" for the whole store; non-empty filters to facts tagged with
+// that project.
 func (s *FactStore) Stats(project string) (map[types.Source]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT source, COUNT(*) FROM facts`
-	args := []any{}
-	if project != "" {
-		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
-		args = append(args, condArgs...)
-	}
-	q += ` GROUP BY source`
-
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	stats := make(map[types.Source]int)
-	for rows.Next() {
-		var source string
-		var count int
-		if err := rows.Scan(&source, &count); err != nil {
+	// Totals by source (index-only for the whole store), then the share
+	// events among them taken off.
+	for _, pass := range []struct {
+		where string
+		sign  int
+	}{{"1", 1}, {isShareEvent, -1}} {
+		q := `SELECT source, COUNT(*) FROM facts WHERE ` + pass.where
+		args := []any{}
+		if project != "" {
+			cond, condArgs := projectCondition(project)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
+		}
+		q += ` GROUP BY source`
+		if err := scanCounts(s.db, q, args, func(source string, n int) {
+			stats[types.Source(source)] += pass.sign * n
+		}); err != nil {
 			return nil, err
 		}
-		stats[types.Source(source)] = count
 	}
-	return stats, rows.Err()
+	for src, n := range stats {
+		if n <= 0 {
+			delete(stats, src)
+		}
+	}
+	return stats, nil
+}
+
+// scanCounts runs a (key, count) query, handing each row to add.
+func scanCounts(db *sql.DB, q string, args []any, add func(string, int)) error {
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var n int
+		if err := rows.Scan(&key, &n); err != nil {
+			return err
+		}
+		add(key, n)
+	}
+	return rows.Err()
 }
 
 // UserStat holds per-user aggregate statistics.
@@ -2145,19 +2289,29 @@ func (s *FactStore) DistinctCallers(project string) ([]string, error) {
 	return callers, rows.Err()
 }
 
-// replicaCond matches facts that arrived from somewhere else, and its
-// negation matches locally-authored ones. The unified DB holds both:
-// a shared-space sweep or a pull inserts other people's facts here,
-// carrying their real owner_user and a ViaKey marker. Ownership
-// backfills must never touch those, so the marker — local trust state
-// that never travels — is the filter.
+// localCond matches locally-authored facts, and replicaCond everything
+// else. The unified DB holds both: a shared-space sweep or a pull
+// inserts other people's facts here, carrying their real owner_user and
+// a ViaKey marker. Ownership backfills must never touch those, so the
+// marker — local trust state that never travels — is the filter.
+//
+// Metadata that isn't JSON can't show whether the marker is there, so
+// such a fact is neither local nor a replica for certain: backfills
+// leave it alone, and OwnerCounts reports it apart (malformedCond,
+// MalformedOwners), never as another account's. CASE evaluates in
+// order, keeping the JSON functions off malformed text, which would
+// otherwise fail the whole statement.
 const (
-	replicaCond = `json_extract(metadata, '$.` + ViaKey + `') IS NOT NULL`
-	localCond   = `json_extract(metadata, '$.` + ViaKey + `') IS NULL`
+	localCond = `CASE WHEN metadata IS NULL OR metadata = '' THEN 1
+		WHEN NOT json_valid(metadata) THEN 0
+		ELSE json_extract(metadata, '$.` + ViaKey + `') IS NULL END`
+	replicaCond   = `NOT (` + localCond + `)`
+	malformedCond = `(metadata IS NOT NULL AND metadata != '' AND NOT json_valid(metadata))`
 )
 
 // OwnerCounts tallies facts by owner_user across the whole store,
-// separating locally-authored facts from replicas. owner_user is the
+// separating locally-authored facts from replicas. Facts with malformed
+// metadata are in neither (see MalformedOwners). owner_user is the
 // CANONICAL account identity (see types.Fact) — the field authorization
 // is checked against — as distinct from caller_user, which records who
 // wrote the fact and is routinely device-qualified. Facts with an empty
@@ -2171,7 +2325,7 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 
 	local = make(map[string]int)
 	replica = make(map[string]int)
-	rows, err := s.db.Query(`SELECT owner_user, ` + replicaCond + `, COUNT(*) FROM facts GROUP BY owner_user, ` + replicaCond)
+	rows, err := s.db.Query(`SELECT owner_user, ` + replicaCond + `, COUNT(*) FROM facts WHERE NOT ` + malformedCond + ` GROUP BY owner_user, ` + replicaCond)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2193,6 +2347,77 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 	return local, replica, rows.Err()
 }
 
+// MalformedOwners counts, by owner_user, the facts whose metadata isn't
+// JSON. OwnerCounts leaves them out: whether one is this machine's own
+// or a replica can't be read, so a backfill never renames it, and it
+// is reported as neither.
+func (s *FactStore) MalformedOwners() (map[string]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]int)
+	rows, err := s.db.Query(`SELECT owner_user, COUNT(*) FROM facts WHERE ` + malformedCond + ` GROUP BY owner_user`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner string
+		var n int
+		if err := rows.Scan(&owner, &n); err != nil {
+			return nil, err
+		}
+		out[owner] = n
+	}
+	return out, rows.Err()
+}
+
+// OwnSpan counts this machine's own memories, and the span of their
+// timestamps, reading only the columns that decide it, never fact
+// content. It is sync.UploadableFact in SQL: no via marker, not a share
+// event, and owned by account, by the author stamp, or by no one.
+func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	// A via marker or share-event kind counts only where scanFact would
+	// read it: metadata that is valid JSON, an object, and holds nothing
+	// but strings (or nulls). Anything else fails to decode into
+	// map[string]string, so scanFact drops the whole of it and
+	// UploadableFact sees neither. CASE evaluates in order, keeping the
+	// JSON functions off malformed text.
+	rows, err := s.db.Query(`SELECT timestamp FROM facts
+		WHERE CASE
+			WHEN NOT json_valid(metadata) THEN 0
+			WHEN json_type(metadata) != 'object' THEN 0
+			WHEN EXISTS (SELECT 1 FROM json_each(facts.metadata) WHERE type NOT IN ('text', 'null')) THEN 0
+			WHEN json_type(metadata, '$.`+ViaKey+`') = 'text' AND json_extract(metadata, '$.`+ViaKey+`') != '' THEN 1
+			WHEN json_type(metadata, '$.kind') = 'text' AND json_extract(metadata, '$.kind') = 'share-event' THEN 1
+			ELSE 0 END = 0
+		AND owner_user IN ('', ?, ?)`, account, stamp)
+	if err != nil {
+		return 0, first, last, fmt.Errorf("own span: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return 0, first, last, fmt.Errorf("own span: %w", err)
+		}
+		t, err := parseTimestamp(raw)
+		if err != nil {
+			return 0, first, last, fmt.Errorf("own span: parse timestamp %q: %w", raw, err)
+		}
+		n++
+		if first.IsZero() || t.Before(first) {
+			first = t
+		}
+		if t.After(last) {
+			last = t
+		}
+	}
+	return n, first, last, rows.Err()
+}
+
 // RenameOwner repoints owner_user from one identity to another on
 // LOCALLY-AUTHORED facts, leaving caller_user (authorship) untouched.
 // This is the backfill for a store written before the account identity
@@ -2205,60 +2430,69 @@ func (s *FactStore) OwnerCounts() (local, replica map[string]int, err error) {
 // would make their content read as locally owned — mixing it into
 // --mine and destroying the very distinction owner_user exists to draw.
 //
+// A fact whose metadata isn't JSON can't be told apart from a replica,
+// so it is left as it is and counted in skipped, rather than failing
+// the rename for every other fact.
+//
 // from="" matches facts with no owner recorded at all.
-func (s *FactStore) RenameOwner(from, to string) (int, error) {
+func (s *FactStore) RenameOwner(from, to string) (renamed, skipped int, err error) {
 	if to == "" {
-		return 0, fmt.Errorf("rename owner: target identity must not be empty")
+		return 0, 0, fmt.Errorf("rename owner: target identity must not be empty")
 	}
 	if from == to {
-		return 0, nil
+		return 0, 0, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	result, err := s.db.Exec(`UPDATE facts SET owner_user = ? WHERE owner_user = ? AND `+localCond, to, from)
 	if err != nil {
-		return 0, fmt.Errorf("rename owner: %w", err)
+		return 0, 0, fmt.Errorf("rename owner: %w", err)
 	}
 	rows, _ := result.RowsAffected()
-	return int(rows), nil
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE owner_user = ? AND `+malformedCond, from).Scan(&skipped); err != nil {
+		return int(rows), 0, fmt.Errorf("rename owner: count skipped: %w", err)
+	}
+	return int(rows), skipped, nil
 }
 
-// FactsByDay returns fact counts per day for the last N days.
-// FactsByDay returns daily fact counts for the last N days, optionally
-// scoped to a project. Pass project="" for the whole store.
+// FactsByDay returns daily fact counts for the last N days, leaving out
+// share events, optionally scoped to a project. Pass project="" for the
+// whole store.
 func (s *FactStore) FactsByDay(days int, project string) ([]DayCount, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
-	q := `
-		SELECT date(timestamp) as d, COUNT(*) as c
-		FROM facts
-		WHERE date(timestamp) >= ?`
-	args := []any{since}
-	if project != "" {
-		cond, condArgs := projectCondition(project)
-		q += ` AND ` + cond
-		args = append(args, condArgs...)
-	}
-	q += ` GROUP BY d ORDER BY d`
-
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var counts []DayCount
-	for rows.Next() {
-		var dc DayCount
-		if err := rows.Scan(&dc.Date, &dc.Count); err != nil {
+	byDay := make(map[string]int)
+	// Daily totals, then the share events among them taken off.
+	for _, pass := range []struct {
+		where string
+		sign  int
+	}{{"1", 1}, {isShareEvent, -1}} {
+		q := `SELECT date(timestamp) as d, COUNT(*) as c FROM facts
+			WHERE date(timestamp) >= ? AND ` + pass.where
+		args := []any{since}
+		if project != "" {
+			cond, condArgs := projectCondition(project)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
+		}
+		q += ` GROUP BY d`
+		if err := scanCounts(s.db, q, args, func(day string, n int) {
+			byDay[day] += pass.sign * n
+		}); err != nil {
 			return nil, err
 		}
-		counts = append(counts, dc)
 	}
-	return counts, rows.Err()
+	var counts []DayCount
+	for day, n := range byDay {
+		if n > 0 {
+			counts = append(counts, DayCount{Date: day, Count: n})
+		}
+	}
+	sort.Slice(counts, func(i, j int) bool { return counts[i].Date < counts[j].Date })
+	return counts, nil
 }
 
 // UserStats returns aggregate statistics per (caller_user, caller_agent)
@@ -2310,17 +2544,17 @@ func (s *FactStore) UserStats(project string) ([]UserStat, error) {
 }
 
 // RecentFacts returns the most recent N facts ordered by timestamp
-// descending. Pass project="" for the whole store; non-empty filters to
-// facts tagged with that project.
+// descending, leaving out share events. Pass project="" for the whole
+// store; non-empty filters to facts tagged with that project.
 func (s *FactStore) RecentFacts(limit int, project string) ([]types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	q := `SELECT ` + factColumns + ` FROM facts`
+	q := `SELECT ` + factColumns + ` FROM facts WHERE ` + notShareEvent
 	args := []any{}
 	if project != "" {
 		cond, condArgs := projectCondition(project)
-		q += ` WHERE ` + cond
+		q += ` AND ` + cond
 		args = append(args, condArgs...)
 	}
 	q += ` ORDER BY timestamp DESC LIMIT ?`
@@ -2612,6 +2846,11 @@ func parseTimestamp(s string) (time.Time, error) {
 	if t, err := time.Parse("2006-01-02T15:04:05", s); err == nil {
 		return t, nil
 	}
+	// SQLite's datetime() format: space separator, no zone. SQLite reads
+	// it as UTC (so fact_times does), and time.Parse does the same.
+	if t, err := time.Parse("2006-01-02 15:04:05.999999999", s); err == nil {
+		return t, nil
+	}
 	return time.Time{}, fmt.Errorf("unsupported timestamp format: %s", s)
 }
 
@@ -2824,4 +3063,35 @@ func joinStrings(strs []string, sep string) string {
 		result += sep + s
 	}
 	return result
+}
+
+// LatestTurnInSession returns the most recently inserted user or llm fact
+// in project whose metadata carries session_id = sessionID, or nil if there
+// is none. Rows made by the sharing pipeline (stand-ins and narration, which
+// copy session_id and carry redacted_by) are not turns of the session and
+// are skipped. Only the last lookback inserted rows are searched, newest
+// first, so the cost stays flat as the store grows: the caller wants a fact
+// written moments ago.
+func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int) (*types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	projCond, projArgs := projectCondition(project)
+	args := append([]any{lookback, string(types.SourceUser), string(types.SourceLLM), sessionID}, projArgs...)
+	rows, err := s.db.Query(`SELECT `+factColumns+` FROM facts
+		WHERE rowid > (SELECT COALESCE(MAX(rowid), 0) FROM facts) - ?
+		  AND source IN (?, ?)
+		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.session_id') = ?
+		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.redacted_by') IS NULL
+		  AND `+projCond+`
+		ORDER BY rowid DESC LIMIT 1`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("latest turn in session: %w", err)
+	}
+	defer rows.Close()
+	facts, err := scanFacts(rows)
+	if err != nil || len(facts) == 0 {
+		return nil, err
+	}
+	return &facts[0], nil
 }

@@ -69,8 +69,13 @@ func shareUpdatesNotice(d staging.Delta) string {
 				b.WriteString("; ")
 			}
 			kind := fmt.Sprintf("span of %d fact(s)", len(it.SourceIDs))
-			if it.DistilledID != "" {
+			switch {
+			case it.DistilledID != "":
 				kind = "distilled fact"
+			case it.Form == staging.FormNarrate:
+				kind = fmt.Sprintf("narration in %d step(s)", len(it.ShipIDs))
+			case len(it.ShipIDs) > 0:
+				kind = fmt.Sprintf("redacted span of %d fact(s)", len(it.ShipIDs))
 			}
 			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, kind)
 		}
@@ -94,7 +99,7 @@ func shareUpdatesOf(items []staging.Item) []shareUpdate {
 	out := make([]shareUpdate, 0, len(items))
 	for _, it := range items {
 		out = append(out, shareUpdate{ID: it.ID, Title: it.Title, Rule: it.Rule, Target: it.Target,
-			Facts: len(it.SourceIDs), Distilled: it.DistilledID != "", Note: it.Note})
+			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Note: it.Note})
 	}
 	return out
 }

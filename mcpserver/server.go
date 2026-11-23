@@ -7,6 +7,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -305,6 +306,9 @@ func checkPermission(scope *RequestScope, requiredPerm string) error {
 	if err != nil {
 		return err
 	}
+	if scope.CrossUser {
+		scope.Meta = fenceMetaFilter(scope.Meta)
+	}
 	if !permissions.PermsAllow(granted, requiredPerm) {
 		if requiredPerm == permissions.PermWrite {
 			return permissions.ReadOnlyError(granted)
@@ -360,6 +364,25 @@ func GetDBPathScoped(scope RequestScope) (string, error) {
 // param) wins; otherwise falls back to the env-resolved tag (marker
 // walk-up → SHMEM_DEFAULT_PROJECT → SHMEM_PROJECT, which is the
 // canonical config mechanism for MCP server instances).
+// captureFilters is the .shmemignore matcher for a write in scope: the
+// writing account's own per-tag and global rules, then the built-in
+// credential rules. It reads the account's root, not the process's, so
+// on a multi-account server each account's rules apply to its own
+// writes. Rules that fail to load fall back to the built-in set alone,
+// so a broken file never means an unfiltered write.
+func captureFilters(scope RequestScope, projectTag string) *ignore.Matcher {
+	tag := projectTag
+	if scope.CrossUser {
+		tag = "" // the target project's name belongs to its owner
+	}
+	m, err := ignore.LoadForProjectTagIn(accountRoot(scope), tag)
+	if err != nil {
+		log.Printf("shmem: .shmemignore unavailable, applying built-in rules only: %v", err)
+		return ignore.Builtin()
+	}
+	return m
+}
+
 func ResolveProjectTagScoped(scope RequestScope) string {
 	if scope.Project != "" {
 		return scope.Project
@@ -461,10 +484,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// Read path — borrow the cached *MemoryDB. Do NOT Close it (the
 	// cache owns its lifecycle). External writers bump
 	// PRAGMA data_version, which Get() observes and reloads on.
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	// Activity logging via defer: every recall_memory call gets
 	// logged, regardless of outcome. Mirrors the CLI fix —
@@ -509,13 +533,14 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	if autoScoped {
 		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
+	inScope := inProjectScope(scope, spaces)
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return in
 		}
 		out := make([]types.Fact, 0, len(in))
 		for _, f := range in {
-			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
+			if project != "" && !inScope(f, project) {
 				continue
 			}
 			if !MatchesCaller(f, callerUser, callerAgent) {
@@ -527,11 +552,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	}
 	filtered := applyFilters(result.Facts, wantProject)
 
-	// Auto-broaden: if the cwd-driven auto-scope produced zero matches,
-	// retry without the project filter and prepend a one-line note so
+	// Auto-broaden: if the cwd-driven auto-scope kept nothing from the
+	// project itself (only account-wide memory, or nothing), retry without the project filter and prepend a one-line note so
 	// the calling agent can tell its user what scope it ended up using.
 	broadenedFrom := ""
-	if len(filtered) == 0 && autoScoped {
+	if autoScoped && noProjectHits(filtered, spaces, wantProject) {
 		broadenedFrom = wantProject
 		filtered = applyFilters(result.Facts, "")
 	}
@@ -539,6 +564,9 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 
 	if len(result.Facts) == 0 {
 		status = "no_facts"
+		if accountIsEmpty(scope, memDB) {
+			return emptyAccountAnswer(), nil
+		}
 		// A miss on a populated store is ordinary and stays quiet; a miss
 		// on an empty store that has legacy per-project databases beside
 		// it is an unmigrated install, and the agent should be told so
@@ -680,6 +708,9 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			case "caller_user", "caller_agent", store.ViaKey:
 				continue // identity + the replica marker are server-only, never client-asserted
 			}
+			if scope.CrossUser && !store.Travels(k) {
+				continue // the writer's bookkeeping stays out of another user's root
+			}
 			meta[k] = v
 		}
 	}
@@ -697,18 +728,16 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 
 	projectTag := ResolveProjectTagScoped(scope)
 
-	// Apply .shmemignore filtering — per-project tag rules
-	// (~/.shmem/projects/<tag>/.shmemignore) merged with global rules.
-	if matcher, mErr := ignore.LoadForProjectTag(projectTag); mErr == nil {
-		filtered, fErr := matcher.Apply(content)
-		if fErr != nil {
-			return "Fact rejected by .shmemignore rule.", nil
-		}
-		if strings.TrimSpace(filtered) == "" {
-			return "Fact empty after .shmemignore filtering.", nil
-		}
-		content = filtered
+	// Apply the writing account's .shmemignore rules plus the built-in
+	// credential rules.
+	filtered, fErr := captureFilters(scope, projectTag).Apply(content)
+	if fErr != nil {
+		return "Fact rejected by .shmemignore rule.", nil
 	}
+	if strings.TrimSpace(filtered) == "" {
+		return "Fact empty after .shmemignore filtering.", nil
+	}
+	content = filtered
 
 	var result string
 	var queued bool
@@ -716,10 +745,11 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		// Write path — borrow the cached DB and mark dirty on return
 		// so the next read reloads. Same-connection writes don't bump
 		// PRAGMA data_version, so the explicit MarkDirty is required.
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		// Idempotency check: if a fact with this dedup_key already
@@ -836,14 +866,23 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 	}
 
 	projectTag := ResolveProjectTagScoped(scope)
-	matcher, _ := ignore.LoadForProjectTag(projectTag)
+	matchers := map[string]*ignore.Matcher{}
+	filtersFor := func(project string) *ignore.Matcher {
+		m, ok := matchers[project]
+		if !ok {
+			m = captureFilters(scope, project)
+			matchers[project] = m
+		}
+		return m
+	}
 
 	var queued bool
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 		insert := memDB.InsertFact
 		if synced, closeSync := queueLocalWrites(scope, memDB); synced != nil {
@@ -861,14 +900,12 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 				out.Skipped++
 				continue
 			}
-			if matcher != nil {
-				filtered, fErr := matcher.Apply(content)
-				if fErr != nil || strings.TrimSpace(filtered) == "" {
-					out.Skipped++
-					continue
-				}
-				content = filtered
+			filtered, fErr := filtersFor(firstNonEmpty(in.Project, projectTag)).Apply(content)
+			if fErr != nil || strings.TrimSpace(filtered) == "" {
+				out.Skipped++
+				continue
 			}
+			content = filtered
 
 			// Idempotency: existing dedup_key wins. The whole point
 			// of the migration retry story rides on this branch.
@@ -910,6 +947,9 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					switch k {
 					case "caller_user", "caller_agent", store.ViaKey:
 						continue // identity + the replica marker are server-only, never client-asserted
+					}
+					if scope.CrossUser && !store.Travels(k) {
+						continue // the writer's bookkeeping stays out of another user's root
 					}
 					meta[k] = v
 				}
@@ -964,17 +1004,24 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// ListFactsSince returns facts whose timestamp is strictly after the
-// given cutoff. Hosted-mode clients call this on the sync-pull hot
-// path; the structured response (ListFactsSinceOutput) round-trips
-// through the MCP tool result's StructuredContent so clients get
-// typed Fact values without parsing free-form text.
+// ListFactsSince returns facts for a hosted-mode client's sync pull.
+// The structured response (ListFactsSinceOutput) round-trips through
+// the MCP tool result's StructuredContent so clients get typed Fact
+// values without parsing free-form text.
+//
+// With afterSeq nil it pages by fact timestamp: facts stamped in a
+// later second than since, NextSince echoing the last one's timestamp.
+// With afterSeq set it pages by arrival (FactStore.FactsArrivedAfter):
+// facts this server received after that cursor, in arrival order, with
+// since only a floor on their timestamps, and NextSeq the cursor for
+// the next call. Fact timestamps are set by the writing machine's
+// clock, so only the arrival cursor is safe against clock skew and
+// against facts that share a timestamp.
 //
 // limit caps the batch size — server-side hardcap is 5000, default
 // 1000. The HasMore flag signals there are more facts after the last
-// one returned; NextSince echoes the last-returned timestamp so
-// pagination cursors are obvious to clients.
-func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (ListFactsSinceOutput, error) {
+// one returned.
+func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64, limit int) (ListFactsSinceOutput, error) {
 	var out ListFactsSinceOutput
 	if strings.TrimSpace(since) == "" {
 		return out, fmt.Errorf("since timestamp required")
@@ -994,10 +1041,11 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 		limit = 5000
 	}
 
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return out, err
 	}
+	defer release()
 
 	// Sync-pull semantics: empty Project means "all projects for
 	// this user" (the user is implied by the auth scope). The
@@ -1006,14 +1054,43 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 	// hosted-mode sync want their whole dataset, not just whatever
 	// project the server happens to think it's in.
 	projectFilter := scope.Project // empty → no filter
-	// Over-fetch by one to detect has_more cheaply.
-	facts, err := memDB.Store.FactsSince(cutoff, limit+1, projectFilter)
+	if afterSeq != nil {
+		// A store without an arrival record answers by timestamp, with
+		// no next_seq, which the client takes as "page by timestamp".
+		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter, scope.Meta)
+		if err == nil {
+			epoch, eerr := memDB.Store.ArrivalEpoch()
+			if eerr != nil {
+				return out, eerr
+			}
+			if facts == nil {
+				facts = []types.Fact{}
+			}
+			if scope.CrossUser {
+				fenceForAudience(facts, scope.Project)
+			}
+			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
+			return out, nil
+		}
+		if !errors.Is(err, store.ErrNoArrivals) {
+			return out, err
+		}
+	}
+	// Request exactly `limit` and keep the store's full page: it
+	// tie-extends past the limit to include every fact sharing the
+	// boundary timestamp, so truncating here would cut into that group
+	// and drop facts whose timestamp equals next_since (the next call's
+	// strict > excludes them forever). has_more is conservative: a full
+	// page means there may be more, and the worst case is one extra
+	// empty call, never a lost fact.
+	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
 	if err != nil {
 		return out, err
 	}
-	if len(facts) > limit {
-		out.HasMore = true
-		facts = facts[:limit]
+	out.HasMore = len(facts) >= limit
+	if scope.CrossUser {
+		// The same fence get_facts applies: a feed is no wider a read.
+		fenceForAudience(facts, scope.Project)
 	}
 	out.Facts = facts
 	if len(facts) > 0 {
@@ -1028,18 +1105,22 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, limit int) (Lis
 // retracts from all of their shared projects; a cross-user caller only
 // from the one project their grant reaches. Retractions are planned
 // before the delete (it removes the memberships they are read from)
-// and published after it, only for ids actually removed.
+// and published after it, only for ids actually removed. The owner's
+// delete also writes delete events into their root, so their other
+// machines drop their copies on their next pull (publishOwnDeletes).
 func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
 	if len(factIDs) == 0 {
 		return "", fmt.Errorf("no fact IDs provided")
 	}
 
 	var result string
+	var events []types.Fact // retraction events written
 	err := withWriteLockScoped(scope, func() error {
-		memDB, path, err := cachedDB(l, scope)
+		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 
 		ids := make([]types.FactID, len(factIDs))
@@ -1103,15 +1184,19 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 				deleted++
 			}
 		}
-		retracted, perr := publishRetractions(memDB, scope, plan, done)
+		retracted, written, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
+		}
+		if oerr := publishOwnDeletes(memDB, scope, ids, done); delErr == nil && oerr != nil {
+			delErr = fmt.Errorf("facts deleted, but %w — your other machines keep their copies", oerr)
 		}
 
 		if deleted > 0 || len(retracted) > 0 {
 			if err := memDB.Save(); err != nil {
 				return fmt.Errorf("facts deleted but failed to persist to disk: %w — deleted facts may reappear on restart", err)
 			}
+			events = written
 		}
 
 		if scope.CrossUser {
@@ -1128,6 +1213,12 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		result = fmt.Sprintf("Deleted %d of %d requested facts.", deleted, len(factIDs)) + retractionNotes(retracted)
 		return nil
 	})
+	// A cross-user retraction is the deleter's act too: record the
+	// events that persisted in their own root, once the owner's lock is
+	// released.
+	for _, ev := range events {
+		recordForSharer(l, scope, ev)
+	}
 	return result, err
 }
 
@@ -1231,10 +1322,30 @@ func GetQALLM() llm.LLM {
 
 // AskMemory answers a question using the grounded QA pipeline.
 func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	text, _, err := askMemory(l, scope, question, nowStr, callerUser, callerAgent)
+	return text, err
+}
+
+// AskOutput is ask_memory's structured result: the answer and the facts
+// its [n] markers cite, which get_facts or share_show can open by id.
+type AskOutput struct {
+	Answer    string        `json:"answer"`
+	Citations []qa.Citation `json:"citations"`
+	// QuestionType and FactsConsulted describe the synthesis; absent
+	// when it ran somewhere that didn't report them.
+	QuestionType   string `json:"question_type,omitempty"`
+	FactsConsulted *int   `json:"facts_consulted,omitempty"`
+}
+
+// askMemory is AskMemory with the structured result. Text answers from a
+// remote server carry their own Sources list and no structured
+// citations.
+func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, AskOutput, error) {
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
-		return "", err
+		return "", AskOutput{}, err
 	}
+	defer release()
 
 	// Activity logging via defer: every ask_memory call gets recorded,
 	// regardless of outcome. Mirrors the CLI fix.
@@ -1263,21 +1374,34 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta})
 		if !ok {
 			status = "llm_unavailable"
-			return "", llm.NoQAProviderError(config.EnvFilePath())
+			return "", AskOutput{}, llm.NoQAProviderError(config.EnvFilePath())
 		}
 		if rerr != nil {
 			status = "llm_unavailable"
-			return "", rerr
+			return "", AskOutput{}, rerr
 		}
 		status = "succeeded"
-		return answer, nil
+		if !answer.Structured {
+			return answer.Text, AskOutput{Answer: answer.Text, Citations: []qa.Citation{}}, nil
+		}
+		cites := answer.Citations
+		if cites == nil {
+			cites = []qa.Citation{}
+		}
+		return answer.Text, AskOutput{Answer: answer.Answer, Citations: cites, QuestionType: answer.QuestionType, FactsConsulted: answer.FactsConsulted}, nil
+	}
+
+	if accountIsEmpty(scope, memDB) {
+		status = "no_facts"
+		msg := emptyAccountAnswer()
+		return msg, AskOutput{Answer: msg, Citations: []qa.Citation{}}, nil
 	}
 
 	qaLLM := GetQALLM()
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", err
+		return "", AskOutput{}, err
 	}
 
 	// Build a FactFilter combining caller identity with the effective
@@ -1289,19 +1413,31 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if autoScoped {
 		spaces = joinedSpaceMembers(memDB.Store, wantProject)
 	}
+	inScope := inProjectScope(scope, spaces)
 	buildFilter := func(project string) qa.FactFilter {
 		if project == "" && callerUser == "" && callerAgent == "" {
 			return nil
 		}
 		return func(f types.Fact) bool {
-			if project != "" && f.Project != project && !inJoinedSpace(spaces, f) {
+			if project != "" && !inScope(f, project) {
 				return false
 			}
 			return MatchesCaller(f, callerUser, callerAgent)
 		}
 	}
 
-	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta}}
+	// On a server (an authenticated caller), owner_user comes from each
+	// writer's credentials, so it says whose fact is a teammate's.
+	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta,
+		TrustOwner: scope.User != ""}}
+	if scope.CrossUser {
+		// Reading another account's project: its facts reach the model
+		// with only their audience metadata (store.AudienceMetadata, the
+		// cut get_facts and list_facts_since apply to this caller). In the
+		// caller's own root nothing is fenced beyond stamps: the caller
+		// already reads every fact there in full.
+		askOpts[0].ForeignMetadata = store.AudienceMetadata
+	}
 	if nowStr != "" {
 		nowTime, err := parseTimeRef(nowStr)
 		if err == nil && !nowTime.IsZero() {
@@ -1312,20 +1448,20 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	result, err := pipeline.Ask(question, 50, buildFilter(wantProject), askOpts...)
 	if err != nil {
 		status = "llm_unavailable"
-		return "", fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
+		return "", AskOutput{}, fmt.Errorf("ask_memory failed: %w — check that SHMEM_QA_PROVIDER is configured and the LLM is reachable (run 'shmem admin status')", err)
 	}
 
-	// Auto-broaden if the cwd-driven default returned no facts. Worst
-	// case is two pipeline runs, but the empty-scope synthesis is fast
-	// and only happens when the user asked something out-of-project
-	// from inside a project dir.
+	// Auto-broaden if the cwd-driven default drew on nothing from the
+	// project itself (only account-wide memory, or nothing). Worst case
+	// is two pipeline runs, and only when the user asked something
+	// out-of-project from inside a project dir.
 	broadenedFrom := ""
-	if result.FactsConsulted == 0 && autoScoped {
+	if autoScoped && answerNeedsBroaden(memDB.Store, result, spaces, wantProject) {
 		broadenedFrom = wantProject
 		result, err = pipeline.Ask(question, 50, buildFilter(""), askOpts...)
 		if err != nil {
 			status = "llm_unavailable"
-			return "", fmt.Errorf("ask_memory broaden failed: %w", err)
+			return "", AskOutput{}, fmt.Errorf("ask_memory broaden failed: %w", err)
 		}
 	}
 
@@ -1349,6 +1485,9 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 		result.QuestionType, result.FactsConsulted, result.RetrievalMs, result.SynthesisMs)
 
 	body := result.RawResponse
+	if sources := qa.FormatSources(result.Citations, time.Now(), true); sources != "" {
+		body += "\n\n" + sources
+	}
 	if broadenedFrom != "" {
 		body = fmt.Sprintf("(no facts in project=%s — broadened to all projects)\n\n%s", broadenedFrom, body)
 	}
@@ -1363,7 +1502,15 @@ func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if stdioTransport.Load() && status == "succeeded" && telemetry.ClaimAgentOffer() {
 		body = agentnote.Append(body, agentnote.TelemetryOffer)
 	}
-	return fmt.Sprintf("%s\n\n%s", header, body), nil
+	cites := result.Citations
+	if cites == nil {
+		cites = []qa.Citation{}
+	}
+	consulted := result.FactsConsulted
+	return fmt.Sprintf("%s\n\n%s", header, body), AskOutput{
+		Answer: result.RawResponse, Citations: cites,
+		QuestionType: string(result.QuestionType), FactsConsulted: &consulted,
+	}, nil
 }
 
 // stdioTransport is set when the server runs over stdio, where one
@@ -1407,6 +1554,43 @@ func joinedSpaceMembers(st *store.FactStore, project string) map[types.FactID]bo
 		return nil
 	}
 	return set
+}
+
+// inProjectScope returns whether a project-scoped read takes f in: a
+// fact in the project, one the auto-default adds through spaces, or
+// account-wide memory (store.AccountWide), which belongs to no project
+// and so answers in all of them. Reading another user's project never
+// includes that user's account-wide memory.
+func inProjectScope(scope RequestScope, spaces map[types.FactID]bool) func(f types.Fact, project string) bool {
+	me := askerIdentities(scope)
+	return func(f types.Fact, project string) bool {
+		if inProjectProper(spaces, f, project) {
+			return true
+		}
+		return !scope.CrossUser && store.AccountWide(f, me...)
+	}
+}
+
+// inProjectProper is inProjectScope without account-wide memory: the
+// project's own facts and the auto-default's joined spaces.
+func inProjectProper(spaces map[types.FactID]bool, f types.Fact, project string) bool {
+	if f.Project == project || inJoinedSpace(spaces, f) {
+		return true
+	}
+	return project == "default" && f.Project == ""
+}
+
+// noProjectHits reports whether an auto-scoped read should broaden to
+// all projects: none of facts is in the project or its joined spaces.
+// Account-wide memory answers in every scope, so it alone doesn't show
+// the project had an answer; the unscoped retry keeps it.
+func noProjectHits(facts []types.Fact, spaces map[types.FactID]bool, project string) bool {
+	for _, f := range facts {
+		if inProjectProper(spaces, f, project) {
+			return false
+		}
+	}
+	return true
 }
 
 // inJoinedSpace reports whether the auto-default scope takes f in
@@ -1459,10 +1643,11 @@ func legacyMigrationNotice(factCount int) string {
 
 // GetStats returns memory statistics.
 func GetStats(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, path, err := cachedDB(l, scope)
+	memDB, path, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {
@@ -1525,10 +1710,11 @@ func updateNotice(version string) string {
 
 // ListSources counts memories by source type.
 func ListSources(l llm.LLM, scope RequestScope) (string, error) {
-	memDB, _, err := cachedDB(l, scope)
+	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	stats, err := memDB.Stats()
 	if err != nil {
@@ -1709,6 +1895,10 @@ type AddInput struct {
 	// Identity keys are ignored — the server stamps
 	// caller_user/caller_agent from the bearer token.
 	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored"`
+
+	// AppProject is the Claude app project the agent is working in, as
+	// the agent reports it; recorded as stamp_app_project.
+	AppProject string `json:"app_project,omitempty" jsonschema:"Name of the Claude app project this conversation belongs to, when you are working inside one; omit otherwise"`
 }
 
 // DeleteInput is the input schema for delete_memory.
@@ -1733,20 +1923,84 @@ type AskInput struct {
 // surface area is structured for client code, not natural-language
 // callers.
 type ListFactsSinceInput struct {
-	Since   string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
-	Project string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	Since    string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this (with after_seq, only a floor on fact timestamps)"`
+	AfterSeq *int64 `json:"after_seq,omitempty" jsonschema:"Arrival cursor from a previous next_seq (0 to start); pages by when the server received facts instead of by their timestamps"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
+	Project  string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
+	// Metadata has the same shape and semantics as RecallInput.Metadata.
+	Metadata map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Applied before limit, so pages and next_since cover matching facts only. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
 // ListFactsSinceOutput is the StructuredContent shape returned by
 // list_facts_since. Clients unmarshal CallToolResult.StructuredContent
-// into this type. The Facts slice is ordered by timestamp ascending so
-// the client can advance its last_sync cursor with Facts[len-1].Timestamp
-// for the next pull.
+// into this type. The Facts slice is in cursor order: by timestamp
+// ascending, or by arrival when the request passed after_seq.
 type ListFactsSinceOutput struct {
 	Facts     []types.Fact `json:"facts"`
 	HasMore   bool         `json:"has_more"`
 	NextSince string       `json:"next_since,omitempty"`
+	// NextSeq is the arrival cursor to pass as after_seq next; set only
+	// when the request paged by arrival.
+	NextSeq *int64 `json:"next_seq,omitempty"`
+	// SeqEpoch identifies the arrival sequence NextSeq belongs to. It
+	// changes only when the server's store is replaced, and a client
+	// whose saved cursor has another epoch starts its walk over.
+	SeqEpoch string `json:"seq_epoch,omitempty"`
+}
+
+// Server instructions. Both servers reach the same account's memory, so
+// each says which one to use when an agent has both: the local server
+// already syncs with the account once the machine is signed in, and the
+// hosted server is for surfaces with no local install. Local: hooks
+// capture automatically, so add_memory is for explicit "remember this".
+// Hosted: no hook exists, so the agent captures with session_digest (see
+// hostedInstructions).
+const (
+	instructionsRead = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context)."
+
+	instructionsLocal = instructionsRead + " This is shmem on this machine. When the machine is signed in to a shmem account it already syncs with that account, so use these tools rather than any shmem connector that is also connected (such as a claude.ai shmem connector). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
+
+	instructionsHosted = hostedInstructions + " If a local shmem server is also connected, use that one instead: it reaches the same account, and this connector is for surfaces with no local shmem install."
+)
+
+func serverInstructions(hosted bool) string {
+	if hosted {
+		return instructionsHosted
+	}
+	return instructionsLocal
+}
+
+// defaultInstallURL is the published install guide.
+const defaultInstallURL = "https://shmem.secondmoment.ai/docs/latest/install/"
+
+// installURL is where a person installs shmem on a computer, for the
+// empty-account answer: SHMEM_INSTALL_URL, else the published install
+// guide.
+func installURL() string {
+	if u := strings.TrimSpace(os.Getenv("SHMEM_INSTALL_URL")); u != "" {
+		return u
+	}
+	return defaultInstallURL
+}
+
+// emptyAccountAnswer is what ask_memory and recall_memory return to an
+// authenticated caller whose account holds no memory at all: a
+// connector signed in before any machine was. Memory comes from coding
+// agents on a computer, so it says where to get shmem.
+func emptyAccountAnswer() string {
+	return "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (" +
+		installURL() + ") and sign in with this same email."
+}
+
+// accountIsEmpty reports whether an authenticated caller is reading
+// their own account and it holds no memory. Local (unauthenticated)
+// callers and reads of a teammate's project never are.
+func accountIsEmpty(scope RequestScope, memDB *db.MemoryDB) bool {
+	if scope.User == "" || scope.CrossUser {
+		return false
+	}
+	n, err := memDB.Len()
+	return err == nil && n == 0
 }
 
 // NewServer creates a configured MCP server with all shmem tools
@@ -1766,22 +2020,19 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	if version == "" {
 		version = "dev"
 	}
-	// Local stdio: hooks capture automatically, so steer add_memory to
-	// explicit "remember this". Hosted: no hook exists, so point the agent
-	// at session_digest for milestone capture instead.
-	instructions := "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
-	if hosted {
-		instructions = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). This session has no automatic capture, so at natural milestones call session_digest with the durable facts worth remembering (decisions, findings, outcomes, preferences, constraints, and what was tried and why); use add_memory for one-off writes."
-	}
 	server := mcp.NewServer(
 		&mcp.Implementation{
 			Name:    "shmem",
 			Version: version,
 		},
 		&mcp.ServerOptions{
-			Instructions: instructions,
+			Instructions: serverInstructions(hosted),
 		},
 	)
+
+	if !hosted {
+		server.AddReceivingMiddleware(appendAccountNag)
+	}
 
 	addMembershipTools(server, l)
 
@@ -1798,8 +2049,10 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	// captures through this tool. Registered only when hosted.
 	if hosted {
 		registerSessionDigest(server, l)
+		registerIgnoreRulesTools(server)
 	} else {
 		registerSetTelemetry(server)
+		registerLoginTool(server)
 	}
 
 	addMemoryTools(server, l, version, hosted)
@@ -1854,10 +2107,10 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		// that did exactly this SSE→JSON conversion; flipping the
 		// flag here makes the proxy unnecessary. Backward-compatible:
 		// the MCP spec mandates clients accept either content type.
-		handler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+		handler = legacyDiscover(mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
 			JSONResponse:               true,
 			DisableLocalhostProtection: authed,
-		})
+		}))
 	case "sse":
 		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: authed})
 	default:
@@ -1973,6 +2226,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 				"GET " + oidcauth.ClientMetadataPath: ov.ClientMetadataHandler(),
 				"GET " + oidcauth.CLIConfigPath:      ov.CLIConfigHandler(),
 				"POST " + oidcauth.LogoutPath:        ov.LogoutHandler(),
+				"GET " + oidcauth.CallbackPath:       ov.CallbackHandler(),
 			}
 			for _, p := range ov.MetadataPaths() {
 				routes["GET "+p] = ov.MetadataHandler()
@@ -2089,3 +2343,21 @@ var (
 	annAdditive    = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(false), OpenWorldHint: annBoolPtr(false)}
 	annDestructive = &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(true), OpenWorldHint: annBoolPtr(false)}
 )
+
+// answerNeedsBroaden is noProjectHits for a QA answer, given the facts
+// it drew on. If those can't be read back, only an answer with none
+// broadens.
+func answerNeedsBroaden(st *store.FactStore, r qa.Result, spaces map[types.FactID]bool, project string) bool {
+	if len(r.FactIDs) == 0 {
+		return true
+	}
+	ids := make([]types.FactID, len(r.FactIDs))
+	for i, id := range r.FactIDs {
+		ids[i] = types.FactID(id)
+	}
+	fs, err := st.GetMany(ids)
+	if err != nil {
+		return false
+	}
+	return noProjectHits(fs, spaces, project)
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -76,9 +77,12 @@ type SetSharingResult struct {
 // only when the account has none yet. Turning sharing off is always
 // recorded: an opt-out must hold even while the operator has sharing
 // off, or it would lapse when they turn it back on.
-func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, error) {
+// Every change is logged with who made it: the file keeps only the
+// latest setting and the one before.
+func setSharing(scope RequestScope, agent string, enabled, ifUnset bool) (SetSharingResult, error) {
 	root := rootOf(scope)
-	if cur, set := staging.AccountSharing(root); ifUnset && set {
+	cur, set := staging.AccountSharing(root)
+	if ifUnset && set {
 		if cur && staging.SharingDisabled() {
 			return SetSharingResult{}, errServerSharingOff // on for the account, but not here
 		}
@@ -90,7 +94,23 @@ func setSharing(scope RequestScope, enabled, ifUnset bool) (SetSharingResult, er
 	if err := staging.SetAccountSharing(root, enabled); err != nil {
 		return SetSharingResult{}, err
 	}
+	was := onOff(cur)
+	if !set {
+		was = "unset (default " + was + ")"
+	}
+	via := ""
+	if ifUnset {
+		via = ", carried over (if_unset)"
+	}
+	log.Printf("shmem: sharing for %s set %s (was %s) by agent %q%s", scope.User, onOff(enabled), was, agent, via)
 	return SetSharingResult{Enabled: enabled, Changed: true}, nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // rootOf is the data root of an account's own (unresolved) scope. A
@@ -129,9 +149,13 @@ func accountRoot(scope RequestScope) string {
 		return rootOf(scope)
 	}
 	if reg := userRegistry.Load(); reg != nil {
-		return reg.LookupRoot(scope.User)
+		if root := reg.LookupRoot(scope.User); root != "" {
+			return root
+		}
 	}
-	return ""
+	// An account with no root of its own (a keys.json entry without
+	// one) is served from the server's root, as rootOf does.
+	return projects.GetShmemRoot()
 }
 
 // serverHost is the sharing.Host for an account's Publisher: the same
@@ -143,10 +167,11 @@ type serverHost struct {
 
 func (h serverHost) InsertFact(f types.Fact) error {
 	return withWriteLockScoped(h.scope, func() error {
-		memDB, path, err := cachedDB(llm.NewMockLLM(), h.scope)
+		memDB, path, release, err := cachedDB(llm.NewMockLLM(), h.scope)
 		if err != nil {
 			return err
 		}
+		defer release()
 		defer markCacheDirty(path)
 		if _, err := memDB.InsertFact(f); err != nil {
 			return err
@@ -225,10 +250,11 @@ func (h serverHost) HasMembership(factID types.FactID, project string) (bool, er
 	if err := checkPermission(&scope, permissions.PermRead); err != nil {
 		return false, err
 	}
-	memDB, _, err := cachedDB(llm.NewMockLLM(), scope)
+	memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	ms, err := memDB.Store.MembershipsOf(factID)
 	if err != nil {
 		return false, err

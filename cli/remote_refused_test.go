@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
@@ -77,7 +78,7 @@ func TestPushPull_RemoteRefusesToken(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 			}
-			for _, want := range []string{url, "401 Unauthorized", "no longer valid", "`shmem login`"} {
+			for _, want := range []string{"signed out of " + login.HostOf(url), "no longer accepts", "shmem login"} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("stderr missing %q:\n%s", want, stderr)
 				}
@@ -104,8 +105,12 @@ func TestRead_RemoteRefusesToken_Warns(t *testing.T) {
 	if !strings.Contains(stdout, "local fact") {
 		t.Errorf("query should still answer from local data:\n%s", stdout)
 	}
-	if !strings.Contains(stderr, "401 Unauthorized") || !strings.Contains(stderr, "`shmem login`") {
-		t.Errorf("query should warn that the remote refused the token:\n%s", stderr)
+	url := defaultRemoteURL()
+	if want := remotes.SignedOutLine(url, true); !strings.Contains(stderr, want) {
+		t.Errorf("query should say this machine is signed out (%q):\n%s", want, stderr)
+	}
+	if strings.Contains(stderr, "401") || strings.Contains(stderr, "sync pull failed") {
+		t.Errorf("query should not print the raw refusal:\n%s", stderr)
 	}
 }
 
@@ -118,7 +123,7 @@ func TestWrite_RemoteRefusesToken_Warns(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("add exit code = %d, want 0 (writes queue locally)\nstderr:\n%s", code, stderr)
 	}
-	if !strings.Contains(stderr, "queued locally") || !strings.Contains(stderr, "`shmem login`") {
+	if want := remotes.SignedOutLine(defaultRemoteURL(), false); strings.Count(stderr, want) != 1 {
 		t.Errorf("add should warn that the remote refused the token:\n%s", stderr)
 	}
 }

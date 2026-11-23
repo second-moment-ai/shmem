@@ -21,12 +21,12 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 	// session is captured by hooks, so add_memory is for explicit one-off
 	// "remember this" writes; a hosted server has no hook, so it must not
 	// claim automatic capture (that would tell the agent nothing needs
-	// saving) — instead milestone capture points at session_digest and
+	// saving) — instead session capture points at session_digest and
 	// add_memory stays for single explicit facts.
-	addMemoryAtomicSuffix := "\n\nFacts are atomic: store one self-contained statement per call, with the names and keywords it should be found by. Retrieval is keyword-based, so an entity buried mid-paragraph in a multi-fact blob becomes unfindable. Never concatenate several facts into one write — split them into separate calls, or use add_memory_batch.\n\nArgs:\n    content: One atomic fact — a single self-contained statement\n    source: Origin — one of \"user\", \"llm\", \"tool\" (default: \"user\")"
+	addMemoryAtomicSuffix := "\n\nFacts are atomic: store one self-contained statement per call, with the names and keywords it should be found by. Retrieval is keyword-based, so an entity buried mid-paragraph in a multi-fact blob becomes unfindable. Never concatenate several facts into one write — split them into separate calls, or use add_memory_batch.\n\nArgs:\n    content: One atomic fact — a single self-contained statement\n    source: Origin — one of \"user\", \"llm\", \"tool\" (default: \"user\")\n    app_project: The Claude app project this conversation belongs to, if you are working inside one (omit otherwise)"
 	addMemoryDesc := "Use to preserve information across sessions — decisions, preferences, important context. Usually saved automatically by hooks; call directly only when the user explicitly asks to remember something." + addMemoryAtomicSuffix
 	if hosted {
-		addMemoryDesc = "Use to preserve a single fact across sessions — a decision, preference, or piece of context — when the user explicitly asks to remember something. This session has no automatic hook capture; for milestone or end-of-session capture use session_digest rather than many add_memory calls." + addMemoryAtomicSuffix
+		addMemoryDesc = "Use to preserve a single fact across sessions — a decision, preference, or piece of context — when the user explicitly asks to remember something. This session has no automatic hook capture; to record decisions and deliverables as they settle, use session_digest rather than many add_memory calls." + addMemoryAtomicSuffix
 	}
 
 	// recall_memory
@@ -71,9 +71,19 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
 			}
+			meta := writeStamps(clientOf(request), input.Metadata, input.AppProject, input.Project)
 			source := input.Source
 			if source == "" {
 				source = "user"
+				// A note the agent wrote, not something the person typed
+				// (capture hooks always name their source): marked so a
+				// share scan never takes it for the person's request.
+				if meta == nil {
+					meta = map[string]string{}
+				}
+				if meta["capture"] == "" {
+					meta["capture"] = "add_memory"
+				}
 			}
 			identity := callerFromRequest(request)
 			// Parse optional timestamp; bad format silently falls
@@ -86,7 +96,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 					ts = parsed
 				}
 			}
-			result, err := AddMemoryFull(l, scope, input.Content, source, identity, input.Metadata, input.ID, input.DedupKey, ts)
+			result, err := AddMemoryFull(l, scope, input.Content, source, identity, meta, input.ID, input.DedupKey, ts)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -136,7 +146,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		&mcp.Tool{
 			Name:        "ask_memory",
 			Annotations: annReadOnly,
-			Description: "Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over recall_memory for most questions.\n\nArgs:\n    question: Natural language question about past conversations or stored information\n    caller_user: Filter context to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter context to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only draw the answer from facts whose metadata matches, e.g. {\"branch\": \"dev\"}",
+			Description: "Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over recall_memory for most questions. The answer cites the facts it relies on with [n] markers, listed under Sources with their fact ids; share_show previews one by id.\n\nArgs:\n    question: Natural language question about past conversations or stored information\n    caller_user: Filter context to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter context to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only draw the answer from facts whose metadata matches, e.g. {\"branch\": \"dev\"}",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input AskInput) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
@@ -150,12 +160,13 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			syncBeforeRead(scope)
-			result, err := AskMemory(l, scope, input.Question, input.Now, input.CallerUser, input.CallerAgent)
+			result, out, err := askMemory(l, scope, input.Question, input.Now, input.CallerUser, input.CallerAgent)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
+				Content:           []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
+				StructuredContent: out,
 			}, nil, nil
 		},
 	)
@@ -201,6 +212,10 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
 			}
+			client := clientOf(request)
+			for i := range input.Facts {
+				input.Facts[i].Metadata = writeStamps(client, input.Facts[i].Metadata, "", input.Facts[i].Project)
+			}
 			out, err := AddMemoryBatch(l, scope, input.Facts, callerFromRequest(request))
 			if err != nil {
 				return nil, nil, err
@@ -224,16 +239,21 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		&mcp.Tool{
 			Name:        "list_facts_since",
 			Annotations: annReadOnly,
-			Description: "Internal sync endpoint: returns facts written after a given timestamp. Used by hosted-mode shmem clients to pull other-machine writes. Agents should not call this directly; use ask_memory / recall_memory instead.",
+			Description: "Feed endpoint for client code: returns facts written after a given timestamp, oldest first, paged by limit and next_since. Hosted-mode shmem clients pull other-machine writes with it. Optional project and metadata filters (same metadata shape as recall_memory) narrow the feed. Agents answering a question should use ask_memory / recall_memory instead.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input ListFactsSinceInput) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			scope.Project = input.Project
+			meta, err := ParseMetaFilter(input.Metadata)
+			if err != nil {
+				return nil, nil, err
+			}
+			scope.Meta = meta
 			if err := checkPermission(&scope, permissions.PermRead); err != nil {
 				return nil, nil, err
 			}
 			syncBeforeRead(scope)
-			out, err := ListFactsSince(l, scope, input.Since, input.Limit)
+			out, err := ListFactsSince(l, scope, input.Since, input.AfterSeq, input.Limit)
 			if err != nil {
 				return nil, nil, err
 			}

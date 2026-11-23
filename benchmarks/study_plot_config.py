@@ -33,12 +33,52 @@ RESULT_SETS = [
     # 2026-11-10: four OpenAI models, synchronous at concurrency 6, one model
     # at a time, as the 2026-09 OpenAI shard ran.
     ("results/study_2026_11_openai", True),
+    # 2026-11-18: Gemini 4 Neon and Gemini 4 Carbon, synchronous at
+    # concurrency 8 under a 60 RPM cap, both models side by side. The timer
+    # covers only the API call, not the wait for the cap. Claude Fable 5.2
+    # ran through the Batch API; its latency comes from the 2026-11 sample.
+    ("results/study_2026_11_neon", True),
 ]
 # The charts are written next to the newest results.
 RESULTS_DIR = RESULT_SETS[-1][0]
 # Synchronous re-runs of Batch-API models over the same 101-question
 # stratified sample at concurrency 6, for latency only.
 LATENCY_SAMPLE_DIRS = ["results/study_2026_09_latency", "results/study_2026_11_latency"]
+
+
+# The long-haystack study (longmemeval_s_cleaned, ~490 turns per question),
+# reported in its own section of the page: retrieval is part of what it
+# measures, so its numbers don't share a scale with the oracle leaderboard's.
+# Same judge; per-question-type retrieval budgets (SHMEM_BENCH_TYPE_BUDGETS=1),
+# POTION embeddings fused by rank with the keyword index. Anthropic models ran
+# through the Batch API, so their latency comes from a synchronous re-run over
+# the same 101-question sample the oracle latency runs use.
+LME_S_DIR = "results/lme_s_2026_11"
+LME_S_LATENCY_DIR = "results/lme_s_2026_11_latency"
+
+
+def load_lme_s(script_dir):
+    """Return [{"name", "data", "latencies_ms", "sampled"}] for every complete
+    (n=500) run in LME_S_DIR."""
+    out = []
+    d = os.path.join(script_dir, LME_S_DIR)
+    for fn in sorted(os.listdir(d)):
+        if not fn.endswith(".json") or fn == "comparison.json":
+            continue
+        name = fn[:-len(".json")]
+        data = json.load(open(os.path.join(d, fn)))
+        answered = [q for q in data.get("per_question", []) if q.get("question_id")]
+        if len(answered) < 500:
+            continue
+        lat = [q["qa_latency_ms"] for q in answered if q.get("qa_latency_ms")]
+        sampled = False
+        sp = os.path.join(script_dir, LME_S_LATENCY_DIR, fn)
+        if not lat and os.path.exists(sp):
+            lat = [q["qa_latency_ms"] for q in json.load(open(sp))["per_question"]
+                   if q.get("qa_latency_ms")]
+            sampled = bool(lat)
+        out.append({"name": name, "data": data, "latencies_ms": lat, "sampled": sampled})
+    return out
 
 
 def load_result(script_dir, name):
@@ -89,9 +129,14 @@ PRICING = {
     # these average 10.4K.
     "claude-sonnet-5-5":   2.00,
     "claude-haiku-5-5":    0.10,
+    # Added 2026-11-18.
+    "claude-fable-5-2":    8.00,
     # OpenAI — developers.openai.com/api/docs/pricing
     "gpt-6-astra":        10.00,
     "gpt-5.6-sol":         4.00,
+    # Added 2026-11-19, for the long-haystack study.
+    "gpt-6.2-astra":       8.00,
+    "gpt-6.2-sol":         2.00,
     # Added 2026-11-09. gpt-6.1-terra and gpt-6-luna from the rate card that
     # day; gpt-5.6-terra and gpt-5.6-luna no longer appear on it, so theirs are
     # the 2026-08 rates shmem's defaults were chosen on.
@@ -104,6 +149,11 @@ PRICING = {
     # which would move it off the cost frontier. Re-check before republishing.
     "gemini-3.8-flash":    0.75,
     "gemini-3.1-pro":      2.00,
+    # Added 2026-11-18. Gemini 4 Carbon is at its introductory rate through
+    # 2026-11-30; it doubles to $4.00 on 2026-12-01. Re-check before
+    # republishing.
+    "gemini-4-neon":       3.00,
+    "gemini-4-carbon":     2.00,
     # Open-weight, all served via OpenRouter in this run — openrouter.ai/api/v1/models
     "kimi-k3":             2.65,
     "inkling":             1.00,
@@ -132,10 +182,13 @@ PROVIDER = {
     "claude-sonnet-5": "anthropic", "claude-sonnet-4-6": "anthropic",
     "claude-fable-5": "anthropic", "claude-haiku-4-5": "anthropic",
     "claude-sonnet-5-5": "anthropic", "claude-haiku-5-5": "anthropic",
+    "claude-fable-5-2": "anthropic",
     "gpt-6-astra": "openai", "gpt-5.6-sol": "openai",
+    "gpt-6.2-astra": "openai", "gpt-6.2-sol": "openai",
     "gpt-6.1-terra": "openai", "gpt-5.6-terra": "openai",
     "gpt-6-luna": "openai", "gpt-5.6-luna": "openai",
     "gemini-3.8-flash": "google", "gemini-3.1-pro": "google",
+    "gemini-4-neon": "google", "gemini-4-carbon": "google",
     "kimi-k3": "openrouter", "inkling": "openrouter",
     "inkling-small": "openrouter", "glm-5.3": "openrouter",
     "glm-5.3-flash": "openrouter", "glm-5.2": "openrouter",

@@ -43,7 +43,7 @@ another user's project, which needs a write grant there.
 
 Examples:
   shmem share                                # status: nominations, auto-shares, config
-  shmem share n-1a2b3c4d                     # share a nomination (span or distilled fact)
+  shmem share n-1a2b3c4d                     # share a nomination (span or narration)
   shmem share 25c87a9d-…                     # share one fact → default target
   shmem share 25c87a9d-… eb4955b3-… --to dan/team-wiki   # a span, elsewhere
   shmem share --since 2h --about "flock bug" # distill a window into one fact, share it
@@ -130,16 +130,11 @@ func (f *shareFlags) resolveTargets(ctx context.Context) ([]string, error) {
 
 // shareTo shares ids (or a nomination) to each target. edited, when set,
 // is the user's revision: it ships as one new fact, minted by the first
-// share, and the later targets get that fact.
+// share, and the later targets get that fact. A nomination is resolved
+// by the first share; the later targets get the facts that share
+// placed, so they ship exactly what it did (its tool calls collapsed or
+// not, as the nomination's rule says).
 func shareTo(ctx context.Context, ids []string, nomID string, targets []string, edited string) error {
-	if nomID != "" && len(targets) > 1 && edited == "" {
-		// The first share resolves the nomination; the rest get its facts.
-		v, err := shareShow(ctx, nomID)
-		if err != nil {
-			return err
-		}
-		ids = v.FactIDs
-	}
 	for _, target := range targets {
 		args := map[string]any{}
 		if nomID != "" {
@@ -163,8 +158,9 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 			return shareErr(err)
 		}
 		printShareResult(res)
-		if edited != "" && len(res.FactIDs) > 0 {
-			// The revision exists now: share that fact to the rest.
+		if (edited != "" || nomID != "") && len(res.FactIDs) > 0 {
+			// The revision, or the nomination as shipped, exists now:
+			// share those facts to the rest.
 			ids, edited = res.FactIDs, ""
 		}
 		nomID = ""
@@ -433,6 +429,17 @@ const showRule = "────────────────────�
 // retract action in the header, before the content), then the body.
 func renderFactVisibility(b *strings.Builder, v showView) {
 	fmt.Fprintf(b, "%q (%s)\n", v.Snippet, v.ID)
+	if v.SharedBy != "" && sharedToYou(v.Placements) {
+		// A fact shared to the caller from a teammate's root: theirs
+		// to retract, and the space it's in is all the caller sees.
+		fmt.Fprintf(b, "  shared with you by %s in %s\n", v.SharedBy, v.Placements[0].Project)
+		b.WriteString("\n" + showRule + "\n")
+		writeBody(b, v.Content)
+		return
+	}
+	if v.SharedBy != "" {
+		fmt.Fprintf(b, "  shared by %s\n", v.SharedBy)
+	}
 	if len(v.Placements) == 0 {
 		b.WriteString("  private — no audience-bearing space holds it.\n")
 	} else {
@@ -450,13 +457,29 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 	writeBody(b, v.Content)
 }
 
+// sharedToYou reports whether placements describe a fact read from a
+// teammate's root: one space, with no record here of who placed it.
+func sharedToYou(placements []sharing.Placement) bool {
+	return len(placements) == 1 && placements[0].Actor == "" && placements[0].TS.IsZero()
+}
+
+// narratedKind labels a narrated nomination. A narration can ship more
+// facts than it was made from, so past one it counts both.
+func narratedKind(sources, ships int) string {
+	kind := fmt.Sprintf("narrated from %d fact(s)", sources)
+	if ships > 1 {
+		kind += fmt.Sprintf(" as %d facts", ships)
+	}
+	return kind
+}
+
 // renderNominationPreview renders a staged nomination: its metadata and
 // next steps in the header, then the exact content sharing it would ship
 // (the distilled fact, or every fact in the verbatim span).
 func renderNominationPreview(b *strings.Builder, v showView) {
 	kind := fmt.Sprintf("span of %d fact(s)", v.SourceCount)
 	if v.Distilled {
-		kind = "distilled fact"
+		kind = narratedKind(v.SourceCount, len(v.Facts))
 	}
 	target := v.Target
 	if target == "" {
@@ -490,16 +513,28 @@ func writeBody(b *strings.Builder, content string) {
 }
 
 func printShareResult(res shareResult) {
-	fmt.Printf("Shared %d fact(s) → %s\n", len(res.FactIDs), res.Target)
-	if len(res.FactIDs) > 0 {
-		fmt.Printf("  %q (%s)\n", res.Snippet, res.FactIDs[0])
-	}
+	fmt.Print(shareResultHead(res))
 	for _, note := range res.RedactionNotes {
 		fmt.Printf("  note: %s\n", note)
 	}
 	if res.GrantWarning != "" {
 		fmt.Printf("  note: %s\n", res.GrantWarning)
 	}
+}
+
+// shareResultHead says what a share placed. Several facts ship as one
+// span, titled by its first fact, so the count says so rather than
+// promising a title for each.
+func shareResultHead(res shareResult) string {
+	n := len(res.FactIDs)
+	switch n {
+	case 0:
+		return fmt.Sprintf("Shared nothing → %s\n", res.Target)
+	case 1:
+		return fmt.Sprintf("Shared 1 fact → %s\n  %q (%s)\n", res.Target, res.Snippet, res.FactIDs[0])
+	}
+	return fmt.Sprintf("Shared %d facts as one span → %s\n  %q (%s, and %d more)\n",
+		n, res.Target, res.Snippet, res.FactIDs[0], n-1)
 }
 
 func newShareProjectCmd() *cobra.Command {

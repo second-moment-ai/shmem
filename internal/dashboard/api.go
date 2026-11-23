@@ -74,7 +74,7 @@ func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
 	s.mux.HandleFunc("/api/insights/accomplishments", s.handleAccomplishments)
 	s.mux.HandleFunc("/api/insights/open-threads", s.handleOpenThreads)
 	s.mux.HandleFunc("/api/insights/decisions", s.handleDecisions)
-	s.mux.HandleFunc("/api/facts/", s.handleFactByID) // DELETE /api/facts/:id
+	s.mux.HandleFunc("/api/facts/", s.handleFactByID) // GET, DELETE /api/facts/:id
 	s.registerSharingRoutes()
 
 	// Static files
@@ -117,9 +117,9 @@ func (s *Server) resolveProject(explicit string) string {
 // PRAGMA data_version).
 func (s *Server) openMemDB() (*db.MemoryDB, func(), error) {
 	if s.dbCache != nil {
-		d, err := s.dbCache.Get()
+		d, release, err := s.dbCache.Get()
 		if err == nil {
-			return d, func() {}, nil
+			return d, release, nil
 		}
 		// Cache load failed — fall through to uncached.
 	}
@@ -183,15 +183,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	defer st.Close()
 
+	// Facts are memories: source counts leave out share events, so the
+	// total is their sum, scoped or not.
 	sourceCounts, _ := st.Stats(project)
 	factCount := 0
-	if project == "" {
-		factCount, _ = st.Len()
-	} else {
-		// Len() is unscoped; sum the scoped source counts for the project total.
-		for _, n := range sourceCounts {
-			factCount += n
-		}
+	for _, n := range sourceCounts {
+		factCount += n
 	}
 	callers, _ := st.DistinctCallers(project)
 	recent, _ := st.RecentFacts(10, project)
@@ -205,7 +202,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	activeWeeks, _ := st.ActiveWeeks(4)
 	waw, _ := st.WAW(4)
 
-	projectList, _ := projects.ListProjects()
+	// The same projects the dropdown lists: the store's, not just the
+	// legacy registry, which is empty on most installs.
+	projectList, _ := listProjects(st)
 
 	writeJSON(w, map[string]any{
 		"fact_count":    factCount,
@@ -428,24 +427,32 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	} else {
 		status = "succeeded"
 	}
+	citations := result.Citations
+	if citations == nil {
+		citations = []qa.Citation{}
+	}
+	base := "http://" + r.Host
+	for i := range citations {
+		citations[i].URL = FactURL(base, citations[i].FactID)
+	}
 
 	writeJSON(w, map[string]any{
 		"answer":           result.RawResponse,
+		"answer_marked":    result.MarkedResponse,
 		"answer_extracted": result.Answer,
 		"question_type":    string(result.QuestionType),
 		"facts_consulted":  result.FactsConsulted,
+		"facts_dropped":    result.FactsDropped,
+		"facts_excerpted":  result.FactsExcerpted,
 		"retrieval_ms":     result.RetrievalMs,
 		"synthesis_ms":     result.SynthesisMs,
 		"total_ms":         elapsed.Milliseconds(),
 		"project_scope":    project,
+		"citations":        citations,
 	})
 }
 
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
-	// Project tags + fact counts come from the unified DB (DISTINCT
-	// project, COUNT(*) FROM facts), not from the legacy projects.json
-	// listing. The registry is unioned in so registered-but-empty tags
-	// still appear in the dropdown.
 	st, err := s.openStore()
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -453,18 +460,36 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	defer st.Close()
 
-	counts, err := st.FactCountsByProject()
+	result, err := listProjects(st)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
+	writeJSON(w, map[string]any{"projects": result})
+}
 
-	type projectJSON struct {
-		Name        string `json:"name"`
-		FactCount   int    `json:"fact_count"`
-		Description string `json:"description"`
-		CreatedAt   string `json:"created_at"`
-		IsCurrent   bool   `json:"is_current"`
+type projectJSON struct {
+	Name        string `json:"name"`
+	FactCount   int    `json:"fact_count"`
+	Description string `json:"description"`
+	CreatedAt   string `json:"created_at"`
+	IsCurrent   bool   `json:"is_current"`
+}
+
+// listProjects lists the store's projects with their fact counts.
+//
+// Project tags + fact counts come from the unified DB (memberships, see
+// FactCountsByProject), not from the legacy projects.json listing. The
+// registry is unioned in so registered-but-empty tags still appear.
+//
+// Facts in no project come back from the store under "". They are the
+// default project — selecting or pruning "default" acts on exactly them
+// (see projectCondition) — so they are listed under that name rather than
+// as a nameless project.
+func listProjects(st *store.FactStore) ([]projectJSON, error) {
+	counts, err := st.FactCountsByProject()
+	if err != nil {
+		return nil, err
 	}
 
 	current := projects.GetCurrentProject()
@@ -476,9 +501,12 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		createdByName[p.Name] = p.CreatedAt
 	}
 
-	// Union of "has facts" and "registered" — either source contributes a tag.
+	if n, ok := counts[""]; ok {
+		counts[projects.DefaultProject] += n
+		delete(counts, "")
+	}
 	seen := make(map[string]bool)
-	var result []projectJSON
+	result := []projectJSON{}
 	for tag, n := range counts {
 		seen[tag] = true
 		result = append(result, projectJSON{
@@ -490,7 +518,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	for _, p := range registry {
-		if seen[p.Name] {
+		if seen[p.Name] || p.Name == "" {
 			continue
 		}
 		result = append(result, projectJSON{
@@ -501,8 +529,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 			IsCurrent:   p.Name == current,
 		})
 	}
-
-	writeJSON(w, map[string]any{"projects": result})
+	return result, nil
 }
 
 func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {
@@ -513,10 +540,14 @@ func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// project param is ignored — DELETE by ID is unambiguous in the
+	// project param is ignored — a fact ID is unambiguous in the
 	// unified DB regardless of project tag.
 	_ = r.URL.Query().Get("project")
 
+	if r.Method == http.MethodGet {
+		s.handleFactGet(w, id)
+		return
+	}
 	if r.Method != http.MethodDelete {
 		writeError(w, 405, "method not allowed")
 		return
@@ -545,6 +576,54 @@ func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]any{"deleted": id, "retracted_from": retractedSpaces(res)})
+}
+
+// factDetailJSON is one fact in full, for GET /api/facts/:id: everything
+// the store holds about it, metadata included.
+type factDetailJSON struct {
+	ID          string            `json:"id"`
+	Content     string            `json:"content"`
+	Source      string            `json:"source"`
+	Timestamp   string            `json:"timestamp"`
+	Project     string            `json:"project,omitempty"`
+	CallerUser  string            `json:"caller_user,omitempty"`
+	CallerAgent string            `json:"caller_agent,omitempty"`
+	OwnerUser   string            `json:"owner_user,omitempty"`
+	Metadata    map[string]string `json:"metadata"`
+}
+
+// handleFactGet serves GET /api/facts/:id, the fact a cited source opens.
+func (s *Server) handleFactGet(w http.ResponseWriter, id string) {
+	memDB, closeMemDB, err := s.openMemDB()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer closeMemDB()
+	f, err := memDB.Store.Get(types.FactID(id))
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	if f == nil {
+		writeError(w, 404, "fact not found")
+		return
+	}
+	meta := f.Metadata
+	if meta == nil {
+		meta = map[string]string{}
+	}
+	writeJSON(w, factDetailJSON{
+		ID:          string(f.ID),
+		Content:     f.Content,
+		Source:      string(f.Source),
+		Timestamp:   f.Timestamp.Format(time.RFC3339),
+		Project:     f.Project,
+		CallerUser:  f.CallerUser,
+		CallerAgent: f.CallerAgent,
+		OwnerUser:   f.OwnerUser,
+		Metadata:    meta,
+	})
 }
 
 // handleFactsBulkDelete handles DELETE /api/facts?before=YYYY-MM-DD[&project=name]
@@ -696,8 +775,8 @@ func (s *Server) handleInsights(w http.ResponseWriter, r *http.Request) {
 	for _, f := range userFacts {
 		if len(f.Content) > 20 && strings.Contains(f.Content, "?") {
 			q := f.Content
-			if len(q) > 300 {
-				q = q[:300] + "..."
+			if r := []rune(q); len(r) > 300 {
+				q = string(r[:300]) + "…"
 			}
 			questions = append(questions, questionItem{
 				Content:    q,

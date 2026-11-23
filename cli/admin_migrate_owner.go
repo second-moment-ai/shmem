@@ -81,6 +81,10 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	if err != nil {
 		return fmt.Errorf("read owners: %w", err)
 	}
+	malformed, err := s.MalformedOwners()
+	if err != nil {
+		return fmt.Errorf("read owners: %w", err)
+	}
 
 	// Decide the source set: an explicit --from, or — by default — ONLY
 	// the current author stamp. "Every owner that isn't the target" was
@@ -91,6 +95,9 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	var sources, skipped []string
 	if from != "" {
 		if _, ok := counts[from]; !ok {
+			if n := malformed[from]; n > 0 {
+				return fmt.Errorf("%q owns only facts with unreadable metadata here (%d), which can't be renamed", from, n)
+			}
 			if n := replicas[from]; n > 0 {
 				return fmt.Errorf("%q owns only replicated facts here (%d) — those belong to another account and are never rewritten", from, n)
 			}
@@ -103,7 +110,7 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 
 	if len(sources) == 0 {
 		fmt.Printf("Nothing to do — all %d fact(s) under this machine's author stamp already owned by %q.\n", counts[to], to)
-		if n := totalOf(replicas); n > 0 {
+		if n := othersReplicas(replicas, to); n > 0 {
 			fmt.Printf("(%d replicated fact(s) left alone — they belong to other accounts.)\n", n)
 		}
 		printSkippedOwners(skipped, counts)
@@ -124,7 +131,7 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 	if kept := counts[to]; kept > 0 {
 		fmt.Printf("  %-40s %6d fact(s) (already correct)\n", "unchanged", kept)
 	}
-	if n := totalOf(replicas); n > 0 {
+	if n := othersReplicas(replicas, to); n > 0 {
 		fmt.Printf("  %-40s %6d fact(s) (other accounts')\n", "skipped — replicated here", n)
 	}
 	printSkippedOwners(skipped, counts)
@@ -139,23 +146,32 @@ func runMigrateOwnerIdentity(cmd *cobra.Command, from, to string, execute bool) 
 		return fmt.Errorf("database is open read-only; cannot rewrite owner_user")
 	}
 
-	changed := 0
+	changed, skippedRows := 0, 0
 	for _, owner := range sources {
-		n, err := s.RenameOwner(owner, to)
+		n, k, err := s.RenameOwner(owner, to)
 		if err != nil {
 			return fmt.Errorf("rewrite owner %q: %w", owner, err)
 		}
 		changed += n
+		skippedRows += k
 	}
 	fmt.Printf("\nRewrote owner_user on %d fact(s) → %q.\n", changed, to)
+	if skippedRows > 0 {
+		fmt.Printf("Left %d fact(s) whose metadata isn't valid JSON unchanged.\n", skippedRows)
+	}
 	fmt.Println("Run `shmem whoami` to confirm, then retry your share.")
 	return nil
 }
 
-func totalOf(counts map[string]int) int {
+// othersReplicas counts replicated facts owned by an account other
+// than account. This account's own memory pulled from its other
+// machines is a replica too, but not someone else's.
+func othersReplicas(replicas map[string]int, account string) int {
 	n := 0
-	for _, c := range counts {
-		n += c
+	for owner, c := range replicas {
+		if owner != account {
+			n += c
+		}
 	}
 	return n
 }

@@ -12,7 +12,7 @@ With a shell, run one command:
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires every agent it finds on the machine, imports their past sessions, and picks an LLM to answer with. It never prompts and is safe to re-run. Then:
+It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires every agent it finds on the machine, imports their past sessions, and picks an LLM to answer with. It's safe to re-run, and asks only one thing: if you already use shmem in the Claude app, it offers to sign this machine in to the same account (on a terminal; an agent or script, or `shmem install --yes`, gets the suggestion instead). Then:
 
 1. **Relay its output to the user.** It says what was wired, what was imported, and how questions will be answered.
 2. **Verify:** run `shmem ask "what was I working on last week?"` and relay the answer.
@@ -46,12 +46,12 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
 Flags, for when you need them:
 
 ```bash
-shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | gemini-cli | opencode
+shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | antigravity | opencode
 shmem install --provider anthropic   # skip LLM detection
 shmem install --no-import            # skip importing past sessions
 ```
 
-Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's config directory, `CODEX_HOME` for Codex's, `GEMINI_CLI_HOME` for Gemini CLI's, and `XDG_CONFIG_HOME` for OpenCode's. A custom `SHMEM_ROOT` is written into each agent's hooks and memory tools as a default, so agents use it without the variable set in their environment. A session that sets its own `SHMEM_ROOT` overrides it for both.
+Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's config directory, `CODEX_HOME` for Codex's, and `XDG_CONFIG_HOME` for OpenCode's. A custom `SHMEM_ROOT` is written into each agent's hooks and memory tools as a default, so agents use it without the variable set in their environment. A session that sets its own `SHMEM_ROOT` overrides it for both.
 
 ### Already installed?
 
@@ -71,13 +71,15 @@ Merges `UserPromptSubmit` / `PostToolUse` / `Stop` hooks into `~/.claude/setting
 
 Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`), sets `[features] hooks = true` in `config.toml` (Codex only runs hooks with this flag), registers `shmem-mcp` under `[mcp_servers.shmem]` there, and appends the memory section to `AGENTS.md`.
 
-### Gemini CLI
+### Antigravity
 
-Writes `BeforeAgent` / `AfterAgent` hooks to `~/.gemini/settings.json` (Gemini's `timeout` is in milliseconds; shmem sets 10000), registers `shmem-mcp` under `mcpServers` there, and appends the memory section to `~/.gemini/GEMINI.md`.
+Covers the `agy` CLI and the Antigravity app and IDE, which share `~/.gemini/config/`. Adds a `shmem` entry to `~/.gemini/config/hooks.json` with one `Stop` hook. Antigravity has no prompt-submit or after-agent event, so at the end of each turn the hook reads the conversation transcript Antigravity points it at and saves both the prompt and the reply. Install also registers `shmem-mcp` under `mcpServers` in `~/.gemini/config/mcp_config.json` and appends the memory section to `~/.gemini/AGENTS.md`, a global rules file every Antigravity surface loads. `--for agy` works as an alias.
 
 ### OpenCode
 
 Registers the `shmem-mcp` server and the `shmem-opencode` capture plugin in `~/.config/opencode/opencode.json`. OpenCode installs the plugin from npm on next startup.
+
+Writes the memory primer to `~/.config/opencode/shmem.md` and lists it under `instructions` in the same file, so OpenCode tells the agent when to call `ask_memory` (without it, the plugin would capture every turn but the agent would have no nudge to read memory back). shmem rewrites that file on every install, so put your own instructions elsewhere. It is an instructions entry rather than a section in a global `AGENTS.md` because OpenCode 1.x stops reading `~/.claude/CLAUDE.md` once a global `AGENTS.md` exists.
 
 ### Cowork
 
@@ -151,9 +153,24 @@ The install script detects OS and architecture, downloads the latest release fro
 
 Stripped containers sometimes lack `curl`/`wget` or `tar`; install them first (`apt-get install -y curl`, `apk add curl`, `dnf install -y curl`).
 
-## After install: the next step
+## Signing in: only when the user asks
 
-Memory stays on this machine; there is no account. When the user wants this memory on their other machines, or shared with teammates, the next step is `shmem login`. Mention it; don't run it unprompted.
+Memory stays on this machine until the user signs in to a shmem account; then it syncs with the account, their other machines, and the Claude app. **Offer sign-in only when the user asks for it or agrees to it.** Install's output ends by mentioning `shmem login`; relay that, and don't run it unprompted. The exception is when install says the user already has an account (it saw a shmem connector in the Claude app): then ask whether to sign this machine in.
+
+**Use shmem's MCP `login` tool first.** Install registers shmem's local MCP server, and its `login` tool runs the sign-in:
+
+1. Call `login`. It starts sign-in, opens the browser where there is one, and waits up to 45 seconds. Usually the user finishes in time and it returns the result lines (`✓ signed in as …`, what uploaded or arrived): relay them.
+2. If it returns the link instead (the user hasn't finished, or no browser opened), show the user the link, then call `login` again to keep waiting.
+3. **Over SSH or with no browser**, the first call returns the link at once. Ask the user to open it on any computer and paste back the code the page shows, then call `login` with `code` set to it.
+4. If the tool returns a question (switching to another account), put it to the user and call again with `switch_account` set to their answer: `true` for yes, `false` for no.
+
+The upload and catch-up keep running in the background after the tool returns, so the agent session can end.
+
+**Shell fallback.** If the MCP tools aren't available yet (an install that just registered the server may need the agent session restarted before they appear), run `shmem login` in the background, or with the longest timeout your shell tool allows: it waits up to 10 minutes for the browser. Relay the link it prints right away, then relay its result lines when it finishes. Over SSH, `shmem login` reads the code from the terminal, which a backgrounded command can't do; ask the user to run `shmem login` in their own terminal, or restart the session so the `login` tool is available.
+
+**The new-machine recipe.** When the user says something like *"set up shmem, I already use it on my laptop"*: run the install one-liner, relay its output, then sign in with the `login` tool (or the fallback) as above. The user already asked, so don't ask again. Sign-in downloads the last 30 days right away and older memories in the background. Then verify with `ask_memory` (or `shmem ask "what was I working on last week?"`) and relay the answer: it should know what they did on the other machine.
+
+Other servers: the `login` tool signs in only to this machine's own server. For a self-hosted or company server, ask the user to run `shmem login --remote <url>` in their own terminal. If the server has no sign-in, its operator issues a token: `shmem login --remote <url> --token <token>`, which the user runs themselves. Don't ask for tokens in chat.
 
 ## Troubleshooting
 
@@ -183,6 +200,6 @@ Check `~/.shmem/.env` for the config that's loaded and `shmem admin status` for 
 
 ## What this guide does NOT cover
 
-- **Hosted shmem server** (shared team memory). See [Hosted](../hosted/).
+- **Hosted accounts and the Claude app.** See [Hosted](../hosted/) and [The Claude app](../claude-app/).
 - **Per-repo projects.** `shmem init` inside a repo gives it its own project tag (it writes `.shmem/project` and nothing else); it isn't part of getting started. See [Projects](../projects/).
 - **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall.

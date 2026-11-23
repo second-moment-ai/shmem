@@ -281,9 +281,9 @@ func TestEvaluatePromptLabelsTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"- bugs: storage misbehavior (target: bug-reports)",
-		"- team: storage work (target: team-memories)",
-		"- ideas: loose ideas\n",
+		`- "bugs": storage misbehavior (target: bug-reports)`,
+		`- "team": storage work (target: team-memories)`,
+		"- \"ideas\": loose ideas\n",
 		"- Pending moment (nominated for team-notes)",
 		"one nomination per such target",
 	} {
@@ -445,7 +445,7 @@ func TestEvaluatePromptHasOnlyUserRules(t *testing.T) {
 	if _, err := Evaluate(l, testFacts(1), rules, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(prompt, "- team: work on the storage layer (target: team-notes)\n") {
+	if !strings.Contains(prompt, "- \"team\": work on the storage layer (target: team-notes)\n") {
 		t.Errorf("prompt lacks the user's rule:\n%s", prompt)
 	}
 	if strings.Contains(prompt, "- default:") {
@@ -526,5 +526,27 @@ projects:
 	}
 	if got := cfg.InertShareProjects(); len(got) != 0 {
 		t.Errorf("a project with an unmarked rule is not inert: %v", got)
+	}
+}
+
+// Sharing one of the facts a redacted or narrated nomination minted to
+// ship (a stand-in, a narrated line) by its id resolves the nomination.
+func TestResolveNominationByMintedFact(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ib.Add(Item{ID: "n-1", Title: "t", SourceIDs: []string{"f1", "f2"}, ShipIDs: []string{"f1", "s2"}, Form: FormRedact, Target: "team-notes"}); !ok || err != nil {
+		t.Fatalf("add: %v %v", ok, err)
+	}
+	ib.Close()
+
+	ResolveNomination(root, "s2", "s2", "team-notes")
+
+	ib, _ = Open(root)
+	defer ib.Close()
+	if it, _ := ib.Get("n-1"); it.Status != StatusShared || it.PlacedID != "s2" {
+		t.Errorf("nomination is %s (placed %q), want shared, placed s2", it.Status, it.PlacedID)
 	}
 }

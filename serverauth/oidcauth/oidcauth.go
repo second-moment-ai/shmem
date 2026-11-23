@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,40 @@ type Config struct {
 	// serves several organizations, or one with open sign-up. Only an
 	// exact domain matches; list subdomains separately.
 	AllowedDomains []string
+	// Display is what the server says about itself to the CLI at
+	// sign-in (CLIConfig).
+	Display Display
+}
+
+// Display is what an operator tells people signing in to this server,
+// through the CLI. Every field is optional.
+type Display struct {
+	// Name is the server's display name (SHMEM_AUTH_DISPLAY_NAME);
+	// empty means its host.
+	Name string
+	// AccessNote says who may sign in and how to get access
+	// (SHMEM_AUTH_ACCESS_NOTE).
+	AccessNote string
+	// ConnectorURL is the Claude app connector address for this
+	// server's accounts (SHMEM_AUTH_CONNECTOR_URL).
+	ConnectorURL string
+	// CallbackRegistered says the callback page (CallbackPath) is a
+	// registered redirect URI of the provider's own CLI client
+	// (SHMEM_AUTH_CALLBACK_REGISTERED=1). Only a Provider with its own
+	// CLIClientID needs it: the client metadata document lists the
+	// page itself.
+	CallbackRegistered bool
+}
+
+// DisplayFromEnv reads Display from the environment.
+func DisplayFromEnv() Display {
+	reg, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("SHMEM_AUTH_CALLBACK_REGISTERED")))
+	return Display{
+		Name:               os.Getenv("SHMEM_AUTH_DISPLAY_NAME"),
+		AccessNote:         os.Getenv("SHMEM_AUTH_ACCESS_NOTE"),
+		ConnectorURL:       os.Getenv("SHMEM_AUTH_CONNECTOR_URL"),
+		CallbackRegistered: reg,
+	}
 }
 
 func (c Config) provider() Provider {
@@ -76,6 +111,7 @@ func (c Config) provider() Provider {
 func ConfigFromEnv() (cfg Config, ok bool) {
 	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
 	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
+	cfg.Display = DisplayFromEnv()
 	if raw, set := os.LookupEnv("SHMEM_OAUTH_ALLOWED_DOMAINS"); set && strings.TrimSpace(raw) != AnyDomain {
 		cfg.AllowedDomains = ParseDomains(raw)
 		if cfg.AllowedDomains == nil {
@@ -554,9 +590,12 @@ func (v *Verifier) ClientMetadataHandler() http.Handler {
 		// The CLI signs in through the browser with a loopback redirect
 		// (RFC 8252: any port on 127.0.0.1). It keeps no secret, and
 		// stays signed in by refreshing the access token.
-		"grant_types":                []string{"authorization_code", "refresh_token"},
-		"response_types":             []string{"code"},
-		"redirect_uris":              []string{LoopbackRedirect},
+		"grant_types":    []string{"authorization_code", "refresh_token"},
+		"response_types": []string{"code"},
+		// Where no browser can reach this machine (over SSH, say), it
+		// redirects to the callback page instead, which shows the code
+		// to paste back.
+		"redirect_uris":              []string{LoopbackRedirect, v.CallbackURL()},
 		"token_endpoint_auth_method": "none",
 		"scope":                      "openid email profile offline_access",
 	})

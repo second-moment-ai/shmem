@@ -12,6 +12,9 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
+// cleanCheck is a share check that finds nothing wrong.
+const cleanCheck = `{"rule": "", "leaks": [], "confidence": 0.9, "reason": "fine"}`
+
 // scanLLM answers the evaluator with a scripted nomination and the
 // distiller with a canned body.
 type scanLLM struct{ nomination string }
@@ -22,10 +25,13 @@ func (s scanLLM) FindRelevant(string, []string) ([]int, error)   { return nil, n
 func (s scanLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
 func (s scanLLM) CanGenerate() bool                              { return true }
 func (s scanLLM) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		return cleanCheck, nil
+	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
-	return "TITLE: ignored\n\n## Outcome\nDistilled body.", nil
+	return "TITLE: ignored\n\nAgent wrote the distilled body.", nil
 }
 
 func seedScanFacts(t *testing.T, dbPath, project string, n int) []types.FactID {
@@ -114,15 +120,15 @@ func TestScanDistillsWhenAsked(t *testing.T) {
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	if len(pending) != 1 || pending[0].DistilledID == "" {
-		t.Fatalf("nomination must carry the distilled fact: %+v", pending)
+	if len(pending) != 1 || !pending[0].Narrated() || len(pending[0].ShipIDs) == 0 {
+		t.Fatalf("nomination must carry its narrated lines: %+v", pending)
 	}
-	// The distilled fact exists locally with provenance.
+	// Each line exists locally, marked narrated, with provenance.
 	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
-	f, gerr := memDB.Get(types.FactID(pending[0].DistilledID))
+	f, gerr := memDB.Get(types.FactID(pending[0].ShipIDs[0]))
 	memDB.Close()
-	if gerr != nil || f == nil || f.Metadata["distilled_from"] == "" {
-		t.Fatalf("distilled fact missing provenance: %+v %v", f, gerr)
+	if gerr != nil || f == nil || f.Metadata["distilled_from"] == "" || !types.IsNarrated(*f) {
+		t.Fatalf("narrated line missing its mark or provenance: %+v %v", f, gerr)
 	}
 }
 
@@ -218,6 +224,9 @@ func (s failDistillLLM) FindRelevant(string, []string) ([]int, error)   { return
 func (s failDistillLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
 func (s failDistillLLM) CanGenerate() bool                              { return true }
 func (s failDistillLLM) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		return cleanCheck, nil
+	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
@@ -412,10 +421,13 @@ func (s titledLLM) FindRelevant(string, []string) ([]int, error)   { return nil,
 func (s titledLLM) SplitIntoGroups([]string, int) ([][]int, error) { return nil, nil }
 func (s titledLLM) CanGenerate() bool                              { return true }
 func (s titledLLM) Generate(prompt string) (string, error) {
+	if strings.Contains(prompt, checkPrompt) {
+		return cleanCheck, nil
+	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
-	return "TITLE: " + s.distilledTitle + "\n\n## Outcome\nDistilled body.", nil
+	return "TITLE: " + s.distilledTitle + "\n\nAgent wrote the distilled body.", nil
 }
 
 // A distilled nomination is named for the fact that ships, not for the
@@ -447,10 +459,10 @@ func TestScanDistilledItemTakesTheDistilledTitle(t *testing.T) {
 		t.Fatalf("notice title = %+v, want the distilled title %q", delta.Drafts, l.distilledTitle)
 	}
 	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
-	f, _ := memDB.Get(types.FactID(delta.Drafts[0].DistilledID))
+	f, _ := memDB.Get(types.FactID(delta.Drafts[0].ShipIDs[0]))
 	memDB.Close()
-	if f == nil || !strings.HasPrefix(f.Content, "# "+l.distilledTitle+"\n") {
-		t.Fatalf("shipped fact heading doesn't match the item title: %+v", f)
+	if f == nil || f.Metadata["narration_title"] != l.distilledTitle {
+		t.Fatalf("the shipped narration's title doesn't match the item title: %+v", f)
 	}
 
 	// A merge re-distills over the widened span; the item takes the new

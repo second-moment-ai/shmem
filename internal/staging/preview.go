@@ -45,11 +45,7 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 		return Preview{}, err
 	}
 
-	ids := it.SourceIDs
-	if it.DistilledID != "" {
-		ids = []string{it.DistilledID}
-	}
-	facts, err := pub.LoadFacts(ids)
+	facts, err := pub.LoadFacts(it.Shipping())
 	if err != nil {
 		return Preview{}, fmt.Errorf("loading nomination content: %w", err)
 	}
@@ -66,6 +62,11 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 			target = cfg.DefaultTarget()
 		}
 	}
+	if cfg, cerr := LoadRulesConfig(root); cerr == nil {
+		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
+	} else {
+		pub.CollapseTools = true
+	}
 	var dropped []string
 	if shipped, drops, ferr := pub.PreviewShip(facts, target); ferr == nil {
 		facts, dropped = shipped, drops
@@ -77,7 +78,7 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 		Rule:        it.Rule,
 		Target:      it.Target,
 		Status:      it.Status,
-		Distilled:   it.DistilledID != "",
+		Distilled:   it.Narrated(),
 		SourceCount: len(it.SourceIDs),
 		Facts:       facts,
 		Dropped:     dropped,
