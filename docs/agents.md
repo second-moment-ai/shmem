@@ -18,14 +18,20 @@ checks symlinks out as plain text files unless symlinks are enabled
 Skill frontmatter keeps `name` and `description` portable. A harness-specific
 key (such as Claude Code's `allowed-tools`) is fine; other harnesses ignore it.
 
-## Memory capture
+## Memory capture and tools
 
-The repo registers no capture hooks. Each harness gets them once, user-level,
-from shmem itself:
+The repo registers no capture hooks and no MCP server. Each harness gets
+both once, user-level, from shmem itself:
 
 ```bash
 shmem install --for claude-code   # or codex-cli, antigravity, opencode
 ```
+
+`shmem install` writes the capture hooks and registers `shmem-mcp` in the
+harness's user config (for Codex, with the `env_vars` it needs, since Codex
+starts MCP servers with a minimal environment). If you installed shmem before
+it registered the MCP server, run it again. It leaves an existing `shmem`
+entry alone unless that entry runs `shmem-mcp`.
 
 That captures every session in every directory, routed to project `shmem`
 here by `.shmem/project`. If hooks do end up registered twice (user-level and
@@ -35,18 +41,17 @@ only the winner saves.
 
 ## Per-harness config
 
-Two things can't be shared, because each harness has its own format: the
-MCP server registration and the sandbox. Both are kept in step by
-`scripts/check-harness-config.py`, which CI runs; change one side and it fails
-until the other matches.
+One thing can't be shared, because each harness has its own format: the
+sandbox. It is kept in step by `scripts/check-harness-config.py`, which CI
+runs; change one side and it fails until the other matches.
 
-| Harness | MCP server | Sandbox |
-|---|---|---|
-| Claude Code | `.mcp.json` | `.claude/settings.json` (`sandbox`, `permissions`) |
-| Codex | `.codex/config.toml` (`mcp_servers`) | `.codex/config.toml` (`permissions.shmem-repo`) |
+| Harness | Sandbox |
+|---|---|
+| Claude Code | `.claude/settings.json` (`sandbox`, `permissions`) |
+| Codex | `.codex/config.toml` (`permissions.shmem-repo`) |
 
-Another harness can follow the same pattern: register `shmem-mcp` with the
-env in `.mcp.json`, mirror the sandbox allowlist, and add it to the check.
+Another harness can follow the same pattern: mirror the sandbox allowlist and
+add it to the check.
 
 ### Codex
 
@@ -59,7 +64,7 @@ trust_level = "trusted"
 ```
 
 Untrusted, Codex still reads `AGENTS.md` and `.agents/skills`, but runs with
-its default sandbox and without the shmem MCP server.
+its default sandbox.
 
 The project config also raises `project_doc_max_bytes`: Codex stops reading
 instructions at 32 KiB by default, silently.

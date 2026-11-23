@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Check that each agent harness's config gives the same MCP servers and sandbox.
+"""Check that each agent harness's config gives the same sandbox.
 
-Claude Code reads .mcp.json and .claude/settings.json; Codex reads
-.codex/config.toml. The formats differ, so the settings are written twice,
-and this check fails when the copies disagree. See docs/agents.md.
+Claude Code reads .claude/settings.json; Codex reads .codex/config.toml. The
+formats differ, so the settings are written twice, and this check fails when
+the copies disagree. See docs/agents.md.
 
 Usage: check-harness-config.py [REPO_ROOT]   (default: the current directory)
 """
@@ -12,10 +12,6 @@ import json
 import sys
 import tomllib
 from pathlib import Path
-
-# Set per harness, so it legitimately differs between the copies.
-PER_HARNESS_ENV = {"SHMEM_CALLER_AGENT"}
-
 
 def load_json(path):
     return json.loads(path.read_text()) if path.exists() else {}
@@ -29,7 +25,6 @@ def main():
         return 0
 
     claude = load_json(root / ".claude" / "settings.json")
-    mcp = load_json(root / ".mcp.json").get("mcpServers", {})
     codex = tomllib.loads(codex_path.read_text())
 
     profile_name = codex.get("default_permissions")
@@ -79,22 +74,10 @@ def main():
             [p for p, on in profile.get("workspace_roots", {}).items() if on],
         )
 
-    codex_mcp = codex.get("mcp_servers", {})
-    same("MCP servers", mcp, codex_mcp)
-    for name in sorted(set(mcp) & set(codex_mcp)):
-        a, b = mcp[name], codex_mcp[name]
-        for key in ("command", "args", "url"):
-            if a.get(key) != b.get(key):
-                errors.append(f"MCP server {name}: {key} differs ({a.get(key)!r} vs {b.get(key)!r})")
-        env_a = {k: v for k, v in a.get("env", {}).items() if k not in PER_HARNESS_ENV}
-        env_b = {k: v for k, v in b.get("env", {}).items() if k not in PER_HARNESS_ENV}
-        if env_a != env_b:
-            errors.append(f"MCP server {name}: env differs ({env_a} vs {env_b})")
-
     for e in errors:
         print(f"::error::{e}")
     if errors:
-        print("Update .claude/settings.json, .mcp.json and .codex/config.toml together (docs/agents.md).")
+        print("Update .claude/settings.json and .codex/config.toml together (docs/agents.md).")
         return 1
     print("harness configs agree")
     return 0
