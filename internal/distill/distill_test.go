@@ -68,13 +68,49 @@ func TestDistillAsksForReportedTurns(t *testing.T) {
 func TestSplitTitle(t *testing.T) {
 	for _, tc := range []struct{ out, title, body string }{
 		{"TITLE: A thing\n\nBody text.", "A thing", "Body text."},
+		{"  TITLE: A thing  \nBody text.", "A thing", "Body text."},
 		{"TITLE:\nBody only.", "Untitled note", "Body only."},
-		{"# Heading\n\nBody.", "Heading", "# Heading\n\nBody."},
-		{"Just prose.", "Untitled note", "Just prose."},
+		{"TITLE:\n# Heading\n\nBody.", "Heading", "# Heading\n\nBody."},
 	} {
 		title, body, err := splitTitle(tc.out)
 		if err != nil || title != tc.title || body != tc.body {
 			t.Errorf("splitTitle(%q) = %q, %q, %v; want %q, %q", tc.out, title, body, err, tc.title, tc.body)
+		}
+	}
+}
+
+// A reply that isn't in the distill format is not a draft: the model
+// declined, asked a question, or handed the template back. None of it
+// may become a title and body.
+func TestSplitTitleRejectsNonDrafts(t *testing.T) {
+	for name, out := range map[string]string{
+		"clarifying question": "I need more context before I can summarize this. The facts reference a design doc\n" +
+			"that isn't included. Could you paste it, or should I summarize only the two replies?",
+		"heading without a title line":  "# Heading\n\nBody.",
+		"prose":                         "Just prose.",
+		"empty":                         "",
+		"placeholder word":              "TITLE: TITLE\n\nUser asked.",
+		"placeholder word, heading":     "# TITLE\n\nUser asked.",
+		"placeholder from the template": "TITLE: <specific title, under 10 words>\n\n<the steps, one per line>",
+	} {
+		if title, body, err := splitTitle(out); !errors.Is(err, ErrNotADraft) {
+			t.Errorf("%s: splitTitle = %q, %q, %v; want ErrNotADraft", name, title, body, err)
+		}
+	}
+}
+
+// Neither a clarifying question nor a copied-back template yields a
+// distillation, whichever entry point the caller uses.
+func TestDistillRejectsNonDrafts(t *testing.T) {
+	for name, out := range map[string]string{
+		"clarifying question": "I need more context before I can summarize this. Could you paste the design doc?",
+		"placeholder title":   "TITLE: TITLE\n\n[0] User asked why the importer drops rows.",
+	} {
+		if title, lines, err := DistillLines(newFake(out), sessionFacts(), "", nil); !errors.Is(err, ErrNotADraft) || title != "" || lines != nil {
+			t.Errorf("%s: DistillLines = %q, %+v, %v; want ErrNotADraft and nothing else", name, title, lines, err)
+		}
+		if title, body, err := Distill(newFake(out), sessionFacts(), "", nil); !errors.Is(err, ErrNotADraft) || title != "" || body != "" {
+			t.Errorf("%s: Distill = %q, %q, %v; want ErrNotADraft and nothing else", name, title, body, err)
 		}
 	}
 }

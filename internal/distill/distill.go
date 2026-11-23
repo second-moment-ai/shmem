@@ -1,6 +1,7 @@
 package distill
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -204,28 +205,46 @@ func formatFacts(facts []types.Fact, numbered bool, limit func(types.Fact) int) 
 	return b.String()
 }
 
-// splitTitle separates the TITLE: line from the body.
+// ErrNotADraft reports that the model's reply is not a draft in the
+// distill format, so there is nothing to mint from it.
+var ErrNotADraft = errors.New("distill: the reply is not a draft")
+
+// splitTitle separates the TITLE: line from the body. A reply that
+// doesn't open with a TITLE: line is not a draft at all: the model
+// declined, or asked a question, and minting its words would stage (or
+// auto-share) them as if they were a record of the session. The same
+// goes for a title that is still the template's placeholder. Both fail
+// with ErrNotADraft. An empty title over a real body is only a
+// formatting slip, and gets a title from the first heading or a stub.
 func splitTitle(out string) (string, string, error) {
 	out = strings.TrimSpace(out)
 	first, rest, _ := strings.Cut(out, "\n")
-	hadTitleLine := strings.HasPrefix(strings.TrimSpace(first), "TITLE:")
-	title := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(first), "TITLE:"))
-	if title == "" || !hadTitleLine {
-		// Model skipped (or emptied) the TITLE line; synthesize one
-		// from the first heading or fall back to a stub. Never fail
-		// the draft over formatting — the author edits it anyway.
-		title = firstHeading(out)
+	first = strings.TrimSpace(first)
+	if !strings.HasPrefix(first, "TITLE:") {
+		return "", "", fmt.Errorf("%w: it has no TITLE: line", ErrNotADraft)
+	}
+	title := strings.TrimSpace(strings.TrimPrefix(first, "TITLE:"))
+	body := strings.TrimSpace(rest)
+	if isPlaceholderTitle(title) {
+		return "", "", fmt.Errorf("%w: its title is the template placeholder %q", ErrNotADraft, title)
+	}
+	if title == "" {
+		title = firstHeading(body)
 		if title == "" {
 			title = "Untitled note"
 		}
-		body := out
-		if hadTitleLine {
-			// Don't leave a dangling bare "TITLE:" line atop the body.
-			body = strings.TrimSpace(rest)
-		}
-		return title, body, nil
 	}
-	return title, strings.TrimSpace(rest), nil
+	return title, body, nil
+}
+
+// isPlaceholderTitle reports whether title is the prompt's own
+// placeholder copied back: the word TITLE, or anything still wrapped in
+// the template's angle brackets.
+func isPlaceholderTitle(title string) bool {
+	if strings.EqualFold(title, "TITLE") {
+		return true
+	}
+	return strings.HasPrefix(title, "<") && strings.HasSuffix(title, ">")
 }
 
 func firstHeading(s string) string {
