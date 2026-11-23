@@ -95,9 +95,7 @@ func TestSplitTitle(t *testing.T) {
 	}
 }
 
-// A reply that isn't in the distill format is not a draft: the model
-// declined, asked a question, or handed the template back. None of it
-// may become a title and body.
+// A refusal, a question, or the template handed back is not a draft.
 func TestSplitTitleRejectsNonDrafts(t *testing.T) {
 	for name, out := range map[string]string{
 		"clarifying question": "I need more context before I can summarize this. The facts reference a design doc\n" +
@@ -120,8 +118,7 @@ func TestSplitTitleRejectsNonDrafts(t *testing.T) {
 	}
 }
 
-// Neither a clarifying question nor a copied-back template yields a
-// distillation, whichever entry point the caller uses.
+// Both entry points reject a reply that is not a draft.
 func TestDistillRejectsNonDrafts(t *testing.T) {
 	for name, out := range map[string]string{
 		"clarifying question": "I need more context before I can summarize this. Could you paste the design doc?",
