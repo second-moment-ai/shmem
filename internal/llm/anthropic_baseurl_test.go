@@ -31,7 +31,7 @@ func (rt *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error)
 func anthropicRequestURL(t *testing.T) string {
 	t.Helper()
 	rt := &recordingTransport{}
-	opts := append(anthropicClientOptions(), option.WithHTTPClient(&http.Client{Transport: rt}))
+	opts := append(AnthropicClientOptions(""), option.WithHTTPClient(&http.Client{Transport: rt}))
 	client := anthropic.NewClient(opts...)
 	_, err := client.Messages.New(context.Background(), anthropic.MessageNewParams{
 		Model:     "m",
@@ -50,9 +50,11 @@ func anthropicRequestURL(t *testing.T) string {
 // A defined-but-empty ANTHROPIC_BASE_URL is what `ANTHROPIC_BASE_URL=` in an
 // env file, or `${ANTHROPIC_BASE_URL:-}` in a compose file, produces. The SDK
 // would take the empty string as the endpoint and fail every call with
-// `unsupported protocol scheme ""`; it must mean "unset" instead.
+// `unsupported protocol scheme ""`; it must mean "unset" instead. So must a
+// value that is only control whitespace, which the SDK cannot even parse: a
+// "\r" is what a CRLF env file leaves behind.
 func TestAnthropicClientOptions_EmptyBaseURLMeansDefault(t *testing.T) {
-	for name, value := range map[string]string{"empty": "", "blank": "  "} {
+	for name, value := range map[string]string{"empty": "", "blank": "  ", "cr": "\r", "tab": "\t"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("ANTHROPIC_BASE_URL", value)
 			t.Setenv("SHMEM_ANTHROPIC_KEY", "sk-ant-test")
