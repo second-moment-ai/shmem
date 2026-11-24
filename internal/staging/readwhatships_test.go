@@ -127,9 +127,10 @@ func TestScanRedactedDraftWithRequestPasses(t *testing.T) {
 	}
 }
 
-// A redacted draft that doesn't start at the person's request is left
-// to review, as drafts are: no extra model call.
-func TestScanRedactedDraftWithoutRequestIsNotChecked(t *testing.T) {
+// A redacted draft is checked even when its span doesn't start at the
+// person's request: any redacted record (a restored call line, a missed
+// name) could hold what the redaction was told to hide.
+func TestScanRedactedDraftWithoutRequestIsChecked(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, draftHRRules)
 	seedSession(t, dbPath, "", "Lena Fischer is on a PIP, keep that between us. Fix TestSearchRank?", "Fixed: each subtest gets its own temp dir.")
@@ -139,10 +140,12 @@ func TestScanRedactedDraftWithoutRequestIsNotChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checked := false
 	for _, c := range l.called() {
-		if strings.HasPrefix(c, "check:") {
-			t.Errorf("a draft with no request in its span was checked: %v", l.called())
-		}
+		checked = checked || strings.HasPrefix(c, "check:")
+	}
+	if !checked {
+		t.Errorf("a redacted draft with no request in its span wasn't checked: %v", l.called())
 	}
 	if len(res.Nominations) != 1 {
 		t.Errorf("want the draft staged: %+v", res)
@@ -182,9 +185,9 @@ func TestDraftCheckUsesTheTargetItWasMintedFor(t *testing.T) {
 	}
 }
 
-// With no never-rules for the draft's target there is nothing to check
-// against, so no call is made.
-func TestDraftCheckSkippedWithoutNeverRules(t *testing.T) {
+// A redacted draft is checked for what it was told to hide, even when
+// its target has no never-rules: a restored call line may hold it.
+func TestDraftCheckedForItsHideListWithoutNeverRules(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: fixes\n    target: team\n")
 	seedSession(t, dbPath, "s1", "Lena Fischer is on a PIP, keep that between us. Fix TestSearchRank?", "Fixed: each subtest gets its own temp dir.")
@@ -193,8 +196,8 @@ func TestDraftCheckSkippedWithoutNeverRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(*l.checks) != 0 || len(res.Blocked) != 0 {
-		t.Errorf("checked a draft with no never-rules to check against: %d calls, %+v", len(*l.checks), res)
+	if len(*l.checks) != 1 || len(res.Blocked) != 0 || !strings.Contains((*l.checks)[0], "named to hide") {
+		t.Errorf("want one check that reads the hide list: %d calls, %+v", len(*l.checks), res)
 	}
 }
 

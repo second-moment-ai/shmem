@@ -244,22 +244,3 @@ func oneMomentPerRequest(noms []Nomination, facts []types.Fact, discarded map[st
 	}
 	return noms
 }
-
-// startsAtRequest reports whether the span ids starts at the person's
-// request, as oneMomentPerRequest reads one: its earliest fact (by
-// position in facts, the window) is a message the person typed, in a
-// session.
-func startsAtRequest(ids []string, facts []types.Fact) bool {
-	first := -1
-	for i, f := range facts {
-		if slices.Contains(ids, string(f.ID)) {
-			first = i
-			break
-		}
-	}
-	if first < 0 {
-		return false
-	}
-	f := facts[first]
-	return isPrompt(f) && f.Metadata["session_id"] != ""
-}
