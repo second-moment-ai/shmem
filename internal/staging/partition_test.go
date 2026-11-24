@@ -140,7 +140,7 @@ func TestScanSiblingsGetTheirOwnParts(t *testing.T) {
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+	if got := withoutChecks(l.called()); len(got) != 1 || got[0] != "partition" {
 		t.Errorf("calls = %q, want one partition call", got)
 	}
 	items := stagedByTarget(t, root)
@@ -183,7 +183,7 @@ func TestScanSiblingCopyRedactsNeverContent(t *testing.T) {
 	if c != want {
 		t.Errorf("eng copy = %q\nwant %q", c, want)
 	}
-	if calls := l.called(); len(calls) != 2 || calls[1] != "redact" {
+	if calls := withoutChecks(l.called()); len(calls) != 2 || calls[1] != "redact" {
 		t.Errorf("calls = %q, want partition then one redaction", calls)
 	}
 }
@@ -427,7 +427,7 @@ func TestScanMergeKeepsTheSiblingSplit(t *testing.T) {
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+	if got := withoutChecks(l.called()); len(got) != 1 || got[0] != "partition" {
 		t.Errorf("calls = %q, want the union partitioned once", got)
 	}
 	if p := (*l.prompts)[1]; !strings.Contains(p, "billing: plans, invoices, payments (audience: billing-team)") || !strings.Contains(p, "[5] The second Northwind invoice") {
@@ -493,7 +493,7 @@ func TestScanContainedNominationWithNewSiblingSplits(t *testing.T) {
 	if c := shipped(t, dbPath, eng); len(c) != 1 || !strings.HasPrefix(c[0], "[omitted] Once that payment clears") {
 		t.Errorf("eng copy = %q", c)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+	if got := withoutChecks(l.called()); len(got) != 1 || got[0] != "partition" {
 		t.Errorf("calls = %q, want one partition shared by the merge and billing's fresh copy", got)
 	}
 }
@@ -512,7 +512,7 @@ func TestScanSiblingMergesSharePartition(t *testing.T) {
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "partition" {
+	if got := withoutChecks(l.called()); len(got) != 1 || got[0] != "partition" {
 		t.Errorf("calls = %q, want both merges to share one partition", got)
 	}
 	items := stagedByTarget(t, root)

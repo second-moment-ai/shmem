@@ -361,7 +361,7 @@ func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fac
 		}
 	}
 	if err == nil {
-		redacted, err = guardRecords(facts, records, redacted, len(hide) > 0)
+		redacted, err = guardRecords(facts, records, redacted)
 	}
 	if err != nil {
 		return nil, err

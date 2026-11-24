@@ -127,9 +127,10 @@ func TestScanRedactedDraftWithRequestPasses(t *testing.T) {
 	}
 }
 
-// A redacted draft that doesn't start at the person's request is left
-// to review, as drafts are: no extra model call.
-func TestScanRedactedDraftWithoutRequestIsNotChecked(t *testing.T) {
+// A redacted draft is checked even when its span doesn't start at the
+// person's request: any redacted record (a restored call line, a missed
+// name) could hold what the redaction was told to hide.
+func TestScanRedactedDraftWithoutRequestIsChecked(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, draftHRRules)
 	seedSession(t, dbPath, "", "Lena Fischer is on a PIP, keep that between us. Fix TestSearchRank?", "Fixed: each subtest gets its own temp dir.")
@@ -139,10 +140,12 @@ func TestScanRedactedDraftWithoutRequestIsNotChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checked := false
 	for _, c := range l.called() {
-		if strings.HasPrefix(c, "check:") {
-			t.Errorf("a draft with no request in its span was checked: %v", l.called())
-		}
+		checked = checked || strings.HasPrefix(c, "check:")
+	}
+	if !checked {
+		t.Errorf("a redacted draft with no request in its span wasn't checked: %v", l.called())
 	}
 	if len(res.Nominations) != 1 {
 		t.Errorf("want the draft staged: %+v", res)

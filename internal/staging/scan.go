@@ -379,6 +379,13 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// Otherwise all of it is this target's: it ships as the
 		// evaluator said, as if it had no siblings.
 
+		// A span that would ship only bare tool calls (call lines, with
+		// no text anyone wrote and no output kept) says nothing a reader
+		// can use: it isn't nominated. A narration of it still can be.
+		if nom.Form != FormNarrate && !it.Minted() && bareCalls(pub, dbPath, nom.SourceIDs) {
+			continue
+		}
+
 		// A span too long to ship raw is trimmed instead.
 		if nom.Form == FormRaw && spanChars(pub, dbPath, nom.SourceIDs) > maxRawChars {
 			nom.Form = FormRedact
@@ -913,7 +920,7 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 			redacted[i] = sent[i] // left as it was, for the guard
 		}
 	}
-	if redacted, err = guardRecords(facts, sent, redacted, len(hide) > 0); err != nil {
+	if redacted, err = guardRecords(facts, sent, redacted); err != nil {
 		return nil, err
 	}
 	var bad []types.Fact
@@ -1005,18 +1012,18 @@ const minKeptRecord = 1000
 
 // guardRecords holds a redaction to what it may drop. sent is what each
 // record was before it (just omittedMark for a record a per-target copy
-// already left out), redacted what came back, and hiding whether the
-// redaction was told anything must not be shared. A tool call that came
-// back as just [omitted] loses what shows what the agent did: when
-// nothing was named to hide, it was dropped as noise, and it keeps its
-// call line, with its output left out, as long as the span still fits
-// the raw cap. When something was, the call line itself may hold it,
-// and nothing checks a restored line again, so the redaction is
-// refused (the caller narrates, leaving it out). When the span was over
+// already left out), and redacted what came back. A tool call that came
+// back as just [omitted] loses what shows what the agent did, so it
+// keeps its call line, with its output left out, as long as the span
+// still fits the raw cap. When something was named to hide, the call
+// line itself may hold it: the share check reads every redacted span
+// before it ships (an auto-share always; a draft too, see
+// draftNeedsCheck), so a line that does is caught there, and the
+// moment is redrafted or held. When the span was over
 // the raw cap, a long message or report that came back as just
 // [omitted] was dropped to fit rather than shortened, and the redaction
-// is refused too.
-func guardRecords(facts []types.Fact, sent, redacted []string, hiding bool) ([]string, error) {
+// is refused.
+func guardRecords(facts []types.Fact, sent, redacted []string) ([]string, error) {
 	total := 0
 	for _, s := range sent {
 		total += len(s)
@@ -1030,9 +1037,6 @@ func guardRecords(facts []types.Fact, sent, redacted []string, hiding bool) ([]s
 		}
 		switch {
 		case sharing.IsToolCall(f) && sentCall(f, sent[i]):
-			if hiding {
-				return nil, fmt.Errorf("%w: a tool call was left out whole, and its call line may hold what must not be shared", distill.ErrCannotRedact)
-			}
 			out[i] = sharing.CollapseTool(sent[i])
 			restored = true
 		case trimmed && types.Speaker(f) != types.SourceTool && len(sent[i]) > minKeptRecord:
@@ -1099,6 +1103,22 @@ func evaluatorNever(cfg RulesConfig, rules []Rule) []Rule {
 		}
 	}
 	return out
+}
+
+// bareCalls reports whether every fact in the span is a tool call that
+// would ship as its call line alone (see sharing.Bare). A span that
+// can't be loaded isn't.
+func bareCalls(pub sharing.Publisher, dbPath string, ids []string) bool {
+	facts, err := loadFacts(dbPath, ids)
+	if err != nil || len(facts) == 0 {
+		return false
+	}
+	for _, f := range facts {
+		if !sharing.IsToolCall(f) || !sharing.Bare(pub.ShipContent(f)) {
+			return false
+		}
+	}
+	return true
 }
 
 // spanChars is the length of a span's text as it would ship raw, with
@@ -1277,15 +1297,15 @@ func recheck(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesC
 }
 
 // draftNeedsCheck reports whether a draft gets the share check, and the
-// target to check it for. A draft isn't checked: the person reviews it.
-// A redacted one that ships the person's own request is, though: nothing
-// but the evaluator read that request against the never-rules, and a
-// redaction that misses what it was told to hide (a name replaced in a
-// sentence it was told to cut) would show in the draft and ship on
-// approval. It is checked for the target it was minted for (the default
-// target when it has none), and only when that target has never-rules.
+// target to check it for. A raw or narrated draft isn't checked: the
+// person reviews it. A redacted one is, though: a redaction that misses
+// what it was told to hide (a name replaced in a sentence it was told to
+// cut), or a tool call's line restored after the redaction dropped it
+// (see guardRecords), would show in the draft and ship on approval. It
+// is checked for the target it was minted for (the default target when
+// it has none), and only when that target has never-rules.
 func draftNeedsCheck(cfg RulesConfig, it Item, target string, facts []types.Fact) (string, bool) {
-	if len(it.ShipIDs) == 0 || it.Narrated() || !startsAtRequest(it.SourceIDs, facts) {
+	if len(it.ShipIDs) == 0 || it.Narrated() {
 		return "", false
 	}
 	if target == "" {
