@@ -1,4 +1,4 @@
-package sharestatus
+package sharing
 
 import (
 	"context"

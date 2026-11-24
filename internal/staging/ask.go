@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -173,7 +174,7 @@ func claimedFacts(ib *DB, sharedSources map[string]map[string]string) map[string
 // alike. A request longer than the check reads, or a failed or
 // unreadable check, keeps the request out: the moment then ships as
 // the evaluator chose it.
-func requestAllowed(l llm.LLM, cfg RulesConfig) func(types.Fact, Nomination) bool {
+func requestAllowed(pub sharing.Publisher, l llm.LLM, cfg RulesConfig) func(types.Fact, Nomination) bool {
 	return func(ask types.Fact, n Nomination) bool {
 		_, target := cfg.ModeFor(n.Rule, n.Project)
 		if target == "" {
@@ -186,7 +187,7 @@ func requestAllowed(l llm.LLM, cfg RulesConfig) func(types.Fact, Nomination) boo
 		if len(ask.Content) > maxRawChars {
 			return false // longer than the check reads, and than a raw share holds
 		}
-		sig := CheckRaw(l, []types.Fact{ask}, n.Rule, target, cfg.aimedRulesFor(n.Project), never)
+		sig := CheckRaw(l, []types.Fact{ask}, n.Rule, audienceFor(pub, target), cfg.aimedRulesFor(n.Project), never)
 		return sig.Judged && len(sig.Leaks) == 0
 	}
 }

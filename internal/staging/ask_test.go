@@ -9,6 +9,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -250,7 +251,7 @@ func TestRequestAllowed(t *testing.T) {
 		{"unaimed draft is checked too", "unaimed", []string{flaggedAsk}, false, 1},
 	} {
 		l := newCheckLLM("[]", tc.verdicts, nil)
-		if got := requestAllowed(l, cfg)(ask, n(tc.rule)); got != tc.want {
+		if got := requestAllowed(sharing.Publisher{}, l, cfg)(ask, n(tc.rule)); got != tc.want {
 			t.Errorf("%s: allowed = %v, want %v", tc.name, got, tc.want)
 		}
 		if calls := len(*l.checked); calls != tc.calls {
@@ -266,13 +267,13 @@ func TestRequestAllowed(t *testing.T) {
 	long := ask
 	long.Content = strings.Repeat("a stack trace line\n", 500) + "Also, Priya is on a PIP."
 	l0 := newCheckLLM("[]", []string{cleanAsk}, nil)
-	if requestAllowed(l0, cfg)(long, n("drafted")) || len(*l0.checked) != 0 {
+	if requestAllowed(sharing.Publisher{}, l0, cfg)(long, n("drafted")) || len(*l0.checked) != 0 {
 		t.Error("a request longer than the check reads must be left out, unchecked")
 	}
 
 	none, _ := ParseRules([]byte("rules:\n  - title: drafted\n    criteria: fixes\n    target: team\n"))
 	l := newCheckLLM("[]", nil, nil)
-	if !requestAllowed(l, none)(ask, n("drafted")) || len(*l.checked) != 0 {
+	if !requestAllowed(sharing.Publisher{}, l, none)(ask, n("drafted")) || len(*l.checked) != 0 {
 		t.Error("with no never-rules the request should be added without a check")
 	}
 }
@@ -397,7 +398,7 @@ func TestRequestAllowedReadsDefaultTargetNever(t *testing.T) {
 	}
 	ask := types.Fact{ID: "ask", Source: types.SourceUser, Project: "p", Content: "Kwame is on a PIP; fix the requeue test"}
 	l := newCheckLLM("[]", []string{flaggedAsk}, nil)
-	if requestAllowed(l, cfg)(ask, Nomination{Rule: "gotchas", Project: "p"}) {
+	if requestAllowed(sharing.Publisher{}, l, cfg)(ask, Nomination{Rule: "gotchas", Project: "p"}) {
 		t.Error("a request breaking the default target's never-rule was allowed")
 	}
 	if len(*l.checked) != 1 || !strings.Contains((*l.checked)[0], "anyone's HR matters") {

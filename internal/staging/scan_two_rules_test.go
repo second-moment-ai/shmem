@@ -2,6 +2,7 @@ package staging
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -548,5 +549,95 @@ func TestResolveNominationByMintedFact(t *testing.T) {
 	defer ib.Close()
 	if it, _ := ib.Get("n-1"); it.Status != StatusShared || it.PlacedID != "s2" {
 		t.Errorf("nomination is %s (placed %q), want shared, placed s2", it.Status, it.PlacedID)
+	}
+}
+
+// A narration of a span partly shared to its target narrates only the
+// rest, and one of a span the target already holds is a duplicate:
+// narrating what readers already have tells them the same thing twice.
+func TestScanNarrationLeavesOutWhatTheTargetHolds(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	l1 := scanLLM{nomination: `[{"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false}]`}
+	if _, err := Scan(root, dbPath, l1, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	again := scanLLM{nomination: `[{"title": "A again", "summary": "s", "rule": "team", "fact_indices": [1], "form": "narrate"}]`}
+	res, err := Scan(root, dbPath, again, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Empty() {
+		t.Fatalf("narrating a fact the target already holds must be a no-op: %+v", res)
+	}
+
+	more := scanLLM{nomination: `[{"title": "A and more", "summary": "s", "rule": "team", "fact_indices": [0, 1, 2], "form": "narrate"}]`}
+	res, err = Scan(root, dbPath, more, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 1 {
+		t.Fatalf("want the new fact shared: %+v", res)
+	}
+	ib, _ := Open(root)
+	items, _ := ib.List(StatusAutoShared)
+	ib.Close()
+	var got []string
+	for _, it := range items {
+		if it.Title != "A" {
+			got = it.SourceIDs
+		}
+	}
+	if !slices.Equal(got, []string{string(ids[2])}) {
+		t.Fatalf("narration spans %v, want only the unshared fact %s", got, ids[2])
+	}
+}
+
+// A nomination with no target says why on the item: its rule names
+// none, or its span crosses projects.
+func TestScanUnaimedNominationSaysWhy(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	l := scanLLM{nomination: `[{"title": "G", "summary": "s", "rule": "gotchas", "fact_indices": [0, 1], "form": "raw"}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 {
+		t.Fatalf("want one nomination: %+v", res)
+	}
+	ib, _ := Open(root)
+	it, _ := ib.Get(res.Nominations[0].ID)
+	ib.Close()
+	if it.Target != "" || !strings.Contains(it.Note, `no target: rule "gotchas" names none`) {
+		t.Errorf("note = %q, want it to say the rule names no target", it.Note)
+	}
+
+	if got := unaimedWhy(RulesConfig{}, Nomination{Rule: "gotchas", CrossProject: true}); !strings.Contains(got, "spans more than one project") {
+		t.Errorf("cross-project note = %q", got)
+	}
+}
+
+// A shared item's whole span counts as shared to its target while any of
+// it still is, so a record left out of what shipped isn't nominated there
+// again; an item whose share was taken back covers nothing.
+func TestCoverSettled(t *testing.T) {
+	shared := map[string]map[string]string{"team": {"a": "a"}, "": {"a": "a"}}
+	coverSettled(shared, []Item{
+		{Target: "team", SourceIDs: []string{"a", "b"}},   // b was left out of what shipped
+		{Target: "team", SourceIDs: []string{"c", "d"}},   // unshared since: nothing active
+		{Target: "", SourceIDs: []string{"a", "e"}},       // unaimed: no target to cover
+		{Target: "public", SourceIDs: []string{"a", "f"}}, // a isn't shared to public
+	})
+	for id, want := range map[string]bool{"b": true, "c": false, "d": false, "e": false, "f": false} {
+		if _, got := shared["team"][id]; got != want {
+			t.Errorf("team covers %s = %v, want %v", id, got, want)
+		}
+	}
+	if len(shared["public"]) != 0 {
+		t.Errorf("public covers %v, want nothing", shared["public"])
 	}
 }
