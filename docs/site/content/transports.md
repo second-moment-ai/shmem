@@ -58,6 +58,11 @@ The server stamps facts with the authenticated caller — callers cannot imperso
 
 The keys file is always `keys.json` in the root; `SHMEM_KEYS_FILE` is no longer read. A leftover `SHMEM_KEYS_FILE` naming any other file stops the server at startup, rather than leaving it to run without the keys it was pointed at.
 
+**Migrating off `SHMEM_API_KEY`.** The single shared `SHMEM_API_KEY` is deprecated and will be removed; the end state is `keys.json` alone. The server reads the variable only when no `keys.json` loads, so the two never need to coexist: once `keys.json` loads, the variable is ignored, and the server logs a warning at startup if it is still set. To move over, add the old token to `keys.json` as an entry with the identity it should map to, restart, then unset the variable.
+
+- Uptime and health probes need no token: `GET /health` is served without auth and returns `{"status":"ok","version":...}`.
+- A service that does need to call MCP (a script, a CI job) gets its own `keys.json` entry rather than sharing a person's token. Give it the same `user` (and `root`, if the existing entry sets one) and it reads and writes the same memory. It can be revoked on its own by deleting its line; `keys.json` hot-reloads, so no restart is needed.
+
 If any auth is configured but none of it loads (for example, an unreadable `keys.json` and no other provider), the server refuses every request rather than run unauthenticated.
 
 Behind a reverse proxy on the same host (TLS termination forwarding to `127.0.0.1:8705`), requests reach `shmem-mcp` on loopback carrying your public `Host` header. With auth configured that is accepted. A server running without auth refuses such requests (403, `invalid Host header`), as protection against DNS rebinding: put auth on it, or have the proxy send `Host: 127.0.0.1:8705` upstream.
