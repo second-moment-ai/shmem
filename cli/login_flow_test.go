@@ -47,9 +47,9 @@ func seedMachine(t *testing.T, stamp string, n int) {
 	}
 }
 
-// A first login on a machine with memory reports it in memories, with
-// a date span, makes it the account's, and offers the server's
-// connector and access note.
+// A first login on a machine with memory, told to upload it, reports it
+// in memories, with a date span, makes it the account's, and offers the
+// server's connector and access note.
 func TestLogin_FirstLoginOutput(t *testing.T) {
 	t.Setenv("SHMEM_AUTH_ACCESS_NOTE", "Invite-only for now.")
 	t.Setenv("SHMEM_AUTH_CONNECTOR_URL", "https://memory.example.com/mcp")
@@ -59,7 +59,7 @@ func TestLogin_FirstLoginOutput(t *testing.T) {
 	approveWhenAsked(t, iss, "dana@example.com")
 
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
 			t.Errorf("login: %v", err)
 		}
 	})
@@ -100,7 +100,7 @@ func TestLogin_NewMachineCatchesUp(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 2)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -139,7 +139,7 @@ func TestLogin_CatchUpOmitsMachineWhenMostUnnamed(t *testing.T) {
 	}
 	memDB.Close()
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -157,19 +157,20 @@ func TestLogin_CatchUpOmitsMachineWhenMostUnnamed(t *testing.T) {
 }
 
 // Switching accounts moves this machine's memory on to the new account
-// and uploads it there, though the first login made it the old one's.
+// and, told to, uploads it there, though the first login made it the
+// old one's.
 func TestLogin_SwitchAccountUploadsMemory(t *testing.T) {
 	iss := oidctest.New(t)
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 3)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
 		t.Fatal(err)
 	}
 
 	approveWhenAsked(t, iss, "erin@example.com")
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true, Upload: uploadAll}); err != nil {
 			t.Errorf("login: %v", err)
 		}
 	})
@@ -436,7 +437,7 @@ func TestLogin_HistoryDownloadOnFirstSync(t *testing.T) {
 	seedMachine(t, "dana@laptop", 2)
 	approveWhenAsked(t, iss, "dana@example.com")
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
 			t.Error(err)
 		}
 	})

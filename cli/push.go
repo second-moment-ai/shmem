@@ -38,6 +38,7 @@ import (
 
 func newPushCmd() *cobra.Command {
 	var all bool
+	var only []string
 	var stranded bool
 	var yes bool
 	var batchSize int
@@ -62,6 +63,7 @@ The remote argument is optional; defaults to the configured default.
   shmem push --stranded         # list own facts that never queued, confirm, push
   shmem push --stranded --yes   # the same without the prompt (scripts)
   shmem push --all              # full upload to default remote
+  shmem push --all --project x  # only project x's facts (repeatable)
   shmem push --all --workers 8  # parallelize the full upload
   shmem push --timeout 5m       # raise the deadline for a slow link
 
@@ -74,8 +76,11 @@ Local DB is never modified — push is purely additive on the remote.`,
 			if len(args) == 1 {
 				remoteName = args[0]
 			}
+			if len(only) > 0 && !all {
+				return fmt.Errorf("--project goes with --all")
+			}
 			if all {
-				return runPushAll(remoteName, batchSize, workers)
+				return runPushAll(remoteName, batchSize, workers, only)
 			}
 			return runPushQueue(remoteName, timeout, strandedMode{on: stranded, yes: yes})
 		},
@@ -83,6 +88,7 @@ Local DB is never modified — push is purely additive on the remote.`,
 	cmd.Flags().BoolVar(&all, "all", false, "Push every fact this machine wrote (not just the pending queue); replicas are left out")
 	cmd.Flags().BoolVar(&stranded, "stranded", false, "List this machine's own facts that never entered the push queue (never replicas or other users' facts), confirm, then queue and drain them")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "With --stranded, push without asking")
+	cmd.Flags().StringArrayVar(&only, "project", nil, "With --all, push only the facts in this project (repeatable)")
 	cmd.Flags().IntVar(&batchSize, "batch", 100, "Facts per server request (only used with --all)")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Concurrent batch workers (only used with --all)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "Drain deadline (each successful send commits immediately so partial progress survives)")
@@ -280,17 +286,20 @@ func snippet(content string, n int) string {
 // workers each holding their own MCP session. The per-worker
 // session sidesteps SDK-internal CallTool serialization; on a 14k
 // corpus four workers cut the upload from ~30 minutes to ~90 seconds.
-func runPushAll(remoteName string, batchSize, workers int) error {
-	_, err := pushAll(remoteName, batchSize, workers, pushAllOutput{verbose: true})
+// With projects, only those projects' facts go.
+func runPushAll(remoteName string, batchSize, workers int, projects []string) error {
+	_, err := pushAll(remoteName, batchSize, workers, pushAllOutput{verbose: true, projects: projects})
 	return err
 }
 
 // pushAllOutput says what a full push prints. verbose is `shmem push
 // --all`'s stats; otherwise nothing, and progress, when set, hears how
-// far along it is.
+// far along it is. projects, when set, limits the push to the facts
+// whose primary project (the one they are sent under) is listed.
 type pushAllOutput struct {
 	verbose  bool
 	progress func(done, total int)
+	projects []string
 }
 
 // pushAllStats is what a full push did.
@@ -350,12 +359,18 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	}
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	own := facts[:0]
+	otherProjects := 0
 	for _, f := range facts {
-		if sync.FullUploadFact(f, account, stamp) {
-			own = append(own, f)
+		if !sync.FullUploadFact(f, account, stamp) {
+			continue
 		}
+		if len(out.projects) > 0 && !containsString(out.projects, loginflow.ProjectLabel(f.Project)) {
+			otherProjects++
+			continue
+		}
+		own = append(own, f)
 	}
-	notOwn := len(facts) - len(own)
+	notOwn := len(facts) - len(own) - otherProjects
 	facts = own
 	total := len(facts)
 
@@ -366,6 +381,9 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		printf(" (%d replicas, share events and other users' facts left out)", notOwn)
 	}
 	printf("\n")
+	if len(out.projects) > 0 {
+		printf("Projects:    %s (%d facts in other projects left out)\n", strings.Join(out.projects, ", "), otherProjects)
+	}
 	printf("Remote:      %s\n", remoteLabel(r))
 	printf("Workers:     %d × batch %d\n", workers, batchSize)
 	printf("\n")

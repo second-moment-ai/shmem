@@ -97,9 +97,9 @@ func unsentCount() int {
 func printUnsent(n int) {
 	switch {
 	case n == 1:
-		fmt.Println("1 recent memory hadn't uploaded yet. It'll upload if you sign in again.")
+		fmt.Println("1 recent memory hadn't uploaded yet. It'll upload if you sign in again as the same account.")
 	case n > 1:
-		fmt.Printf("%d recent memories hadn't uploaded yet. They'll upload if you sign in again.\n", n)
+		fmt.Printf("%d recent memories hadn't uploaded yet. They'll upload if you sign in again as the same account.\n", n)
 	}
 }
 

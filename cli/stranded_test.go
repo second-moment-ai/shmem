@@ -129,7 +129,7 @@ func TestPushStranded_DoesNotDuplicateFullPushUploads(t *testing.T) {
 	configureRemote(t, url)
 	memDB := seedLocal(t, 5)
 
-	if err := runPushAll("", 2, 1); err != nil {
+	if err := runPushAll("", 2, 1, nil); err != nil {
 		t.Fatalf("push --all: %v", err)
 	}
 	if n := rec.count(); n != 5 {

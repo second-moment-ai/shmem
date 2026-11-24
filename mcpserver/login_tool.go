@@ -15,6 +15,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // loginWait is how long one login call waits for the person to finish
@@ -51,14 +52,21 @@ type loginSession struct {
 	// for the person's answer (switch_account) until checkedBy.
 	checked   *loginflow.Checked
 	checkedBy time.Time
+
+	// offered is a first sync whose memory already on this machine
+	// waits for the person's answer on what to upload (upload,
+	// upload_projects). Nothing uploads until it comes.
+	offered *loginflow.Result
 }
 
 var loginState loginSession
 
 type loginInput struct {
-	Server        string `json:"server,omitempty" jsonschema:"The server's MCP URL, when the user named one. The tool signs in only to the server this machine already syncs with (else the default one); for any other it says how the user can sign in there themselves."`
-	SwitchAccount *bool  `json:"switch_account,omitempty" jsonschema:"The user's answer to switching accounts: true only after they said yes, false after they said no. true also signs in again on a machine that is signed in; signing in as a different account still asks first."`
-	Code          string `json:"code,omitempty" jsonschema:"The sign-in code the user pasted back, for a sign-in that asked for one."`
+	Server         string   `json:"server,omitempty" jsonschema:"The server's MCP URL, when the user named one. The tool signs in only to the server this machine already syncs with (else the default one); for any other it says how the user can sign in there themselves."`
+	SwitchAccount  *bool    `json:"switch_account,omitempty" jsonschema:"The user's answer to switching accounts: true only after they said yes, false after they said no. true also signs in again on a machine that is signed in; signing in as a different account still asks first."`
+	Code           string   `json:"code,omitempty" jsonschema:"The sign-in code the user pasted back, for a sign-in that asked for one."`
+	Upload         string   `json:"upload,omitempty" jsonschema:"The user's answer to uploading the memory already on this machine: all or none. Only after they chose; never on your own."`
+	UploadProjects []string `json:"upload_projects,omitempty" jsonschema:"The projects the user chose to upload, when they picked some rather than all or none."`
 }
 
 func (in loginInput) yes() bool { return in.SwitchAccount != nil && *in.SwitchAccount }
@@ -77,10 +85,13 @@ func registerLoginTool(server *mcp.Server) {
 				"If not, it returns a link: show the link to the user in your reply, then call login again to keep waiting. " +
 				"Over SSH or with no display, it returns the link at once and asks the user to paste back a code: pass what they paste as code. " +
 				"When the result asks whether to switch accounts, ask the user and call again with switch_account true if they say yes, false if they say no. " +
+				"When the result asks what to upload of the memory already on this machine, ask the user and call again with upload all or none, or upload_projects naming the projects they picked; nothing uploads until then. " +
 				"With no arguments on a machine that is signed in, it says who it is signed in as. " +
 				"It signs in only to the server this machine already syncs with (else the default one); for another server, the user runs shmem login in a terminal.\n\n" +
 				"Args:\n    server: the server's URL, when the user named one (optional)\n    switch_account: the user's answer to switching accounts\n" +
-				"    code: the sign-in code the user pasted back",
+				"    code: the sign-in code the user pasted back\n" +
+				"    upload: the user's answer to uploading this machine's memory: all or none\n" +
+				"    upload_projects: the projects the user picked to upload",
 			Annotations: &mcp.ToolAnnotations{DestructiveHint: annBoolPtr(false), OpenWorldHint: annBoolPtr(true)},
 		},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in loginInput) (*mcp.CallToolResult, any, error) {
@@ -107,6 +118,10 @@ func (s *loginSession) call(ctx context.Context, in loginInput) string {
 	}
 	if in.Server != "" && !loginflow.SameServer(in.Server, t.Server) {
 		return otherServerText(t, in.Server)
+	}
+
+	if in.Upload != "" || len(in.UploadProjects) > 0 {
+		return s.answerUpload(in)
 	}
 
 	if s.checked != nil {
@@ -288,22 +303,106 @@ func (s *loginSession) commit(ctx context.Context, c *loginflow.Checked) string 
 		return "Couldn't save the sign-in: " + err.Error()
 	}
 	lines := []string{loginflow.SignedInLine(res.Account)}
-	uploading := false
+	// A new sign-in replaces any question an earlier one left open.
+	s.offered = nil
+	var local []loginflow.ProjectCount
+	total := 0
+	var countErr error
 	if res.FirstSync {
-		if n, first, last, err := loginflow.LocalMemories(res.Account); err == nil && n > 0 {
-			lines = append(lines, loginflow.UploadLine(n, first, last, true, time.Now()))
-			uploading = true
-		}
 		lines = append(lines, loginflow.DownloadingInBackgroundLine)
 	}
-	if err := loginflow.SpawnSync(res.FirstSync); err != nil {
-		lines = append(lines, "  ! couldn't start syncing in the background ("+err.Error()+"); run shmem pull, and shmem push --all if this machine has memory to upload")
+	if res.OffersUpload() {
+		local, total, countErr = loginflow.LocalProjects(res.Account)
 	}
-	out := strings.Join(lines, "\n") + "\n\n" + loginflow.Closing(res, uploading)
+	// The download starts now; an upload waits for the person's answer.
+	if err := loginflow.SpawnSync(res.FirstSync, loginflow.Upload{}); err != nil {
+		lines = append(lines, "  ! couldn't start syncing in the background ("+err.Error()+"); run shmem pull")
+	}
+	out := strings.Join(lines, "\n") + "\n\n" + loginflow.Closing(res, false)
 	if n := notes.String(); n != "" {
 		out += "\n\n" + n
 	}
+	if countErr != nil {
+		out += "\n\nCouldn't read this machine's memory to offer uploading it (" + countErr.Error() + "), so nothing was uploaded. " +
+			"Tell the user; they can upload it with shmem push --all, or shmem push --all --project <name>, in a terminal."
+	}
+	if total > 0 {
+		s.offered = res
+		out += "\n\n" + loginflow.UploadQuestionText(local, total, res.Host, false) +
+			"\n\nAsk the user whether to upload all of it, none of it, or only some projects; don't choose for them. " +
+			"Then call login again with upload all or none, or with upload_projects naming the projects they picked. Until then nothing uploads."
+	}
 	return out
+}
+
+// answerUpload takes the person's answer on what to upload of the
+// memory already on this machine, for the first sync that asked, and
+// starts the upload detached.
+func (s *loginSession) answerUpload(in loginInput) string {
+	const notWaiting = "No upload is waiting for an answer, so nothing was uploaded. To upload this machine's memory, the user can run shmem push --all, or shmem push --all --project <name>, in a terminal."
+	res := s.offered
+	if res == nil {
+		return notWaiting
+	}
+	// The answer is for the account and server it was asked about. If
+	// this machine has signed in elsewhere since (in a terminal, say),
+	// the question no longer stands.
+	if t, err := loginflow.Resolve(""); err != nil || !t.HasRemote || t.Current.URL != res.URL || shsync.CachedAccount(t.Name) != res.Account {
+		s.offered = nil
+		return notWaiting
+	}
+	var up loginflow.Upload
+	switch {
+	case len(in.UploadProjects) > 0 && (in.Upload == "" || in.Upload == "all"):
+		up.Projects = in.UploadProjects
+	case len(in.UploadProjects) > 0:
+		return "upload_projects picks the projects to upload, so it can't go with upload none. Call login again with the user's answer."
+	case in.Upload == "all":
+		up.All = true
+	case in.Upload == "none":
+	default:
+		return "upload takes all or none. Call login again with the user's answer."
+	}
+
+	local, total, err := loginflow.LocalProjects(res.Account)
+	if err != nil {
+		return "Couldn't read this machine's memory: " + err.Error() + "\nNothing was uploaded; the user can run shmem push --all in a terminal."
+	}
+	n := total
+	var unknown []string
+	if !up.All {
+		n = 0
+		counts := map[string]int{}
+		for _, l := range local {
+			counts[l.Name] = l.N
+		}
+		seen := map[string]bool{}
+		for _, p := range up.Projects {
+			c, ok := counts[p]
+			switch {
+			case !ok:
+				unknown = append(unknown, p)
+			case !seen[p]:
+				seen[p] = true
+				n += c
+			}
+		}
+	}
+	if len(unknown) > 0 {
+		return fmt.Sprintf("No memory here is in %s. Check the project names with the user, then call login again.", strings.Join(unknown, ", "))
+	}
+	s.offered = nil
+	if !up.Any() {
+		return loginflow.KeptLine(total)
+	}
+	if err := loginflow.SpawnSync(false, up); err != nil {
+		return "Couldn't start the upload (" + err.Error() + "). Nothing was uploaded; the user can run shmem push --all in a terminal."
+	}
+	lines := []string{loginflow.UploadLine(n, time.Time{}, time.Time{}, true, time.Now())}
+	if kept := total - n; kept > 0 {
+		lines = append(lines, loginflow.KeptLine(kept))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (s *loginSession) reset() {
