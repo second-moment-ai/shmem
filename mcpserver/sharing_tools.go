@@ -661,9 +661,10 @@ func relayedNotice() string {
 	toItems := func(us []shareclient.Update) []staging.Item {
 		var out []staging.Item
 		for _, u := range us {
-			it := staging.Item{ID: u.ID, Title: u.Title, Target: u.Target, Note: u.Note, SourceIDs: make([]string, u.Facts)}
-			if u.Distilled {
-				it.DistilledID = u.ID
+			it := staging.Item{ID: u.ID, Title: u.Title, Target: u.Target, Note: u.Note, SourceIDs: make([]string, u.Facts),
+				Form: u.Form, ShipIDs: make([]string, u.Ships)}
+			if u.Distilled && u.Form == "" {
+				it.DistilledID = u.ID // an older server: narrated, count unknown
 			}
 			out = append(out, it)
 		}

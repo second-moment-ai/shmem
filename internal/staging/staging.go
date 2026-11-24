@@ -102,6 +102,31 @@ type Sibling struct {
 // or an older nomination's one distilled fact.
 func (it Item) Narrated() bool { return it.DistilledID != "" || it.Form == FormNarrate }
 
+// Kind says what the item ships, worded as every list of nominations
+// words it (see KindOf).
+func (it Item) Kind() string {
+	narrated := it.Narrated()
+	return KindOf(len(it.SourceIDs), narrated, !narrated && len(it.ShipIDs) > 0, len(it.Shipping()))
+}
+
+// KindOf words what a nomination of sources facts ships: the span as
+// is, redacted, or narrated (as ships facts, when known and more than
+// one). Status, scan output, share show, and the agents' update notices
+// all use it, so a nomination reads the same everywhere.
+func KindOf(sources int, narrated, redacted bool, ships int) string {
+	switch {
+	case narrated:
+		k := fmt.Sprintf("narrated from %d fact(s)", sources)
+		if ships > 1 {
+			k += fmt.Sprintf(" as %d facts", ships)
+		}
+		return k
+	case redacted:
+		return fmt.Sprintf("redacted span of %d fact(s)", sources)
+	}
+	return fmt.Sprintf("span of %d fact(s)", sources)
+}
+
 // shipForm is how the item ships: FormNarrate for a narration (an older
 // nomination's one distilled fact included), FormRedact for a redacted
 // span, FormRaw for its span as-is.

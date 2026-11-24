@@ -13,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
 // newShareCmd implements `shmem share` — the one gate through which
@@ -466,11 +467,7 @@ func sharedToYou(placements []sharing.Placement) bool {
 // narratedKind labels a narrated nomination. A narration can ship more
 // facts than it was made from, so past one it counts both.
 func narratedKind(sources, ships int) string {
-	kind := fmt.Sprintf("narrated from %d fact(s)", sources)
-	if ships > 1 {
-		kind += fmt.Sprintf(" as %d facts", ships)
-	}
-	return kind
+	return staging.KindOf(sources, true, false, ships)
 }
 
 // renderNominationPreview renders a staged nomination: its metadata and
