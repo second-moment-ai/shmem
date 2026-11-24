@@ -252,7 +252,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// nomination's rule says so; every mint, check, and share below
 		// goes through this pub.
 		pub := pub
-		pub.CollapseTools = cfg.CollapseTools(nom.Rule, nom.Project)
+		pub.CollapseTools, pub.ScrubPaths = cfg.CollapseTools(nom.Rule, nom.Project), true
 		if anyOverlap(nom.SourceIDs, discarded) {
 			continue // the user already said no to this span
 		}
@@ -640,7 +640,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
 		// The merged span ships under the pending item's rule.
 		pub := pub
-		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
+		pub.CollapseTools, pub.ScrubPaths = cfg.CollapseTools(it.Rule, it.Project), true
 		chars := sync.OnceValue(func() int { return spanChars(pub, dbPath, merged) })
 		form := mergedForm(*it, nom.Form, chars)
 		newSibs := unionSiblings(it.Target, it.Siblings, sibs)
@@ -822,20 +822,15 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 
 	why := ""
 	if form == FormRedact {
+		// Redacted from the text as collapsed, paths and all: the share
+		// filters read the stand-ins before the paths are scrubbed.
 		records := make([]string, len(facts))
 		for i, f := range facts {
-			records[i] = pub.ShipContent(f)
+			records[i] = pub.Unscrubbed().ShipContent(f)
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
-		redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars)
+		ship, rerr := redactSpan(pub, l, facts, records, records, nil, hide, hide, nom.Summary, ids)
 		if rerr == nil {
-			redacted, rerr = guardRecords(facts, records, redacted, len(hide) > 0)
-		}
-		if rerr == nil {
-			ship, merr := mintStandIns(pub, facts, records, redacted)
-			if merr != nil {
-				return minted{}, merr
-			}
 			return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
 		}
 		why = "the redaction failed: " + rerr.Error()
@@ -893,6 +888,89 @@ func narrationText(facts []types.Fact) string {
 		lines[i] = f.Content
 	}
 	return strings.Join(lines, "\n")
+}
+
+// redactSpan redacts a span record by record and mints what it ships:
+// each fact the redaction left alone as itself, each one it changed as a
+// stand-in with the redacted text, and each one whose redaction failed
+// even on retry as narrated lines in its place (its speaker, its time),
+// leaving out narrateHide. A fact the narration has nothing to say for
+// ships as [omitted]. One fact going wrong no longer narrates the whole
+// moment; that happens only when RedactRecords fails outright (too
+// little of the span kept, the model declining, a garbled answer).
+//
+// sent is what each fact is given to the redaction as, orig what it
+// ships as when left alone (the same, except for a per-target copy,
+// whose records carry its omission marks); mark, if set, is applied to
+// each redacted record before it's compared or minted.
+func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig []string, mark func(string) string, hide, narrateHide []string, about string, span []string) ([]string, error) {
+	redacted, failed, err := distill.RedactRecords(l, sent, hide, maxRawChars)
+	if err != nil {
+		return nil, err
+	}
+	for i := range failed {
+		if failed[i] != nil {
+			redacted[i] = sent[i] // left as it was, for the guard
+		}
+	}
+	if redacted, err = guardRecords(facts, sent, redacted, len(hide) > 0); err != nil {
+		return nil, err
+	}
+	var bad []types.Fact
+	at := map[int]int{} // bad's index → facts'
+	for i := range failed {
+		if failed[i] != nil {
+			at[len(bad)] = i
+			bad = append(bad, facts[i])
+		}
+	}
+	lines := map[int][]distill.Line{}
+	if len(bad) > 0 {
+		_, ls, derr := distill.DistillLines(l, bad, about, narrateHide)
+		if derr != nil && !errors.Is(derr, distill.ErrNoSteps) {
+			return nil, fmt.Errorf("narrating the facts the redaction couldn't keep: %w", derr)
+		}
+		// Nothing to say for them (all of it to be left out): each ships
+		// as [omitted], below.
+		for _, ln := range ls {
+			i := at[ln.Record]
+			ln.Record = 0
+			lines[i] = append(lines[i], ln)
+		}
+	}
+	var ship, made []string
+	undo := func(err error) ([]string, error) {
+		if len(made) > 0 {
+			_, _ = pub.Delete(made)
+		}
+		return nil, err
+	}
+	for i, f := range facts {
+		text := redacted[i]
+		if mark != nil {
+			text = mark(text)
+		}
+		switch {
+		case failed[i] != nil && len(lines[i]) > 0:
+			ids, err := mintNarration(pub, []types.Fact{f}, "", lines[i], span)
+			if err != nil {
+				return undo(err)
+			}
+			ship, made = append(ship, ids...), append(made, ids...)
+			continue
+		case failed[i] != nil:
+			text = distill.Omitted
+		case strings.Join(strings.Fields(orig[i]), " ") == strings.Join(strings.Fields(text), " "):
+			ship = append(ship, string(f.ID))
+			continue
+		}
+		id, err := pub.MintStandIn(f, text)
+		if err != nil {
+			return undo(err)
+		}
+		ship, made = append(ship, string(id)), append(made, string(id))
+	}
+	return ship, nil
 }
 
 // mintStandIns is what a redacted span ships: each fact whose record

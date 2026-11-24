@@ -346,7 +346,9 @@ func TestScanSiblingRedraftKeepsTheSplit(t *testing.T) {
 	writeRules(t, root, strings.Replace(siblingRules, "target: billing-team", "target: billing-team\n    mode: share", 1))
 
 	flagged := `{"rule": "billing", "leaks": ["personal"], "confidence": 0.3, "reason": "names a person"}`
-	l := newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, hideAcme, flagged, cleanCheck)
+	// The copy needs no redaction; the re-redaction after the flag
+	// fails, so the copy is narrated.
+	l := newPartLLM(`{"billing": [1], "eng": ["2-3"]}`, func(string) string { return "CANNOT REDACT" }, flagged, cleanCheck)
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}

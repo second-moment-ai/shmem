@@ -351,10 +351,15 @@ func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fac
 		return nil, fmt.Errorf("some of the redacted span's records are missing")
 	}
 	records := make([]string, len(shipped))
-	for i, f := range shipView(pub, shipped) {
+	for i, f := range shipView(pub.Unscrubbed(), shipped) { // scrubbed at share time, after the filters
 		records[i] = f.Content
 	}
-	redacted, err := distill.RedactRecords(l, records, hide, maxRawChars)
+	redacted, failed, err := distill.RedactRecords(l, records, hide, maxRawChars)
+	for i := range failed {
+		if err == nil && failed[i] != nil {
+			err = failed[i] // after a flag, every record must verify
+		}
+	}
 	if err == nil {
 		redacted, err = guardRecords(facts, records, redacted, len(hide) > 0)
 	}

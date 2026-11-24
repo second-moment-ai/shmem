@@ -58,10 +58,34 @@ func IsToolCall(f types.Fact) bool {
 
 // ShipContent is f's content as a share by p would ship it, before the
 // share filters run: a tool call collapsed when p.CollapseTools is set,
-// otherwise the content as stored.
+// and paths scrubbed when p.ScrubPaths is (see ScrubPaths); otherwise
+// the content as stored.
 func (p Publisher) ShipContent(f types.Fact) string {
+	return p.scrub(p.collapsed(f))
+}
+
+// collapsed is f's content with its tool output left out when p
+// collapses it: what the share filters read, before paths are scrubbed,
+// so a .shmemignore rule written against a home path still fires.
+func (p Publisher) collapsed(f types.Fact) string {
 	if p.CollapseTools && IsToolCall(f) {
 		return CollapseTool(f.Content)
 	}
 	return f.Content
+}
+
+// scrub is s with its paths scrubbed when p scrubs them.
+func (p Publisher) scrub(s string) string {
+	if p.ScrubPaths {
+		return ScrubPaths(s)
+	}
+	return s
+}
+
+// Unscrubbed is p without the path scrub: what a nominated span is
+// redacted or narrated from, so the facts it mints keep their paths
+// until they are shared, where the share filters read them first.
+func (p Publisher) Unscrubbed() Publisher {
+	p.ScrubPaths = false
+	return p
 }

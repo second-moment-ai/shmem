@@ -85,6 +85,10 @@ type Publisher struct {
 	// filter's redaction uses. Set for a nominated span whose rule
 	// doesn't keep tool output; a fact shared by id ships as written.
 	CollapseTools bool
+	// ScrubPaths ships home directories as ~ and agent scratch and temp
+	// directories as <tmp> (see ScrubPaths), through the same stand-in.
+	// Set for every nominated span; a fact shared by id ships as written.
+	ScrubPaths bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has
@@ -850,13 +854,13 @@ func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []typ
 		if err != nil {
 			return nil, nil, fmt.Errorf("share filters unavailable (%v)", err)
 		}
-		filtered, ferr := matcher.Apply(p.ShipContent(f))
+		filtered, ferr := matcher.Apply(p.collapsed(f))
 		if ferr != nil {
 			dropped = append(dropped, string(f.ID))
 			continue
 		}
 		g := f
-		g.Content = filtered
+		g.Content = p.scrub(filtered)
 		shipped = append(shipped, g)
 	}
 	return shipped, dropped, nil
@@ -877,11 +881,13 @@ func (p Publisher) evalShareFilters(srcFacts []types.Fact, projectName string) (
 		}
 		// Collapse first: the filters judge what would actually ship, so
 		// a drop rule that only matches left-out output doesn't block.
-		filtered, ferr := matcher.Apply(p.ShipContent(f))
+		// Paths are scrubbed after, so a rule written against a home
+		// path still fires.
+		filtered, ferr := matcher.Apply(p.collapsed(f))
 		if ferr != nil {
 			return nil, fmt.Errorf("share blocked by a drop rule (%v) on %s — nothing was shared", ferr, f.ID)
 		}
-		out[i] = filtered
+		out[i] = p.scrub(filtered)
 	}
 	return out, nil
 }

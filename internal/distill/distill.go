@@ -61,6 +61,10 @@ const titlePlaceholder = "<specific title, under 10 words>"
 // FocusInstruction is appended when the user gives an --about topic.
 const focusInstruction = "\nFocus only on material related to: %s\n"
 
+// ErrNoSteps is a draft with nothing in it: the model wrote no steps,
+// as when everything in the facts is to be left out.
+var ErrNoSteps = errors.New("distill: the draft has no steps")
+
 // Line is one step of a narrated record: the index (into the facts it
 // was drafted from) of the record it reports, who took the step, and
 // its text, label included ("User asked …").
@@ -148,7 +152,7 @@ func DistillLines(l llm.LLM, facts []types.Fact, about string, omissions []strin
 		lines = append(lines, Line{Record: rec, Speaker: speaker, Text: text})
 	}
 	if len(lines) == 0 {
-		return "", nil, fmt.Errorf("distill: the draft has no steps")
+		return "", nil, ErrNoSteps
 	}
 	return title, lines, nil
 }

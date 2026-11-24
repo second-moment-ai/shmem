@@ -33,6 +33,11 @@ const (
 	minKeptChars    = 2000
 )
 
+// CopyMark is where a per-target copy left out another target's part
+// before redaction (it becomes Omitted after). Text after it starts a
+// sentence, as text after Omitted does.
+const CopyMark = "⟦omitted⟧"
+
 // Omitted is the placeholder for one or more whole sentences or
 // paragraphs left out: one that holds what the rules keep back, an
 // offer to do more, a tool-output dump.
@@ -91,9 +96,81 @@ var recordMarkerRe = regexp.MustCompile(`(?m)^<<record (\d+)>>[ \t]*$`)
 // RedactRecords is Redact for a span of records (a person's messages,
 // an agent's replies, tool calls), redacted together in one call so the
 // model sees their context, and returned one by one so each can ship as
-// its own record. A record with nothing left is Omitted. The limits
-// apply to the span as a whole.
-func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]string, error) {
+// its own record. A record with nothing left is Omitted.
+//
+// Each record is verified on its own, so one the model got wrong
+// doesn't throw away the others: the records that fail are asked for
+// once more, told what was wrong with each, and any that fail again are
+// returned with their error in failed (and "" in redacted) for the
+// caller to handle on their own. The floor (enough of the span kept)
+// and the raw cap apply to the span as a whole, counting a failed
+// record as kept by nothing; either one failing, the model declining,
+// or a garbled answer, fails the whole call.
+func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) (redacted []string, failed []error, err error) {
+	redacted = make([]string, len(records))
+	failed = make([]error, len(records))
+	todo := make([]int, len(records))
+	for i := range records {
+		todo[i] = i
+	}
+	retry := ""
+	for attempt := 0; attempt < 2 && len(todo) > 0; attempt++ {
+		sub := make([]string, len(todo))
+		for k, i := range todo {
+			sub[k] = records[i]
+		}
+		limit := maxChars
+		if attempt > 0 {
+			limit = 0 // the cap is the span's; a retry asks for a few records
+		}
+		got, aerr := askRecords(l, sub, hide, limit, retry)
+		if aerr != nil {
+			if attempt == 0 {
+				return nil, nil, aerr
+			}
+			break // the records that failed before keep their errors
+		}
+		var next []int
+		var notes []string
+		for k, i := range todo {
+			if verr := verifyRecord(records[i], got[k]); verr != nil {
+				failed[i] = verr
+				next = append(next, i)
+				notes = append(notes, fmt.Sprintf("record %d: %v", len(next), verr))
+				continue
+			}
+			redacted[i], failed[i] = got[k], nil
+		}
+		todo = next
+		retry = "- Your previous answer for these records could not be used, for the reasons below. Copy each exactly as written except the parts you replace with placeholders; change nothing else.\n"
+		for _, n := range notes {
+			retry += "  - " + n + "\n"
+		}
+	}
+
+	var span partStats
+	out := 0
+	for i, r := range records {
+		if failed[i] != nil {
+			span.total += len(normalize(r).s) // kept by nothing
+			continue
+		}
+		st, _ := verifyRecordParts(r, redacted[i])
+		span.add(st)
+		out += len(redacted[i])
+	}
+	if err := span.limits(); err != nil {
+		return nil, nil, err
+	}
+	if maxChars > 0 && out > maxChars {
+		return nil, nil, fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, out, maxChars)
+	}
+	return redacted, failed, nil
+}
+
+// askRecords asks for a redaction of records, marked, and splits the
+// answer back into them, unverified.
+func askRecords(l llm.LLM, records []string, hide []string, maxChars int, retry string) ([]string, error) {
 	var b strings.Builder
 	for i, r := range records {
 		if i > 0 {
@@ -107,7 +184,7 @@ func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]
 	if maxChars > 0 && b.Len() > maxChars {
 		extra += "- To fit, shorten a long message or report by leaving out sentences inside it, keeping its conclusion, rather than dropping it whole.\n"
 	}
-	out, err := redact(l, b.String(), hide, maxChars, extra)
+	out, err := ask(l, b.String(), hide, maxChars, extra+retry, retry != "")
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +209,43 @@ func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]
 	return got, nil
 }
 
+// verifyRecord checks one record of a redacted span: left as it was,
+// or changed only by placeholders (verifyParts, without the floor,
+// which applies to the span).
+func verifyRecord(original, redacted string) error {
+	_, err := verifyRecordParts(original, redacted)
+	return err
+}
+
+// verifyRecordParts is verifyParts for one record, counting a record
+// left as it was as wholly kept.
+func verifyRecordParts(original, redacted string) (partStats, error) {
+	o := normalize(original)
+	if o.s == strings.Join(strings.Fields(redacted), " ") {
+		return partStats{kept: len(o.s), total: len(o.s)}, nil
+	}
+	return verifyParts(original, redacted)
+}
+
 func redact(l llm.LLM, text string, hide []string, maxChars int, extraRule string) (string, error) {
+	out, err := ask(l, text, hide, maxChars, extraRule, false)
+	if err != nil {
+		return "", err
+	}
+	if err := verifyRedaction(text, out); err != nil {
+		return "", err
+	}
+	if maxChars > 0 && len(text) > maxChars && len(out) > maxChars {
+		return "", fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, len(out), maxChars)
+	}
+	return out, nil
+}
+
+// ask asks the model for a redaction of text and returns its answer,
+// unverified: the prompt, the fence stripped, and a refusal turned into
+// ErrCannotRedact. A retry is asked even with nothing named to hide: the
+// first attempt was a trim, and the cap is the span's, not the retry's.
+func ask(l llm.LLM, text string, hide []string, maxChars int, extraRule string, retry bool) (string, error) {
 	trim := maxChars > 0 && len(text) > maxChars
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%w: nothing to redact", ErrCannotRedact)
@@ -140,7 +253,7 @@ func redact(l llm.LLM, text string, hide []string, maxChars int, extraRule strin
 	if len(text) > maxRedactChars {
 		return "", fmt.Errorf("%w: text too long to redact (%d chars)", ErrCannotRedact, len(text))
 	}
-	if len(hide) == 0 && !trim {
+	if len(hide) == 0 && !trim && !retry {
 		return "", fmt.Errorf("%w: nothing named to hide", ErrCannotRedact)
 	}
 	if !l.CanGenerate() {
@@ -166,12 +279,6 @@ func redact(l llm.LLM, text string, hide []string, maxChars int, extraRule strin
 	out = stripFence(strings.TrimSpace(out), text)
 	if strings.Contains(out, "CANNOT REDACT") {
 		return "", fmt.Errorf("%w: the model declined", ErrCannotRedact)
-	}
-	if err := verifyRedaction(text, out); err != nil {
-		return "", err
-	}
-	if trim && len(out) > maxChars {
-		return "", fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, len(out), maxChars)
 	}
 	return out, nil
 }
@@ -250,7 +357,13 @@ func (n normalized) sentenceEnd(j int) bool {
 // punctuation, optionally followed by closing quotes or brackets, as in
 // `done.)` or `ready?"`.
 func closesSentence(s string) bool {
-	s = strings.TrimRight(s, ")]}\"'”’")
+	// A run left out ends one: text after a mark starts afresh.
+	if strings.HasSuffix(s, Omitted) || strings.HasSuffix(s, CopyMark) {
+		return true
+	}
+	// Closing quotes and brackets, and markdown emphasis or code marks,
+	// may follow the punctuation: `done.)`, `ready?"`, `split-brain.**`.
+	s = strings.TrimRight(s, ")]}\"'”’*_`~")
 	return s != "" && strings.ContainsRune(".!?:", rune(s[len(s)-1]))
 }
 
@@ -268,11 +381,60 @@ func closesSentence(s string) bool {
 // At least one placeholder is required, and the pieces kept must reach
 // the minKept floor.
 func verifyRedaction(original, redacted string) error {
+	st, err := verifyParts(original, redacted)
+	if err != nil {
+		return err
+	}
+	return st.limits()
+}
+
+// partStats is what a verified redaction hid: kept and total count the
+// original's characters (whitespace runs as one), wordHidden those
+// behind word placeholders, words how many there were.
+type partStats struct{ kept, total, wordHidden, words int }
+
+func (a *partStats) add(b partStats) {
+	a.kept, a.total, a.wordHidden, a.words = a.kept+b.kept, a.total+b.total, a.wordHidden+b.wordHidden, a.words+b.words
+}
+
+// limits holds a redaction, or a span's redacted records together, to
+// the bounds measured over the whole text: the word placeholders' average
+// and share of it, and the floor on what's kept. (Measured per record, a
+// short message naming two people and a company would fail the share.)
+func (st partStats) limits() error {
+	if st.wordHidden > maxWordHiddenAvg*st.words ||
+		(st.wordHidden > maxWordHiddenAvg && float64(st.wordHidden) > maxWordHiddenFraction*float64(st.total)) {
+		return fmt.Errorf("%w: the word placeholders hide too much of the text (%d of %d chars)", ErrCannotRedact, st.wordHidden, st.total)
+	}
+	return keptEnough(st.kept, st.total)
+}
+
+// keptEnough is the floor a redaction must reach: at least
+// minKeptFraction of the original's characters, or minKeptChars.
+func keptEnough(kept, total int) error {
+	if float64(kept) < minKeptFraction*float64(total) && kept < minKeptChars {
+		return fmt.Errorf("%w: too little of the text is kept (%d of %d chars)", ErrCannotRedact, kept, total)
+	}
+	return nil
+}
+
+// adjacentOmittedRe matches a run of Omitted marks with nothing but
+// space between them: one mark for several left-out parts.
+var adjacentOmittedRe = regexp.MustCompile(`\[omitted\](\s*\[omitted\])+`)
+
+// verifyParts is verifyRedaction without the bounds measured over the
+// whole text (see partStats.limits): it checks that redacted is original
+// with parts replaced by placeholders and nothing else changed, each
+// placeholder within its own bounds, and returns what was hidden.
+func verifyParts(original, redacted string) (partStats, error) {
 	o := normalize(original)
 	r := strings.Join(strings.Fields(redacted), " ")
+	// Marks side by side stand for one run of left-out text, as where a
+	// copy's own mark and the sentence after it were both left out.
+	r = adjacentOmittedRe.ReplaceAllString(r, Omitted)
 	locs := placeholderRe.FindAllStringIndex(r, -1)
 	if len(locs) == 0 {
-		return fmt.Errorf("%w: no placeholder in the answer", ErrCannotRedact)
+		return partStats{total: len(o.s)}, fmt.Errorf("%w: no placeholder in the answer", ErrCannotRedact)
 	}
 	pieces := make([]string, 0, len(locs)+1)
 	omitted := make([]bool, len(locs))
@@ -288,11 +450,11 @@ func verifyRedaction(original, redacted string) error {
 		return fmt.Errorf("%w: the answer changes more than the parts it replaces%s", ErrCannotRedact, unmatched(o.s, pieces))
 	}
 	if !strings.HasPrefix(o.s, pieces[0]) {
-		return changed()
+		return partStats{total: len(o.s)}, changed()
 	}
 	hidden, ok := alignPieces(o, pieces, omitted)
 	if !ok {
-		return changed()
+		return partStats{total: len(o.s)}, changed()
 	}
 
 	kept := len(o.s)
@@ -304,14 +466,7 @@ func verifyRedaction(original, redacted string) error {
 			wordHidden += h
 		}
 	}
-	if wordHidden > maxWordHiddenAvg*words ||
-		(wordHidden > maxWordHiddenAvg && float64(wordHidden) > maxWordHiddenFraction*float64(len(o.s))) {
-		return fmt.Errorf("%w: the word placeholders hide too much of the text (%d of %d chars)", ErrCannotRedact, wordHidden, len(o.s))
-	}
-	if float64(kept) < minKeptFraction*float64(len(o.s)) && kept < minKeptChars {
-		return fmt.Errorf("%w: too little of the text is kept (%d of %d chars)", ErrCannotRedact, kept, len(o.s))
-	}
-	return nil
+	return partStats{kept: kept, total: len(o.s), wordHidden: wordHidden, words: words}, nil
 }
 
 // unmatched says where a redaction that didn't verify departs from the

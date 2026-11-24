@@ -236,6 +236,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				// A nominated span ships its tool calls as its rule
 				// says; fact ids shared directly ship as written.
 				p.CollapseTools = staging.NominationCollapsesTools(p.Root, input.NominationID)
+				p.ScrubPaths = true
 			}
 			if len(ids) == 0 {
 				return nil, nil, fmt.Errorf("nothing to share: pass nomination_id or fact_ids")
