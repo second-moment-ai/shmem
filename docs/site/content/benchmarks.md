@@ -172,7 +172,7 @@ The leaderboard above uses the oracle corpus, which hands every model only the s
 
 ![Long haystack: accuracy vs average latency](../img/lme_s_efficient_frontier.png)
 
-500 questions per model, run 2026-11-19. Retrieval sends a budget of facts per question type, from 15 for single-session-user questions to 110 for multi-session ones, ranked by fusing keyword and POTION embedding ranks. The answer prompt and the Claude Sonnet 5 judge are the same as above. Claude Opus 5 was re-run as a control against the previous best on this corpus, a 2026-10 run under an earlier prompt and retrieval setup: it scored 94.8% against 94.2% then, a difference within noise.
+500 questions per model, run 2026-11-19. Retrieval sends a budget of facts per question type, from 15 for single-session-user questions to 110 for multi-session ones, ranked by fusing keyword and POTION embedding ranks. The answer prompt and the Claude Sonnet 5 judge are the same as above. The question type is the benchmark's own label for each question: it picks the budget and, as in the leaderboard above, the answer prompt and the judge's rubric. In the product shmem's question classifier assigns the type, with a coarser default budget table (25 facts for knowledge-update, 85 for temporal, 120 otherwise), so these scores assume the type is known. Claude Opus 5 was re-run as a control against the previous best on this corpus, a 2026-10 run under an earlier prompt and retrieval setup: it scored 94.8% against 94.2% then, a difference within noise.
 
 | Model | Accuracy | Avg latency | Input $/Mt |
 |-------|----------|-------------|------------|
