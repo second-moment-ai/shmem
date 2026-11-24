@@ -13,7 +13,6 @@ shmem is an external memory system for LLMs with multi-index retrieval. It provi
 
 ## When to Use
 
-- **Start of session** — Ask what was last worked on: `ask_memory "What was the last thing we worked on?"`
 - **User references past work** — Look up prior decisions: `ask_memory "What approach did we try for the split logic?"`
 - **Before architectural decisions** — Check for prior context: `ask_memory "What trade-offs did we consider for the index design?"`
 - **When debugging** — Search for related issues: `ask_memory "Have we seen this error before?"`
