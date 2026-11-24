@@ -650,4 +650,12 @@ func TestScopingFlags_SignedOutKeepsTheLastAccount(t *testing.T) {
 		t.Errorf("signed out: own memory in = %v (want true), teammate's in = %v (want false)",
 			s.inProject(mine, "myapp"), s.inProject(theirs, "myapp"))
 	}
+	// Memory saved on the account's other machine and pulled here
+	// before the logout is still the reader's own.
+	other := mkScopingFact("saved on the desktop", "", "alice@example.com")
+	other.CallerUser = "alice@desktop"
+	other.Metadata = map[string]string{store.ViaKey: store.ViaPull}
+	if !s.inProject(other, "myapp") {
+		t.Error("signed out: memory pulled from the account's other machine dropped out")
+	}
 }
