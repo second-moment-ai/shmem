@@ -245,7 +245,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 	discarded := discardedSpans(ib)
 	noms = oneMomentPerRequest(noms, facts, discarded)
-	noms = startAtAsk(noms, facts, claimedFacts(ib, sharedSources), requestAllowed(l, cfg))
+	noms = startAtAsk(noms, facts, claimedFacts(ib, sharedSources), requestAllowed(pub, l, cfg))
 
 	settled := settledItems(ib)
 	siblings := newSiblingGroups(cfg, noms)

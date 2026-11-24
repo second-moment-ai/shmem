@@ -45,7 +45,7 @@ const checkPromptTemplate = `You audit a draft memory before it is shared. %s ai
 RULES (each sends a memory to one target):
 %s
 NEVER (the draft text must not contain any of this):
-%s
+%s%s
 %s
 Judge independently; do not assume the draft's routing is right.
 1. "rule": the title of the rule the %s best belong under, or "none" if they should not be shared at all.
@@ -61,22 +61,23 @@ const checkPrompt = "You audit a draft memory before it is shared."
 
 // CheckDraft asks the model whether title/body, written from facts,
 // may go to target. A failed or unparseable check comes back unjudged.
-func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule, target string, rules, never []Rule) Signals {
+func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule string, to Audience, rules, never []Rule) Signals {
 	material := "RAW FACTS:\n" + distill.FormatFactsForDistill(facts) + "DRAFT:\n# " + title + "\n\n" + body + "\n"
 	return check(l, "The draft was written from the raw facts below and", material, "RAW FACTS",
-		" Judge the draft, not the raw facts.", rule, target, rules, never)
+		" Judge the draft, not the raw facts.", rule, to, rules, never)
 }
 
 // CheckRaw is CheckDraft for a span shared verbatim: the draft IS the
 // facts, so they are sent once, as the draft.
 // The draft is read whole: a fact is clipped only past what a raw share
 // can hold (maxRawChars), so the check reads everything that ships.
-func CheckRaw(l llm.LLM, facts []types.Fact, rule, target string, rules, never []Rule) Signals {
+func CheckRaw(l llm.LLM, facts []types.Fact, rule string, to Audience, rules, never []Rule) Signals {
 	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsWithin(facts, func(types.Fact) int { return maxRawChars })
-	return check(l, "The draft below IS the raw facts, shared verbatim, and is", material, "DRAFT", "", rule, target, rules, never)
+	return check(l, "The draft below IS the raw facts, shared verbatim, and is", material, "DRAFT", "", rule, to, rules, never)
 }
 
-func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, rules, never []Rule) Signals {
+func check(l llm.LLM, intro, material, subject, leakNote, rule string, to Audience, rules, never []Rule) Signals {
+	target := to.Target
 	var rb, nb strings.Builder
 	for _, r := range rules {
 		fmt.Fprintf(&rb, "- %s: %s (target: %s)\n", r.Title, strings.TrimSpace(r.Criteria), r.Target)
@@ -87,7 +88,7 @@ func check(l llm.LLM, intro, material, subject, leakNote, rule, target string, r
 	if nb.Len() == 0 {
 		nb.WriteString("(none)\n")
 	}
-	prompt := fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(),
+	prompt := fmt.Sprintf(checkPromptTemplate, intro, target, rule, rb.String(), nb.String(), to.readersLine(),
 		material, subject, leakNote, target)
 	// An unreadable answer is asked for once more; a second miss comes
 	// back unjudged, which holds the nomination for review. The hold
@@ -217,6 +218,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	// objection) is checked like a never-rule: a tool call's line put
 	// back after a redaction may hold it.
 	never := append(expandedNever(cfg, target), hideRules(it.Hide)...)
+	to := audienceFor(pub, target)
 
 	// A narration is a drafter's words, read as a draft against the raw
 	// facts, and must say something. A redacted span is the author's own
@@ -239,15 +241,15 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 			sort.SliceStable(drafted, func(i, j int) bool { return drafted[i].Timestamp.Before(drafted[j].Timestamp) })
 			body = narrationText(drafted)
 		}
-		sig = CheckDraft(l, facts, title, body, it.Rule, target, rules, never)
+		sig = CheckDraft(l, facts, title, body, it.Rule, to, rules, never)
 	case len(it.ShipIDs) > 0:
 		shipped, err := loadFacts(dbPath, it.ShipIDs)
 		if err != nil || len(shipped) == 0 {
 			return it, nil, "auto-share held: could not load the redacted span to check"
 		}
-		sig = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
+		sig = CheckRaw(l, shipView(pub, shipped), it.Rule, to, rules, never)
 	default:
-		sig = CheckRaw(l, shipView(pub, facts), it.Rule, target, rules, never)
+		sig = CheckRaw(l, shipView(pub, facts), it.Rule, to, rules, never)
 	}
 	if sig.Clean() && !(written && emptyDraft(title, body)) {
 		return it, nil, ""
@@ -283,7 +285,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 			again.ShipIDs, again.Form, again.Hide = ship, FormRedact, unionIDs(it.Hide, flag)
 			second := Signals{Reason: "could not load the redacted span to check"}
 			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
-				second = CheckRaw(l, shipView(pub, shipped), it.Rule, target, rules, never)
+				second = CheckRaw(l, shipView(pub, shipped), it.Rule, to, rules, never)
 			}
 			rejected = without(standIns(it), ship)
 			switch {
@@ -307,7 +309,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		texts[i] = ln.Text
 	}
 	nb := strings.Join(texts, "\n")
-	second := CheckDraft(l, facts, nt, nb, it.Rule, target, rules, never)
+	second := CheckDraft(l, facts, nt, nb, it.Rule, to, rules, never)
 
 	ship, err := mintNarration(pub, facts, nt, lines, it.SourceIDs)
 	if err != nil {
