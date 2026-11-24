@@ -16,8 +16,10 @@ builds:
     # SQLite is the C library, so every target needs cgo and a C compiler.
     # release.yml builds the darwin targets on macOS with the runner's clang,
     # and zig (scripts/install-zig.sh, path in $ZIG) cross-compiles the rest
-    # from Linux. zig's musl targets link statically, so the Linux binaries
-    # carry no glibc dependency.
+    # from Linux. The Linux binaries link statically against zig's musl, so
+    # they carry no glibc dependency. That needs external linking forced
+    # (see ldflags): on a Linux host Go would otherwise link internally and
+    # produce a dynamically linked binary.
     env:
       - CGO_ENABLED=1
     flags:
@@ -44,6 +46,7 @@ builds:
       - arm64
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}}
+      - '{{ if eq .Os "linux" }}-linkmode external -extldflags -static{{ end }}'
 
   - id: shmem-mcp
     main: ./cmd/shmem-mcp
@@ -62,6 +65,7 @@ builds:
       - arm64
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X github.com/second-moment-ai/shmem/internal/telemetry.Version={{.Version}}
+      - '{{ if eq .Os "linux" }}-linkmode external -extldflags -static{{ end }}'
 
 archives:
   - id: default

@@ -133,8 +133,9 @@ jobs:
       # The tarball is checked against install-zig.sh's pinned sha256 on
       # every use, so a cached copy can't change what is installed.
       - name: Restore the zig download
+        id: zig-cache
         if: matrix.goos != 'darwin'
-        uses: actions/cache@v6.1.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: ~/.cache/zig-tarball
           key: zig-tarball-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-zig.sh') }}
@@ -146,6 +147,13 @@ jobs:
           GOOS: ''
           GOARCH: ''
         run: echo "ZIG=$(bash scripts/install-zig.sh "$RUNNER_TEMP/zig")/zig" >> "$GITHUB_ENV"
+
+      - name: Save the zig download
+        if: github.event_name == 'push' && matrix.goos != 'darwin' && steps.zig-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cache/zig-tarball
+          key: ${{ steps.zig-cache.outputs.cache-primary-key }}
 
       - name: Generate docs
         env:
