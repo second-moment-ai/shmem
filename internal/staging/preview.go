@@ -20,6 +20,7 @@ type Preview struct {
 	Target      string       `json:"target"` // pre-aimed target, "" = default at share time
 	Status      string       `json:"status"` // staged / shared / discarded / auto_shared
 	Distilled   bool         `json:"distilled"`
+	NarratedWhy string       `json:"narrated_why,omitempty"` // why a narrated nomination is narrated
 	SourceCount int          `json:"source_count"`
 	Facts       []types.Fact `json:"facts"`             // what would ship, post-redaction
 	Dropped     []string     `json:"dropped,omitempty"` // fact ids a drop rule would block from shipping
@@ -79,6 +80,7 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 		Target:      it.Target,
 		Status:      it.Status,
 		Distilled:   it.Narrated(),
+		NarratedWhy: narratedWhy(it, it.NarratedWhy),
 		SourceCount: len(it.SourceIDs),
 		Facts:       facts,
 		Dropped:     dropped,

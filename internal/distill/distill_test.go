@@ -349,3 +349,12 @@ func TestDistillLines(t *testing.T) {
 		t.Errorf("Distill body = %q, %v", body, err)
 	}
 }
+
+// A redaction that rewords text says where, for the reason recorded
+// with the narration it falls back to.
+func TestRedactSaysWhereItChanged(t *testing.T) {
+	_, err := Redact(newFake("[client] agreed to pay [amount] for the trial."), "Acme Corp agreed to pay $40,000 for the pilot.", []string{"client names"}, 0)
+	if !errors.Is(err, ErrCannotRedact) || !strings.Contains(err.Error(), `"agreed to pay"`) && !strings.Contains(err.Error(), `"for the trial."`) {
+		t.Errorf("err = %v, want it to quote the reworded piece", err)
+	}
+}

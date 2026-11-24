@@ -366,8 +366,14 @@ func TestScanFlaggedRedactionFallsBackToNarration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(res.AutoShared) == 1 && res.AutoShared[0].Narrated != narratedByCheck {
+			if len(res.AutoShared) == 1 && !strings.HasPrefix(res.AutoShared[0].Narrated, narratedByCheck+": clients") {
 				t.Errorf("narrated because %q, want %q", res.AutoShared[0].Narrated, narratedByCheck)
+			}
+			ib0, _ := Open(root)
+			shared, _ := ib0.List(StatusAutoShared)
+			ib0.Close()
+			if len(shared) != 1 || !strings.HasPrefix(shared[0].NarratedWhy, narratedByCheck+": clients") {
+				t.Errorf("stored narrated_why %+v, want %q with the check's objection", shared, narratedByCheck)
 			}
 			if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Narrated account" {
 				t.Fatalf("want the narrated redraft shared: %+v", res)
@@ -670,6 +676,12 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	if len(res.Nominations) != 1 || res.Nominations[0].Narrated != narratedByEvaluator {
 		t.Errorf("narrated because %+v, want %q", res.Nominations, narratedByEvaluator)
 	}
+	ib0, _ := Open(root)
+	stored, _ := ib0.List(StatusStaged)
+	ib0.Close()
+	if len(stored) != 1 || stored[0].NarratedWhy != narratedByEvaluator {
+		t.Errorf("stored narrated_why %+v, want %q", stored, narratedByEvaluator)
+	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
@@ -914,5 +926,25 @@ func TestScanFlaggedRawSpanIsRedacted(t *testing.T) {
 	got := res.AutoShared[0].FactIDs
 	if len(got) != 2 || got[1] != string(ids[1]) || standInsIn(t, dbPath)[got[0]] != "Closed the pilot with [client] today." {
 		t.Errorf("shared %v, want a stand-in for the first fact and the second as itself", got)
+	}
+}
+
+// A moment the evaluator chose to narrate keeps that reason when the
+// share check has it redrafted.
+func TestScanRedraftKeepsTheEvaluatorsReason(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    mode: share\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
+	flagged := `{"rule": "wins", "leaks": ["clients"], "confidence": 0.3, "reason": "names the client"}`
+	nom := `[{"title": "Pilot closed", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "narrate"}]`
+	l := newFormLLM(nom, hideAcme, flagged, cleanCheck)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	shared, _ := ib.List(StatusAutoShared)
+	ib.Close()
+	if len(shared) != 1 || shared[0].NarratedWhy != narratedByEvaluator {
+		t.Fatalf("stored narrated_why %+v, want the evaluator's reason kept", shared)
 	}
 }

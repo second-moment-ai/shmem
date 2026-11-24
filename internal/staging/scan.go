@@ -403,6 +403,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			// different.
 			it.Title = m.Title
 		}
+		it.NarratedWhy = narratedWhy(it, why)
 		added, aerr := ib.Add(it)
 		if aerr != nil || !added {
 			continue
@@ -417,7 +418,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			it, held, redrafted = recheck(ib, pub, l, dbPath, cfg, it, nom, checkTarget)
 			pending[len(pending)-1] = it
 			if redrafted {
-				why = narratedByCheck
+				why = narratedWhy(it, it.NarratedWhy)
 			}
 			return held
 		}
@@ -464,6 +465,20 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 	advance()
 	return res, nil
+}
+
+// mergedWhy is why a merge narrates it over the union, when the
+// redaction didn't fail (that reason comes from mintShareable): the
+// reason it was already narrated for, else the new nomination's
+// evaluator choice, else fallback.
+func mergedWhy(it Item, nomForm, fallback string) string {
+	switch {
+	case it.Narrated() && it.NarratedWhy != "":
+		return it.NarratedWhy
+	case nomForm == FormNarrate:
+		return narratedByEvaluator
+	}
+	return fallback
 }
 
 // narratedWhy is why for a narrated item, "" for any other.
@@ -668,20 +683,27 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			}
 			var m minted
 			copied := false
+			fallback := narratedCopyTooThin
 			if form != FormNarrate && c.kept >= minCopyChars {
 				cc := c.unshared(shared)
-				if cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, cc); cerr == nil {
+				cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, cc)
+				if cerr == nil {
 					m, copied = cm, true
 					next.SourceIDs = cc.ids()
+				} else {
+					fallback = "this target's share of the moment couldn't be redacted: " + cerr.Error()
 				}
 			}
+			why := ""
 			if !copied {
 				var derr error
 				if m, derr = mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, FormNarrate); derr != nil {
 					return nil, derr
 				}
+				why = mergedWhy(*it, nom.Form, fallback)
 			}
 			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
+			next.NarratedWhy = why
 		case form == FormRaw:
 			next.SourceIDs = unshared(merged, shared)
 		default:
@@ -695,6 +717,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 				return nil, derr
 			}
 			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
+			next.NarratedWhy = cmp.Or(m.Why, mergedWhy(*it, nom.Form, ""))
+		}
+		if form == FormRaw && !split {
+			next.NarratedWhy = ""
 		}
 
 		if err := ib.UpdateSpanDistilled(next); err != nil {

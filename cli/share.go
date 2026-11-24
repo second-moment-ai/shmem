@@ -491,6 +491,9 @@ func renderNominationPreview(b *strings.Builder, v showView) {
 	}
 	fmt.Fprintf(b, "%q (%s)\n", v.Title, v.ID)
 	fmt.Fprintf(b, "  %s · %s · rule: %s → %s\n", disposition, kind, v.Rule, target)
+	if v.NarratedWhy != "" {
+		fmt.Fprintf(b, "  narrated because %s\n", v.NarratedWhy)
+	}
 	if v.Staged {
 		fmt.Fprintf(b, "  share: shmem share %s   ·   discard: shmem share discard %s\n", v.ID, v.ID)
 	}
