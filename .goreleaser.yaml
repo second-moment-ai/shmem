@@ -3,7 +3,8 @@ version: 2
 project_name: shmem
 
 # No `go test` here: release.yml publishes only a commit whose CI on main
-# passed, and each per-OS --split build would otherwise rerun the suite.
+# passed (ci.yml runs the suite on Linux and macOS), and each per-OS --split
+# build would otherwise rerun it.
 before:
   hooks:
     - go mod tidy

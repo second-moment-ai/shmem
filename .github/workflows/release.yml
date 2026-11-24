@@ -41,10 +41,12 @@ jobs:
   # The tag ships a commit that main's CI has already tested: every push to
   # main runs the full suite (ci.yml) on the merged result, which is exactly
   # what the tag points at. So instead of re-running it here, require that run
-  # to have passed, waiting for it if it's still going. Tag only commits on
-  # main.
+  # to have passed, waiting for it if it's still going. GitHub runs CI only
+  # for the head commit of each push, so tag a commit that was one (with
+  # squash merges, any merge commit on main). The npm-only dispatch is held
+  # to the same gate for the commit it runs on; only a dry run skips it.
   ci-passed:
-    if: github.event_name != 'workflow_dispatch'
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -60,19 +62,27 @@ jobs:
           status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$SHA" --jq .status)
           case "$status" in
             identical|behind) ;;
-            *) echo "::error::$GITHUB_REF_NAME ($SHA) is not on main (compare: $status); tag a commit on main"; exit 1 ;;
+            *) echo "::error::$GITHUB_REF_NAME ($SHA) is not on main (compare: $status); release a commit on main"; exit 1 ;;
           esac
           # Up to 30 minutes for a run that's queued or in progress.
           for _ in $(seq 1 90); do
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main&per_page=1" \
-                    --jq '.workflow_runs[0] // empty | "\(.status) \(.conclusion) \(.html_url)"')
+                    --jq '.workflow_runs[0] // empty | "\(.id) \(.status) \(.html_url)"')
             if [ -z "$run" ]; then
-              echo "::error::no CI run on main for $SHA; was it pushed to main?"; exit 1
+              echo "::error::no CI run on main for $SHA. CI runs only for the head commit of each push to main; release one of those."; exit 1
             fi
-            read -r state conclusion url <<<"$run"
+            read -r id state url <<<"$run"
             if [ "$state" = completed ]; then
-              if [ "$conclusion" = success ]; then echo "CI passed: $url"; exit 0; fi
-              echo "::error::CI on main for $SHA concluded $conclusion: $url"; exit 1
+              # Every job must have passed or been skipped, except the
+              # workflow lint: a new zizmor finding about the workflows
+              # themselves shouldn't block shipping the code.
+              failed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest" \
+                         --jq '.jobs[] | select(.name != "workflows" and .name != "notify-failure")
+                               | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name): \(.conclusion)"')
+              if [ -z "$failed" ]; then echo "CI passed: $url"; exit 0; fi
+              echo "::error::CI on main for $SHA did not pass: $url"
+              echo "$failed"
+              exit 1
             fi
             echo "CI is $state: $url"
             sleep 20
@@ -183,10 +193,10 @@ jobs:
   # Merge the per-OS builds and publish. Linux: nothing here compiles.
   publish:
     needs: [ci-passed, e2e, build]
-    # A dispatch skips ci-passed; the npm-only one skips build too.
+    # A dry run skips ci-passed; the npm-only dispatch skips build.
     if: >-
       ${{ !cancelled() && needs.e2e.result == 'success' && (
-          (github.event_name == 'workflow_dispatch' && !inputs.dry_run) ||
+          (github.event_name == 'workflow_dispatch' && !inputs.dry_run && needs.ci-passed.result == 'success') ||
           (needs.build.result == 'success' &&
            (needs.ci-passed.result == 'success' || inputs.dry_run))) }}
     runs-on: ubuntu-latest
@@ -203,6 +213,17 @@ jobs:
       contents: write
       id-token: write
     steps:
+      # The npm step below is continue-on-error, so a dispatch with nothing
+      # to do must fail here, not finish green.
+      - name: Check the dispatch inputs
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        env:
+          NPM_VERSION: ${{ inputs.npm_version }}
+        run: |
+          if [ -z "$NPM_VERSION" ]; then
+            echo "::error::dispatch with npm_version (npm-only publish) or dry_run"; exit 1
+          fi
+
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false

@@ -85,4 +85,5 @@ A maintainer cuts a release by pushing an annotated `vX.Y.Z` tag on `main`.
 `release.yml` checks that CI passed on `main` for the tagged commit (waiting
 for it if it is still running), builds each OS's binaries in parallel, and
 publishes the binaries, the Homebrew tap, the npm package, and the docs
-bundle. Tag only a commit that is on `main`.
+bundle. Tag a commit that was the head of a push to `main` (with squash
+merges, any merge commit): CI runs only for those.

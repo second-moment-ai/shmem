@@ -75,7 +75,50 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  # The tests run on Linux (and macOS in e2e.yml), but releases also ship
+  # The suite on macOS: the darwin binaries ship too, and some code paths
+  # are darwin-only. Not a required check, but release.yml's ci-passed gate
+  # needs it green on main. Like `test`, only a push to main saves the cache.
+  test-macos:
+    runs-on: macos-latest-xlarge
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Point the Go caches somewhere stable
+        run: |
+          {
+            echo "GOCACHE=$HOME/.cache/go-test/go-build"
+            echo "GOMODCACHE=$HOME/.cache/go-test/gomod"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore the Go caches
+        id: go-cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/.cache/go-test
+          key: go-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-test-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Generate docs
+        run: go run docs/generate.go
+
+      - name: Test
+        run: go test ./...
+
+      - name: Save the Go caches
+        if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cache/go-test
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # The tests run on Linux and macOS, but releases also ship
   # Windows binaries, and every target links SQLite's C library through a
   # per-target C compiler. Build every release target with the same zig and
   # .goreleaser.yaml as release.yml, on every PR, so a broken target or
@@ -446,7 +489,7 @@ jobs:
   # which determines the channel) whenever CI fails on a push to main.
   notify-failure:
     runs-on: ubuntu-latest
-    needs: [test, cross-build, windows-smoke, e2e, plugin-manifest, opencode-plugin, public-snapshot, release-config, licenses, workflows]
+    needs: [test, test-macos, cross-build, windows-smoke, e2e, plugin-manifest, opencode-plugin, public-snapshot, release-config, licenses, workflows]
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - name: Post failure to Slack
