@@ -213,7 +213,10 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	rules := cfg.aimedRulesFor(it.Project)
-	never := expandedNever(cfg, target)
+	// What the item was told to hide (the evaluator's list, an earlier
+	// objection) is checked like a never-rule: a tool call's line put
+	// back after a redaction may hold it.
+	never := append(expandedNever(cfg, target), hideRules(it.Hide)...)
 
 	// A narration is a drafter's words, read as a draft against the raw
 	// facts, and must say something. A redacted span is the author's own
@@ -392,6 +395,17 @@ func without(ids, drop []string) []string {
 	for _, id := range ids {
 		if !gone[id] {
 			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// hideRules is an item's hide list as never-rules the share check reads.
+func hideRules(hide []string) []Rule {
+	out := make([]Rule, 0, len(hide))
+	for _, h := range hide {
+		if h = strings.TrimSpace(h); h != "" {
+			out = append(out, Rule{Title: "named to hide", Criteria: h})
 		}
 	}
 	return out

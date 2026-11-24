@@ -72,7 +72,7 @@ var heredocRe = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 // message, a PR, issue or release body or comment, or a prose file
 // written with cat or tee. A heredoc feeding anything else (a script for
 // python or sh) is code, and stays collapsed.
-var writesProseRe = regexp.MustCompile(`\bgit\s+commit\b|\bgh\s+(pr|issue|release)\s+\w+|\bgh\s+api\b.*\bbody\b|\b(cat|tee)\s+(-a\s+)?>{0,2}\s*\S+\.(md|markdown|txt|rst)\b`)
+var writesProseRe = regexp.MustCompile(`\bgit\s+commit\b|\bgh\s+(pr|issue|release)\s+\w+|\bgh\s+api\b.*\bbody\b|\b(cat|tee)\b.*?(>{1,2}|\btee\s+(-a\s+)?)\s*\S+\.(md|markdown|txt|rst|adoc)\b`)
 
 // proseExt are the file kinds whose written text is prose a reader
 // wants; code and data stay collapsed.
@@ -114,6 +114,19 @@ func authored(call, after string) (text, rest string) {
 	return "", after
 }
 
+// AuthoredLen is how much of a tool call's content a collapse keeps
+// from the front: the call line and the authored text after it, as far
+// as it ships (0 past the call line when there is none). The evaluator
+// reads a call at least this far, so nothing that ships goes unread.
+func AuthoredLen(content string) int {
+	call, output, _ := strings.Cut(strings.TrimSpace(content), "\n")
+	text, _ := authored(strings.TrimSpace(call), output)
+	if text == "" {
+		return len(call)
+	}
+	return len(call) + 1 + min(len(text), maxAuthoredChars)
+}
+
 // Bare reports whether s, a tool call as collapsed, is the call alone:
 // no authored text and no output kept, only the call line and the mark.
 func Bare(s string) bool {
@@ -152,6 +165,12 @@ func (p Publisher) ShipContent(f types.Fact) string {
 // collapses it: what the share filters read, before paths are scrubbed,
 // so a .shmemignore rule written against a home path still fires.
 func (p Publisher) collapsed(f types.Fact) string {
+	// A stand-in a redaction or a share filter minted already holds a
+	// call as shipped: collapsing it again would lose a heredoc's body,
+	// whose terminator the first collapse dropped.
+	if f.Metadata[redactedByKey] != "" {
+		return f.Content
+	}
 	if p.CollapseTools && IsToolCall(f) {
 		return CollapseTool(f.Content)
 	}

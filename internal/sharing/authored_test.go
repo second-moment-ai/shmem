@@ -1,6 +1,10 @@
 package sharing
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+)
 
 func TestCollapseToolKeepsAuthoredText(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
@@ -35,5 +39,28 @@ func TestCollapseToolKeepsAuthoredText(t *testing.T) {
 	}
 	if !Bare("[Bash] ls\n"+ToolOutputOmitted) || Bare("[Write] /x/a.md\nhello") {
 		t.Error("Bare should tell a call alone from one carrying text")
+	}
+}
+
+func TestCollapseToolMoreForms(t *testing.T) {
+	// The heredoc before the redirect, and .adoc.
+	in := "[Bash] cat <<'EOF' > notes.adoc\n= Notes\nKeep the v2 pin.\nEOF\n"
+	if got, want := CollapseTool(in), "[Bash] cat <<'EOF' > notes.adoc\n= Notes\nKeep the v2 pin."; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// AuthoredLen covers the call line and the kept text.
+	commit := "[Bash] git commit -m \"$(cat <<'EOF'\nA message\nEOF\n)\"\n[main abc] A message"
+	if n := AuthoredLen(commit); n != len("[Bash] git commit -m \"$(cat <<'EOF'")+1+len("A message") {
+		t.Errorf("AuthoredLen = %d", n)
+	}
+}
+
+// A stand-in already holds a call as shipped; collapsing it again keeps
+// its authored text.
+func TestShipContentDoesNotCollapseStandInsAgain(t *testing.T) {
+	stand := types.Fact{Source: types.SourceTool, Content: "[Bash] git commit -m \"$(cat <<'EOF'\nA [client] fix\n" + ToolOutputOmitted,
+		Metadata: map[string]string{"redacted_by": "share-redaction"}}
+	if got := (Publisher{CollapseTools: true}).ShipContent(stand); got != stand.Content {
+		t.Errorf("a stand-in was collapsed again: %q", got)
 	}
 }

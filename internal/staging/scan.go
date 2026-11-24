@@ -91,6 +91,9 @@ type NomInfo struct {
 	// Narrated says why a narrated nomination is narrated rather than
 	// shared as its span or a redaction of it ("" when it isn't).
 	Narrated string `json:"narrated,omitempty"`
+	// reminted is set by a merge that minted the item again (not by one
+	// the item already covered), so the scan checks it again.
+	reminted bool
 }
 
 // AutoShare reports one nomination a share rule shared.
@@ -300,13 +303,13 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue
 		}
 		if merged != nil {
-			// A merge mints the union again; a redacted draft that ships
-			// the person's request gets the same check a fresh one does.
+			// A merge mints the union again; a redacted one gets the same
+			// check a fresh one does, whatever the new nomination's mode.
 			for i := range pending {
 				if pending[i].ID != merged.ID {
 					continue
 				}
-				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && (mode != ModeShare || target == "") {
+				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && merged.reminted {
 					var held string
 					pending[i], held, _ = recheck(ib, pub, l, dbPath, cfg, pending[i], nom, checkTarget)
 					merged.Distilled, merged.Ships = pending[i].Narrated(), len(pending[i].Shipping())
@@ -739,7 +742,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			_, _ = pub.Delete(gone)
 		}
 		*it = next // keep the caller's snapshot current
-		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target}, nil
+		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target, reminted: true}, nil
 	}
 	return nil, nil
 }
@@ -1037,7 +1040,9 @@ func guardRecords(facts []types.Fact, sent, redacted []string) ([]string, error)
 		}
 		switch {
 		case sharing.IsToolCall(f) && sentCall(f, sent[i]):
-			out[i] = sharing.CollapseTool(sent[i])
+			// The call line only: text the call carried (a commit
+			// message, a written document) may be why it was dropped.
+			out[i] = callLine(sent[i])
 			restored = true
 		case trimmed && types.Speaker(f) != types.SourceTool && len(sent[i]) > minKeptRecord:
 			return nil, fmt.Errorf("%w: a %d-character record was dropped to fit the raw cap", distill.ErrCannotRedact, len(sent[i]))
@@ -1053,6 +1058,17 @@ func guardRecords(facts []types.Fact, sent, redacted []string) ([]string, error)
 		}
 	}
 	return out, nil
+}
+
+// callLine is a tool call as collapsed, cut to its call line and the
+// mark that something followed it.
+func callLine(s string) string {
+	c := sharing.CollapseTool(s)
+	line, rest, _ := strings.Cut(c, "\n")
+	if strings.TrimSpace(rest) == "" {
+		return line
+	}
+	return line + "\n" + sharing.ToolOutputOmitted
 }
 
 // sentCall reports whether sent, the record a redaction was given for
@@ -1303,7 +1319,8 @@ func recheck(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesC
 // cut), or a tool call's line restored after the redaction dropped it
 // (see guardRecords), would show in the draft and ship on approval. It
 // is checked for the target it was minted for (the default target when
-// it has none), and only when that target has never-rules.
+// it has none), and only when that target has never-rules or the item
+// names something to hide.
 func draftNeedsCheck(cfg RulesConfig, it Item, target string, facts []types.Fact) (string, bool) {
 	if len(it.ShipIDs) == 0 || it.Narrated() {
 		return "", false
@@ -1311,7 +1328,7 @@ func draftNeedsCheck(cfg RulesConfig, it Item, target string, facts []types.Fact
 	if target == "" {
 		target = cfg.DefaultTarget()
 	}
-	if len(expandedNever(cfg, target)) == 0 {
+	if len(expandedNever(cfg, target)) == 0 && len(it.Hide) == 0 {
 		return "", false
 	}
 	return target, true

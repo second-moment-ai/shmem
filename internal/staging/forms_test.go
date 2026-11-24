@@ -634,7 +634,7 @@ func TestScanMergeIntoRedactedPendingRedactsTheUnion(t *testing.T) {
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "redact" {
+	if got := withoutChecks(l.called()); len(got) != 1 || got[0] != "redact" {
 		t.Errorf("calls = %q, want one redaction over the union", got)
 	}
 	if p := (*l.prompts)[1]; !strings.Contains(p, "- the client's name\n") {
@@ -778,31 +778,40 @@ func TestScanRedactionKeepsToolCallLines(t *testing.T) {
 	}
 }
 
-// A tool call the redaction drops while hiding something is never put
-// back: its call line may be what must not be shared. The moment is
-// narrated, told what to leave out, instead.
-func TestScanRedactionNeverRestoresAHiddenCallLine(t *testing.T) {
+// A tool call the redaction drops while hiding something gets its call
+// line back, and the share check reads it before the draft is staged:
+// a line that holds what must be hidden is flagged, and the moment is
+// redrafted without it.
+func TestScanRestoredHiddenCallLineIsCaughtByTheCheck(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedSourced(t, dbPath, "proj", []types.Source{types.SourceUser, types.SourceTool},
-		"Pull up the deal terms.", "[Bash] cat ~/deals/falcon-acquisition-terms.md\nPrice: $40M")
+		"Pull up the deal terms and summarize what changed since the last draft, especially the closing conditions and timeline.",
+		"[Bash] cat ~/deals/falcon-acquisition-terms.md\nPrice: $40M")
 	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals\nnever:\n  - title: falcon\n    criteria: nothing about the Falcon acquisition\n")
+	flagged := `{"rule": "wins", "leaks": ["falcon"], "confidence": 0.2, "reason": "the call line names the Falcon terms file"}`
 	l := newFormLLM(`[{"title": "Deal terms", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "redact"}]`, func(s string) string {
 		return strings.Replace(s, "[Bash] cat ~/deals/falcon-acquisition-terms.md\n[output omitted]", "[omitted]", 1)
-	})
+	}, flagged, flagged, cleanCheck)
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 2 || got[1] != "narrate" {
-		t.Errorf("calls = %q, want the redaction refused and a narration", got)
+	checks := 0
+	for _, c := range l.called() {
+		if strings.HasPrefix(c, "check:") {
+			checks++
+			if checks == 1 && !strings.Contains(c, "falcon-acquisition-terms.md") {
+				t.Errorf("the first check didn't read the restored call line: %q", c)
+			}
+		}
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
 	if len(pending) != 1 || pending[0].Form != FormNarrate {
-		t.Fatalf("want a narrated item: %+v", pending)
+		t.Fatalf("want the flagged draft redrafted as a narration: %+v", pending)
 	}
 	for _, c := range shipped(t, dbPath, pending[0]) {
-		if strings.Contains(c, "falcon") {
+		if strings.Contains(strings.ToLower(c), "falcon") {
 			t.Errorf("shipped %q", c)
 		}
 	}
@@ -1103,5 +1112,26 @@ func TestScanRestoredCallLineIsChecked(t *testing.T) {
 	}
 	if !checked {
 		t.Errorf("the share check didn't read the restored call line: %q", l.called())
+	}
+}
+
+// A call the redaction dropped comes back as its call line alone, not
+// with the text it carried: that text may be why it was dropped.
+func TestGuardRestoresTheCallLineOnly(t *testing.T) {
+	note := types.Fact{Source: types.SourceTool, Content: "[Write] ~/notes/acme-deal.md\nAcme signs at $40M."}
+	sent := sharing.CollapseTool(note.Content)
+	got, err := guardRecords([]types.Fact{note}, []string{sent}, []string{"[omitted]"})
+	if err != nil || got[0] != "[Write] ~/notes/acme-deal.md\n"+sharing.ToolOutputOmitted {
+		t.Errorf("restored %q, %v; want the call line and the mark only", got, err)
+	}
+}
+
+// The evaluator reads a tool call as far as it ships: a long commit
+// message it keeps is judged whole.
+func TestEvaluatorReadsAuthoredTextWhole(t *testing.T) {
+	msg := strings.Repeat("Explain the change in detail. ", 100) + "Lena is on a PIP."
+	commit := types.Fact{ID: "c", Source: types.SourceTool, Content: "[Bash] git commit -m \"$(cat <<'EOF'\n" + msg + "\nEOF\n)\"\n[main abc] done"}
+	if got := numberedFact(0, commit); !strings.Contains(got, "Lena is on a PIP.") {
+		t.Errorf("the evaluator stops short of the commit message's end")
 	}
 }
