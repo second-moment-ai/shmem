@@ -569,8 +569,10 @@ func (p Publisher) shareOwn(projectName string, ids []string, eventFact types.Fa
 		return p.Host.AddMembership(ev.ID, projectName, &ev)
 	}
 	// Server first when hosted: it holds the write lock that arbitrates
-	// your own machines racing each other.
-	if r, ok := p.remote(); ok {
+	// your own machines racing each other. A project local-only on this
+	// machine has nothing on the account to mirror to: placing memory in
+	// it keeps the memory here.
+	if r, ok := p.remote(); ok && !projects.IsLocalOnly(projectName) {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -634,7 +636,7 @@ func (p Publisher) unshareOwn(projectName string, ids []string, eventFact types.
 		ev := p.stampEventOwner(eventFact)
 		return p.Host.AddMembership(ev.ID, projectName, &ev)
 	}
-	if r, ok := p.remote(); ok {
+	if r, ok := p.remote(); ok && !projects.IsLocalOnly(projectName) {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -1319,7 +1321,8 @@ func (p Publisher) ensureOwnProject(name string) error {
 		!strings.Contains(err.Error(), "already exists") {
 		return fmt.Errorf("create project %q: %w", name, err)
 	}
-	if r, ok := defaultRemote(); ok {
+	// A project local-only here isn't created on the account.
+	if r, ok := defaultRemote(); ok && !projects.IsLocalOnly(name) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_, _ = remotedb.CallToolOnce(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()}, "create_project", map[string]any{

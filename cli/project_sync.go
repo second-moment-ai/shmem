@@ -32,6 +32,7 @@ type unsyncResult struct {
 	DryRun     bool     `json:"dry_run"`
 	Deleted    int      `json:"deleted"`
 	Kept       int      `json:"kept"`
+	Others     int      `json:"others,omitempty"`
 	SharedWith []string `json:"shared_with,omitempty"`
 }
 
@@ -65,15 +66,12 @@ func localProjectCounts() (map[string]int, error) {
 // each project's memories here and on the account, and which are this
 // machine's only. ok false means the server can't count its projects
 // (it predates list_project_counts), so the caller lists them its old
-// way.
+// way. So does any failure to count: a server that predates the tool,
+// or one that doesn't authenticate accounts.
 func printSyncedProjects(ctx context.Context, w io.Writer) (ok bool, err error) {
 	var remote projectCounts
-	_, ok, err = callRemoteToolStructured(ctx, "list_project_counts", nil, &remote)
-	if err != nil && isUnknownToolErr(err) {
+	if _, ok, err = callRemoteToolStructured(ctx, "list_project_counts", nil, &remote); err != nil || !ok {
 		return false, nil
-	}
-	if err != nil || !ok {
-		return ok, err
 	}
 	local, err := localProjectCounts()
 	if err != nil {
@@ -214,6 +212,9 @@ func runProjectUnsync(ctx context.Context, name string, yes bool) error {
 	if plan.Kept > 0 {
 		fmt.Printf("  %s stay on your account in other projects; they leave %q there.\n", countMemories(plan.Kept), name)
 	}
+	if plan.Others > 0 {
+		fmt.Printf("  %s other people wrote into %q stay on your account; they're theirs, not this machine's to keep.\n", countMemories(plan.Others), name)
+	}
 	if plan.Deleted == 0 && plan.Kept == 0 {
 		fmt.Printf("  Your account holds nothing in %q.\n", name)
 	}
@@ -288,30 +289,88 @@ machine, its memory here uploads to your account, and new memory in it
 syncs again.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectSync(args[0])
+			return runProjectSync(cmd.Context(), args[0])
 		},
 	}
 }
 
-func runProjectSync(name string) error {
+func runProjectSync(ctx context.Context, name string) error {
 	if name == "" {
 		name = projects.DefaultProject
 	}
-	if !hostedEnabled() {
+	s, err := remotes.Load()
+	if err != nil {
+		return err
+	}
+	r, ok := s.DefaultRemote()
+	if !ok {
 		return fmt.Errorf("this machine isn't signed in, so nothing syncs. To sign in: shmem login")
 	}
 	if !projects.IsLocalOnly(name) {
 		fmt.Printf("%q isn't local-only: it already syncs. To upload what's here anyway: shmem push --all --project %s\n", name, shellQuote(name))
 		return nil
 	}
+	// Catch up first, while the project is still local-only: the delete
+	// and unsync events its unsync wrote must be read as this machine's
+	// own, which they are only while the mark stands. Read after the
+	// mark is gone, they would delete the copies about to upload.
+	if _, err := pullSinceCursor(r.Name, loginPullTimeout, false, nil); err != nil {
+		return fmt.Errorf("catching up from your account first failed, so %q stays local-only: %w\nRun shmem admin project sync %s again", name, err, shellQuote(name))
+	}
 	if err := projects.SetLocalOnly(name, false); err != nil {
 		return err
 	}
 	fmt.Printf("%q syncs again. Uploading its memory from this machine:\n\n", name)
-	if err := runPushAll("", 100, 4, []string{name}); err != nil {
+	if err := runPushAll(r.Name, 100, 4, []string{name}); err != nil {
 		return fmt.Errorf("%w\nRe-run shmem push --all --project %s to finish the upload", err, shellQuote(name))
 	}
+	// A full upload sends each fact under its primary project only, and
+	// a fact the account still holds (unsync kept it in another project)
+	// is folded there without a new membership. Put those back in the
+	// project on the account.
+	if n, failed := replaceMemberships(ctx, name); n > 0 || failed > 0 {
+		fmt.Printf("Put %s that are also in other projects back in %q on your account.\n", countMemories(n), name)
+		if failed > 0 {
+			fmt.Fprintf(os.Stderr, "warning: %s couldn't be put back; run shmem admin project sync %s again later\n", countMemories(failed), shellQuote(name))
+		}
+	}
 	return nil
+}
+
+// replaceMemberships places this machine's own memories that are in
+// project and in other projects in project on the account, returning
+// how many were placed and how many failed. One already placed counts
+// as placed.
+func replaceMemberships(ctx context.Context, project string) (placed, failed int) {
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		return 0, 0
+	}
+	in, err := memDB.Store.FactIDsInProjects([]string{project})
+	var ids []string
+	if err == nil {
+		account, stamp := shsync.CachedAccount(""), os.Getenv("SHMEM_CALLER_USER")
+		for id := range in {
+			f, gerr := memDB.Store.Get(id)
+			ms, merr := memDB.Store.MembershipsOf(id)
+			if gerr != nil || merr != nil || f == nil || len(ms) < 2 || !shsync.FullUploadFact(*f, account, stamp) {
+				continue
+			}
+			ids = append(ids, string(id))
+		}
+	}
+	memDB.Close()
+	sort.Strings(ids)
+	for _, id := range ids {
+		_, err := callRemoteTool(ctx, "add_membership", map[string]any{"fact_id": id, "project": project})
+		switch {
+		case err == nil, err != nil && strings.Contains(err.Error(), "is already in project"):
+			placed++
+		default:
+			failed++
+		}
+	}
+	return placed, failed
 }
 
 func countMemories(n int) string {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,6 +34,10 @@ type UnsyncProjectOutput struct {
 	// Kept is how many were also in other projects: they left this one
 	// and stay on the account in those.
 	Kept int `json:"kept"`
+	// Others is how many memories other accounts wrote into the project
+	// (through a grant, while it was shared). They aren't the caller's
+	// to take off the account, so they stay in it there.
+	Others int `json:"others,omitempty"`
 	// SharedWith names the groups the project is shared with. A shared
 	// project is refused: it is unshared first.
 	SharedWith []string `json:"shared_with,omitempty"`
@@ -99,6 +104,16 @@ func addUnsyncTools(server *mcp.Server) {
 	)
 }
 
+// grantsDir is where a project's grants live in the scope's root: the
+// default project's too, as share_project keeps them
+// (sharedProjectDir leaves the default project out).
+func grantsDir(scope RequestScope, project string) string {
+	if project == projects.DefaultProject && scope.Root != "" {
+		return filepath.Join(scope.Root, "projects", projects.DefaultProject)
+	}
+	return sharedProjectDir(scope, project)
+}
+
 // projectCountsSrv is list_project_counts.
 func projectCountsSrv(scope RequestScope) (ProjectCountsOutput, error) {
 	memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
@@ -127,8 +142,8 @@ func projectCountsSrv(scope RequestScope) (ProjectCountsOutput, error) {
 // deleted, and a delete event tells the caller's other machines to
 // drop it; one also in other projects only leaves this one, and an
 // unsync event tells the other machines to take it out of the project
-// too. Share events and replicas (bytes others wrote into the root)
-// are left alone. The machine that asked keeps its copies: it marked
+// too. Share events, replicas, and memories other accounts wrote into
+// the root are left alone. The machine that asked keeps its copies: it marked
 // the project local-only first, and skips both kinds of event for it.
 func unsyncProjectSrv(scope RequestScope, name string, dryRun bool) (UnsyncProjectOutput, error) {
 	out := UnsyncProjectOutput{Project: name, DryRun: dryRun}
@@ -138,7 +153,7 @@ func unsyncProjectSrv(scope RequestScope, name string, dryRun bool) (UnsyncProje
 	} else if err := projects.ValidateProjectName(name); err != nil {
 		return out, err
 	}
-	if dir := sharedProjectDir(scope, name); dir != "" {
+	if dir := grantsDir(scope, out.Project); dir != "" {
 		if pp, err := permissions.LoadProjectPermissions(dir); err == nil && pp != nil {
 			for _, g := range pp.Grants {
 				out.SharedWith = append(out.SharedWith, g.Group)
@@ -175,6 +190,10 @@ func unsyncProjectSrv(scope RequestScope, name string, dryRun bool) (UnsyncProje
 			if err != nil || f == nil || f.Metadata["kind"] == "share-event" || f.Metadata[store.ViaKey] != "" {
 				continue
 			}
+			if f.OwnerUser != "" && f.OwnerUser != scope.User {
+				out.Others++
+				continue
+			}
 			others := 0
 			if !isDefault {
 				ms, err := memDB.Store.MembershipsOf(id)
@@ -200,17 +219,21 @@ func unsyncProjectSrv(scope RequestScope, name string, dryRun bool) (UnsyncProje
 		defer markCacheDirty(path)
 
 		var unplaced []string
+		var delErr error
 		for _, id := range toUnplace {
 			ok, err := memDB.Store.RemoveMembership(id, name)
 			if err != nil {
-				return fmt.Errorf("take %s out of %s: %w", id, name, err)
+				// Stop, but still tell the other machines about what
+				// already left (below): a re-run won't see those again.
+				delErr = fmt.Errorf("take %s out of %s: %w", id, name, err)
+				toDelete = nil
+				break
 			}
 			if ok {
 				unplaced = append(unplaced, string(id))
 			}
 		}
 		done := map[types.FactID]bool{}
-		var delErr error
 		for _, id := range toDelete {
 			ok, err := deleteFact(memDB, id)
 			if err != nil {
@@ -241,8 +264,9 @@ func unsyncProjectSrv(scope RequestScope, name string, dryRun bool) (UnsyncProje
 			return delErr
 		}
 		// The project is off the account: its config dir goes too (it
-		// holds no grants: a shared project was refused above).
-		if dir := sharedProjectDir(scope, name); dir != "" {
+		// holds no grants: a shared project was refused above), unless
+		// memory others wrote is still in it.
+		if dir := sharedProjectDir(scope, name); dir != "" && out.Others == 0 {
 			_ = os.RemoveAll(dir)
 		}
 		return nil

@@ -112,14 +112,26 @@ func deleteEventIDs(f types.Fact) []types.FactID {
 // what made it local-only, and its facts stay on this machine.
 func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pulled []types.Fact) (int, error) {
 	localOnly := projects.LoadLocalOnly()
-	applyUnsyncEvents(memDB, account, localOnly, pulled)
+	firstErr := applyUnsyncEvents(memDB, account, localOnly, pulled)
+	// A fact that arrives after the event deleting it, in the same page,
+	// was put back on the account since (project sync re-uploads with
+	// the same ids): the delete is history, and the fact stands.
+	lastSeen := map[types.FactID]int{}
+	for i, f := range pulled {
+		if !IsOwnRootEvent(f) {
+			lastSeen[f.ID] = i
+		}
+	}
 	var ids []types.FactID
 	seen := map[types.FactID]bool{}
-	for _, f := range pulled {
+	for i, f := range pulled {
 		if !IsDeleteEvent(f) || !trustedDeleteEvent(f, account) {
 			continue
 		}
 		for _, id := range deleteEventIDs(f) {
+			if j, ok := lastSeen[id]; ok && j > i {
+				continue
+			}
 			if !seen[id] {
 				seen[id] = true
 				ids = append(ids, id)
@@ -127,7 +139,7 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 		}
 	}
 	if len(ids) == 0 {
-		return 0, nil
+		return 0, firstErr
 	}
 
 	if q != nil {
@@ -145,7 +157,6 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 	}
 
 	deleted := 0
-	var firstErr error
 	for _, id := range ids {
 		if inForeignSpace(memDB, id) || inLocalOnly(memDB, id, localOnly) {
 			continue
@@ -172,8 +183,12 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 // here: on the account they are still in other projects. An event for a
 // project local-only here is this machine's own unsync coming back, and
 // changes nothing.
-func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly projects.LocalOnlySet, pulled []types.Fact) {
+//
+// It returns the first error, so the caller pulls the page again rather
+// than move past an event it didn't apply.
+func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly projects.LocalOnlySet, pulled []types.Fact) error {
 	removed := 0
+	var firstErr error
 	for _, f := range pulled {
 		if !IsUnsyncEvent(f) || !trustedDeleteEvent(f, account) {
 			continue
@@ -183,18 +198,27 @@ func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly projects.Lo
 			continue
 		}
 		for _, id := range deleteEventIDs(f) {
-			if ok, err := memDB.Store.RemoveMembership(id, project); err == nil && ok {
+			ok, err := memDB.Store.RemoveMembership(id, project)
+			if err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("take a fact out of a project unsynced on another machine: %w", err)
+			}
+			if ok {
 				removed++
 			}
 		}
 	}
 	if removed > 0 {
-		memDB.Save()
+		if err := memDB.Save(); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("save after an unsync on another machine: %w", err)
+		}
 	}
+	return firstErr
 }
 
-// inLocalOnly reports whether the local store places the fact in a
-// project local-only here (a fact in no project is in the default one).
+// inLocalOnly reports whether the local store places the fact only in
+// projects local-only here (a fact in no project is in the default
+// one). A fact also in a project that syncs is still the account's
+// there, so a delete from the account applies to it.
 func inLocalOnly(memDB *db.MemoryDB, id types.FactID, localOnly projects.LocalOnlySet) bool {
 	if len(localOnly) == 0 {
 		return false
@@ -207,11 +231,11 @@ func inLocalOnly(memDB *db.MemoryDB, id types.FactID, localOnly projects.LocalOn
 		return localOnly.Has("")
 	}
 	for _, m := range ms {
-		if localOnly.Has(m.Project) {
-			return true
+		if !localOnly.Has(m.Project) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // inForeignSpace reports whether the local store places the fact in

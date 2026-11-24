@@ -1,10 +1,14 @@
 package mcpserver
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -127,5 +131,62 @@ func TestUnsyncProject_BadName(t *testing.T) {
 	w := newRetractWorld(t)
 	if _, err := unsyncProjectSrv(w.owner, "../x", true); err == nil {
 		t.Error("a bad name was accepted")
+	}
+}
+
+// Memories other accounts wrote into the project (through a grant,
+// while it was shared) aren't the caller's to take off the account.
+func TestUnsyncProject_LeavesOthersMemories(t *testing.T) {
+	isolateProjectEnv(t)
+	w := newRetractWorld(t)
+	mine := addTestFact(t, w.owner, "mine in notes", "dan")
+	bobs := types.NewFactID()
+	bob := RequestScope{Root: w.owner.Root, User: "bob", Owner: "dan", CrossUser: true, Project: "notes"}
+	if _, err := AddMemoryFull(newTestLLM(), bob, "bob's in notes", "user", types.CallerIdentity{User: "bob"}, nil, string(bobs), "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []types.FactID{mine, bobs} {
+		if _, err := AddMembershipSrv(newTestLLM(), w.owner, string(id), "notes", nil); err != nil && !strings.Contains(err.Error(), "already") {
+			t.Fatal(err)
+		}
+	}
+	memDB, _, release, err := cachedDB(llm.NewMockLLM(), w.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := memDB.Store.Get(bobs)
+	release()
+	if f == nil || f.OwnerUser != "bob" {
+		t.Fatalf("bob's fact = %+v; the fixture needs it owned by bob", f)
+	}
+
+	res, err := unsyncProjectSrv(w.owner, "notes", false)
+	if err != nil || res.Deleted != 1 || res.Others != 1 {
+		t.Fatalf("unsync = %+v, %v; want mine deleted and bob's left", res, err)
+	}
+	if c, _ := projectCountsSrv(w.owner); c.Counts["notes"] != 1 {
+		t.Errorf("notes after = %v; want bob's memory still there", c.Counts)
+	}
+}
+
+// A shared default project is refused like any other.
+func TestUnsyncProject_SharedDefaultRefused(t *testing.T) {
+	isolateProjectEnv(t)
+	w := newRetractWorld(t)
+	dir := filepath.Join(w.owner.Root, "projects", "default")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := permissions.SaveProjectPermissions(dir, &permissions.ProjectPermissions{
+		Owner: "dan", Grants: []permissions.Grant{{Group: "dan/team", Perms: permissions.PermRead}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dry, err := unsyncProjectSrv(w.owner, "default", true)
+	if err != nil || len(dry.SharedWith) != 1 {
+		t.Fatalf("dry run = %+v, %v", dry, err)
+	}
+	if _, err := unsyncProjectSrv(w.owner, "default", false); err == nil || !strings.Contains(err.Error(), "unshare it first") {
+		t.Errorf("err = %v", err)
 	}
 }

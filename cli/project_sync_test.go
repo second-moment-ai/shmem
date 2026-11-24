@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth/oidctest"
 )
@@ -193,7 +194,7 @@ func TestProjectUnsync_EndToEnd(t *testing.T) {
 	// Syncing it again uploads all four, and the desktop gets them.
 	laptop.use(t)
 	captureStdout(t, func() {
-		if err := runProjectSync("old-job"); err != nil {
+		if err := runProjectSync(context.Background(), "old-job"); err != nil {
 			t.Errorf("sync: %v", err)
 		}
 	})
@@ -202,8 +203,10 @@ func TestProjectUnsync_EndToEnd(t *testing.T) {
 	}
 	desktop.use(t)
 	pullHere(t)
-	if c := projectCountsHere(t); c["old-job"] < 3 {
-		t.Errorf("desktop after sync = %v, want old-job back", c)
+	// All four: the two only in old-job, the new one, and the one also
+	// in work, which unsync kept there and sync puts back.
+	if c := projectCountsHere(t); c["old-job"] != 4 || c["work"] != 3 {
+		t.Errorf("desktop after sync = %v, want old-job's 4 back and work's 3", c)
 	}
 }
 
@@ -300,5 +303,82 @@ func TestProjectUnsync_UnsharesFirst(t *testing.T) {
 	}
 	if c := projectCountsHere(t); c["team-notes"] != 2 {
 		t.Errorf("this machine lost its copies: %v", c)
+	}
+}
+
+// Syncing a project straight after unsyncing it, before this machine
+// pulled the unsync's events, keeps every copy here and puts the
+// memory back on the account. It uses the default project: a named
+// project's membership pull would fetch back copies a stray delete
+// removed, and hide the bug.
+func TestProjectSync_RightAfterUnsync(t *testing.T) {
+	t.Chdir(t.TempDir()) // this repo's .shmem/project would name the default
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	noTerminal(t)
+	seedProjects(t, "dana@laptop", map[string]int{"": 3})
+	approveWhenAsked(t, iss, "dana@example.com")
+	captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	ctx := context.Background()
+	captureStdout(t, func() {
+		if err := runProjectUnsync(ctx, "default", true); err != nil {
+			t.Fatal(err)
+		}
+		if err := runProjectSync(ctx, "default"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	pullHere(t)
+	if c := projectCountsHere(t); c["default"] != 3 {
+		t.Errorf("this machine after unsync, sync and a pull = %v; want default's 3", c)
+	}
+	var remote projectCounts
+	if _, _, err := callRemoteToolStructured(ctx, "list_project_counts", nil, &remote); err != nil || remote.Counts["default"] != 3 {
+		t.Errorf("account = %v (%v); want default's 3 back", remote.Counts, err)
+	}
+}
+
+// Placing an existing memory into a local-only project keeps it on this
+// machine: the account doesn't get the project back.
+func TestProjectUnsync_PlacingStaysLocal(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	noTerminal(t)
+	seedProjects(t, "dana@laptop", map[string]int{"old-job": 1, "work": 1})
+	approveWhenAsked(t, iss, "dana@example.com")
+	captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	ctx := context.Background()
+	captureStdout(t, func() {
+		if err := runProjectUnsync(ctx, "old-job", true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inWork, _ := memDB.Store.FactIDsInProjects([]string{"work"})
+	memDB.Close()
+	var id string
+	for k := range inWork {
+		id = string(k)
+	}
+	if _, err := sharing.NewPublisher().Share([]string{id}, "old-job"); err != nil {
+		t.Fatalf("placing into old-job: %v", err)
+	}
+	if c := projectCountsHere(t); c["old-job"] != 2 {
+		t.Errorf("here = %v; want the placed memory in old-job", c)
+	}
+	var remote projectCounts
+	if _, _, err := callRemoteToolStructured(ctx, "list_project_counts", nil, &remote); err != nil || remote.Counts["old-job"] != 0 {
+		t.Errorf("account = %v (%v); want nothing in old-job", remote.Counts, err)
 	}
 }
