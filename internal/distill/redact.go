@@ -59,10 +59,10 @@ var placeholderRe = regexp.MustCompile(`\[(person|client|company|project|amount|
 // its answer changed more than that. Callers fall back to Distill.
 var ErrCannotRedact = errors.New("cannot redact")
 
-const redactPromptTemplate = `You redact a passage before it is shared with the author's teammates.
+const redactPromptTemplate = `You redact a passage before it is shared.
 
 Copy the TEXT below exactly as written, except:
-- Replace each specific word or figure that must not be shared (a name, an amount, an address) with one of these placeholders: %s
+- Replace each specific word or figure that MUST NOT BE SHARED (below) names with one of these placeholders: %s. A name, number, or path is not a secret unless that list says so; everything else stays as written.
 - Replace each whole sentence or paragraph that must not be shared, or that is noise (tool output, logs, long diffs, an offer to do more work), with %s. One %s may stand for several consecutive sentences or paragraphs. Never cut a sentence in half.
 %sRules:
 - Change nothing else: do not fix typos, reword, reformat, summarize, translate, or add anything.
