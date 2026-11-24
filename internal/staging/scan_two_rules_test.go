@@ -594,3 +594,29 @@ func TestScanNarrationLeavesOutWhatTheTargetHolds(t *testing.T) {
 		t.Fatalf("narration spans %v, want only the unshared fact %s", got, ids[2])
 	}
 }
+
+// A nomination with no target says why on the item: its rule names
+// none, or its span crosses projects.
+func TestScanUnaimedNominationSaysWhy(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	l := scanLLM{nomination: `[{"title": "G", "summary": "s", "rule": "gotchas", "fact_indices": [0, 1], "form": "raw"}]`}
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 {
+		t.Fatalf("want one nomination: %+v", res)
+	}
+	ib, _ := Open(root)
+	it, _ := ib.Get(res.Nominations[0].ID)
+	ib.Close()
+	if it.Target != "" || !strings.Contains(it.Note, `no target: rule "gotchas" names none`) {
+		t.Errorf("note = %q, want it to say the rule names no target", it.Note)
+	}
+
+	if got := unaimedWhy(RulesConfig{}, Nomination{Rule: "gotchas", CrossProject: true}); !strings.Contains(got, "spans more than one project") {
+		t.Errorf("cross-project note = %q", got)
+	}
+}

@@ -288,6 +288,10 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			}
 		}
 
+		if target == "" && aimNote == "" {
+			aimNote = unaimedWhy(cfg, nom)
+		}
+
 		// Merge into an overlapping staged nomination for the same
 		// target: span union, minted again over the union (see
 		// mergeIntoPending). The pending slice is updated in place so a second
@@ -1101,6 +1105,26 @@ func standIns(it Item) []string {
 		}
 	}
 	return out
+}
+
+// unaimedWhy says why nom has no target, for the item's note: review
+// shows an unaimed draft with nothing to say where it would go, and the
+// person approving it needs to know whether that's the rule or the
+// moment.
+func unaimedWhy(cfg RulesConfig, nom Nomination) string {
+	const pick = "; pick a target when you approve it"
+	if nom.CrossProject {
+		return "no target: the moment spans more than one project, so no one project's rule aims it" + pick
+	}
+	for _, r := range cfg.RulesFor(nom.Project) {
+		if r.Title == nom.Rule {
+			return fmt.Sprintf("no target: rule %q names none%s, or give the rule one with: shmem share rules --edit", nom.Rule, pick)
+		}
+	}
+	if nom.Project == "" {
+		return fmt.Sprintf("no target: the moment's facts have no project, so only global rules aim it, and %q isn't one%s", nom.Rule, pick)
+	}
+	return fmt.Sprintf("no target: rule %q isn't one of project %q's rules or a global one, so nothing aims it%s", nom.Rule, nom.Project, pick)
 }
 
 // evaluatorNever is the never rules the evaluator judges forms by: the

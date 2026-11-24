@@ -35,8 +35,8 @@ type Signals struct {
 	// redacted span's facts, a narration's lines) that break them, when
 	// the check could point to them.
 	Records    []int   `json:"records,omitempty"`
-	Confidence float64  `json:"confidence"`
-	Reason     string   `json:"reason,omitempty"`
+	Confidence float64 `json:"confidence"`
+	Reason     string  `json:"reason,omitempty"`
 	// Judged is false when the check failed or its answer didn't parse.
 	Judged bool `json:"judged"`
 }
