@@ -194,11 +194,12 @@ func TestScanRedactsWhenAsked(t *testing.T) {
 	}
 }
 
-// A redaction that changes more than the parts it replaces is refused,
-// and the moment is narrated instead.
-func TestScanRedactionThatRewritesFallsBackToNarration(t *testing.T) {
+// A fact the redaction rewrites is asked for once more; still wrong, it
+// alone is narrated, in its place, and the fact the redaction got right
+// ships as itself.
+func TestScanRedactionThatRewritesNarratesOnlyThatFact(t *testing.T) {
 	root, dbPath := scanEnv(t)
-	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
 	writeRules(t, root, clientRules)
 
 	l := newFormLLM(redactNom, func(s string) string {
@@ -208,20 +209,50 @@ func TestScanRedactionThatRewritesFallsBackToNarration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Nominations) != 1 || !strings.HasPrefix(res.Nominations[0].Narrated, "the redaction failed: ") {
-		t.Errorf("narrated because %+v, want the failed redaction", res.Nominations)
+	if got := l.called(); len(got) != 3 || got[0] != "redact" || got[1] != "redact" || got[2] != "narrate" {
+		t.Errorf("calls = %q, want a redaction, a retry of the failing fact, then its narration", got)
 	}
-	if got := l.called(); len(got) != 2 || got[0] != "redact" || got[1] != "narrate" {
-		t.Errorf("calls = %q, want a redaction then a narration", got)
+	if len(res.Nominations) != 1 || res.Nominations[0].Narrated != "" {
+		t.Errorf("the moment shouldn't count as narrated: %+v", res.Nominations)
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	if len(pending) != 1 || pending[0].Title != "Narrated account" {
-		t.Fatalf("want the narrated record staged: %+v", pending)
+	if len(pending) != 1 || pending[0].Form != FormRedact {
+		t.Fatalf("want a redacted span staged: %+v", pending)
 	}
-	if c := strings.Join(shipped(t, dbPath, pending[0]), "\n"); !pending[0].Narrated() || strings.Contains(c, "this morning") {
-		t.Errorf("want the narration shipped, not the rejected redaction: %q", c)
+	ship := pending[0].ShipIDs
+	if n := len(ship); n < 2 || ship[n-1] != string(ids[1]) {
+		t.Fatalf("want the narrated lines, then the second fact as itself: %v", ship)
+	}
+	for _, id := range ship[:len(ship)-1] {
+		f := getFact(t, dbPath, id)
+		if !types.IsNarrated(*f) || strings.Contains(f.Content, "this morning") || strings.Contains(f.Content, "Acme") {
+			t.Errorf("first fact's stand-in = %q (narrated %v), want a narrated line without the rewrite or the client", f.Content, types.IsNarrated(*f))
+		}
+	}
+}
+
+// When too little of the span survives a redaction, the whole moment
+// is narrated.
+func TestScanRedactionThatKeepsTooLittleNarratesTheMoment(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+
+	l := newFormLLM(redactNom, func(s string) string { return strings.ReplaceAll(s, "the", "a") })
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || !strings.HasPrefix(res.Nominations[0].Narrated, "the redaction failed: ") {
+		t.Errorf("narrated because %+v, want the failed redaction", res.Nominations)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Title != "Narrated account" || !pending[0].Narrated() {
+		t.Fatalf("want the narrated record staged: %+v", pending)
 	}
 }
 
@@ -946,5 +977,37 @@ func TestScanRedraftKeepsTheEvaluatorsReason(t *testing.T) {
 	ib.Close()
 	if len(shared) != 1 || shared[0].NarratedWhy != narratedByEvaluator {
 		t.Fatalf("stored narrated_why %+v, want the evaluator's reason kept", shared)
+	}
+}
+
+// A nominated span ships its paths scrubbed: the home directory as ~,
+// through a stand-in, while the original keeps them.
+func TestScanSharesPathsScrubbed(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", "Fixed the importer in /Users/alice/src/app/importer.go.", "Raised the timeout to 20s.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n    mode: share\n    target: team-notes\n")
+	l := newCheckLLM(`[{"title": "Importer fixed", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "raw"}]`, []string{cleanCheck}, nil)
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil || len(res.AutoShared) != 1 {
+		t.Fatalf("want the span shared: %+v %v", res, err)
+	}
+	if p := (*l.checked)[0]; strings.Contains(p, "/Users/alice") || !strings.Contains(p, "~/src/app/importer.go") {
+		t.Errorf("the check should read the scrubbed span: %q", p)
+	}
+	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+	space, _ := memDB.Store.AllByProject("team-notes")
+	memDB.Close()
+	found := false
+	for _, f := range space {
+		if strings.Contains(f.Content, "/Users/alice") {
+			t.Errorf("a shared fact keeps the home path: %q", f.Content)
+		}
+		found = found || strings.Contains(f.Content, "~/src/app/importer.go")
+	}
+	if !found {
+		t.Errorf("no shared fact carries the scrubbed path: %+v", space)
+	}
+	if orig := getFact(t, dbPath, string(ids[0])); !strings.Contains(orig.Content, "/Users/alice") {
+		t.Errorf("the original was edited: %q", orig.Content)
 	}
 }

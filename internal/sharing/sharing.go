@@ -85,6 +85,10 @@ type Publisher struct {
 	// filter's redaction uses. Set for a nominated span whose rule
 	// doesn't keep tool output; a fact shared by id ships as written.
 	CollapseTools bool
+	// ScrubPaths ships home directories as ~ and agent scratch and temp
+	// directories as <tmp> (see ScrubPaths), through the same stand-in.
+	// Set for every nominated span; a fact shared by id ships as written.
+	ScrubPaths bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has

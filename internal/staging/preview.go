@@ -65,8 +65,9 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 	}
 	if cfg, cerr := LoadRulesConfig(root); cerr == nil {
 		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
+		pub.ScrubPaths = true
 	} else {
-		pub.CollapseTools = true
+		pub.CollapseTools, pub.ScrubPaths = true, true
 	}
 	var dropped []string
 	if shipped, drops, ferr := pub.PreviewShip(facts, target); ferr == nil {

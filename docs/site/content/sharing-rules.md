@@ -48,11 +48,15 @@ that works:
    as a new fact with its redacted text, in its place and under its
    speaker, and a fact with nothing shareable left ships as `[omitted]`.
    A span over the raw limit is trimmed the same way, leaving its noise
-   out until it fits. Your original facts are never edited. shmem accepts the model's
-   redaction only if, whitespace aside, it is the original text with
-   short parts swapped for placeholders and whole sentences or lines
-   left out, keeping at least 30% of the text (or 2,000 characters);
-   otherwise it falls back to a narrated record.
+   out until it fits. Your original facts are never edited. shmem checks
+   each fact's redaction on its own: whitespace aside, it must be the
+   original text with short parts swapped for placeholders and whole
+   sentences or lines left out. A fact that fails is asked for once
+   more, told what was wrong; if it fails again, that fact alone is
+   narrated, in its place and under its speaker, and the rest of the
+   span ships as redacted. Only when the span as a whole keeps less
+   than 30% of its text (and under 2,000 characters) is the whole moment
+   narrated instead.
 3. **Narrated**: when too little would be left, a record of what
    happened in reported speech, one line per step, labeled `User` or
    `Agent` (`User asked…`, `Agent ran…`, `User decided…`), with the
@@ -80,6 +84,10 @@ other target's part out. If nothing needs leaving out for a target, it
 gets the moment as it would alone. A nomination remembers the other
 targets' rules, so when a later moment merges into it, the merged span
 is labeled again and the target still gets only its own parts.
+
+In every form, paths leave your machine's details behind: a home
+directory ships as `~`, and an agent's scratch or temp directory as
+`<tmp>`. A fact you share by id ships as written.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to

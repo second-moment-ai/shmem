@@ -58,10 +58,15 @@ func IsToolCall(f types.Fact) bool {
 
 // ShipContent is f's content as a share by p would ship it, before the
 // share filters run: a tool call collapsed when p.CollapseTools is set,
-// otherwise the content as stored.
+// and paths scrubbed when p.ScrubPaths is (see ScrubPaths); otherwise
+// the content as stored.
 func (p Publisher) ShipContent(f types.Fact) string {
+	s := f.Content
 	if p.CollapseTools && IsToolCall(f) {
-		return CollapseTool(f.Content)
+		s = CollapseTool(s)
 	}
-	return f.Content
+	if p.ScrubPaths {
+		s = ScrubPaths(s)
+	}
+	return s
 }

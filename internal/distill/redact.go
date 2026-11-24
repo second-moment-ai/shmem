@@ -33,6 +33,11 @@ const (
 	minKeptChars    = 2000
 )
 
+// CopyMark is where a per-target copy left out another target's part
+// before redaction (it becomes Omitted after). Text after it starts a
+// sentence, as text after Omitted does.
+const CopyMark = "⟦omitted⟧"
+
 // Omitted is the placeholder for one or more whole sentences or
 // paragraphs left out: one that holds what the rules keep back, an
 // offer to do more, a tool-output dump.
@@ -91,9 +96,82 @@ var recordMarkerRe = regexp.MustCompile(`(?m)^<<record (\d+)>>[ \t]*$`)
 // RedactRecords is Redact for a span of records (a person's messages,
 // an agent's replies, tool calls), redacted together in one call so the
 // model sees their context, and returned one by one so each can ship as
-// its own record. A record with nothing left is Omitted. The limits
-// apply to the span as a whole.
-func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]string, error) {
+// its own record. A record with nothing left is Omitted.
+//
+// Each record is verified on its own, so one the model got wrong
+// doesn't throw away the others: the records that fail are asked for
+// once more, told what was wrong with each, and any that fail again are
+// returned with their error in failed (and "" in redacted) for the
+// caller to handle on their own. The floor (enough of the span kept)
+// and the raw cap apply to the span as a whole, counting a failed
+// record as kept by nothing; either one failing, the model declining,
+// or a garbled answer, fails the whole call.
+func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) (redacted []string, failed []error, err error) {
+	redacted = make([]string, len(records))
+	failed = make([]error, len(records))
+	todo := make([]int, len(records))
+	for i := range records {
+		todo[i] = i
+	}
+	retry := ""
+	for attempt := 0; attempt < 2 && len(todo) > 0; attempt++ {
+		sub := make([]string, len(todo))
+		for k, i := range todo {
+			sub[k] = records[i]
+		}
+		limit := maxChars
+		if attempt > 0 {
+			limit = 0 // the cap is the span's; a retry asks for a few records
+		}
+		got, aerr := askRecords(l, sub, hide, limit, retry)
+		if aerr != nil {
+			if attempt == 0 {
+				return nil, nil, aerr
+			}
+			break // the records that failed before keep their errors
+		}
+		var next []int
+		var notes []string
+		for k, i := range todo {
+			if verr := verifyRecord(records[i], got[k]); verr != nil {
+				failed[i] = verr
+				next = append(next, i)
+				notes = append(notes, fmt.Sprintf("record %d: %v", len(next), verr))
+				continue
+			}
+			redacted[i], failed[i] = got[k], nil
+		}
+		todo = next
+		retry = "- Your previous answer for these records could not be used, for the reasons below. Copy each exactly as written except the parts you replace with placeholders; change nothing else.\n"
+		for _, n := range notes {
+			retry += "  - " + n + "\n"
+		}
+	}
+
+	kept, total, out := 0, 0, 0
+	for i, r := range records {
+		total += len(normalize(r).s)
+		if failed[i] != nil {
+			continue
+		}
+		rk, _, verr := verifyRecordParts(r, redacted[i])
+		if verr == nil {
+			kept += rk
+		}
+		out += len(redacted[i])
+	}
+	if err := keptEnough(kept, total); err != nil {
+		return nil, nil, err
+	}
+	if maxChars > 0 && out > maxChars {
+		return nil, nil, fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, out, maxChars)
+	}
+	return redacted, failed, nil
+}
+
+// askRecords asks for a redaction of records, marked, and splits the
+// answer back into them, unverified.
+func askRecords(l llm.LLM, records []string, hide []string, maxChars int, retry string) ([]string, error) {
 	var b strings.Builder
 	for i, r := range records {
 		if i > 0 {
@@ -107,7 +185,7 @@ func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]
 	if maxChars > 0 && b.Len() > maxChars {
 		extra += "- To fit, shorten a long message or report by leaving out sentences inside it, keeping its conclusion, rather than dropping it whole.\n"
 	}
-	out, err := redact(l, b.String(), hide, maxChars, extra)
+	out, err := ask(l, b.String(), hide, maxChars, extra+retry)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +210,42 @@ func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) ([]
 	return got, nil
 }
 
+// verifyRecord checks one record of a redacted span: left as it was,
+// or changed only by placeholders (verifyParts, without the floor,
+// which applies to the span).
+func verifyRecord(original, redacted string) error {
+	_, _, err := verifyRecordParts(original, redacted)
+	return err
+}
+
+// verifyRecordParts is verifyParts for one record, counting a record
+// left as it was as wholly kept.
+func verifyRecordParts(original, redacted string) (kept, total int, err error) {
+	o := normalize(original)
+	if o.s == strings.Join(strings.Fields(redacted), " ") {
+		return len(o.s), len(o.s), nil
+	}
+	return verifyParts(original, redacted)
+}
+
 func redact(l llm.LLM, text string, hide []string, maxChars int, extraRule string) (string, error) {
+	out, err := ask(l, text, hide, maxChars, extraRule)
+	if err != nil {
+		return "", err
+	}
+	if err := verifyRedaction(text, out); err != nil {
+		return "", err
+	}
+	if maxChars > 0 && len(text) > maxChars && len(out) > maxChars {
+		return "", fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, len(out), maxChars)
+	}
+	return out, nil
+}
+
+// ask asks the model for a redaction of text and returns its answer,
+// unverified: the prompt, the fence stripped, and a refusal turned into
+// ErrCannotRedact.
+func ask(l llm.LLM, text string, hide []string, maxChars int, extraRule string) (string, error) {
 	trim := maxChars > 0 && len(text) > maxChars
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%w: nothing to redact", ErrCannotRedact)
@@ -166,12 +279,6 @@ func redact(l llm.LLM, text string, hide []string, maxChars int, extraRule strin
 	out = stripFence(strings.TrimSpace(out), text)
 	if strings.Contains(out, "CANNOT REDACT") {
 		return "", fmt.Errorf("%w: the model declined", ErrCannotRedact)
-	}
-	if err := verifyRedaction(text, out); err != nil {
-		return "", err
-	}
-	if trim && len(out) > maxChars {
-		return "", fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, len(out), maxChars)
 	}
 	return out, nil
 }
@@ -250,7 +357,13 @@ func (n normalized) sentenceEnd(j int) bool {
 // punctuation, optionally followed by closing quotes or brackets, as in
 // `done.)` or `ready?"`.
 func closesSentence(s string) bool {
-	s = strings.TrimRight(s, ")]}\"'”’")
+	// A run left out ends one: text after a mark starts afresh.
+	if strings.HasSuffix(s, Omitted) || strings.HasSuffix(s, CopyMark) {
+		return true
+	}
+	// Closing quotes and brackets, and markdown emphasis or code marks,
+	// may follow the punctuation: `done.)`, `ready?"`, `split-brain.**`.
+	s = strings.TrimRight(s, ")]}\"'”’*_`~")
 	return s != "" && strings.ContainsRune(".!?:", rune(s[len(s)-1]))
 }
 
@@ -268,11 +381,39 @@ func closesSentence(s string) bool {
 // At least one placeholder is required, and the pieces kept must reach
 // the minKept floor.
 func verifyRedaction(original, redacted string) error {
+	kept, total, err := verifyParts(original, redacted)
+	if err != nil {
+		return err
+	}
+	return keptEnough(kept, total)
+}
+
+// keptEnough is the floor a redaction must reach: at least
+// minKeptFraction of the original's characters, or minKeptChars.
+func keptEnough(kept, total int) error {
+	if float64(kept) < minKeptFraction*float64(total) && kept < minKeptChars {
+		return fmt.Errorf("%w: too little of the text is kept (%d of %d chars)", ErrCannotRedact, kept, total)
+	}
+	return nil
+}
+
+// adjacentOmittedRe matches a run of Omitted marks with nothing but
+// space between them: one mark for several left-out parts.
+var adjacentOmittedRe = regexp.MustCompile(`\[omitted\](\s*\[omitted\])+`)
+
+// verifyParts is verifyRedaction without the floor: it checks that
+// redacted is original with parts replaced by placeholders and nothing
+// else changed, and returns how many of the original's characters were
+// kept, and how many it had (whitespace runs counted as one).
+func verifyParts(original, redacted string) (kept, total int, err error) {
 	o := normalize(original)
 	r := strings.Join(strings.Fields(redacted), " ")
+	// Marks side by side stand for one run of left-out text, as where a
+	// copy's own mark and the sentence after it were both left out.
+	r = adjacentOmittedRe.ReplaceAllString(r, Omitted)
 	locs := placeholderRe.FindAllStringIndex(r, -1)
 	if len(locs) == 0 {
-		return fmt.Errorf("%w: no placeholder in the answer", ErrCannotRedact)
+		return 0, len(o.s), fmt.Errorf("%w: no placeholder in the answer", ErrCannotRedact)
 	}
 	pieces := make([]string, 0, len(locs)+1)
 	omitted := make([]bool, len(locs))
@@ -288,14 +429,14 @@ func verifyRedaction(original, redacted string) error {
 		return fmt.Errorf("%w: the answer changes more than the parts it replaces%s", ErrCannotRedact, unmatched(o.s, pieces))
 	}
 	if !strings.HasPrefix(o.s, pieces[0]) {
-		return changed()
+		return 0, len(o.s), changed()
 	}
 	hidden, ok := alignPieces(o, pieces, omitted)
 	if !ok {
-		return changed()
+		return 0, len(o.s), changed()
 	}
 
-	kept := len(o.s)
+	kept = len(o.s)
 	words, wordHidden := 0, 0
 	for i, h := range hidden {
 		kept -= h
@@ -306,12 +447,9 @@ func verifyRedaction(original, redacted string) error {
 	}
 	if wordHidden > maxWordHiddenAvg*words ||
 		(wordHidden > maxWordHiddenAvg && float64(wordHidden) > maxWordHiddenFraction*float64(len(o.s))) {
-		return fmt.Errorf("%w: the word placeholders hide too much of the text (%d of %d chars)", ErrCannotRedact, wordHidden, len(o.s))
+		return 0, len(o.s), fmt.Errorf("%w: the word placeholders hide too much of the text (%d of %d chars)", ErrCannotRedact, wordHidden, len(o.s))
 	}
-	if float64(kept) < minKeptFraction*float64(len(o.s)) && kept < minKeptChars {
-		return fmt.Errorf("%w: too little of the text is kept (%d of %d chars)", ErrCannotRedact, kept, len(o.s))
-	}
-	return nil
+	return kept, len(o.s), nil
 }
 
 // unmatched says where a redaction that didn't verify departs from the

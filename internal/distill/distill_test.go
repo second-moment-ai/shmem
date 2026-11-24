@@ -220,9 +220,9 @@ func TestRedactRecords(t *testing.T) {
 		"<<record 2>>\nThe contract with [client] is [amount] a year. [omitted]\n\n" +
 		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
 	l := newFake(answer)
-	got, err := RedactRecords(l, records, []string{"client names", "amounts"}, 0)
-	if err != nil {
-		t.Fatal(err)
+	got, failed, err := RedactRecords(l, records, []string{"client names", "amounts"}, 0)
+	if err != nil || failed[0] != nil || failed[1] != nil || failed[2] != nil {
+		t.Fatal(err, failed)
 	}
 	want := []string{
 		"Can you check the [client] contract?",
@@ -242,18 +242,56 @@ func TestRedactRecords(t *testing.T) {
 	// A record left with nothing becomes [omitted], and keeps its place.
 	l = newFake("<<record 1>>\nCan you check the [client] contract?\n\n<<record 2>>\n[omitted]\n\n" +
 		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]")
-	if got, err := RedactRecords(l, records, []string{"client names", "the contract's terms"}, 0); err != nil || got[1] != Omitted {
+	if got, _, err := RedactRecords(l, records, []string{"client names", "the contract's terms"}, 0); err != nil || got[1] != Omitted {
 		t.Errorf("an emptied record = %q, %v; want %q", got, err, Omitted)
 	}
 
-	for name, out := range map[string]string{
-		"marker swallowed": "<<record 1>>\nCan you check the [client] contract?\n\n[omitted]\n\n" +
-			"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]",
-		"rewritten": "<<record 1>>\nPlease check a contract.\n\n<<record 2>>\n[omitted]\n\n<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]",
-	} {
-		if _, err := RedactRecords(newFake(out), records, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
-			t.Errorf("%s: err = %v, want ErrCannotRedact", name, err)
-		}
+	// A swallowed marker garbles the whole answer.
+	swallowed := "<<record 1>>\nCan you check the [client] contract?\n\n[omitted]\n\n" +
+		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
+	if _, _, err := RedactRecords(newFake(swallowed), records, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
+		t.Errorf("marker swallowed: err = %v, want ErrCannotRedact", err)
+	}
+}
+
+// A record the model rewrote fails on its own: it is asked for once
+// more, told why, and the others are kept either way.
+func TestRedactRecordsRetriesOnlyTheFailingRecord(t *testing.T) {
+	records := []string{
+		"Can you check the Acme Corp contract?",
+		"The contract with Acme Corp renews every year in March, and the notice period is ninety days.",
+		"[Bash] grep -n total contract.txt\n[output omitted]",
+	}
+	first := "<<record 1>>\nPlease check a contract.\n\n" +
+		"<<record 2>>\nThe contract with [client] renews every year in March, and the notice period is ninety days.\n\n" +
+		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
+
+	l := newFake(first, "<<record 1>>\nCan you check the [client] contract?")
+	got, failed, err := RedactRecords(l, records, []string{"client names"}, 0)
+	if err != nil || failed[0] != nil || got[0] != "Can you check the [client] contract?" || !strings.HasPrefix(got[1], "The contract with [client]") {
+		t.Fatalf("retry should fix record 1 and keep the others: %q %v %v", got, failed, err)
+	}
+	if p := (*l.prompts)[1]; !strings.Contains(p, "record 1: cannot redact") || strings.Contains(p, "<<record 2>>") {
+		t.Errorf("the retry should carry record 1 alone, with its error: %q", p)
+	}
+
+	// Still wrong on the retry: record 1 comes back failed, the others kept.
+	got, failed, err = RedactRecords(newFake(first, "<<record 1>>\nPlease check it."), records, []string{"client names"}, 0)
+	if err != nil || failed[0] == nil || got[0] != "" || failed[1] != nil || got[2] != records[2] {
+		t.Errorf("want record 1 failed and the rest kept: %q %v %v", got, failed, err)
+	}
+}
+
+// Markdown closers end a sentence, and an omission next to an earlier
+// mark is one run.
+func TestRedactVerifierBoundaries(t *testing.T) {
+	text := "The cause was **a split-brain.** We fixed it in the leader election."
+	if err := verifyRedaction(text, "The cause was **a split-brain.** [omitted]"); err != nil {
+		t.Errorf("a cut after a bold sentence: %v", err)
+	}
+	marked := "Billing moved to annual. " + CopyMark + " The worker bills on the anniversary. Thanks all."
+	if err := verifyRedaction(marked, "Billing moved to annual. [omitted] [omitted] Thanks all."); err != nil {
+		t.Errorf("marks side by side over a copy's mark: %v", err)
 	}
 }
 

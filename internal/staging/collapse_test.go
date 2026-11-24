@@ -109,8 +109,8 @@ func TestPreviewCollapsesToolOutputByRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range p.Facts {
-		if f.Source == types.SourceTool && f.Content != "[Bash] tool search widgets\nNo results.\n/home/user/.cache/tool/index" {
-			t.Errorf("bug preview tool fact = %q, want the output kept", f.Content)
+		if f.Source == types.SourceTool && f.Content != "[Bash] tool search widgets\nNo results.\n~/.cache/tool/index" {
+			t.Errorf("bug preview tool fact = %q, want the output kept, its path scrubbed", f.Content)
 		}
 	}
 }
