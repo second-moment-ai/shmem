@@ -11,6 +11,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -34,7 +35,7 @@ import (
 //               is swept exactly as the background sweep would.
 
 func newPullCmd() *cobra.Command {
-	var all, background bool
+	var all, background, history bool
 	var project string
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -91,6 +92,12 @@ duplicate.`,
 			if all {
 				return runPullAll(remoteName, timeout, "")
 			}
+			if history {
+				if !cmd.Flags().Changed("timeout") {
+					timeout = historyDownloadTimeout
+				}
+				return runHistoryDownload(remoteName, timeout)
+			}
 			if background {
 				if !cmd.Flags().Changed("timeout") {
 					timeout = backgroundPullTimeout
@@ -107,6 +114,10 @@ duplicate.`,
 	// and a no-op when another sync is already running.
 	cmd.Flags().BoolVar(&background, "background", false, "Quiet pull that skips if another sync is running (used by hooks)")
 	_ = cmd.Flags().MarkHidden("background")
+	// --history is the detached download of the account's older history
+	// that login starts (see startHistoryDownload).
+	cmd.Flags().BoolVar(&history, "history", false, "Download the account's history older than the first catch-up (used by login)")
+	_ = cmd.Flags().MarkHidden("history")
 	return cmd
 }
 
@@ -117,15 +128,28 @@ duplicate.`,
 // or the caller's context expires; cursor persistence is per-page so
 // partial pulls are resumable.
 func runPullSinceCursor(remoteName string, timeout time.Duration) error {
+	_, err := pullSinceCursor(remoteName, timeout, true, nil)
+	return err
+}
+
+// pullSinceCursor is runPullSinceCursor printing its per-page stats
+// only when verbose, calling onImport with each fact it adds, and
+// returning how many it added.
+func pullSinceCursor(remoteName string, timeout time.Duration, verbose bool, onImport func(types.Fact)) (int, error) {
+	printf := func(format string, a ...any) {
+		if verbose {
+			fmt.Printf(format, a...)
+		}
+	}
 	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
 	if err != nil {
-		return fmt.Errorf("open local DB: %w", err)
+		return 0, fmt.Errorf("open local DB: %w", err)
 	}
 	defer memDB.Close()
 
 	synced, closer := openHostedSyncFor(memDB, remoteName)
 	if synced == nil {
-		return noRemoteError(remoteName)
+		return 0, noRemoteError(remoteName)
 	}
 	defer closer()
 
@@ -136,19 +160,26 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 	// hooks use the cache to stamp owner_user at write time.
 	_, _ = synced.RefreshAccount(ctx)
 
+	// Without a connection the pull below finds nothing and reads as
+	// up to date; say what happened instead.
+	if derr := synced.Unreachable(); derr != nil {
+		return 0, unreachableError(remoteURL(remoteName), derr)
+	}
+
 	totalImported := 0
 	totalDeduped := 0
 	totalFetched := 0
 	pages := 0
 	err = synced.PullThenRead(ctx, sync.PullOptions{
-		Wait:   true,
-		OnWait: func() { fmt.Println("Waiting for another sync to finish...") },
+		Wait:     true,
+		OnWait:   func() { printf("Waiting for another sync to finish...\n") },
+		OnImport: onImport,
 		OnPage: func(s sync.PullPageStats) {
 			pages = s.Page
 			totalFetched += s.Fetched
 			totalImported += s.Imported
 			totalDeduped += s.Deduped
-			fmt.Printf("  page %d: fetched=%d imported=%d deduped=%d cursor=%s\n",
+			printf("  page %d: fetched=%d imported=%d deduped=%d cursor=%s\n",
 				s.Page, s.Fetched, s.Imported, s.Deduped, s.Cursor.Format(time.RFC3339))
 		},
 	})
@@ -156,18 +187,18 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 		// Even on partial failure, surface what landed — cursor was
 		// persisted page-by-page so the imports are durable.
 		if pages > 0 {
-			fmt.Printf("Partial pull before error: %d facts across %d pages, %d deduped.\n",
+			printf("Partial pull before error: %d facts across %d pages, %d deduped.\n",
 				totalImported, pages, totalDeduped)
 		}
 		if sync.IsRefusal(err) {
-			return remoteRefusedError(remoteName, err)
+			return totalImported, remoteRefusedError(remoteName, err)
 		}
-		return fmt.Errorf("pull: %w", err)
+		return totalImported, fmt.Errorf("pull: %w", err)
 	}
 	if pages == 0 {
-		fmt.Println("Pulled: cursor already current.")
+		printf("Pulled: cursor already current.\n")
 	} else {
-		fmt.Printf("Pulled: %d facts across %d pages (%d deduped).\n", totalImported, pages, totalDeduped)
+		printf("Pulled: %d facts across %d pages (%d deduped).\n", totalImported, pages, totalDeduped)
 	}
 	if isDefaultRemote(remoteName) {
 		rep, err := syncIgnoreRules(ctx, true)
@@ -176,7 +207,9 @@ func runPullSinceCursor(remoteName string, timeout time.Duration) error {
 		}
 		printIgnoreMerge(rep)
 	}
-	return nil
+	// An older-history download that stopped picks up again here.
+	resumeHistoryDownload(remoteName, false)
+	return totalImported, nil
 }
 
 // isDefaultRemote reports whether remoteName ("" for the default) names
@@ -215,6 +248,7 @@ func runBackgroundPull(remoteName string, timeout time.Duration) error {
 	if isDefaultRemote(remoteName) {
 		_, _ = syncIgnoreRules(ctx, false)
 	}
+	resumeHistoryDownload(remoteName, true)
 	return nil
 }
 
@@ -286,7 +320,16 @@ func isForeignRef(ref, account string) bool {
 
 // runPullAll walks the remote with since=Unix(0,0), paging until
 // has_more=false. Each fact is inserted locally; dedup_key prevents
-// duplicates with already-present facts.
+// duplicates with already-present facts. Delete events in the walk
+// delete the local copies they name (sync.ApplyDeleteEvents), the same
+// as on an incremental pull, so --all is a backstop for deletes an
+// incremental pull missed.
+//
+// Local facts the walk does not return are left alone. Missing from a
+// complete walk does not prove a fact was deleted on the server: facts
+// stored by an earlier --all carry no pulled-copy marker, so they look
+// exactly like facts written here and not pushed yet, and marked
+// copies may have come from a remote configured before this one.
 //
 // project scopes the sweep: "" pulls the caller's own data (all
 // projects); a non-empty value pulls that one of the caller's own
@@ -317,6 +360,9 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 		if sync.IsRefusal(cerr) {
 			return remoteRefusedError(remoteName, cerr)
 		}
+		if login.IsUnreachable(cerr) {
+			return unreachableError(r.URL, cerr)
+		}
 		return fmt.Errorf("connect to remote: %w", cerr)
 	}
 	defer conn.Close()
@@ -326,16 +372,42 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	deadlineCtx, deadlineCancel := context.WithTimeout(context.Background(), timeout)
 	defer deadlineCancel()
 
-	if project != "" {
-		fmt.Printf("Pulling project %q from %s (%s)...\n", project, r.Name, r.URL)
-	} else {
-		fmt.Printf("Pulling everything from %s (%s)...\n", r.Name, r.URL)
+	// Delete events in the walk carry deletes made on other machines;
+	// applying them needs this machine's pending queue (to withdraw a
+	// deleted fact's push) and the account the remote authenticates as
+	// (the events must be attributed to it). Without a queue (no shmem
+	// root) the events are still skipped, never stored.
+	synced, closeSynced := sync.OpenHostedQueue(memDB, remoteName)
+	defer closeSynced()
+	account := ""
+	if synced != nil {
+		actx, acancel := context.WithTimeout(deadlineCtx, 10*time.Second)
+		named, aerr := conn.Account(actx)
+		acancel()
+		var ok bool
+		if account, ok = sync.DeleteEventAccount(named, aerr, synced.Account()); !ok {
+			// Unchecked events could come from anyone who writes to
+			// the root; leave them for a later pull.
+			warn.Warnf("sync", "could not confirm which account this is (%v); deletes made on other machines are not applied this time", aerr)
+			synced = nil // closed by the deferred closeSynced
+		}
 	}
+
+	if project != "" {
+		fmt.Printf("Pulling project %q from %s...\n", project, remoteLabel(r))
+	} else {
+		fmt.Printf("Pulling everything from %s...\n", remoteLabel(r))
+	}
+	// Page by the server's arrival order; a server that predates it
+	// pages by fact timestamp.
 	cursor := time.Unix(0, 0)
+	var seq int64
+	byArrival := true
 	const pageSize = 500
 	totalFetched := 0
 	totalInserted := 0
 	totalDeduped := 0
+	totalDeleted := 0
 	start := time.Now()
 
 	for {
@@ -348,7 +420,20 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 			}
 		}
 		pctx, pcancel := context.WithTimeout(deadlineCtx, perPage)
-		facts, hasMore, ferr := conn.ListFactsSince(pctx, cursor, pageSize, project)
+		var (
+			facts   []types.Fact
+			hasMore bool
+			ferr    error
+		)
+		if byArrival {
+			facts, seq, _, hasMore, ferr = conn.ListFactsArrivedAfter(pctx, seq, time.Time{}, pageSize, project)
+			if errors.Is(ferr, remotedb.ErrNoArrivalCursor) {
+				byArrival = false
+			}
+		}
+		if !byArrival {
+			facts, hasMore, ferr = conn.ListFactsSince(pctx, cursor, pageSize, project)
+		}
 		pcancel()
 		if ferr != nil {
 			return fmt.Errorf("list_facts_since: %w", ferr)
@@ -362,6 +447,10 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 			// re-fetches page 1 forever.
 			if f.Timestamp.After(cursor) {
 				cursor = f.Timestamp
+			}
+			// Applied below, never stored: bookkeeping, not memory.
+			if sync.IsDeleteEvent(f) {
+				continue
 			}
 			// A fact id already present is the same fact (replication
 			// preserves ids) — skip before the dedup-key check, which
@@ -392,9 +481,16 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 			}
 			totalInserted++
 		}
+		if synced != nil {
+			n, derr := synced.ApplyDeleteEvents(account, facts)
+			totalDeleted += n
+			if derr != nil {
+				warn.Warnf("sync", "a fact deleted on another machine is still here: %v", derr)
+			}
+		}
 
-		fmt.Printf("  fetched=%d inserted=%d deduped=%d (cursor=%s)\n",
-			totalFetched, totalInserted, totalDeduped, cursor.Format(time.RFC3339))
+		fmt.Printf("  fetched=%d inserted=%d deduped=%d deleted=%d (cursor=%s)\n",
+			totalFetched, totalInserted, totalDeduped, totalDeleted, cursor.Format(time.RFC3339))
 
 		if !hasMore || len(facts) == 0 {
 			break
@@ -403,7 +499,7 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 
 	elapsed := time.Since(start).Round(time.Second)
 	fmt.Println()
-	fmt.Printf("Done. fetched=%d inserted=%d deduped=%d duration=%s\n",
-		totalFetched, totalInserted, totalDeduped, elapsed)
+	fmt.Printf("Done. fetched=%d inserted=%d deduped=%d deleted=%d duration=%s\n",
+		totalFetched, totalInserted, totalDeduped, totalDeleted, elapsed)
 	return nil
 }

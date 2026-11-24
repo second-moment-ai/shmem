@@ -171,7 +171,8 @@ type askRun struct {
 	Res qa.Result
 	// Answer and Raw are Res.Answer and Res.RawResponse without the notes
 	// Ask appends for a trimmed context or a truncated answer, so the judge
-	// sees the model's text only.
+	// sees the model's text only. Answer also drops the citation markers,
+	// as the benchmarks' own answer paths do.
 	Answer, Raw  string
 	Prompt       string
 	Budget       int
@@ -236,7 +237,7 @@ func askProduction(memDB *db.MemoryDB, reader llm.LLM, question string, now time
 	res, askErr := p.Ask(question, 0, nil, qa.AskOptions{Now: now, SkipTrimWarning: true, Trace: tr, Experiment: exp})
 	out := askRun{
 		Res:        res,
-		Answer:     stripAskNotes(res.Answer, res),
+		Answer:     qa.StripCitations(stripAskNotes(res.Answer, res)),
 		Raw:        stripAskNotes(res.RawResponse, res),
 		Prompt:     rec.prompt,
 		Budget:     tr.ResolvedBudget,

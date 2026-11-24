@@ -200,15 +200,14 @@ func TestPushAll_PreservesFactIDs(t *testing.T) {
 	}
 }
 
-// A fact's metadata (a share-event's kind, event and fact_ids) must
-// reach the server, minus the fields the server stamps or the wire
-// carries on its own.
+// A fact's metadata must reach the server, minus the fields the server
+// stamps or the wire carries on its own.
 func TestPushAll_SendsFactMetadata(t *testing.T) {
 	rec, url := stubBatchServer(t)
 	configureRemote(t, url)
 	memDB := seedLocal(t, 0)
-	if _, err := memDB.Insert("[share-event] unshare 1 fact(s)", types.SourceUser, time.Now().Add(-time.Hour),
-		map[string]string{"caller_user": "alice", "kind": "share-event", "event": "unshare", "fact_ids": "f1"}); err != nil {
+	if _, err := memDB.Insert("a note", types.SourceUser, time.Now().Add(-time.Hour),
+		map[string]string{"caller_user": "alice", "kind": "note", "event": "standup", "fact_ids": "f1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,7 +219,7 @@ func TestPushAll_SendsFactMetadata(t *testing.T) {
 		t.Fatalf("uploaded %d facts, want 1", len(got))
 	}
 	m := got[0].Metadata
-	if m["kind"] != "share-event" || m["event"] != "unshare" || m["fact_ids"] != "f1" {
+	if m["kind"] != "note" || m["event"] != "standup" || m["fact_ids"] != "f1" {
 		t.Errorf("metadata = %v, want kind, event and fact_ids", m)
 	}
 	if _, ok := m["caller_user"]; ok {
@@ -261,7 +260,7 @@ func TestPushAll_RequiresRemote(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when no remote is configured")
 	}
-	if !strings.Contains(err.Error(), "no default remote configured") {
+	if !strings.Contains(err.Error(), "shmem login") {
 		t.Errorf("error should explain the missing remote: %v", err)
 	}
 }
@@ -392,5 +391,41 @@ func TestPushAll_SkipsReplicasAndOthersFacts(t *testing.T) {
 		if !strings.HasPrefix(f.Content, "local fact") {
 			t.Errorf("uploaded a fact this root did not write: %q", f.Content)
 		}
+	}
+}
+
+// A full upload takes this machine's share and unshare events to the
+// account: one made before the first sign-in exists only here. An
+// own-root delete event is left out, since the server writes those.
+func TestPushAll_SendsShareEventsButNotDeletes(t *testing.T) {
+	rec, url := stubBatchServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 2)
+	for _, meta := range []map[string]string{
+		{"kind": "share-event", "event": "share", "project": "notes", "fact_ids": "f1"},
+		{"kind": "share-event", "event": "delete", "fact_ids": string(types.NewFactID())},
+	} {
+		f := types.Fact{ID: types.NewFactID(), Content: "event", Source: types.SourceTool, Timestamp: time.Now(), OwnerUser: "alice", CallerUser: "alice", Metadata: meta}
+		if _, err := memDB.InsertFact(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runPushAll("", 100, 1); err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	var shares, deletes int
+	for _, f := range rec.snapshot() {
+		switch f.Metadata["event"] {
+		case "share":
+			shares++
+			if f.Metadata["kind"] != "share-event" || f.Metadata["fact_ids"] != "f1" {
+				t.Errorf("share event uploaded without its metadata: %v", f.Metadata)
+			}
+		case "delete":
+			deletes++
+		}
+	}
+	if shares != 1 || deletes != 0 || len(rec.snapshot()) != 3 {
+		t.Errorf("uploaded %d facts (%d share, %d delete events), want the 2 memories and the share event", len(rec.snapshot()), shares, deletes)
 	}
 }

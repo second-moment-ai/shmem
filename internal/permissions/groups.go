@@ -56,6 +56,24 @@ func ValidateGroupName(fullName string) (owner, name string, err error) {
 	return owner, name, nil
 }
 
+// OwnGroup resolves a group named as on create: a bare name is the
+// caller's own group (caller/name); an owner/name is returned as is.
+func OwnGroup(callerUser, name string) string {
+	if name == "" || callerUser == "" || strings.Contains(name, "/") {
+		return name
+	}
+	return callerUser + "/" + name
+}
+
+// groupNotFound reports a missing group, saying how to name one when
+// the caller gave a bare name.
+func groupNotFound(name string) error {
+	if !strings.Contains(name, "/") {
+		return fmt.Errorf("%w: %q (name a group you don't own as owner/name)", ErrGroupNotFound, name)
+	}
+	return fmt.Errorf("%w: %q", ErrGroupNotFound, name)
+}
+
 // loadGroups reads groups.json. Returns empty GroupsFile if file does not exist.
 func loadGroups(path string) (*GroupsFile, error) {
 	data, err := os.ReadFile(path)
@@ -110,8 +128,10 @@ func CreateGroup(shmemRoot, callerUser, localName string) error {
 	})
 }
 
-// DeleteGroup deletes a group. Only the owner can delete.
+// DeleteGroup deletes a group. Only the owner can delete; a bare name
+// is the caller's own group (OwnGroup).
 func DeleteGroup(shmemRoot, callerUser, fullName string) error {
+	fullName = OwnGroup(callerUser, fullName)
 	return withGroupsLock(shmemRoot, func(path string) error {
 		gf, err := loadGroups(path)
 		if err != nil {
@@ -119,7 +139,7 @@ func DeleteGroup(shmemRoot, callerUser, fullName string) error {
 		}
 		g, exists := gf.Groups[fullName]
 		if !exists {
-			return fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+			return groupNotFound(fullName)
 		}
 		if g.Owner != callerUser {
 			return ErrNotGroupOwner
@@ -129,8 +149,10 @@ func DeleteGroup(shmemRoot, callerUser, fullName string) error {
 	})
 }
 
-// InviteToGroup adds a user to the pending list. Only the owner can invite.
+// InviteToGroup adds a user to the pending list. Only the owner can
+// invite; a bare name is the caller's own group (OwnGroup).
 func InviteToGroup(shmemRoot, callerUser, fullName, targetUser string) error {
+	fullName = OwnGroup(callerUser, fullName)
 	return withGroupsLock(shmemRoot, func(path string) error {
 		gf, err := loadGroups(path)
 		if err != nil {
@@ -138,7 +160,7 @@ func InviteToGroup(shmemRoot, callerUser, fullName, targetUser string) error {
 		}
 		g, exists := gf.Groups[fullName]
 		if !exists {
-			return fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+			return groupNotFound(fullName)
 		}
 		if g.Owner != callerUser {
 			return ErrNotGroupOwner
@@ -163,7 +185,7 @@ func AcceptInvitation(shmemRoot, callerUser, fullName string) error {
 		}
 		g, exists := gf.Groups[fullName]
 		if !exists {
-			return fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+			return groupNotFound(fullName)
 		}
 		if !sliceContains(g.Pending, callerUser) {
 			return ErrNoPendingInvite
@@ -195,8 +217,10 @@ func ListGroupsForUser(shmemRoot, callerUser string) (owned, member, pending []s
 }
 
 // GetGroupMembers returns the members and pending invitations of a group.
-// Caller must be a member of the group.
+// Caller must be a member of the group; a bare name is the caller's own
+// group (OwnGroup).
 func GetGroupMembers(shmemRoot, callerUser, fullName string) (members, pendingUsers []string, err error) {
+	fullName = OwnGroup(callerUser, fullName)
 	path := groupsPath(shmemRoot)
 	gf, err := loadGroups(path)
 	if err != nil {
@@ -204,7 +228,7 @@ func GetGroupMembers(shmemRoot, callerUser, fullName string) (members, pendingUs
 	}
 	g, exists := gf.Groups[fullName]
 	if !exists {
-		return nil, nil, fmt.Errorf("%w: %q", ErrGroupNotFound, fullName)
+		return nil, nil, groupNotFound(fullName)
 	}
 	if !sliceContains(g.Members, callerUser) {
 		return nil, nil, ErrUserNotInGroup

@@ -29,8 +29,59 @@ don't move; the server makes its own.
 The server's scan (run after your writes arrive, by agents via
 `scan_shares`, or by hand with `shmem share scan`) gathers your new
 captures since the last scan, evaluates them against your rules, and
-produces **nominations**: a span of existing facts to share as-is, or a
-distilled fact minted on the spot. Nominations share nothing — they wait
+produces **nominations**. Each one ships in the first of three forms
+that works:
+
+1. **Raw**: the span of existing facts, shared as-is, except that
+   each tool call ships as its call line, its output left out (unless
+   the rule sets `tool-output: keep`). This is the default whenever
+   nothing in the span breaks a `never` rule and the span is under
+   8,000 characters.
+2. **Redacted**: when some parts can't go but the rest can, the span
+   itself with just those parts replaced: a name or figure by a
+   placeholder such as `[client]`, `[amount]`, or `[person]`, a whole
+   sentence or paragraph that holds something a `never` rule covers, or
+   is noise (an offer to do more, a tool-output dump), by `[omitted]`.
+   Everything else, explanations and proposed fixes included, ships as
+   written. It ships fact by fact, so readers
+   still see who said what and when: a fact the redaction changed ships
+   as a new fact with its redacted text, in its place and under its
+   speaker, and a fact with nothing shareable left ships as `[omitted]`.
+   A span over the raw limit is trimmed the same way, leaving its noise
+   out until it fits. Your original facts are never edited. shmem accepts the model's
+   redaction only if, whitespace aside, it is the original text with
+   short parts swapped for placeholders and whole sentences or lines
+   left out, keeping at least 30% of the text (or 2,000 characters);
+   otherwise it falls back to a narrated record.
+3. **Narrated**: when too little would be left, a record of what
+   happened in reported speech, one line per step, labeled `User` or
+   `Agent` (`User asked…`, `Agent ran…`, `User decided…`), with the
+   protected content left out. Tool calls appear only as the action in
+   an Agent step; routine reads and listings are left out. Each line
+   ships as its own fact in the place of the step it reports: under
+   its speaker, at that step's time, in its session. Every line is
+   marked `narrated`, so readers know it paraphrases rather than quotes,
+   and `ask` shows it as such (`Dan [narrated]: User asked…`). The first
+   line carries the record's title as `narration_title`.
+
+A moment that matches rules aimed at different targets is nominated
+once per target, and each target gets the parts its rule covers. One
+model call labels every sentence of the span with the rules it
+belongs to (a sentence both audiences need, such as a shared cause,
+belongs to both; thanks and scheduling belong to neither and go to
+everyone) and with the `never` rules it breaks, including each
+target's own. Each target's copy is then built from those labels, fact
+by fact like a redaction: sentences that only concern another target
+become `[omitted]` (a fact that is all another target's ships as just
+`[omitted]`), and a kept sentence that breaks one of the target's
+`never` rules gets the word-level redaction above. A target whose copy keeps almost nothing,
+or whose redaction fails, gets a narrated record that leaves the
+other target's part out. If nothing needs leaving out for a target, it
+gets the moment as it would alone. A nomination remembers the other
+targets' rules, so when a later moment merges into it, the merged span
+is labeled again and the target still gets only its own parts.
+
+Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
 scan output, a line in status, an entry in the log.
@@ -38,7 +89,9 @@ scan output, a line in status, an entry in the log.
 Before a `mode: share` rule ships anything, a second model call checks
 what would ship against the target's `never` rules. If it finds a
 problem, the nomination is redrafted once, with the objection added to
-what the draft must leave out. If the redraft is still flagged, or
+what the draft must leave out. A raw or redacted span is redacted
+(again), record by record; if that can't be done or is still flagged,
+or the nomination was narrated, it is redrafted as a narrated record. If the redraft is still flagged, or
 leaves nothing to share, or the check can't run, the nomination is
 **held**: it stays in `shmem share` as a draft, with a note saying what
 was flagged and, when the check thinks another rule fits better, a
@@ -48,8 +101,30 @@ A target `never` rule titled `<rule>-only` (say `team-only` on a public
 target) means "anything that rule covers"; the drafter is given that
 rule's criteria, so the omission is concrete.
 
+A nominated span starts with the request that set the work going. The
+evaluator includes your message in the span and judges it against
+`never` like everything else. If its pick still begins at the agent's
+first step, the nearest earlier message from you in the same session
+is added, unless another nomination or share already holds it. That
+message is first checked on its own against `never`, and left out if
+it breaks one, can't be checked, or is longer than a raw share holds
+(8,000 characters). One request starts at most one moment, so two
+pieces of work you asked for in one message stay separate nominations.
+
+The scan and the share check read everything you and your agents wrote
+in a span, up to that 8,000-character limit, so nothing that ships goes
+unread. Tool output, which ships as its call line unless a rule keeps
+it, is read only in part. A draft isn't checked, since you review it,
+with one exception: a redacted draft that ships your own request goes
+through the share check first. If the redaction missed something it
+was told to hide, the draft gets one redraft, and if that is flagged
+too it is held with a note saying why.
+
 Deduplication is built in: a span you discarded never re-nominates;
-overlapping nominations merge; already-shared content is skipped.
+overlapping nominations for the same target merge, and a merged
+nomination ships in the stricter of the two forms (raw, then redacted,
+then narrated), leaving out what either had to; already-shared content
+is skipped.
 
 ## The file
 
@@ -115,6 +190,7 @@ projects:                        # per-project configuration
 | `criteria` | Natural language: what the rule matches. The evaluator reads this verbatim. |
 | `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
 | `target` | Where the rule's matches go. On a `share` rule: where it shares. On a `draft` rule: pre-aims the nomination — approving it shares there without `--to`. |
+| `tool-output` | What a nomination keeps of each tool call. `collapse` (default): the call line alone (`[Bash] go test ./...`), with `[output omitted]` where its output was. `keep`: the output too, for a rule whose shares are about what a tool printed, such as bug reports quoting a command's exact output. Facts you share by id always ship as written. |
 
 ### `never` (global) and `projects[].never`
 
@@ -133,9 +209,9 @@ projects:                        # per-project configuration
   unrelated to performance") without touching global policy.
 
 Never rules act at two points: the evaluator skips matching moments (or
-marks them for distillation so the summary omits the protected content),
-and the merged never-criteria for the destination ride into every
-distillation prompt as **strict omissions**. They are a belt, not
+marks them to be redacted or narrated so the protected content is left
+out), and the merged never-criteria for the destination ride into every
+redaction and narration prompt as **strict omissions**. They are a belt, not
 suspenders — the deterministic `.shmemignore` filters (redact /
 substitute / drop) still run at the share boundary, fail-closed.
 

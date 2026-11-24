@@ -64,6 +64,7 @@ func TestPrintShareStatusMultipleSpaces(t *testing.T) {
 		"never   credentials · personal · customer-names\n",
 		"1 shared since Sep 9 · all by you · none in the last 7d\n",
 		"Awaiting review (2):\n",
+		"distilled  Retry policy for the export job",
 		"→ team-notes",
 		"→ perf-notes",
 		"History: shmem share log --since 7d · last scan 15:22\n",
@@ -97,5 +98,46 @@ func TestPrintShareStatusIncompleteRosterAndEmpty(t *testing.T) {
 	// One space: no per-nomination target column.
 	if strings.Contains(out, "→") {
 		t.Errorf("single-space output should not aim nominations:\n%s", out)
+	}
+}
+
+func TestPrintShareStatusUnreadableSkips(t *testing.T) {
+	now := time.Now()
+	in := sharestatus.Input{
+		Config: staging.RulesConfig{Settings: staging.Settings{DefaultTarget: "team"}},
+		You:    []string{"dan"}, Roster: fixedRoster{}, Now: now,
+	}
+	var buf bytes.Buffer
+	printShareStatus(&buf, sharestatus.Compute(in), now, nil)
+	if strings.Contains(buf.String(), "Skipped") {
+		t.Errorf("no skips, but status mentions them:\n%s", buf.String())
+	}
+
+	in.Unreadable, in.UnreadableAt = 42, now
+	buf.Reset()
+	printShareStatus(&buf, sharestatus.Compute(in), now, nil)
+	if !strings.Contains(buf.String(), "Skipped 42 facts: the scan model's answer for them could not be read") {
+		t.Errorf("status should name the skipped facts:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), "Scans have stopped") {
+		t.Errorf("scans still skipping, but status says they stopped:\n%s", buf.String())
+	}
+
+	in.ScansStopped = true
+	buf.Reset()
+	printShareStatus(&buf, sharestatus.Compute(in), now, nil)
+	if !strings.Contains(buf.String(), "Scans have stopped") {
+		t.Errorf("status should say scans stopped at the cap:\n%s", buf.String())
+	}
+}
+
+// The scan's narrated label counts the facts it ships, as share show does.
+func TestScanResultCountsNarratedFacts(t *testing.T) {
+	out := captureStdout(t, func() {
+		printScanResult(staging.ScanResult{Evaluated: 3, Nominations: []staging.NomInfo{
+			{ID: "n-1", Title: "t", Rule: "r", Facts: 3, Ships: 4, Distilled: true}}})
+	})
+	if !strings.Contains(out, "narrated from 3 fact(s) as 4 facts") {
+		t.Fatalf("label should count both: %q", out)
 	}
 }

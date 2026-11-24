@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -195,14 +196,40 @@ func pullIfHosted(local *db.MemoryDB) {
 	err := s.PullBeforeRead(sync.ReadPullBudget)
 	switch {
 	case sync.IsRefusal(err):
-		warn.Warnf("sync", "%v (answering from local data)", remoteRefusedError("", err))
+		// The answer below is fine; what the user needs to know is that
+		// this machine isn't syncing, in plain words, not the refusal.
+		remotes.WarnSignedOut(defaultRemoteURL(), true)
+		if globalFlags.Verbose {
+			fmt.Fprintf(os.Stderr, "warning: sync pull failed (continuing with local data): %v\n", err)
+		}
 	case err != nil && globalFlags.Verbose:
 		fmt.Fprintf(os.Stderr, "warning: sync pull failed (continuing with local data): %v\n", err)
 	}
 }
 
+// defaultRemoteURL is the default remote's URL ("" when none).
+func defaultRemoteURL() string {
+	s, err := remotes.Load()
+	if err != nil {
+		return ""
+	}
+	r, _ := s.DefaultRemote()
+	return r.URL
+}
+
+// remoteLabel names a remote the way other surfaces do, by its host:
+// "shmem.example.com", or "work (shmem.example.com)" when the remote's
+// name differs from its host.
+func remoteLabel(r remotes.Remote) string {
+	host := login.HostOf(r.URL)
+	if r.Name == "" || r.Name == host {
+		return host
+	}
+	return r.Name + " (" + host + ")"
+}
+
 // remoteRefusedError turns a credential refusal (sync.IsRefusal) into
-// the message push and pull report: which server, what happened, and
+// the message push and pull report: which server, what it means, and
 // how to sign back in. Any other error is returned unchanged.
 func remoteRefusedError(remoteName string, err error) error {
 	var signedOut *remotes.SignedOutError
@@ -212,15 +239,45 @@ func remoteRefusedError(remoteName string, err error) error {
 	case !errors.Is(err, remotedb.ErrUnauthorized):
 		return err
 	}
-	where := "the remote"
+	where := "the server"
 	if s, lerr := remotes.Load(); lerr == nil {
 		if r, ok := s.Get(remoteName); ok {
-			where = r.URL
+			where = login.HostOf(r.URL)
 		}
 	}
-	return fmt.Errorf("%s: %w — the token is no longer valid, or the server could not verify it; run `shmem login` to sign in again",
-		where, remotedb.ErrUnauthorized)
+	return &refusedError{server: where}
 }
+
+// unreachableError says plainly that the server at serverURL couldn't
+// be reached, as login does (login.UnreachableError), when err is the
+// network failing; any other error is returned unchanged.
+func unreachableError(serverURL string, err error) error {
+	if !login.IsUnreachable(err) {
+		return err
+	}
+	return &login.UnreachableError{Host: login.HostOf(serverURL), Err: err}
+}
+
+// remoteURL is the named remote's URL ("" for the default; "" when
+// there is none).
+func remoteURL(remoteName string) string {
+	s, err := remotes.Load()
+	if err != nil {
+		return ""
+	}
+	r, _ := s.Get(remoteName)
+	return r.URL
+}
+
+// refusedError is a 401 from the server, said plainly. It matches
+// remotedb.ErrUnauthorized.
+type refusedError struct{ server string }
+
+func (e *refusedError) Error() string {
+	return fmt.Sprintf("signed out of %s: it no longer accepts this machine's sign-in, so memory isn't syncing. shmem login to sync again", e.server)
+}
+
+func (e *refusedError) Unwrap() error { return remotedb.ErrUnauthorized }
 
 // displayPath renders a database's location for diagnostics.
 func displayPath(local *db.MemoryDB) string {

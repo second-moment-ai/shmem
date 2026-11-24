@@ -116,7 +116,8 @@ func syncIgnoreRules(ctx context.Context, force bool) (ignoreSyncReport, error) 
 	if account := shsync.CachedAccount(""); account != "" {
 		server += " " + account
 	}
-	return syncIgnoreRulesWith(ctx, projects.GetShmemRoot(), server, remoteIgnoreServer{}, force)
+	rep, err := syncIgnoreRulesWith(ctx, projects.GetShmemRoot(), server, remoteIgnoreServer{}, force)
+	return rep, unreachableError(r.URL, err)
 }
 
 // ignoreUnsupported reports a server that can't keep this account's rule

@@ -19,7 +19,7 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 | `project` | string | no | Project name or cross-user reference like "alice/my-app". When omitted, uses the effective-project default (see below). |
 | `metadata` | object | no | Only include facts whose metadata matches, e.g. `{"branch": "dev", "thread": ["t1", "t2"]}` (see [Metadata filters](#metadata-filters)) |
 
-**Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely.
+**Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely. Any project scope, explicit or resolved, also includes your account-wide memory: your own memories with no project, such as what the Claude app saves (see [Projects](../projects/)). Reading another user's project never includes theirs.
 
 Uses multi-index retrieval (keyword BM25 + temporal recency, plus an opt-in dense-embedding index).
 
@@ -38,17 +38,29 @@ Use when the user asks about past work, decisions, or conversations. Retrieves r
 
 The pipeline classifies the question type, extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs a type-specific prompt, and returns a clean answer.
 
+The answer cites the facts it relies on with inline markers like `[1]`, and the text result ends with a Sources list giving each cited fact's title, date, project, repository (or the teammate it came from) and full fact id, so an agent can preview one with `share_show` (client code can fetch it with `get_facts`). The structured result carries the same as `{"answer", "citations": [{"n", "fact_id", "title", "created", "project", "repo", "from"}]}`. No Sources list is added when nothing is cited.
+
 With no LLM configured on a local server, `ask_memory` answers through the default remote's QA when one is configured, and otherwise returns an error with setup instructions — never unsynthesized facts.
 
 ## Metadata filters
 
-Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
+Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. Only keys named under `shared.` (such as `shared.branch`) go with a fact shared to another account; the rest stay with the writer (see [Sharing](../sharing/)). `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
 
 - Each key's value is one string, or a list of strings of which any may match. On the command line, repeat `--meta` with the same key for "any of".
 - Different keys must all match. A fact that lacks a key does not match it.
 - Keys you leave out don't constrain anything, so `{"branch": "dev"}` reads every thread on that branch.
 
-The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow.
+[Provenance stamps](../how-it-works/#provenance-stamps) work as filter keys, which narrows a read to where facts were captured:
+
+```bash
+shmem ask "why did we cap retries?" --meta stamp_repo=github.com/acme/billing
+shmem query "migration" --meta stamp_branch=fix/retries
+shmem query "flaky test" --meta stamp_cloud=claude-code-cloud
+```
+
+The MCP equivalent is `{"stamp_repo": "github.com/acme/billing"}` in the `metadata` argument of `recall_memory`, `ask_memory` or `list_facts_since`. Stamps are private to their owner, so these filters match your own facts only: facts you received from a teammate carry no stamps, and in another user's project a filter on a `stamp_*` key matches nothing.
+
+The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow. In another account's project a filter can only use keys readers there can see (see [Sharing](../sharing/)); a filter on any other key matches nothing, so it can't reveal values kept private.
 
 Auto-broaden also applies: a question that returns zero facts under the auto-default project triggers a second pipeline run against all projects, with the broaden note prepended to the answer.
 
@@ -65,6 +77,8 @@ Returns the facts written after a timestamp, oldest first, as structured content
 
 The response holds `facts`, `has_more`, and `next_since`. Pass `next_since` as the next call's `since` to read the following page. Filters apply before `limit`, so each page and its cursor cover matching facts only.
 
+On an authenticated server, an account that holds no memory at all gets, from `ask_memory` and `recall_memory`: "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (`<install URL>`) and sign in with this same email." The install URL is `SHMEM_INSTALL_URL`, or the published install guide.
+
 ## add_memory
 
 Preserve information across sessions. Usually saved automatically by hooks; call directly only when the user explicitly asks to remember something.
@@ -76,8 +90,9 @@ Facts are atomic: store one self-contained statement per call, with the names an
 | `content` | string | yes | One atomic fact — a single self-contained statement (max 1MB) |
 | `source` | string | no | Origin: "user", "llm", or "tool" (default: "user") |
 | `project` | string | no | Project name or cross-user reference |
+| `app_project` | string | no | The Claude app project the conversation belongs to, when the agent is working inside one; recorded as `stamp_app_project` |
 
-Caller identity is stamped automatically from the auth token (HTTP) or environment variables (stdio). Content is filtered through `.shmemignore` rules before storage.
+Caller identity is stamped automatically from the auth token (HTTP) or environment variables (stdio), along with the [provenance stamps](../how-it-works/#provenance-stamps) the server can vouch for. Content is filtered through `.shmemignore` rules before storage.
 
 ## delete_memory
 
@@ -105,6 +120,18 @@ Available projects with fact counts, descriptions, and a marker for the current 
 ## current_project
 
 The active project name and path for this session. No parameters.
+
+## login
+
+Signs this machine in to a shmem account: the agent's way to run `shmem login`. **Local (stdio) server only**; the hosted server doesn't list it, since a connector signs in through its own OAuth. Call it only when the user asks to sign in or agrees to it.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `server` | string | no | This machine's server; any other server needs `shmem login --remote <url>` typed by the user |
+| `code` | string | no | The sign-in code the user pasted back, when signing in without a browser on this machine (SSH) |
+| `switch_account` | bool | no | The user's answer to switching accounts: `true` to switch, `false` to stay (ends the new sign-in) |
+
+The first call starts sign-in, opens the browser where there is one, and waits up to 45 seconds: it returns the result lines, or the link to show the user before calling again. Over SSH it returns the link at once; ask the user for the code the page shows and call again with `code`. A question the user must answer (switching account) comes back as text to ask, never as a default yes. With no arguments on a machine already signed in, it says who you're signed in as. The first upload and catch-up run in the background, so they finish even if the agent session ends.
 
 ## whoami
 

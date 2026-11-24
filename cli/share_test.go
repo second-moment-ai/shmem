@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
 func TestResolveTargetsValidatesExplicitTo(t *testing.T) {
@@ -197,5 +198,38 @@ func TestShareLogSendsTheParsedTime(t *testing.T) {
 	got, err := time.Parse(time.RFC3339, since)
 	if err != nil || time.Since(got) < 71*time.Hour || time.Since(got) > 73*time.Hour {
 		t.Errorf("since sent = %q; want three days ago, in RFC3339", since)
+	}
+}
+
+// A narrated nomination's label counts the facts it ships as well as
+// the ones it was narrated from, so "from 3" over four facts reads.
+func TestNominationPreviewCountsNarratedFacts(t *testing.T) {
+	v := showView{ID: "n-1", Title: "t", Rule: "r", Staged: true, Distilled: true, SourceCount: 3}
+	v.Facts = make([]struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}, 4)
+	var b strings.Builder
+	renderNominationPreview(&b, v)
+	if !strings.Contains(b.String(), "narrated from 3 fact(s) as 4 facts") {
+		t.Fatalf("label should count both: %q", b.String())
+	}
+	v.Facts = v.Facts[:1]
+	b.Reset()
+	renderNominationPreview(&b, v)
+	if !strings.Contains(b.String(), "narrated from 3 fact(s) ·") {
+		t.Fatalf("one narrated fact keeps the short label: %q", b.String())
+	}
+}
+
+// A teammate's fact shows who shared it and where, with no retract
+// line: it isn't the caller's to retract.
+func TestFactViewOfTeammatesShare(t *testing.T) {
+	v := showView{ID: "f-1", Snippet: "Retry cap", SharedBy: "Alice", Content: "Capped at 3.",
+		Placements: []sharing.Placement{{Project: "alice/team"}}}
+	var b strings.Builder
+	renderFactVisibility(&b, v)
+	if !strings.Contains(b.String(), "shared with you by Alice in alice/team") || strings.Contains(b.String(), "unshare") {
+		t.Fatalf("teammate's fact view = %q", b.String())
 	}
 }

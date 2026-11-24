@@ -96,8 +96,15 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 		for _, it := range sum.Nominations {
 			label := "span"
-			if it.DistilledID != "" {
+			switch {
+			case it.DistilledID != "":
+				// An older nomination's one minted fact, redacted or
+				// narrated: which isn't recorded.
 				label = "distilled"
+			case it.Form == staging.FormNarrate:
+				label = "narrated"
+			case len(it.ShipIDs) > 0:
+				label = "redacted"
 			}
 			detail := fmt.Sprintf("(%s · %d facts", it.ID, len(it.SourceIDs))
 			if it.Rule != "" {
@@ -123,7 +130,7 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 				}
 				aim = "→ " + target
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", label, truncateMiddle(it.Title, 46), aim, detail)
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", label, truncateTitle(it.Title, 46), aim, detail)
 		}
 		w.Flush()
 		fmt.Fprintln(out, "  (preview: shmem share show <n-id> · share: shmem share <n-id> · drop: shmem share discard <n-id>)")
@@ -135,6 +142,13 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		footer += " · last scan " + sum.LastScan.Local().Format("15:04")
 	}
 	fmt.Fprintln(out, footer)
+	if sum.Unreadable > 0 {
+		fmt.Fprintf(out, "Skipped %d facts: the scan model's answer for them could not be read (latest %s).\n",
+			sum.Unreadable, sum.UnreadableAt.Local().Format("Jan 2 15:04"))
+		if sum.ScansStopped {
+			fmt.Fprintln(out, "Scans have stopped rather than skip more, so new facts wait until the scan model answers in the expected format.")
+		}
+	}
 }
 
 // readersLabel names who can read a space: you first, then everyone
@@ -257,37 +271,47 @@ func newShareScanCmd() *cobra.Command {
 func printScanResult(res staging.ScanResult) {
 	if res.Empty() {
 		fmt.Printf("Scanned %d facts: nothing new to share.\n", res.Evaluated)
-		printScanWarnings(res)
+		printScanNotes(res)
 		return
 	}
 	fmt.Printf("Scanned %d facts:\n", res.Evaluated)
 	for _, n := range res.Nominations {
-		kind := "span"
+		kind := fmt.Sprintf("span of %d fact(s)", n.Facts)
 		if n.Distilled {
-			kind = "distilled"
+			kind = narratedKind(n.Facts, n.Ships)
 		}
-		detail := fmt.Sprintf("%s · %s of %d fact(s) · rule: %s", n.ID, kind, n.Facts, n.Rule)
+		detail := fmt.Sprintf("%s · %s · rule: %s", n.ID, kind, n.Rule)
 		if n.Target != "" {
 			detail += " · → " + n.Target
 		}
-		fmt.Printf("  nominated:  %s  (%s)\n", truncateMiddle(n.Title, 44), detail)
+		if n.Narrated != "" {
+			detail += " · narrated: " + n.Narrated
+		}
+		fmt.Printf("  nominated:  %s  (%s)\n", truncateTitle(n.Title, 44), detail)
 	}
 	for _, n := range res.Updated {
-		fmt.Printf("  updated:    %s  (%s — new facts merged in)\n", truncateMiddle(n.Title, 44), n.ID)
+		fmt.Printf("  updated:    %s  (%s — new facts merged in)\n", truncateTitle(n.Title, 44), n.ID)
 	}
 	for _, a := range res.AutoShared {
-		fmt.Printf("  shared:     %s  → %s  (%s · rule: %s)\n", truncateMiddle(a.Title, 44), a.Target, a.ID, a.Rule)
+		detail := fmt.Sprintf("%s · rule: %s", a.ID, a.Rule)
+		if a.Narrated != "" {
+			detail += " · narrated: " + a.Narrated
+		}
+		fmt.Printf("  shared:     %s  → %s  (%s)\n", truncateTitle(a.Title, 44), a.Target, detail)
 	}
 	for _, id := range res.Blocked {
 		fmt.Printf("  held:       %s  (not auto-shared; the note says why — see: shmem share)\n", id)
 	}
-	printScanWarnings(res)
+	printScanNotes(res)
 	if len(res.Nominations)+len(res.Updated) > 0 {
 		fmt.Println("Review with: shmem share")
 	}
 }
 
-func printScanWarnings(res staging.ScanResult) {
+func printScanNotes(res staging.ScanResult) {
+	if res.More {
+		fmt.Println("More facts are waiting past this scan; the next one takes them up.")
+	}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(os.Stderr, "  warning:    %s\n", w)
 	}
@@ -470,7 +494,7 @@ func renderShareLog(ctx context.Context, project string, since time.Time, all, a
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s%s\t%s\t%s\t%s\t%s\n",
 			r.When.Local().Format("2006-01-02 15:04"), r.Actor, r.Event, note,
-			factCol, r.Count, r.Target, truncateMiddle(r.Snippet, 40))
+			factCol, r.Count, r.Target, truncateTitle(r.Snippet, 40))
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -480,6 +504,52 @@ func renderShareLog(ctx context.Context, project string, since time.Time, all, a
 			"`shmem share show <id>` lists its members.")
 	}
 	return nil
+}
+
+// truncateTitle shortens a title to at most max runes, ending with "…".
+// It cuts at a word boundary when one is near, and drops a bracket the
+// cut left open, so no half word or stray "(" shows.
+func truncateTitle(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max || max < 5 {
+		return s
+	}
+	cut := r[:max-1]
+	if i := lastIndexRune(cut, ' '); i >= max/2 {
+		cut = cut[:i]
+	}
+	cut = dropOpenBracket(cut)
+	return strings.TrimRight(string(cut), " ,;:-–—") + "…"
+}
+
+// dropOpenBracket cuts r before the first bracket it leaves unclosed,
+// unless that would leave almost nothing.
+func dropOpenBracket(r []rune) []rune {
+	pairs := map[rune]rune{')': '(', ']': '[', '}': '{'}
+	var open []int
+	for i, c := range r {
+		switch c {
+		case '(', '[', '{':
+			open = append(open, i)
+		case ')', ']', '}':
+			if n := len(open); n > 0 && r[open[n-1]] == pairs[c] {
+				open = open[:n-1]
+			}
+		}
+	}
+	if len(open) == 0 || open[0] < len(r)/3 {
+		return r
+	}
+	return r[:open[0]]
+}
+
+func lastIndexRune(r []rune, c rune) int {
+	for i := len(r) - 1; i >= 0; i-- {
+		if r[i] == c {
+			return i
+		}
+	}
+	return -1
 }
 
 // truncateMiddle shortens s to max runes keeping both ends visible.

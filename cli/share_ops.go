@@ -142,6 +142,7 @@ type showView struct {
 	ID          string              `json:"id"`
 	Snippet     string              `json:"snippet"`
 	Placements  []sharing.Placement `json:"placements"`
+	SharedBy    string              `json:"shared_by"` // a teammate's fact: who shared it
 	Title       string              `json:"title"`
 	Rule        string              `json:"rule"`
 	Target      string              `json:"target"`

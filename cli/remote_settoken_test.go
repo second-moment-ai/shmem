@@ -16,7 +16,7 @@ func TestSetToken_SameAccountRotates(t *testing.T) {
 		"sk-carol-1": {User: "carol", Root: "/data/carol"},
 		"sk-carol-2": {User: "carol", Root: "/data/carol"},
 	})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol-1", false, false); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Token: "sk-carol-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := runSetToken(context.Background(), io.Discard, "origin", "sk-carol-2", false); err != nil {
@@ -32,7 +32,7 @@ func TestSetToken_SameAccountRotates(t *testing.T) {
 
 func TestSetToken_RejectedTokenChangesNothing(t *testing.T) {
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false, false); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Token: "sk-carol"}); err != nil {
 		t.Fatal(err)
 	}
 	err := runSetToken(context.Background(), io.Discard, "origin", "sk-unknown", false)
@@ -49,7 +49,7 @@ func TestSetToken_AccountSwitchNeedsFlag(t *testing.T) {
 		"sk-carol": {User: "carol", Root: t.TempDir()},
 		"sk-erin":  {User: "erin", Root: t.TempDir()},
 	})
-	if err := runLogin(context.Background(), base+"/mcp", "sk-carol", false, false); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Token: "sk-carol"}); err != nil {
 		t.Fatal(err)
 	}
 	err := runSetToken(context.Background(), io.Discard, "origin", "sk-erin", false)

@@ -584,7 +584,7 @@ func locomoRetrieval(qaLLM llm.LLM, question string, facts []types.Fact, budget 
 	if err != nil {
 		return out, err
 	}
-	out.Answer = qa.ExtractAnswer(raw, qt)
+	out.Answer = qa.StripCitations(qa.ExtractAnswer(raw, qt))
 	return out, nil
 }
 

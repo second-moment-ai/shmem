@@ -38,6 +38,9 @@ package benchmarks
 //	{{anti_refusal}}  the production prompts' anti-refusal clause, verbatim
 //	                  (required, once)
 //	{{today}}         the date line's date, YYYY/MM/DD (optional)
+//	{{citations}}     the production prompt's instructions to cite the
+//	                  numbered records, verbatim (optional; without it the
+//	                  reader is not asked to cite)
 //
 // So a candidate prompt changes the instructions only: the facts, their
 // formatting and the anti-refusal clause stay those of production.
@@ -160,7 +163,24 @@ func checkPromptTemplate(text string) error {
 var (
 	antiRefusalOnce sync.Once
 	antiRefusalText string
+	citationOnce    sync.Once
+	citationText    string
 )
+
+// readerCitationClause is the citation guidance the production prompt
+// carries after the anti-refusal clause, read back from qa.BuildCitedPrompt
+// as readerAntiRefusalClause reads the clause.
+func readerCitationClause() string {
+	citationOnce.Do(func() {
+		clause := readerAntiRefusalClause()
+		p := qa.BuildCitedPrompt("\x00q", "\x00c", qa.QuestionPreference, "", false)
+		i, end := strings.Index(p, clause+"\n\n"), strings.Index(p, "\n\nContext:\n")
+		if clause != "" && i >= 0 && end > i+len(clause)+2 {
+			citationText = p[i+len(clause)+2 : end]
+		}
+	})
+	return citationText
+}
 
 // readerAntiRefusalClause is the anti-refusal clause the production
 // prompts carry, read back from qa.BuildPrompt: the chat preference prompt
@@ -201,7 +221,7 @@ func applyPromptTemplate(tmpl, prompt, question, today string) (string, error) {
 		return "", fmt.Errorf("the reader prompt does not carry the anti-refusal clause")
 	}
 	// Context last, so text inside the facts is never read as a placeholder.
-	r := strings.NewReplacer("{{question}}", question, "{{anti_refusal}}", clause, "{{today}}", today)
+	r := strings.NewReplacer("{{question}}", question, "{{anti_refusal}}", clause, "{{today}}", today, "{{citations}}", readerCitationClause())
 	before, after, _ := strings.Cut(tmpl, "{{context}}")
 	return r.Replace(before) + ctx + r.Replace(after), nil
 }
@@ -319,6 +339,10 @@ func TestApplyPromptTemplate(t *testing.T) {
 	want := "Plan questions.\nToday is 2026/01/02.\n" + readerAntiRefusalClause() + "\n\nContext:\n" + ctx + "\n\nQuestion: " + q + "\nAnswer:"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	cited := strings.Replace(tmpl, "{{anti_refusal}}", "{{anti_refusal}}\n\n{{citations}}", 1)
+	if got, err := applyPromptTemplate(cited, prod, q, "2026/01/02"); err != nil || !strings.Contains(got, readerCitationClause()) || len(readerCitationClause()) < 50 {
+		t.Errorf("citations placeholder: %v, clause %q", err, readerCitationClause())
 	}
 	if err := checkPromptTemplate("{{context}} {{question}}"); err == nil {
 		t.Error("template without the anti-refusal clause accepted")

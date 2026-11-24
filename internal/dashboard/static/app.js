@@ -2,6 +2,16 @@
   'use strict';
 
   const $ = (sel, ctx) => (ctx || document).querySelector(sel);
+
+  // "5 memories shared here", or "12 memories shared here, in 4 shares"
+  // when some shares carry several memories. An older server sends no
+  // memory count, so only the shares are counted.
+  const sharedSummary = (shares, memories) => {
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    if (!memories) return `${n(shares, 'share', 'shares')} here`;
+    const head = `${n(memories, 'memory', 'memories')} shared here`;
+    return memories === shares ? head : `${head}, in ${n(shares, 'share', 'shares')}`;
+  };
   const $$ = (sel, ctx) => [...(ctx || document).querySelectorAll(sel)];
 
   let currentProject = '';
@@ -21,6 +31,12 @@
 
   function route() {
     const hash = location.hash.replace('#/', '') || 'overview';
+    // #/fact/<id> is a fact's permalink: it opens that fact on its own.
+    if (hash.startsWith('fact/')) {
+      $$('.nav-link').forEach(a => a.classList.remove('active'));
+      factPage(decodeURIComponent(hash.slice('fact/'.length)));
+      return;
+    }
     const page = Object.hasOwn(pages, hash) ? pages[hash] : overview;
     $$('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.page === hash));
     page();
@@ -438,12 +454,24 @@
         if (data.error) {
           resultDiv.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
         } else {
+          const cites = data.citations || [];
           resultDiv.innerHTML = `
-            <div class="answer-box">${renderMarkdown(data.answer)}</div>
+            <div class="answer-box">${renderMarkdown(data.answer_marked || data.answer)}</div>
+            ${renderSources(cites)}
             <div class="answer-meta"${targetTitle(data.question_target)}>
               ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
+              ${cites.length} cited &middot;
               retrieval ${Math.round(data.retrieval_ms)}ms &middot; synthesis ${Math.round(data.synthesis_ms)}ms
-            </div>`;
+            </div>
+            <div id="fact-detail"></div>`;
+          linkCitations($('.answer-box', resultDiv), cites);
+          resultDiv.onclick = e => {
+            const a = e.target.closest('[data-cite]');
+            if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            const c = cites.find(c => String(c.n) === a.dataset.cite);
+            if (c) openFact(c);
+          };
         }
       } catch (e) {
         resultDiv.innerHTML = `<div class="warning">Request failed: ${esc(e.message)}</div>`;
@@ -597,7 +625,7 @@
           // not valid JSON, use as-is
         }
       }
-      const truncated = formatted.length > 2000 ? formatted.slice(0, 2000) + '\n...' : formatted;
+      const truncated = formatted.length > 2000 ? formatted.slice(0, 2000) + '\n…' : formatted;
       responseHtml = `<div class="tool-response">${esc(truncated)}</div>`;
     }
 
@@ -623,8 +651,8 @@
       if (toolHtml) {
         content = toolHtml;
       } else {
-        content = esc(f.content);
-        if (content.length > 500) content = content.slice(0, 500) + '...';
+        const text = f.content || '';
+        content = esc(text.length > 500 ? text.slice(0, 500) + '…' : text);
       }
 
       if (highlightQuery) {
@@ -851,6 +879,252 @@
     </div>`;
   }
 
+  // --- Citations ---
+
+  // Turn the answer's ⟦n⟧ citations (answer_marked) into links to the
+  // cited facts, shown as [n]. Plain [n] in the text is left alone.
+  function linkCitations(box, cites) {
+    if (!box) return;
+    const byN = new Map(cites.map(c => [String(c.n), c]));
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(node => {
+      const text = node.nodeValue;
+      const re = /⟦(\d+)⟧/g;
+      let m, last = 0, changed = false;
+      const frag = document.createDocumentFragment();
+      while ((m = re.exec(text))) {
+        const c = byN.get(m[1]);
+        // A no-break space keeps the marker on the line of the claim it cites.
+        frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/ $/, ' ')));
+        if (c) {
+          const a = document.createElement('a');
+          a.href = factHref(c.fact_id);
+          a.className = 'cite';
+          a.dataset.cite = m[1];
+          a.textContent = m[1];
+          a.title = c.title || '';
+          frag.appendChild(a);
+        } else {
+          frag.appendChild(document.createTextNode(`[${m[1]}]`));
+        }
+        last = re.lastIndex;
+        changed = true;
+      }
+      if (!changed) return;
+      frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+
+  function citationDetail(c) {
+    const parts = [];
+    if (c.created) parts.push(new Date(c.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    if (c.project && c.project !== 'default') parts.push(c.project);
+    if (c.from) parts.push('from ' + c.from);
+    else if (c.repo) parts.push(c.repo);
+    return parts.map(esc).join(' &middot; ');
+  }
+
+  function renderSources(cites) {
+    if (!cites.length) return '';
+    const items = cites.map(c => `
+      <li>
+        <a href="${factHref(c.fact_id)}" class="source-link" data-cite="${c.n}">
+          <span class="source-n">${c.n}</span>
+          <span class="source-title">${esc(c.title || c.fact_id)}</span>
+          <span class="source-detail">${citationDetail(c)}</span>
+        </a>
+      </li>`).join('');
+    return `<div class="sources"><div class="sources-label">Sources</div><ol class="source-list">${items}</ol></div>`;
+  }
+
+  // A fact's permalink, relative to the dashboard.
+  function factHref(id) {
+    return `#/fact/${encodeURIComponent(id)}`;
+  }
+
+  // Show a cited fact in the ask page's panel.
+  async function openFact(c) {
+    const panel = $('#fact-detail');
+    if (!panel) return;
+    // The open fact's Sources row and its markers in the answer.
+    $$('[data-cite]').forEach(a => a.classList.toggle('active', a.dataset.cite === String(c.n)));
+    const shown = await showFact(panel, c.fact_id, String(c.n));
+    if (!shown) return;
+    const close = $('.fact-detail-close', panel);
+    close.hidden = false;
+    close.addEventListener('click', () => {
+      panel.innerHTML = '';
+      $$('[data-cite]').forEach(a => a.classList.remove('active'));
+    });
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  // The permalink page: one fact, on its own.
+  async function factPage(id) {
+    const app = $('#app');
+    app.innerHTML = `
+      <div class="section">
+        <h2>Fact</h2>
+        <div id="fact-page"></div>
+      </div>`;
+    const f = await showFact($('#fact-page'), id, '');
+    // A distilled fact names its sources in distilled_from. Only its author
+    // sees them: for a teammate's fact the server (or, with none, this
+    // machine's copy) says who shared it instead.
+    const via = f && f.metadata && f.metadata.via;
+    const from = f && f.metadata && f.metadata.distilled_from;
+    if (from && via !== 'wire' && via !== 'sweep') {
+      const box = document.createElement('div');
+      box.className = 'share-sources';
+      $('#fact-page').appendChild(box);
+      // Through the server when there is one, which knows which sources
+      // were deleted since; else from this machine alone.
+      loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, 'distilled', `sources=${encodeURIComponent(from)}&of=${encodeURIComponent(f.id)}`);
+    }
+  }
+
+  // --- Share provenance ---
+
+  // A fact id links to its permalink; anything else (a nomination id) is
+  // shown as text.
+  function factLink(id, text) {
+    if (!id || id.startsWith('n-')) return `<code>${esc(text || id || '')}</code>`;
+    return `<a class="fact-link" href="${factHref(id)}"><code>${esc(text || id)}</code></a>`;
+  }
+
+  const missingText = {
+    deleted: 'source no longer available',
+    absent: 'not on this machine yet',
+    unrecorded: 'source not recorded on your server',
+    unasked: "your server couldn't say how this was made",
+  };
+
+  // Fetch a share's sources (query is /api/shares/sources' query) into
+  // box: a Sources list shaped like an answer's, each opening the fact in
+  // a panel below it. A teammate's share says who shared it instead.
+  // fallback is the query to use instead when there is no server.
+  async function loadShareSources(box, query, kind, fallback) {
+    box.innerHTML = '<div class="spinner"></div>';
+    let data;
+    try {
+      let res = await fetch(`/api/shares/sources?${query}`);
+      if (res.status === 403 && fallback) res = await fetch(`/api/shares/sources?${fallback}`);
+      data = await res.json();
+    } catch (e) {
+      data = { error: e.message };
+    }
+    if (data.error) {
+      box.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
+      return;
+    }
+    if (data.shared_by) {
+      box.innerHTML = `<p class="muted">Shared by ${esc(data.shared_by)}.</p>`;
+      return;
+    }
+    const srcs = data.sources || [];
+    if (!srcs.length) {
+      box.innerHTML = '<p class="muted">No sources.</p>';
+      return;
+    }
+    // kind says what a sources= list is; shared= lists get it from the server.
+    const how = {
+      distilled: 'Written from these facts',
+      redacted: 'A filtered copy of this fact',
+      nominated: 'The facts this nomination came from',
+    }[kind || data.derived] || 'Shared as written';
+    const items = srcs.map(c => c.missing ? `
+      <li>
+        <span class="source-n">${c.n}</span>
+        <span class="muted">${esc(missingText[c.missing] || c.missing)}</span>
+        ${c.fact_id ? `<code class="source-detail">${esc(c.fact_id.slice(0, 8))}…</code>` : ''}
+      </li>` : `
+      <li>
+        <a href="${factHref(c.fact_id)}" class="source-link" data-fact="${esc(c.fact_id)}" data-n="${c.n}">
+          <span class="source-n">${c.n}</span>
+          <span class="source-title">${esc(c.title || c.fact_id)}</span>
+        </a>
+        <span class="source-detail">${citationDetail(c)}</span>
+      </li>`).join('');
+    box.innerHTML = `
+      <div class="sources">
+        <div class="sources-label">Sources <span class="sources-how">${how}</span></div>
+        <ol class="source-list">${items}</ol>
+      </div>
+      <div class="share-source-detail"></div>`;
+    box.onclick = async e => {
+      const a = e.target.closest('.source-link[data-fact]');
+      if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      $$('.source-link', box).forEach(x => x.classList.toggle('active', x === a));
+      const panel = $('.share-source-detail', box);
+      if (await showFact(panel, a.dataset.fact, a.dataset.n)) {
+        const close = $('.fact-detail-close', panel);
+        close.hidden = false;
+        close.addEventListener('click', () => {
+          panel.innerHTML = '';
+          $$('.source-link', box).forEach(x => x.classList.remove('active'));
+        });
+      }
+    };
+  }
+
+  // A <details> that loads a share's sources the first time it opens.
+  function sourcesDetails(query, label, kind) {
+    return `<details class="share-sources-toggle" data-query="${esc(query)}" data-kind="${esc(kind || '')}"><summary class="muted">${esc(label)}</summary><div class="share-sources"></div></details>`;
+  }
+
+  function wireSourcesDetails(container) {
+    $$('details.share-sources-toggle', container).forEach(d => {
+      d.addEventListener('toggle', () => {
+        if (d.open && !d.dataset.loaded) {
+          d.dataset.loaded = '1';
+          loadShareSources($('.share-sources', d), d.dataset.query, d.dataset.kind);
+        }
+      });
+    });
+  }
+
+  // Render a fact in full into container: content, when and where it came
+  // from, its permalink, and every metadata field. Returns the fact, or
+  // null when it wasn't found.
+  async function showFact(container, id, label) {
+    container.innerHTML = '<div class="spinner"></div>';
+    let f;
+    try {
+      f = await api(`/api/facts/${encodeURIComponent(id)}`);
+    } catch (e) {
+      f = { error: e.message };
+    }
+    if (f.error) {
+      container.innerHTML = `<div class="warning">${label ? `[${esc(label)}] ` : ''}${esc(f.error)}</div>`;
+      return null;
+    }
+    const meta = Object.keys(f.metadata || {}).sort()
+      .map(k => `<tr><th>${esc(k)}</th><td>${esc(f.metadata[k])}</td></tr>`).join('');
+    const who = f.owner_user || f.caller_user || '';
+    container.innerHTML = `
+      <div class="fact-detail">
+        <div class="fact-detail-head">
+          ${label ? `<span class="source-n">${esc(label)}</span>` : ''}
+          <a class="fact-detail-id" href="${factHref(f.id)}" title="Permalink to this fact">${esc(f.id)}</a>
+          <button class="fact-detail-close" title="Close" aria-label="Close" hidden>&times;</button>
+        </div>
+        <div class="fact-meta">
+          <span>${new Date(f.timestamp).toLocaleString()}</span>
+          <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
+          ${f.project ? `<span>${esc(f.project)}</span>` : ''}
+          ${who ? `<span>${esc(who)}</span>` : ''}
+          ${f.caller_agent ? `<span>${esc(f.caller_agent)}</span>` : ''}
+        </div>
+        <div class="fact-content">${esc(f.content)}</div>
+        ${meta ? `<table class="fact-detail-meta">${meta}</table>` : ''}
+      </div>`;
+    return f;
+  }
+
   // --- Markdown-lite renderer ---
 
   function renderMarkdown(raw) {
@@ -977,11 +1251,14 @@
           <div class="fact-meta">
             <span class="badge badge-published">auto-shared</span>
             <span class="fact-source">${esc(it.id)}</span>
+            ${(it.placed_id || it.distilled_id) ? factLink(it.placed_id || it.distilled_id) : ''}
             <span>${timeAgo(it.created)}</span>
             <span class="muted">${esc(it.note || '')}</span>
           </div>
           <div class="fact-content"><strong>${esc(it.title)}</strong></div>
+          ${(it.source_ids || []).length ? sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`, `${it.source_ids.length} source facts`, it.distilled_id ? 'distilled' : 'nominated') : ''}
         </div>`).join('')}`;
+    wireSourcesDetails(container);
   }
 
   function renderSpaceLog(container, data) {
@@ -991,14 +1268,14 @@
       return;
     }
     container.innerHTML = `
-      <p class="muted">${data.memories} memor${data.memories === 1 ? 'y' : 'ies'} currently shared</p>
+      <p class="muted">${sharedSummary(data.memories, data.facts)}</p>
       <table class="shares-table">
-        <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Sources</th></tr></thead>
+        <thead><tr><th>When</th><th>Actor</th><th>Event</th><th>Memory</th><th>Title</th><th>Placed</th></tr></thead>
         <tbody>
           ${events.map(e => `
             <tr class="${e.event === 'revoke' ? 'row-revoke' : ''}">
               <td>${esc(e.when)}</td><td>${esc(e.actor)}</td><td>${esc(e.event)}</td>
-              <td><code>${esc((e.fact_id || '').slice(0, 12))}</code></td><td>${esc(e.title)}</td><td>${esc(e.count || '')}</td>
+              <td>${factLink(e.fact_id, (e.fact_id || '').slice(0, 12))}</td><td>${esc(e.title)}</td><td>${esc(e.count || '')}</td>
             </tr>`).join('')}
         </tbody>
       </table>`;
@@ -1019,11 +1296,13 @@
           ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
         </div>
         <div class="fact-content"><strong>${esc(it.title)}</strong> — ${esc(it.summary)}</div>
+        ${(it.source_ids || []).length ? sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`, 'sources', 'nominated') : ''}
         <div class="staging-actions">
           <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
           <button class="btn-discard" data-id="${esc(it.id)}">Discard</button>
         </div>
       </div>`).join('');
+    wireSourcesDetails(container);
 
     container.addEventListener('click', async e => {
       const discardBtn = e.target.closest('.btn-discard');
@@ -1050,17 +1329,19 @@
       return;
     }
     container.innerHTML = memories.map(m => `
-      <div class="fact-item">
+      <div class="fact-item share-item">
         <div class="fact-meta">
-          <span class="fact-source">${esc(m.id)}</span>
+          ${factLink(m.id)}
           <span class="badge ${m.status === 'published' ? 'badge-published' : ''}">${esc(m.status)}</span>
           <span>${esc(m.created)}</span>
-          <span class="muted">${m.source_count} source facts</span>
+          ${m.shared_by ? `<span class="muted">shared by ${esc(m.shared_by)}</span>` : ''}
           ${m.targets ? `<span class="muted">→ ${esc(m.targets)}</span>` : ''}
         </div>
         <div class="fact-content"><strong>${esc(m.title)}</strong></div>
         <details><summary class="muted">body</summary><div class="fact-content">${renderMarkdown(m.body || '')}</div></details>
+        ${m.shared_by ? '' : sourcesDetails(`shared=${encodeURIComponent((m.fact_ids && m.fact_ids.length ? m.fact_ids : [m.id]).join(','))}&by=${encodeURIComponent(m.person || '')}`, 'sources')}
       </div>`).join('');
+    wireSourcesDetails(container);
   }
 
   function renderSharesLog(container, entries) {
@@ -1078,9 +1359,9 @@
               <td>${esc(e.actor_user || '')}</td>
               <td>${esc(e.action)}</td>
               <td>${esc(e.unit)}</td>
-              <td><code>${esc(e.selector)}</code></td>
+              <td>${factLink(e.selector)}</td>
               <td>${esc(e.target || '')}</td>
-              <td class="muted">${esc((e.refs && e.refs.title) || e.note || '')}${(e.source_ids || []).length ? ` [${e.source_ids.length} source facts]` : ''}</td>
+              <td class="muted">${esc((e.refs && e.refs.title) || e.note || '')}${(e.placed_ids || []).length > 1 ? ` · ${e.placed_ids.length} facts placed` : ''}</td>
             </tr>`).join('')}
         </tbody>
       </table>`;

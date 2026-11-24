@@ -65,6 +65,30 @@ type Plan struct {
 	ClientID  string
 	LogoutURL string // the server's logout endpoint (oidcauth.LogoutPath); empty when it has none
 	Scopes    []string
+
+	// What the server says about itself (oidcauth.CLIConfig), cleaned
+	// for the terminal. Empty when it says nothing.
+	Name         string // display name; Host() falls back to the host
+	AccessNote   string // who may sign in, and how to get access
+	ConnectorURL string // the Claude app connector address for this server
+	CallbackPage string // the server's sign-in callback page (oidcauth.CallbackPath)
+}
+
+// Host is how output names the server: its display name, else its host.
+func (p *Plan) Host() string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return HostOf(p.Origin)
+}
+
+// HostOf is the host of a server URL, or the URL itself when it has
+// none.
+func HostOf(serverURL string) string {
+	if u, err := url.Parse(serverURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return serverURL
 }
 
 // httpTimeout bounds each discovery and API call.
@@ -113,6 +137,39 @@ func secureEndpoint(what, raw string) error {
 	return nil
 }
 
+// UnreachableError is a server that didn't answer at all: refused,
+// unresolvable, timed out. It says so in a sentence naming the host;
+// the network error stays reachable through Unwrap.
+type UnreachableError struct {
+	Host string
+	Err  error
+}
+
+func (e *UnreachableError) Error() string {
+	return "can't reach " + e.Host + ". Check that the server is running and this machine is online, then try again"
+}
+
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// unreachable is IsUnreachable for a call made under ctx: the caller
+// giving up is not the server being unreachable.
+func unreachable(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && IsUnreachable(err)
+}
+
+// IsUnreachable reports whether err is the network failing to reach a
+// server (a refused or failed dial, a name that doesn't resolve, a
+// timeout), not the server answering badly.
+func IsUnreachable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var op *net.OpError
+	var dns *net.DNSError
+	var uerr *url.Error
+	return errors.As(err, &op) || errors.As(err, &dns) || (errors.As(err, &uerr) && uerr.Timeout())
+}
+
 // Discover finds how to sign in to the server at mcpURL.
 func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error) {
 	hc = client(hc)
@@ -135,6 +192,9 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	found := false
 	for _, c := range candidates {
 		ok, err := getJSON(ctx, hc, c, &prm)
+		if unreachable(ctx, err) {
+			return nil, &UnreachableError{Host: HostOf(mcpURL), Err: err}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", c, err)
 		}
@@ -210,6 +270,7 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	// (oidcauth.CLIConfigPath). A server without that document gets the
 	// standard client: its client metadata document.
 	clientID, logoutURL := origin+oidcauth.ClientMetadataPath, ""
+	var display Plan
 	var cli oidcauth.CLIConfig
 	// It is optional, so failing to read it (a server error, a timeout)
 	// falls back to the standard client rather than failing sign-in.
@@ -224,6 +285,16 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 				return nil, fmt.Errorf("the server's sign-in config names a logout endpoint on another host: %q", cli.Logout)
 			}
 			logoutURL = cli.Logout
+		}
+		display.Name = oidcauth.CleanText(cli.Name, oidcauth.MaxNameLen)
+		display.AccessNote = oidcauth.CleanText(cli.AccessNote, oidcauth.MaxAccessNoteLen)
+		display.ConnectorURL = oidcauth.CleanURL(cli.ConnectorURL)
+		// The callback page receives the authorization code, so only
+		// the server's own page will do.
+		if cb := oidcauth.CleanURL(cli.CallbackPage); cb != "" {
+			if co, err := Origin(cb); err == nil && co == origin {
+				display.CallbackPage = cb
+			}
 		}
 	}
 
@@ -246,97 +317,12 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		ClientID:  clientID,
 		LogoutURL: logoutURL,
 		Scopes:    scopes,
+
+		Name:         display.Name,
+		AccessNote:   display.AccessNote,
+		ConnectorURL: display.ConnectorURL,
+		CallbackPage: display.CallbackPage,
 	}, nil
-}
-
-// browserWait bounds how long browser sign-in waits for the person.
-const browserWait = 10 * time.Minute
-
-// SignInBrowser runs the authorization-code grant with PKCE through the
-// browser, to a redirect on a loopback port this process listens on
-// (RFC 8252). open launches the browser at the sign-in URL; show prints
-// the URL too, for when no browser opens.
-func (p *Plan) SignInBrowser(ctx context.Context, hc *http.Client, open func(string) error, show func(string)) (*Grant, error) {
-	if p.AuthURL == "" {
-		return nil, ErrNoSignInFlow
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("listening for the sign-in redirect: %w", err)
-	}
-	defer ln.Close()
-	redirect := fmt.Sprintf("http://127.0.0.1:%d/callback", ln.Addr().(*net.TCPAddr).Port)
-
-	cfg := p.oauthConfig(redirect)
-	verifier := oauth2.GenerateVerifier()
-	state := oauth2.GenerateVerifier()
-	resource := oauth2.SetAuthURLParam("resource", p.MCPURL)
-	authURL := cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), resource)
-
-	type result struct {
-		code string
-		err  error
-	}
-	got := make(chan result, 1)
-	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/callback" {
-			http.NotFound(w, r)
-			return
-		}
-		q := r.URL.Query()
-		var res result
-		switch {
-		case q.Get("state") != state:
-			// Not this sign-in's redirect: ignore it, keep waiting.
-			http.Error(w, "unexpected sign-in response", http.StatusBadRequest)
-			return
-		case q.Get("error") != "":
-			res.err = fmt.Errorf("sign-in failed: %s %s", q.Get("error"), q.Get("error_description"))
-		case q.Get("code") == "":
-			res.err = errors.New("sign-in failed: no authorization code")
-		default:
-			res.code = q.Get("code")
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if res.err != nil {
-			fmt.Fprint(w, callbackPage("Sign-in failed", "Return to your terminal for details."))
-		} else {
-			fmt.Fprint(w, callbackPage("Signed in to shmem", "You can close this tab and return to your terminal."))
-		}
-		select {
-		case got <- res:
-		default:
-		}
-	})}
-	go srv.Serve(ln)
-	defer srv.Close()
-
-	show(authURL)
-	_ = open(authURL) // best effort; the URL is printed
-
-	wait, cancel := context.WithTimeout(ctx, browserWait)
-	defer cancel()
-	var res result
-	select {
-	case res = <-got:
-	case <-wait.Done():
-		return nil, fmt.Errorf("sign-in did not complete: %w", wait.Err())
-	}
-	if res.err != nil {
-		return nil, res.err
-	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, client(hc))
-	tok, err := cfg.Exchange(ctx, res.code, oauth2.VerifierOption(verifier), resource)
-	if err != nil {
-		return nil, fmt.Errorf("completing sign-in: %w", err)
-	}
-	return grantOf(tok)
-}
-
-func callbackPage(title, body string) string {
-	return `<!doctype html><meta charset="utf-8"><title>` + title + `</title>` +
-		`<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem">` +
-		`<h1 style="font-size:1.4rem">` + title + `</h1><p>` + body + `</p></body>`
 }
 
 func (p *Plan) oauthConfig(redirect string) *oauth2.Config {

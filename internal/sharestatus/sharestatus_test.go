@@ -49,7 +49,8 @@ func TestComputeCountsAndPeople(t *testing.T) {
 			// Your older shares carry the device stamp, newer the account:
 			// one person either way.
 			share("team", "dan@laptop", "a", 30*day),
-			share("team", "dan@example.com", "b", 2*day),
+			// A span of three facts is one share, three facts placed.
+			{When: now.Add(-2 * day), Person: "dan@example.com", Event: "share", FactID: "b", FactIDs: []string{"b", "b2", "b3"}, Target: "team"},
 			share("team", "alice", "c", 1*day),
 			share("team", "alice", "d", 40*day),
 			unshare("team", "alice", 39*day, "d"),
@@ -66,6 +67,9 @@ func TestComputeCountsAndPeople(t *testing.T) {
 	sp := find(t, sum, "team")
 	if sp.Shared != 4 || sp.Retracted != 1 || sp.Recent != 3 {
 		t.Errorf("shared/retracted/recent = %d/%d/%d, want 4/1/3", sp.Shared, sp.Retracted, sp.Recent)
+	}
+	if sp.SharedFacts != 6 {
+		t.Errorf("shared facts = %d, want 6: the standing shares' facts", sp.SharedFacts)
 	}
 	if !sp.First.Equal(now.Add(-30 * day)) {
 		t.Errorf("first = %v, want the oldest standing share", sp.First)

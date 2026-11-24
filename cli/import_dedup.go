@@ -1,0 +1,117 @@
+package cli
+
+import (
+	"strings"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// sameTurnWindow bounds how far apart in time a stored fact and an
+// imported fact can be and still be the same turn. A hook stamps a fact
+// when it fires, which can trail the transcript's timestamp for the turn:
+// PostToolUse fires only after the tool has run.
+const sameTurnWindow = 10 * time.Minute
+
+// importDedup decides which imported facts the store already holds.
+//
+// Two checks, either of which skips a fact:
+//
+//   - Same content and timestamp as a stored fact (dedupHash). This
+//     catches re-running an import over unchanged sessions.
+//   - A stored fact from the same session (metadata session_id), with the
+//     same source, whose text is the imported text or starts with it as a
+//     line, within sameTurnWindow. This catches turns the hooks captured
+//     live: a hook stamps its own capture time, and appends to the text
+//     the importer produces for the turn (a tool call's output, a short
+//     prompt's reply context), so the hash never matches.
+//
+// Only live captures (facts without imported_from) take part in the second
+// check. Each stands for one imported fact at most, so a real repeat
+// (the same tool output from a rerun command) stays a separate event,
+// and transcript content the hooks never stored (an assistant message
+// between tool calls, a turn whose capture failed) still comes in.
+type importDedup struct {
+	hashes   map[uint64]bool
+	sessions map[string][]*storedTurn
+}
+
+// storedTurn is a stored fact that an imported fact may duplicate.
+type storedTurn struct {
+	content string
+	source  types.Source
+	ts      time.Time
+	used    bool
+}
+
+func newImportDedup() *importDedup {
+	return &importDedup{hashes: map[uint64]bool{}, sessions: map[string][]*storedTurn{}}
+}
+
+// loadImportDedup seeds an importDedup from every fact in memDB.
+func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
+	existing, err := memDB.Store.All()
+	if err != nil {
+		return nil, err
+	}
+	d := newImportDedup()
+	for _, f := range existing {
+		d.hashes[dedupHash(f.Content, f.Timestamp)] = true
+		// Only live captures stand for turns. An earlier import's fact is
+		// already caught by its hash; as a stored turn it would also absorb
+		// a real repeat of itself in a later stretch of the session.
+		if sid := f.Metadata["session_id"]; sid != "" && f.Metadata["imported_from"] == "" {
+			d.sessions[sid] = append(d.sessions[sid], &storedTurn{content: f.Content, source: f.Source, ts: f.Timestamp})
+		}
+	}
+	return d, nil
+}
+
+// seen reports whether f is already in the store, or earlier in this
+// import run, and records it as seen otherwise.
+func (d *importDedup) seen(f types.Fact) bool {
+	key := dedupHash(f.Content, f.Timestamp)
+	if d.hashes[key] {
+		return true
+	}
+	d.hashes[key] = true
+	if t := d.sameTurn(f); t != nil {
+		t.used = true
+		return true
+	}
+	return false
+}
+
+// sameTurn returns the unused stored fact that records the same turn as f,
+// or nil: an exact text match before a line-prefix one, then the nearest
+// in time.
+func (d *importDedup) sameTurn(f types.Fact) *storedTurn {
+	sid := f.Metadata["session_id"]
+	if sid == "" || f.Content == "" {
+		return nil
+	}
+	var best *storedTurn
+	var bestGap time.Duration
+	bestExact := false
+	for _, t := range d.sessions[sid] {
+		if t.used || t.source != f.Source {
+			continue
+		}
+		exact := t.content == f.Content
+		if !exact && !strings.HasPrefix(t.content, f.Content+"\n") {
+			continue
+		}
+		gap := t.ts.Sub(f.Timestamp)
+		if gap < 0 {
+			gap = -gap
+		}
+		if gap > sameTurnWindow {
+			continue
+		}
+		if best == nil || (exact && !bestExact) || (exact == bestExact && gap < bestGap) {
+			best, bestGap, bestExact = t, gap, exact
+		}
+	}
+	return best
+}

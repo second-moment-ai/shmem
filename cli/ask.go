@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/dashboard"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -31,6 +33,7 @@ func newAskCmd() *cobra.Command {
 	var project string
 	var here, global, mine, sharedOnly, privateOnly bool
 	var metaFlags []string
+	var jsonOut bool
 
 	cmd := &cobra.Command{
 		Use:   "ask <question>",
@@ -54,6 +57,12 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --mine            only facts the calling user authored
   --shared          only shared facts
   --private         only private facts (default mix is private + shared)
+
+The answer cites the facts it draws on with markers like [1], and a
+Sources block after it lists each cited fact: a short title, when it was
+written, its project and repo (or who shared it, for a teammate's fact),
+and its id prefix. --json prints the answer with a citations array
+instead.
 
 Requires an LLM: an API key, a local Ollama model, or a signed-in agent
 CLI (Claude Code or Codex), as configured by ` + "`shmem install`" + `. With
@@ -143,6 +152,14 @@ otherwise fails with setup instructions.`,
 			// the first ask, and it should say how to make answers work.
 			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
 				status = "no_facts"
+				if jsonOut {
+					// --json always prints a document; the hints below
+					// stay on stderr.
+					zero := 0
+					if err := writeAskJSON(os.Stdout, askJSON{Answer: "No memories found.", FactsConsulted: &zero}); err != nil {
+						return err
+					}
+				}
 				fmt.Fprintln(os.Stderr, "No memories found.")
 				printLegacyMigrationHint(os.Stderr, stats.FactCount)
 				if !qaAvailable && !remotedb.HasDefaultRemote() {
@@ -162,8 +179,7 @@ otherwise fails with setup instructions.`,
 					return err
 				}
 				status = "succeeded"
-				fmt.Println(answer)
-				return nil
+				return printRemoteAnswer(os.Stdout, answer, jsonOut, time.Now())
 			}
 
 			// Get QA LLM (may be different from routing LLM)
@@ -274,13 +290,13 @@ otherwise fails with setup instructions.`,
 
 			// Auto-broaden: if the user didn't explicitly choose a project
 			// scope, retrieval was filtered to the cwd-walked project. If
-			// that returned no usable facts, retry globally and emit a
-			// note. Worst case is two pipeline runs, but the no-facts run
-			// short-circuits inside synthesis so the overhead is small in
-			// practice and pays off only when the user asked something
-			// cross-project from inside a project dir.
+			// that returned no usable facts from the project itself (only
+			// account-wide memory, or nothing), retry globally and emit a
+			// note. Worst case is two pipeline runs, but it pays off only
+			// when the user asked something cross-project from inside a
+			// project dir.
 			broadenedFrom := ""
-			if result.FactsConsulted == 0 && scope.autoScoped() {
+			if scope.answerShouldBroaden(memDB.Store, result.FactIDs) {
 				broadenedFrom = scope.defaultProject()
 				scope.Global = true
 				result, err = pipeline.Ask(question, maxFacts, buildFilter(), askOpts...)
@@ -297,7 +313,7 @@ otherwise fails with setup instructions.`,
 			// the user's read on failure.
 			_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
 
-			if broadenedFrom != "" {
+			if broadenedFrom != "" && !jsonOut {
 				fmt.Fprintf(os.Stderr, "(no facts in project=%s — broadened to all projects)\n\n", broadenedFrom)
 			}
 
@@ -330,11 +346,17 @@ otherwise fails with setup instructions.`,
 				}
 			}
 
-			// Print the raw LLM response, not result.Answer — Answer
-			// goes through ExtractAnswer which is tuned for the
-			// LongMemEval judge (joins numbered lists with spaces, strips
-			// markdown). Chat users want the model's natural format.
-			fmt.Println(result.RawResponse)
+			linkCitations(result.Citations, dashboard.RunningURL())
+			if jsonOut {
+				return writeAskJSON(os.Stdout, askJSON{
+					Answer:         result.RawResponse,
+					QuestionType:   string(result.QuestionType),
+					FactsConsulted: &result.FactsConsulted,
+					Citations:      result.Citations,
+					BroadenedFrom:  broadenedFrom,
+				})
+			}
+			printAskAnswer(os.Stdout, result, time.Now())
 			return nil
 		},
 	}
@@ -350,8 +372,71 @@ otherwise fails with setup instructions.`,
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
 	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
 	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, metaFlagHelp)
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit the answer and its cited facts as JSON")
 
 	return cmd
+}
+
+// printAskAnswer prints an answer and, when it cites facts, the Sources
+// block that resolves its [n] markers.
+//
+// It prints the raw LLM response, not result.Answer — Answer goes
+// through ExtractAnswer, which is tuned for the LongMemEval judge (joins
+// numbered lists with spaces, strips markdown). Chat users want the
+// model's natural format.
+func printAskAnswer(w io.Writer, result qa.Result, now time.Time) {
+	fmt.Fprintln(w, result.RawResponse)
+	if sources := qa.FormatSources(result.Citations, now, false); sources != "" {
+		fmt.Fprintf(w, "\n%s\n", sources)
+	}
+}
+
+// printRemoteAnswer prints an answer from the remote server's QA. A
+// server that returns the structured result gets the same output as a
+// local answer; an older one's text is printed as it came.
+func printRemoteAnswer(w io.Writer, res remotedb.AskResult, jsonOut bool, now time.Time) error {
+	if !res.Structured {
+		if jsonOut {
+			return writeAskJSON(w, askJSON{Answer: res.Text})
+		}
+		_, err := fmt.Fprintln(w, res.Text)
+		return err
+	}
+	if jsonOut {
+		return writeAskJSON(w, askJSON{Answer: res.Answer, QuestionType: res.QuestionType, FactsConsulted: res.FactsConsulted, Citations: res.Citations})
+	}
+	printAskAnswer(w, qa.Result{RawResponse: res.Answer, Citations: res.Citations}, now)
+	return nil
+}
+
+// linkCitations sets each citation's permalink on the dashboard at base,
+// when one is running for this store ("" means none). Only answers from
+// the local store are linked: the dashboard shows local facts.
+func linkCitations(cites []qa.Citation, base string) {
+	if base == "" {
+		return
+	}
+	for i := range cites {
+		cites[i].URL = dashboard.FactURL(base, cites[i].FactID)
+	}
+}
+
+// askJSON is `shmem ask --json`'s output.
+type askJSON struct {
+	Answer         string        `json:"answer"`
+	QuestionType   string        `json:"question_type,omitempty"`
+	FactsConsulted *int          `json:"facts_consulted,omitempty"` // nil when a remote didn't report it
+	Citations      []qa.Citation `json:"citations"`
+	BroadenedFrom  string        `json:"broadened_from,omitempty"`
+}
+
+func writeAskJSON(w io.Writer, out askJSON) error {
+	if out.Citations == nil {
+		out.Citations = []qa.Citation{}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
 }
 
 // getQALLM returns the LLM to use for QA synthesis, falling back to the routing LLM.
@@ -399,7 +484,7 @@ func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 // configured, and otherwise returns the no-LLM setup note. The remote's
 // ask_memory can narrow by project but not by ownership or sharing, so
 // --mine/--shared/--private are refused here rather than silently dropped.
-func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (string, error) {
+func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (remotedb.AskResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -407,13 +492,13 @@ func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlag
 	defer cancel()
 	if scope.Mine || scope.Shared || scope.Private {
 		if remotedb.HasDefaultRemote() {
-			return "", fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
+			return remotedb.AskResult{}, fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
 		}
-		return "", llm.NoQAProviderError(config.EnvFilePath())
+		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
 	}
 	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta})
 	if !ok {
-		return "", llm.NoQAProviderError(config.EnvFilePath())
+		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
 	}
 	return answer, err
 }

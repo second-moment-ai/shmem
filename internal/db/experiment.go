@@ -65,13 +65,14 @@ type RecallExperiment struct {
 	UserBoostNoToolStore bool `json:"user_boost_no_tool_store,omitempty"`
 
 	// UserBoostProvenance narrows which facts take the user boost, by where
-	// a user turn's text came from (classifyUserTurn):
+	// a user turn's text came from (injected.Classify):
 	//
 	//	""               production: user-sourced facts, and any fact whose
-	//	                 content carries "[user]".
-	//	"person"         user-sourced facts a person typed; messages from
-	//	                 other agents, notifications and other harness-
-	//	                 injected turns score as not user-written.
+	//	                 content carries "[user]", except turns that open
+	//	                 with injected framing.
+	//	"person"         user-sourced facts a person typed. Production now
+	//	                 drops injected turns too, so this differs from it
+	//	                 only in ignoring "[user]" on other sources.
 	//	"agent-message"  user-sourced facts that are messages from other
 	//	                 agents only (the reverse, for contrast).
 	//

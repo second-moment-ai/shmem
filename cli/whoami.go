@@ -30,7 +30,7 @@ the backfill that fixes it.`,
 
 			switch {
 			case !r.Hosted:
-				fmt.Println("account:       (local only — no remote configured)")
+				fmt.Println("account:       (not signed in; to sign in: shmem login)")
 			case r.Unsupported:
 				fmt.Println("account:       (unknown — remote predates `whoami`)")
 			case r.Err != nil:
@@ -44,24 +44,31 @@ the backfill that fixes it.`,
 			// the two can disagree.
 			drift := -1 // facts owned by the author stamp; -1 = unknown
 			if r.Account != "" {
-				counts, replicas, err := ownerCounts()
-				if err == nil && len(counts) > 0 {
+				counts, replicas, malformed, err := ownerCounts()
+				if err == nil && len(counts)+len(malformed) > 0 {
 					stale := 0
 					for owner, n := range counts {
 						if owner != r.Account {
 							stale += n
 						}
 					}
-					drift = counts[r.LocalUser]
-					fmt.Printf("\nfacts owned by %q: %d\n", r.Account, counts[r.Account])
+					// A row owned by the stamp whose metadata can't be read
+					// can't be renamed either: still drift, said plainly.
+					drift = counts[r.LocalUser] + malformed[r.LocalUser]
+					// Pulled from this account's other machines: replicas,
+					// but owned by the account all the same.
+					fmt.Printf("\nfacts owned by %q: %d\n", r.Account, counts[r.Account]+replicas[r.Account])
 					if stale > 0 {
 						fmt.Printf("facts owned by another identity: %d  (owner filters won't match them)\n", stale)
 					}
 					// Replicas are other accounts' facts by design, not
 					// a backlog to fix — call them out separately so
 					// they don't read as a problem.
-					if n := totalOf(replicas); n > 0 {
+					if n := othersReplicas(replicas, r.Account); n > 0 {
 						fmt.Printf("replicated from other accounts: %d  (left as-is)\n", n)
+					}
+					if n := malformed[r.LocalUser]; n > 0 {
+						fmt.Printf("facts owned by %q with unreadable metadata: %d  (can't be renamed until the metadata is fixed)\n", r.LocalUser, n)
 					}
 				}
 			}
@@ -100,12 +107,17 @@ func orUnset(s string) string {
 }
 
 // ownerCounts tallies facts by owner_user in the active database,
-// separating locally-authored facts from replicas of other accounts'.
-func ownerCounts() (local, replica map[string]int, err error) {
+// separating locally-authored facts from replicas of other accounts',
+// and counting apart those whose metadata can't be read.
+func ownerCounts() (local, replica, malformed map[string]int, err error) {
 	s, err := openActiveFactStore()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer s.Close()
-	return s.OwnerCounts()
+	if local, replica, err = s.OwnerCounts(); err != nil {
+		return nil, nil, nil, err
+	}
+	malformed, err = s.MalformedOwners()
+	return local, replica, malformed, err
 }

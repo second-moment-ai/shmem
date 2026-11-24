@@ -1,7 +1,8 @@
 /* shmem dashboard.
    The identity tokens, @font-face rules and fonts/ are copies of the docs'
    (docs/site/static/css/theme.css and docs/site/static/fonts/); change them
-   together. Identity: Ink, Teal, Depth, Paper. Space Grotesk + JetBrains Mono.
+   together. Identity: Ink, Teal, Depth, Paper. Inter for text; JetBrains
+   Mono for code and data.
    Solid inks, square corners, no gradients. Light by default, dark from the
    system setting.
 
@@ -10,7 +11,7 @@
    bars, and the heatmap is one hue, light to dark (flipped in dark mode).
    Status colors (ok / warning / danger) are reserved for state and are never
    used as a series. */
-@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap; src: url("fonts/space-grotesk-latin-wght-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("fonts/inter-latin-wght-normal.woff2") format("woff2"); }
 @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url("fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2"); }
 
 :root {
@@ -29,7 +30,6 @@
   --link: var(--depth);
   --accent: var(--teal);
   --mark-1: var(--ink);
-  --mark-rule: var(--shallow);
   --btn-bg: var(--ink);
   --btn-fg: #fff;
   --inline-code-bg: oklch(0.925 0.01 220);
@@ -50,7 +50,7 @@
   --warning: #a76100;
   --danger: #c9302d;
 
-  --sans: "Space Grotesk", Inter, system-ui, -apple-system, sans-serif;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --radius: 4px;
   --nav-h: 56px;
@@ -66,7 +66,6 @@
     --line: oklch(0.28 0.02 220);
     --link: var(--shallow);
     --mark-1: #fff;
-    --mark-rule: oklch(0.42 0.06 205);
     --btn-bg: var(--teal);
     --btn-fg: var(--ink);
     --inline-code-bg: oklch(0.24 0.02 220);
@@ -124,14 +123,13 @@ nav {
 .logo {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px; /* the mark's stroke width */
   margin-right: 20px;
   color: var(--fg);
   text-decoration: none;
 }
-.logo svg { width: 26px; height: 26px; flex: none; }
-.wordmark { font-family: var(--mono); font-weight: 600; font-size: 17px; letter-spacing: -0.01em; }
-.wordmark i { display: inline-block; width: 0.55em; height: 1em; background: var(--accent); vertical-align: -0.15em; margin-left: 2px; }
+.logo svg { width: 24px; height: 24px; flex: none; } /* the mark's minimum size */
+.wordmark { font-weight: 700; font-size: 19px; letter-spacing: -0.02em; }
 
 .nav-link {
   color: var(--muted);
@@ -177,7 +175,7 @@ main {
   padding: 16px 18px;
 }
 .card .value { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.card .label { font-family: var(--mono); font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; margin-top: 2px; }
+.card .label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-top: 2px; }
 
 /* ---- Sections ---- */
 .section {
@@ -188,12 +186,11 @@ main {
   margin-bottom: 24px;
 }
 .section h2 {
-  font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--link);
   text-transform: uppercase;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   margin-bottom: 16px;
 }
 .section h2 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
@@ -394,8 +391,7 @@ main {
   padding: 0 6px;
   border: 1px solid var(--line);
   border-radius: 3px;
-  font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--fg);
 }
@@ -495,6 +491,89 @@ main {
   font-size: 0.86em;
 }
 .answer-meta { font-size: 12px; color: var(--muted); margin-top: 12px; }
+
+/* Citations: [n] markers in an answer, the Sources list, the fact they open */
+/* A marker and its Sources number share one look, so the eye can match them. */
+.answer-box a.cite, .source-n {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  color: var(--fg);
+  text-decoration: none;
+}
+/* Plain inline, not a box, so the punctuation after a marker can't wrap away from it. */
+.answer-box a.cite { display: inline; margin: 0 1px; vertical-align: 1px; }
+.answer-box a.cite:hover, .answer-box a.cite.active,
+.source-link:hover .source-n, .source-link.active .source-n { background: var(--accent); color: var(--ink); }
+.sources { margin-bottom: 4px; }
+.sources-label { font-family: var(--mono); font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; margin-bottom: 6px; }
+.source-list { list-style: none; margin: 0; padding: 0; display: grid; }
+/* One row per source: its number, then its title over a muted detail line. */
+.source-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 2px;
+  align-items: baseline;
+  padding: 7px 6px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.source-list li:first-child { border-top: 0; }
+.source-list li:has(> .source-link) { padding: 0; }
+.source-list li:hover { background: color-mix(in oklab, var(--accent) 5%, transparent); }
+.source-link {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  row-gap: 2px;
+  align-items: baseline;
+  padding: 7px 6px;
+  text-decoration: none;
+  color: var(--fg);
+}
+.source-link:hover .source-title, .source-link.active .source-title { color: var(--link); }
+.source-n { justify-self: start; }
+.source-title { overflow-wrap: anywhere; }
+.source-list .source-detail { grid-column: 2; }
+/* A detail line beside the link, rather than in it, keeps the row's spacing. */
+.source-list li:has(> .source-detail) > .source-link { padding-bottom: 0; }
+.source-list li:has(> .source-link) > .source-detail { padding-bottom: 7px; }
+.source-detail { font-size: 12px; color: var(--muted); }
+.fact-detail {
+  margin-top: 16px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.fact-detail-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.fact-detail-id { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-decoration: none; }
+.fact-detail-id:hover { color: var(--link); text-decoration: underline; }
+.fact-detail-close[hidden] { display: none; }
+.fact-detail-close {
+  margin-left: auto;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.fact-detail-close:hover { color: var(--fg); border-color: var(--muted); }
+.fact-detail .fact-content { max-height: 360px; overflow-y: auto; margin: 6px 0 10px; }
+.fact-detail-meta { font-size: 12px; }
+.fact-detail-meta th, .fact-detail-meta td { text-align: left; vertical-align: top; padding: 4px 10px 4px 0; border-top: 1px solid var(--line); }
+.fact-detail-meta th { font-family: var(--mono); font-weight: 500; color: var(--muted); white-space: nowrap; width: 1%; }
+.fact-detail-meta td { font-family: var(--mono); overflow-wrap: anywhere; }
 .warning {
   padding: 12px;
   background: color-mix(in oklab, var(--warning) 8%, transparent);
@@ -509,7 +588,7 @@ main {
 
 /* ---- Tables ---- */
 table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-th { text-align: left; padding: 8px 12px; color: var(--muted); font-family: var(--mono); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.12em; border-bottom: 1px solid var(--line); }
+th { text-align: left; padding: 8px 12px; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; border-bottom: 1px solid var(--line); }
 td { padding: 8px 12px; border-bottom: 1px solid var(--line); }
 tr:last-child td { border-bottom: 0; }
 tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
@@ -528,7 +607,7 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .project-card.current { border-color: var(--fg); box-shadow: inset 3px 0 0 var(--accent); }
 .project-card h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
 .project-card .meta { font-size: 13px; color: var(--muted); }
-.tag-current { font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--link); margin-left: 4px; }
+.tag-current { font-size: 12px; font-weight: 600; color: var(--link); margin-left: 4px; }
 
 /* Load more */
 .load-more {
@@ -735,3 +814,11 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .staging-actions button:disabled { opacity: 0.5; cursor: default; }
 .shares-table td, .shares-table th { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; }
 .shares-table .row-revoke td { color: var(--danger); }
+
+/* Share provenance: a share's sources, shaped like an answer's */
+.share-item, .staging-item { grid-template-columns: 1fr; }
+.share-sources-toggle { margin-top: 6px; }
+.share-sources { margin-top: 8px; }
+.sources-how { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+.fact-link { text-decoration: none; }
+.fact-link:hover code { color: var(--link); text-decoration: underline; }

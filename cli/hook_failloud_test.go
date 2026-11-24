@@ -33,7 +33,7 @@ func TestSaveToMemory_UnwritableStoreFailsLoudly(t *testing.T) {
 
 	var err error
 	out := captureStderr(t, func() {
-		err = saveToMemory("a captured turn worth remembering", types.SourceUser, t.TempDir(), "claude-code")
+		err = saveToMemory("a captured turn worth remembering", types.SourceUser, t.TempDir(), "claude-code", "")
 	})
 
 	if err == nil {
@@ -57,7 +57,7 @@ func TestSaveToMemory_IncognitoIsSilent(t *testing.T) {
 
 	var err error
 	out := captureStderr(t, func() {
-		err = saveToMemory("secret session content", types.SourceUser, t.TempDir(), "claude-code")
+		err = saveToMemory("secret session content", types.SourceUser, t.TempDir(), "claude-code", "")
 	})
 	if err != nil {
 		t.Errorf("incognito is not a failure: %v", err)
@@ -81,7 +81,7 @@ func TestSaveToMemory_DropRuleIsSilent(t *testing.T) {
 
 	var err error
 	out := captureStderr(t, func() {
-		err = saveToMemory("-----BEGIN RSA PRIVATE KEY-----", types.SourceUser, t.TempDir(), "claude-code")
+		err = saveToMemory("-----BEGIN RSA PRIVATE KEY-----", types.SourceUser, t.TempDir(), "claude-code", "")
 	})
 	if err != nil {
 		t.Errorf("a drop rule is a deliberate skip, not a failure: %v", err)
@@ -98,7 +98,7 @@ func TestSaveToMemory_SuccessIsSilent(t *testing.T) {
 
 	var err error
 	out := captureStderr(t, func() {
-		err = saveToMemory("an ordinary captured turn", types.SourceUser, t.TempDir(), "claude-code")
+		err = saveToMemory("an ordinary captured turn", types.SourceUser, t.TempDir(), "claude-code", "")
 	})
 	if err != nil {
 		t.Fatalf("a normal capture should succeed: %v", err)
@@ -121,7 +121,7 @@ func TestSaveToMemory_BrokenIgnoreFileFailsLoudly(t *testing.T) {
 
 	var err error
 	out := captureStderr(t, func() {
-		err = saveToMemory("some content", types.SourceUser, t.TempDir(), "claude-code")
+		err = saveToMemory("some content", types.SourceUser, t.TempDir(), "claude-code", "")
 	})
 	if err == nil {
 		t.Error("an unparseable .shmemignore must not be ignored — redaction silently stops working")

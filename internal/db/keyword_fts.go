@@ -136,8 +136,10 @@ func (f *ftsKeywordIndex) queryTokens(tokens []string, limit int, w store.TimeWi
 
 // isUser mirrors the in-memory index's "[user]" boost: a fact counts as a user
 // message if it's user-sourced or its content carries the "[user]" tag (the
-// benchmark/hook formatting). An experiment's provenance mode narrows it
-// (userBoosted).
+// benchmark/hook formatting). A turn the harness injected (another agent's
+// message, a notification) is not, even if an older capture stored it as
+// user: those facts open with the injected framing. An experiment's
+// provenance mode narrows it further (userBoosted).
 func (f *ftsKeywordIndex) isUser(h store.KeywordHit) bool {
 	return userBoosted(h.Source, h.Content, f.provenance)
 }

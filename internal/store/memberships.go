@@ -328,6 +328,33 @@ func (s *FactStore) FactIDsInProjects(projects []string) (map[types.FactID]bool,
 // local-vs-server identity string mismatches.
 const ViaKey = "via"
 
+// AccountWide reports whether f is account-wide memory: one of the
+// account's own facts that belongs to no project, such as a memory saved
+// from a surface with no project (the Claude app connector saves into
+// the default project). Such memory belongs to the account rather than
+// to one project, so every project-scoped read includes it. A fact
+// authored in this root always qualifies; a replica (one carrying a
+// ViaKey marker) only when its owner is one of me, so another person's
+// facts never enter a scope this way. Share-event records are a ledger,
+// not memory, and never qualify.
+func AccountWide(f types.Fact, me ...string) bool {
+	if f.Project != "" && f.Project != "default" {
+		return false
+	}
+	if f.Metadata["kind"] == "share-event" {
+		return false
+	}
+	if f.Metadata[ViaKey] == "" {
+		return true
+	}
+	for _, id := range me {
+		if id != "" && f.OwnerUser == id {
+			return true
+		}
+	}
+	return false
+}
+
 // Replica arrival channels.
 const (
 	ViaWire  = "wire"  // pushed into this root by a share (add_membership payload)
@@ -348,7 +375,7 @@ const ReplicaClaimKey = "replica"
 // machine actually wrote the fact — real provenance, worth keeping in
 // the shared copy rather than flattening away. Purely informational: no
 // authorization decision reads it.
-const AuthorStampKey = "author_stamp"
+const AuthorStampKey = types.AuthorStampKey
 
 // DeleteIfOrphanReplica deletes a fact that has lost its last
 // membership AND arrived here as a replica (carries a ViaKey marker).

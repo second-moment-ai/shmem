@@ -13,9 +13,11 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -51,7 +53,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "set_sharing",
-			Description: "Turn sharing on or off for the user's account on this server. Sharing is off until the user turns it on. " +
+			Description: "Turn sharing on or off for the user's account on this server. Sharing is off until the user turns it on, unless the server's operator starts every account with it on. " +
 				"With it on, the sharing tools work for them here, and the server runs their share rules over the facts they store: that sends those facts to the server's LLM provider, which nominates what may be worth sharing (nominations share nothing; only the user's own share-mode rules share without asking). " +
 				"Only call this when the user asks to turn sharing on or off, and tell them about the LLM provider before turning it on. Turning it off stops the scans and the tools; nothing already shared is retracted.\n\n" +
 				"Args:\n    enabled: true to turn sharing on, false to turn it off\n" +
@@ -62,7 +64,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			IfUnset bool `json:"if_unset,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
-			res, err := setSharing(scope, input.Enabled, input.IfUnset)
+			res, err := setSharing(scope, callerFromRequest(request).Agent, input.Enabled, input.IfUnset)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -106,6 +108,10 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// empty result if it loses it, which happens when the server's
 			// sweep of this account is running. Don't report a false
 			// "nothing to share": point the agent at share_status.
+			if staging.Backlog(ws.Root()) {
+				// More is waiting: the server's sweeps take it up.
+				noteWrite(scopeFromRequest(request))
+			}
 			if res.Empty() && sweeps.busy(ws.Root()) {
 				return text("A share scan is already running (it started automatically after recent writes). Its nominations will land shortly — call share_status in a moment to see them.")
 			}
@@ -118,7 +124,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "distill_facts",
-			Description: "Distill the user's recent captured facts into ONE new private fact (outcome, decisions with rationale, dead-ends) carrying the window as provenance. " +
+			Description: "Distill the user's recent captured facts into ONE new private fact carrying the window as provenance: a step-by-step record of what happened, one line per step in reported speech labeled User or Agent (what the user asked, what the agent ran and found, what the user decided). " +
 				"Use when this session reached a meaningful outcome the user's team would benefit from. " +
 				"Always safe: nothing is shared — the distilled fact stays private until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
 				"Args:\n    about: topic to focus the distillation on (optional)\n    since: time window, relative like '2h' or '1d' (default 4h)\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
@@ -227,6 +233,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 					return nil, nil, err
 				}
 				ids, preAimed = resolved, target
+				// A nominated span ships its tool calls as its rule
+				// says; fact ids shared directly ship as written.
+				p.CollapseTools = staging.NominationCollapsesTools(p.Root, input.NominationID)
 			}
 			if len(ids) == 0 {
 				return nil, nil, fmt.Errorf("nothing to share: pass nomination_id or fact_ids")
@@ -247,13 +256,13 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				if err != nil {
 					return nil, nil, err
 				}
-				// An edited span ships as one new fact, the span its
-				// provenance; an edited distillation keeps its own.
+				// An edited span ships as one new fact, the facts it was
+				// written from its provenance: a minted fact (a
+				// distillation, a redacted stand-in, a narrated line)
+				// stands for the facts it names, which outlive it.
 				var meta map[string]string
-				if len(ids) > 1 {
-					meta = map[string]string{"distilled_from": strings.Join(ids, ",")}
-				} else if df := facts[0].Metadata["distilled_from"]; df != "" {
-					meta = map[string]string{"distilled_from": df}
+				if from := editProvenance(facts); len(ids) > 1 || facts[0].Metadata["distilled_from"] != "" {
+					meta = map[string]string{"distilled_from": strings.Join(from, ",")}
 				}
 				newID, err := p.MintFact(input.EditedContent, facts[0].Project, meta)
 				if err != nil {
@@ -347,6 +356,13 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if !sum.LastScan.IsZero() {
 				status["last_scan"] = sum.LastScan
 			}
+			if sum.Unreadable > 0 {
+				status["unreadable"] = sum.Unreadable
+				status["unreadable_at"] = sum.UnreadableAt
+			}
+			if sum.ScansStopped {
+				status["scans_stopped"] = true
+			}
 			if w := targetWarnings(ws.Pub, sum.Nominations, cfg); len(w) > 0 {
 				status["target_warnings"] = w
 			}
@@ -420,6 +436,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Name: "share_show",
 			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
 				"Pass a fact id to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
+				"For your own fact, `derived` says what it was made from (kind distilled or redacted, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
 				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the distilled body, or every fact in the verbatim span — before you decide. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
@@ -467,16 +484,49 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				if fact, err := sharedFactOf(ws.Root(), input.FactID); err == nil && fact != "" {
 					out["shared_fact"] = fact // what unshare_facts names
 				}
-			} else {
-				v, err := ws.Pub.VisibilityOf(input.FactID)
-				if err != nil {
+			} else if v, err := ws.Pub.VisibilityOf(input.FactID); err != nil {
+				// Not in the caller's root: a fact shared to them lives
+				// in its sharer's, read through their grant. Only who
+				// shared it is said; how it was made is the sharer's.
+				f, ref, ok := sharedToCaller(routingLLM, scopeFromRequest(request), input.FactID)
+				if !ok {
 					return nil, nil, err
 				}
+				out["kind"] = "fact"
+				out["id"] = string(f.ID)
+				out["snippet"] = sharing.FactSnippet(f)
+				out["placements"] = []sharing.Placement{{Project: ref}}
+				body = f.Content
+				scope := scopeFromRequest(request)
+				if owner := f.Person(); owner != "" && owner != scope.User {
+					name := owner
+					if names := namesFor(scope); names != nil && names(owner) != "" {
+						name = names(owner)
+					}
+					out["shared_by"] = name
+				}
+			} else {
 				out["kind"] = "fact"
 				out["id"] = v.FactID
 				out["snippet"] = v.Snippet
 				out["placements"] = v.Placements
 				body = v.Content
+				// What the fact was made from, for its owner only: the
+				// ids name the owner's own facts, which nobody else can
+				// open. Anyone else's fact names who shared it instead.
+				if facts, ferr := ws.Pub.LoadFacts([]string{input.FactID}); ferr == nil && len(facts) == 1 {
+					scope := scopeFromRequest(request)
+					if owner := sharedBy(facts[0], scope.User); owner != "" {
+						name := owner
+						if names := namesFor(scope); names != nil && names(owner) != "" {
+							name = names(owner)
+						}
+						out["shared_by"] = name
+					} else if d := ws.Pub.DerivationOf(facts[0]); d.Kind != "" {
+						d.Deleted = ws.Pub.Absent(d.SourceIDs)
+						out["derived"] = d
+					}
+				}
 			}
 			window, total, hasMore, next := windowContent(body, input.Offset, input.Limit)
 			out["content"] = window
@@ -623,6 +673,55 @@ func relayedNotice() string {
 		parts = append(parts, n)
 	}
 	return "\n\n" + strings.Join(parts, "\n")
+}
+
+// sharedToCaller finds a fact another account shared to scope's user:
+// the first of the caller's shared projects holding id, read as get_facts
+// reads it (fenced to the project, audience metadata only). ok is false
+// when no grant reaches it.
+func sharedToCaller(l llm.LLM, scope RequestScope, id string) (f types.Fact, ref string, ok bool) {
+	if scope.User == "" || !types.ValidFactID(id) {
+		return types.Fact{}, "", false
+	}
+	grants, _, err := sharedProjectGrantsFor(scope.User)
+	if err != nil {
+		return types.Fact{}, "", false
+	}
+	seen := map[string]bool{}
+	for _, g := range grants {
+		if seen[g.Ref] {
+			continue
+		}
+		seen[g.Ref] = true
+		s := scope
+		s.Project = g.Ref
+		if checkPermission(&s, permissions.PermRead) != nil {
+			continue
+		}
+		got, err := GetFactsSrv(l, s, []string{id})
+		if err == nil && len(got.Facts) == 1 {
+			return got.Facts[0], g.Ref, true
+		}
+	}
+	return types.Fact{}, "", false
+}
+
+// sharedBy names the owner of a fact in account's root that isn't
+// account's own — a teammate's fact shared or written into it — and
+// returns "" for account's own. On the server owner_user comes from the
+// writer's credentials, and a replica marker means another root's fact.
+func sharedBy(f types.Fact, account string) string {
+	switch f.Metadata[store.ViaKey] {
+	case store.ViaWire, store.ViaSweep:
+		if p := f.Person(); p != account {
+			return p
+		}
+		return ""
+	}
+	if f.OwnerUser != "" && f.OwnerUser != account {
+		return f.OwnerUser
+	}
+	return ""
 }
 
 // DistillResult is distill_facts' structured result.
@@ -858,4 +957,28 @@ func sharedFactOf(root, nominationID string) (string, error) {
 		return it.SourceIDs[0], nil
 	}
 	return "", nil
+}
+
+// editProvenance is the facts an edit of facts was written from: each
+// fact's own distilled_from when it was minted from others, else the
+// fact itself, in order, each once.
+func editProvenance(facts []types.Fact) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id = strings.TrimSpace(id); id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, f := range facts {
+		if df := f.Metadata["distilled_from"]; df != "" {
+			for _, id := range strings.Split(df, ",") {
+				add(id)
+			}
+			continue
+		}
+		add(string(f.ID))
+	}
+	return out
 }

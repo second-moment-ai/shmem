@@ -212,11 +212,47 @@ function shmemHookAsync(subcommand: string, payload: Record<string, unknown>): v
 // What counts as too short to keep is `shmem hook`'s call, as it is for
 // every other agent: the plugin passes everything through.
 function userMessage(text: string, cwd: string, sessionID: string) {
-  setTurnContext(sessionID, text.trim() ? hookContext(shmemHook("user-message", { prompt: text, cwd })) : "")
+  setTurnContext(sessionID, text.trim() ? hookContext(shmemHook("user-message", { prompt: text, session_id: sessionID, cwd })) : "")
 }
 
-function response(text: string, cwd: string) {
-  if (text.trim()) shmemHookAsync("response", { last_assistant_message: text, cwd })
+// subagentCheck answers, once per session, whether a session is a
+// subagent's. OpenCode's task tool starts a child session (one with a
+// parentID) whose user turns the parent agent writes, so they are not the
+// person's words. A failed lookup counts as top-level.
+function subagentCheck(parentOf: (sessionID: string) => Promise<string | undefined>) {
+  const known = new Map<string, Promise<boolean>>()
+  return (sessionID: string): Promise<boolean> => {
+    let child = known.get(sessionID)
+    if (!child) {
+      child = parentOf(sessionID).then(
+        (parent) => !!parent,
+        () => false,
+      )
+      known.set(sessionID, child)
+    }
+    return child
+  }
+}
+
+// ATTACHED_FILE matches a file OpenCode 2.x inlined into a prompt's text
+// (`opencode run -f`): its contents, not what the person typed. The importer
+// strips the same blocks (cli/import_opencode.go).
+// OpenCode appends the blocks after the typed text, so the match runs from
+// the first block to the end: a file whose body holds "</file>" is still
+// stripped whole.
+const ATTACHED_FILE = /\s*<file name="[^"]*">[\s\S]*<\/file>\s*$/
+
+// promptText is what to capture from a prompt: in a subagent's session, the
+// parent agent's brief, framed as another agent's message so shmem hook
+// saves it as llm (origin=agent), not as the person's words. It still goes
+// through the hook, so the subagent gets shmem's context too.
+function promptText(text: string, subagent: boolean): string {
+  if (!subagent || !text.trim()) return text
+  return `<agent-message from="opencode-subagent">\n${text}\n</agent-message>`
+}
+
+function response(text: string, cwd: string, sessionID: string) {
+  if (text.trim()) shmemHookAsync("response", { last_assistant_message: text, session_id: sessionID, cwd })
 }
 
 // TOOLS maps OpenCode's tool names (1.x and 2.x) onto the Claude Code names
@@ -281,7 +317,11 @@ function toolUse(
 async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
   const cwd = ctx.location.directory
   await ctx.mcp.transform((mcp) => rootFrom(mcp.get("shmem")))
-  await ctx.session.hook("prompt", (input) => userMessage(input.prompt.text, cwd, input.sessionID))
+  const isSubagent = subagentCheck(async (sessionID) => (await ctx.session.get({ sessionID })).parentID)
+  await ctx.session.hook("prompt", async (input) => {
+    const text = input.prompt.text.replace(ATTACHED_FILE, "")
+    userMessage(promptText(text, await isSubagent(input.sessionID)), cwd, input.sessionID)
+  })
   await ctx.session.hook("context", (input) => {
     const extra = contextFor(input.sessionID)
     if (extra) input.system.push({ type: "text", text: extra })
@@ -309,7 +349,7 @@ async function setup(ctx: V2.Context): Promise<V2.Cleanup> {
         for await (const event of ctx.event.subscribe({ types: [...types], signal })) {
           switch (event.type) {
             case "session.text.ended":
-              response(event.data.text, cwd)
+              response(event.data.text, cwd, event.data.sessionID)
               break
             case "session.tool.input.started":
               calls.set(event.data.id, { name: event.data.name })
@@ -369,7 +409,8 @@ const server: V1Plugin = async ({ directory, client }) => {
         .catch(() => {})
     }
   }
-  return hooksV1(directory)
+  const isSubagent = subagentCheck(async (id) => (await client.session.get({ path: { id } })).data?.parentID)
+  return hooksV1(directory, isSubagent)
 }
 
 // A 1.x reply is captured from the stable event stream: a text part whose
@@ -398,21 +439,23 @@ function replyEvents(directory: string) {
     const sent = live.get(part.messageID)
     if (!sent || sent.has(part.id)) return
     sent.add(part.id)
-    response(part.text, directory)
+    response(part.text, directory, part.sessionID)
   }
 }
 
-const hooksV1 = (directory: string): Awaited<ReturnType<V1Plugin>> => ({
+const hooksV1 = (directory: string, isSubagent: (sessionID: string) => Promise<boolean>): Awaited<ReturnType<V1Plugin>> => ({
   event: replyEvents(directory),
 
   config: async (config) => rootFrom(config.mcp?.shmem),
 
+  // Synthetic parts are text OpenCode added to the message, such as an
+  // attached file's contents, not what the person typed.
   "chat.message": async (input, output) => {
     const text = output.parts
-      .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
+      .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text" && !p.synthetic)
       .map((p) => p.text)
       .join("")
-    userMessage(text, directory, input.sessionID)
+    userMessage(promptText(text, await isSubagent(input.sessionID)), directory, input.sessionID)
   },
 
   // The 1.x counterpart of 2.x's context hook: the only place a plugin can

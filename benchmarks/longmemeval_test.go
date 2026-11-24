@@ -454,7 +454,7 @@ func runQA(question string, facts []types.Fact, qaLLM llm.LLM,
 		return out, fmt.Errorf("QA call: %w", err)
 	}
 
-	out.Answer = qa.ExtractAnswer(rawResponse, questionType)
+	out.Answer = qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
 	return out, nil
 }
 

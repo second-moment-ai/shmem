@@ -13,8 +13,9 @@ import (
 
 // unifiedImportSink batches imports from multiple source-projects (Claude
 // dirs, Cursor workspaces, Codex sessions, GitHub repos) into the single
-// unified shmem DB. Dedup is global across all source-projects so repeat
-// imports — and accidental cross-source duplicates — are no-ops.
+// unified shmem DB. Dedup (importDedup) is global across all
+// source-projects, so repeat imports, sessions the hooks already captured,
+// and accidental cross-source duplicates are no-ops.
 //
 // Lifecycle:
 //
@@ -25,7 +26,7 @@ import (
 //	sink.Close()  // Save() once on real runs; no-op on dry-run
 type unifiedImportSink struct {
 	memDB *db.MemoryDB // nil on dry-run
-	dedup map[uint64]bool
+	dedup *importDedup
 }
 
 // openUnifiedImportSink opens the unified DB and seeds the dedup set from
@@ -41,13 +42,13 @@ func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
 	dbPath := projects.GetActiveDBPath()
 	if dryRun && !unifiedDBExists(dbPath) {
 		// Fresh root: nothing to seed; don't create the DB as a dry-run side effect.
-		return &unifiedImportSink{dedup: make(map[uint64]bool)}, dbPath, nil
+		return &unifiedImportSink{dedup: newImportDedup()}, dbPath, nil
 	}
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		return nil, dbPath, fmt.Errorf("open unified db at %s: %w", dbPath, err)
 	}
-	dedup, err := buildDedupSet(memDB)
+	dedup, err := loadImportDedup(memDB)
 	if err != nil {
 		memDB.Close()
 		return nil, dbPath, fmt.Errorf("build dedup set: %w", err)
@@ -68,12 +69,10 @@ func (s *unifiedImportSink) AddBatch(projectTag string, facts []types.Fact, dryR
 	var unique []types.Fact
 	dupes := 0
 	for _, f := range facts {
-		key := dedupHash(f.Content, f.Timestamp)
-		if s.dedup[key] {
+		if s.dedup.seen(f) {
 			dupes++
 			continue
 		}
-		s.dedup[key] = true
 		if f.Project == "" {
 			f.Project = projectTag
 		}

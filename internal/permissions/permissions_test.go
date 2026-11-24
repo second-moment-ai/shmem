@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -697,5 +698,31 @@ func TestReadOnlyRefusalContract(t *testing.T) {
 		if IsReadOnlyRefusal(other) {
 			t.Errorf("IsReadOnlyRefusal(%v) = true, want false", other)
 		}
+	}
+}
+
+// The owner can name their own group without the owner/ prefix, as
+// they did to create it; anyone else's bare name says how to name it.
+func TestGroupBareNameIsTheCallersOwn(t *testing.T) {
+	root := tmpRoot(t)
+	if err := CreateGroup(root, "alice", "rteam"); err != nil {
+		t.Fatal(err)
+	}
+	if err := InviteToGroup(root, "alice", "rteam", "bob"); err != nil {
+		t.Fatalf("invite by bare name: %v", err)
+	}
+	members, pending, err := GetGroupMembers(root, "alice", "rteam")
+	if err != nil || len(members) != 1 || len(pending) != 1 || pending[0] != "bob" {
+		t.Fatalf("members by bare name = %v %v %v", members, pending, err)
+	}
+	err = AcceptInvitation(root, "bob", "rteam")
+	if !errors.Is(err, ErrGroupNotFound) || !strings.Contains(err.Error(), "owner/name") {
+		t.Fatalf("accepting by a bare name should say to use owner/name: %v", err)
+	}
+	if err := AcceptInvitation(root, "bob", "alice/rteam"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteGroup(root, "alice", "rteam"); err != nil {
+		t.Fatalf("delete by bare name: %v", err)
 	}
 }

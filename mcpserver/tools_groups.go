@@ -53,10 +53,10 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "delete_group",
 			Annotations: annDestructive,
-			Description: "Use on multi-user servers to delete a group you own.\n\nArgs:\n    group: Full group name (owner/name)",
+			Description: "Use on multi-user servers to delete a group you own.\n\nArgs:\n    group: Group name (owner/name, or just name for your own group)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Group string `json:"group" jsonschema:"Full group name (owner/name)"`
+			Group string `json:"group" jsonschema:"Group name (owner/name, or just name for your own group)"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
@@ -66,7 +66,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Group %s deleted.", input.Group)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Group %s deleted.", permissions.OwnGroup(scope.User, input.Group))}},
 			}, nil, nil
 		},
 	)
@@ -76,10 +76,10 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "invite_to_group",
 			Annotations: annAdditive,
-			Description: "Use on multi-user servers to invite a collaborator to your group. They must accept before gaining access.\n\nArgs:\n    group: Full group name (owner/name)\n    user: Username to invite",
+			Description: "Use on multi-user servers to invite a collaborator to your group. They must accept before gaining access.\n\nArgs:\n    group: Group name (owner/name, or just name for your own group)\n    user: Username to invite",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Group string `json:"group" jsonschema:"Full group name (owner/name)"`
+			Group string `json:"group" jsonschema:"Group name (owner/name, or just name for your own group)"`
 			User  string `json:"user" jsonschema:"Username to invite"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
@@ -90,7 +90,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Invited %s to %s. They must accept the invitation.", input.User, input.Group)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Invited %s to %s. They must accept the invitation.", input.User, permissions.OwnGroup(scope.User, input.Group))}},
 			}, nil, nil
 		},
 	)
@@ -284,16 +284,17 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "members_of_group",
 			Annotations: annReadOnly,
-			Description: "Use on multi-user servers to see who else is in a group you own or belong to.\n\nArgs:\n    group: Full group name (owner/name)\n    names: Return JSON with each person's display name: {\"group\", \"members\": [{\"account\", \"name\"}], \"pending\": [{\"account\"}]}; name is omitted when unknown, and invitees who have not joined are never named",
+			Description: "Use on multi-user servers to see who else is in a group you own or belong to.\n\nArgs:\n    group: Group name (owner/name, or just name for your own group)\n    names: Return JSON with each person's display name: {\"group\", \"members\": [{\"account\", \"name\"}], \"pending\": [{\"account\"}]}; name is omitted when unknown, and invitees who have not joined are never named",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Group string `json:"group" jsonschema:"Full group name (owner/name)"`
+			Group string `json:"group" jsonschema:"Group name (owner/name, or just name for your own group)"`
 			Names bool   `json:"names,omitempty" jsonschema:"Return JSON with display names instead of the text listing"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("requires authenticated access")
 			}
+			input.Group = permissions.OwnGroup(scope.User, input.Group)
 			members, pending, err := permissions.GetGroupMembers(serverRoot, scope.User, input.Group)
 			if err != nil {
 				return nil, nil, err

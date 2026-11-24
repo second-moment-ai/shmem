@@ -159,8 +159,8 @@ trailing content.
 		t.Errorf("section count = %d after upgrade, want 1:\n%s", c, got)
 	}
 	// And it should be the current version.
-	if !strings.Contains(got, "shmem-memory-snippet: v7-mcp") {
-		t.Errorf("v7-mcp marker missing after upgrade:\n%s", got)
+	if !strings.Contains(got, "shmem-memory-snippet: v8-mcp") {
+		t.Errorf("v8-mcp marker missing after upgrade:\n%s", got)
 	}
 	// Pre-existing content outside the shmem section must survive.
 	if !strings.Contains(got, "# Project") {

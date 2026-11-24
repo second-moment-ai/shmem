@@ -287,32 +287,6 @@ func TestRecallExperimentAblations(t *testing.T) {
 	}
 }
 
-func TestClassifyUserTurn(t *testing.T) {
-	for _, c := range []struct {
-		content string
-		want    userTurnOrigin
-	}{
-		{"please rerun the parquet tests", originPerson},
-		{"  <agent-message from=\"a1\">\nthe parquet run finished", originAgentMessage},
-		{"<cross-session-message from=\"s1\">done</cross-session-message>", originAgentMessage},
-		{"<task-notification>\n<status>completed</status>", originNotification},
-		{"<side-sessions-event>a side session ended", originNotification},
-		{"[Cross-session idle notice] the other session is idle", originNotification},
-		{"<scheduled-task name=\"scan\">\nrun the scan", originHarness},
-		{"<bash-input>ls</bash-input><bash-stdout>a</bash-stdout>", originHarness},
-		// A wrapper around text the person typed, a tag that only shares a
-		// prefix, and a tag that is not at the start all count as typed.
-		{"[Artifact comment sent to Claude]\nthis line is wrong", originPerson},
-		{"<agent-messages>not the wrapper", originPerson},
-		{"see the <agent-message from=\"a1\"> above", originPerson},
-		{"[user] <task-notification> quoted in a chat turn", originPerson},
-	} {
-		if got := classifyUserTurn(c.content); got != c.want {
-			t.Errorf("%q: origin %d, want %d", c.content, got, c.want)
-		}
-	}
-}
-
 // UserBoostProvenance boosts user turns of one origin only, and stops the
 // "[user]" content tag from boosting facts of other sources.
 func TestRecallExperimentUserBoostProvenance(t *testing.T) {
@@ -346,9 +320,15 @@ func TestRecallExperimentUserBoostProvenance(t *testing.T) {
 		return out
 	}
 	base := run(nil)
-	for _, id := range []types.FactID{agent, note, quoted} {
-		if !base[id] {
-			t.Fatalf("production: %s should be boosted", id)
+	if !base[quoted] {
+		t.Fatal("production: a fact quoting [user] should be boosted")
+	}
+	for _, id := range []types.FactID{agent, note} {
+		if _, ok := base[id]; !ok {
+			t.Fatalf("production: %s should be a keyword hit", id)
+		}
+		if base[id] {
+			t.Fatalf("production: injected turn %s should not be boosted", id)
 		}
 	}
 	person := run(&RecallExperiment{UserBoostProvenance: UserBoostPerson})

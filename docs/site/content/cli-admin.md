@@ -6,6 +6,16 @@ Administrative commands.
 
 ## shmem admin status
 
+`shmem status` gives the short version in plain words, and `shmem status -v` the full view below:
+
+```
+Setup:   OK · capturing from Claude Code, Codex
+Memory:  24,779 memories · since Mar 3
+QA LLM:  anthropic (claude-haiku-5-5)
+Account: you@example.com on shmem.secondmoment.ai
+         synced 2 min ago
+```
+
 ```
 Project: my-project
 Path:    /Users/you/.shmem/projects/my-project
@@ -93,16 +103,16 @@ permissions.
 
 ## shmem admin group
 
-Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `alice/team-a`). Requires `SHMEM_CALLER_USER` to be set.
+Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `alice/team-a`); a group you own can be named without the owner. Requires `SHMEM_CALLER_USER` to be set.
 
 | Subcommand | Description |
 |------------|-------------|
 | `create <name>` | Create a new group (created as `<your-user>/name`) |
-| `delete <owner/name>` | Delete a group you own |
-| `invite <owner/name> <user>` | Invite a user |
+| `delete <[owner/]name>` | Delete a group you own |
+| `invite <[owner/]name> <user>` | Invite a user |
 | `accept <owner/name>` | Accept a pending invitation |
 | `list` | List groups you own, belong to, and pending invitations |
-| `members <owner/name>` | Show members of a group |
+| `members <[owner/]name>` | Show members of a group |
 
 ## shmem admin migrate-owner-identity
 

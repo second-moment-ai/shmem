@@ -2,11 +2,13 @@ package staging
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -21,19 +23,30 @@ Requirements:
 - Be selective: at most 3 moments, and 0 is a normal answer. Nominate only clearly-complete, clearly-valuable moments — not routine activity, not work still in progress.
 - A moment may match several rules. Name the single most specific one — except when it matches rules aimed at different targets (marked "(target: …)"): then emit one nomination per such target, with the same fact indices, each naming its own rule.
 - Do NOT re-nominate anything in the "already captured" list for the same target unless the log contains meaningfully NEW information about it. Something captured for one target may still be nominated under a rule aimed at another.
-- For each nomination, list the fact indices (the [N] markers below) that constitute the moment: the outcome plus the decisions/failures that led to it.
-- Set "distill": false when the facts are clean, self-contained, and readable as-is — they will be shared VERBATIM. Set "distill": true when the span is long, messy (tool noise, fragments), or when sharing it verbatim would violate a NEVER rule — a cleaned summary will be generated instead.
-- If a moment matches a NEVER rule and cannot be usefully shared even as a cleaned summary, do not nominate it at all.
+- For each nomination, list the fact indices (the [N] markers below) that constitute the moment: the person's message that asked for the work, when the log holds it, then the outcome plus the decisions/failures that led to it. That message ships with the moment, so judge it against the NEVER rules like every other fact: it decides "form", and anything in it that can't go belongs in "redact".
+- "form" says how the moment is shared, preferring the first that works:
+  - "raw": the facts are shared VERBATIM. Use this whenever nothing in them breaks a NEVER rule, even if they are long or include tool output.
+  - "redact": some parts can't go, but the rest can. The facts are shared as one new note with just those parts replaced: a name or figure by a placeholder like [client], [amount], [person]; a whole sentence or paragraph that holds NEVER content by [omitted]. Everything else ships as written: explanations, root causes, decisions and proposed fixes are what make a moment worth sharing, so hide one only when a NEVER rule names it. Prefer this over "narrate" whenever a span mixes shareable content with NEVER content in separate sentences or paragraphs. List what to hide in "redact", as narrowly as you can name it, e.g. ["the client's name", "the API key in the config line"].
+  - "narrate": the NEVER content is woven through nearly every sentence, so too little would be left after redacting. A new step-by-step record of what happened is written instead, leaving the NEVER content out.
+- When you emit one nomination per target for the same facts, don't use "form" or "redact" to separate what each target gets: each target is sent only the parts its rule covers. Use them for NEVER content only.
+- If a moment matches a NEVER rule and cannot be usefully shared even as a narrated record, do not nominate it at all.
 - The summary is one sentence a busy teammate reads to decide interest.
-- "rule" must be the exact rule title that matched.
+- "rule" is the matched rule's title alone, exactly as quoted in the rules list above: never its criteria or target.
 
 Respond with ONLY a JSON array (no prose, no code fences):
-[{"title": "<headline, under 10 words>", "summary": "<one sentence>", "rule": "<matching rule title>", "fact_indices": [3, 5, 8], "distill": false}]
+[{"title": "<headline, under 10 words>", "summary": "<one sentence>", "rule": "<matching rule title>", "fact_indices": [3, 5, 8], "form": "raw", "redact": []}]
 
 Respond with [] if nothing qualifies.
 
 ACTIVITY LOG:
 %s`
+
+// The forms a nomination ships in, in order of preference.
+const (
+	FormRaw     = "raw"
+	FormRedact  = "redact"
+	FormNarrate = "narrate"
+)
 
 // Nomination is the evaluator's raw output before storage.
 type Nomination struct {
@@ -41,9 +54,20 @@ type Nomination struct {
 	Summary     string `json:"summary"`
 	Rule        string `json:"rule"` // rule title
 	FactIndices []int  `json:"fact_indices"`
-	// Distill true = the span must be summarized before sharing (messy,
-	// or contains never-rule content the summary must omit).
-	Distill bool `json:"distill"`
+	// Form is how the moment ships: FormRaw (the span itself),
+	// FormRedact (the span as one new fact, with what can't go replaced
+	// by placeholders), or FormNarrate (one new fact telling what
+	// happened). Normalized by parseNominations; never empty after it.
+	Form string `json:"form"`
+	// Redact names what a FormRedact nomination must hide.
+	Redact hideList `json:"redact,omitempty"`
+	// LegacyDistill is the boolean an evaluator answering in the older
+	// shape sends instead of Form: true means FormNarrate.
+	LegacyDistill bool `json:"distill"`
+	// omit is what a narration for this nomination must also leave out:
+	// the parts of a moment nominated for several targets that only
+	// concern the others. Set by the scan, never by the evaluator.
+	omit []string
 	// Resolved by Evaluate from FactIndices:
 	SourceIDs []string `json:"-"`
 	Project   string   `json:"-"`
@@ -54,11 +78,16 @@ type Nomination struct {
 	CrossProject bool `json:"-"`
 }
 
+// ErrUnreadable is an evaluation whose answer could not be read, even
+// on retry.
+var ErrUnreadable = errors.New("scan evaluate: unparseable model output")
+
 // Evaluate asks the LLM which moments in facts (chronological) deserve
 // nomination under the given rules, respecting the never rules
-// (skip, or mark for a laundering distillation). coverage lists
+// (skip, or mark for redaction or a narrated record). coverage lists
 // headlines already nominated or shared — the evaluator must not
-// re-nominate them without new information.
+// re-nominate them without new information. An answer that can't be
+// read is asked for once more; a second miss is ErrUnreadable.
 func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []string) ([]Nomination, error) {
 	if len(facts) == 0 {
 		return nil, nil
@@ -73,13 +102,17 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		if r.Target != "" {
 			aim = " (target: " + r.Target + ")"
 		}
-		ruleBlock += fmt.Sprintf("- %s: %s%s\n", r.Title, r.Criteria, aim)
+		ruleBlock += fmt.Sprintf("- %q: %s%s\n", r.Title, r.Criteria, aim)
 	}
 	neverBlock := ""
 	if len(never) > 0 {
-		neverBlock = "\nNEVER share (skip the moment, or set distill=true so the summary omits this content):\n"
+		neverBlock = "\nNEVER share (skip the moment, or set form to \"redact\" or \"narrate\" so this content is left out; an item marked \"(target: …)\" protects only that target):\n"
 		for _, r := range never {
-			neverBlock += fmt.Sprintf("- %s: %s\n", r.Title, r.Criteria)
+			aim := ""
+			if r.Target != "" {
+				aim = " (target: " + r.Target + ")"
+			}
+			neverBlock += fmt.Sprintf("- %s: %s%s\n", r.Title, strings.TrimSpace(r.Criteria), aim)
 		}
 	}
 	coverageBlock := ""
@@ -90,17 +123,28 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		}
 	}
 
-	out, err := l.Generate(fmt.Sprintf(evaluatePromptTemplate, ruleBlock, neverBlock, coverageBlock, formatNumberedFacts(facts)))
+	prompt := fmt.Sprintf(evaluatePromptTemplate, ruleBlock, neverBlock, coverageBlock, formatNumberedFacts(facts))
+	out, err := l.Generate(prompt)
 	if err != nil {
 		return nil, fmt.Errorf("scan evaluate: %w", err)
 	}
 	noms, err := parseNominations(out)
 	if err != nil {
-		return nil, fmt.Errorf("scan evaluate: unparseable model output: %w", err)
+		// One retry, told what was wrong: an unreadable answer is
+		// usually a one-off (prose around the array, a cut-off reply).
+		out, gerr := l.Generate(prompt + "\nYour previous answer could not be read (" + err.Error() +
+			"). Respond again with ONLY the JSON array, no prose or code fences.\n")
+		if gerr != nil {
+			return nil, fmt.Errorf("scan evaluate: %w", gerr)
+		}
+		if noms, err = parseNominations(out); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrUnreadable, err)
+		}
 	}
 
 	var valid []Nomination
 	for _, n := range noms {
+		n.Rule = ruleTitle(n.Rule, rules)
 		// Collect the cited facts' projects. Deriving n.Project from the
 		// first index alone lets a span whose facts mostly belong to a
 		// stricter (draft-only) project inherit a laxer project's tag by
@@ -135,17 +179,52 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 	return valid, nil
 }
 
-// formatNumberedFacts renders facts with [N] index markers the model
-// cites back. Reuses the distillation clipping budgets.
+// evaluatorBudget caps the facts text in one evaluator prompt.
+const evaluatorBudget = 120000
+
+// numberedFact renders the fact at index i with the [i] marker the
+// model cites back, clipped at evaluatorReads.
+func numberedFact(i int, f types.Fact) string {
+	return fmt.Sprintf("[%d] %s", i, distill.FormatFactsWithin([]types.Fact{f}, evaluatorReads))
+}
+
+// toolReadChars is how much of a tool call the evaluator reads. A call
+// ships as its call line, its output left out (unless a rule keeps it),
+// so a long log needn't crowd the window.
+const toolReadChars = 2000
+
+// evaluatorReads is how much of f the evaluator reads: toolReadChars of
+// a tool call, which ships as its call line, and what a raw share can
+// hold (maxRawChars) of anything else, which ships whole: what a person
+// or agent wrote, a subagent's report, an imported file. The evaluator
+// judges every word of that against the NEVER rules.
+func evaluatorReads(f types.Fact) int {
+	if sharing.IsToolCall(f) {
+		return toolReadChars
+	}
+	return maxRawChars
+}
+
+// evaluatorFit is how many of facts, from the first, one evaluator
+// prompt holds: at least one, then each that keeps the text within
+// evaluatorBudget.
+func evaluatorFit(facts []types.Fact) int {
+	total := 0
+	for i, f := range facts {
+		total += len(numberedFact(i, f))
+		if i > 0 && total > evaluatorBudget {
+			return i
+		}
+	}
+	return len(facts)
+}
+
+// formatNumberedFacts renders the facts one evaluator prompt holds;
+// callers pass at most evaluatorFit of them, so none is cut.
 func formatNumberedFacts(facts []types.Fact) string {
 	var b strings.Builder
-	for i, f := range facts {
-		single := distill.FormatFactsForDistill([]types.Fact{f})
-		fmt.Fprintf(&b, "[%d] %s", i, single)
-		if b.Len() > 120000 {
-			b.WriteString("…[budget reached]\n")
-			break
-		}
+	for i, f := range facts[:evaluatorFit(facts)] {
+		b.WriteString(numberedFact(i, f))
 	}
 	return b.String()
 }
@@ -167,6 +246,9 @@ func parseNominations(out string) ([]Nomination, error) {
 		err := json.NewDecoder(strings.NewReader(out[i:])).Decode(&noms)
 		switch {
 		case err == nil && len(noms) > 0:
+			for i := range noms {
+				noms[i].normalizeForm()
+			}
 			return noms, nil
 		case err == nil:
 			empty = true
@@ -186,4 +268,72 @@ func parseNominations(out string) ([]Nomination, error) {
 		return nil, nil
 	}
 	return nil, fmt.Errorf("no JSON array found")
+}
+
+// normalizeForm settles Form: the older boolean answer maps onto it,
+// and an unrecognized form ships narrated, the form that keeps
+// the least of the original text.
+func (n *Nomination) normalizeForm() {
+	switch strings.ToLower(strings.TrimSpace(n.Form)) {
+	case FormRaw:
+		n.Form = FormRaw
+	case FormRedact:
+		n.Form = FormRedact
+	case FormNarrate:
+		n.Form = FormNarrate
+	case "":
+		n.Form = FormRaw
+		if n.LegacyDistill {
+			n.Form = FormNarrate
+		}
+	default:
+		n.Form = FormNarrate
+	}
+	// Parts named to hide never ship raw.
+	if n.Form == FormRaw && len(n.Redact) > 0 {
+		n.Form = FormRedact
+	}
+}
+
+// hideList is a nomination's "redact" list. A value that isn't a list
+// of strings (a bare string, null, a number) decodes as empty rather
+// than failing the whole answer: the target's never rules still apply.
+type hideList []string
+
+func (h *hideList) UnmarshalJSON(b []byte) error {
+	var list []string
+	if json.Unmarshal(b, &list) == nil {
+		*h = list
+	} else {
+		*h = nil
+	}
+	return nil
+}
+
+// ruleTitle maps the evaluator's "rule" to a rule's title. A model will
+// sometimes copy the whole line it matched ("gotchas: bugs and their
+// fixes (target: team)") or keep the quotes the list puts around the
+// title; an unknown name would lose the rule's mode and target, so such
+// an answer is read as the title it starts with (the longest, when one
+// title begins another). Anything else is kept as given.
+func ruleTitle(got string, rules []Rule) string {
+	name := strings.TrimSpace(got)
+	best := ""
+	for _, r := range rules {
+		t := r.Title
+		if name == t {
+			return t
+		}
+		rest, ok := strings.CutPrefix(strings.TrimPrefix(name, `"`), t)
+		if !ok || len(t) <= len(best) {
+			continue
+		}
+		if rest == "" || rest == `"` || strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, `":`) || strings.HasPrefix(rest, " (") {
+			best = t
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return got
 }

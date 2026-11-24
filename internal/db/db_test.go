@@ -535,3 +535,28 @@ func TestInsertFact_RejectsOversizedFact(t *testing.T) {
 		t.Errorf("store holds %d facts, want 1 (only the small fact)", n)
 	}
 }
+
+// Share-events record sharing activity (ids and counts, no content);
+// recall skips them and fills the result with memories instead.
+func TestRecallSkipsShareEvents(t *testing.T) {
+	mdb := newTestDB(t)
+	for i := 0; i < 3; i++ {
+		if _, err := mdb.Insert("[share-event] delete 1 fact(s) by alice", types.SourceTool, time.Now(),
+			map[string]string{"kind": "share-event", "event": "delete", "fact_ids": "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memory, err := mdb.Insert("alice decided to delete the stale fact", types.SourceUser, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int{0, 10000} {
+		res, err := mdb.Recall("delete fact alice", 2, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Facts) != 1 || res.Facts[0].ID != memory {
+			t.Errorf("budget %d: recall = %+v, want only the memory", budget, res.Facts)
+		}
+	}
+}

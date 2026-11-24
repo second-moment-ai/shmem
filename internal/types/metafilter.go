@@ -34,7 +34,9 @@ func (m MetaFilter) Validate() error {
 	return nil
 }
 
-// Matches reports whether meta satisfies the filter.
+// Matches reports whether meta satisfies the filter. A key with no values
+// matches nothing; Validate rejects one from a caller, but a reader's
+// fence leaves one to stand for a key the reader may not filter on.
 func (m MetaFilter) Matches(meta map[string]string) bool {
 	for k, vs := range m {
 		got, ok := meta[k]
@@ -59,6 +61,9 @@ func (m MetaFilter) Matches(meta map[string]string) bool {
 // arguments, that holds exactly when Matches would. Keys come out sorted so
 // the statement text is stable. Call Validate first: the key is placed in a
 // quoted JSON path, which a quote or backslash would break.
+//
+// A key with no values renders as IN (), which SQLite evaluates as false,
+// so it matches nothing, as Matches does.
 //
 // The column is guarded with json_valid: json_extract raises an error on
 // malformed JSON (an empty string included), which would fail the whole

@@ -22,7 +22,7 @@ type scopingFlags struct {
 	Mine     bool   // --mine  (only facts the calling user authored)
 	Shared   bool   // --shared
 	Private  bool   // --private
-	NoSpaces bool   // keep the auto-default to the project alone (query --ids)
+	NoSpaces bool   // keep the scope to the project alone: no spaces, no account-wide memory (query --ids)
 	// Meta is the --meta filter: only facts whose metadata matches. It is
 	// applied inside retrieval, not as a post-filter.
 	Meta       types.MetaFilter
@@ -115,8 +115,21 @@ func (s *scopingFlags) isShared(f types.Fact) bool {
 
 // inProject reports project membership, preferring the loaded member
 // set (correct under multi-membership) over the primary-project field.
-// Under the auto-default, a fact in a joined shared space counts as in.
+// Under the auto-default, a fact in a joined shared space counts as in;
+// under any project scope, so does account-wide memory (store.AccountWide).
 func (s *scopingFlags) inProject(f types.Fact, project string) bool {
+	if s.inProjectProper(f, project) {
+		return true
+	}
+	// Memory with no project belongs to the account, so every project
+	// scope includes it. --ids keeps to the project alone, since its
+	// stream feeds deletes.
+	return !s.NoSpaces && store.AccountWide(f, s.CallerUser, s.Account)
+}
+
+// inProjectProper is inProject without account-wide memory: the
+// project's own facts and, under the auto-default, its joined spaces.
+func (s *scopingFlags) inProjectProper(f types.Fact, project string) bool {
 	if s.spaceSet[f.ID] && project == s.defaultProject() && f.Metadata["kind"] != "share-event" {
 		return true
 	}
@@ -127,6 +140,24 @@ func (s *scopingFlags) inProject(f types.Fact, project string) bool {
 		return s.memberSet[f.ID]
 	}
 	return f.Project == project
+}
+
+// shouldBroaden reports whether an auto-scoped read whose kept facts
+// are facts should retry across all projects: none of them is in the
+// project or its joined spaces. Account-wide memory answers in every
+// scope, so it alone doesn't settle that the project had an answer;
+// the unscoped retry keeps it.
+func (s *scopingFlags) shouldBroaden(facts []types.Fact) bool {
+	if !s.autoScoped() {
+		return false
+	}
+	project := s.defaultProject()
+	for _, f := range facts {
+		if s.inProjectProper(f, project) {
+			return false
+		}
+	}
+	return true
 }
 
 // validate runs sanity checks before retrieval. Returns an error message
@@ -292,4 +323,22 @@ func (s *scopingFlags) apply(facts []types.Fact) []types.Fact {
 		out = append(out, f)
 	}
 	return out
+}
+
+// answerShouldBroaden is shouldBroaden for a QA answer, given the IDs
+// of the facts it drew on. If those can't be read back, only an answer
+// with none broadens.
+func (s *scopingFlags) answerShouldBroaden(st *store.FactStore, ids []string) bool {
+	if len(ids) == 0 {
+		return s.autoScoped()
+	}
+	fids := make([]types.FactID, len(ids))
+	for i, id := range ids {
+		fids[i] = types.FactID(id)
+	}
+	fs, err := st.GetMany(fids)
+	if err != nil {
+		return false
+	}
+	return s.shouldBroaden(fs)
 }

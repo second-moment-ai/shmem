@@ -1,6 +1,6 @@
 # Get Started
 
-shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` puts the same memory on your other machines and shares it with teammates. (Already have a bearer token for a hosted server? Jump to [Hosted](../hosted-setup/).)
+shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` signs you in to an account, which puts the same memory on your other machines and in the Claude app, and lets you share it with teammates. (Already have an account? Jump to [signing in](../hosted-setup/).)
 
 ## Install
 
@@ -40,11 +40,11 @@ Setup is done. Everything is on this machine; there is no account.
 What `shmem install` does, in order:
 
 1. **Creates the memory store** at `~/.shmem` (or `$SHMEM_ROOT`).
-2. **Wires every agent it detects** — Claude Code, Codex, Gemini CLI, OpenCode — with capture hooks (OpenCode: a capture plugin), shmem's memory tools as a user-level MCP server, and a short note telling the agent how to recall. Config locations honor each agent's own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, and `XDG_CONFIG_HOME` (OpenCode).
+2. **Wires every agent it detects** — Claude Code, Codex, Antigravity, OpenCode — with capture hooks (OpenCode: a capture plugin), shmem's memory tools as a user-level MCP server, and a short note telling the agent how to recall. Config locations honor each agent's own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `XDG_CONFIG_HOME` (OpenCode).
 3. **Imports past sessions** from Claude Code, Codex, Cursor, Cline, and OpenCode. No LLM calls — it's parse-and-insert. A ChatGPT export or GitHub history it finds is pointed at, not imported (`shmem import --from chatgpt`, `shmem import --from github`).
 4. **Finds an LLM to answer questions** — see [LLM provider options](../llm-providers/).
 
-You don't need to run it again after installing another agent. Claude Code, Codex, Gemini CLI or OpenCode installed afterwards is connected, and its past sessions imported (unless install ran with `--no-import`), the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An agent that was already present and left unwired (for example by `--for`) stays as you left it. If install found no LLM, one you set up later is picked up the next time you ask; to switch from one it did find, edit `SHMEM_QA_PROVIDER` in `~/.shmem/.env` or run `shmem install --provider <name>`. History from Cursor or Cline installed later isn't imported automatically: `shmem import --from cursor` (or `cline`). Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `gemini-cli`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing. To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
+You don't need to run it again after installing another agent. Claude Code, Codex, Antigravity or OpenCode installed afterwards is connected, and its past sessions imported (unless install ran with `--no-import`), the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An agent that was already present and left unwired (for example by `--for`) stays as you left it. If install found no LLM, one you set up later is picked up the next time you ask; to switch from one it did find, edit `SHMEM_QA_PROVIDER` in `~/.shmem/.env` or run `shmem install --provider <name>`. History from Cursor or Cline installed later isn't imported automatically: `shmem import --from cursor` (or `cline`). Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `antigravity`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing. To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
 
 **Manual tarball** (for version pinning or air-gapped installs). Tarballs are published to GitHub releases:
 
@@ -115,23 +115,19 @@ Installing locally gives you the "it already knows my work" moment immediately �
 
 New sessions in every wired agent are captured from here on. When you want this memory on another machine, or shared with teammates, the next step is `shmem login`.
 
-### Go hosted when you need to
+### Sign in when you need to
 
-You've got shmem working locally. Reach for [hosted](../hosted/) when you want to:
+You've got shmem working locally. Sign in to a [hosted](../hosted/) account when you want to:
 
-1. **Share memory with your team** — teammates' agents draw on the same context.
-2. **Use one memory across machines** — laptop, desktop, cloud dev box, all in sync.
-3. **Run where you can't install a binary** — sandboxed agents, hosted IDEs, CI.
-
-[Request access](../signup/) — you'll get an MCP URL and bearer token by email. Then point your agent at it (Claude Code shown):
+1. **Use one memory across machines** — laptop, desktop, cloud dev box, all in sync.
+2. **Use it in the Claude app** — the [shmem connector](../claude-app/) answers from the same account.
+3. **Share memory with your team** — teammates' agents draw on the same context.
 
 ```bash
-claude mcp add --transport http shmem \
-  https://shmem.secondmoment.ai/mcp \
-  --header "Authorization: Bearer <your-token>"
+shmem login
 ```
 
-No binary, no config file, no API key of your own — we run the server and cover the LLM synthesis cost. Works in any MCP-capable agent, including sandboxed environments. See [Hosted shmem](../hosted/) for the full picture.
+It opens your browser to sign in and uploads this machine's memory to your account. Hosted access is invite-only for now: [request access](../signup/), then sign in with that email. See [Signing in](../hosted-setup/) for new machines, SSH, and other servers.
 
 ### Optional: per-repo projects with `shmem init`
 
@@ -146,7 +142,7 @@ shmem init my-app       # or name it
 
 It writes `.shmem/project` and nothing else: no hooks, agent docs or MCP config in the repo, since `shmem install` already set those up for your user. Commit the file and teammates' sessions in the repo land in the same project. On a machine where shmem isn't set up yet, `init` runs `shmem install` first.
 
-**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined and what teammates wrote into projects you've shared; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
+**Scoping note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database. When you run `shmem ask "..."` from inside a project directory (one with a `.shmem/project` marker in the cwd walkup), it scopes to that project automatically, plus any shared spaces you've joined, what teammates wrote into projects you've shared, and memory saved with no project, such as what the Claude app saves; if that has no matches it auto-broadens to all projects and notes that on stderr. From a directory without a marker, `shmem ask` searches every project. Overrides: `--project NAME` (any tag, explicit), `--global` (search every project), `--mine` (only your facts), `SHMEM_DEFAULT_SCOPE=global` env var (restore the pre-default-project behavior across all calls). See [Projects](../projects/) for the full model.
 
 ### Verify
 
@@ -171,6 +167,6 @@ See the [Reference](../reference/) page for the full CLI, MCP tool, environment 
 - [LLM providers](../llm-providers/) — how shmem picks a model, local models, your own keys
 - [Projects](../projects/) and [projects across repos](../cross-repo/) — scoping memory per repository
 - [Filtering what gets captured](../shmemignore/) — keep secrets and noise out of memory
-- [Hosted shmem](../hosted/) and [hosted setup](../hosted-setup/) — one memory across machines and teammates
+- [Hosted shmem](../hosted/) and [signing in](../hosted-setup/) — one memory across machines and teammates
 - [Team setup (self-hosted)](../team-setup/) — run the server yourself
 - [Reference](../reference/) — CLI, MCP tools, transports, environment variables

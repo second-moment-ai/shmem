@@ -18,7 +18,8 @@
 
 ## Hosted and teams
 - [Hosted shmem](hosted/)
-- [Hosted setup](hosted-setup/)
+- [The Claude app](claude-app/)
+- [Signing in](hosted-setup/)
 - [Team setup (self-hosted)](team-setup/)
 - [Embedding shmem in your app](embedded/)
 

@@ -233,20 +233,12 @@ manual run fights it over the release page and the tap formula. `make snapshot`
 builds locally without publishing anything; it needs a Mac, like the release.
 
 ## Memory (shmem)
-<!-- shmem-memory-snippet: v2-cli -->
+<!-- shmem-memory-snippet: v3-cli -->
 
 This project uses shmem for cross-session memory. Hooks save the conversation
 automatically — never call `shmem add` unless the user explicitly says "remember this".
 
 ### Reading from memory — default-on, not opt-in
-
-**At session start**, before responding to the user's first message, run:
-```bash
-shmem ask "What was the last thing we worked on in this directory?"
-```
-
-Do this every session. The cost of a miss (silently generating an answer that
-contradicts memory) is much worse than the cost of a redundant query.
 
 **Trigger phrases.** If the user's message contains any of these, your first
 action must be `shmem ask` *before* generating a response:

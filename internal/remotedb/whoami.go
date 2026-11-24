@@ -15,6 +15,19 @@ import (
 // which account it authenticates as.
 var ErrWhoamiUnsupported = errors.New("remote does not support whoami")
 
+// ErrNoAccount reports a remote that authenticates no account: it
+// answered whoami, but the request carried no identity (a server run
+// without authentication).
+var ErrNoAccount = errors.New("remote authenticates no account")
+
+// NamesNoAccount reports whether err, from Account or WhoAmI, is the
+// remote's answer that it has no account to name (ErrWhoamiUnsupported
+// or ErrNoAccount), as opposed to a failed lookup that says nothing
+// about the remote.
+func NamesNoAccount(err error) bool {
+	return errors.Is(err, ErrWhoamiUnsupported) || errors.Is(err, ErrNoAccount)
+}
+
 // Account returns WhoAmI's answer, resolved once per session. Pushes
 // need it on every fact, and it cannot change inside a session (it is
 // derived from the bearer token), so the round-trip is paid once.
@@ -40,6 +53,9 @@ func (r *RemoteMemoryDB) WhoAmI(ctx context.Context) (string, error) {
 		// servers usable.
 		if isUnknownTool(err) {
 			return "", ErrWhoamiUnsupported
+		}
+		if strings.Contains(err.Error(), "no authenticated identity") {
+			return "", ErrNoAccount
 		}
 		return "", err
 	}

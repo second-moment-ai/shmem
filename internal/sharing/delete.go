@@ -62,6 +62,10 @@ type DeleteResult struct {
 // Delete retracts only from foreign spaces (other users' roots, which
 // the user's own delete does not reach) and leaves own projects to the
 // server, whatever this machine's grant mirror says.
+//
+// The delete event that carries a delete to the user's other machines
+// (sync.ApplyDeleteEvents) is written by whichever store is the root:
+// the server in hosted mode; this store otherwise.
 func (p Publisher) Delete(factIDs []string) (DeleteResult, error) {
 	res := DeleteResult{Retracted: map[string][]string{}, Kept: map[string][]string{}}
 
@@ -162,6 +166,17 @@ func (p Publisher) Delete(factIDs []string) (DeleteResult, error) {
 			return res, fmt.Errorf("delete: %w", err)
 		}
 		res.Deleted = append(res.Deleted, string(id))
+	}
+	if !hosted {
+		// This store is the root, which another machine may sync from
+		// (a local server reached over HTTP): record the delete in its
+		// fact stream, as a hosted server does, so that machine's pull
+		// drops its copies too.
+		for _, ev := range DeleteEventFacts(p.ActorUser, res.Deleted) {
+			if _, err := memDB.InsertFact(ev); err != nil {
+				return res, fmt.Errorf("record the delete for other machines: %w", err)
+			}
+		}
 	}
 	if err := memDB.Save(); err != nil {
 		return res, fmt.Errorf("save: %w", err)

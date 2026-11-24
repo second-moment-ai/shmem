@@ -277,3 +277,32 @@ func TestConnectNewAgents_KeepsExistingQA(t *testing.T) {
 		t.Errorf("want Codex connected without touching QA; got %q", out.String())
 	}
 }
+
+// An agent a new release learns to wire may have been on the machine all
+// along, so upgrading must not wire it unasked: it is recorded and
+// suggested. One that appears after that is connected as usual.
+func TestConnectNewAgents_NewlySupportedAgentIsSuggestedNotWired(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+
+	// agents.json as a release before Antigravity support wrote it.
+	f, _ := loadAgentsSeen()
+	f.Hosts = nil
+	saveAgentsSeen(f)
+	plantBin(t, binDir, "agy")
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "shmem install --for antigravity") {
+		t.Errorf("want a suggestion to wire Antigravity; got %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(antigravityConfigDir(), "hooks.json")); err == nil {
+		t.Error("Antigravity was wired without being asked")
+	}
+	out.Reset()
+	connectNewAgents(&out)
+	if out.Len() != 0 {
+		t.Errorf("the suggestion should be made once; got %q", out.String())
+	}
+}

@@ -410,12 +410,13 @@ func TestAskReportsTarget(t *testing.T) {
 		if tr.Classifier != "" || tr.EmbedClassify != nil {
 			t.Errorf("%q: embedding fields set without the router: %q %v", q, tr.Classifier, tr.EmbedClassify)
 		}
-		if wantPrompt := BuildPrompt(q, FormatContextNamed(facts, 0, nil, nil), ClassifyQuestion(q), time.Now().Format("2006/01/02"), false); cap.lastPrompt != wantPrompt {
+		ctx, _ := FormatContextNumbered(facts, 0, nil, nil)
+		if wantPrompt := BuildCitedPrompt(q, ctx, ClassifyQuestion(q), time.Now().Format("2006/01/02"), false); cap.lastPrompt != wantPrompt {
 			// The context date line depends on the clock only through
 			// today; a run crossing midnight can differ, so compare
 			// without the date line when the first check fails.
 			if stripDateLine(cap.lastPrompt) != stripDateLine(wantPrompt) {
-				t.Errorf("%q: prompt differs from BuildPrompt for the regex type", q)
+				t.Errorf("%q: prompt differs from BuildCitedPrompt for the regex type", q)
 			}
 		}
 	}
