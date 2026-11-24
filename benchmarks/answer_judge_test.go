@@ -42,7 +42,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,31 +114,35 @@ func buildAnswerJudgePrompt(p answerJudgePair, keepCitations bool) string {
 	return b.String()
 }
 
-var answerJudgeObject = regexp.MustCompile(`(?s)\{.*\}`)
-
-// parseAnswerJudgeVerdict reads the judge's JSON object into v.
+// parseAnswerJudgeVerdict reads the judge's verdict into v: the first JSON
+// object in text, from any opening brace, that carries a valid preference.
+// Text around it (a code fence, a sentence after it) is ignored.
 func parseAnswerJudgeVerdict(text string, v *answerJudgeVerdict) error {
-	m := answerJudgeObject.FindString(text)
-	if m == "" {
-		return fmt.Errorf("no JSON object")
-	}
-	var raw struct {
+	type verdict struct {
 		Preference string           `json:"preference"`
 		Reason     string           `json:"reason"`
 		A          answerJudgeMarks `json:"A"`
 		B          answerJudgeMarks `json:"B"`
 	}
-	if err := json.Unmarshal([]byte(m), &raw); err != nil {
-		return err
+	last := fmt.Errorf("no JSON object")
+	for i := strings.IndexByte(text, '{'); i >= 0; {
+		var raw verdict
+		if err := json.NewDecoder(strings.NewReader(text[i:])).Decode(&raw); err != nil {
+			last = err
+		} else if raw.Preference == "A" || raw.Preference == "B" || raw.Preference == "tie" {
+			v.Preference, v.Reason = raw.Preference, raw.Reason
+			v.Marks = map[string]answerJudgeMarks{"A": raw.A, "B": raw.B}
+			return nil
+		} else {
+			last = fmt.Errorf("preference %q", raw.Preference)
+		}
+		j := strings.IndexByte(text[i+1:], '{')
+		if j < 0 {
+			break
+		}
+		i += 1 + j
 	}
-	switch raw.Preference {
-	case "A", "B", "tie":
-	default:
-		return fmt.Errorf("preference %q", raw.Preference)
-	}
-	v.Preference, v.Reason = raw.Preference, raw.Reason
-	v.Marks = map[string]answerJudgeMarks{"A": raw.A, "B": raw.B}
-	return nil
+	return last
 }
 
 func TestAnswerJudge(t *testing.T) {
@@ -304,6 +307,11 @@ func TestAnswerJudgeParse(t *testing.T) {
 	err := parseAnswerJudgeVerdict("Here:\n{\"preference\": \"B\", \"reason\": \"r\", \"A\": {\"answers\": true, \"flags_gaps\": false}, \"B\": {\"answers\": true, \"flags_gaps\": true}}", &v)
 	if err != nil || v.Preference != "B" || v.Marks["A"].FlagsGaps || !v.Marks["B"].FlagsGaps {
 		t.Fatalf("%+v %v", v, err)
+	}
+	v = answerJudgeVerdict{}
+	err = parseAnswerJudgeVerdict("```json\n{\"preference\": \"tie\", \"reason\": \"both {fine}\", \"A\": {\"answers\": true, \"flags_gaps\": true}, \"B\": {\"answers\": false, \"flags_gaps\": true}}\n```\nNote: {not json}", &v)
+	if err != nil || v.Preference != "tie" || v.Marks["B"].Answers {
+		t.Errorf("fenced verdict with trailing text: %+v %v", v, err)
 	}
 	if err := parseAnswerJudgeVerdict(`{"preference": "C"}`, &v); err == nil {
 		t.Error("bad preference accepted")

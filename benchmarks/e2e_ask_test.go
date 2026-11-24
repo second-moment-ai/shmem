@@ -21,7 +21,8 @@ package benchmarks
 //	                          model. Unset meters nothing.
 //	SHMEM_TEST_USAGE_CALLS    JSONL file; with SHMEM_TEST_USAGE_OUT set, each
 //	                          Messages API response appends one line: the
-//	                          run's label, the model, the HTTP status, the
+//	                          run's label and retrieval arm, the time, the
+//	                          model, the HTTP status, the
 //	                          stop reason, the usage block and the wall time
 //	                          of the request. A refused request (429, 5xx)
 //	                          gets a line too, so retries can be counted.
@@ -384,6 +385,8 @@ type usageMeter struct {
 // usageCall is one line of SHMEM_TEST_USAGE_CALLS.
 type usageCall struct {
 	Label      string `json:"label"`
+	Arm        string `json:"retrieval_arm,omitempty"`
+	At         string `json:"at"`
 	Model      string `json:"model,omitempty"`
 	Status     int    `json:"status"`
 	StopReason string `json:"stop_reason,omitempty"`
@@ -406,6 +409,8 @@ func (m *usageMeter) logCall(c usageCall) {
 	if m.calls == "" {
 		return
 	}
+	c.Arm, _, _ = retrievalArm()
+	c.At = time.Now().UTC().Format(time.RFC3339)
 	data, _ := json.Marshal(c)
 	usageCallsMu.Lock()
 	defer usageCallsMu.Unlock()
