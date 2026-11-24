@@ -14,20 +14,33 @@ import (
 // on any machine, since the server that scans a span can't know the
 // home directory of the client that captured it.
 
+// A path starts the text, or follows a space, a quote, a bracket or a
+// separator such as = or :, never a word character or another path's
+// slash: so /home/ in a URL (example.com/home/about) or an API route
+// (/api/Users/42) is left alone. pathStart captures what came before.
+const pathStart = `(^|[\s"'` + "`" + `=(:\[{<>,;])`
+
+// pathEnd is what may follow a home directory's user name.
+const pathEnd = `(/|$|[\s"'` + "`" + `),;:\]}>])`
+
 var pathRewrites = []struct {
 	re   *regexp.Regexp
 	with string
 }{
 	// Session scratch and temp directories, with whatever they're under.
-	{regexp.MustCompile(`(?:/private)?/tmp/claude-\d+/[^/\s"'` + "`" + `]+/[0-9a-fA-F-]{36}/`), "<tmp>/"},
-	{regexp.MustCompile(`(?:/private)?/var/folders/[^/\s]+/[^/\s]+/T/`), "<tmp>/"},
-	// Home directories: macOS, Linux, Windows. /Users/Shared isn't one.
-	{regexp.MustCompile(`/Users/(?:[A-Za-z0-9._-]+)(/|\b)`), "~$1"},
-	{regexp.MustCompile(`/home/(?:[A-Za-z0-9._-]+)(/|\b)`), "~$1"},
-	{regexp.MustCompile(`(?i)\b[A-Z]:\\Users\\[^\\\s"']+`), "~"},
+	{regexp.MustCompile(pathStart + `(?:/private)?/tmp/claude-\d+/[^/\s"'` + "`" + `]+/[0-9a-fA-F-]{36}/`), "${1}<tmp>/"},
+	{regexp.MustCompile(pathStart + `(?:/private)?/var/folders/[^/\s]+/[^/\s]+/T/`), "${1}<tmp>/"},
+	// Windows first (its C: would otherwise read as a path start), with any separator an agent prints: C:\Users\x, C:/Users/x,
+	// or JSON's escaped C:\\Users\\x.
+	{regexp.MustCompile(`(?i)` + pathStart + `[A-Z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s"']+`), "${1}~"},
+	// Home directories: macOS, Linux, root's. /Users/Shared isn't one.
+	{regexp.MustCompile(pathStart + `/(?:Users|home)/[A-Za-z0-9._-]+` + pathEnd), "${1}~${2}"},
+	{regexp.MustCompile(pathStart + `/root` + pathEnd), "${1}~${2}"},
 	// An agent's project directory named after its path, as Claude Code
 	// names ~/.claude/projects/-Users-alice-src-app: the home part goes.
-	{regexp.MustCompile(`-(?:Users|home)-[A-Za-z0-9._]+-`), "-~-"},
+	// (A user name with a dash in it can't be told from the path after
+	// it; only its first part goes.)
+	{regexp.MustCompile(`(^|[/\s"'` + "`" + `])-(?:Users|home)-[A-Za-z0-9._]+(-|/|$|[\s"'` + "`" + `])`), "${1}-~${2}"},
 }
 
 // ScrubPaths returns s with home directories written as ~ and agent

@@ -1011,3 +1011,27 @@ func TestScanSharesPathsScrubbed(t *testing.T) {
 		t.Errorf("the original was edited: %q", orig.Content)
 	}
 }
+
+// A fact whose redaction fails twice, and that the narration has
+// nothing to say for, ships as [omitted]; the rest stays redacted.
+func TestScanFailedFactWithNoNarrationShipsOmitted(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+	l := newFormLLM(redactNom, func(s string) string {
+		return strings.Replace(hideAcme(s), "today", "this morning", 1)
+	})
+	l.narrated = "TITLE: Nothing to share\n\n"
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Form != FormRedact || len(pending[0].ShipIDs) != 2 || pending[0].ShipIDs[1] != string(ids[1]) {
+		t.Fatalf("want [omitted] then the second fact as itself: %+v", pending)
+	}
+	if c := getFact(t, dbPath, pending[0].ShipIDs[0]).Content; c != "[omitted]" {
+		t.Errorf("the failed fact shipped as %q, want [omitted]", c)
+	}
+}

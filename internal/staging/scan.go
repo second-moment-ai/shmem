@@ -822,9 +822,11 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 
 	why := ""
 	if form == FormRedact {
+		// Redacted from the text as collapsed, paths and all: the share
+		// filters read the stand-ins before the paths are scrubbed.
 		records := make([]string, len(facts))
 		for i, f := range facts {
-			records[i] = pub.ShipContent(f)
+			records[i] = pub.Unscrubbed().ShipContent(f)
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
 		ship, rerr := redactSpan(pub, l, facts, records, records, nil, hide, hide, nom.Summary, ids)
@@ -925,9 +927,11 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 	lines := map[int][]distill.Line{}
 	if len(bad) > 0 {
 		_, ls, derr := distill.DistillLines(l, bad, about, narrateHide)
-		if derr != nil {
+		if derr != nil && !errors.Is(derr, distill.ErrNoSteps) {
 			return nil, fmt.Errorf("narrating the facts the redaction couldn't keep: %w", derr)
 		}
+		// Nothing to say for them (all of it to be left out): each ships
+		// as [omitted], below.
 		for _, ln := range ls {
 			i := at[ln.Record]
 			ln.Record = 0

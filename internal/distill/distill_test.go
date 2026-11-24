@@ -342,3 +342,32 @@ func TestRedactSaysWhereItChanged(t *testing.T) {
 		t.Errorf("err = %v, want it to quote the reworded piece", err)
 	}
 }
+
+// The word placeholders' share is measured over the span: a short
+// message naming two people and a company redacts cleanly.
+func TestRedactRecordsWordLimitsAreTheSpans(t *testing.T) {
+	records := []string{
+		"Loop in Jennifer Martinez and Robert Chen from Globex Corporation.",
+		"The migration plan is ready: copy in batches of 5,000, then delete the old rows in the background, and watch the write latency while it runs.",
+	}
+	answer := "<<record 1>>\nLoop in [person] and [person] from [company].\n\n<<record 2>>\n" + records[1]
+	got, failed, err := RedactRecords(newFake(answer), records, []string{"names of people and companies"}, 0)
+	if err != nil || failed[0] != nil || got[0] != "Loop in [person] and [person] from [company]." {
+		t.Errorf("got %q, %v, %v; want the short message redacted", got, failed, err)
+	}
+}
+
+// A trim with nothing named to hide still gets its retry.
+func TestRedactRecordsRetriesATrim(t *testing.T) {
+	long := strings.Repeat("The batch job finished and the counts match. ", 30)
+	records := []string{"Please check the batch job.", long}
+	first := "<<record 1>>\nPlease check a job.\n\n<<record 2>>\n[omitted]"
+	l := newFake(first, "<<record 1>>\nPlease check the batch job.")
+	got, failed, err := RedactRecords(l, records, nil, 400)
+	if len(*l.prompts) != 2 {
+		t.Fatalf("want a retry, got %d prompts (%v %v)", len(*l.prompts), failed, err)
+	}
+	if err == nil && failed[0] == nil && got[0] != records[0] {
+		t.Errorf("the retried record = %q", got[0])
+	}
+}
