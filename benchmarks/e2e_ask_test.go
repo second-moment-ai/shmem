@@ -19,6 +19,12 @@ package benchmarks
 //	SHMEM_TEST_USAGE_OUT      JSONL file; each run appends the input and
 //	                          output tokens the Anthropic API reported, per
 //	                          model. Unset meters nothing.
+//	SHMEM_TEST_USAGE_CALLS    JSONL file; with SHMEM_TEST_USAGE_OUT set, each
+//	                          Messages API response appends one line: the
+//	                          run's label, the model, the HTTP status, the
+//	                          stop reason, the usage block and the wall time
+//	                          of the request. A refused request (429, 5xx)
+//	                          gets a line too, so retries can be counted.
 //
 // Stores are built with the replay's fact ids (assignTurnIDs): a stable id
 // per turn, so two builds of a store are identical, ranking ties break the
@@ -49,6 +55,7 @@ const (
 	retrievalArmEnv = "SHMEM_TEST_RETRIEVAL_ARM"
 	questionIDsEnv  = "SHMEM_TEST_QUESTION_IDS"
 	usageOutEnv     = "SHMEM_TEST_USAGE_OUT"
+	usageCallsEnv   = "SHMEM_TEST_USAGE_CALLS"
 )
 
 // retrievalArmExperiment maps an arm name to the Experiment Ask gets.
@@ -367,32 +374,83 @@ type usageTotals struct {
 // usageMeter wraps http.DefaultTransport and adds up the usage block of
 // every successful Messages API response, by the model that answered.
 type usageMeter struct {
-	base http.RoundTripper
-	mu   sync.Mutex
-	by   map[string]*usageTotals
+	base  http.RoundTripper
+	label string
+	calls string // SHMEM_TEST_USAGE_CALLS, "" for no per-call log
+	mu    sync.Mutex
+	by    map[string]*usageTotals
+}
+
+// usageCall is one line of SHMEM_TEST_USAGE_CALLS.
+type usageCall struct {
+	Label      string `json:"label"`
+	Model      string `json:"model,omitempty"`
+	Status     int    `json:"status"`
+	StopReason string `json:"stop_reason,omitempty"`
+	RetryAfter string `json:"retry_after,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Millis     int64  `json:"ms"`
+	usageBlock
+}
+
+type usageBlock struct {
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_input_tokens"`
+	CacheWriteTokens int64 `json:"cache_creation_input_tokens"`
+}
+
+var usageCallsMu sync.Mutex
+
+func (m *usageMeter) logCall(c usageCall) {
+	if m.calls == "" {
+		return
+	}
+	data, _ := json.Marshal(c)
+	usageCallsMu.Lock()
+	defer usageCallsMu.Unlock()
+	f, err := os.OpenFile(m.calls, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", usageCallsEnv, err)
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s\n", data)
 }
 
 func (m *usageMeter) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now()
 	resp, err := m.base.RoundTrip(req)
-	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || req.URL.Path != "/v1/messages" {
+	if req.URL.Path != "/v1/messages" {
+		return resp, err
+	}
+	if err != nil || resp == nil || resp.StatusCode != http.StatusOK {
+		c := usageCall{Label: m.label, Millis: time.Since(start).Milliseconds()}
+		if err != nil {
+			c.Error = "transport error"
+		}
+		if resp != nil {
+			c.Status = resp.StatusCode
+			c.RetryAfter = resp.Header.Get("Retry-After")
+		}
+		m.logCall(c)
 		return resp, err
 	}
 	body, rerr := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	if rerr != nil {
+		m.logCall(usageCall{Label: m.label, Status: resp.StatusCode, Error: "body read error", Millis: time.Since(start).Milliseconds()})
 		return resp, rerr
 	}
 	var msg struct {
-		Model string `json:"model"`
-		Usage struct {
-			InputTokens      int64 `json:"input_tokens"`
-			OutputTokens     int64 `json:"output_tokens"`
-			CacheReadTokens  int64 `json:"cache_read_input_tokens"`
-			CacheWriteTokens int64 `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
+		Model      string     `json:"model"`
+		StopReason string     `json:"stop_reason"`
+		Usage      usageBlock `json:"usage"`
 	}
 	if json.Unmarshal(body, &msg) == nil && msg.Model != "" {
+		m.logCall(usageCall{Label: m.label, Model: msg.Model, Status: resp.StatusCode, StopReason: msg.StopReason,
+			Millis: time.Since(start).Milliseconds(), usageBlock: msg.Usage})
 		m.mu.Lock()
 		u := m.by[msg.Model]
 		if u == nil {
@@ -419,7 +477,7 @@ func installUsageMeter(t *testing.T, label string) func(questions int) {
 	if path == "" {
 		return func(int) {}
 	}
-	m := &usageMeter{base: http.DefaultTransport, by: map[string]*usageTotals{}}
+	m := &usageMeter{base: http.DefaultTransport, label: label, calls: os.Getenv(usageCallsEnv), by: map[string]*usageTotals{}}
 	http.DefaultTransport = m
 	t.Cleanup(func() { http.DefaultTransport = m.base })
 	started := time.Now().UTC()
