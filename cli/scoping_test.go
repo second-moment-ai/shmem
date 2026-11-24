@@ -622,3 +622,32 @@ func TestScopingFlags_ShouldBroaden(t *testing.T) {
 		})
 	}
 }
+
+// Signed out, the account this machine last synced as still owns its
+// memories: login re-owned them to it, and logout leaves the sync
+// state behind. A teammate's pre-marker replica still stays out.
+func TestScopingFlags_SignedOutKeepsTheLastAccount(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
+	if err := os.MkdirAll(filepath.Join(root, ".sync"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	state := `{"remote_url": "https://shmem.example/mcp", "account": "alice@example.com"}`
+	if err := os.WriteFile(filepath.Join(root, ".sync", "state.json"), []byte(state), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := scopingFlags{Project: "myapp"}
+	if err := s.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if s.Account != "alice@example.com" {
+		t.Fatalf("account = %q, want the last synced one", s.Account)
+	}
+	mine := mkScopingFact("note to self", "", "alice@example.com")
+	theirs := mkScopingFact("bob's old replica", "", "bob@example.com")
+	if !s.inProject(mine, "myapp") || s.inProject(theirs, "myapp") {
+		t.Errorf("signed out: own memory in = %v (want true), teammate's in = %v (want false)",
+			s.inProject(mine, "myapp"), s.inProject(theirs, "myapp"))
+	}
+}

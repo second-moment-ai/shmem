@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -175,7 +177,9 @@ func (s *scopingFlags) validate() error {
 		return fmt.Errorf("--mine requires a caller identity (set SHMEM_CALLER_USER in ~/.shmem/.env or your shell)")
 	}
 	if s.Account == "" {
-		s.Account = cachedAccountIdentity()
+		// Signed out, the account this machine last synced as still
+		// owns its memories (login re-owned them to it).
+		s.Account = cmp.Or(cachedAccountIdentity(), shsync.LastAccount())
 	}
 	return nil
 }
