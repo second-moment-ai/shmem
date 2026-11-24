@@ -132,6 +132,10 @@ package benchmarks
 //	                     RecencyDetect); label: an answer-key upper bound,
 //	                     not a setting, the records whose label templates
 //	                     include recent-activity.
+//	ASKED_READER, ASKED_PROMPT_MAP, ASKED_PROMPT_DIR  A model in place of the
+//	                     constant reader, a per-question reader prompt, and
+//	                     where prompts are written; see
+//	                     asked_reader_test.go. Unset: no model is called.
 //	SHMEM_EMBED_MODEL    Turns on the embedding index as in production, so
 //	                     Recall fuses keyword and embedding rankings (RRF).
 //	                     With SHMEM_EMBED_PROVIDER=potion it is local. The
@@ -351,6 +355,19 @@ type askedOut struct {
 	RecencyGate string `json:"recency_gate,omitempty"`
 	RecencyOn   *bool  `json:"recency_on,omitempty"`
 	RecentWork  *bool  `json:"recent_work,omitempty"`
+
+	// ASKED_READER (asked_reader_test.go): the reader, its whole reply, the
+	// one-line cut, the prompt sent and the evidence facts' text.
+	Question       string          `json:"question,omitempty"`
+	Reader         string          `json:"reader,omitempty"`
+	Reply          string          `json:"reply,omitempty"`
+	Answer         string          `json:"answer,omitempty"`
+	Truncated      bool            `json:"truncated,omitempty"`
+	PromptTokens   int             `json:"prompt_tokens,omitempty"`
+	PromptBytes    int             `json:"prompt_bytes,omitempty"`
+	PromptTemplate string          `json:"prompt_template,omitempty"`
+	PromptFile     string          `json:"prompt_file,omitempty"`
+	EvidenceFacts  []askedFactText `json:"evidence_facts,omitempty"`
 }
 
 // askedRecencyLabel is the label template the ASKED_RECENCY_GATE=label
@@ -490,6 +507,12 @@ func TestAskedReplay(t *testing.T) {
 		t.Fatal("ASKED_USER_BOOST_ORACLE sets the boost per record; unset ASKED_USER_BOOST")
 	}
 	oracleOn := 0
+	// The usage meter goes in before the reader's client is built.
+	finishUsage := func(int) {}
+	if v := os.Getenv("ASKED_READER"); v != "" && v != "stub" && !stubLLMOn() {
+		finishUsage = installUsageMeter(t, "asked-"+source)
+	}
+	reader := askedReaderFromEnv(t)
 	recs := loadAskedRecords(t, dataset, source)
 	t.Logf("%d records from source %s", len(recs), source)
 
@@ -590,7 +613,7 @@ func TestAskedReplay(t *testing.T) {
 				}
 			}
 			o.ArmDefined = true
-			askedRun(t, dir, rec, scope, asker, nCand, twins, &o)
+			askedRun(t, dir, rec, scope, asker, nCand, twins, reader, &o)
 			if arm.kind == "baseline" && entry != nil {
 				o.Logged = compareLogged(t, baseFile, entry, o.ReaderIDs)
 			}
@@ -606,6 +629,7 @@ func TestAskedReplay(t *testing.T) {
 		t.Logf("user boost oracle %s: boost kept for %d of %d records", oracle, oracleOn, len(recs))
 	}
 	t.Logf("wrote %s (%d records x %d arms) in %s", outPath, len(recs), len(arms), time.Since(start).Round(time.Second))
+	finishUsage(len(recs) * len(arms))
 }
 
 func envOr(k, def string) string {
@@ -1338,7 +1362,7 @@ func compareLogged(t *testing.T, path string, e *askedLogEntry, reader []string)
 }
 
 // askedRun asks rec's question against the store at dir and fills o.
-func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker []string, nCand int, twins map[string][]string, o *askedOut) {
+func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker []string, nCand int, twins map[string][]string, reader *askedReaderSetup, o *askedOut) {
 	t.Helper()
 	mdb, err := db.Open(dir, llm.NewMockLLM(), nil)
 	if err != nil {
@@ -1346,7 +1370,14 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	defer mdb.Close()
 	o.ArmFacts, _ = mdb.Len()
-	p, err := qa.NewPipeline(mdb, replayReader{llm.NewMockLLM()})
+	var answerer llm.LLM = replayReader{llm.NewMockLLM()}
+	var recReader *askedPromptReader
+	var promptLabel string
+	if reader != nil {
+		recReader, promptLabel = reader.forRecord(rec)
+		answerer = recReader
+	}
+	p, err := qa.NewPipeline(mdb, answerer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1542,6 +1573,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	if err != nil {
 		o.Error = err.Error()
+	}
+	if reader != nil {
+		reader.fillAskedReply(t, mdb, rec, twins, recReader, promptLabel, res, o)
 	}
 	o.RegexType = string(res.QuestionType)
 	o.Budget, o.BudgetSource = tr.ResolvedBudget, tr.BudgetSource
