@@ -775,7 +775,7 @@ func TestLongMemEvalStudy(t *testing.T) {
 	// an empty/truncated verdict that gets dropped as an error.
 	// Before the clients: they take their HTTP transport when built.
 	finishUsage := installUsageMeter(t, "lme-"+armMode())
-	judgeLLM, err := llm.NewAnthropicLLM(judgeModel, 1024)
+	judgeLLM, err := benchAnthropicJudge(judgeModel, 1024)
 	if err != nil {
 		t.Fatalf("Create judge LLM: %v", err)
 	}
@@ -870,14 +870,14 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	if qaMaxTokens <= 0 {
 		qaMaxTokens = 2048
 	}
-	qaLLM, err := llm.NewLLM(llm.ProviderConfig{
+	qaLLM, err := benchNewLLM(llm.ProviderConfig{
 		Provider:  model.Provider,
 		Model:     model.Model,
 		BaseURL:   model.BaseURL,
 		APIKey:    apiKey,
 		MaxTokens: qaMaxTokens,
 		ExtraBody: model.ExtraBody,
-	})
+	}, "reader")
 	if err != nil {
 		t.Fatalf("Create QA LLM for %s: %v", model.Name, err)
 	}

@@ -688,7 +688,7 @@ func TestBEAM(t *testing.T) {
 
 	// Before the clients: they take their HTTP transport when built.
 	finishUsage := installUsageMeter(t, fmt.Sprintf("beam-%s-%s", bucket, arm))
-	qaLLM, err := llm.NewLLM(llm.ProviderConfig{Provider: qaProvider, Model: qaModel, MaxTokens: 4096})
+	qaLLM, err := benchNewLLM(llm.ProviderConfig{Provider: qaProvider, Model: qaModel, MaxTokens: 4096}, "reader")
 	if err != nil {
 		t.Fatalf("QA LLM: %v", err)
 	}
@@ -699,7 +699,7 @@ func TestBEAM(t *testing.T) {
 			t.Fatalf("full arm: %v", err)
 		}
 	}
-	judgeLLM, err := llm.NewLLM(llm.ProviderConfig{Provider: judgeProvider, Model: judgeModel, MaxTokens: 2048})
+	judgeLLM, err := benchNewLLM(llm.ProviderConfig{Provider: judgeProvider, Model: judgeModel, MaxTokens: 2048}, "judge")
 	if err != nil {
 		t.Fatalf("judge LLM: %v", err)
 	}

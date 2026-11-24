@@ -674,11 +674,11 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	finishUsage := installUsageMeter(t, "locomo-"+arm)
 
 	// Create QA LLM
-	qaLLM, err := llm.NewLLM(llm.ProviderConfig{
+	qaLLM, err := benchNewLLM(llm.ProviderConfig{
 		Provider:  qaProvider,
 		Model:     qaModel,
 		MaxTokens: 2048,
-	})
+	}, "reader")
 	if err != nil {
 		t.Fatalf("Create QA LLM: %v", err)
 	}
@@ -696,11 +696,11 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	gate := newFullContextGate()
 
 	// Create Judge LLM
-	judgeLLM, err := llm.NewLLM(llm.ProviderConfig{
+	judgeLLM, err := benchNewLLM(llm.ProviderConfig{
 		Provider:  judgeProvider,
 		Model:     judgeModel,
 		MaxTokens: 512,
-	})
+	}, "judge")
 	if err != nil {
 		t.Fatalf("Create Judge LLM: %v", err)
 	}

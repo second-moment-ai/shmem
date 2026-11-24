@@ -66,6 +66,17 @@ const (
 //	embed-router    the embedding question router in place of the regex
 //	                classifier (qa.Experiment.Classifier "embed"); it also
 //	                sets Recall's temporal hint.
+//	no-user-boost   user-written keyword hits scored like any other
+//	                (qa.Experiment.UserBoost 1); the replay's
+//	                REPLAY_USER_BOOST=1 and the asked replay's
+//	                ASKED_USER_BOOST=1.
+//	ablate-neutral  the four special rules whose removal alone changed
+//	                nothing switched off together (ablateNeutral; the
+//	                replay's REPLAY_ABLATE with that list).
+//	hybrid          production retrieval with the embedding index on: nil
+//	                Experiment, and retrievalArm refuses it unless
+//	                SHMEM_EMBED_MODEL is set (the embedding index is a store
+//	                setting, as in the replay, not an Experiment field).
 func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 	switch name {
 	case "", "baseline":
@@ -97,9 +108,22 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		return &qa.Experiment{RegexSet: "reduced", KeepPrompts: true}, nil
 	case "embed-router":
 		return &qa.Experiment{Classifier: "embed"}, nil
+	case "no-user-boost":
+		return &qa.Experiment{UserBoost: 1}, nil
+	case "ablate-neutral":
+		e := &qa.Experiment{}
+		if err := e.Ablate(ablateNeutral); err != nil {
+			return nil, err
+		}
+		return e, nil
+	case "hybrid":
+		return nil, nil
 	}
-	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal, no-does-say, model-prompt or embed-router", retrievalArmEnv, name)
+	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal, no-does-say, model-prompt, embed-router, no-user-boost, ablate-neutral or hybrid", retrievalArmEnv, name)
 }
+
+// ablateNeutral is the ablate-neutral arm's list (qa.Experiment.Ablate).
+const ablateNeutral = "expansion,type-budgets,recency,time-filter"
 
 // retrievalArm reads the arm from the environment. The older
 // SHMEM_TEST_STUDY_NO_TIME_FILTER switch is the time filter "off" and only
@@ -112,6 +136,9 @@ func retrievalArm() (string, *qa.Experiment, error) {
 	exp, err := retrievalArmExperiment(name)
 	if err != nil {
 		return name, nil, err
+	}
+	if name == "hybrid" && os.Getenv("SHMEM_EMBED_MODEL") == "" {
+		return name, nil, fmt.Errorf("%s=hybrid needs SHMEM_EMBED_MODEL (and its provider) set; without it the arm is the baseline", retrievalArmEnv)
 	}
 	if noTimeFilterMode() {
 		if exp != nil {
@@ -445,6 +472,8 @@ func TestRetrievalArmExperiment(t *testing.T) {
 		{"narrow+session", &qa.Experiment{TimeFilter: "narrow", Neighbours: "session", NeighbourTop: 10, NeighbourSpan: 1}},
 		{"regex-remove", &qa.Experiment{RegexSet: "reduced"}},
 		{"embed-router", &qa.Experiment{Classifier: "embed"}},
+		{"no-user-boost", &qa.Experiment{UserBoost: 1}},
+		{"hybrid", nil},
 	} {
 		got, err := retrievalArmExperiment(c.name)
 		if err != nil {
@@ -463,6 +492,43 @@ func TestRetrievalArmExperiment(t *testing.T) {
 	t.Setenv("SHMEM_TEST_STUDY_NO_TIME_FILTER", "1")
 	if _, _, err := retrievalArm(); err == nil {
 		t.Error("narrow with NO_TIME_FILTER accepted")
+	}
+}
+
+// TestRetrievalArmMatchesReplaySwitches checks that the answer-test arms
+// select, in the end-to-end harnesses, the Experiment the retrieval replay's
+// REPLAY_* switches select (replayExperiment), so an end-to-end score and a
+// replay's evidence recall describe the same retrieval.
+func TestRetrievalArmMatchesReplaySwitches(t *testing.T) {
+	for _, c := range []struct {
+		arm string
+		env map[string]string
+	}{
+		{"baseline", nil},
+		{"no-user-boost", map[string]string{"REPLAY_USER_BOOST": "1"}},
+		{"ablate-neutral", map[string]string{"REPLAY_ABLATE": ablateNeutral}},
+		{"hybrid", nil}, // the embedding index is SHMEM_EMBED_MODEL in both
+	} {
+		t.Run(c.arm, func(t *testing.T) {
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			want, _ := replayExperiment(t)
+			got, err := retrievalArmExperiment(c.arm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gj, _ := json.Marshal(got)
+			wj, _ := json.Marshal(want)
+			if string(gj) != string(wj) {
+				t.Errorf("arm %s = %s, replay switches give %s", c.arm, gj, wj)
+			}
+		})
+	}
+	t.Setenv(retrievalArmEnv, "hybrid")
+	t.Setenv("SHMEM_EMBED_MODEL", "")
+	if _, _, err := retrievalArm(); err == nil {
+		t.Error("hybrid accepted without SHMEM_EMBED_MODEL")
 	}
 }
 
@@ -514,7 +580,10 @@ func TestE2EAskMatchesReplay(t *testing.T) {
 		t.Skip("set SHMEM_TEST_E2E_CHECK=1 to compare the ask harnesses' retrieval with the replay's")
 	}
 	ids := loadQuestionIDs(t)
-	arms := []string{"baseline", "narrow", "narrow+session", "regex-remove", "embed-router"}
+	arms := []string{"baseline", "narrow", "narrow+session", "regex-remove", "embed-router", "no-user-boost", "ablate-neutral"}
+	if os.Getenv("SHMEM_EMBED_MODEL") != "" {
+		arms = append(arms, "hybrid")
+	}
 	pick := func() func(string) bool {
 		n := 0
 		return func(id string) bool {
@@ -662,6 +731,6 @@ func TestE2EAskMatchesReplay(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no question checked; set LONGMEMEVAL_PATH, LOCOMO_PATH or BEAM_PATH")
 	}
-	t.Logf("checked %d questions x %d arms; retrieval differs from baseline: narrow %d, narrow+session %d, regex-remove %d, embed-router %d",
-		checked, len(arms), differs["narrow"], differs["narrow+session"], differs["regex-remove"], differs["embed-router"])
+	t.Logf("checked %d questions x %d arms; retrieval differs from baseline: narrow %d, narrow+session %d, regex-remove %d, embed-router %d, no-user-boost %d, ablate-neutral %d",
+		checked, len(arms), differs["narrow"], differs["narrow+session"], differs["regex-remove"], differs["embed-router"], differs["no-user-boost"], differs["ablate-neutral"])
 }
