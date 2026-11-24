@@ -1803,7 +1803,11 @@ func ListAllProjects(scope RequestScope) (string, error) {
 		if p.Description != "" {
 			desc = " - " + p.Description
 		}
-		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s", p.Name, p.FactCount, desc, marker))
+		localOnly := ""
+		if projects.IsLocalOnly(p.Name) {
+			localOnly = " (local-only: stays on this machine, doesn't sync)"
+		}
+		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s%s", p.Name, p.FactCount, desc, localOnly, marker))
 	}
 	lines = append(lines, "\n* = current project")
 	return strings.Join(lines, "\n"), nil
@@ -2089,6 +2093,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	addGroupTools(server, l)
 	registerPeopleTool(server)
 	addProjectAdminTools(server, l)
+	addUnsyncTools(server)
 
 	return server
 }

@@ -90,13 +90,13 @@ echo "$KEY" | shmem remote set-token origin   # replace the token in place
 
 ## `shmem push [remote]`
 
-Manually push local writes to a remote. Default mode drains the pending-write queue (writes that haven't yet made it because the client was offline). With `--all`, uploads every local fact, idempotent by `dedup_key`:
+Manually push local writes to a remote. Default mode drains the pending-write queue (writes that haven't yet made it because the client was offline). With `--all`, uploads every local fact, idempotent by `dedup_key`. Projects that are local-only on this machine (`shmem admin project unsync`) are left out unless named with `--project`:
 
 ```bash
 shmem push                # drain queue to default
 shmem push --stranded     # list own facts that never reached the queue, confirm, push (--yes skips the prompt)
 shmem push --all          # full upload of facts written here (never replicas)
-shmem push --all --project work  # only one project's facts (repeatable)
+shmem push --all --project work  # only one project's facts (repeatable); names a local-only project to push it anyway
 shmem push staging --all  # explicit remote
 ```
 

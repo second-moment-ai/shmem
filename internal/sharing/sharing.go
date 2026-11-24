@@ -1136,6 +1136,23 @@ func DeleteEventFacts(actor string, factIDs []string) []types.Fact {
 	return out
 }
 
+// UnsyncEventFacts renders the unsync events for facts that just left
+// project on the account (unsync_project) while staying there in other
+// projects (sync.UnsyncEvent): id-only facts naming the project in
+// metadata, one per deleteBatch ids, attributed to and owned by actor.
+// They reach the owner's other machines through the own-root pull,
+// which takes the facts out of the project there.
+func UnsyncEventFacts(actor, project string, factIDs []string) []types.Fact {
+	var out []types.Fact
+	for start := 0; start < len(factIDs); start += deleteBatch {
+		ev := EventFact(sync.UnsyncEvent, actor, factIDs[start:min(start+deleteBatch, len(factIDs))])
+		ev.Metadata[sync.UnsyncedProjectKey] = project
+		ev.OwnerUser = actor
+		out = append(out, ev)
+	}
+	return out
+}
+
 // stampEventOwner sets the canonical owner on the locally-inserted
 // copy of an event fact. The insert happens on the raw MemoryDB inside
 // withLocalDB — it cannot go through sync.InsertFact (the share flow
@@ -1442,9 +1459,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	var out []LogEntry
 	for _, f := range facts {
-		// A delete event is bookkeeping for the account's own machines,
-		// not sharing history, and names facts that were never shared.
-		if f.Metadata["kind"] != "share-event" || sync.IsDeleteEvent(f) {
+		// A delete or unsync event is bookkeeping for the account's own
+		// machines, not sharing history, and names facts never shared.
+		if f.Metadata["kind"] != "share-event" || sync.IsOwnRootEvent(f) {
 			continue
 		}
 		if project != "" && f.Project != project {

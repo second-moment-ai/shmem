@@ -93,13 +93,22 @@ permissions.
 
 | Subcommand | Description |
 |------------|-------------|
-| `list` | List all projects with fact counts |
+| `list` | List all projects with fact counts. Signed in, it compares this machine with your account: each project's memories here and on the account, and which are on this machine only, local-only, or only on your other machines |
 | `create <name>` | Create a new project (optional `-d` description) |
 | `info <name>` | Show project path, fact count, and sharing info |
 | `delete <name>` | Delete a project and its facts; each fact is deleted as `shmem delete` would, so shared facts are retracted first (requires confirmation or `-y`) |
 | `share <project>` | Share a project with a group (`-g group -p r\|rw`) |
 | `unshare <project>` | Remove group access from a project; its readers drop their copies on their next sync |
 | `shared` | List projects shared with you via your groups |
+| `unsync <name>` | Take a project off your account and keep it on this machine only (requires typing the name, or `-y`) |
+| `sync <name>` | Sync a local-only project again: upload its memory here to your account |
+
+**Unsyncing a project** makes its memory local to this machine again. On your account, memories only in the project are deleted, and your other machines drop their copies on their next sync. Memories also in another project stay on the account in that one and just leave this one. This machine keeps all of it, marked local-only:
+- it stays searchable here;
+- new memory saved in the project doesn't sync;
+- `shmem push --all` leaves it out unless you name it with `--project`.
+
+A shared project is unshared first, once you confirm; its members lose access. `default` names memory in no project. The mark is this machine's alone: another machine that later saves memory in the project still syncs that. `shmem admin project sync <name>` undoes it.
 
 ## shmem admin group
 

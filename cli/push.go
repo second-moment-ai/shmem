@@ -384,15 +384,22 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	// Memories first, then share events, so no batch mixes the two and
 	// the per-batch counts say how many memories were stored. Both keep
-	// to the chosen projects.
+	// to the chosen projects. A local-only project (projects.SetLocalOnly)
+	// stays on this machine unless it is named.
+	localOnly := projects.LoadLocalOnly()
 	var own, events []types.Fact
-	otherProjects := 0
+	otherProjects, localOnlyLeft := 0, 0
 	for _, f := range facts {
 		if !sync.FullUploadFact(f, account, stamp) {
 			continue
 		}
-		if len(out.projects) > 0 && !containsString(out.projects, loginflow.ProjectLabel(f.Project)) {
+		project := loginflow.ProjectLabel(f.Project)
+		if len(out.projects) > 0 && !containsString(out.projects, project) {
 			otherProjects++
+			continue
+		}
+		if len(out.projects) == 0 && localOnly.Has(project) {
+			localOnlyLeft++
 			continue
 		}
 		if f.Metadata["kind"] == "share-event" {
@@ -401,7 +408,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			own = append(own, f)
 		}
 	}
-	notOwn := len(facts) - len(own) - len(events) - otherProjects
+	notOwn := len(facts) - len(own) - len(events) - otherProjects - localOnlyLeft
 	memories := len(own)
 	st.Memories = memories
 	facts = append(own, events...)
@@ -416,6 +423,9 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	printf("\n")
 	if len(out.projects) > 0 {
 		printf("Projects:    %s (%d facts in other projects left out)\n", strings.Join(out.projects, ", "), otherProjects)
+	}
+	if localOnlyLeft > 0 {
+		printf("Local-only:  %d facts in %s left out (name one with --project to push it)\n", localOnlyLeft, strings.Join(projects.LocalOnlyProjects(), ", "))
 	}
 	printf("Remote:      %s\n", remoteLabel(r))
 	printf("Workers:     %d × batch %d\n", workers, batchSize)

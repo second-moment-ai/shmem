@@ -449,7 +449,7 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 				cursor = f.Timestamp
 			}
 			// Applied below, never stored: bookkeeping, not memory.
-			if sync.IsDeleteEvent(f) {
+			if sync.IsOwnRootEvent(f) {
 				continue
 			}
 			// A fact id already present is the same fact (replication

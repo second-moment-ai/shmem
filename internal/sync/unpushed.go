@@ -3,6 +3,7 @@ package sync
 import (
 	"fmt"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -40,7 +41,7 @@ func UploadableFact(f types.Fact, account, stamp string) bool {
 // share log see it. Delete events are written on the server by
 // delete_memory itself.
 func FullUploadFact(f types.Fact, account, stamp string) bool {
-	return !IsDeleteEvent(f) && OwnFact(f, account, stamp)
+	return !IsOwnRootEvent(f) && OwnFact(f, account, stamp)
 }
 
 // Unpushed returns this root's own facts (OwnFact) that carry no
@@ -84,9 +85,11 @@ func (s *SyncedMemoryDB) Unpushed(stamp string) (_ []types.Fact, unreadable int,
 			held[f.DedupKey] = true
 		}
 	}
+	// A local-only project's memory stays on this machine.
+	localOnly := projects.LoadLocalOnly()
 	var out []types.Fact
 	for _, f := range facts {
-		if f.DedupKey == "" && UploadableFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil &&
+		if f.DedupKey == "" && UploadableFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil && !localOnly.Has(f.Project) &&
 			!held[ComputeDedupKey(f.Content, f.CallerUser, f.Timestamp)] {
 			out = append(out, f)
 		}

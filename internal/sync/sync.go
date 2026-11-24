@@ -22,6 +22,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -310,6 +311,10 @@ func (s *SyncedMemoryDB) enqueue(fact types.Fact) {
 	}
 	meta["id"] = string(fact.ID)
 	fact.Metadata = meta
+	// A local-only project's memory stays on this machine.
+	if projects.IsLocalOnly(fact.Project) {
+		return
+	}
 	_, _ = s.queue.Append(fact)
 }
 
@@ -486,9 +491,9 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		imported := 0
 		deduped := 0
 		for _, f := range facts {
-			// A delete event is applied below, not stored: it is
-			// bookkeeping for this account's machines, not memory.
-			if IsDeleteEvent(f) {
+			// A delete or unsync event is applied below, not stored:
+			// it is bookkeeping for this account's machines, not memory.
+			if IsOwnRootEvent(f) {
 				continue
 			}
 			// A fact id already present is the same fact (replication
