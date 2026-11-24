@@ -43,7 +43,8 @@ PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); p
 mkdir -p "$W/work"
 NOTES="$(cd "$W/work" && pwd -P)/notes-$TOKEN.txt"
 echo "notes for $TOKEN" >"$NOTES"
-python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" "$W/requests.log" "$NOTES" &
+BRIEF="subagent brief $TOKEN: find every caller of retry.Do"
+python3 "$HERE/fake_openai.py" "$PORT" "$REPLY" "$W/requests.log" "$NOTES" "$BRIEF" &
 FAKE_PID=$!
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
 
@@ -137,6 +138,54 @@ PY
 grep -q "shmem is signed out of 127.0.0.1:1" "$W/requests.log" && [ "${reminded:-0}" -ge 1 ] ||
   { echo "FAIL: the signed-out reminder from shmem hook did not reach every request of the turn"; fail=1; }
 
+# Text OpenCode puts into a user turn that the person did not type is not
+# saved as theirs (#300): the brief the parent agent writes for a subagent
+# session, which is kept as llm, and the contents of a file attached to the
+# prompt. The prompt goes before -f, which 1.x reads as a list of files.
+ATTACHED="$W/work/attached-$TOKEN.txt"
+echo "attached body $TOKEN-filebody" >"$ATTACHED"
+(cd "$W/work" && env -u SHMEM_ROOT perl -e 'alarm 180; exec @ARGV' \
+  "$OPENCODE" run -m fake/fake "Delegate the caller search for $TOKEN-delegate." -f "$ATTACHED") </dev/null >"$W/run-delegate.log" 2>&1 || true
+sleep 1
+# The brief is in the parent's own requests too (its task call), so only a
+# request with the brief as a user turn shows the subagent session ran.
+child_requests=$(python3 - "$W/requests.log" "$BRIEF" <<'PY'
+import json, sys
+n = 0
+for line in open(sys.argv[1]):
+    try:
+        msgs = json.loads(line).get("messages", [])
+    except ValueError:
+        continue
+    n += any(m.get("role") == "user" and sys.argv[2] in json.dumps(m.get("content")) for m in msgs)
+print(n)
+PY
+)
+delegate_fail=0
+[ "${child_requests:-0}" -ge 1 ] ||
+  { echo "FAIL: the fake model's subagent call did not start a subagent session"; delegate_fail=1; }
+user_facts=$(SHMEM_ROOT="$ROOT" shmem query "$TOKEN" --source user --full 2>/dev/null || true)
+llm_facts=$(SHMEM_ROOT="$ROOT" shmem query "subagent brief $TOKEN" --source llm --full 2>/dev/null || true)
+grep -q "$TOKEN-delegate" <<<"$user_facts" || { echo "FAIL: the delegating prompt was not saved"; delegate_fail=1; }
+if grep -q "subagent brief $TOKEN" <<<"$user_facts"; then
+  echo "FAIL: the subagent's brief was saved as the user's words"; delegate_fail=1
+fi
+grep -q "subagent brief $TOKEN" <<<"$llm_facts" ||
+  { echo "FAIL: the subagent's brief was not kept as an llm fact"; delegate_fail=1; }
+if grep -q "$TOKEN-filebody" <<<"$user_facts"; then
+  echo "FAIL: an attached file's contents were saved as the user's words"; delegate_fail=1
+fi
+if [ "$delegate_fail" = 1 ]; then
+  fail=1
+  echo "--- delegate run: $child_requests subagent request(s)"
+  cat "$W/run-delegate.log"
+  echo "--- user facts"; echo "$user_facts"
+  echo "--- llm facts"; echo "$llm_facts"
+  echo "--- capture failures"; cat "$ROOT/hook-errors.log" 2>/dev/null || true
+  echo "--- OpenCode warnings and errors, delegate run"
+  grep -E "level=(WARN|ERROR)" "$(ls -t "$XDG_DATA_HOME"/opencode/log/*.log 2>/dev/null | head -1)" 2>/dev/null | tail -n 30 || true
+fi
+
 # Successful captures, notices on stderr and all, must record no failure.
 if [ -s "$ROOT/hook-errors.log" ]; then
   echo "FAIL: successful captures were recorded as failures:"; cat "$ROOT/hook-errors.log"; fail=1
@@ -167,4 +216,4 @@ if [ "$fail" -ne 0 ]; then
   echo "--- saved facts"; echo "${facts:-(none)}"
   exit 1
 fi
-echo "ok: plugin loaded; prompt, reply, and tool call captured into the custom root; primer reached the model; facts labeled opencode; hook context delivered; failed capture reported"
+echo "ok: plugin loaded; prompt, reply, and tool call captured into the custom root; primer reached the model; facts labeled opencode; hook context delivered; subagent brief and attached file kept out of user facts; failed capture reported"

@@ -1,6 +1,8 @@
 package sharing
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -15,6 +17,11 @@ import (
 // printed: home-directory paths, session ids, author lines from git.
 // Collapsing a tool fact keeps the call and marks the output as left
 // out, so the reader knows there was some.
+//
+// Some calls carry text the agent wrote, not output: a commit message, a
+// PR or issue body, or a comment passed in a heredoc, and a document
+// written with Write. That text is often the outcome itself, so a
+// collapsed call keeps it (see authored).
 
 // maxToolCallChars bounds the kept call. An MCP call's arguments can
 // run long, and the call is all that's kept.
@@ -23,22 +30,112 @@ const maxToolCallChars = 300
 // ToolOutputOmitted marks where a collapsed tool fact's output was.
 const ToolOutputOmitted = "[output omitted]"
 
+// maxAuthoredChars bounds the authored text a collapsed call keeps.
+const maxAuthoredChars = 4000
+
 // CollapseTool returns a tool fact's content with its output left out:
-// the call line, clipped, then ToolOutputOmitted when there was output.
+// the call line, clipped; then the text the call carried that the agent
+// wrote (a heredoc's body, a prose document written), if any; then
+// ToolOutputOmitted when there was output beyond it.
 func CollapseTool(content string) string {
 	call, output, _ := strings.Cut(strings.TrimSpace(content), "\n")
 	call = strings.TrimSpace(call)
-	if len(call) > maxToolCallChars {
-		cut := maxToolCallChars
-		for cut > 0 && !utf8.RuneStart(call[cut]) {
-			cut--
+	text, rest := authored(call, output)
+	call = clip(call, maxToolCallChars)
+	out := call
+	if text != "" {
+		out += "\n" + clip(text, maxAuthoredChars)
+	}
+	if strings.TrimSpace(rest) != "" {
+		out += "\n" + ToolOutputOmitted
+	}
+	return out
+}
+
+// clip cuts s to at most n bytes at a rune boundary, marking the cut.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(s[:cut]) + " …"
+}
+
+// heredocRe finds a heredoc on a call line: <<EOF, <<'EOF', <<"EOF",
+// <<-EOF. The tag is in group 1.
+var heredocRe = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+
+// writesProseRe matches a call that sends text people read: a commit
+// message, a PR, issue or release body or comment, or a prose file
+// written with cat or tee. A heredoc feeding anything else (a script for
+// python or sh) is code, and stays collapsed.
+var writesProseRe = regexp.MustCompile(`\bgit\s+commit\b|\bgh\s+(pr|issue|release)\s+\w+|\bgh\s+api\b.*\bbody\b|\b(cat|tee)\b.*?(>{1,2}|\btee\s+(-a\s+)?)\s*\S+\.(md|markdown|txt|rst|adoc)\b`)
+
+// proseExt are the file kinds whose written text is prose a reader
+// wants; code and data stay collapsed.
+var proseExt = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".rst": true, ".adoc": true}
+
+// authored splits what follows a call line into the text the agent wrote
+// for the call and the rest (output, or the command after a heredoc).
+// It finds the body of a heredoc that sends prose (writesProseRe), up to
+// its terminator line, and a prose file written with Write (whose text follows the call line, or sits in
+// a JSON object's "content" in older captures). Anything else has no
+// authored text: all of it is rest.
+func authored(call, after string) (text, rest string) {
+	if strings.HasPrefix(call, "[Bash]") {
+		m := heredocRe.FindStringSubmatch(call)
+		if m == nil || !writesProseRe.MatchString(call) {
+			return "", after
 		}
-		call = strings.TrimSpace(call[:cut]) + " …"
+		lines := strings.Split(after, "\n")
+		for i, l := range lines {
+			if strings.TrimSpace(l) == m[1] {
+				return strings.TrimSpace(strings.Join(lines[:i], "\n")), strings.Join(lines[i+1:], "\n")
+			}
+		}
+		return "", after // no terminator: can't tell the body from the output
 	}
-	if strings.TrimSpace(output) == "" {
-		return call
+	if path, ok := strings.CutPrefix(call, "[Write] "); ok && proseExt[strings.ToLower(filepath.Ext(strings.TrimSpace(path)))] {
+		body := strings.TrimSpace(after)
+		if strings.HasPrefix(body, "{") {
+			var w struct {
+				Content string `json:"content"`
+			}
+			if json.Unmarshal([]byte(body), &w) != nil {
+				return "", after
+			}
+			body = strings.TrimSpace(w.Content)
+		}
+		return body, ""
 	}
-	return call + "\n" + ToolOutputOmitted
+	return "", after
+}
+
+// AuthoredLen is how much of a tool call's content a collapse keeps
+// from the front: the call line and the authored text after it, as far
+// as it ships (0 past the call line when there is none). The evaluator
+// reads a call at least this far, so nothing that ships goes unread.
+func AuthoredLen(content string) int {
+	call, output, _ := strings.Cut(strings.TrimSpace(content), "\n")
+	text, _ := authored(strings.TrimSpace(call), output)
+	if text == "" {
+		return len(call)
+	}
+	return len(call) + 1 + min(len(text), maxAuthoredChars)
+}
+
+// Bare reports whether s, a tool call as collapsed, is the call alone:
+// no authored text and no output kept, only the call line and the mark.
+func Bare(s string) bool {
+	for i, l := range strings.Split(strings.TrimSpace(s), "\n") {
+		if i > 0 && strings.TrimSpace(l) != ToolOutputOmitted {
+			return false
+		}
+	}
+	return true
 }
 
 // toolCallRe matches a captured tool call's first line: the tool's
@@ -58,10 +155,40 @@ func IsToolCall(f types.Fact) bool {
 
 // ShipContent is f's content as a share by p would ship it, before the
 // share filters run: a tool call collapsed when p.CollapseTools is set,
-// otherwise the content as stored.
+// and paths scrubbed when p.ScrubPaths is (see ScrubPaths); otherwise
+// the content as stored.
 func (p Publisher) ShipContent(f types.Fact) string {
+	return p.scrub(p.collapsed(f))
+}
+
+// collapsed is f's content with its tool output left out when p
+// collapses it: what the share filters read, before paths are scrubbed,
+// so a .shmemignore rule written against a home path still fires.
+func (p Publisher) collapsed(f types.Fact) string {
+	// A stand-in a redaction or a share filter minted already holds a
+	// call as shipped: collapsing it again would lose a heredoc's body,
+	// whose terminator the first collapse dropped.
+	if f.Metadata[redactedByKey] != "" {
+		return f.Content
+	}
 	if p.CollapseTools && IsToolCall(f) {
 		return CollapseTool(f.Content)
 	}
 	return f.Content
+}
+
+// scrub is s with its paths scrubbed when p scrubs them.
+func (p Publisher) scrub(s string) string {
+	if p.ScrubPaths {
+		return ScrubPaths(s)
+	}
+	return s
+}
+
+// Unscrubbed is p without the path scrub: what a nominated span is
+// redacted or narrated from, so the facts it mints keep their paths
+// until they are shared, where the share filters read them first.
+func (p Publisher) Unscrubbed() Publisher {
+	p.ScrubPaths = false
+	return p
 }

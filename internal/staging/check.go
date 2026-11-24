@@ -69,8 +69,10 @@ func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule, target string,
 
 // CheckRaw is CheckDraft for a span shared verbatim: the draft IS the
 // facts, so they are sent once, as the draft.
+// The draft is read whole: a fact is clipped only past what a raw share
+// can hold (maxRawChars), so the check reads everything that ships.
 func CheckRaw(l llm.LLM, facts []types.Fact, rule, target string, rules, never []Rule) Signals {
-	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsForDistill(facts)
+	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsWithin(facts, func(types.Fact) int { return maxRawChars })
 	return check(l, "The draft below IS the raw facts, shared verbatim, and is", material, "DRAFT", "", rule, target, rules, never)
 }
 
@@ -211,7 +213,10 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	rules := cfg.aimedRulesFor(it.Project)
-	never := expandedNever(cfg, target)
+	// What the item was told to hide (the evaluator's list, an earlier
+	// objection) is checked like a never-rule: a tool call's line put
+	// back after a redaction may hold it.
+	never := append(expandedNever(cfg, target), hideRules(it.Hide)...)
 
 	// A narration is a drafter's words, read as a draft against the raw
 	// facts, and must say something. A redacted span is the author's own
@@ -316,6 +321,11 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	} else {
 		rejected = append(standIns(it), redone...)
 	}
+	if !written {
+		// The check's objection is why it's narrated: the scan result
+		// and review show it. An item already narrated keeps its reason.
+		it.NarratedWhy = narratedByCheck + objection(sig)
+	}
 	it.DistilledID, it.ShipIDs, it.Form, it.Title = "", ship, FormNarrate, nt
 	it.Hide = unionIDs(it.Hide, flag)
 
@@ -344,12 +354,17 @@ func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fac
 		return nil, fmt.Errorf("some of the redacted span's records are missing")
 	}
 	records := make([]string, len(shipped))
-	for i, f := range shipView(pub, shipped) {
+	for i, f := range shipView(pub.Unscrubbed(), shipped) { // scrubbed at share time, after the filters
 		records[i] = f.Content
 	}
-	redacted, err := distill.RedactRecords(l, records, hide, maxRawChars)
+	redacted, failed, err := distill.RedactRecords(l, records, hide, maxRawChars)
+	for i := range failed {
+		if err == nil && failed[i] != nil {
+			err = failed[i] // after a flag, every record must verify
+		}
+	}
 	if err == nil {
-		redacted, err = guardRecords(facts, records, redacted, len(hide) > 0)
+		redacted, err = guardRecords(facts, records, redacted)
 	}
 	if err != nil {
 		return nil, err
@@ -381,6 +396,31 @@ func without(ids, drop []string) []string {
 		if !gone[id] {
 			out = append(out, id)
 		}
+	}
+	return out
+}
+
+// hideRules is an item's hide list as never-rules the share check reads.
+func hideRules(hide []string) []Rule {
+	out := make([]Rule, 0, len(hide))
+	for _, h := range hide {
+		if h = strings.TrimSpace(h); h != "" {
+			out = append(out, Rule{Title: "named to hide", Criteria: h})
+		}
+	}
+	return out
+}
+
+// objection is what the share check said about a draft it flagged, for
+// the reason recorded with a redraft: the never-rules it named and its
+// one-sentence reason.
+func objection(sig Signals) string {
+	out := ""
+	if len(sig.Leaks) > 0 {
+		out = ": " + strings.Join(sig.Leaks, ", ")
+	}
+	if r := strings.TrimSpace(sig.Reason); r != "" {
+		out += " (" + r + ")"
 	}
 	return out
 }

@@ -99,6 +99,34 @@ func (a *AnthropicLLM) identity() providerIdentity {
 	}
 }
 
+// AnthropicClientOptions returns the options every first-party Anthropic
+// client is built with, applied on top of what the SDK reads from the
+// environment. apiKey, when non-empty, is used as the key; otherwise
+// SHMEM_ANTHROPIC_KEY is, and failing that the SDK's own ANTHROPIC_API_KEY.
+// Call it right before anthropic.NewClient.
+//
+// The SDK takes ANTHROPIC_BASE_URL whenever the variable is defined, so a
+// defined-but-blank one (`ANTHROPIC_BASE_URL=` in an env file, or
+// `${ANTHROPIC_BASE_URL:-}` passed through by a container setup) becomes the
+// endpoint and every request fails with `unsupported protocol scheme ""`.
+// Blank means unset, so the variable is removed from the process
+// environment. Overriding it with an explicit base URL is not enough: the
+// SDK's own option runs first, and fails outright on a value it cannot
+// parse, such as the "\r" a CRLF env file leaves behind.
+func AnthropicClientOptions(apiKey string) []option.RequestOption {
+	if v, ok := os.LookupEnv("ANTHROPIC_BASE_URL"); ok && strings.TrimSpace(v) == "" {
+		_ = os.Unsetenv("ANTHROPIC_BASE_URL")
+	}
+	opts := []option.RequestOption{option.WithMaxRetries(3)}
+	if apiKey == "" {
+		apiKey = os.Getenv("SHMEM_ANTHROPIC_KEY")
+	}
+	if apiKey != "" {
+		opts = append(opts, option.WithAPIKey(apiKey))
+	}
+	return opts
+}
+
 // NewAnthropicLLM creates a new AnthropicLLM client.
 // model defaults to DefaultAnthropicModel. maxTokens defaults to 512.
 // Reads API key from SHMEM_ANTHROPIC_KEY first, then falls back to ANTHROPIC_API_KEY.
@@ -110,12 +138,7 @@ func NewAnthropicLLM(model string, maxTokens int) (*AnthropicLLM, error) {
 		maxTokens = DefaultRoutingMaxTokens
 	}
 
-	opts := []option.RequestOption{option.WithMaxRetries(3)}
-	if key := os.Getenv("SHMEM_ANTHROPIC_KEY"); key != "" {
-		opts = append(opts, option.WithAPIKey(key))
-	}
-
-	client := anthropic.NewClient(opts...)
+	client := anthropic.NewClient(AnthropicClientOptions("")...)
 
 	a := &AnthropicLLM{
 		Model:      model,

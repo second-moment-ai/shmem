@@ -16,6 +16,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/injected"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
@@ -322,7 +323,7 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 	// Project column in the unified DB.
 	dbPath := projects.GetActiveDBPath()
 	var memDB *db.MemoryDB
-	var dedupSet map[uint64]bool
+	var dedup *importDedup
 	if !dryRun {
 		var err error
 		memDB, err = db.Open(dbPath, llm.NewMockLLM(), nil)
@@ -330,12 +331,12 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 			return fmt.Errorf("open unified db: %w", err)
 		}
 		defer memDB.Close()
-		dedupSet, err = buildDedupSet(memDB)
+		dedup, err = loadImportDedup(memDB)
 		if err != nil {
 			return fmt.Errorf("dedup: %w", err)
 		}
 	} else {
-		dedupSet = make(map[uint64]bool)
+		dedup = newImportDedup()
 	}
 
 	for claudeDir, projSessions := range byProject {
@@ -397,12 +398,10 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 		var unique []types.Fact
 		dupeCount := 0
 		for _, f := range facts {
-			key := dedupHash(f.Content, f.Timestamp)
-			if dedupSet[key] {
+			if dedup.seen(f) {
 				dupeCount++
 				continue
 			}
-			dedupSet[key] = true
 			unique = append(unique, f)
 		}
 
@@ -638,6 +637,54 @@ type claudeRecord struct {
 	Message   json.RawMessage `json:"message"`
 }
 
+// claudeMarkers are the provenance markers on a Claude Code user record.
+// Recent Claude Code writes origin.kind ("human", "peer",
+// "task-notification") and promptSource ("typed", "sdk", "queued",
+// "system"); isMeta marks harness-written turns such as skill expansions
+// and command caveats. Older transcripts carry none of them.
+type claudeMarkers struct {
+	IsMeta       bool   `json:"isMeta"`
+	PromptSource string `json:"promptSource"`
+	Origin       struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
+}
+
+// readClaudeMarkers decodes line's markers on their own, so a marker of an
+// unexpected type costs only the classification, never the record.
+func readClaudeMarkers(line []byte) claudeMarkers {
+	var m claudeMarkers
+	if json.Unmarshal(line, &m) != nil {
+		return claudeMarkers{}
+	}
+	return m
+}
+
+// claudeUserTurn says who wrote a Claude Code user record and returns its
+// text with harness blocks stripped. The transcript's origin.kind decides
+// when present. Without it, an agent message is recognised by its framing
+// first, so isMeta and promptSource only separate harness turns from the
+// person's.
+func claudeUserTurn(m claudeMarkers, content string) (injected.Kind, string) {
+	kind, rest := classifyUserTurn(content)
+	switch m.Origin.Kind {
+	case "human":
+		return injected.Human, rest
+	case "task-notification":
+		return injected.Harness, rest
+	case "":
+	default: // "peer" and any kind added later: not the person
+		return injected.Agent, rest
+	}
+	if kind == injected.Agent {
+		return kind, rest
+	}
+	if m.IsMeta || m.PromptSource == "system" {
+		return injected.Harness, rest
+	}
+	return kind, rest
+}
+
 type claudeMessage struct {
 	Role    string          `json:"role"`
 	Content json.RawMessage `json:"content"`
@@ -671,8 +718,18 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 			if content == "" {
 				continue
 			}
-			// Strip system injections
-			content = stripXMLBlocks(content, "system-reminder", "task-notification")
+			// A turn the harness injected is not the user's words: drop
+			// notifications and harness framing, keep agent messages as llm.
+			origin, content := claudeUserTurn(readClaudeMarkers(scanner.Bytes()), content)
+			if origin == injected.Harness {
+				continue
+			}
+			source := types.SourceUser
+			meta := map[string]string{"imported_from": "claude", "session_id": sessionID}
+			if origin == injected.Agent {
+				source = types.SourceLLM
+				meta["origin"] = origin.String()
+			}
 			if len(strings.TrimSpace(content)) < 10 {
 				continue
 			}
@@ -686,11 +743,11 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 			facts = append(facts, types.Fact{
 				ID:          types.NewFactID(),
 				Content:     strings.TrimSpace(content),
-				Source:      types.SourceUser,
+				Source:      source,
 				Timestamp:   ts,
 				CallerUser:  callerUser,
 				CallerAgent: "claude-code",
-				Metadata:    map[string]string{"imported_from": "claude", "session_id": sessionID},
+				Metadata:    meta,
 			})
 
 		case "assistant":
@@ -810,20 +867,6 @@ func extractAssistantContent(rawMsg json.RawMessage, sessionID string, ts time.T
 	}
 
 	return
-}
-
-// buildDedupSet creates a set of content hashes from existing facts in the DB.
-func buildDedupSet(memDB *db.MemoryDB) (map[uint64]bool, error) {
-	existing, err := memDB.Store.All()
-	if err != nil {
-		return nil, err
-	}
-
-	set := make(map[uint64]bool, len(existing))
-	for _, f := range existing {
-		set[dedupHash(f.Content, f.Timestamp)] = true
-	}
-	return set, nil
 }
 
 // dedupHash computes a fast hash of content + timestamp for deduplication.
@@ -1173,19 +1216,17 @@ func insertFactsWithDedup(dbPath string, facts []types.Fact) (imported, dupes in
 	}
 	defer memDB.Close()
 
-	dedupSet, err := buildDedupSet(memDB)
+	dedup, err := loadImportDedup(memDB)
 	if err != nil {
 		return 0, 0, fmt.Errorf("dedup: %w", err)
 	}
 
 	unique := make([]types.Fact, 0, len(facts))
 	for _, f := range facts {
-		key := dedupHash(f.Content, f.Timestamp)
-		if dedupSet[key] {
+		if dedup.seen(f) {
 			dupes++
 			continue
 		}
-		dedupSet[key] = true
 		unique = append(unique, f)
 	}
 

@@ -169,8 +169,14 @@ func TestScanRedactsWhenAsked(t *testing.T) {
 	if len(res.Nominations) != 1 || res.Nominations[0].Distilled || res.Nominations[0].Title != "Pilot closed" {
 		t.Fatalf("want one redacted span nomination titled by the scan: %+v", res)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "redact" {
+	calls := l.called()
+	if got := withoutChecks(calls); len(got) != 1 || got[0] != "redact" {
 		t.Errorf("calls = %q, want one redaction and no narration", got)
+	}
+	// A redacted draft is read by the share check before anyone approves
+	// it: a line the redaction restored or missed would show there.
+	if len(calls) != 2 || !strings.HasPrefix(calls[1], "check:") || strings.Contains(calls[1], "Acme") {
+		t.Errorf("calls = %q, want the redacted draft checked", calls)
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
@@ -194,11 +200,12 @@ func TestScanRedactsWhenAsked(t *testing.T) {
 	}
 }
 
-// A redaction that changes more than the parts it replaces is refused,
-// and the moment is narrated instead.
-func TestScanRedactionThatRewritesFallsBackToNarration(t *testing.T) {
+// A fact the redaction rewrites is asked for once more; still wrong, it
+// alone is narrated, in its place, and the fact the redaction got right
+// ships as itself.
+func TestScanRedactionThatRewritesNarratesOnlyThatFact(t *testing.T) {
 	root, dbPath := scanEnv(t)
-	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
 	writeRules(t, root, clientRules)
 
 	l := newFormLLM(redactNom, func(s string) string {
@@ -208,20 +215,50 @@ func TestScanRedactionThatRewritesFallsBackToNarration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Nominations) != 1 || !strings.HasPrefix(res.Nominations[0].Narrated, "the redaction failed: ") {
-		t.Errorf("narrated because %+v, want the failed redaction", res.Nominations)
+	if got := withoutChecks(l.called()); len(got) != 3 || got[0] != "redact" || got[1] != "redact" || got[2] != "narrate" {
+		t.Errorf("calls = %q, want a redaction, a retry of the failing fact, then its narration", got)
 	}
-	if got := l.called(); len(got) != 2 || got[0] != "redact" || got[1] != "narrate" {
-		t.Errorf("calls = %q, want a redaction then a narration", got)
+	if len(res.Nominations) != 1 || res.Nominations[0].Narrated != "" {
+		t.Errorf("the moment shouldn't count as narrated: %+v", res.Nominations)
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
-	if len(pending) != 1 || pending[0].Title != "Narrated account" {
-		t.Fatalf("want the narrated record staged: %+v", pending)
+	if len(pending) != 1 || pending[0].Form != FormRedact {
+		t.Fatalf("want a redacted span staged: %+v", pending)
 	}
-	if c := strings.Join(shipped(t, dbPath, pending[0]), "\n"); !pending[0].Narrated() || strings.Contains(c, "this morning") {
-		t.Errorf("want the narration shipped, not the rejected redaction: %q", c)
+	ship := pending[0].ShipIDs
+	if n := len(ship); n < 2 || ship[n-1] != string(ids[1]) {
+		t.Fatalf("want the narrated lines, then the second fact as itself: %v", ship)
+	}
+	for _, id := range ship[:len(ship)-1] {
+		f := getFact(t, dbPath, id)
+		if !types.IsNarrated(*f) || strings.Contains(f.Content, "this morning") || strings.Contains(f.Content, "Acme") {
+			t.Errorf("first fact's stand-in = %q (narrated %v), want a narrated line without the rewrite or the client", f.Content, types.IsNarrated(*f))
+		}
+	}
+}
+
+// When too little of the span survives a redaction, the whole moment
+// is narrated.
+func TestScanRedactionThatKeepsTooLittleNarratesTheMoment(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+
+	l := newFormLLM(redactNom, func(s string) string { return strings.ReplaceAll(s, "the", "a") })
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || !strings.HasPrefix(res.Nominations[0].Narrated, "the redaction failed: ") {
+		t.Errorf("narrated because %+v, want the failed redaction", res.Nominations)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Title != "Narrated account" || !pending[0].Narrated() {
+		t.Fatalf("want the narrated record staged: %+v", pending)
 	}
 }
 
@@ -366,8 +403,14 @@ func TestScanFlaggedRedactionFallsBackToNarration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(res.AutoShared) == 1 && res.AutoShared[0].Narrated != narratedByCheck {
+			if len(res.AutoShared) == 1 && !strings.HasPrefix(res.AutoShared[0].Narrated, narratedByCheck+": clients") {
 				t.Errorf("narrated because %q, want %q", res.AutoShared[0].Narrated, narratedByCheck)
+			}
+			ib0, _ := Open(root)
+			shared, _ := ib0.List(StatusAutoShared)
+			ib0.Close()
+			if len(shared) != 1 || !strings.HasPrefix(shared[0].NarratedWhy, narratedByCheck+": clients") {
+				t.Errorf("stored narrated_why %+v, want %q with the check's objection", shared, narratedByCheck)
 			}
 			if len(res.AutoShared) != 1 || res.AutoShared[0].Title != "Narrated account" {
 				t.Fatalf("want the narrated redraft shared: %+v", res)
@@ -591,7 +634,7 @@ func TestScanMergeIntoRedactedPendingRedactsTheUnion(t *testing.T) {
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 1 || got[0] != "redact" {
+	if got := withoutChecks(l.called()); len(got) != 1 || got[0] != "redact" {
 		t.Errorf("calls = %q, want one redaction over the union", got)
 	}
 	if p := (*l.prompts)[1]; !strings.Contains(p, "- the client's name\n") {
@@ -670,6 +713,12 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	if len(res.Nominations) != 1 || res.Nominations[0].Narrated != narratedByEvaluator {
 		t.Errorf("narrated because %+v, want %q", res.Nominations, narratedByEvaluator)
 	}
+	ib0, _ := Open(root)
+	stored, _ := ib0.List(StatusStaged)
+	ib0.Close()
+	if len(stored) != 1 || stored[0].NarratedWhy != narratedByEvaluator {
+		t.Errorf("stored narrated_why %+v, want %q", stored, narratedByEvaluator)
+	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
@@ -729,31 +778,40 @@ func TestScanRedactionKeepsToolCallLines(t *testing.T) {
 	}
 }
 
-// A tool call the redaction drops while hiding something is never put
-// back: its call line may be what must not be shared. The moment is
-// narrated, told what to leave out, instead.
-func TestScanRedactionNeverRestoresAHiddenCallLine(t *testing.T) {
+// A tool call the redaction drops while hiding something gets its call
+// line back, and the share check reads it before the draft is staged:
+// a line that holds what must be hidden is flagged, and the moment is
+// redrafted without it.
+func TestScanRestoredHiddenCallLineIsCaughtByTheCheck(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedSourced(t, dbPath, "proj", []types.Source{types.SourceUser, types.SourceTool},
-		"Pull up the deal terms.", "[Bash] cat ~/deals/falcon-acquisition-terms.md\nPrice: $40M")
+		"Pull up the deal terms and summarize what changed since the last draft, especially the closing conditions and timeline.",
+		"[Bash] cat ~/deals/falcon-acquisition-terms.md\nPrice: $40M")
 	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals\nnever:\n  - title: falcon\n    criteria: nothing about the Falcon acquisition\n")
+	flagged := `{"rule": "wins", "leaks": ["falcon"], "confidence": 0.2, "reason": "the call line names the Falcon terms file"}`
 	l := newFormLLM(`[{"title": "Deal terms", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "redact"}]`, func(s string) string {
 		return strings.Replace(s, "[Bash] cat ~/deals/falcon-acquisition-terms.md\n[output omitted]", "[omitted]", 1)
-	})
+	}, flagged, flagged, cleanCheck)
 	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.called(); len(got) != 2 || got[1] != "narrate" {
-		t.Errorf("calls = %q, want the redaction refused and a narration", got)
+	checks := 0
+	for _, c := range l.called() {
+		if strings.HasPrefix(c, "check:") {
+			checks++
+			if checks == 1 && !strings.Contains(c, "falcon-acquisition-terms.md") {
+				t.Errorf("the first check didn't read the restored call line: %q", c)
+			}
+		}
 	}
 	ib, _ := Open(root)
 	pending, _ := ib.List(StatusStaged)
 	ib.Close()
 	if len(pending) != 1 || pending[0].Form != FormNarrate {
-		t.Fatalf("want a narrated item: %+v", pending)
+		t.Fatalf("want the flagged draft redrafted as a narration: %+v", pending)
 	}
 	for _, c := range shipped(t, dbPath, pending[0]) {
-		if strings.Contains(c, "falcon") {
+		if strings.Contains(strings.ToLower(c), "falcon") {
 			t.Errorf("shipped %q", c)
 		}
 	}
@@ -782,39 +840,41 @@ func TestGuardRecords(t *testing.T) {
 	call := types.Fact{Source: types.SourceTool, Content: "[Bash] make test\nok"}
 	agent := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("A long report sentence. ", 100)}
 	// A call another target's copy left out stays out.
-	got, err := guardRecords([]types.Fact{call}, []string{omittedMark}, []string{"[omitted]"}, true)
+	got, err := guardRecords([]types.Fact{call}, []string{omittedMark}, []string{"[omitted]"})
 	if err != nil || got[0] != "[omitted]" {
 		t.Errorf("another target's call = %q, %v; want it left out", got, err)
 	}
 	// A call the redaction dropped as noise keeps its call line.
-	got, err = guardRecords([]types.Fact{call}, []string{"[Bash] make test\n[output omitted]"}, []string{"[omitted]"}, false)
+	got, err = guardRecords([]types.Fact{call}, []string{"[Bash] make test\n[output omitted]"}, []string{"[omitted]"})
 	if err != nil || got[0] != "[Bash] make test\n[output omitted]" {
 		t.Errorf("dropped call = %q, %v; want its call line", got, err)
 	}
-	// One it dropped while hiding something may hold it: refused.
+	// One it dropped while hiding something is restored too: the share
+	// check reads every redacted span, so a line that holds what must be
+	// hidden is caught there (TestScanRestoredCallLineIsChecked).
 	falcon := types.Fact{Source: types.SourceTool, Content: "[Bash] cat ~/deals/falcon-acquisition-terms.md\nterms"}
-	if _, err := guardRecords([]types.Fact{falcon}, []string{"[Bash] cat ~/deals/falcon-acquisition-terms.md\n[output omitted]"}, []string{"[omitted]"}, true); !errors.Is(err, distill.ErrCannotRedact) {
-		t.Errorf("a call dropped while hiding: err = %v, want ErrCannotRedact", err)
+	if got, err := guardRecords([]types.Fact{falcon}, []string{"[Bash] cat ~/deals/falcon-acquisition-terms.md\n[output omitted]"}, []string{"[omitted]"}); err != nil || got[0] != "[Bash] cat ~/deals/falcon-acquisition-terms.md\n[output omitted]" {
+		t.Errorf("a call dropped while hiding = %q, %v; want its call line, restored", got, err)
 	}
 	// A restored call line may not put a trimmed span back over the cap.
 	near := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("y", maxRawChars)}
-	if _, err := guardRecords([]types.Fact{near, call}, []string{near.Content, "[Bash] make test\n" + strings.Repeat("z", 200)}, []string{near.Content, "[omitted]"}, false); !errors.Is(err, distill.ErrCannotRedact) {
+	if _, err := guardRecords([]types.Fact{near, call}, []string{near.Content, "[Bash] make test\n" + strings.Repeat("z", 200)}, []string{near.Content, "[omitted]"}); !errors.Is(err, distill.ErrCannotRedact) {
 		t.Errorf("a restored call over the cap: err = %v, want ErrCannotRedact", err)
 	}
 	// A long call line goes to the redaction clipped, as collapsing
 	// leaves it; it is still recognized.
 	long := types.Fact{Source: types.SourceTool, Content: "[mcp__x__run] " + strings.Repeat("arg ", 120) + "\n{}"}
 	clipped := sharing.CollapseTool(long.Content)
-	if got, err := guardRecords([]types.Fact{long}, []string{clipped}, []string{"[omitted]"}, false); err != nil || got[0] != clipped {
+	if got, err := guardRecords([]types.Fact{long}, []string{clipped}, []string{"[omitted]"}); err != nil || got[0] != clipped {
 		t.Errorf("dropped long call = %.60q, %v; want its clipped call line", got, err)
 	}
 	// Under the raw cap, a long report may be dropped (a rule can cover
 	// all of it); over it, dropping it whole is refused.
-	if _, err := guardRecords([]types.Fact{agent}, []string{agent.Content}, []string{"[omitted]"}, true); err != nil {
+	if _, err := guardRecords([]types.Fact{agent}, []string{agent.Content}, []string{"[omitted]"}); err != nil {
 		t.Errorf("under the cap: %v", err)
 	}
 	big := types.Fact{Source: types.SourceLLM, Content: strings.Repeat("x", maxRawChars+1)}
-	if _, err := guardRecords([]types.Fact{agent, big}, []string{agent.Content, big.Content}, []string{"[omitted]", big.Content}, false); !errors.Is(err, distill.ErrCannotRedact) {
+	if _, err := guardRecords([]types.Fact{agent, big}, []string{agent.Content, big.Content}, []string{"[omitted]", big.Content}); !errors.Is(err, distill.ErrCannotRedact) {
 		t.Errorf("over the cap, a dropped report: err = %v, want ErrCannotRedact", err)
 	}
 }
@@ -914,5 +974,164 @@ func TestScanFlaggedRawSpanIsRedacted(t *testing.T) {
 	got := res.AutoShared[0].FactIDs
 	if len(got) != 2 || got[1] != string(ids[1]) || standInsIn(t, dbPath)[got[0]] != "Closed the pilot with [client] today." {
 		t.Errorf("shared %v, want a stand-in for the first fact and the second as itself", got)
+	}
+}
+
+// A moment the evaluator chose to narrate keeps that reason when the
+// share check has it redrafted.
+func TestScanRedraftKeepsTheEvaluatorsReason(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    mode: share\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
+	flagged := `{"rule": "wins", "leaks": ["clients"], "confidence": 0.3, "reason": "names the client"}`
+	nom := `[{"title": "Pilot closed", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "narrate"}]`
+	l := newFormLLM(nom, hideAcme, flagged, cleanCheck)
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	shared, _ := ib.List(StatusAutoShared)
+	ib.Close()
+	if len(shared) != 1 || shared[0].NarratedWhy != narratedByEvaluator {
+		t.Fatalf("stored narrated_why %+v, want the evaluator's reason kept", shared)
+	}
+}
+
+// A nominated span ships its paths scrubbed: the home directory as ~,
+// through a stand-in, while the original keeps them.
+func TestScanSharesPathsScrubbed(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", "Fixed the importer in /Users/alice/src/app/importer.go.", "Raised the timeout to 20s.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n    mode: share\n    target: team-notes\n")
+	l := newCheckLLM(`[{"title": "Importer fixed", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "raw"}]`, []string{cleanCheck}, nil)
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil || len(res.AutoShared) != 1 {
+		t.Fatalf("want the span shared: %+v %v", res, err)
+	}
+	if p := (*l.checked)[0]; strings.Contains(p, "/Users/alice") || !strings.Contains(p, "~/src/app/importer.go") {
+		t.Errorf("the check should read the scrubbed span: %q", p)
+	}
+	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+	space, _ := memDB.Store.AllByProject("team-notes")
+	memDB.Close()
+	found := false
+	for _, f := range space {
+		if strings.Contains(f.Content, "/Users/alice") {
+			t.Errorf("a shared fact keeps the home path: %q", f.Content)
+		}
+		found = found || strings.Contains(f.Content, "~/src/app/importer.go")
+	}
+	if !found {
+		t.Errorf("no shared fact carries the scrubbed path: %+v", space)
+	}
+	if orig := getFact(t, dbPath, string(ids[0])); !strings.Contains(orig.Content, "/Users/alice") {
+		t.Errorf("the original was edited: %q", orig.Content)
+	}
+}
+
+// A fact whose redaction fails twice, and that the narration has
+// nothing to say for, ships as [omitted]; the rest stays redacted.
+func TestScanFailedFactWithNoNarrationShipsOmitted(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+	l := newFormLLM(redactNom, func(s string) string {
+		return strings.Replace(hideAcme(s), "today", "this morning", 1)
+	})
+	l.narrated = "TITLE: Nothing to share\n\n"
+	if _, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	pending, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(pending) != 1 || pending[0].Form != FormRedact || len(pending[0].ShipIDs) != 2 || pending[0].ShipIDs[1] != string(ids[1]) {
+		t.Fatalf("want [omitted] then the second fact as itself: %+v", pending)
+	}
+	if c := getFact(t, dbPath, pending[0].ShipIDs[0]).Content; c != "[omitted]" {
+		t.Errorf("the failed fact shipped as %q, want [omitted]", c)
+	}
+}
+
+// withoutChecks is calls without the share check's, for tests that count
+// the other calls a scan makes.
+func withoutChecks(calls []string) []string {
+	var out []string
+	for _, c := range calls {
+		if !strings.HasPrefix(c, "check:") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// A span of bare tool calls isn't nominated; one whose call carries a
+// commit message is, with the message kept.
+func TestScanSkipsBareToolCallSpans(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedSourced(t, dbPath, "proj", []types.Source{types.SourceTool, types.SourceTool, types.SourceTool},
+		"[Bash] cd ~/src/app && make test\nok  app  1.2s",
+		"[Edit] ~/src/app/importer.go\n@@ -1 +1 @@",
+		"[Bash] git commit -m \"$(cat <<'EOF'\nImporter: stream rows instead of batching\nEOF\n)\"\n[main abc123] Importer: stream rows")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: fixes\n")
+	nom := `[{"title": "Bare", "summary": "s", "rule": "wins", "fact_indices": [0, 1], "form": "raw"},
+	          {"title": "Committed", "summary": "s", "rule": "wins", "fact_indices": [1, 2], "form": "raw"}]`
+	res, err := Scan(root, dbPath, newFormLLM(nom, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != 1 || res.Nominations[0].Title != "Committed" {
+		t.Fatalf("want only the span with a commit message nominated: %+v", res.Nominations)
+	}
+	p, err := PreviewNomination(root, dbPath, res.Nominations[0].ID, "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := p.Facts[len(p.Facts)-1].Content; !strings.Contains(c, "Importer: stream rows instead of batching") || strings.Contains(c, "abc123") {
+		t.Errorf("the commit ships as %q, want its message kept and its output left out", c)
+	}
+}
+
+// A tool call the redaction dropped whole, while something was named to
+// hide, ships its call line, and the share check reads it.
+func TestScanRestoredCallLineIsChecked(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedSourced(t, dbPath, "proj", []types.Source{types.SourceUser, types.SourceTool},
+		clientSpan, "[Bash] grep -c rows import.log\n412")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    mode: share\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
+	l := newFormLLM(redactNom, func(s string) string {
+		return strings.Replace(hideAcme(s), "[Bash] grep -c rows import.log\n[output omitted]", "[omitted]", 1)
+	})
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil || len(res.AutoShared) != 1 {
+		t.Fatalf("want the redacted span shared: %+v %v", res, err)
+	}
+	checked := false
+	for _, c := range l.called() {
+		checked = checked || (strings.HasPrefix(c, "check:") && strings.Contains(c, "[Bash] grep -c rows import.log"))
+	}
+	if !checked {
+		t.Errorf("the share check didn't read the restored call line: %q", l.called())
+	}
+}
+
+// A call the redaction dropped comes back as its call line alone, not
+// with the text it carried: that text may be why it was dropped.
+func TestGuardRestoresTheCallLineOnly(t *testing.T) {
+	note := types.Fact{Source: types.SourceTool, Content: "[Write] ~/notes/acme-deal.md\nAcme signs at $40M."}
+	sent := sharing.CollapseTool(note.Content)
+	got, err := guardRecords([]types.Fact{note}, []string{sent}, []string{"[omitted]"})
+	if err != nil || got[0] != "[Write] ~/notes/acme-deal.md\n"+sharing.ToolOutputOmitted {
+		t.Errorf("restored %q, %v; want the call line and the mark only", got, err)
+	}
+}
+
+// The evaluator reads a tool call as far as it ships: a long commit
+// message it keeps is judged whole.
+func TestEvaluatorReadsAuthoredTextWhole(t *testing.T) {
+	msg := strings.Repeat("Explain the change in detail. ", 100) + "Lena is on a PIP."
+	commit := types.Fact{ID: "c", Source: types.SourceTool, Content: "[Bash] git commit -m \"$(cat <<'EOF'\n" + msg + "\nEOF\n)\"\n[main abc] done"}
+	if got := numberedFact(0, commit); !strings.Contains(got, "Lena is on a PIP.") {
+		t.Errorf("the evaluator stops short of the commit message's end")
 	}
 }

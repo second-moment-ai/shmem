@@ -91,6 +91,9 @@ type NomInfo struct {
 	// Narrated says why a narrated nomination is narrated rather than
 	// shared as its span or a redaction of it ("" when it isn't).
 	Narrated string `json:"narrated,omitempty"`
+	// reminted is set by a merge that minted the item again (not by one
+	// the item already covered), so the scan checks it again.
+	reminted bool
 }
 
 // AutoShare reports one nomination a share rule shared.
@@ -252,7 +255,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// nomination's rule says so; every mint, check, and share below
 		// goes through this pub.
 		pub := pub
-		pub.CollapseTools = cfg.CollapseTools(nom.Rule, nom.Project)
+		pub.CollapseTools, pub.ScrubPaths = cfg.CollapseTools(nom.Rule, nom.Project), true
 		if anyOverlap(nom.SourceIDs, discarded) {
 			continue // the user already said no to this span
 		}
@@ -300,6 +303,23 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			continue
 		}
 		if merged != nil {
+			// A merge mints the union again; a redacted one gets the same
+			// check a fresh one does, whatever the new nomination's mode.
+			for i := range pending {
+				if pending[i].ID != merged.ID {
+					continue
+				}
+				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && merged.reminted {
+					var held string
+					pending[i], held, _ = recheck(ib, pub, l, dbPath, cfg, pending[i], nom, checkTarget)
+					merged.Distilled, merged.Ships = pending[i].Narrated(), len(pending[i].Shipping())
+					if held != "" {
+						ib.SetNote(pending[i].ID, draftHeld(held))
+						res.Blocked = append(res.Blocked, pending[i].ID)
+					}
+				}
+				break
+			}
 			res.Updated = append(res.Updated, *merged)
 			continue
 		}
@@ -362,6 +382,13 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// Otherwise all of it is this target's: it ships as the
 		// evaluator said, as if it had no siblings.
 
+		// A span that would ship only bare tool calls (call lines, with
+		// no text anyone wrote and no output kept) says nothing a reader
+		// can use: it isn't nominated. A narration of it still can be.
+		if nom.Form != FormNarrate && !it.Minted() && bareCalls(pub, dbPath, nom.SourceIDs) {
+			continue
+		}
+
 		// A span too long to ship raw is trimmed instead.
 		if nom.Form == FormRaw && spanChars(pub, dbPath, nom.SourceIDs) > maxRawChars {
 			nom.Form = FormRedact
@@ -386,6 +413,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			// different.
 			it.Title = m.Title
 		}
+		it.NarratedWhy = narratedWhy(it, why)
 		added, aerr := ib.Add(it)
 		if aerr != nil || !added {
 			continue
@@ -393,32 +421,35 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		it.Status = StatusStaged
 		pending = append(pending, it)
 
-		if mode == ModeShare && target != "" {
-			// The share check: what ships is read against the target's
-			// never-rules first. A flagged draft gets one redraft; one
-			// still flagged is held for review with the reason.
-			checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
-			if checked.Narrated() && !it.Narrated() {
-				why = narratedByCheck
+		// runCheck is the share check against checkTarget's never-rules
+		// (see recheck); it points it, and its pending entry, at a redraft.
+		runCheck := func(checkTarget string) (held string) {
+			var redrafted bool
+			it, held, redrafted = recheck(ib, pub, l, dbPath, cfg, it, nom, checkTarget)
+			pending[len(pending)-1] = it
+			if redrafted {
+				why = narratedWhy(it, it.NarratedWhy)
 			}
-			if !slices.Equal(checked.Shipping(), it.Shipping()) {
-				// Point the item at the redraft before dropping the
-				// rejected draft; if that fails, drop the redraft and
-				// keep what the item points at.
-				if err := ib.UpdateSpanDistilled(checked); err == nil {
-					it = checked
-					pending[len(pending)-1] = it
-					if len(rejected) > 0 {
-						_, _ = pub.Delete(rejected)
-					}
-				} else {
-					if made := without(standIns(checked), it.Shipping()); len(made) > 0 {
-						_, _ = pub.Delete(made)
-					}
-					held = "auto-share held: " + err.Error()
+			return held
+		}
+
+		if mode != ModeShare || target == "" {
+			// A draft isn't checked: the person reviews it. A redacted one
+			// that ships the person's own request is, though. Nothing read
+			// that request against the never-rules but the evaluator, and
+			// a redaction that misses what it was told to hide (a name
+			// replaced in a sentence it was told to cut) would show it in
+			// the draft and ship it on approval.
+			if checkTarget, ok := draftNeedsCheck(cfg, it, target, facts); ok {
+				if held := runCheck(checkTarget); held != "" {
+					ib.SetNote(it.ID, draftHeld(held))
+					res.Blocked = append(res.Blocked, it.ID)
 				}
 			}
-			if held != "" {
+		}
+
+		if mode == ModeShare && target != "" {
+			if held := runCheck(target); held != "" {
 				ib.SetNote(it.ID, held)
 				res.Blocked = append(res.Blocked, it.ID)
 				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
@@ -444,6 +475,20 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 
 	advance()
 	return res, nil
+}
+
+// mergedWhy is why a merge narrates it over the union, when the
+// redaction didn't fail (that reason comes from mintShareable): the
+// reason it was already narrated for, else the new nomination's
+// evaluator choice, else fallback.
+func mergedWhy(it Item, nomForm, fallback string) string {
+	switch {
+	case it.Narrated() && it.NarratedWhy != "":
+		return it.NarratedWhy
+	case nomForm == FormNarrate:
+		return narratedByEvaluator
+	}
+	return fallback
 }
 
 // narratedWhy is why for a narrated item, "" for any other.
@@ -605,7 +650,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
 		// The merged span ships under the pending item's rule.
 		pub := pub
-		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
+		pub.CollapseTools, pub.ScrubPaths = cfg.CollapseTools(it.Rule, it.Project), true
 		chars := sync.OnceValue(func() int { return spanChars(pub, dbPath, merged) })
 		form := mergedForm(*it, nom.Form, chars)
 		newSibs := unionSiblings(it.Target, it.Siblings, sibs)
@@ -648,20 +693,27 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			}
 			var m minted
 			copied := false
+			fallback := narratedCopyTooThin
 			if form != FormNarrate && c.kept >= minCopyChars {
 				cc := c.unshared(shared)
-				if cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, cc); cerr == nil {
+				cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, cc)
+				if cerr == nil {
 					m, copied = cm, true
 					next.SourceIDs = cc.ids()
+				} else {
+					fallback = "this target's share of the moment couldn't be redacted: " + cerr.Error()
 				}
 			}
+			why := ""
 			if !copied {
 				var derr error
 				if m, derr = mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, FormNarrate); derr != nil {
 					return nil, derr
 				}
+				why = mergedWhy(*it, nom.Form, fallback)
 			}
 			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
+			next.NarratedWhy = why
 		case form == FormRaw:
 			next.SourceIDs = unshared(merged, shared)
 		default:
@@ -675,6 +727,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 				return nil, derr
 			}
 			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
+			next.NarratedWhy = cmp.Or(m.Why, mergedWhy(*it, nom.Form, ""))
+		}
+		if form == FormRaw && !split {
+			next.NarratedWhy = ""
 		}
 
 		if err := ib.UpdateSpanDistilled(next); err != nil {
@@ -686,7 +742,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			_, _ = pub.Delete(gone)
 		}
 		*it = next // keep the caller's snapshot current
-		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target}, nil
+		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target, reminted: true}, nil
 	}
 	return nil, nil
 }
@@ -776,20 +832,15 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 
 	why := ""
 	if form == FormRedact {
+		// Redacted from the text as collapsed, paths and all: the share
+		// filters read the stand-ins before the paths are scrubbed.
 		records := make([]string, len(facts))
 		for i, f := range facts {
-			records[i] = pub.ShipContent(f)
+			records[i] = pub.Unscrubbed().ShipContent(f)
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
-		redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars)
+		ship, rerr := redactSpan(pub, l, facts, records, records, nil, hide, hide, nom.Summary, ids)
 		if rerr == nil {
-			redacted, rerr = guardRecords(facts, records, redacted, len(hide) > 0)
-		}
-		if rerr == nil {
-			ship, merr := mintStandIns(pub, facts, records, redacted)
-			if merr != nil {
-				return minted{}, merr
-			}
 			return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
 		}
 		why = "the redaction failed: " + rerr.Error()
@@ -849,6 +900,89 @@ func narrationText(facts []types.Fact) string {
 	return strings.Join(lines, "\n")
 }
 
+// redactSpan redacts a span record by record and mints what it ships:
+// each fact the redaction left alone as itself, each one it changed as a
+// stand-in with the redacted text, and each one whose redaction failed
+// even on retry as narrated lines in its place (its speaker, its time),
+// leaving out narrateHide. A fact the narration has nothing to say for
+// ships as [omitted]. One fact going wrong no longer narrates the whole
+// moment; that happens only when RedactRecords fails outright (too
+// little of the span kept, the model declining, a garbled answer).
+//
+// sent is what each fact is given to the redaction as, orig what it
+// ships as when left alone (the same, except for a per-target copy,
+// whose records carry its omission marks); mark, if set, is applied to
+// each redacted record before it's compared or minted.
+func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig []string, mark func(string) string, hide, narrateHide []string, about string, span []string) ([]string, error) {
+	redacted, failed, err := distill.RedactRecords(l, sent, hide, maxRawChars)
+	if err != nil {
+		return nil, err
+	}
+	for i := range failed {
+		if failed[i] != nil {
+			redacted[i] = sent[i] // left as it was, for the guard
+		}
+	}
+	if redacted, err = guardRecords(facts, sent, redacted); err != nil {
+		return nil, err
+	}
+	var bad []types.Fact
+	at := map[int]int{} // bad's index → facts'
+	for i := range failed {
+		if failed[i] != nil {
+			at[len(bad)] = i
+			bad = append(bad, facts[i])
+		}
+	}
+	lines := map[int][]distill.Line{}
+	if len(bad) > 0 {
+		_, ls, derr := distill.DistillLines(l, bad, about, narrateHide)
+		if derr != nil && !errors.Is(derr, distill.ErrNoSteps) {
+			return nil, fmt.Errorf("narrating the facts the redaction couldn't keep: %w", derr)
+		}
+		// Nothing to say for them (all of it to be left out): each ships
+		// as [omitted], below.
+		for _, ln := range ls {
+			i := at[ln.Record]
+			ln.Record = 0
+			lines[i] = append(lines[i], ln)
+		}
+	}
+	var ship, made []string
+	undo := func(err error) ([]string, error) {
+		if len(made) > 0 {
+			_, _ = pub.Delete(made)
+		}
+		return nil, err
+	}
+	for i, f := range facts {
+		text := redacted[i]
+		if mark != nil {
+			text = mark(text)
+		}
+		switch {
+		case failed[i] != nil && len(lines[i]) > 0:
+			ids, err := mintNarration(pub, []types.Fact{f}, "", lines[i], span)
+			if err != nil {
+				return undo(err)
+			}
+			ship, made = append(ship, ids...), append(made, ids...)
+			continue
+		case failed[i] != nil:
+			text = distill.Omitted
+		case strings.Join(strings.Fields(orig[i]), " ") == strings.Join(strings.Fields(text), " "):
+			ship = append(ship, string(f.ID))
+			continue
+		}
+		id, err := pub.MintStandIn(f, text)
+		if err != nil {
+			return undo(err)
+		}
+		ship, made = append(ship, string(id)), append(made, string(id))
+	}
+	return ship, nil
+}
+
 // mintStandIns is what a redacted span ships: each fact whose record
 // the redaction left as it was, as itself; each one it changed, as a
 // new stand-in holding the redacted text. On a failure the stand-ins
@@ -881,18 +1015,18 @@ const minKeptRecord = 1000
 
 // guardRecords holds a redaction to what it may drop. sent is what each
 // record was before it (just omittedMark for a record a per-target copy
-// already left out), redacted what came back, and hiding whether the
-// redaction was told anything must not be shared. A tool call that came
-// back as just [omitted] loses what shows what the agent did: when
-// nothing was named to hide, it was dropped as noise, and it keeps its
-// call line, with its output left out, as long as the span still fits
-// the raw cap. When something was, the call line itself may hold it,
-// and nothing checks a restored line again, so the redaction is
-// refused (the caller narrates, leaving it out). When the span was over
+// already left out), and redacted what came back. A tool call that came
+// back as just [omitted] loses what shows what the agent did, so it
+// keeps its call line, with its output left out, as long as the span
+// still fits the raw cap. When something was named to hide, the call
+// line itself may hold it: the share check reads every redacted span
+// before it ships (an auto-share always; a draft too, see
+// draftNeedsCheck), so a line that does is caught there, and the
+// moment is redrafted or held. When the span was over
 // the raw cap, a long message or report that came back as just
 // [omitted] was dropped to fit rather than shortened, and the redaction
-// is refused too.
-func guardRecords(facts []types.Fact, sent, redacted []string, hiding bool) ([]string, error) {
+// is refused.
+func guardRecords(facts []types.Fact, sent, redacted []string) ([]string, error) {
 	total := 0
 	for _, s := range sent {
 		total += len(s)
@@ -906,10 +1040,9 @@ func guardRecords(facts []types.Fact, sent, redacted []string, hiding bool) ([]s
 		}
 		switch {
 		case sharing.IsToolCall(f) && sentCall(f, sent[i]):
-			if hiding {
-				return nil, fmt.Errorf("%w: a tool call was left out whole, and its call line may hold what must not be shared", distill.ErrCannotRedact)
-			}
-			out[i] = sharing.CollapseTool(sent[i])
+			// The call line only: text the call carried (a commit
+			// message, a written document) may be why it was dropped.
+			out[i] = callLine(sent[i])
 			restored = true
 		case trimmed && types.Speaker(f) != types.SourceTool && len(sent[i]) > minKeptRecord:
 			return nil, fmt.Errorf("%w: a %d-character record was dropped to fit the raw cap", distill.ErrCannotRedact, len(sent[i]))
@@ -925,6 +1058,17 @@ func guardRecords(facts []types.Fact, sent, redacted []string, hiding bool) ([]s
 		}
 	}
 	return out, nil
+}
+
+// callLine is a tool call as collapsed, cut to its call line and the
+// mark that something followed it.
+func callLine(s string) string {
+	c := sharing.CollapseTool(s)
+	line, rest, _ := strings.Cut(c, "\n")
+	if strings.TrimSpace(rest) == "" {
+		return line
+	}
+	return line + "\n" + sharing.ToolOutputOmitted
 }
 
 // sentCall reports whether sent, the record a redaction was given for
@@ -958,16 +1102,39 @@ func evaluatorNever(cfg RulesConfig, rules []Rule) []Rule {
 	out := append([]Rule{}, cfg.Never...)
 	seen := map[string]bool{}
 	for _, r := range rules {
-		if r.Target == "" || seen[r.Target] {
+		// A rule with no target mints for the default target (see
+		// mintTarget), so its moments are judged against that target's
+		// never-rules too.
+		target := r.Target
+		if target == "" {
+			target = cfg.DefaultTarget()
+		}
+		if seen[target] {
 			continue
 		}
-		seen[r.Target] = true
-		for _, n := range expandedNever(cfg, r.Target)[len(cfg.Never):] {
-			n.Target = r.Target
+		seen[target] = true
+		for _, n := range expandedNever(cfg, target)[len(cfg.Never):] {
+			n.Target = target
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// bareCalls reports whether every fact in the span is a tool call that
+// would ship as its call line alone (see sharing.Bare). A span that
+// can't be loaded isn't.
+func bareCalls(pub sharing.Publisher, dbPath string, ids []string) bool {
+	facts, err := loadFacts(dbPath, ids)
+	if err != nil || len(facts) == 0 {
+		return false
+	}
+	for _, f := range facts {
+		if !sharing.IsToolCall(f) || !sharing.Bare(pub.ShipContent(f)) {
+			return false
+		}
+	}
+	return true
 }
 
 // spanChars is the length of a span's text as it would ship raw, with
@@ -1119,4 +1286,55 @@ func unionIDs(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+// recheck runs the share check on it against target's never-rules and
+// points it at the redraft when the check made one (redrafted: as a
+// narration where it wasn't). held is why a draft still flagged is held,
+// "" when it passed.
+func recheck(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, it Item, nom Nomination, target string) (out Item, held string, redrafted bool) {
+	checked, rejected, held := checkAutoShare(pub, l, dbPath, cfg, it, nom, target)
+	redrafted = checked.Narrated() && !it.Narrated()
+	if slices.Equal(checked.Shipping(), it.Shipping()) {
+		return it, held, false
+	}
+	// Point the item at the redraft before dropping the rejected draft;
+	// if that fails, drop the redraft and keep what the item points at.
+	if err := ib.UpdateSpanDistilled(checked); err != nil {
+		if made := without(standIns(checked), it.Shipping()); len(made) > 0 {
+			_, _ = pub.Delete(made)
+		}
+		return it, "auto-share held: " + err.Error(), false
+	}
+	if len(rejected) > 0 {
+		_, _ = pub.Delete(rejected)
+	}
+	return checked, held, redrafted
+}
+
+// draftNeedsCheck reports whether a draft gets the share check, and the
+// target to check it for. A raw or narrated draft isn't checked: the
+// person reviews it. A redacted one is, though: a redaction that misses
+// what it was told to hide (a name replaced in a sentence it was told to
+// cut), or a tool call's line restored after the redaction dropped it
+// (see guardRecords), would show in the draft and ship on approval. It
+// is checked for the target it was minted for (the default target when
+// it has none), and only when that target has never-rules or the item
+// names something to hide.
+func draftNeedsCheck(cfg RulesConfig, it Item, target string, facts []types.Fact) (string, bool) {
+	if len(it.ShipIDs) == 0 || it.Narrated() {
+		return "", false
+	}
+	if target == "" {
+		target = cfg.DefaultTarget()
+	}
+	if len(expandedNever(cfg, target)) == 0 && len(it.Hide) == 0 {
+		return "", false
+	}
+	return target, true
+}
+
+// draftHeld words a held share check's note for a draft.
+func draftHeld(held string) string {
+	return strings.Replace(held, "auto-share held", "draft held", 1)
 }

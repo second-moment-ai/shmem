@@ -27,7 +27,6 @@ import (
 	"time"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -985,14 +984,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 	t.Logf("Running %s in BATCH mode (Anthropic Batch API)", model.Name)
 
-	// Create Anthropic client
-	opts := []option.RequestOption{option.WithMaxRetries(3)}
-	if apiKey != "" {
-		opts = append(opts, option.WithAPIKey(apiKey))
-	} else if key := os.Getenv("SHMEM_ANTHROPIC_KEY"); key != "" {
-		opts = append(opts, option.WithAPIKey(key))
-	}
-	client := anthropic.NewClient(opts...)
+	client := anthropic.NewClient(llm.AnthropicClientOptions(apiKey)...)
 
 	batchStatePath := outputPath + ".batch"
 	state := loadBatchState(batchStatePath)

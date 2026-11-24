@@ -264,7 +264,7 @@ func TestRequestAllowed(t *testing.T) {
 	}
 
 	long := ask
-	long.Content = strings.Repeat("a stack trace line\n", 200) + "Also, Priya is on a PIP."
+	long.Content = strings.Repeat("a stack trace line\n", 500) + "Also, Priya is on a PIP."
 	l0 := newCheckLLM("[]", []string{cleanAsk}, nil)
 	if requestAllowed(l0, cfg)(long, n("drafted")) || len(*l0.checked) != 0 {
 		t.Error("a request longer than the check reads must be left out, unchecked")
@@ -362,5 +362,45 @@ func TestScanTwoMomentsOneRequest(t *testing.T) {
 	ib.Close()
 	if len(pending) != 1 || !slices.Equal(pending[0].SourceIDs, []string{ids[3]}) {
 		t.Fatalf("want the new moment nominated without the discarded request, got %+v", pending)
+	}
+}
+
+// A rule with no target mints for the default target, so the evaluator
+// and the request check read that target's never-rules too, including
+// one set only on the default target's project.
+const defaultTargetNeverRules = `rules:
+  - title: gotchas
+    criteria: fixes
+projects:
+  - project: team-memories
+    never:
+      - title: hr
+        criteria: anyone's HR matters
+`
+
+func TestEvaluatorNeverIncludesDefaultTarget(t *testing.T) {
+	cfg, err := ParseRules([]byte(defaultTargetNeverRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := cfg.aimedRulesFor("p")
+	got := evaluatorNever(cfg, rules)
+	if !slices.ContainsFunc(got, func(r Rule) bool { return r.Title == "hr" && r.Target == "team-memories" }) {
+		t.Errorf("evaluator never-rules = %+v, want the default target's hr rule", got)
+	}
+}
+
+func TestRequestAllowedReadsDefaultTargetNever(t *testing.T) {
+	cfg, err := ParseRules([]byte(defaultTargetNeverRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := types.Fact{ID: "ask", Source: types.SourceUser, Project: "p", Content: "Kwame is on a PIP; fix the requeue test"}
+	l := newCheckLLM("[]", []string{flaggedAsk}, nil)
+	if requestAllowed(l, cfg)(ask, Nomination{Rule: "gotchas", Project: "p"}) {
+		t.Error("a request breaking the default target's never-rule was allowed")
+	}
+	if len(*l.checked) != 1 || !strings.Contains((*l.checked)[0], "anyone's HR matters") {
+		t.Errorf("the check didn't read the default target's never-rules: %d calls", len(*l.checked))
 	}
 }

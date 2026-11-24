@@ -133,13 +133,7 @@ func (s *scopingFlags) inProjectProper(f types.Fact, project string) bool {
 	if s.spaceSet[f.ID] && project == s.defaultProject() && f.Metadata["kind"] != "share-event" {
 		return true
 	}
-	if project == "default" {
-		return f.Project == "" || f.Project == "default"
-	}
-	if s.memberSet != nil {
-		return s.memberSet[f.ID]
-	}
-	return f.Project == project
+	return store.InProject(f, project, s.memberSet)
 }
 
 // shouldBroaden reports whether an auto-scoped read whose kept facts

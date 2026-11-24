@@ -353,7 +353,7 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 				deleted++
 			}
 		}
-		retracted, perr := publishRetractions(memDB, scope, plan, done)
+		retracted, _, perr := publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
 		}

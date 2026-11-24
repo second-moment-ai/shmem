@@ -13,10 +13,13 @@
 //	  data JSON: { "role": "user"|"assistant", "path": {"cwd": "..."}, ... }
 //
 //	part(id, message_id, session_id, time_created, data)
-//	  data JSON: { "type": "text"|"reasoning"|"tool"|"step-start"|"step-finish", "text": "..." }
-//	  Only type="text" parts are imported as fact content.
+//	  data JSON: { "type": "text"|"reasoning"|"tool"|"step-start"|"step-finish", "text": "...", "synthetic": bool }
+//	  Only type="text" parts are imported as fact content, and not synthetic
+//	  ones: text OpenCode added to a message, such as an attached file.
 //
-// OpenCode 2.x tables (the 1.x ones are absent from a database 2.x created):
+// OpenCode 2.x tables (the 1.x ones are absent from a database 2.x created).
+// A file attached with `opencode run -f` is inlined into a user turn's text
+// as a <file name="…">…</file> block, which is stripped:
 //
 //	session_v2(id, title, directory, time_created, ...)
 //
@@ -24,6 +27,10 @@
 //	  type "user":      data JSON { "text": "..." }
 //	  type "assistant": data JSON { "content": [{ "type": "text", "text": "..." }, ...] }
 //	  Other types (e.g. "idle") carry no conversation text.
+//
+// A session with a parent_id is a subagent's: its user turns are the
+// parent agent's brief, not the person's words, and are saved as llm with
+// origin=agent, as capture saves other agents' messages.
 //
 // A database may hold either layout, or both; both are read, and a session
 // in both is read once, from session_v2.
@@ -41,6 +48,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -59,8 +67,9 @@ type openCodeMessageData struct {
 
 // openCodePartData is the JSON stored in part.data.
 type openCodePartData struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	Synthetic bool   `json:"synthetic"`
 }
 
 // openCodeV2MessageData is the JSON stored in session_message.data (2.x).
@@ -76,6 +85,7 @@ type openCodeSession struct {
 	Title       string
 	Directory   string // absolute cwd when the session was started
 	TimeCreated int64  // unix ms
+	ParentID    string // set on a subagent's session
 	V1          bool   // in session; implied when V2 is false
 	V2          bool   // in session_v2
 }
@@ -281,14 +291,20 @@ func discoverOpenCodeSessions(dbPath string, since time.Time) ([]openCodeSession
 	var out []openCodeSession
 	seen := make(map[string]int) // ID → index in out
 	read := func(table string, isV2 bool) error {
-		rows, err := conn.Query("SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_created,0) FROM " + table + " ORDER BY time_created ASC")
+		parent := "''"
+		if has, err := openCodeHasColumn(conn, table, "parent_id"); err != nil {
+			return err
+		} else if has {
+			parent = "COALESCE(parent_id,'')"
+		}
+		rows, err := conn.Query("SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_created,0), " + parent + " FROM " + table + " ORDER BY time_created ASC")
 		if err != nil {
 			return fmt.Errorf("query %s: %w", table, err)
 		}
 		defer rows.Close()
 		for rows.Next() {
 			s := openCodeSession{V1: !isV2, V2: isV2}
-			if err := rows.Scan(&s.ID, &s.Title, &s.Directory, &s.TimeCreated); err != nil {
+			if err := rows.Scan(&s.ID, &s.Title, &s.Directory, &s.TimeCreated, &s.ParentID); err != nil {
 				continue
 			}
 			if i, ok := seen[s.ID]; ok {
@@ -375,6 +391,9 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 		case "user":
 			src = types.SourceUser
 			minLen = 10
+			if sess.ParentID != "" {
+				src = types.SourceLLM // the parent agent's brief to a subagent
+			}
 		case "assistant":
 			src = types.SourceLLM
 			minLen = 20
@@ -393,6 +412,10 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 			content = filtered
 		}
 
+		meta := copyMeta(baseMeta)
+		if a.role == "user" && sess.ParentID != "" {
+			meta["origin"] = "agent"
+		}
 		facts = append(facts, types.Fact{
 			ID:          types.NewFactID(),
 			Content:     content,
@@ -400,10 +423,34 @@ func parseOpenCodeSession(dbPath string, sess openCodeSession, since time.Time, 
 			Timestamp:   ts,
 			CallerUser:  callerUser,
 			CallerAgent: "opencode",
-			Metadata:    copyMeta(baseMeta),
+			Metadata:    meta,
 		})
 	}
 	return facts, nil
+}
+
+// openCodeAttachedFile matches a file OpenCode 2.x inlined into a user
+// turn's text (`opencode run -f`): its contents, not what the person typed.
+// The capture plugin strips the same blocks (packages/shmem-opencode).
+// The blocks follow the typed text, so the match runs to the end: a file
+// whose body holds "</file>" is still stripped whole.
+var openCodeAttachedFile = regexp.MustCompile(`(?s)\s*<file name="[^"]*">.*</file>\s*$`)
+
+// openCodeHasColumn reports whether table has column. Older OpenCode
+// databases, and test fixtures, may lack parent_id.
+func openCodeHasColumn(conn *sql.DB, table, column string) (bool, error) {
+	rows, err := conn.Query("SELECT name FROM pragma_table_info(?)", table)
+	if err != nil {
+		return false, fmt.Errorf("read %s columns: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil && name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // openCodeMessage is one message's role, creation time and text, in
@@ -457,7 +504,7 @@ ORDER BY m.time_created ASC, p.time_created ASC`
 		if err := json.Unmarshal(partDataRaw, &part); err != nil {
 			continue
 		}
-		if t := strings.TrimSpace(part.Text); t != "" {
+		if t := strings.TrimSpace(part.Text); t != "" && !part.Synthetic {
 			m.texts = append(m.texts, t)
 		}
 	}
@@ -492,11 +539,11 @@ ORDER BY seq ASC`, sessionID)
 			continue
 		}
 		m := &openCodeMessage{role: typ, timeCreated: timeCreatedMs}
-		if t := strings.TrimSpace(data.Text); t != "" {
+		if t := strings.TrimSpace(openCodeAttachedFile.ReplaceAllString(data.Text, "")); t != "" {
 			m.texts = append(m.texts, t)
 		}
 		for _, c := range data.Content {
-			if t := strings.TrimSpace(c.Text); c.Type == "text" && t != "" {
+			if t := strings.TrimSpace(c.Text); c.Type == "text" && t != "" && !c.Synthetic {
 				m.texts = append(m.texts, t)
 			}
 		}

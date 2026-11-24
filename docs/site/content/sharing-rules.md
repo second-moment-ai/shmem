@@ -34,7 +34,11 @@ that works:
 
 1. **Raw**: the span of existing facts, shared as-is, except that
    each tool call ships as its call line, its output left out (unless
-   the rule sets `tool-output: keep`). This is the default whenever
+   the rule sets `tool-output: keep`). Text the agent wrote through a
+   call stays: a commit message, a PR or issue body or comment passed
+   in a heredoc, and a Markdown or text file written with Write. A span
+   that would ship only bare call lines isn't nominated. This is the
+   default whenever
    nothing in the span breaks a `never` rule and the span is under
    8,000 characters.
 2. **Redacted**: when some parts can't go but the rest can, the span
@@ -48,11 +52,15 @@ that works:
    as a new fact with its redacted text, in its place and under its
    speaker, and a fact with nothing shareable left ships as `[omitted]`.
    A span over the raw limit is trimmed the same way, leaving its noise
-   out until it fits. Your original facts are never edited. shmem accepts the model's
-   redaction only if, whitespace aside, it is the original text with
-   short parts swapped for placeholders and whole sentences or lines
-   left out, keeping at least 30% of the text (or 2,000 characters);
-   otherwise it falls back to a narrated record.
+   out until it fits. Your original facts are never edited. shmem checks
+   each fact's redaction on its own: whitespace aside, it must be the
+   original text with short parts swapped for placeholders and whole
+   sentences or lines left out. A fact that fails is asked for once
+   more, told what was wrong; if it fails again, that fact alone is
+   narrated, in its place and under its speaker, and the rest of the
+   span ships as redacted. Only when the span as a whole keeps less
+   than 30% of its text (and under 2,000 characters) is the whole moment
+   narrated instead.
 3. **Narrated**: when too little would be left, a record of what
    happened in reported speech, one line per step, labeled `User` or
    `Agent` (`User asked…`, `Agent ran…`, `User decided…`), with the
@@ -81,6 +89,10 @@ gets the moment as it would alone. A nomination remembers the other
 targets' rules, so when a later moment merges into it, the merged span
 is labeled again and the target still gets only its own parts.
 
+In every form, paths leave your machine's details behind: a home
+directory ships as `~`, and an agent's scratch or temp directory as
+`<tmp>`. A fact you share by id ships as written.
+
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
@@ -107,9 +119,19 @@ evaluator includes your message in the span and judges it against
 first step, the nearest earlier message from you in the same session
 is added, unless another nomination or share already holds it. That
 message is first checked on its own against `never`, and left out if
-it breaks one, can't be checked, or is too long for the check to read
-whole. One request starts at most one moment, so two pieces of work
-you asked for in one message stay separate nominations.
+it breaks one, can't be checked, or is longer than a raw share holds
+(8,000 characters). One request starts at most one moment, so two
+pieces of work you asked for in one message stay separate nominations.
+
+The scan and the share check read everything you and your agents wrote
+in a span, up to that 8,000-character limit, so nothing that ships goes
+unread. Tool output, which ships as its call line unless a rule keeps
+it, is read only in part. A raw or narrated draft isn't checked, since
+you review it. A redacted draft goes through the share check first: the
+redaction may have missed something it was told to hide, or put back a
+tool call's line it had dropped (a call line is kept so a reader can
+follow what was done). If the check flags it, the draft gets one
+redraft, and if that is flagged too it is held with a note saying why.
 
 Deduplication is built in: a span you discarded never re-nominates;
 overlapping nominations for the same target merge, and a merged
