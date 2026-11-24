@@ -455,10 +455,13 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		memories bool
 	}
 	var batches []job
-	for _, part := range [][2]int{{0, memories}, {memories, total}} {
+	// The first part is the memories, the second the share events; a
+	// batch counts as memories by its part, not its offset (with no
+	// memories, the share events start at 0 too).
+	for p, part := range [][2]int{{0, memories}, {memories, total}} {
 		for i := part[0]; i < part[1]; i += batchSize {
 			end := min(i+batchSize, part[1])
-			batches = append(batches, job{idx: len(batches), batch: facts[i:end], memories: part[0] == 0})
+			batches = append(batches, job{idx: len(batches), batch: facts[i:end], memories: p == 0})
 		}
 	}
 

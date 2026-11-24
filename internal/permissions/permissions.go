@@ -318,20 +318,22 @@ func ShareProject(shmemRoot, projectPath, callerUser, projectOwner, groupName, p
 }
 
 // UnshareProject removes group access from a project. Only the owner
-// can unshare. groupName selects one grant; "" removes every grant.
+// can unshare. groupName selects one grant, named as ShareProject takes
+// it (a bare name is the caller's own group); "" removes every grant.
 func UnshareProject(projectPath, callerUser, projectOwner, groupName string) error {
 	if callerUser != projectOwner {
 		return fmt.Errorf("%w: only the project owner can unshare", ErrPermissionDenied)
 	}
 
 	return withProjectPermsLock(projectPath, func() error {
-		return unshareLocked(projectPath, groupName)
+		return unshareLocked(projectPath, groupName, OwnGroup(callerUser, groupName))
 	})
 }
 
 // unshareLocked performs the read-modify-save; callers hold the
 // per-project perms lock.
-func unshareLocked(projectPath, groupName string) error {
+// full is groupName resolved (OwnGroup); a grant under either matches.
+func unshareLocked(projectPath, groupName, full string) error {
 	pp, err := LoadProjectPermissions(projectPath)
 	if err != nil {
 		return err
@@ -346,14 +348,14 @@ func unshareLocked(projectPath, groupName string) error {
 		kept := pp.Grants[:0]
 		found := false
 		for _, g := range pp.Grants {
-			if g.Group == groupName {
+			if g.Group == groupName || g.Group == full {
 				found = true
 				continue
 			}
 			kept = append(kept, g)
 		}
 		if !found {
-			return fmt.Errorf("group %q has no grant on this project", groupName)
+			return fmt.Errorf("group %q has no grant on this project", full)
 		}
 		pp.Grants = kept
 	}

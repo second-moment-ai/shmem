@@ -768,3 +768,25 @@ func TestShareProjectBareGroupName(t *testing.T) {
 		t.Errorf("share with a missing bare group: %v", err)
 	}
 }
+
+// project unshare takes the same bare group name project share does.
+func TestUnshareProjectBareGroupName(t *testing.T) {
+	root := tmpRoot(t)
+	projectPath := mkProject(t, root, "my-app")
+	if err := CreateGroup(root, "alice", "rteam"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ShareProject(root, projectPath, "alice", "alice", "rteam", PermRead); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnshareProject(projectPath, "alice", "alice", "rteam"); err != nil {
+		t.Fatalf("unshare by bare name: %v", err)
+	}
+	pp, _ := LoadProjectPermissions(projectPath)
+	if pp != nil && len(pp.Grants) != 0 {
+		t.Errorf("grant left after unshare: %+v", pp.Grants)
+	}
+	if err := UnshareProject(projectPath, "alice", "alice", "rteam"); err == nil || !strings.Contains(err.Error(), `"alice/rteam"`) {
+		t.Errorf("a second unshare should name the resolved group: %v", err)
+	}
+}

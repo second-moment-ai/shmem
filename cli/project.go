@@ -472,12 +472,10 @@ func newProjectShareCmd() *cobra.Command {
 				}
 				printIfNonEmpty(out)
 				// A bare group name is the account's own group, as the
-				// server resolved it.
-				owner := cachedAccountIdentity()
-				if owner == "" {
-					owner = getCallerUser()
-				}
-				projects.MirrorGrant(args[0], permissions.OwnGroup(owner, group), perm, getCallerUser())
+				// server resolved it. With the account unknown the mirror
+				// keeps the name as given: the device stamp is never the
+				// account, so it can't name the group's owner.
+				projects.MirrorGrant(args[0], permissions.OwnGroup(cachedAccountIdentity(), group), perm, getCallerUser())
 				return nil
 			}
 
@@ -530,7 +528,12 @@ func newProjectUnshareCmd() *cobra.Command {
 				// Keep the local grant mirror in sync — status and the
 				// scoping filters read it (project share's hosted path
 				// writes it, so unshare must clear it). Honors --group.
+				// A bare name may be mirrored resolved or as given (see
+				// project share).
 				projects.RemoveGrantMirror(args[0], group)
+				if full := permissions.OwnGroup(cachedAccountIdentity(), group); full != group {
+					projects.RemoveGrantMirror(args[0], full)
+				}
 				return nil
 			}
 
@@ -549,14 +552,14 @@ func newProjectUnshareCmd() *cobra.Command {
 				return err
 			}
 			if group != "" {
-				fmt.Printf("Removed %s's access to %s\n", group, projectName)
+				fmt.Printf("Removed %s's access to %s\n", permissions.OwnGroup(user, group), projectName)
 			} else {
 				fmt.Printf("Removed sharing from %s\n", projectName)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&group, "group", "", "Remove only this group's grant (default: all groups)")
+	cmd.Flags().StringVar(&group, "group", "", "Remove only this group's grant, as owner/name or the bare name of a group you own (default: all groups)")
 	return cmd
 }
 
