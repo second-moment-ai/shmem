@@ -175,6 +175,12 @@ func FormatFactsWithin(facts []types.Fact, limit func(types.Fact) int) string {
 	return formatFacts(facts, false, limit)
 }
 
+// FormatFactsNumberedWithin is FormatFactsWithin with each fact led by
+// its index ([n]), so a reader can point at one.
+func FormatFactsNumberedWithin(facts []types.Fact, limit func(types.Fact) int) string {
+	return formatFacts(facts, true, limit)
+}
+
 // formatFacts is FormatFactsForDistill, each line led by the fact's
 // index ([n]) when numbered, and each fact clipped at limit(f) (nil:
 // maxFactChars).

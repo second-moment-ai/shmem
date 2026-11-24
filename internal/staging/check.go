@@ -30,7 +30,11 @@ type Signals struct {
 	// "none" when it thinks they shouldn't be shared at all.
 	Rule string `json:"rule,omitempty"`
 	// Leaks lists never-rules the DRAFT text breaks.
-	Leaks      []string `json:"leaks,omitempty"`
+	Leaks []string `json:"leaks,omitempty"`
+	// Records are the [n] numbers of the draft's records (a raw or
+	// redacted span's facts, a narration's lines) that break them, when
+	// the check could point to them.
+	Records    []int   `json:"records,omitempty"`
 	Confidence float64  `json:"confidence"`
 	Reason     string   `json:"reason,omitempty"`
 	// Judged is false when the check failed or its answer didn't parse.
@@ -50,19 +54,25 @@ NEVER (the draft text must not contain any of this):
 Judge independently; do not assume the draft's routing is right.
 1. "rule": the title of the rule the %s best belong under, or "none" if they should not be shared at all.
 2. "leaks": the titles of NEVER items the DRAFT text breaks (empty if none).%s
-3. "confidence": 0.0-1.0, how sure you are that this draft can be shared to %q as written.
-4. "reason": one sentence on the riskiest thing about this draft.
+3. "records": the [n] numbers of the DRAFT records that break them (empty if none, or if you can't point to which).
+4. "confidence": 0.0-1.0, how sure you are that this draft can be shared to %q as written.
+5. "reason": one sentence on the riskiest thing about this draft.
 
 Respond with ONLY a JSON object, no prose or code fences:
-{"rule": "...", "leaks": [], "confidence": 0.9, "reason": "..."}`
+{"rule": "...", "leaks": [], "records": [], "confidence": 0.9, "reason": "..."}`
 
 // checkPrompt marks a share-check call (tests route on it).
 const checkPrompt = "You audit a draft memory before it is shared."
 
-// CheckDraft asks the model whether title/body, written from facts,
-// may go to target. A failed or unparseable check comes back unjudged.
-func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule string, to Audience, rules, never []Rule) Signals {
-	material := "RAW FACTS:\n" + distill.FormatFactsForDistill(facts) + "DRAFT:\n# " + title + "\n\n" + body + "\n"
+// CheckDraft asks the model whether a draft (its title, and its body's
+// records: a narration's lines), written from facts, may go to target.
+// A failed or unparseable check comes back unjudged.
+func CheckDraft(l llm.LLM, facts []types.Fact, title string, body []string, rule string, to Audience, rules, never []Rule) Signals {
+	var nb strings.Builder
+	for i, ln := range body {
+		fmt.Fprintf(&nb, "[%d] %s\n", i, ln)
+	}
+	material := "RAW FACTS:\n" + distill.FormatFactsForDistill(facts) + "DRAFT:\n# " + title + "\n\n" + nb.String()
 	return check(l, "The draft was written from the raw facts below and", material, "RAW FACTS",
 		" Judge the draft, not the raw facts.", rule, to, rules, never)
 }
@@ -72,7 +82,7 @@ func CheckDraft(l llm.LLM, facts []types.Fact, title, body, rule string, to Audi
 // The draft is read whole: a fact is clipped only past what a raw share
 // can hold (maxRawChars), so the check reads everything that ships.
 func CheckRaw(l llm.LLM, facts []types.Fact, rule string, to Audience, rules, never []Rule) Signals {
-	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsWithin(facts, func(types.Fact) int { return maxRawChars })
+	material := "DRAFT (these raw facts, shared verbatim):\n" + distill.FormatFactsNumberedWithin(facts, func(types.Fact) int { return maxRawChars })
 	return check(l, "The draft below IS the raw facts, shared verbatim, and is", material, "DRAFT", "", rule, to, rules, never)
 }
 
@@ -141,6 +151,7 @@ func parseCheck(out string) (Signals, error) {
 	var raw struct {
 		Rule       string   `json:"rule"`
 		Leaks      []string `json:"leaks"`
+		Records    []int    `json:"records"`
 		Confidence float64  `json:"confidence"`
 		Reason     string   `json:"reason"`
 	}
@@ -148,7 +159,10 @@ func parseCheck(out string) (Signals, error) {
 		return Signals{}, fmt.Errorf("malformed JSON (%w)", err)
 	}
 	raw.Confidence = min(max(raw.Confidence, 0), 1)
-	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, nil
+	if len(raw.Leaks) == 0 {
+		raw.Records = nil // nothing broken, nothing to point at
+	}
+	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Records: raw.Records, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, nil
 }
 
 // expandedNever is target's never-rules with each "<rule>-only" rule
@@ -224,6 +238,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	// facts, and must say something. A redacted span is the author's own
 	// text with placeholders, read as shipped like a raw one.
 	title, body, written := it.Title, "", it.Narrated()
+	var lines []types.Fact // a narration's lines, in order, as the check numbers them
 	var sig Signals
 	switch {
 	case written:
@@ -237,11 +252,12 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 		}
 		if it.DistilledID != "" {
 			title, body = splitMinted(drafted[0].Content, it.Title)
-		} else {
-			sort.SliceStable(drafted, func(i, j int) bool { return drafted[i].Timestamp.Before(drafted[j].Timestamp) })
-			body = narrationText(drafted)
+			sig = CheckDraft(l, facts, title, []string{body}, it.Rule, to, rules, never)
+			break
 		}
-		sig = CheckDraft(l, facts, title, body, it.Rule, to, rules, never)
+		sort.SliceStable(drafted, func(i, j int) bool { return drafted[i].Timestamp.Before(drafted[j].Timestamp) })
+		body, lines = narrationText(drafted), drafted
+		sig = CheckDraft(l, facts, title, contents(lines), it.Rule, to, rules, never)
 	case len(it.ShipIDs) > 0:
 		shipped, err := loadFacts(dbPath, it.ShipIDs)
 		if err != nil || len(shipped) == 0 {
@@ -256,6 +272,12 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	}
 	if !sig.Judged {
 		return it, nil, "auto-share held: " + sig.Reason
+	}
+
+	// A narration the check pointed into: leave out just the lines it
+	// flagged, if that satisfies it, before narrating it all again.
+	if pared, dropped, ok := dropFlaggedLines(l, facts, title, lines, sig, it, to, rules, never); ok {
+		return pared, dropped, ""
 	}
 
 	// One redraft, told what the check objected to. A raw or redacted
@@ -294,24 +316,40 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 			case !second.Judged:
 				return again, rejected, heldNote(cfg, again, target, second, again.Title, "")
 			}
+			// Still flagged, and the check pointed at records: leave just
+			// those out, if that satisfies it, before narrating it all.
+			// The span stays whole; the records left out ship nothing.
+			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
+				if keep, ok := keepUnflagged(len(shipped), second.Records, false); ok {
+					var kept []types.Fact
+					for _, i := range keep {
+						kept = append(kept, shipped[i])
+					}
+					if third := CheckRaw(l, shipView(pub, kept), it.Rule, to, rules, never); third.Clean() {
+						pared := again
+						pared.ShipIDs = factIDs(kept)
+						return pared, without(append(standIns(it), standIns(again)...), pared.ShipIDs), ""
+					}
+				}
+			}
 			redone = without(standIns(again), it.ShipIDs)
 		}
 	}
-	nt, lines, err := distill.DistillLines(l, facts, nom.Summary, omissions)
+	nt, nlines, err := distill.DistillLines(l, facts, nom.Summary, omissions)
 	if err != nil {
 		if len(redone) > 0 {
 			_, _ = pub.Delete(redone)
 		}
 		return it, nil, "auto-share held: redraft failed: " + err.Error()
 	}
-	texts := make([]string, len(lines))
-	for i, ln := range lines {
+	texts := make([]string, len(nlines))
+	for i, ln := range nlines {
 		texts[i] = ln.Text
 	}
 	nb := strings.Join(texts, "\n")
-	second := CheckDraft(l, facts, nt, nb, it.Rule, to, rules, never)
+	second := CheckDraft(l, facts, nt, texts, it.Rule, to, rules, never)
 
-	ship, err := mintNarration(pub, facts, nt, lines, it.SourceIDs)
+	ship, err := mintNarration(pub, facts, nt, nlines, it.SourceIDs)
 	if err != nil {
 		if len(redone) > 0 {
 			_, _ = pub.Delete(redone)
@@ -334,7 +372,82 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	if second.Clean() && !emptyDraft(nt, nb) {
 		return it, rejected, ""
 	}
+	// Still flagged: leave out the lines the check pointed at, if that
+	// satisfies it, before holding the moment.
+	if second.Judged && len(ship) == len(texts) {
+		narrated := make([]types.Fact, len(ship))
+		for i, id := range ship {
+			narrated[i] = types.Fact{ID: types.FactID(id), Content: texts[i]}
+		}
+		if pared, dropped, ok := dropFlaggedLines(l, facts, nt, narrated, second, it, to, rules, never); ok {
+			return pared, append(rejected, dropped...), ""
+		}
+	}
 	return it, rejected, heldNote(cfg, it, target, second, nt, nb)
+}
+
+// dropFlaggedLines is it, narrated as lines, without the lines sig
+// flagged, when the check pointed at some and the rest passes a second
+// check. The first line, which carries the narration's title, is never
+// left out alone: a check pointing at it redrafts the narration. ok is
+// false when nothing was left out; dropped are the lines' ids.
+func dropFlaggedLines(l llm.LLM, facts []types.Fact, title string, lines []types.Fact, sig Signals, it Item, to Audience, rules, never []Rule) (pared Item, dropped []string, ok bool) {
+	keep, ok := keepUnflagged(len(lines), sig.Records, true)
+	if !ok {
+		return it, nil, false
+	}
+	var kept []types.Fact
+	for _, i := range keep {
+		kept = append(kept, lines[i])
+	}
+	body := contents(kept)
+	if again := CheckDraft(l, facts, title, body, it.Rule, to, rules, never); !again.Clean() || emptyDraft(title, strings.Join(body, "\n")) {
+		return it, nil, false
+	}
+	pared = it
+	pared.ShipIDs = factIDs(kept)
+	return pared, without(factIDs(lines), pared.ShipIDs), true
+}
+
+// keepUnflagged is the indices of n records the check didn't flag, in
+// order. ok only when it flagged some, all in range, and left at least
+// one; with keepFirst, also only when it left the first.
+func keepUnflagged(n int, flagged []int, keepFirst bool) (keep []int, ok bool) {
+	if len(flagged) == 0 {
+		return nil, false
+	}
+	drop := map[int]bool{}
+	for _, i := range flagged {
+		if i < 0 || i >= n {
+			return nil, false
+		}
+		drop[i] = true
+	}
+	if keepFirst && drop[0] {
+		return nil, false
+	}
+	for i := 0; i < n; i++ {
+		if !drop[i] {
+			keep = append(keep, i)
+		}
+	}
+	return keep, len(keep) > 0
+}
+
+func contents(facts []types.Fact) []string {
+	out := make([]string, len(facts))
+	for i, f := range facts {
+		out[i] = f.Content
+	}
+	return out
+}
+
+func factIDs(facts []types.Fact) []string {
+	out := make([]string, len(facts))
+	for i, f := range facts {
+		out[i] = string(f.ID)
+	}
+	return out
 }
 
 // reredact redacts a raw or redacted span (again), record by record,

@@ -1135,3 +1135,42 @@ func TestEvaluatorReadsAuthoredTextWhole(t *testing.T) {
 		t.Errorf("the evaluator stops short of the commit message's end")
 	}
 }
+
+// A re-redaction still flagged, where the check points at the record
+// that breaks the rule, ships without that record instead of narrating
+// the moment, and the record's stand-in is deleted.
+func TestScanFlaggedRecordIsLeftOut(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, "rules:\n  - title: wins\n    criteria: deals closed\n    mode: share\n    target: team-notes\nnever:\n  - title: clients\n    criteria: client names\n")
+	flagged := `{"rule": "wins", "leaks": ["clients"], "confidence": 0.3, "reason": "the invoice step identifies the client"}`
+	pointed := `{"rule": "wins", "leaks": ["clients"], "records": [1], "confidence": 0.3, "reason": "the invoice step identifies the client"}`
+	first := true
+	l := newFormLLM(redactNom, func(s string) string {
+		if first {
+			first = false
+			return hideAcme(s)
+		}
+		return strings.Replace(s, "the invoice", "the [redacted]", 1)
+	}, flagged, pointed, cleanCheck)
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 1 || res.AutoShared[0].Narrated != "" {
+		t.Fatalf("want the span shared redacted, without the flagged record: %+v", res)
+	}
+	calls := l.called()
+	kinds := make([]string, len(calls))
+	for i, c := range calls {
+		kinds[i], _, _ = strings.Cut(c, ":")
+	}
+	if !slices.Equal(kinds, []string{"redact", "check", "redact", "check", "check"}) {
+		t.Errorf("calls = %q, want a third check of the span without the flagged record, and no narration", kinds)
+	}
+	got := res.AutoShared[0].FactIDs
+	stands := standInsIn(t, dbPath)
+	if len(got) != 1 || stands[got[0]] != "Closed the pilot with [client] today." || len(stands) != 1 {
+		t.Errorf("shared %v (stand-ins %q), want only the first record's stand-in", got, stands)
+	}
+}
