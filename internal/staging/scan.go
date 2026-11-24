@@ -327,9 +327,11 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		// A span partly shared to this target already: nominate only the
 		// rest. Sharing refuses a fact the target already holds, and a
 		// raw or redacted span ships each fact it leaves as it was under
-		// its own id, so the shared part would block the whole span. (A
-		// narration ships new facts, so it keeps its whole span.)
-		if nom.Form != FormNarrate && target != "" {
+		// its own id, so the shared part would block the whole span. A
+		// narration ships new facts, so nothing refuses it, but narrating
+		// what the target already holds tells its readers the same thing
+		// twice: it narrates only the rest too.
+		if target != "" {
 			nom.SourceIDs = unshared(nom.SourceIDs, sharedSources[target])
 		}
 
@@ -351,10 +353,11 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			why = narratedByEvaluator
 		}
 		if c, group, ok := siblings.copyFor(l, dbPath, cfg, span, target); ok && (c.omitted || c.neverHit) {
-			// A narration covers the whole evaluated span, even where
-			// part of it already reached this target; a copy leaves that
-			// part out, as a raw span would.
-			nom.SourceIDs, it.SourceIDs = evaluated, evaluated
+			// The copy is partitioned over the whole evaluated span; what
+			// already reached this target is left out of what ships, in
+			// either form.
+			nom.SourceIDs = unshared(evaluated, sharedSources[target])
+			it.SourceIDs = nom.SourceIDs
 			if c.omitted {
 				// Also tells a later redraft by the share check.
 				nom.omit = siblingOmissions(cfg, nom.Rule, group)
@@ -629,10 +632,10 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 // union is partitioned among them again, and the item ships its
 // target's copy, as a fresh nomination with siblings would.
 //
-// sharedSources is what each target already holds (see sharedState): a
-// raw or redacted union leaves out what the item's target does, since
-// it ships each fact it leaves as it was under its own id. parts
-// remembers the scan's partitions.
+// sharedSources is what each target already holds (see sharedState):
+// the union leaves out what the item's target does, in any form (a raw
+// or redacted one ships each fact it leaves under its own id, and a
+// narration would say it twice). parts remembers the scan's partitions.
 //
 // A nomination that falls inside the item adds no facts. It is minted
 // again only when it brings a stricter form or a sibling the item
@@ -707,7 +710,11 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			why := ""
 			if !copied {
 				var derr error
-				if m, derr = mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, FormNarrate); derr != nil {
+				// Like any narration, it leaves out what the target
+				// already holds (see Scan).
+				next.SourceIDs = unshared(merged, shared)
+				named.SourceIDs = next.SourceIDs
+				if m, derr = mintShareable(pub, l, dbPath, next.SourceIDs, named, cfg, mintTarget, FormNarrate); derr != nil {
 					return nil, derr
 				}
 				why = mergedWhy(*it, nom.Form, fallback)
@@ -717,10 +724,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		case form == FormRaw:
 			next.SourceIDs = unshared(merged, shared)
 		default:
-			if form == FormRedact {
-				next.SourceIDs = unshared(merged, shared)
-				named.SourceIDs = next.SourceIDs
-			}
+			// Redacted or narrated, the union leaves out what the
+			// target already holds.
+			next.SourceIDs = unshared(merged, shared)
+			named.SourceIDs = next.SourceIDs
 			m, derr := mintShareable(pub, l, dbPath, named.SourceIDs, named, cfg, mintTarget, form)
 			if derr != nil {
 				// Leave the item untouched and skip; a later scan retries.

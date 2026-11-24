@@ -2,6 +2,7 @@ package staging
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -548,5 +549,48 @@ func TestResolveNominationByMintedFact(t *testing.T) {
 	defer ib.Close()
 	if it, _ := ib.Get("n-1"); it.Status != StatusShared || it.PlacedID != "s2" {
 		t.Errorf("nomination is %s (placed %q), want shared, placed s2", it.Status, it.PlacedID)
+	}
+}
+
+// A narration of a span partly shared to its target narrates only the
+// rest, and one of a span the target already holds is a duplicate:
+// narrating what readers already have tells them the same thing twice.
+func TestScanNarrationLeavesOutWhatTheTargetHolds(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, twoShareRules)
+	l1 := scanLLM{nomination: `[{"title": "A", "summary": "s", "rule": "team", "fact_indices": [0, 1], "distill": false}]`}
+	if _, err := Scan(root, dbPath, l1, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	again := scanLLM{nomination: `[{"title": "A again", "summary": "s", "rule": "team", "fact_indices": [1], "form": "narrate"}]`}
+	res, err := Scan(root, dbPath, again, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Empty() {
+		t.Fatalf("narrating a fact the target already holds must be a no-op: %+v", res)
+	}
+
+	more := scanLLM{nomination: `[{"title": "A and more", "summary": "s", "rule": "team", "fact_indices": [0, 1, 2], "form": "narrate"}]`}
+	res, err = Scan(root, dbPath, more, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 1 {
+		t.Fatalf("want the new fact shared: %+v", res)
+	}
+	ib, _ := Open(root)
+	items, _ := ib.List(StatusAutoShared)
+	ib.Close()
+	var got []string
+	for _, it := range items {
+		if it.Title != "A" {
+			got = it.SourceIDs
+		}
+	}
+	if !slices.Equal(got, []string{string(ids[2])}) {
+		t.Fatalf("narration spans %v, want only the unshared fact %s", got, ids[2])
 	}
 }
