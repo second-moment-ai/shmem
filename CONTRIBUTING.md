@@ -82,5 +82,7 @@ fixtures use invented data. See "Public repo hygiene" in
 ## Releases
 
 A maintainer cuts a release by pushing an annotated `vX.Y.Z` tag on `main`.
-`release.yml` re-runs CI on the tagged commit and, if it passes, publishes the
-binaries, the Homebrew tap, the npm package, and the docs bundle.
+`release.yml` checks that CI passed on `main` for the tagged commit (waiting
+for it if it is still running), builds each OS's binaries in parallel, and
+publishes the binaries, the Homebrew tap, the npm package, and the docs
+bundle. Tag only a commit that is on `main`.

@@ -3,6 +3,11 @@
 # its path. Release builds use `zig cc` as the C cross-compiler for the
 # Linux and Windows targets; macOS targets build with the runner's clang,
 # since zig ships no Apple SDK.
+#
+# If ZIG_TARBALL_DIR is set, the downloaded tarball is kept there and reused
+# on the next run (CI caches that directory). A reused tarball is checked
+# against the same pinned sha256 as a fresh download, so the cache can't
+# change what gets installed.
 set -euo pipefail
 
 VERSION=0.13.0
@@ -17,11 +22,22 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 if [ ! -x "$dest/zig" ]; then
-  tarball=$(mktemp)
-  curl -fsSL "https://ziglang.org/download/$VERSION/zig-$host-$VERSION.tar.xz" -o "$tarball"
-  echo "$sum  $tarball" | shasum -a 256 -c - >/dev/null
+  if [ -n "${ZIG_TARBALL_DIR:-}" ]; then
+    mkdir -p "$ZIG_TARBALL_DIR"
+    tarball="$ZIG_TARBALL_DIR/zig-$host-$VERSION.tar.xz"
+  else
+    tarball=$(mktemp)
+  fi
+  if ! { [ -f "$tarball" ] && echo "$sum  $tarball" | shasum -a 256 -c - >/dev/null 2>&1; }; then
+    # ziglang.org is sometimes very slow: CI has seen this download take
+    # 16 minutes. Abandon a transfer that stalls below 100 kB/s for 20s and
+    # retry it, rather than waiting it out.
+    curl -fsSL --retry 5 --retry-all-errors --speed-limit 100000 --speed-time 20 \
+      "https://ziglang.org/download/$VERSION/zig-$host-$VERSION.tar.xz" -o "$tarball"
+    echo "$sum  $tarball" | shasum -a 256 -c - >/dev/null
+  fi
   mkdir -p "$dest"
   tar -xJf "$tarball" -C "$dest" --strip-components=1
-  rm -f "$tarball"
+  [ -n "${ZIG_TARBALL_DIR:-}" ] || rm -f "$tarball"
 fi
 cd "$dest" && pwd

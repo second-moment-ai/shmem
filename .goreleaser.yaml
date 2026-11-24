@@ -2,20 +2,21 @@ version: 2
 
 project_name: shmem
 
+# No `go test` here: release.yml publishes only a commit whose CI on main
+# passed, and each per-OS --split build would otherwise rerun the suite.
 before:
   hooks:
     - go mod tidy
     - go run docs/generate.go
-    - go test -tags sqlite_fts5 ./...
 
 builds:
   - id: shmem
     main: ./cmd/shmem
     binary: shmem
     # SQLite is the C library, so every target needs cgo and a C compiler.
-    # release.yml runs this on macOS: the runner's clang builds both darwin
-    # targets, and zig (scripts/install-zig.sh, path in $ZIG) cross-compiles
-    # the rest. zig's musl targets link statically, so the Linux binaries
+    # release.yml builds the darwin targets on macOS with the runner's clang,
+    # and zig (scripts/install-zig.sh, path in $ZIG) cross-compiles the rest
+    # from Linux. zig's musl targets link statically, so the Linux binaries
     # carry no glibc dependency.
     env:
       - CGO_ENABLED=1
