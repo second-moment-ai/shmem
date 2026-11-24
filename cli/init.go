@@ -426,7 +426,7 @@ func sanitizeProjectName(name string) string {
 // --- Embedded file contents ---
 
 const claudeMDSnippet = `## Memory (shmem)
-<!-- shmem-memory-snippet: v7-mcp -->
+<!-- shmem-memory-snippet: v8-mcp -->
 
 This project uses shmem for cross-session memory. Hooks save the conversation
 automatically — never call ` + "`" + `add_memory` + "`" + ` unless the user explicitly says "remember this".
@@ -436,12 +436,6 @@ keyword-based, so entities buried mid-paragraph in a multi-fact blob become
 unfindable — split multi-fact content into separate calls.
 
 ### Reading from memory — default-on, not opt-in
-
-**At session start**, before responding to the user's first message, call:
-- ` + "`" + `ask_memory({"question": "What was the last thing we worked on in this directory?"})` + "`" + `
-
-Do this every session. The cost of a miss (silently generating an answer that
-contradicts memory) is much worse than the cost of a redundant query.
 
 **Trigger phrases.** If the user's message contains any of these, your first
 action must be ` + "`" + `ask_memory` + "`" + ` *before* generating a response:
