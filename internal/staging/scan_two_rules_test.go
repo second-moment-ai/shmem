@@ -620,3 +620,24 @@ func TestScanUnaimedNominationSaysWhy(t *testing.T) {
 		t.Errorf("cross-project note = %q", got)
 	}
 }
+
+// A shared item's whole span counts as shared to its target while any of
+// it still is, so a record left out of what shipped isn't nominated there
+// again; an item whose share was taken back covers nothing.
+func TestCoverSettled(t *testing.T) {
+	shared := map[string]map[string]string{"team": {"a": "a"}, "": {"a": "a"}}
+	coverSettled(shared, []Item{
+		{Target: "team", SourceIDs: []string{"a", "b"}},   // b was left out of what shipped
+		{Target: "team", SourceIDs: []string{"c", "d"}},   // unshared since: nothing active
+		{Target: "", SourceIDs: []string{"a", "e"}},       // unaimed: no target to cover
+		{Target: "public", SourceIDs: []string{"a", "f"}}, // a isn't shared to public
+	})
+	for id, want := range map[string]bool{"b": true, "c": false, "d": false, "e": false, "f": false} {
+		if _, got := shared["team"][id]; got != want {
+			t.Errorf("team covers %s = %v, want %v", id, got, want)
+		}
+	}
+	if len(shared["public"]) != 0 {
+		t.Errorf("public covers %v, want nothing", shared["public"])
+	}
+}

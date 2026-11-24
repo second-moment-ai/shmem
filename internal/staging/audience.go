@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
@@ -15,11 +16,16 @@ import (
 type Audience struct {
 	Target  string
 	Readers []string // nil: unknown
+	// Partial marks Readers as only some of them: another account's
+	// space lists its owner and the groups this account is in, not the
+	// owner's other grants.
+	Partial bool
 }
 
-// readersTTL bounds how long a target's readers are reused. Grants
-// change rarely, and one scan checks many nominations against the same
-// few targets; an unreachable server is not asked again for each.
+// readersTTL bounds how long a target's readers are reused. One scan
+// checks many nominations against the same few targets, and an
+// unreachable server is not asked again for each; every scan starts
+// afresh (forgetReaders), so this only bounds a check outside one.
 const readersTTL = 10 * time.Minute
 
 type readersEntry struct {
@@ -31,6 +37,18 @@ var readersCache = struct {
 	sync.Mutex
 	m map[string]readersEntry
 }{m: map[string]readersEntry{}}
+
+// forgetReaders drops root's cached readers, so the next lookup asks
+// again.
+func forgetReaders(root string) {
+	readersCache.Lock()
+	defer readersCache.Unlock()
+	for k := range readersCache.m {
+		if strings.HasPrefix(k, root+"\x00") {
+			delete(readersCache.m, k)
+		}
+	}
+}
 
 // audienceFor is target with its readers, looked up through pub's
 // roster (see sharing.Publisher.Roster) and cached per account and
@@ -56,7 +74,8 @@ func audienceFor(pub sharing.Publisher, target string) Audience {
 		readersCache.m[key] = e
 		readersCache.Unlock()
 	}
-	return Audience{Target: target, Readers: e.readers}
+	_, _, foreign := permissions.ParseProjectRef(target)
+	return Audience{Target: target, Readers: e.readers, Partial: foreign}
 }
 
 // readersLine tells the share check who reads the target, when known.
@@ -74,6 +93,10 @@ func (a Audience) readersLine() string {
 	}
 	if len(names) == 0 {
 		return ""
+	}
+	if a.Partial {
+		return "\nREADERS (some of the people who can read " + a.Target + "; others not listed may read it too): " + strings.Join(names, ", ") +
+			"\nA NEVER item about who may see something is judged against these readers, and anyone not listed may be one.\n"
 	}
 	return "\nREADERS (everyone who can read " + a.Target + "): " + strings.Join(names, ", ") +
 		"\nA NEVER item about who may see something is judged against these readers.\n"

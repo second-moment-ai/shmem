@@ -146,6 +146,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	if err := EnsureRulesFile(root); err != nil {
 		return res, err
 	}
+	// Each scan reads targets' readers afresh, so a grant change
+	// reaches the next scan's checks.
+	forgetReaders(root)
 	cfg, err := LoadRulesConfig(root)
 	if err != nil {
 		return res, err
@@ -218,6 +221,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	defer ib.Close()
 
 	activeShares, sharedSources := sharedState(root, dbPath)
+	coverSettled(sharedSources, settledItems(ib))
 	pending, _ := ib.List(StatusStaged)
 	coverage := coverageTitles(pending, activeShares)
 
@@ -605,6 +609,26 @@ func sharedState(root, dbPath string) ([]shares.Entry, map[string]map[string]str
 		}
 	}
 	return activeShares, sharedSources
+}
+
+// coverSettled counts each shared item's whole span as shared to its
+// target while any of it still is. What ships can be less than the span
+// (a record the share check flagged and left out, a fact redacted to
+// nothing), and the ledger names only what shipped; without this, a
+// later scan would nominate the left-out part to the same target again.
+// An item whose share was taken back entirely covers nothing.
+func coverSettled(sharedSources map[string]map[string]string, settled []Item) {
+	for _, it := range settled {
+		if it.Target == "" {
+			continue
+		}
+		for _, id := range it.SourceIDs {
+			if _, ok := sharedSources[it.Target][id]; ok {
+				markShared(sharedSources, it.Target, it.SourceIDs)
+				break
+			}
+		}
+	}
 }
 
 // markShared records ids as shared to target (and so to "", anywhere).

@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -149,20 +151,51 @@ func parseCheck(out string) (Signals, error) {
 		return Signals{}, errNoJSON
 	}
 	var raw struct {
-		Rule       string   `json:"rule"`
-		Leaks      []string `json:"leaks"`
-		Records    []int    `json:"records"`
-		Confidence float64  `json:"confidence"`
-		Reason     string   `json:"reason"`
+		Rule       string          `json:"rule"`
+		Leaks      []string        `json:"leaks"`
+		Records    json.RawMessage `json:"records"`
+		Confidence float64         `json:"confidence"`
+		Reason     string          `json:"reason"`
 	}
 	if err := json.Unmarshal([]byte(out[start:end+1]), &raw); err != nil {
 		return Signals{}, fmt.Errorf("malformed JSON (%w)", err)
 	}
 	raw.Confidence = min(max(raw.Confidence, 0), 1)
-	if len(raw.Leaks) == 0 {
-		raw.Records = nil // nothing broken, nothing to point at
+	var records []int
+	if len(raw.Leaks) > 0 { // nothing broken, nothing to point at
+		records = recordNumbers(raw.Records)
 	}
-	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Records: raw.Records, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, nil
+	return Signals{Rule: raw.Rule, Leaks: raw.Leaks, Records: records, Confidence: raw.Confidence, Reason: raw.Reason, Judged: true}, nil
+}
+
+// recordNumbers reads the check's "records" leniently: numbers, or
+// strings like "2" or "[2]". An answer it can't read points at nothing,
+// so the redraft goes on as if the check hadn't pointed, and the rest of
+// the verdict still stands.
+func recordNumbers(raw json.RawMessage) []int {
+	var items []any
+	if len(raw) == 0 || json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	var out []int
+	for _, it := range items {
+		switch v := it.(type) {
+		case float64:
+			if v != math.Trunc(v) {
+				return nil
+			}
+			out = append(out, int(v))
+		case string:
+			n, err := strconv.Atoi(strings.Trim(strings.TrimSpace(v), "[]"))
+			if err != nil {
+				return nil
+			}
+			out = append(out, n)
+		default:
+			return nil
+		}
+	}
+	return out
 }
 
 // expandedNever is target's never-rules with each "<rule>-only" rule

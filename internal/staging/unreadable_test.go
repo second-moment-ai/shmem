@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +230,30 @@ func TestCheckToldTheReaders(t *testing.T) {
 	}
 	if strings.Contains(prompts[1], "READERS") {
 		t.Errorf("unknown readers still named:\n%s", prompts[1])
+	}
+
+	// Another account's space lists only some of its readers, and says so.
+	CheckRaw(l, testFacts(1), "r", Audience{Target: "carol/team", Readers: []string{"carol", "dan"}, Partial: true}, nil, nil)
+	if p := prompts[2]; !strings.Contains(p, "some of the people who can read carol/team; others not listed may read it too") ||
+		strings.Contains(p, "everyone who can read") {
+		t.Errorf("a partial reader list must say so:\n%s", p)
+	}
+}
+
+// The check's record numbers are read leniently, and an unreadable list
+// points at nothing without losing the verdict.
+func TestCheckRecordsReadLeniently(t *testing.T) {
+	for answer, want := range map[string][]int{
+		`[1, 2]`:       {1, 2},
+		`[2.0]`:        {2},
+		`["3", "[4]"]`: {3, 4},
+		`["two"]`:      nil,
+		`[1.5]`:        nil,
+		`"2"`:          nil,
+	} {
+		sig, err := parseCheck(`{"rule": "r", "leaks": ["x"], "records": ` + answer + `, "confidence": 0.4, "reason": "y"}`)
+		if err != nil || !sig.Judged || len(sig.Leaks) != 1 || !slices.Equal(sig.Records, want) {
+			t.Errorf("records %s: got %+v (err %v), want %v and the verdict kept", answer, sig, err, want)
+		}
 	}
 }
