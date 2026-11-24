@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 )
@@ -283,13 +284,15 @@ func verifyRedaction(original, redacted string) error {
 	}
 	pieces = append(pieces, r[prev:])
 
-	changed := fmt.Errorf("%w: the answer changes more than the parts it replaces", ErrCannotRedact)
+	changed := func() error {
+		return fmt.Errorf("%w: the answer changes more than the parts it replaces%s", ErrCannotRedact, unmatched(o.s, pieces))
+	}
 	if !strings.HasPrefix(o.s, pieces[0]) {
-		return changed
+		return changed()
 	}
 	hidden, ok := alignPieces(o, pieces, omitted)
 	if !ok {
-		return changed
+		return changed()
 	}
 
 	kept := len(o.s)
@@ -309,6 +312,38 @@ func verifyRedaction(original, redacted string) error {
 		return fmt.Errorf("%w: too little of the text is kept (%d of %d chars)", ErrCannotRedact, kept, len(o.s))
 	}
 	return nil
+}
+
+// unmatched says where a redaction that didn't verify departs from the
+// original, for the reason recorded with it: the first kept piece that
+// isn't in the original in order (the model reworded it), or, when every
+// piece is there, that a placeholder hides the wrong span (more than a
+// word, or a cut that isn't at a sentence or line boundary).
+func unmatched(original string, pieces []string) string {
+	const max = 80
+	pos := 0
+	for i, p := range pieces {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		at := strings.Index(original[pos:], p)
+		if i == 0 && !strings.HasPrefix(original, p) {
+			at = -1
+		}
+		if at < 0 {
+			if len(p) > max {
+				cut := max
+				for cut > 0 && !utf8.RuneStart(p[cut]) {
+					cut--
+				}
+				p = p[:cut] + "…"
+			}
+			return fmt.Sprintf(" (%q isn't in the original there)", p)
+		}
+		pos += at + len(p)
+	}
+	return " (a placeholder hides more than a word, or a cut doesn't fall at a sentence or line boundary)"
 }
 
 // alignPieces finds where each placeholder's hidden part lies, given

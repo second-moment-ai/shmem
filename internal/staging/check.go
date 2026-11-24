@@ -318,8 +318,12 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 	} else {
 		rejected = append(standIns(it), redone...)
 	}
+	if !written {
+		// The check's objection is why it's narrated: the scan result
+		// and review show it. An item already narrated keeps its reason.
+		it.NarratedWhy = narratedByCheck + objection(sig)
+	}
 	it.DistilledID, it.ShipIDs, it.Form, it.Title = "", ship, FormNarrate, nt
-	it.NarratedWhy = narratedByCheck
 	it.Hide = unionIDs(it.Hide, flag)
 
 	if second.Clean() && !emptyDraft(nt, nb) {
@@ -384,6 +388,20 @@ func without(ids, drop []string) []string {
 		if !gone[id] {
 			out = append(out, id)
 		}
+	}
+	return out
+}
+
+// objection is what the share check said about a draft it flagged, for
+// the reason recorded with a redraft: the never-rules it named and its
+// one-sentence reason.
+func objection(sig Signals) string {
+	out := ""
+	if len(sig.Leaks) > 0 {
+		out = ": " + strings.Join(sig.Leaks, ", ")
+	}
+	if r := strings.TrimSpace(sig.Reason); r != "" {
+		out += " (" + r + ")"
 	}
 	return out
 }

@@ -418,7 +418,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			it, held, redrafted = recheck(ib, pub, l, dbPath, cfg, it, nom, checkTarget)
 			pending[len(pending)-1] = it
 			if redrafted {
-				why = narratedWhy(it, narratedByCheck)
+				why = narratedWhy(it, it.NarratedWhy)
 			}
 			return held
 		}
@@ -683,11 +683,15 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			}
 			var m minted
 			copied := false
+			fallback := narratedCopyTooThin
 			if form != FormNarrate && c.kept >= minCopyChars {
 				cc := c.unshared(shared)
-				if cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, cc); cerr == nil {
+				cm, cerr := mintCopy(pub, l, named, cfg, mintTarget, cc)
+				if cerr == nil {
 					m, copied = cm, true
 					next.SourceIDs = cc.ids()
+				} else {
+					fallback = "this target's share of the moment couldn't be redacted: " + cerr.Error()
 				}
 			}
 			why := ""
@@ -696,7 +700,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 				if m, derr = mintShareable(pub, l, dbPath, merged, named, cfg, mintTarget, FormNarrate); derr != nil {
 					return nil, derr
 				}
-				why = mergedWhy(*it, nom.Form, narratedCopyTooThin)
+				why = mergedWhy(*it, nom.Form, fallback)
 			}
 			next.DistilledID, next.ShipIDs, next.Form, next.Title = "", m.ShipIDs, m.Form, m.Title
 			next.NarratedWhy = why
