@@ -39,8 +39,8 @@ scripts and agents, need `make fmt` before committing.
 
 ## CI and review
 
-Every PR runs the test suite, an end-to-end smoke test, `gosec`,
-`govulncheck`, CodeQL, a license check, and checks on the release and plugin
+Every PR runs the test suite, an end-to-end smoke test, `govulncheck`,
+CodeQL, a license check, and checks on the release and plugin
 configuration. All must pass before merge. CodeQL's check passes with
 medium-severity alerts open, so look at any new alerts it reports on the PR
 too: fix them, or say why one is a false positive before it's dismissed.

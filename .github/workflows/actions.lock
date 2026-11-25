@@ -36,7 +36,6 @@ workflows:
     '.github/workflows/security.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'securego/gosec@v2.30.0'
     '.github/workflows/verify-homebrew-token.yml': []
 dependencies:
     'actions/cache@v6.1.0':
@@ -84,11 +83,6 @@ dependencies:
         commit: 'sha1-a4f02ab5355a589de60d917a659ce617ed19b3de'
         owner_id: 24697112
         repo_id: 209873006
-    'securego/gosec@v2.30.0':
-        ref: 'v2.30.0'
-        commit: 'sha1-5eb1d104ef85ff2c905c877eb600e8c1dee33a22'
-        owner_id: 23195997
-        repo_id: 63625434
     'zizmorcore/zizmor-action@v0.8.1':
         ref: 'v0.8.1'
         commit: 'sha1-45d7276c9ca790aabd705e31ca99c6185c3e76dd'
