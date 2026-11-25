@@ -117,6 +117,11 @@ package benchmarks
 //	                     budget (qa.Experiment.FactTokenCap); it applies to
 //	                     a broadened retry too. Records then carry
 //	                     fact_token_cap.
+//	ASKED_CONTEXT_BUDGET A token count > 0 that lowers the reader's context
+//	                     budget (estimated tokens of facts sent) to it
+//	                     (qa.Experiment.ContextBudget); the per-fact share
+//	                     follows. It applies to a broadened retry too.
+//	                     Records then carry context_budget.
 //	ASKED_RECENCY      lift-1d, lift-7d, expand, expand-topic,
 //	                     expand-partial, expand-topic-partial or topic:
 //	                     favour newer facts (qa.Experiment.Recency, "lift"
@@ -341,6 +346,7 @@ type askedOut struct {
 	WeightedPool    bool    `json:"weighted_pool,omitempty"`
 	ToolFactor      float64 `json:"tool_factor,omitempty"`
 	FactTokenCap    int     `json:"fact_token_cap,omitempty"`
+	ContextBudget   int     `json:"context_budget,omitempty"`
 	StoreHasTool    *bool   `json:"store_has_tool,omitempty"`
 
 	// ASKED_USER_BOOST_ORACLE: the mode, whether this record kept the
@@ -1471,6 +1477,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.FactTokenCap = n
 	}
+	if v := os.Getenv("ASKED_CONTEXT_BUDGET"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			t.Fatalf("ASKED_CONTEXT_BUDGET=%q: want a token count > 0", v)
+		}
+		o.ContextBudget = n
+	}
 	recency, halfLife, recencyName := askedRecency(t)
 	recencyGate := envOr("ASKED_RECENCY_GATE", "all")
 	recencyOn := false
@@ -1552,11 +1565,11 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.WeightedPool = true
 		}
-		if o.ToolFactor > 0 || o.FactTokenCap > 0 {
+		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
 			}
-			exp.ToolFactor, exp.FactTokenCap = o.ToolFactor, o.FactTokenCap
+			exp.ToolFactor, exp.FactTokenCap, exp.ContextBudget = o.ToolFactor, o.FactTokenCap, o.ContextBudget
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.

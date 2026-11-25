@@ -476,3 +476,27 @@ func TestExperimentPerFactTokens(t *testing.T) {
 		}
 	}
 }
+
+// ContextBudget lowers the reader's context budget, never raises it; the
+// per-fact share follows the lowered budget.
+func TestExperimentContextBudget(t *testing.T) {
+	cases := []struct {
+		e      *Experiment
+		budget int
+		want   int
+	}{
+		{nil, 148000, 148000},
+		{&Experiment{}, 148000, 148000},
+		{&Experiment{ContextBudget: 58000}, 148000, 58000},
+		{&Experiment{ContextBudget: 200000}, 148000, 148000},
+	}
+	for i, c := range cases {
+		if got := c.e.contextBudget(c.budget); got != c.want {
+			t.Errorf("case %d: %d, want %d", i, got, c.want)
+		}
+	}
+	e := &Experiment{ContextBudget: 58000}
+	if got := e.perFactTokens(e.contextBudget(148000)); got != 29000 {
+		t.Errorf("per-fact share under a 58000 budget: %d, want 29000", got)
+	}
+}

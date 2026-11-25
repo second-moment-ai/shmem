@@ -758,7 +758,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// The answer reservation was sized for a 2048-token output limit:
 	// any limit above that comes out of the fact budget, since Claude
 	// rejects input plus max_tokens over the context window.
-	contextTokenBudget := 150000 - max(0, llm.QAMaxTokens()-2048)
+	contextTokenBudget := exp.contextBudget(150000 - max(0, llm.QAMaxTokens()-2048))
 	var factsDropped, factsExcerpted int
 	if len(recallResult.Facts) > 0 {
 		originalCount := len(recallResult.Facts)

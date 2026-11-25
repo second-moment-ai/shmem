@@ -221,6 +221,13 @@ type Experiment struct {
 	// fact is today. 0 is production.
 	FactTokenCap int `json:"fact_token_cap,omitempty"`
 
+	// ContextBudget (> 0) replaces the reader's context budget, the
+	// estimated tokens of facts Ask may send (production: 150,000 less any
+	// output limit above 2,048), when it is smaller. Facts past it are
+	// dropped from the tail as today, and the per-fact share (half the
+	// budget, or FactTokenCap) follows the smaller budget. 0 is production.
+	ContextBudget int `json:"context_budget,omitempty"`
+
 	// Recency favours newer facts, for the questions RecencyDetect selects
 	// (every question when it is false):
 	//
@@ -413,6 +420,15 @@ func (e *Experiment) perFactTokens(budget int) int {
 		n = e.FactTokenCap
 	}
 	return n
+}
+
+// contextBudget is the reader's context budget: budget, or ContextBudget
+// when that is smaller.
+func (e *Experiment) contextBudget(budget int) int {
+	if e != nil && e.ContextBudget > 0 && e.ContextBudget < budget {
+		return e.ContextBudget
+	}
+	return budget
 }
 
 // budgetType is the question type that sets the fact budget: qt, or the
