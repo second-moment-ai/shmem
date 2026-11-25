@@ -31,7 +31,7 @@ const (
 	// omittedMark stands in for left-out segments while a copy goes
 	// through word-level redaction: it is ordinary text to the
 	// redaction verifier, and becomes distill.Omitted afterwards.
-	omittedMark = "⟦omitted⟧"
+	omittedMark = distill.CopyMark
 )
 
 // partitionPrompt marks a partition call (tests route on it).
@@ -390,6 +390,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 	// Tool calls lose their output here when every sibling's rule
 	// collapses it, as each copy would at share time anyway.
+	// Paths are scrubbed at share time, after the share filters read them.
 	collapse := sharing.Publisher{CollapseTools: true}
 	for _, nom := range group {
 		collapse.CollapseTools = collapse.CollapseTools && cfg.CollapseTools(nom.Rule, nom.Project)
@@ -496,14 +497,15 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 	}
 	if c.neverHit || len(nom.Redact) > 0 || total > maxRawChars {
 		hide := append(append([]string{}, nom.Redact...), neverOmissions(cfg, target)...)
-		redacted, rerr := distill.RedactRecords(l, records, hide, maxRawChars)
-		if rerr == nil {
-			redacted, rerr = guardRecords(c.facts, records, redacted, len(hide) > 0)
-		}
+		// A fact narrated in its place leaves the other targets' parts
+		// out too.
+		narrate := append(append([]string{}, hide...), nom.omit...)
+		mark := func(s string) string { return strings.ReplaceAll(s, omittedMark, distill.Omitted) }
+		ship, rerr := redactSpan(pub, l, c.facts, records, c.sources, mark, hide, narrate, nom.Summary, nom.SourceIDs)
 		if rerr != nil {
 			return minted{}, rerr
 		}
-		records = redacted
+		return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
 	}
 	for i := range records {
 		records[i] = strings.ReplaceAll(records[i], omittedMark, distill.Omitted)

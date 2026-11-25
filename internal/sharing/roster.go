@@ -1,10 +1,12 @@
-package sharestatus
+package sharing
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 )
 
 // rosterBudget bounds all roster lookups for one status render. Group
@@ -45,6 +47,34 @@ func NewRosterConn(you []string, conn RosterConn) *ServerRoster {
 	return &ServerRoster{you: you, members: map[string][]string{},
 		dial: func(context.Context) (RosterConn, error) { return conn, nil }}
 }
+
+// RosterHost is a Host that can answer roster lookups in-process: the
+// server's own grants and groups for its account.
+type RosterHost interface {
+	RosterConn() RosterConn
+}
+
+// Roster resolves who reads a target for this Publisher's account: in
+// process on the server (a Host that is a RosterHost), else over the
+// default remote. With neither, every lookup comes back unknown. The
+// caller closes it; its lookups share one budget (see rosterBudget).
+func (p Publisher) Roster() *ServerRoster {
+	if rh, ok := p.Host.(RosterHost); ok {
+		return NewRosterConn(nil, rh.RosterConn())
+	}
+	if p.Host != nil {
+		return &ServerRoster{dead: true}
+	}
+	return &ServerRoster{members: map[string][]string{}, dial: func(ctx context.Context) (RosterConn, error) {
+		r, ok := defaultRemote()
+		if !ok {
+			return nil, errNoRemote
+		}
+		return remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
+	}}
+}
+
+var errNoRemote = errors.New("no remote")
 
 // Close ends the server session, if one was opened.
 func (r *ServerRoster) Close() {

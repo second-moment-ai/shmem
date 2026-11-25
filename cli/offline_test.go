@@ -72,7 +72,7 @@ func TestPushAll_ServerDownSaysUnreachable(t *testing.T) {
 	url := deadServerURL(t)
 	configureRemote(t, url)
 	_ = seedLocal(t, 2)
-	wantUnreachable(t, "push --all", runPushAll("", 100, 1), url)
+	wantUnreachable(t, "push --all", runPushAll("", 100, 1, nil), url)
 }
 
 func TestPullAll_ServerDownSaysUnreachable(t *testing.T) {

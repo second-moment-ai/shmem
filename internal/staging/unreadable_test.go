@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,13 +106,13 @@ func (c checkAnswersLLM) Generate(string) (string, error) {
 func TestCheckRetriesUnreadableAnswer(t *testing.T) {
 	var calls int
 	sig := CheckRaw(checkAnswersLLM{answers: []string{"Looks fine to me.", cleanCheck}, calls: &calls},
-		testFacts(1), "r", "team", nil, nil)
+		testFacts(1), "r", Audience{Target: "team"}, nil, nil)
 	if !sig.Clean() || calls != 2 {
 		t.Fatalf("retry should yield a judged, clean verdict: %+v after %d calls", sig, calls)
 	}
 
 	calls = 0
-	sig = CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
+	sig = CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", Audience{Target: "team"}, nil, nil)
 	if sig.Judged || calls != 2 || sig.Reason != "share check answer did not parse (no JSON object in the answer, in a 13-character answer, twice)" {
 		t.Fatalf("two unreadable answers must come back unjudged after one retry: %+v after %d calls", sig, calls)
 	}
@@ -122,7 +123,7 @@ func TestCheckRetriesUnreadableAnswer(t *testing.T) {
 func TestUnreadableCheckSaysWhy(t *testing.T) {
 	var calls int
 	sig := CheckRaw(checkAnswersLLM{answers: []string{`{"rule": "r", "reason": "says "secret" here"}`}, calls: &calls},
-		testFacts(1), "r", "team", nil, nil)
+		testFacts(1), "r", Audience{Target: "team"}, nil, nil)
 	if sig.Judged || !strings.Contains(sig.Reason, "malformed JSON (invalid character 's' after object key:value pair)") {
 		t.Fatalf("malformed JSON should be named: %q", sig.Reason)
 	}
@@ -131,7 +132,7 @@ func TestUnreadableCheckSaysWhy(t *testing.T) {
 	}
 
 	calls = 0
-	sig = CheckRaw(truncatingLLM{checkAnswersLLM{calls: &calls}}, testFacts(1), "r", "team", nil, nil)
+	sig = CheckRaw(truncatingLLM{checkAnswersLLM{calls: &calls}}, testFacts(1), "r", Audience{Target: "team"}, nil, nil)
 	if sig.Judged || !strings.Contains(sig.Reason, "cut off at the 64-token output limit after 14 characters") {
 		t.Fatalf("a cut-off answer should be named: %q", sig.Reason)
 	}
@@ -196,8 +197,63 @@ func TestUnreadableCheckLogSaysTwiceOnce(t *testing.T) {
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
 	var calls int
-	CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", "team", nil, nil)
+	CheckRaw(checkAnswersLLM{answers: []string{"still no JSON"}, calls: &calls}, testFacts(1), "r", Audience{Target: "team"}, nil, nil)
 	if n := strings.Count(buf.String(), "twice"); n != 1 {
 		t.Fatalf("the log line should say twice once, said it %d times: %q", n, buf.String())
+	}
+}
+
+// checkPromptsLLM records each prompt it is given and answers a clean check.
+type checkPromptsLLM struct {
+	checkAnswersLLM
+	prompts *[]string
+}
+
+func (p checkPromptsLLM) Generate(prompt string) (string, error) {
+	*p.prompts = append(*p.prompts, prompt)
+	return cleanCheck, nil
+}
+
+// The share check is told who reads the target when that is known, so a
+// never-rule about who may see something can be judged; unknown readers
+// add nothing.
+func TestCheckToldTheReaders(t *testing.T) {
+	var prompts []string
+	l := checkPromptsLLM{checkAnswersLLM{calls: new(int)}, &prompts}
+	CheckRaw(l, testFacts(1), "r", Audience{Target: "dan/team", Readers: []string{"dan", "lena", "dan"}}, nil, nil)
+	CheckRaw(l, testFacts(1), "r", Audience{Target: "dan/team"}, nil, nil)
+	if len(prompts) != 2 {
+		t.Fatalf("want two checks, got %d", len(prompts))
+	}
+	if !strings.Contains(prompts[0], "READERS (everyone who can read dan/team): dan, lena\n") {
+		t.Errorf("readers missing from the check:\n%s", prompts[0])
+	}
+	if strings.Contains(prompts[1], "READERS") {
+		t.Errorf("unknown readers still named:\n%s", prompts[1])
+	}
+
+	// Another account's space lists only some of its readers, and says so.
+	CheckRaw(l, testFacts(1), "r", Audience{Target: "carol/team", Readers: []string{"carol", "dan"}, Partial: true}, nil, nil)
+	if p := prompts[2]; !strings.Contains(p, "some of the people who can read carol/team; others not listed may read it too") ||
+		strings.Contains(p, "everyone who can read") {
+		t.Errorf("a partial reader list must say so:\n%s", p)
+	}
+}
+
+// The check's record numbers are read leniently, and an unreadable list
+// points at nothing without losing the verdict.
+func TestCheckRecordsReadLeniently(t *testing.T) {
+	for answer, want := range map[string][]int{
+		`[1, 2]`:       {1, 2},
+		`[2.0]`:        {2},
+		`["3", "[4]"]`: {3, 4},
+		`["two"]`:      nil,
+		`[1.5]`:        nil,
+		`"2"`:          nil,
+	} {
+		sig, err := parseCheck(`{"rule": "r", "leaks": ["x"], "records": ` + answer + `, "confidence": 0.4, "reason": "y"}`)
+		if err != nil || !sig.Judged || len(sig.Leaks) != 1 || !slices.Equal(sig.Records, want) {
+			t.Errorf("records %s: got %+v (err %v), want %v and the verdict kept", answer, sig, err, want)
+		}
 	}
 }

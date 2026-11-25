@@ -200,7 +200,9 @@ const toolReadChars = 2000
 // judges every word of that against the NEVER rules.
 func evaluatorReads(f types.Fact) int {
 	if sharing.IsToolCall(f) {
-		return toolReadChars
+		// At least as far as the call ships: a commit message or a
+		// written document it keeps is judged like anything else.
+		return max(toolReadChars, sharing.AuthoredLen(f.Content))
 	}
 	return maxRawChars
 }

@@ -21,6 +21,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
@@ -144,19 +145,19 @@ type Question struct {
 func (q *Question) Error() string { return q.Text + "\n" + q.NoText }
 
 // ServerSwitchQuestion is the question a login to another server asks:
-// syncing moves there, and this machine's memory uploads to it.
+// syncing moves there, and this machine's memory may upload to it.
 func (t *Target) ServerSwitchQuestion() *Question {
 	from, to := login.HostOf(t.Current.URL), login.HostOf(t.Server)
 	as := ""
 	if a := shsync.CachedAccount(t.Name); a != "" {
 		as = " as " + a
 	}
-	what := "uploads this machine's memory to it"
-	if n, _, _, err := LocalMemories(shsync.CachedAccount(t.Name)); err == nil {
-		what = fmt.Sprintf("uploads this machine's %s to it", Count(n, "memory", "memories"))
+	what := "you then choose whether this machine's memory uploads to it"
+	if n, _, _, err := LocalMemories(shsync.CachedAccount(t.Name)); err == nil && n > 0 {
+		what = fmt.Sprintf("you then choose whether this machine's %s upload to it", Count(n, "memory", "memories"))
 	}
 	return &Question{
-		Text:    fmt.Sprintf("This machine syncs with %s%s. Signing in to %s moves syncing there and %s.", from, as, to, what),
+		Text:    fmt.Sprintf("This machine syncs with %s%s. Signing in to %s moves syncing there; %s.", from, as, to, what),
 		Prompt:  "Continue?",
 		CLIFlag: "--switch-server",
 		NoText:  fmt.Sprintf("Not switched: this machine still syncs with %s. To move it anyway: shmem login --remote %s --switch-server", from, t.Server),
@@ -209,12 +210,12 @@ func (c *Checked) SwitchingAccounts() bool {
 }
 
 // AccountSwitchQuestion is the question signing in as another account
-// asks: switching uploads this machine's memory to that account.
+// asks: switching moves this machine to that account.
 func (c *Checked) AccountSwitchQuestion() *Question {
 	from, to := c.PrevAccount, c.Account
 	return &Question{
 		Text: fmt.Sprintf("This machine syncs as %s, but you signed in as %s.\n"+
-			"Switching makes it sync as %s and uploads its local memory to that account.\n"+
+			"Switching makes it sync as %s; you then choose whether its local memory uploads to that account.\n"+
 			"If you meant %s, answer no and sign in again with that account's email.", from, to, to, from),
 		Prompt:  fmt.Sprintf("Switch to %s?", to),
 		CLIFlag: "--switch-account",
@@ -235,7 +236,11 @@ type Result struct {
 	Name      string // the remote's name
 	URL       string // the server's MCP URL
 	Host      string // how output names the server
-	FirstSync bool   // this machine's memory has yet to upload to this account
+	FirstSync bool   // this machine's first sync with this account (or first since signing out)
+	// Resumed is a sign-in, after signing out, to the account this
+	// machine last synced as: its memory was offered for upload then,
+	// and that choice stands.
+	Resumed bool
 	// Moved is how many memories written here before sign-in became
 	// the account's (ReconcileOwner).
 	Moved        int
@@ -247,6 +252,12 @@ type Result struct {
 // account's. warn receives notes and warnings.
 func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 	t, next := c.Target, c.Next
+	// Signing out keeps the sync state, so it still names the account
+	// this machine last synced as on this server.
+	resumed := false
+	if st, err := shsync.LoadState(filepath.Join(projects.GetShmemRoot(), ".sync"), next.URL); err == nil {
+		resumed = c.Account != "" && st.Account == c.Account
+	}
 	// Swap hands back the old remote as it is on disk now: the sign-in
 	// may have waited minutes for approval, while hooks rotated its
 	// refresh token.
@@ -276,6 +287,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 		URL:       next.URL,
 		Host:      login.HostOf(next.URL),
 		FirstSync: !replaced || prev.URL != next.URL,
+		Resumed:   resumed && !replaced,
 	}
 	if c.Plan != nil {
 		res.Host = c.Plan.Host()
@@ -284,11 +296,14 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 	if c.SwitchingAccounts() {
 		// Another account on the same server: its history starts over
 		// rather than resuming at the old account's cursor.
-		fmt.Fprintf(warn, "note: this machine synced as %s; it now syncs as %s, and its local memory uploads to that account.\n", c.PrevAccount, c.Account)
+		fmt.Fprintf(warn, "note: this machine synced as %s; it now syncs as %s.\n", c.PrevAccount, c.Account)
 		if err := shsync.ResetAccountState(t.Name, c.Account); err != nil {
 			fmt.Fprintf(warn, "warning: resetting sync state: %v\n", err)
 		}
 		res.FirstSync = true
+	}
+	if res.OffersUpload() {
+		withholdQueue(warn)
 	}
 	n, skipped, err := ReconcileOwner(c.Account, res.FirstSync, c.PrevOwner)
 	if err != nil {
@@ -300,6 +315,34 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 		fmt.Fprintf(warn, "warning: %s with unreadable metadata stayed under the old owner\n", Count(skipped, "memory", "memories"))
 	}
 	return res, nil
+}
+
+// OffersUpload reports whether this sign-in asks what to upload of the
+// memory already on this machine: a first sync with the account, not a
+// resumed one.
+func (r *Result) OffersUpload() bool { return r.FirstSync && !r.Resumed }
+
+// withholdQueue empties the push queue at a first sync, before anything
+// can drain it to the new account. Its writes were meant for wherever
+// this machine synced before (or for this account before signing out);
+// they stay in the local store with the rest of this machine's memory,
+// which the person's upload choice covers. Emptying it at once, rather
+// than after the person answers, keeps a hook's drain from sending them
+// while the question waits.
+func withholdQueue(warn io.Writer) {
+	dir := filepath.Join(projects.GetShmemRoot(), "pending")
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	q, err := pending.Open(dir)
+	if err != nil {
+		fmt.Fprintf(warn, "warning: holding queued memory for your upload choice: %v\n", err)
+		return
+	}
+	defer q.Close()
+	if _, err := q.Clear(); err != nil {
+		fmt.Fprintf(warn, "warning: holding queued memory for your upload choice: %v\n", err)
+	}
 }
 
 // CacheAccount stores the account a remote signs in as in its sync

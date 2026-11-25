@@ -167,7 +167,9 @@ FTS5 keyword index; the Makefile passes it, and a binary built without it
 refuses to start. Raw `go` commands outside `make` need the tag too, or set
 `GOFLAGS=-tags=sqlite_fts5`. Releases cross-compile the Linux and Windows
 targets with zig (`scripts/install-zig.sh`) and build macOS natively, which
-is why `release.yml` runs on a macOS runner.
+is why `release.yml` builds the darwin targets on a macOS runner. It splits
+the build per OS with GoReleaser Pro (`--split`, then `continue --merge`);
+`make snapshot` and CI's cross-build use plain GoReleaser.
 
 CI rejects unformatted Go code (`gofmt -l`) and vet failures. Editors with
 gopls format on save; edits made without one (scripts, agents) must run
@@ -224,8 +226,8 @@ The published docs are the reference; read them rather than guessing:
 ## Releases
 
 **Releases are cut by tagging this repo.** An annotated `vX.Y.Z` tag on `main`
-runs `release.yml`, which re-runs CI on the tagged commit and then publishes
-the binaries, the Homebrew tap, the npm package, and the docs bundle. Only
+runs `release.yml`, which requires CI on `main` to have passed for the tagged
+commit and then publishes the binaries, the Homebrew tap, the npm package, and the docs bundle. Only
 maintainers cut releases, and not without being asked to.
 
 **Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a

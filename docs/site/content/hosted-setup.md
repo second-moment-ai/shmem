@@ -17,6 +17,17 @@ for now. Request access: https://secondmoment.ai/shmem
 Waiting for you to finish in the browser…
 
   ✓ signed in as you@example.com
+
+This machine already has 9,412 memories in 2 projects, saved before it synced with this account. Some may be past agent sessions shmem install imported.
+    1. default                      8,950
+    2. acme-app                       462
+Uploading copies it to your account on shmem.secondmoment.ai, where your other machines sync it. Memory not uploaded stays on this machine only. Memory saved from now on syncs either way.
+
+  a  upload all of it
+  n  upload none of it; keep it on this machine only
+  p  pick the projects to upload
+Upload? [a/N/p]: a
+
   ✓ uploaded 9,412 memories from this machine (Mar 3 – today)
   · nothing from the last 30 days; looking for older memories in the background. shmem status shows when it's done
 
@@ -88,7 +99,7 @@ A server without that page (an older or minimal self-hosted one) can't sign in a
 shmem login --remote https://memory.example.com
 ```
 
-Moving a machine that already syncs with one server to another asks first, since it uploads this machine's memory there; `--switch-server` answers yes. A server without sign-in needs a token from its operator: `shmem login --remote https://memory.example.com/mcp --token sk-...` (see [Reference](../cli/#shmem-login--shmem-logout)).
+Moving a machine that already syncs with one server to another asks first, and then asks what to upload there, as on a first sign-in; `--switch-server` answers yes. A server without sign-in needs a token from its operator: `shmem login --remote https://memory.example.com/mcp --token sk-...` (see [Reference](../cli/#shmem-login--shmem-logout)).
 
 ## Signing out, and deletes
 

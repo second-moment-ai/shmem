@@ -267,6 +267,12 @@ func (h serverHost) HasMembership(factID types.FactID, project string) (bool, er
 	return false, nil
 }
 
+// RosterConn answers roster lookups from the server's own grants and
+// groups, for the account's share checks.
+func (h serverHost) RosterConn() sharing.RosterConn {
+	return serverRosterConn{scope: h.scope}
+}
+
 func (h serverHost) SharedProjects() ([]string, bool) {
 	grants, complete, err := sharedProjectGrantsFor(h.scope.User)
 	if err != nil {
