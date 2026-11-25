@@ -52,7 +52,7 @@ Claude Code can see claude.ai connectors too, so a computer with both local shme
            claude.ai shmem connector off here (this machine covers it)
   ```
 
-- **Not signed in here: the connector stays on, and shmem asks you to sign in.** The connector is then the only way this machine's agents reach your account, and memory saved on this machine isn't reaching it. `shmem install` offers to sign in right away, `shmem status` reads `Account: not signed in · you have an account (Claude app)`, and commands and agent answers end with a one-line reminder until you run `shmem login`. Signing in is usually one click, since your browser already holds the session from connecting the app. Nothing saved before then is lost: it uploads at that first sign-in.
+- **Not signed in here: the connector stays on, and shmem asks you to sign in.** The connector is then the only way this machine's agents reach your account, and memory saved on this machine isn't reaching it. `shmem install` offers to sign in right away, `shmem status` reads `Account: not signed in · you have an account (Claude app)`, and commands and agent answers end with a one-line reminder until you run `shmem login`. Signing in is usually one click, since your browser already holds the session from connecting the app. Nothing saved before then is lost: that first sign-in asks whether to upload it.
 
 The server's instructions say the same to the model: the local server names itself the one to use, and the connector defers to a local shmem server when one is connected.
 

@@ -191,7 +191,7 @@ func TestLogout_RestoresConnectorAndCountsUnsent(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if !strings.Contains(out, "Signed out of shmem.example.com.") || !strings.Contains(out, "3 recent memories hadn't uploaded yet. They'll upload if you sign in again.") {
+	if !strings.Contains(out, "Signed out of shmem.example.com.") || !strings.Contains(out, "3 recent memories hadn't uploaded yet. They'll upload if you sign in again as the same account.") {
 		t.Errorf("logout said:\n%s", out)
 	}
 	if strings.Contains(readFile(t, filepath.Join(claude, "settings.json")), "mcp__claude_ai_shmem__*") {

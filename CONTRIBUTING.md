@@ -39,8 +39,8 @@ scripts and agents, need `make fmt` before committing.
 
 ## CI and review
 
-Every PR runs the test suite, an end-to-end smoke test, `gosec`,
-`govulncheck`, CodeQL, a license check, and checks on the release and plugin
+Every PR runs the test suite, an end-to-end smoke test, `govulncheck`,
+CodeQL, a license check, and checks on the release and plugin
 configuration. All must pass before merge. CodeQL's check passes with
 medium-severity alerts open, so look at any new alerts it reports on the PR
 too: fix them, or say why one is a false positive before it's dismissed.
@@ -82,5 +82,8 @@ fixtures use invented data. See "Public repo hygiene" in
 ## Releases
 
 A maintainer cuts a release by pushing an annotated `vX.Y.Z` tag on `main`.
-`release.yml` re-runs CI on the tagged commit and, if it passes, publishes the
-binaries, the Homebrew tap, the npm package, and the docs bundle.
+`release.yml` checks that CI passed on `main` for the tagged commit (waiting
+for it if it is still running), builds each OS's binaries in parallel, and
+publishes the binaries, the Homebrew tap, the npm package, and the docs
+bundle. Tag a commit that was the head of a push to `main` (with squash
+merges, any merge commit): CI runs only for those.

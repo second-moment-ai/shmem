@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -252,5 +253,67 @@ func TestShareCheckRedraftKeepsTheHideList(t *testing.T) {
 	ps := distillPrompts(l)
 	if len(ps) != 2 || !strings.Contains(ps[1], "the reporter's name") || !strings.Contains(ps[1], "names an unpublished result") {
 		t.Errorf("redraft prompt lacks the hide list or the objection: %q", ps)
+	}
+}
+
+// A check that points at the lines breaking a never-rule gets those
+// lines left out, and the rest shares, without narrating it all again.
+func TestShareCheckDropsTheFlaggedLine(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, checkRules)
+	flagged := `{"rule": "team", "leaks": ["team-only"], "records": [1], "confidence": 0.3, "reason": "names an unpublished result"}`
+	l := newCheckLLM(publicNom, []string{flagged, cleanCheck},
+		[]string{"TITLE: Fix\n\n[0] Agent fixed the bug.\n[1] Agent scored 61% on the private eval."})
+
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 1 || len(res.Blocked) != 0 {
+		t.Fatalf("want the rest shared: %+v", res)
+	}
+	if ps := distillPrompts(l); len(ps) != 1 {
+		t.Errorf("narrated again instead of leaving the line out: %d drafts", len(ps))
+	}
+	if checks := *l.checked; len(checks) != 2 || !strings.Contains(checks[0], "[1] Agent scored 61%") || strings.Contains(checks[1], "61%") {
+		t.Errorf("the second check must read the draft without the flagged line: %q", checks)
+	}
+	ib, _ := Open(root)
+	it, _ := ib.Get(res.AutoShared[0].ID)
+	ib.Close()
+	if len(it.ShipIDs) != 1 {
+		t.Errorf("want one line shipped, got %v", it.ShipIDs)
+	}
+	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+	defer memDB.Close()
+	all, _ := memDB.Store.AllByProject("proj")
+	for _, f := range all {
+		if strings.Contains(f.Content, "61%") {
+			t.Errorf("flagged line still stored: %s", f.ID)
+		}
+	}
+}
+
+// A check pointing at the first line, which carries the title, or at
+// every line, narrates again as before.
+func TestKeepUnflagged(t *testing.T) {
+	for _, tc := range []struct {
+		n         int
+		flagged   []int
+		keepFirst bool
+		want      []int
+	}{
+		{3, []int{1}, true, []int{0, 2}},
+		{3, []int{0}, true, nil},
+		{3, []int{0}, false, []int{1, 2}},
+		{2, []int{0, 1}, false, nil},
+		{2, []int{5}, false, nil},
+		{2, nil, false, nil},
+	} {
+		got, ok := keepUnflagged(tc.n, tc.flagged, tc.keepFirst)
+		if ok != (tc.want != nil) || !slices.Equal(got, tc.want) {
+			t.Errorf("keepUnflagged(%d, %v, %v) = %v, %v; want %v", tc.n, tc.flagged, tc.keepFirst, got, ok, tc.want)
+		}
 	}
 }

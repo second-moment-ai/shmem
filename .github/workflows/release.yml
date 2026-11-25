@@ -23,17 +23,71 @@ on:
     inputs:
       npm_version:
         description: 'npm package version to publish (e.g. 0.3.7)'
-        required: true
+        required: false
+        default: ''
+      # Rehearse the release from any branch: the per-OS snapshot builds and
+      # the merge, with no npm, docs, or mirror steps. The merge runs with
+      # this run's read-only token, so it cannot publish to the tap.
+      dry_run:
+        description: 'Dry run: build and merge a snapshot, publish nothing'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  # Re-run the full suite on the exact ref being released. Branch protection
-  # does not require a PR to be up to date with main, so main can carry an
-  # untested merge combination; the tag is what ships.
-  test:
-    uses: ./.github/workflows/ci.yml
+  # The tag ships a commit that main's CI has already tested: every push to
+  # main runs the full suite (ci.yml) on the merged result, which is exactly
+  # what the tag points at. So instead of re-running it here, require that run
+  # to have passed, waiting for it if it's still going. GitHub runs CI only
+  # for the head commit of each push, so tag a commit that was one (with
+  # squash merges, any merge commit on main). The npm-only dispatch is held
+  # to the same gate for the commit it runs on; only a dry run skips it.
+  ci-passed:
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: main's CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # identical/behind: the tagged commit is main or an ancestor of it.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$SHA" --jq .status)
+          case "$status" in
+            identical|behind) ;;
+            *) echo "::error::$GITHUB_REF_NAME ($SHA) is not on main (compare: $status); release a commit on main"; exit 1 ;;
+          esac
+          # Up to 30 minutes for a run that's queued or in progress.
+          for _ in $(seq 1 90); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main&per_page=1" \
+                    --jq '.workflow_runs[0] // empty | "\(.id) \(.status) \(.html_url)"')
+            if [ -z "$run" ]; then
+              echo "::error::no CI run on main for $SHA. CI runs only for the head commit of each push to main; release one of those."; exit 1
+            fi
+            read -r id state url <<<"$run"
+            if [ "$state" = completed ]; then
+              # Every job must have passed or been skipped, except the
+              # workflow lint: a new zizmor finding about the workflows
+              # themselves shouldn't block shipping the code.
+              failed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest" \
+                         --jq '.jobs[] | select(.name != "workflows" and .name != "notify-failure")
+                               | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name): \(.conclusion)"')
+              if [ -z "$failed" ]; then echo "CI passed: $url"; exit 0; fi
+              echo "::error::CI on main for $SHA did not pass: $url"
+              echo "$failed"
+              exit 1
+            fi
+            echo "CI is $state: $url"
+            sleep 20
+          done
+          echo "::error::CI on main for $SHA did not finish within 30 minutes"; exit 1
 
   # Install-path gate. ci.yml proves the code works; this proves a person can
   # get it onto a machine and wire it up. Those fail independently — the brew
@@ -44,13 +98,108 @@ jobs:
     with:
       mode: prepublish
 
-  release:
-    # macOS, because the release binaries link SQLite's C library: the
-    # darwin targets need Apple's SDK, which only a Mac has. zig
-    # cross-compiles the Linux and Windows targets from here (see
-    # .goreleaser.yaml), so one job still builds every artifact.
-    runs-on: macos-latest
-    needs: [test, e2e]
+  # Build the release artifacts, one job per OS, in parallel with the gates
+  # above: nothing is published until `publish`, which needs all of them.
+  # GoReleaser Pro's --split builds the targets of one GOOS (chosen by GGOOS)
+  # into dist/<goos>; `publish` merges them.
+  build:
+    if: github.event_name != 'workflow_dispatch' || inputs.dry_run
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # darwin needs Apple's SDK, so it builds on a Mac with its clang;
+          # zig cross-compiles linux and windows from Linux (.goreleaser.yaml).
+          - { goos: darwin, runner: macos-latest-xlarge }
+          - { goos: linux, runner: ubuntu-latest }
+          - { goos: windows, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Point the build caches somewhere stable
+        run: |
+          {
+            echo "GOCACHE=$HOME/.cache/xbuild/go-build"
+            echo "GOMODCACHE=$HOME/.cache/xbuild/gomod"
+            echo "ZIG_GLOBAL_CACHE_DIR=$HOME/.cache/xbuild/zig"
+            echo "ZIG_TARBALL_DIR=$HOME/.cache/zig-tarball"
+          } >> "$GITHUB_ENV"
+
+      # Restore (never save) the per-target build caches that ci.yml's
+      # cross-build saves on pushes to main. A tag can read only caches its
+      # repository's default branch wrote, so nothing a PR or fork ran can
+      # reach these, and anyone able to write main's caches could already
+      # edit this workflow. Go's build cache is content-addressed by its
+      # inputs; this skips recompiling SQLite and zig's libc from cold.
+      # The two restores land in the same directories and add up, which is
+      # safe for content-addressed caches.
+      - name: Restore the amd64 build cache
+        uses: actions/cache/restore@v6.1.0  # zizmor: ignore[cache-poisoning] -- main-written caches only, see above
+        with:
+          path: ~/.cache/xbuild
+          key: xbuild-${{ matrix.goos }}-amd64-${{ hashFiles('go.mod', 'go.sum', 'scripts/install-zig.sh') }}
+          restore-keys: xbuild-${{ matrix.goos }}-amd64-
+
+      - name: Restore the arm64 build cache
+        uses: actions/cache/restore@v6.1.0  # zizmor: ignore[cache-poisoning] -- main-written caches only, see above
+        with:
+          path: ~/.cache/xbuild
+          key: xbuild-${{ matrix.goos }}-arm64-${{ hashFiles('go.mod', 'go.sum', 'scripts/install-zig.sh') }}
+          restore-keys: xbuild-${{ matrix.goos }}-arm64-
+
+      # Checked against install-zig.sh's pinned sha256 on every use.
+      - name: Restore the zig download
+        if: matrix.goos != 'darwin'
+        uses: actions/cache/restore@v6.1.0  # zizmor: ignore[cache-poisoning] -- checksum-verified on use
+        with:
+          path: ~/.cache/zig-tarball
+          key: zig-tarball-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-zig.sh') }}
+
+      - name: Install zig
+        if: matrix.goos != 'darwin'
+        run: echo "ZIG=$(bash scripts/install-zig.sh "$RUNNER_TEMP/zig")/zig" >> "$GITHUB_ENV"
+
+      # Builds and archives this OS's targets. It publishes nothing; the
+      # read-only GITHUB_TOKEN is only there because GoReleaser expects one.
+      - name: Build ${{ matrix.goos }} (GoReleaser Pro --split)
+        uses: goreleaser/goreleaser-action@v7.3.0
+        with:
+          distribution: goreleaser-pro
+          version: '~> v2'
+          args: release --clean --split ${{ inputs.dry_run && '--snapshot' || '' }}
+        env:
+          GGOOS: ${{ matrix.goos }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: split-${{ matrix.goos }}
+          path: dist/${{ matrix.goos }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Merge the per-OS builds and publish. Linux: nothing here compiles.
+  publish:
+    needs: [ci-passed, e2e, build]
+    # A dry run skips ci-passed; the npm-only dispatch skips build.
+    if: >-
+      ${{ !cancelled() && needs.e2e.result == 'success' && (
+          (github.event_name == 'workflow_dispatch' && !inputs.dry_run && needs.ci-passed.result == 'success') ||
+          (needs.build.result == 'success' &&
+           (needs.ci-passed.result == 'success' || inputs.dry_run))) }}
+    runs-on: ubuntu-latest
     # contents: write is for the mirrored release on THIS repo (last step).
     # Scoped to this job rather than the workflow, since nothing else here
     # writes to this repository — GoReleaser publishes to the tap with its
@@ -64,20 +213,27 @@ jobs:
       contents: write
       id-token: write
     steps:
+      # The npm step below is continue-on-error, so a dispatch with nothing
+      # to do must fail here, not finish green.
+      - name: Check the dispatch inputs
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        env:
+          NPM_VERSION: ${{ inputs.npm_version }}
+        run: |
+          if [ -z "$NPM_VERSION" ]; then
+            echo "::error::dispatch with npm_version (npm-only publish) or dry_run"; exit 1
+          fi
+
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      # No build caches in the job that publishes: a cache another workflow
-      # wrote could otherwise end up in the release artifacts.
+      # No build caches in the job that publishes.
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
           cache: false
-
-      - name: Install zig (C cross-compiler for the Linux and Windows targets)
-        run: echo "ZIG=$(bash scripts/install-zig.sh "$RUNNER_TEMP/zig")/zig" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v7.1.0
         with:
@@ -106,33 +262,49 @@ jobs:
             echo "Fresh release for $TAG."
           fi
 
-      - name: Run GoReleaser (full release — fresh tag)
-        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
-        uses: goreleaser/goreleaser-action@v7.3.0
+      # A rerun on an existing tag stops here: `build` has rebuilt the
+      # artifacts, and the release page is immutable and already in place.
+      - name: Collect the per-OS builds into dist/
+        if: (github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false') || inputs.dry_run
+        uses: actions/download-artifact@v8.0.2
         with:
-          version: '~> v2'
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          pattern: split-*
+          path: ${{ runner.temp }}/split
 
-      - name: Run GoReleaser (build artifacts only — rerun)
-        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'true'
+      - name: Lay them out as dist/<goos>
+        if: (github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false') || inputs.dry_run
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for goos in darwin linux windows; do
+            mv "$RUNNER_TEMP/split/split-$goos" "dist/$goos"
+          done
+          ls dist
+
+      - name: Merge and publish (GoReleaser Pro)
+        if: (github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false') || inputs.dry_run
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
+          distribution: goreleaser-pro
           version: '~> v2'
-          args: release --clean --skip=publish,announce
+          args: continue --merge
         env:
-          GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.dry_run && github.token || secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ !inputs.dry_run && secrets.HOMEBREW_TAP_TOKEN || '' }}
+          GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
 
       - name: Publish shmem-opencode to npm
-        if: steps.release_exists.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        if: (steps.release_exists.outputs.exists == 'false' || github.event_name == 'workflow_dispatch') && !inputs.dry_run
         continue-on-error: true
         env:
           VERSION: ${{ github.event.inputs.npm_version }}
         run: |
-          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF#refs/tags/v}"; fi
+          if [ -z "$VERSION" ]; then
+            case "$GITHUB_REF" in
+              refs/tags/v*) VERSION="${GITHUB_REF#refs/tags/v}" ;;
+              *) echo "::error::npm_version is required when dispatching"; exit 1 ;;
+            esac
+          fi
           cd packages/shmem-opencode
           npm version --no-git-tag-version "$VERSION"
           npm publish --access public
@@ -209,7 +381,6 @@ jobs:
           https://github.com/second-moment-ai/homebrew-tap/releases/tag/$VERSION
           NOTES
           # Strip the YAML block indentation the heredoc preserved.
-          # (perl, not sed -i: BSD sed on the macOS runner takes -i differently.)
           perl -i -pe 's/^          //' /tmp/mirror-notes.md
 
           gh release create "$VERSION" /tmp/mirror/* \
@@ -234,7 +405,7 @@ jobs:
   # forward. It is still the only check that exercises install.sh and the
   # published tarball against the real CDN.
   verify-published:
-    needs: release
+    needs: publish
     if: github.event_name != 'workflow_dispatch'
     uses: ./.github/workflows/e2e.yml
     with:

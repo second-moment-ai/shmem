@@ -85,6 +85,15 @@ type Rule struct {
 	Project  string `json:"project,omitempty"`
 }
 
+// ServerRoster, RosterConn and NewRosterConn live in sharing, where a
+// scan's share check reaches them too.
+type (
+	ServerRoster = sharing.ServerRoster
+	RosterConn   = sharing.RosterConn
+)
+
+var NewRosterConn = sharing.NewRosterConn
+
 // Roster answers who can read a space.
 type Roster interface {
 	// Readers lists the identities that can read target, ok=false when

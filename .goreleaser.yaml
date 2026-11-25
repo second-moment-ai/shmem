@@ -2,21 +2,25 @@ version: 2
 
 project_name: shmem
 
+# No `go test` here: release.yml publishes only a commit whose CI on main
+# passed (ci.yml runs the suite on Linux and macOS), and each per-OS --split
+# build would otherwise rerun it.
 before:
   hooks:
     - go mod tidy
     - go run docs/generate.go
-    - go test -tags sqlite_fts5 ./...
 
 builds:
   - id: shmem
     main: ./cmd/shmem
     binary: shmem
     # SQLite is the C library, so every target needs cgo and a C compiler.
-    # release.yml runs this on macOS: the runner's clang builds both darwin
-    # targets, and zig (scripts/install-zig.sh, path in $ZIG) cross-compiles
-    # the rest. zig's musl targets link statically, so the Linux binaries
-    # carry no glibc dependency.
+    # release.yml builds the darwin targets on macOS with the runner's clang,
+    # and zig (scripts/install-zig.sh, path in $ZIG) cross-compiles the rest
+    # from Linux. The Linux binaries link statically against zig's musl, so
+    # they carry no glibc dependency. That needs external linking forced
+    # (see ldflags): on a Linux host Go would otherwise link internally and
+    # produce a dynamically linked binary.
     env:
       - CGO_ENABLED=1
     flags:
@@ -43,6 +47,7 @@ builds:
       - arm64
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}}
+      - '{{ if eq .Os "linux" }}-linkmode external -extldflags -static{{ end }}'
 
   - id: shmem-mcp
     main: ./cmd/shmem-mcp
@@ -61,6 +66,7 @@ builds:
       - arm64
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X github.com/second-moment-ai/shmem/internal/telemetry.Version={{.Version}}
+      - '{{ if eq .Os "linux" }}-linkmode external -extldflags -static{{ end }}'
 
 archives:
   - id: default

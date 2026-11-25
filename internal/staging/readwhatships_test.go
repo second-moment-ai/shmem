@@ -35,7 +35,7 @@ func TestEvaluatorReadsWhatShips(t *testing.T) {
 // The share check reads a raw draft whole.
 func TestCheckRawReadsWholeDraft(t *testing.T) {
 	l := newCheckLLM("[]", []string{cleanCheck}, nil)
-	CheckRaw(l, []types.Fact{{ID: "u", Source: types.SourceUser, Content: longWith("Lena is on a PIP.")}}, "r", "team", nil, nil)
+	CheckRaw(l, []types.Fact{{ID: "u", Source: types.SourceUser, Content: longWith("Lena is on a PIP.")}}, "r", Audience{Target: "team"}, nil, nil)
 	if len(*l.checked) != 1 || !strings.Contains((*l.checked)[0], "Lena is on a PIP.") {
 		t.Errorf("the share check doesn't read the end of a long draft")
 	}

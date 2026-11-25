@@ -318,7 +318,7 @@ func uploadLocalFacts(name string) {
 		return
 	}
 	fmt.Printf("\nUploading %d local facts to %q...\n", count, name)
-	if pushErr := runPushAll(name, 100, 4); pushErr != nil {
+	if pushErr := runPushAll(name, 100, 4, nil); pushErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: initial upload failed: %v\n", pushErr)
 		fmt.Fprintf(os.Stderr, "Re-run `shmem push --all` to retry (idempotent).\n")
 	}
