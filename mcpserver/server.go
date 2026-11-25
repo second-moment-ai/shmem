@@ -2206,6 +2206,12 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 			dirs = append(dirs, reg)
 			onChange = append(onChange, func(fn func()) { reg.OnReload(fn) })
 			log.Printf("Multi-key auth enabled (%d keys, hot-reload on)", reg.Count())
+			// With keys.json loaded, SHMEM_API_KEY is never consulted.
+			// Say so, so a key kept set "just in case" isn't mistaken
+			// for one that still works.
+			if apiKey != "" {
+				log.Printf("WARNING: SHMEM_API_KEY is set but ignored because keys.json loaded; requests bearing it are refused unless keys.json has the same key. Unset it")
+			}
 		}
 	}
 	if len(verifiers) == 0 && apiKey != "" {
