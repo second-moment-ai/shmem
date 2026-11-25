@@ -135,6 +135,16 @@ type Experiment struct {
 	// the production classifier's type, as without an experiment.
 	KeepPrompts bool `json:"keep_prompts,omitempty"`
 
+	// ForceType, when set, replaces the classifier's decision with this
+	// type: a measurement seam for "what if the question were classified
+	// correctly", where a benchmark passes its own gold type. Under
+	// ForcePromptOnly only the reader prompt and the answer extraction
+	// follow it, and retrieval (budget, down-weighting, self sample) keeps
+	// the classifier's type; otherwise every stage follows it. Recall's
+	// temporal hint is its own pattern list in both cases, as in production.
+	ForceType       QuestionType `json:"force_type,omitempty"`
+	ForcePromptOnly bool         `json:"force_prompt_only,omitempty"`
+
 	// Extract changes the answer extraction after the reader replies:
 	//
 	//	""              ExtractAnswer, as in production.

@@ -318,7 +318,7 @@ func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutc
 	now := parseLMEDate(item.QuestionDate)
 
 	// The retrieval arm (SHMEM_TEST_RETRIEVAL_ARM) picks Ask's Experiment.
-	a, askErr := askProduction(memDB, qaLLM, item.Question, now)
+	a, askErr := askProductionTyped(memDB, qaLLM, item.Question, now, lmeGoldRoute(item.QuestionType))
 	res := a.Res
 	out.ClassifiedType = string(res.QuestionType)
 	out.TimeFiltered = a.TimeFiltered
@@ -2123,4 +2123,20 @@ func TestCompletedOnly(t *testing.T) {
 			t.Errorf("completedOnly()[%d].QuestionID = %q, want %q", i, got[i].QuestionID, want)
 		}
 	}
+}
+
+// lmeGoldRoute maps a LongMemEval question type to the shmem question type
+// a correct classifier would give it (the gold-type and gold-prompt arms).
+func lmeGoldRoute(questionType string) qa.QuestionType {
+	switch questionType {
+	case "multi-session":
+		return qa.QuestionAggregative
+	case "temporal-reasoning":
+		return qa.QuestionTemporal
+	case "knowledge-update":
+		return qa.QuestionKnowledgeUpdate
+	case "single-session-preference":
+		return qa.QuestionPreference
+	}
+	return qa.QuestionDefault
 }

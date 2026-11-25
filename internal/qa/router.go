@@ -223,7 +223,31 @@ func (e *Experiment) router() Router {
 	if e.RecencyDetect {
 		r = recentWorkRouter{inner: r}
 	}
+	if e.ForceType != "" {
+		r = forcedRouter{inner: r, qt: e.ForceType, promptOnly: e.ForcePromptOnly}
+	}
 	return r
+}
+
+// forcedRouter is Experiment.ForceType: the inner router decides, then the
+// forced type replaces its decision for every stage, or, under promptOnly,
+// for the reader prompt and the answer extraction only.
+type forcedRouter struct {
+	inner      Router
+	qt         QuestionType
+	promptOnly bool
+}
+
+func (r forcedRouter) Route(question string) QuestionTarget {
+	t := r.inner.Route(question)
+	if r.promptOnly {
+		t.Router += "+forced-prompt"
+		t.PromptType, t.ExtractType = r.qt, r.qt
+		return t
+	}
+	f := targetForType(t.Router+"+forced", r.qt)
+	f.Classify, f.Embed = t.Classify, t.Embed
+	return f
 }
 
 // recallForTarget returns the db.RecallExperiment for e and a question

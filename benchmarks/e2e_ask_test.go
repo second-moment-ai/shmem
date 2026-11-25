@@ -126,8 +126,16 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		return e, nil
 	case "hybrid":
 		return nil, nil
+	case "gold-type":
+		// Every stage of Ask follows the benchmark's own question type
+		// (qa.Experiment.ForceType, set per question by askProductionTyped).
+		return &qa.Experiment{}, nil
+	case "gold-prompt":
+		// Retrieval follows the classifier as in production; the reader
+		// prompt and the answer extraction follow the gold type.
+		return &qa.Experiment{ForcePromptOnly: true}, nil
 	}
-	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal, no-does-say, model-prompt, embed-router, no-user-boost, ablate-neutral or hybrid", retrievalArmEnv, name)
+	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal, no-does-say, model-prompt, embed-router, no-user-boost, ablate-neutral, hybrid, gold-type or gold-prompt", retrievalArmEnv, name)
 }
 
 // ablateNeutral is the ablate-neutral arm's list (qa.Experiment.Ablate).
@@ -232,9 +240,24 @@ func stripAskNotes(s string, res qa.Result) string {
 // askProduction answers question over memDB the way `shmem ask` does, with
 // the question's "now", the per-type budget, and the arm's Experiment.
 func askProduction(memDB *db.MemoryDB, reader llm.LLM, question string, now time.Time) (askRun, error) {
+	return askProductionTyped(memDB, reader, question, now, "")
+}
+
+// askProductionTyped is askProduction with the question's gold type, which
+// the gold-type and gold-prompt arms pass to Ask as Experiment.ForceType.
+// Other arms ignore it.
+func askProductionTyped(memDB *db.MemoryDB, reader llm.LLM, question string, now time.Time, gold qa.QuestionType) (askRun, error) {
 	name, exp, err := retrievalArm()
 	if err != nil {
 		return askRun{}, err
+	}
+	if name == "gold-type" || name == "gold-prompt" {
+		if gold == "" {
+			return askRun{}, fmt.Errorf("%s=%s needs the question's gold type; only TestLongMemEvalStudy supplies it", retrievalArmEnv, name)
+		}
+		e := *exp
+		e.ForceType = gold
+		exp = &e
 	}
 	rec := &promptRecorder{LLM: reader}
 	p, err := qa.NewPipeline(memDB, rec)
