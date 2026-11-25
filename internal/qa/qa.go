@@ -761,6 +761,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	contextTokenBudget := exp.contextBudget(150000 - max(0, llm.QAMaxTokens()-2048))
 	var factsDropped, factsExcerpted int
 	if len(recallResult.Facts) > 0 {
+		recallResult.Facts = exp.frontFirst(recallResult.Facts)
 		originalCount := len(recallResult.Facts)
 		beforeFit := recallResult.Facts
 		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget, exp.perFactTokens(contextTokenBudget))

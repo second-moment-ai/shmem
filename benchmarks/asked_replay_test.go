@@ -122,6 +122,22 @@ package benchmarks
 //	                     (qa.Experiment.ContextBudget); the per-fact share
 //	                     follows. It applies to a broadened retry too.
 //	                     Records then carry context_budget.
+//	ASKED_ORACLE_FRONT A JSON file mapping record ids to fact ids
+//	                     ({"<record id>": ["<fact id>", ...]}): those facts
+//	                     go to the front of the list the context budget
+//	                     fills, in rank order, ahead of the rest
+//	                     (qa.Experiment.FrontIDs). An answer-key upper
+//	                     bound; the caller chooses the ids. Records then
+//	                     carry oracle_front (ids given) and
+//	                     oracle_front_listed (of them, in the list).
+//	ASKED_CONTEXT_LIST 1: records carry context_list, the list the context
+//	                     budget filled, in its order, each fact's id and
+//	                     the estimated tokens of its stored text.
+//	ASKED_FORCE_PROMPT A question type: the reader prompt and the answer
+//	                     extraction follow it for every record, retrieval
+//	                     keeps the classifier's type (qa.Experiment
+//	                     ForceType with ForcePromptOnly). Records then
+//	                     carry force_prompt.
 //	ASKED_RECENCY      lift-1d, lift-7d, expand, expand-topic,
 //	                     expand-partial, expand-topic-partial or topic:
 //	                     favour newer facts (qa.Experiment.Recency, "lift"
@@ -230,6 +246,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -347,7 +364,13 @@ type askedOut struct {
 	ToolFactor      float64 `json:"tool_factor,omitempty"`
 	FactTokenCap    int     `json:"fact_token_cap,omitempty"`
 	ContextBudget   int     `json:"context_budget,omitempty"`
+	ForcePrompt     string  `json:"force_prompt,omitempty"`
 	StoreHasTool    *bool   `json:"store_has_tool,omitempty"`
+
+	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
+	OracleFront       *int              `json:"oracle_front,omitempty"`
+	OracleFrontListed *int              `json:"oracle_front_listed,omitempty"`
+	ContextList       []askedListedFact `json:"context_list,omitempty"`
 
 	// ASKED_USER_BOOST_ORACLE: the mode, whether this record kept the
 	// boost, and how many of its evidence facts are person-typed.
@@ -397,6 +420,29 @@ func askedRecency(t *testing.T) (mode string, halfLife time.Duration, name strin
 	}
 	return "", 0, ""
 }
+
+// askedListedFact is one fact of the list the context budget filled.
+type askedListedFact struct {
+	ID     string `json:"id"`
+	Tokens int    `json:"tokens"`
+}
+
+// askedOracleFront reads ASKED_ORACLE_FRONT once (nil when unset).
+var askedOracleFront = sync.OnceValues(func() (map[string][]string, error) {
+	p := os.Getenv("ASKED_ORACLE_FRONT")
+	if p == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string][]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+})
 
 type askedCandidate struct {
 	ID       string  `json:"id"`
@@ -1484,6 +1530,27 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.ContextBudget = n
 	}
+	frontMap, err := askedOracleFront()
+	if err != nil {
+		t.Fatalf("ASKED_ORACLE_FRONT: %v", err)
+	}
+	var front []types.FactID
+	if frontMap != nil {
+		for _, id := range frontMap[rec.ID] {
+			front = append(front, types.FactID(id))
+		}
+		n := len(front)
+		o.OracleFront = &n
+	}
+	var forcePrompt qa.QuestionType
+	if v := os.Getenv("ASKED_FORCE_PROMPT"); v != "" {
+		qts, err := qa.ParseQuestionTypes(v)
+		if err != nil || len(qts) != 1 {
+			t.Fatalf("ASKED_FORCE_PROMPT=%q: want one question type", v)
+		}
+		forcePrompt = qts[0]
+		o.ForcePrompt = v
+	}
 	recency, halfLife, recencyName := askedRecency(t)
 	recencyGate := envOr("ASKED_RECENCY_GATE", "all")
 	recencyOn := false
@@ -1571,6 +1638,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.ToolFactor, exp.FactTokenCap, exp.ContextBudget = o.ToolFactor, o.FactTokenCap, o.ContextBudget
 		}
+		if len(front) > 0 || forcePrompt != "" {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.FrontIDs = front
+			if forcePrompt != "" {
+				exp.ForceType, exp.ForcePromptOnly = forcePrompt, true
+			}
+		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
 		res, err := p.Ask(rec.Question, 150, filter, qa.AskOptions{
@@ -1595,6 +1671,44 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	o.FallbackReason = tr.FallbackReason
 	o.TimeWindow = tr.TimeFilter.PatternIndex >= 0
 	o.ContextDropped = len(tr.ContextDropped)
+	if frontMap != nil || os.Getenv("ASKED_CONTEXT_LIST") == "1" {
+		listed := make([]types.FactID, 0, len(tr.ContextFacts)+len(tr.ContextDropped))
+		for _, f := range tr.ContextFacts {
+			listed = append(listed, f.ID)
+		}
+		listed = append(listed, tr.ContextDropped...)
+		if frontMap != nil {
+			in := map[types.FactID]bool{}
+			for _, id := range listed {
+				in[id] = true
+			}
+			n := 0
+			for _, id := range front {
+				if in[id] {
+					n++
+				}
+			}
+			o.OracleFrontListed = &n
+		}
+		if os.Getenv("ASKED_CONTEXT_LIST") == "1" {
+			fs, err := mdb.Store.GetMany(listed)
+			if err != nil {
+				t.Fatalf("%s: context list: %v", rec.ID, err)
+			}
+			size := map[types.FactID]int{}
+			for _, f := range fs {
+				size[f.ID] = types.EstimateTokens(f.Content)
+			}
+			o.ContextList = []askedListedFact{}
+			for _, id := range listed {
+				n, ok := size[id]
+				if !ok {
+					t.Fatalf("%s: context list: a listed fact is not in the store", rec.ID)
+				}
+				o.ContextList = append(o.ContextList, askedListedFact{ID: string(id), Tokens: n})
+			}
+		}
+	}
 	o.RetrievalMs = res.RetrievalMs
 	o.ReaderIDs = append(o.ReaderIDs, res.FactIDs...)
 	excerpts := map[string]string{}

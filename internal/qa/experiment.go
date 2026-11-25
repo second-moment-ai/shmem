@@ -228,6 +228,13 @@ type Experiment struct {
 	// budget, or FactTokenCap) follows the smaller budget. 0 is production.
 	ContextBudget int `json:"context_budget,omitempty"`
 
+	// FrontIDs, when set, moves these facts to the front of the list the
+	// context budget fills, in their own rank order, ahead of the rest in
+	// theirs: an answer-key upper bound for a reranker, which a caller
+	// fills from labels. Only the order the budget fills in changes; no
+	// fact enters the list, and the facts that fit are formatted as today.
+	FrontIDs []types.FactID `json:"front_ids,omitempty"`
+
 	// Recency favours newer facts, for the questions RecencyDetect selects
 	// (every question when it is false):
 	//
@@ -429,6 +436,30 @@ func (e *Experiment) contextBudget(budget int) int {
 		return e.ContextBudget
 	}
 	return budget
+}
+
+// frontFirst returns facts with those in FrontIDs first, each group in
+// its existing order; facts itself when FrontIDs is empty.
+func (e *Experiment) frontFirst(facts []types.Fact) []types.Fact {
+	if e == nil || len(e.FrontIDs) == 0 {
+		return facts
+	}
+	front := make(map[types.FactID]bool, len(e.FrontIDs))
+	for _, id := range e.FrontIDs {
+		front[id] = true
+	}
+	out := make([]types.Fact, 0, len(facts))
+	for _, f := range facts {
+		if front[f.ID] {
+			out = append(out, f)
+		}
+	}
+	for _, f := range facts {
+		if !front[f.ID] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // budgetType is the question type that sets the fact budget: qt, or the

@@ -500,3 +500,26 @@ func TestExperimentContextBudget(t *testing.T) {
 		t.Errorf("per-fact share under a 58000 budget: %d, want 29000", got)
 	}
 }
+
+// FrontIDs moves the named facts ahead of the rest, keeping each group's
+// order; without it the list is unchanged.
+func TestExperimentFrontFirst(t *testing.T) {
+	facts := []types.Fact{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}
+	ids := func(fs []types.Fact) string {
+		var s string
+		for _, f := range fs {
+			s += string(f.ID)
+		}
+		return s
+	}
+	if got := ids((*Experiment)(nil).frontFirst(facts)); got != "abcd" {
+		t.Errorf("nil experiment: %s", got)
+	}
+	if got := ids((&Experiment{}).frontFirst(facts)); got != "abcd" {
+		t.Errorf("zero experiment: %s", got)
+	}
+	e := &Experiment{FrontIDs: []types.FactID{"d", "b", "x"}}
+	if got := ids(e.frontFirst(facts)); got != "bdac" {
+		t.Errorf("front b, d: %s, want bdac", got)
+	}
+}
