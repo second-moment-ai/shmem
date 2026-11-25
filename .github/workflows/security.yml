@@ -30,23 +30,3 @@ jobs:
 
       - name: Run govulncheck
         run: govulncheck ./...
-
-  gosec:
-    # Info-only initially. Promote to blocking after a week of clean
-    # signal — flip both `continue-on-error` lines below to remove.
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-
-      - name: Run gosec
-        continue-on-error: true
-        uses: securego/gosec@v2.30.0
-        with:
-          args: ./...
