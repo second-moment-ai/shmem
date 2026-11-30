@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
 // The server sweeps the account after its writes arrive, so what a sweep
@@ -50,7 +51,18 @@ type Update struct {
 	Target    string `json:"target,omitempty"`
 	Facts     int    `json:"facts"`
 	Distilled bool   `json:"distilled,omitempty"`
+	Form      string `json:"form,omitempty"` // empty from an older server
+	Ships     int    `json:"ships,omitempty"`
 	Note      string `json:"note,omitempty"`
+}
+
+// Kind words what the nomination ships, as the server's lists do
+// (staging.KindOf). An older server sends no form or count: a
+// narration then reads without its shipped count, and a redacted span
+// as a span.
+func (u Update) Kind() string {
+	narrated := u.Distilled || u.Form == staging.FormNarrate
+	return staging.KindOf(u.Facts, narrated, !narrated && u.Form == staging.FormRedact, u.Ships)
 }
 
 func inboxPath() string { return filepath.Join(projects.GetShmemRoot(), "share-inbox.json") }

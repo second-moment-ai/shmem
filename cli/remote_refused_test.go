@@ -153,7 +153,7 @@ func TestPushPull_SessionEnded(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 			}
-			if want := "signed out of " + url + ": run `shmem login`"; !strings.Contains(stderr, want) {
+			if want := "signed out of " + login.HostOf(url) + ": run `shmem login`"; !strings.Contains(stderr, want) {
 				t.Errorf("stderr missing %q:\n%s", want, stderr)
 			}
 			if strings.Contains(stdout, "cursor already current") || strings.Contains(stdout, "Pushed:") {

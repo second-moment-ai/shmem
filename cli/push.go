@@ -152,10 +152,11 @@ func runPushQueue(remoteName string, timeout time.Duration, stranded strandedMod
 	_, _ = synced.RefreshAccount(ctx)
 
 	if stranded.on {
-		facts, uerr := synced.Unpushed(os.Getenv("SHMEM_CALLER_USER"))
+		facts, unreadable, uerr := synced.Unpushed(os.Getenv("SHMEM_CALLER_USER"))
 		if uerr != nil {
 			return uerr
 		}
+		warnUnreadable(unreadable)
 		if len(facts) > 0 {
 			if !confirmStranded(facts, stranded.yes) {
 				return nil
@@ -304,11 +305,30 @@ type pushAllOutput struct {
 
 // pushAllStats is what a full push did.
 type pushAllStats struct {
-	Total   int // own facts it tried to upload
-	Stored  int // newly stored on the server
-	Deduped int // the server already had
-	Skipped int
-	Failed  int
+	Total int // own facts it tried to upload
+	// Memories is how many of Total are memories; the rest are share
+	// events.
+	Memories int
+	Stored   int // newly stored on the server
+	Deduped  int // the server already had
+	Skipped  int
+	Failed   int
+	// Of Stored and Deduped, the memories: share events ride along in
+	// a full upload but are bookkeeping, so reports count these.
+	StoredMemories  int
+	DedupedMemories int
+	// Unreadable is how many local facts were left out because their
+	// stored timestamp can't be parsed.
+	Unreadable int
+}
+
+// warnUnreadable says how many local facts an upload left out because
+// their stored timestamp can't be parsed.
+func warnUnreadable(n int) {
+	if n > 0 {
+		fmt.Fprintf(os.Stderr, "warning: skipped %s with an unreadable timestamp; the rest are uploaded\n",
+			loginflow.Count(n, "local fact", "local facts"))
+	}
 }
 
 func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (pushAllStats, error) {
@@ -340,9 +360,13 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	}
 	defer memDB.Close()
 
-	facts, err := memDB.Store.All()
+	facts, unreadable, err := memDB.Store.AllReadable()
 	if err != nil {
 		return st, fmt.Errorf("read local facts: %w", err)
+	}
+	st.Unreadable = unreadable
+	if out.verbose {
+		warnUnreadable(unreadable)
 	}
 	// Only facts this root wrote: a replica uploaded here would be
 	// filed under the pusher's account. Share events are left out too,
@@ -358,7 +382,10 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		closer()
 	}
 	stamp := os.Getenv("SHMEM_CALLER_USER")
-	own := facts[:0]
+	// Memories first, then share events, so no batch mixes the two and
+	// the per-batch counts say how many memories were stored. Both keep
+	// to the chosen projects.
+	var own, events []types.Fact
 	otherProjects := 0
 	for _, f := range facts {
 		if !sync.FullUploadFact(f, account, stamp) {
@@ -368,10 +395,16 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			otherProjects++
 			continue
 		}
-		own = append(own, f)
+		if f.Metadata["kind"] == "share-event" {
+			events = append(events, f)
+		} else {
+			own = append(own, f)
+		}
 	}
-	notOwn := len(facts) - len(own) - otherProjects
-	facts = own
+	notOwn := len(facts) - len(own) - len(events) - otherProjects
+	memories := len(own)
+	st.Memories = memories
+	facts = append(own, events...)
 	total := len(facts)
 
 	st.Total = total
@@ -438,21 +471,25 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			f.Metadata = m
 		}
 	}
-	batches := make([][]types.Fact, 0, (total+batchSize-1)/batchSize)
-	for i := 0; i < total; i += batchSize {
-		end := i + batchSize
-		if end > total {
-			end = total
+	type job struct {
+		idx      int
+		batch    []types.Fact
+		memories bool
+	}
+	var batches []job
+	// The first part is the memories, the second the share events; a
+	// batch counts as memories by its part, not its offset (with no
+	// memories, the share events start at 0 too).
+	for p, part := range [][2]int{{0, memories}, {memories, total}} {
+		for i := part[0]; i < part[1]; i += batchSize {
+			end := min(i+batchSize, part[1])
+			batches = append(batches, job{idx: len(batches), batch: facts[i:end], memories: p == 0})
 		}
-		batches = append(batches, facts[i:end])
 	}
 
-	type job struct {
-		idx   int
-		batch []types.Fact
-	}
 	jobs := make(chan job, workers*2)
 	var stored, deduped, skipped, failedFacts, doneBatches atomic.Int64
+	var storedMem, dedupedMem atomic.Int64
 	var wg stdsync.WaitGroup
 	start := time.Now()
 
@@ -505,6 +542,10 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 				}
 				stored.Add(int64(res.Stored))
 				deduped.Add(int64(res.Deduped))
+				if j.memories {
+					storedMem.Add(int64(res.Stored))
+					dedupedMem.Add(int64(res.Deduped))
+				}
 				skipped.Add(int64(res.Skipped))
 				failedFacts.Add(int64(res.Failed))
 				doneBatches.Add(1)
@@ -512,8 +553,8 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		}(w)
 	}
 
-	for i, batch := range batches {
-		jobs <- job{idx: i, batch: batch}
+	for _, j := range batches {
+		jobs <- j
 	}
 	close(jobs)
 	wg.Wait()
@@ -526,6 +567,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 
 	st.Stored, st.Deduped = int(stored.Load()), int(deduped.Load())
 	st.Skipped, st.Failed = int(skipped.Load()), int(failedFacts.Load())
+	st.StoredMemories, st.DedupedMemories = int(storedMem.Load()), int(dedupedMem.Load())
 	if out.progress != nil {
 		out.progress(st.Stored+st.Deduped+st.Skipped+st.Failed, total)
 	}

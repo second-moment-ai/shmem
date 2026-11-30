@@ -349,10 +349,10 @@ const ViaKey = "via"
 // account's own facts that belongs to no project, such as a memory saved
 // from a surface with no project (the Claude app connector saves into
 // the default project). Such memory belongs to the account rather than
-// to one project, so every project-scoped read includes it. A fact
-// authored in this root always qualifies; a replica (one carrying a
-// ViaKey marker) only when its owner is one of me, so another person's
-// facts never enter a scope this way. Share-event records are a ledger,
+// to one project, so every project-scoped read includes it. It must be
+// owned by one of me, or, without a ViaKey marker, by no one, so another
+// person's facts (a replica, or one from before the marker) never enter
+// a scope this way. Share-event records are a ledger,
 // not memory, and never qualify.
 func AccountWide(f types.Fact, me ...string) bool {
 	if f.Project != "" && f.Project != "default" {
@@ -361,7 +361,10 @@ func AccountWide(f types.Fact, me ...string) bool {
 	if f.Metadata["kind"] == "share-event" {
 		return false
 	}
-	if f.Metadata[ViaKey] == "" {
+	// With no via marker, an owner-less fact is this root's own; one
+	// owned by anyone but me is a teammate's replica from before the
+	// marker (sync.OwnFact judges it the same way).
+	if f.Metadata[ViaKey] == "" && f.OwnerUser == "" {
 		return true
 	}
 	for _, id := range me {

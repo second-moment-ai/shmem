@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/account"
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
@@ -323,5 +326,32 @@ func TestMemoryLine(t *testing.T) {
 		if got := memoryLine(tc.n, tc.since, now); got != tc.want {
 			t.Errorf("memoryLine(%d) = %q, want %q", tc.n, got, tc.want)
 		}
+	}
+}
+
+// The Memory line counts memories, not the share and delete events
+// kept beside them, as the dashboard's counts do.
+func TestStatus_MemoryLineLeavesOutShareEvents(t *testing.T) {
+	accountSandbox(t)
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"one", "two"} {
+		if _, err := memDB.Insert(c, types.SourceUser, time.Now(), map[string]string{"caller_user": "alice"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ev := range []string{"share", "delete"} {
+		f := types.Fact{ID: types.NewFactID(), Content: "[share-event] " + ev, Source: types.SourceTool, Timestamp: time.Now(),
+			CallerUser: "alice", Metadata: map[string]string{"kind": "share-event", "event": ev, "fact_ids": "f1"}}
+		if _, err := memDB.InsertFact(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	stdout, _, _ := runCLI(t, "status", "--no-probe")
+	if !strings.Contains(stdout, "Memory:  2 memories") {
+		t.Errorf("want 2 memories, share and delete events left out:\n%s", stdout)
 	}
 }

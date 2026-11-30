@@ -108,11 +108,7 @@ func scanDelta() string {
 			if i > 0 {
 				b.WriteString("; ")
 			}
-			kind := fmt.Sprintf("span of %d fact(s)", it.Facts)
-			if it.Distilled {
-				kind = fmt.Sprintf("narrated from %d fact(s)", it.Facts)
-			}
-			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, kind)
+			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, it.Kind())
 		}
 		b.WriteString(". Preview any nomination's exact content first with `shmem share show <n-id>` (or the share_show tool). If (and only if) the user is at a natural pause, briefly offer to share — on yes run `shmem share <n-id>` (or the share_facts tool); on no, `shmem share discard <n-id>` or just drop it.")
 	}

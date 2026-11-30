@@ -325,3 +325,35 @@ func TestLogin_UploadProjectFlagUnknown(t *testing.T) {
 		t.Errorf("output:\n%s", out)
 	}
 }
+
+// Share events a project upload sends along aren't memories: the kept
+// count is the memories left behind, not those minus the events.
+func TestLogin_UploadProjectKeptCountsMemoriesOnly(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedProjects(t, "dana@laptop", map[string]int{"work": 2, "old-job": 3})
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []string{"share", "unshare"} {
+		f := types.Fact{ID: types.NewFactID(), Content: "[share-event] " + ev, Source: types.SourceTool,
+			Timestamp: time.Now(), CallerUser: "dana@laptop", Project: "work",
+			Metadata: map[string]string{"kind": "share-event", "event": ev, "project": "work", "fact_ids": "f1"}}
+		if _, err := memDB.InsertFact(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", UploadProjects: []string{"work"}}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if !strings.Contains(out, "✓ uploaded 2 memories from this machine") || !strings.Contains(out, "· kept 3 memories on this machine only") {
+		t.Errorf("output:\n%s", out)
+	}
+}

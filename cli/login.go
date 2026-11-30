@@ -340,6 +340,31 @@ type firstSyncOutput struct {
 // download after a sign-in that worked.
 var loginCatchUp = pullSinceCursor
 
+// catchUpFailure says in a sentence why login's catch-up download
+// failed: a server that didn't answer, or a sign-in it refused, as the
+// sync commands say it; anything else plainly, with the error chain
+// only under --verbose.
+func catchUpFailure(res *loginflow.Result, err error, verbose bool) string {
+	var unreachable *login.UnreachableError
+	var refused *refusedError
+	var signedOut *remotes.SignedOutError
+	switch {
+	case errors.As(err, &unreachable):
+		return "downloading from your account didn't finish: " + unreachable.Error()
+	case login.IsUnreachable(err):
+		return "downloading from your account didn't finish: " + unreachableError(res.URL, err).Error()
+	case errors.As(err, &refused):
+		return refused.Error()
+	case errors.As(err, &signedOut):
+		return signedOut.Error()
+	}
+	msg := "downloading from your account on " + login.HostOf(res.URL) + " didn't finish"
+	if verbose {
+		return msg + ": " + err.Error()
+	}
+	return msg + " (shmem login --verbose shows why)"
+}
+
 // syncAfterLogin uploads what up says of this machine's memory (on a
 // first sync with the account; nothing otherwise), catches up from the
 // account, and reports both as result lines. It reports whether
@@ -388,17 +413,21 @@ func syncAfterLogin(res *loginflow.Result, up loginflow.Upload, out firstSyncOut
 			if out.progress {
 				fmt.Print("\r\033[K")
 			}
+			if st.Unreadable > 0 {
+				warnf("warning: skipped %s with an unreadable timestamp; the rest were uploaded\n",
+					loginflow.Count(st.Unreadable, "local fact", "local facts"))
+			}
 			switch {
-			case st.Stored > 0:
-				say(loginflow.UploadLine(st.Stored, first, last, false, now))
+			case st.StoredMemories > 0:
+				say(loginflow.UploadLine(st.StoredMemories, first, last, false, now))
 				uploaded = true
-			case st.Deduped > 0:
-				say(loginflow.AlreadyUploadedLine(st.Deduped))
+			case st.DedupedMemories > 0:
+				say(loginflow.AlreadyUploadedLine(st.DedupedMemories))
 			}
 			if err != nil {
 				warnf("warning: uploading this machine's memory didn't finish: %v\nRun `shmem push --all%s` to retry; it skips what's already there.\n", err, projectFlags(up.Projects))
 			}
-			if kept := n - st.Total; !up.All && err == nil && kept > 0 {
+			if kept := n - st.Memories; !up.All && err == nil && kept > 0 {
 				say(loginflow.KeptLine(kept))
 			}
 		}
@@ -451,7 +480,7 @@ func syncAfterLogin(res *loginflow.Result, up loginflow.Upload, out firstSyncOut
 		if res.FirstSync {
 			startHistoryDownload(res.Name)
 		}
-		warnf("warning: downloading from your account failed: %v\nRe-run `shmem pull` to retry.\n", err)
+		warnf("warning: %s\nRe-run `shmem pull` to retry.\n", catchUpFailure(res, err, out.verbose))
 		return uploaded
 	}
 	// Name the machines only when named ones wrote most of what came

@@ -315,10 +315,16 @@ func runPlainStatus(version string, probe bool) error {
 		return nil
 	}
 	defer memDB.Close()
-	n, err := memDB.Len()
+	// Memories only: share and delete events are bookkeeping, and the
+	// dashboard's counts (Stats) leave them out too.
+	bySource, err := memDB.Store.Stats("")
 	if err != nil {
 		fmt.Printf("%-9s%s\n", "Memory:", fmt.Sprintf("can't be read (%v)", err))
 		return nil
+	}
+	n := 0
+	for _, c := range bySource {
+		n += c
 	}
 	fmt.Printf("%-9s%s\n", "Memory:", memoryLine(n, earliestFactTime(memDB), time.Now()))
 

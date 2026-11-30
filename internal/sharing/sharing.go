@@ -1489,10 +1489,12 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 // Placement is one audience-bearing membership of a fact: the space it
 // sits in, who can read it there (grants), and who placed it when.
 type Placement struct {
-	Project  string    `json:"project"`
-	Audience []string  `json:"audience,omitempty"` // group (perms) entries; empty for foreign refs
-	Actor    string    `json:"actor"`
-	TS       time.Time `json:"ts"`
+	Project  string   `json:"project"`
+	Audience []string `json:"audience,omitempty"` // group (perms) entries; empty for foreign refs
+	// Actor and TS are unknown for a placement seen through a grant
+	// (a fact shared to the caller), and left out rather than zero.
+	Actor string    `json:"actor,omitempty"`
+	TS    time.Time `json:"ts,omitzero"`
 }
 
 // Visibility answers "where is this fact visible right now" — computed

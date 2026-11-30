@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	stdsync "sync"
 	"sync/atomic"
@@ -427,5 +430,54 @@ func TestPushAll_SendsShareEventsButNotDeletes(t *testing.T) {
 	}
 	if shares != 1 || deletes != 0 || len(rec.snapshot()) != 3 {
 		t.Errorf("uploaded %d facts (%d share, %d delete events), want the 2 memories and the share event", len(rec.snapshot()), shares, deletes)
+	}
+}
+
+// One fact with an unparseable timestamp doesn't stop a full upload:
+// it is skipped and counted, and the rest go up.
+func TestPushAll_SkipsUnreadableTimestamp(t *testing.T) {
+	rec, url := stubBatchServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 3)
+	facts, err := memDB.Store.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", filepath.Join(os.Getenv("SHMEM_TREE_PATH"), "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE facts SET timestamp = 'garbage-ts' WHERE id = ?`, string(facts[0].ID)); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	st, err := pushAll("", 100, 1, pushAllOutput{})
+	if err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	if got := len(rec.snapshot()); got != 2 || st.Unreadable != 1 {
+		t.Errorf("uploaded %d facts, %d unreadable; want 2 uploaded, 1 skipped", got, st.Unreadable)
+	}
+}
+
+// An upload of share events alone counts no memories: a batch is
+// memories by which part it came from, not by starting at offset 0.
+func TestPushAll_ShareEventsAloneCountNoMemories(t *testing.T) {
+	rec, url := stubBatchServer(t)
+	configureRemote(t, url)
+	memDB := seedLocal(t, 0)
+	f := types.Fact{ID: types.NewFactID(), Content: "event", Source: types.SourceTool, Timestamp: time.Now(), OwnerUser: "alice", CallerUser: "alice",
+		Metadata: map[string]string{"kind": "share-event", "event": "share", "project": "notes", "fact_ids": "f1"}}
+	if _, err := memDB.InsertFact(f); err != nil {
+		t.Fatal(err)
+	}
+	st, err := pushAll("", 100, 1, pushAllOutput{})
+	if err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	if len(rec.snapshot()) != 1 || st.StoredMemories+st.DedupedMemories != 0 {
+		t.Errorf("uploaded %d, counted %d stored + %d deduped memories; want the share event uploaded and no memories counted",
+			len(rec.snapshot()), st.StoredMemories, st.DedupedMemories)
 	}
 }

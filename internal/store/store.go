@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -2012,6 +2013,37 @@ func (s *FactStore) All() ([]types.Fact, error) {
 	return scanFacts(rows)
 }
 
+// AllReadable is All for a full upload: a row whose stored timestamp
+// can't be parsed is left out and counted rather than failing the
+// whole read, so one bad row doesn't keep every other fact from going
+// up.
+func (s *FactStore) AllReadable() (facts []types.Fact, unreadable int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(
+		`SELECT ` + factColumns + ` FROM facts ORDER BY created_at, timestamp`,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query all facts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		f, err := scanFact(rows)
+		if errors.Is(err, errBadTimestamp) {
+			unreadable++
+			continue
+		}
+		if err != nil {
+			return nil, unreadable, err
+		}
+		if f != nil {
+			facts = append(facts, *f)
+		}
+	}
+	return facts, unreadable, rows.Err()
+}
+
 // AllMatchingMeta returns the facts whose metadata matches m, in the same
 // order as All. It is All for a filtered read: the cost is the size of the
 // matching set, not the store.
@@ -2369,6 +2401,27 @@ func (s *FactStore) MalformedOwners() (map[string]int, error) {
 		out[owner] = n
 	}
 	return out, rows.Err()
+}
+
+// MalformedIDs lists the IDs of owner's facts whose metadata can't be
+// read (MalformedOwners counts them).
+func (s *FactStore) MalformedIDs(owner string) ([]types.FactID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT id FROM facts WHERE `+malformedCond+` AND owner_user = ? ORDER BY created_at`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []types.FactID
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, types.FactID(id))
+	}
+	return ids, rows.Err()
 }
 
 // OwnSpan counts this machine's own memories, and the span of their
@@ -2764,6 +2817,9 @@ func (p prefixScanner) Scan(dest ...any) error {
 	return p.row.Scan(append(append([]any{}, p.prefix...), dest...)...)
 }
 
+// errBadTimestamp marks a row whose stored timestamp can't be parsed.
+var errBadTimestamp = errors.New("parse timestamp")
+
 func scanFact(row scanner) (*types.Fact, error) {
 	var (
 		id          string
@@ -2789,7 +2845,7 @@ func scanFact(row scanner) (*types.Fact, error) {
 
 	ts, err := parseTimestamp(timestamp)
 	if err != nil {
-		return nil, fmt.Errorf("parse timestamp %q: %w", timestamp, err)
+		return nil, fmt.Errorf("%w %q: %w", errBadTimestamp, timestamp, err)
 	}
 
 	fact := &types.Fact{
