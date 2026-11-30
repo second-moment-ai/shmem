@@ -77,3 +77,93 @@ func (p Publisher) DerivationOf(f types.Fact) Derivation {
 	}
 	return d
 }
+
+// Shipped forms: how a fact reached a target.
+const (
+	ShippedUnchanged = "unchanged" // the fact itself, under its own id
+	ShippedRedacted  = "redacted"  // a stand-in with share filters applied
+	ShippedNarrated  = "narrated"  // narration lines written from it
+)
+
+// Shipped is one fact that reached a target on behalf of an original:
+// the original itself, its stand-in, or a line written from it.
+type Shipped struct {
+	Target string `json:"target"`
+	FactID string `json:"fact_id"`
+	Form   string `json:"form"`
+}
+
+// ShippedAs lists where factID, one of this root's own facts, reached
+// and under which id, from the active shares in the ledger. A share
+// that rewrote the fact (redaction, a collapsed tool call, scrubbed
+// paths, narration) placed a different fact, so a teammate holds that
+// id, never the original's; this is the only place the two are tied
+// together. Facts no longer placed in their target are left out.
+func (p Publisher) ShippedAs(factID string) []Shipped {
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return nil
+	}
+	active, err := ledger.ActiveShares()
+	ledger.Close()
+	if err != nil {
+		return nil
+	}
+	var out []Shipped
+	var others []shares.Entry
+	for _, e := range active {
+		if e.Unit != shares.UnitFact {
+			continue
+		}
+		switch {
+		case e.Selector == factID:
+			out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedUnchanged})
+		case e.Refs["redacted_source"] == factID:
+			out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedRedacted})
+		default:
+			others = append(others, e)
+		}
+	}
+	// Narration lines name their sources in distilled_from.
+	if len(others) > 0 {
+		if memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil); err == nil {
+			for _, e := range others {
+				f, err := memDB.Store.Get(types.FactID(e.Selector))
+				if err != nil || f == nil {
+					continue
+				}
+				for _, src := range splitFactIDs(f.Metadata["distilled_from"]) {
+					if src == factID {
+						out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedNarrated})
+						break
+					}
+				}
+			}
+			memDB.Close()
+		}
+	}
+	// The ledger says what was shared; memberships say what is still
+	// placed. A span unshared through another of its members leaves
+	// this fact's entry standing in the ledger.
+	if len(out) == 0 {
+		return nil
+	}
+	ids := make([]string, len(out))
+	for i, s := range out {
+		ids[i] = s.FactID
+	}
+	memberships, err := p.sharesOfAll(ids)
+	if err != nil {
+		return nil
+	}
+	var placed []Shipped
+	for _, s := range out {
+		for _, m := range memberships[s.FactID] {
+			if m.Project == s.Target {
+				placed = append(placed, s)
+				break
+			}
+		}
+	}
+	return placed
+}

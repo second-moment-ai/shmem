@@ -36,3 +36,51 @@ func TestDerivationOf(t *testing.T) {
 		t.Errorf("redacted, recorded: %+v", got)
 	}
 }
+
+// ShippedAs ties an original to what reached each target: itself when it
+// shipped unchanged, its stand-in when a share rewrote it, and the lines
+// narrated from it; and stops naming a fact once it's unshared.
+func TestShippedAs(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	tool := insertToolFact(t, p, "[Bash] git log -1\ncommit abc123")
+	p.CollapseTools = true
+	res, err := p.Share([]string{string(ids[0]), string(tool)}, "team-memories")
+	if err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	standIn := res.FactIDs[1]
+	grantProject(t, "team-memories")
+
+	if got, want := p.ShippedAs(string(ids[0])), []Shipped{{"team-memories", string(ids[0]), ShippedUnchanged}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("unchanged: got %+v, want %+v", got, want)
+	}
+	if got, want := p.ShippedAs(string(tool)), []Shipped{{"team-memories", standIn, ShippedRedacted}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("collapsed: got %+v, want %+v", got, want)
+	}
+
+	src, err := p.LoadFacts([]string{string(ids[1])})
+	if err != nil || len(src) != 1 {
+		t.Fatalf("load: %v", err)
+	}
+	line, err := p.MintNarrated(src[0], types.SourceUser, "They agreed on the plan.", src[0].Timestamp, []string{string(ids[1])}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.CollapseTools = false
+	if _, err := p.Share([]string{string(line)}, "team-memories"); err != nil {
+		t.Fatalf("share narration: %v", err)
+	}
+	if got, want := p.ShippedAs(string(ids[1])), []Shipped{{"team-memories", string(line), ShippedNarrated}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("narrated: got %+v, want %+v", got, want)
+	}
+
+	if _, err := p.Unshare([]string{standIn}, "team-memories"); err != nil {
+		t.Fatalf("unshare: %v", err)
+	}
+	if got := p.ShippedAs(string(tool)); len(got) != 0 {
+		t.Errorf("after unshare: got %+v, want nothing", got)
+	}
+	if got := p.ShippedAs("never-shared"); got != nil {
+		t.Errorf("never shared: got %+v", got)
+	}
+}

@@ -233,3 +233,38 @@ func TestFactViewOfTeammatesShare(t *testing.T) {
 		t.Fatalf("teammate's fact view = %q", b.String())
 	}
 }
+
+// share link prints the link each target got, naming the fact that
+// shipped there, and sends the server the id from a pasted link.
+func TestShareLink(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	const orig = "0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e"
+	var asked string
+	shareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		asked, _ = args["fact_id"].(string)
+		return `{"kind":"fact","id":"` + orig + `","snippet":"Retry cap <3> | done","permalinks":[` +
+			`{"target":"team","fact_id":"` + orig + `","form":"unchanged","url":"https://shmem.example.com/f/` + orig + `"},` +
+			`{"target":"eng","fact_id":"c1","form":"redacted","url":"https://shmem.example.com/f/c1"}]}`, nil
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		var buf strings.Builder
+		cmd := NewRootCmd("test")
+		cmd.SetOut(&buf)
+		cmd.SetArgs(append([]string{"share", "link"}, args...))
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	out := run("https://shmem.example.com/f/" + orig)
+	if asked != orig {
+		t.Errorf("asked the server about %q, want the id from the link", asked)
+	}
+	if !strings.Contains(out, "https://shmem.example.com/f/"+orig) || !strings.Contains(out, "https://shmem.example.com/f/c1") {
+		t.Errorf("links = %q", out)
+	}
+	if got, want := run(orig, "--to", "eng", "--slack"), "<https://shmem.example.com/f/c1|Retry cap &lt;3&gt; / done>\n"; got != want {
+		t.Errorf("slack link = %q, want %q", got, want)
+	}
+}

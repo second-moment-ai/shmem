@@ -176,3 +176,15 @@ func StaticKey(key string, id Identity) Verifier {
 
 // retryAfter is the Retry-After, in seconds, sent with a 503.
 const retryAfter = "30"
+
+// RequestAuthenticator authenticates an HTTP request by something other
+// than a bearer token, such as a browser session cookie. A build passes
+// one to the server for its HTTP API (/v1); MCP never consults it.
+//
+// ok is false when the request carries no credential of its kind, or
+// one it refuses; the server then answers 401. A non-nil error means it
+// could not decide (an unreachable identity provider), answered 503.
+// Implementations must be safe for concurrent use.
+type RequestAuthenticator interface {
+	AuthenticateRequest(r *http.Request) (id Identity, ok bool, err error)
+}
