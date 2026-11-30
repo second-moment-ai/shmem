@@ -314,19 +314,23 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 	if skipped > 0 {
 		fmt.Fprintf(warn, "warning: %s with unreadable metadata stayed under the old owner\n", Count(skipped, "memory", "memories"))
 	}
+	// After ReconcileOwner, so the projects held are the account's own.
+	if res.OffersUpload() {
+		holdLocal(c.Account, warn)
+	}
 	return res, nil
 }
 
-// OffersUpload reports whether this sign-in asks what to upload of the
-// memory already on this machine: a first sync with the account, not a
-// resumed one.
+// OffersUpload reports whether this sign-in asks which of this
+// machine's projects sync (SyncChoice): a first sync with the account,
+// not a resumed one.
 func (r *Result) OffersUpload() bool { return r.FirstSync && !r.Resumed }
 
 // withholdQueue empties the push queue at a first sync, before anything
 // can drain it to the new account. Its writes were meant for wherever
 // this machine synced before (or for this account before signing out);
 // they stay in the local store with the rest of this machine's memory,
-// which the person's upload choice covers. Emptying it at once, rather
+// which the person's choice of projects covers. Emptying it at once, rather
 // than after the person answers, keeps a hook's drain from sending them
 // while the question waits.
 func withholdQueue(warn io.Writer) {

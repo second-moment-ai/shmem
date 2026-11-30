@@ -2,55 +2,49 @@ package loginflow
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
-// Upload is what a first sync does with the memory already on this
-// machine: memory saved locally before sign-in, often including the
-// agent sessions `shmem install` imported. The zero value uploads
-// nothing, and it is the default until the person picks: their memory
-// goes to an account only when they say so.
+// SyncChoice is which of this machine's projects sync with the account,
+// chosen at a first sync with it (login asks). A project that syncs
+// uploads its memory now and keeps syncing. One that doesn't is marked
+// local-only on this machine (projects.SetLocalOnly): its memory stays
+// here, what is here now and what is saved later. A project first used
+// after the choice syncs, as every project does unless marked.
 //
-// Memory left out needs no marking. Facts written before this machine
-// had a remote carry no dedup key, and nothing pushes those on its own:
-// only a full upload (this one, or `shmem push --all`) or `shmem push
-// --stranded`, which lists them and asks first. They stay searchable
-// here. Memory written after sign-in syncs as usual, in every project.
-type Upload struct {
-	All bool // upload all of it
-	// Projects uploads only the memory whose primary project (the one a
-	// full upload sends it under) is listed.
-	Projects []string
+// The zero value syncs nothing. Until the person chooses, a first sync
+// holds every project here local-only (Commit), so nothing reaches the
+// account they haven't agreed to, not even a hook's write while the
+// question waits.
+type SyncChoice struct {
+	All      bool     // every project here syncs
+	Projects []string // or only these
 }
 
-// Any reports whether u uploads anything.
-func (u Upload) Any() bool { return u.All || len(u.Projects) > 0 }
-
-// Args are u as flags to SyncCommand.
-func (u Upload) Args() []string {
-	if u.All {
-		return []string{UploadFlag}
+// Syncs reports whether c lets project sync.
+func (c SyncChoice) Syncs(project string) bool {
+	if c.All {
+		return true
 	}
-	var args []string
-	for _, p := range u.Projects {
-		args = append(args, UploadProjectFlag, p)
+	for _, p := range c.Projects {
+		if p == project {
+			return true
+		}
 	}
-	return args
+	return false
 }
-
-// UploadProjectFlag makes SyncCommand upload one project's memory;
-// repeatable.
-const UploadProjectFlag = "--upload-project"
 
 // ProjectLabel names a fact's primary project as the CLI does: the
 // default project has no membership row, so its facts carry "".
 func ProjectLabel(p string) string {
 	if p == "" {
-		return "default"
+		return projects.DefaultProject
 	}
 	return p
 }
@@ -98,35 +92,83 @@ func LocalProjects(account string) ([]ProjectCount, int, error) {
 	return out, total, nil
 }
 
-// maxListed bounds the projects an upload question lists.
-const maxListed = 20
+// holdLocal marks every project with memory here local-only, at a first
+// sync, until the person chooses which sync (ApplySyncChoice).
+func holdLocal(account string, warn io.Writer) {
+	local, _, err := LocalProjects(account)
+	if err != nil {
+		fmt.Fprintf(warn, "warning: holding this machine's projects until you choose which sync: %v\n", err)
+		return
+	}
+	for _, p := range local {
+		if err := projects.SetLocalOnly(p.Name, true); err != nil {
+			fmt.Fprintf(warn, "warning: holding project %q until you choose: %v\n", p.Name, err)
+		}
+	}
+}
 
-// UploadQuestionText says what memory is on this machine, by project,
-// and what uploading it to host means. numbered numbers the projects,
-// for a terminal to pick from.
-func UploadQuestionText(local []ProjectCount, total int, host string, numbered bool) string {
+// ApplySyncChoice applies c to the projects with memory here: the ones
+// it syncs lose the local-only mark, the rest keep it. It returns both
+// sets, largest first.
+func ApplySyncChoice(account string, c SyncChoice) (synced, kept []ProjectCount, err error) {
+	local, _, err := LocalProjects(account)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range local {
+		on := !c.Syncs(p.Name)
+		if err := projects.SetLocalOnly(p.Name, on); err != nil {
+			return synced, kept, err
+		}
+		if on {
+			kept = append(kept, p)
+		} else {
+			synced = append(synced, p)
+		}
+	}
+	return synced, kept, nil
+}
+
+// Sum is how many memories ps hold.
+func Sum(ps []ProjectCount) int {
+	n := 0
+	for _, p := range ps {
+		n += p.N
+	}
+	return n
+}
+
+// SyncQuestionText lists this machine's projects and says what syncing
+// one with the account on host means. numbered numbers them, for a
+// terminal to pick from.
+func SyncQuestionText(local []ProjectCount, total int, host string, numbered bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "This machine already has %s", Count(total, "memory", "memories"))
+	fmt.Fprintf(&b, "This machine has %s", Count(total, "memory", "memories"))
 	if len(local) > 1 {
 		fmt.Fprintf(&b, " in %d projects", len(local))
 	}
-	b.WriteString(", saved before it synced with this account. Some may be past agent sessions shmem install imported.\n")
+	b.WriteString(" from before it synced with this account. Some may be past agent sessions shmem install imported.\n")
 	for i, p := range local {
-		if i == maxListed {
-			fmt.Fprintf(&b, "  … and %d more\n", len(local)-maxListed)
-			break
+		name := p.Name
+		if name == projects.DefaultProject {
+			name += " (memory saved outside a project)"
 		}
 		if numbered {
-			fmt.Fprintf(&b, "  %3d. %-28s %s\n", i+1, p.Name, shsync.FormatCount(p.N))
+			fmt.Fprintf(&b, "  %3d. %-40s %s\n", i+1, name, shsync.FormatCount(p.N))
 		} else {
-			fmt.Fprintf(&b, "  - %s: %s\n", p.Name, Count(p.N, "memory", "memories"))
+			fmt.Fprintf(&b, "  - %s: %s\n", name, Count(p.N, "memory", "memories"))
 		}
 	}
-	fmt.Fprintf(&b, "Uploading copies it to your account on %s, where your other machines sync it. Memory not uploaded stays on this machine only. Memory saved from now on syncs either way.", host)
+	fmt.Fprintf(&b, "Choose which projects sync with your account on %s. A project that syncs uploads its memory and keeps syncing, so your other machines get it. One that doesn't stays on this machine only: nothing in it uploads, now or later. Projects you start using later sync.", host)
 	return b.String()
 }
 
-// KeptLine is for memory a first sync left on this machine only.
-func KeptLine(n int) string {
-	return fmt.Sprintf("  · kept %s on this machine only; to upload later: shmem push --all, or shmem push --all --project <name>", Count(n, "memory", "memories"))
+// LocalOnlyLine names the projects a first sync kept on this machine.
+func LocalOnlyLine(kept []ProjectCount) string {
+	names := make([]string, len(kept))
+	for i, p := range kept {
+		names[i] = p.Name
+	}
+	return fmt.Sprintf("  · kept on this machine only: %s (%s). To sync one later: shmem admin project sync <name>",
+		strings.Join(names, ", "), Count(Sum(kept), "memory", "memories"))
 }

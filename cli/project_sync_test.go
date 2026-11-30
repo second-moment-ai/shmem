@@ -86,7 +86,7 @@ func TestProjectUnsync_EndToEnd(t *testing.T) {
 	memDB.Close()
 	approveWhenAsked(t, iss, "dana@example.com")
 	captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -218,7 +218,7 @@ func TestProjectUnsync_NeedsConfirmation(t *testing.T) {
 	seedProjects(t, "dana@laptop", map[string]int{"old-job": 2})
 	approveWhenAsked(t, iss, "dana@example.com")
 	captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -265,7 +265,7 @@ func TestProjectUnsync_UnsharesFirst(t *testing.T) {
 	seedProjects(t, "dana@laptop", map[string]int{"team-notes": 2})
 	approveWhenAsked(t, iss, "dana@example.com")
 	captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -319,7 +319,7 @@ func TestProjectSync_RightAfterUnsync(t *testing.T) {
 	seedProjects(t, "dana@laptop", map[string]int{"": 3})
 	approveWhenAsked(t, iss, "dana@example.com")
 	captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -351,7 +351,7 @@ func TestProjectUnsync_PlacingStaysLocal(t *testing.T) {
 	seedProjects(t, "dana@laptop", map[string]int{"old-job": 1, "work": 1})
 	approveWhenAsked(t, iss, "dana@example.com")
 	captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Fatal(err)
 		}
 	})
