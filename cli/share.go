@@ -52,6 +52,7 @@ Examples:
   shmem share <fact-id> --edit               # revise in $EDITOR; the revision ships
   shmem share --amend <fact-id>              # retract-and-replace: unshare, edit, re-share
   shmem share show <fact-id>                 # where is this fact visible right now?
+  shmem share link <fact-id> --slack         # links to paste in Slack, one per target
   shmem share enable                         # turn sharing on for your account`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -90,7 +91,7 @@ Examples:
 	cmd.Flags().BoolVar(&f.draft, "draft", false, "Mint the distilled fact but don't share it")
 	cmd.Flags().StringVar(&f.amend, "amend", "", "Retract-and-replace an already-shared fact (opens $EDITOR)")
 	cmd.AddCommand(newShareProjectCmd(), newShareStatusCmd(), newShareScanCmd(),
-		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareShowCmd(),
+		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareShowCmd(), newShareLinkCmd(),
 		newShareEnableCmd(true), newShareEnableCmd(false), newShareFetchUpdatesCmd())
 	return cmd
 }
@@ -402,9 +403,12 @@ func saveAmendDraft(content string) (string, error) {
 func newShareShowCmd() *cobra.Command {
 	var noPager bool
 	cmd := &cobra.Command{
-		Use:   "show <id>",
+		Use:   "show <id-or-link>",
 		Short: "Inspect a fact or nomination: where it's visible (or staged), plus its full content",
-		Args:  cobra.ExactArgs(1),
+		Long: `Inspects one fact or nomination: where it is visible (or staged), then its
+full content. Pass a fact id, a nomination id (n-…), or a fact link
+someone pasted (https://<server>/f/<id>).`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			v, err := shareShow(cmd.Context(), args[0])
 			if err != nil {
@@ -434,6 +438,7 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 		// A fact shared to the caller from a teammate's root: theirs
 		// to retract, and the space it's in is all the caller sees.
 		fmt.Fprintf(b, "  shared with you by %s in %s\n", v.SharedBy, v.Placements[0].Project)
+		writePermalinks(b, v)
 		b.WriteString("\n" + showRule + "\n")
 		writeBody(b, v.Content)
 		return
@@ -454,8 +459,23 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 		}
 		b.WriteString("  retract: shmem unshare " + v.ID + "\n")
 	}
+	writePermalinks(b, v)
 	b.WriteString("\n" + showRule + "\n")
 	writeBody(b, v.Content)
+}
+
+// writePermalinks lists a fact's links, one per target it reached.
+func writePermalinks(b *strings.Builder, v showView) {
+	for _, l := range v.Permalinks {
+		if l.URL == "" {
+			continue
+		}
+		note := ""
+		if l.FactID != v.ID {
+			note = " (" + l.Form + " copy)"
+		}
+		fmt.Fprintf(b, "  link for %s%s: %s\n", l.Target, note, l.URL)
+	}
 }
 
 // sharedToYou reports whether placements describe a fact read from a
@@ -724,4 +744,72 @@ func unshareProjectEverywhere(cmd *cobra.Command, project, group string) error {
 		projects.RemoveGrantMirror(project, group)
 	}
 	return err
+}
+
+// newShareLinkCmd implements `shmem share link <id>`: the links that open
+// a shared fact for the people it reached, one per target. A share that
+// redacted or narrated the fact placed a new fact, which is the one each
+// link names; a link to the original would open only for its owner.
+func newShareLinkCmd() *cobra.Command {
+	var slack bool
+	var target string
+	cmd := &cobra.Command{
+		Use:   "link <fact-id>",
+		Short: "Print links to a shared fact, one per target it reached",
+		Long: `Prints the links that open a shared fact for the people it was shared
+with: one per target, each naming the fact that shipped there. When a
+share redacted or narrated the fact, teammates hold a new fact, not your
+original, so each target gets its own link.
+
+Anyone who can see the fact opens the link in a browser on your shmem
+server; an agent passes it to the share_show tool, or runs
+'shmem share show <link>'.
+
+Examples:
+  shmem share link 25c87a9d-…                 # every target, with how it shipped
+  shmem share link 25c87a9d-… --slack         # ready to paste: <link|title>
+  shmem share link 25c87a9d-… --to eng        # just the link for eng`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			v, err := shareShow(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if v.Kind == "nomination" {
+				return fmt.Errorf("%s is a nomination; share it first (shmem share %s), then link the fact it placed", v.ID, v.ID)
+			}
+			var links []permalink
+			for _, l := range v.Permalinks {
+				if target == "" || l.Target == target {
+					links = append(links, l)
+				}
+			}
+			switch {
+			case len(links) == 0 && target != "":
+				return fmt.Errorf("%s hasn't reached %s; see where it is with: shmem share show %s", v.ID, target, v.ID)
+			case len(links) == 0:
+				return fmt.Errorf("%s isn't shared anywhere yet, so no one else could open a link to it; share it with: shmem share %s", v.ID, v.ID)
+			case links[0].URL == "":
+				return fmt.Errorf("your shmem server doesn't publish fact links (its operator sets SHMEM_SERVER_DOMAIN)")
+			}
+			out := cmd.OutOrStdout()
+			for _, l := range links {
+				if slack {
+					fmt.Fprintf(out, "<%s|%s>\n", l.URL, slackLabel(v.Snippet))
+					continue
+				}
+				fmt.Fprintf(out, "%-20s %-10s %s\n", l.Target, l.Form, l.URL)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&slack, "slack", false, "Print each link in Slack's <link|title> form")
+	cmd.Flags().StringVar(&target, "to", "", "Only the link for this target")
+	return cmd
+}
+
+// slackLabel makes a fact's snippet safe as the label of a Slack link,
+// where <, > and | end the link and & starts an entity.
+func slackLabel(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "|", "/", "\n", " ").Replace(s)
 }

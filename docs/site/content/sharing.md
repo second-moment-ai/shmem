@@ -63,6 +63,7 @@ from the act of sharing into it.
 | `shmem share <id> --edit` | Opens $EDITOR; the saved revision is minted as a new fact and that is what ships. |
 | `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. |
 | `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
+| `shmem share link <id> [--slack]` | Links that open a shared fact for the people it reached, one per target (see [Linking to a shared fact](#linking-to-a-shared-fact)). `--slack` prints each as `<link\|title>`. |
 | `shmem unshare <id>` | Removes the membership. Retracts the whole span by default (`--only` for one fact); `--from` picks a space, `--everywhere` retracts from all. Warns when other granted spaces still hold the fact. |
 | `shmem share log [--since 7d]` | The audience-visible history: share/unshare events across every space you can see. `--since` narrows it to a window. |
 | `shmem share enable` / `disable` | Turns sharing on or off for your account on the server. Off, nothing new is nominated or shared; status, log, show, discard and unshare still work on what sharing already did. |
@@ -155,6 +156,35 @@ dashboard never fetches a source on its own. A teammate's share says who
 shared it, and nothing more. `share_show` reports the same for agents:
 `derived` (kind, source ids, and any deleted since) for your own fact,
 `shared_by` for anyone else's.
+
+## Linking to a shared fact
+
+Every shared fact has a link on your server, `https://<server>/f/<id>`,
+that opens it for the people it was shared with and for nobody else.
+`shmem share link <id>` prints them, and `share_show` returns them as
+`permalinks`.
+
+A link names the fact that **shipped**, not necessarily the one you
+shared. A fact that ships exactly as written keeps its id, but a share
+that rewrites it places a new fact in its place: a redaction, a tool
+call with its output left out, paths rewritten to `~`, or narration. A
+fact shared to two targets can become two new facts. Your teammates hold
+only what shipped, and nothing they receive points back to your
+original, so a link to the original would open for you alone. That is
+why there is one link per target, each naming what that target got.
+
+Links follow the share. Unsharing a fact retires its links, and so does
+`--amend`, which shares a new fact in its place. Re-sharing a redacted
+fact mints a new copy with a new link.
+
+**Opening a link.** In a terminal signed in to the server,
+`shmem share show <link>` takes the link in place of the id, and an
+agent passes it to `share_show` the same way. Programs read
+`GET /v1/facts/<id>` with the account's bearer token, and get the same
+answer as `share_show`. A fact that doesn't exist and one that wasn't
+shared with the caller both answer 404, so a link never reveals that a
+fact exists. Opened in a browser, the link shows the server's page for
+it: by default, a note saying how to open it with shmem.
 
 ## Deleting a shared fact
 
@@ -315,7 +345,8 @@ The MCP server exposes the same flows, so an agent never needs the
 shell: `scan_shares` and `distill_facts` are always safe (nothing is
 shared); `share_status` shows what's waiting, `share_log` is the
 shared history, and `share_show <fact-id>` digs into where one fact is
-visible right now; `share_facts` requires the user's explicit agreement
+visible right now, and accepts a fact link in place of the id (its
+`permalinks` are the links to hand out); `share_facts` requires the user's explicit agreement
 in conversation (or a share-mode rule); `unshare_facts` pulls things
 back.
 The conversation is the editor: user refinements arrive as

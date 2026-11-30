@@ -20,6 +20,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
+	"github.com/second-moment-ai/shmem/serverauth"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
@@ -46,6 +47,13 @@ type Options struct {
 	// provider is configured, or when auth.db failed to open (the server
 	// logs why). Routes must handle nil, by answering 503, say.
 	Routes func(accounts *accountdb.DB) map[string]http.Handler
+	// APIAuth has the HTTP API (/v1) also accept requests it
+	// authenticates, such as a browser session a build's own sign-in
+	// set, for reads (GET) only. Bearer tokens are accepted either way,
+	// and MCP never consults it. A Routes handler for the permalink
+	// route (mcpserver.PermalinkPattern) replaces the server's plain
+	// permalink page. Nil accepts bearer tokens only.
+	APIAuth serverauth.RequestAuthenticator
 }
 
 // Main runs shmem-mcp: the MCP server over stdio or HTTP, or the
@@ -64,6 +72,9 @@ func Main(o Options) {
 	}
 	if o.Routes != nil {
 		mcpserver.SetExtraRoutes(o.Routes)
+	}
+	if o.APIAuth != nil {
+		mcpserver.SetAPIAuth(o.APIAuth)
 	}
 
 	// SHMEM_PROJECT is the canonical config mechanism for MCP server

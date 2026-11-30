@@ -18,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // The CLI's sharing verbs call the server's sharing tools, the same ones
@@ -158,9 +159,19 @@ type showView struct {
 		ID      string `json:"id"`
 		Content string `json:"content"`
 	} `json:"facts"`
-	Content    string `json:"content"`
-	HasMore    bool   `json:"has_more"`
-	NextOffset int    `json:"next_offset"`
+	Permalinks []permalink `json:"permalinks"`
+	Content    string      `json:"content"`
+	HasMore    bool        `json:"has_more"`
+	NextOffset int         `json:"next_offset"`
+}
+
+// permalink is one of share_show's permalinks: the link to a fact as it
+// reached one target.
+type permalink struct {
+	Target string `json:"target"`
+	FactID string `json:"fact_id"`
+	Form   string `json:"form"`
+	URL    string `json:"url"`
 }
 
 func (v showView) body() string { return v.Content }
@@ -168,6 +179,9 @@ func (v showView) body() string { return v.Content }
 // shareShow fetches a fact's or nomination's view, its whole content
 // included.
 func shareShow(ctx context.Context, id string) (showView, error) {
+	// A link names its fact: resolve it here too, for a server that
+	// predates links.
+	id = types.FactIDFromRef(id)
 	var v showView
 	offset := 0
 	var content strings.Builder
