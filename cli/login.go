@@ -84,10 +84,10 @@ type loginOptions struct {
 	SwitchServer  bool
 	NoBrowser     bool
 	Verbose       bool
-	// Upload and UploadProjects answer what a first sync uploads of the
-	// memory already here (chooseUpload).
-	Upload         string
-	UploadProjects []string
+	// Sync and SyncProjects answer which of this machine's projects
+	// sync at a first sync with the account (chooseSync).
+	Sync         string
+	SyncProjects []string
 	// again signs in even when the session works, without the yes to
 	// another account that --switch-account also gives.
 	again bool
@@ -114,14 +114,15 @@ or to $` + account.LoginServerEnv + ` when set, else the hosted server
 another server, e.g. a self-hosted one. --token skips the browser and
 uses a token the server's operator gave you.
 
-The first time this machine syncs with an account, shmem asks what to
-do with the memory already on it, which can include past agent sessions
-` + "`shmem install`" + ` imported: upload all of it, none of it, or the
-projects you pick. Memory not uploaded stays on this machine only, still
-searchable here; memory saved from then on syncs either way. With no
-terminal to ask on, nothing uploads. --upload all or none, or
---upload-project (repeatable), answers for scripts, and
-` + "`shmem push --all [--project <name>]`" + ` uploads later.
+The first time this machine syncs with an account, shmem lists its
+projects (memory saved outside a project is "default", and past agent
+sessions ` + "`shmem install`" + ` imported count too) and asks which sync: all,
+none, or the ones you pick. A project that syncs uploads its memory and
+keeps syncing. One that doesn't stays on this machine only, still
+searchable here: nothing in it uploads, now or later. Projects you start
+using after login sync. With no terminal to ask on, none sync.
+--sync all or none, or --sync-project (repeatable), answers for
+scripts; ` + "`shmem admin project sync <name>`" + ` syncs a project later.
 
 Signing in to a different server than the one this machine syncs with
 moves syncing there, so shmem asks first; --switch-server answers yes.
@@ -140,7 +141,7 @@ page shows.`,
 			// The global --verbose (-v) shows the upload and download
 			// statistics.
 			o.Verbose = globalFlags.Verbose
-			if err := checkUploadFlags(o); err != nil {
+			if err := checkSyncFlags(o); err != nil {
 				return err
 			}
 			return runLogin(ctx, o)
@@ -151,8 +152,8 @@ page shows.`,
 	cmd.Flags().BoolVar(&o.SwitchAccount, "switch-account", false, "Sign in again, and switch this machine to the account you sign in as without asking")
 	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
 	cmd.Flags().BoolVar(&o.NoBrowser, "no-browser", false, "Don't open a browser: print the link, and paste back the code it shows")
-	cmd.Flags().StringVar(&o.Upload, "upload", uploadAsk, "On a first sync, what to do with the memory already here: ask, all, or none")
-	cmd.Flags().StringArrayVar(&o.UploadProjects, "upload-project", nil, "On a first sync, upload only this project's memory already here (repeatable)")
+	cmd.Flags().StringVar(&o.Sync, "sync", syncAsk, "On a first sync, which of this machine's projects sync: ask, all, or none")
+	cmd.Flags().StringArrayVar(&o.SyncProjects, "sync-project", nil, "On a first sync, sync this project; the others stay on this machine (repeatable)")
 	return cmd
 }
 
@@ -164,6 +165,11 @@ func runLogin(ctx context.Context, o loginOptions) error {
 	if o.Token == "" && !o.SwitchAccount && !o.again {
 		if s, ok := t.AlreadySignedIn(ctx); ok {
 			fmt.Println(s.Text(time.Now(), "shmem login --switch-account"))
+			// A first sync whose choice of projects was never made (its
+			// question went unanswered) is made now.
+			if res, pending := loginflow.PendingChoice(); pending {
+				finishPendingChoice(ctx, res, o)
+			}
 			return nil
 		}
 	}
@@ -207,8 +213,11 @@ func runLogin(ctx context.Context, o loginOptions) error {
 
 	fmt.Println()
 	printLines(loginflow.SignedInLine(res.Account))
-	up := chooseUpload(ctx, res, o)
-	uploaded := syncAfterLogin(res, up, firstSyncOutput{verbose: o.Verbose, progress: isTerminal(os.Stdout) && !o.Verbose, print: printLines})
+	upload, kept := false, []loginflow.ProjectCount(nil)
+	if res.OffersUpload() {
+		upload, kept = applyChoice(ctx, res, o)
+	}
+	uploaded := syncAfterLogin(res, upload, kept, firstSyncOutput{verbose: o.Verbose, progress: isTerminal(os.Stdout) && !o.Verbose, print: printLines})
 	fmt.Println()
 	fmt.Println(loginflow.Closing(res, uploaded))
 	return nil
@@ -313,13 +322,16 @@ func readPasted(a *login.Attempt, stop <-chan struct{}) {
 	}
 }
 
-// projectFlags are push --all's --project flags for projects.
-func projectFlags(projects []string) string {
-	var b strings.Builder
-	for _, p := range projects {
-		b.WriteString(" --project " + shellQuote(p))
+// finishPendingChoice asks, for a first sync whose question went
+// unanswered, which of this machine's projects sync, and uploads the
+// ones chosen. With no terminal to ask on and no flag, it says how.
+func finishPendingChoice(ctx context.Context, res *loginflow.Result, o loginOptions) {
+	if (o.Sync == "" || o.Sync == syncAsk) && len(o.SyncProjects) == 0 && !loginSyncInteractive() {
+		fmt.Println(loginflow.PendingChoiceNotice("shmem login in a terminal, or shmem login --sync all (or --sync-project <name>)."))
+		return
 	}
-	return b.String()
+	upload, kept := applyChoice(ctx, res, o)
+	syncAfterLogin(res, upload, kept, firstSyncOutput{verbose: o.Verbose, progress: isTerminal(os.Stdout) && !o.Verbose, print: printLines})
 }
 
 // printLines prints login's result lines, with the marks colored.
@@ -365,11 +377,12 @@ func catchUpFailure(res *loginflow.Result, err error, verbose bool) string {
 	return msg + " (shmem login --verbose shows why)"
 }
 
-// syncAfterLogin uploads what up says of this machine's memory (on a
-// first sync with the account; nothing otherwise), catches up from the
-// account, and reports both as result lines. It reports whether
-// anything was uploaded.
-func syncAfterLogin(res *loginflow.Result, up loginflow.Upload, out firstSyncOutput) (uploaded bool) {
+// syncAfterLogin uploads this machine's memory when upload is set (a
+// first sync where some projects sync; local-only projects stay out),
+// names the projects kept on this machine, catches up from the account,
+// and reports it all as result lines. It reports whether anything was
+// uploaded.
+func syncAfterLogin(res *loginflow.Result, upload bool, kept []loginflow.ProjectCount, out firstSyncOutput) (uploaded bool) {
 	// Signed in: local shmem now covers the account, so Claude Code's
 	// claude.ai shmem connector goes off. Runs for the CLI and for the
 	// MCP login tool's background sync alike.
@@ -385,25 +398,19 @@ func syncAfterLogin(res *loginflow.Result, up loginflow.Upload, out firstSyncOut
 		}
 	}
 	now := time.Now()
-	if res.OffersUpload() && !up.Any() {
-		if n, _, _, err := loginflow.LocalMemories(res.Account); err == nil && n > 0 {
-			say(loginflow.KeptLine(n))
-		}
-	}
-	if up.Any() {
+	if upload {
 		// The count only sizes the report; a store it can't read
 		// (an odd timestamp, say) must not skip the upload itself.
 		n, first, last, err := loginflow.LocalMemories(res.Account)
 		if err != nil {
 			warnf("warning: couldn't count this machine's memories (%v); uploading them anyway\n", err)
-			first, last = time.Time{}, time.Time{}
 		}
-		if !up.All {
-			// The span covers every project, not just the chosen ones.
+		if err != nil || len(kept) > 0 {
+			// The span covers every project, not just the ones that sync.
 			first, last = time.Time{}, time.Time{}
 		}
 		if n > 0 || err != nil {
-			po := pushAllOutput{verbose: out.verbose, projects: up.Projects}
+			po := pushAllOutput{verbose: out.verbose}
 			if out.progress {
 				po.progress = func(done, total int) {
 					fmt.Printf("\r\033[K  uploading %s / %s memories…", shsync.FormatCount(done), shsync.FormatCount(total))
@@ -425,18 +432,18 @@ func syncAfterLogin(res *loginflow.Result, up loginflow.Upload, out firstSyncOut
 				say(loginflow.AlreadyUploadedLine(st.DedupedMemories))
 			}
 			if err != nil {
-				warnf("warning: uploading this machine's memory didn't finish: %v\nRun `shmem push --all%s` to retry; it skips what's already there.\n", err, projectFlags(up.Projects))
-			}
-			if kept := n - st.Memories; !up.All && err == nil && kept > 0 {
-				say(loginflow.KeptLine(kept))
+				warnf("warning: uploading this machine's memory didn't finish: %v\nRun `shmem push --all` to retry; it skips what's already there.\n", err)
 			}
 		}
 	}
+	if len(kept) > 0 {
+		say(loginflow.LocalOnlyLine(kept))
+	}
 
 	// Memory saved while signed out waits in the push queue; send it
-	// now rather than at some later write. A first sync that offered an
-	// upload emptied the queue first (loginflow.Commit): what it held
-	// went up only if the person chose it, so drain quietly then.
+	// now rather than at some later write. A first sync that asked which
+	// projects sync emptied the queue first (loginflow.Commit): what it
+	// held went up with the projects the person chose, so drain quietly.
 	if sent, err := drainQueue(res.Name, loginPullTimeout); err != nil {
 		warnf("warning: uploading memory saved while signed out didn't finish: %v\nRun `shmem push` to retry.\n", err)
 	} else if sent > 0 && !res.OffersUpload() {

@@ -46,6 +46,8 @@ func newProjectCmd() *cobra.Command {
 		newProjectSharedCmd(),
 		newProjectSetPrivateCmd(),
 		newProjectUnsetPrivateCmd(),
+		newProjectUnsyncCmd(),
+		newProjectSyncCmd(),
 	)
 
 	return cmd
@@ -65,6 +67,9 @@ func newProjectListCmd() *cobra.Command {
 		Short: "List project tags in the unified DB (plus any legacy per-project dirs)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hostedEnabled() {
+				if ok, err := printSyncedProjects(cmd.Context(), os.Stdout); ok || err != nil {
+					return err
+				}
 				out, err := callRemoteTool(cmd.Context(), "list_projects", nil)
 				if err != nil {
 					return err

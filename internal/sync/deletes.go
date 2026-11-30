@@ -9,6 +9,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -46,6 +47,28 @@ func IsDeleteEvent(f types.Fact) bool {
 	return f.Metadata["kind"] == "share-event" && f.Metadata["event"] == DeleteEvent
 }
 
+// UnsyncEvent is the share-event name of an own-root unsync event: a
+// project was taken off the account (unsync_project), and the facts it
+// names, which stay on the account in other projects, left that
+// project there. It carries the project in UnsyncedProjectKey. The
+// facts that were only in the project got delete events instead.
+const UnsyncEvent = "unsync"
+
+// UnsyncedProjectKey is the metadata key naming an unsync event's
+// project. The project rides metadata, not the event's own membership,
+// so the event doesn't keep the project alive on the account.
+const UnsyncedProjectKey = "unsynced_project"
+
+// IsUnsyncEvent reports whether f is an own-root unsync event.
+func IsUnsyncEvent(f types.Fact) bool {
+	return f.Metadata["kind"] == "share-event" && f.Metadata["event"] == UnsyncEvent
+}
+
+// IsOwnRootEvent reports whether f is bookkeeping for the account's own
+// machines (a delete or unsync event): applied on pull, never stored as
+// memory, never uploaded, and not sharing history.
+func IsOwnRootEvent(f types.Fact) bool { return IsDeleteEvent(f) || IsUnsyncEvent(f) }
+
 // trustedDeleteEvent reports whether a pulled delete event may delete
 // local facts. Only the root's owner deletes from it, so the event
 // must be native to the root — no replica marker, which the server
@@ -55,7 +78,7 @@ func IsDeleteEvent(f types.Fact) bool {
 // it). An unknown account means the remote does not authenticate
 // accounts, and then everyone writing to the root is its owner.
 func trustedDeleteEvent(f types.Fact, account string) bool {
-	if !IsDeleteEvent(f) || f.Metadata[store.ViaKey] != "" {
+	if !IsOwnRootEvent(f) || f.Metadata[store.ViaKey] != "" {
 		return false
 	}
 	return account == "" || f.CallerUser == account
@@ -82,14 +105,33 @@ func deleteEventIDs(f types.Fact) []types.FactID {
 // nothing left to delete. Returns how many local facts were deleted,
 // and an error when an event could not be fully applied, so the caller
 // can pull it again rather than move past it.
+//
+// Unsync events among them are applied too (applyUnsyncEvents). Neither
+// kind touches this machine's copy of a fact in a project local-only
+// here (projects.LocalOnlySet): taking a project off the account is
+// what made it local-only, and its facts stay on this machine.
 func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pulled []types.Fact) (int, error) {
+	localOnly := projects.LoadLocalOnly()
+	firstErr := applyUnsyncEvents(memDB, account, localOnly, pulled)
+	// A fact that arrives after the event deleting it, in the same page,
+	// was put back on the account since (project sync re-uploads with
+	// the same ids): the delete is history, and the fact stands.
+	lastSeen := map[types.FactID]int{}
+	for i, f := range pulled {
+		if !IsOwnRootEvent(f) {
+			lastSeen[f.ID] = i
+		}
+	}
 	var ids []types.FactID
 	seen := map[types.FactID]bool{}
-	for _, f := range pulled {
-		if !trustedDeleteEvent(f, account) {
+	for i, f := range pulled {
+		if !IsDeleteEvent(f) || !trustedDeleteEvent(f, account) {
 			continue
 		}
 		for _, id := range deleteEventIDs(f) {
+			if j, ok := lastSeen[id]; ok && j > i {
+				continue
+			}
 			if !seen[id] {
 				seen[id] = true
 				ids = append(ids, id)
@@ -97,7 +139,7 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 		}
 	}
 	if len(ids) == 0 {
-		return 0, nil
+		return 0, firstErr
 	}
 
 	if q != nil {
@@ -115,9 +157,8 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 	}
 
 	deleted := 0
-	var firstErr error
 	for _, id := range ids {
-		if inForeignSpace(memDB, id) {
+		if inForeignSpace(memDB, id) || inLocalOnly(memDB, id, localOnly) {
 			continue
 		}
 		ok, err := memDB.Delete(id)
@@ -135,6 +176,66 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 		memDB.Save()
 	}
 	return deleted, firstErr
+}
+
+// applyUnsyncEvents applies the trusted unsync events among pulled: the
+// facts each names leave its project in the local store. They stay
+// here: on the account they are still in other projects. An event for a
+// project local-only here is this machine's own unsync coming back, and
+// changes nothing.
+//
+// It returns the first error, so the caller pulls the page again rather
+// than move past an event it didn't apply.
+func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly projects.LocalOnlySet, pulled []types.Fact) error {
+	removed := 0
+	var firstErr error
+	for _, f := range pulled {
+		if !IsUnsyncEvent(f) || !trustedDeleteEvent(f, account) {
+			continue
+		}
+		project := f.Metadata[UnsyncedProjectKey]
+		if project == "" || project == projects.DefaultProject || localOnly.Has(project) {
+			continue
+		}
+		for _, id := range deleteEventIDs(f) {
+			ok, err := memDB.Store.RemoveMembership(id, project)
+			if err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("take a fact out of a project unsynced on another machine: %w", err)
+			}
+			if ok {
+				removed++
+			}
+		}
+	}
+	if removed > 0 {
+		if err := memDB.Save(); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("save after an unsync on another machine: %w", err)
+		}
+	}
+	return firstErr
+}
+
+// inLocalOnly reports whether the local store places the fact only in
+// projects local-only here (a fact in no project is in the default
+// one). A fact also in a project that syncs is still the account's
+// there, so a delete from the account applies to it.
+func inLocalOnly(memDB *db.MemoryDB, id types.FactID, localOnly projects.LocalOnlySet) bool {
+	if len(localOnly) == 0 {
+		return false
+	}
+	ms, err := memDB.Store.MembershipsOf(id)
+	if err != nil {
+		return true // unknown: leave the bytes alone
+	}
+	if len(ms) == 0 {
+		return localOnly.Has("")
+	}
+	for _, m := range ms {
+		if !localOnly.Has(m.Project) {
+			return false
+		}
+	}
+	return true
 }
 
 // inForeignSpace reports whether the local store places the fact in
@@ -194,7 +295,7 @@ func DeleteEventAccount(account string, err error, cached string) (string, bool)
 func (s *SyncedMemoryDB) applyPulledDeletes(ctx context.Context, pulled []types.Fact) (int, error) {
 	hasEvent := false
 	for _, f := range pulled {
-		if IsDeleteEvent(f) {
+		if IsOwnRootEvent(f) {
 			hasEvent = true
 			break
 		}

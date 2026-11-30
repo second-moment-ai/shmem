@@ -61,7 +61,7 @@ func TestLogin_FirstLoginOutput(t *testing.T) {
 	approveWhenAsked(t, iss, "dana@example.com")
 
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Errorf("login: %v", err)
 		}
 	})
@@ -102,7 +102,7 @@ func TestLogin_NewMachineCatchesUp(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 2)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -141,7 +141,7 @@ func TestLogin_CatchUpOmitsMachineWhenMostUnnamed(t *testing.T) {
 	}
 	memDB.Close()
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -166,13 +166,13 @@ func TestLogin_SwitchAccountUploadsMemory(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 3)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 
 	approveWhenAsked(t, iss, "erin@example.com")
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true, Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true, Sync: syncAll}); err != nil {
 			t.Errorf("login: %v", err)
 		}
 	})
@@ -439,7 +439,7 @@ func TestLogin_HistoryDownloadOnFirstSync(t *testing.T) {
 	seedMachine(t, "dana@laptop", 2)
 	approveWhenAsked(t, iss, "dana@example.com")
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -512,7 +512,7 @@ func TestLogin_UploadsWhatWasSavedWhileSignedOut(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 1)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 	iss.EndSessions("dana@example.com")
@@ -604,7 +604,7 @@ func TestLogin_UploadLineCountsMemoriesNotShareEvents(t *testing.T) {
 	memDB.Close()
 	approveWhenAsked(t, iss, "dana@example.com")
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Errorf("login: %v", err)
 		}
 	})

@@ -18,17 +18,20 @@ Waiting for you to finish in the browser…
 
   ✓ signed in as you@example.com
 
-This machine already has 9,412 memories in 2 projects, saved before it synced with this account. Some may be past agent sessions shmem install imported.
-    1. default                      8,950
-    2. acme-app                       462
-Uploading copies it to your account on shmem.secondmoment.ai, where your other machines sync it. Memory not uploaded stays on this machine only. Memory saved from now on syncs either way.
+This machine has 9,412 memories in 3 projects from before it synced with this account. Some may be past agent sessions shmem install imported.
+    1. default (memory saved outside a project)        8,950
+    2. acme-app                                          462
+    3. old-job                                           310
+Choose which projects sync with your account on shmem.secondmoment.ai. A project that syncs uploads its memory and keeps syncing, so your other machines get it. One that doesn't stays on this machine only: nothing in it uploads, now or later. Projects you start using later sync.
 
-  a  upload all of it
-  n  upload none of it; keep it on this machine only
-  p  pick the projects to upload
-Upload? [a/N/p]: a
+  a  all of them sync
+  n  none sync; keep them all on this machine
+  p  pick the projects that sync
+Sync? [a/N/p]: p
+Projects that sync (numbers or names, separated by commas): 1, 2
 
-  ✓ uploaded 9,412 memories from this machine (Mar 3 – today)
+  ✓ uploaded 9,412 memories from this machine
+  · kept on this machine only: old-job (310 memories). To sync one later: shmem admin project sync <name>
   · nothing from the last 30 days; looking for older memories in the background. shmem status shows when it's done
 
 Your memory now lives in your account as well as on this machine.
@@ -99,7 +102,7 @@ A server without that page (an older or minimal self-hosted one) can't sign in a
 shmem login --remote https://memory.example.com
 ```
 
-Moving a machine that already syncs with one server to another asks first, and then asks what to upload there, as on a first sign-in; `--switch-server` answers yes. A server without sign-in needs a token from its operator: `shmem login --remote https://memory.example.com/mcp --token sk-...` (see [Reference](../cli/#shmem-login--shmem-logout)).
+Moving a machine that already syncs with one server to another asks first, and then asks which projects sync there, as on a first sign-in; `--switch-server` answers yes. A server without sign-in needs a token from its operator: `shmem login --remote https://memory.example.com/mcp --token sk-...` (see [Reference](../cli/#shmem-login--shmem-logout)).
 
 ## Signing out, and deletes
 

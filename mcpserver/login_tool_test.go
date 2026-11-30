@@ -47,9 +47,9 @@ func signInServer(t *testing.T, iss *oidctest.Issuer) string {
 
 // loginTool swaps in a test browser (it follows the link at once, as
 // approved by iss) and records detached syncs.
-// spawnedUploads are the uploads of the detached syncs loginTool's
+// spawnedUploads says, for each detached sync, loginTool's
 // stand-in for SpawnSync saw, in order.
-var spawnedUploads []loginflow.Upload
+var spawnedUploads []bool
 
 func loginTool(t *testing.T, browserless bool) (spawned *[]bool) {
 	return loginToolWith(t, browserless, true)
@@ -74,7 +74,7 @@ func loginToolWith(t *testing.T, browserless, follow bool) (spawned *[]bool) {
 		return false, ""
 	}
 	spawnedUploads = nil
-	loginflow.SpawnSync = func(first bool, up loginflow.Upload) error {
+	loginflow.SpawnSync = func(first, up bool) error {
 		*spawned = append(*spawned, first)
 		spawnedUploads = append(spawnedUploads, up)
 		return nil

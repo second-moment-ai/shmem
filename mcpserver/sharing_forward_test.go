@@ -279,3 +279,40 @@ func TestLocalGroupToolsNeedAServer(t *testing.T) {
 		t.Errorf("list_shared_projects with no remote = %q (error=%v); want the needs-a-server error", out, isErr)
 	}
 }
+
+// A relayed call that would write to a project local-only here is
+// refused before it reaches the account: relaying it would put the
+// project back there.
+func TestLocalSharingRefusesLocalOnlyTarget(t *testing.T) {
+	isolateProjectEnv(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	if err := projects.SetLocalOnly("old-job", true); err != nil {
+		t.Fatal(err)
+	}
+	// A remote nothing listens on: a call that got past the check would
+	// fail to connect instead.
+	orig := forwardRemote
+	forwardRemote = func() (remotes.Remote, bool) {
+		return remotes.Remote{URL: "http://127.0.0.1:1/mcp"}, true
+	}
+	t.Cleanup(func() { forwardRemote = orig })
+	defer EnableLocalSync()()
+	cs := localSession(t)
+	for tool, args := range map[string]map[string]any{
+		"share_facts":   {"fact_ids": []string{"f1"}, "to": "old-job"},
+		"unshare_facts": {"fact_id": "f1", "from": "old-job"},
+		"share_project": {"project": "old-job", "group": "alice/team", "permission": "r"},
+	} {
+		out, isErr := localCall(t, cs, tool, args)
+		if !isErr || !strings.Contains(out, `"old-job" is local-only on this machine`) || !strings.Contains(out, "shmem admin project sync old-job") {
+			t.Errorf("%s into a local-only project = %q (error=%v); want the local-only refusal", tool, out, isErr)
+		}
+	}
+	// Another account's space of the same name isn't this machine's.
+	if p := localOnlyTarget("share_facts", map[string]any{"to": "alice/old-job"}); p != "" {
+		t.Errorf("localOnlyTarget(alice/old-job) = %q", p)
+	}
+	if p := localOnlyTarget("share_facts", map[string]any{"to": "work"}); p != "" {
+		t.Errorf("localOnlyTarget(work) = %q", p)
+	}
+}

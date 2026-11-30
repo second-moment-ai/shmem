@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/account"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
@@ -41,6 +42,8 @@ func printAccountNotice(cmd *cobra.Command) {
 	if r, ok := account.SignedInRemote(); ok {
 		if r.SignedOut() {
 			remotes.WarnSignedOut(r.URL, false)
+		} else if n := loginflow.PendingChoiceNotice("shmem login"); n != "" {
+			fmt.Fprintln(os.Stderr, "shmem: "+n)
 		}
 		return
 	}
@@ -140,6 +143,13 @@ func claudeAppNotice(signIn string) string {
 	return "The user has a shmem account (they use shmem in the Claude app), but this machine isn't signed in to it: memory saved here isn't reaching their account. Tell the user briefly, and offer to sign this machine in " + signIn + ". It's usually one click in the browser."
 }
 
+// pendingChoiceNotice tells the agent that this machine signed in but
+// nobody chose which of its projects sync, so none do; signIn says how
+// the agent can ask (the login tool asks the question again).
+func pendingChoiceNotice(signIn string) string {
+	return loginflow.PendingChoiceNotice("ask the user which of this machine's projects should sync, " + signIn + ". Tell them briefly first.")
+}
+
 // signInReminder is the hook's nudge to sign in, at most once an hour
 // (shared with the local MCP server's note): this machine's sign-in has
 // ended, or it was never signed in while the user has an account
@@ -151,11 +161,14 @@ func signInReminder(cwd, agent string) string {
 		return ""
 	}
 	notice := signedOutNotice
-	if signedOutNotice("") == "" {
-		if account.NotSignedInNag() == "" {
-			return ""
-		}
+	switch {
+	case signedOutNotice("") != "":
+	case account.NotSignedInNag() != "":
 		notice = claudeAppNotice
+	case loginflow.PendingChoiceNotice("") != "":
+		notice = pendingChoiceNotice
+	default:
+		return ""
 	}
 	msg := notice(signInHow(agent, cwd))
 	if msg == "" {

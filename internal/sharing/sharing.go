@@ -569,8 +569,10 @@ func (p Publisher) shareOwn(projectName string, ids []string, eventFact types.Fa
 		return p.Host.AddMembership(ev.ID, projectName, &ev)
 	}
 	// Server first when hosted: it holds the write lock that arbitrates
-	// your own machines racing each other.
-	if r, ok := p.remote(); ok {
+	// your own machines racing each other. A project local-only on this
+	// machine has nothing on the account to mirror to: placing memory in
+	// it keeps the memory here.
+	if r, ok := p.remote(); ok && !projects.IsLocalOnly(projectName) {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -634,7 +636,7 @@ func (p Publisher) unshareOwn(projectName string, ids []string, eventFact types.
 		ev := p.stampEventOwner(eventFact)
 		return p.Host.AddMembership(ev.ID, projectName, &ev)
 	}
-	if r, ok := p.remote(); ok {
+	if r, ok := p.remote(); ok && !projects.IsLocalOnly(projectName) {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -1136,6 +1138,23 @@ func DeleteEventFacts(actor string, factIDs []string) []types.Fact {
 	return out
 }
 
+// UnsyncEventFacts renders the unsync events for facts that just left
+// project on the account (unsync_project) while staying there in other
+// projects (sync.UnsyncEvent): id-only facts naming the project in
+// metadata, one per deleteBatch ids, attributed to and owned by actor.
+// They reach the owner's other machines through the own-root pull,
+// which takes the facts out of the project there.
+func UnsyncEventFacts(actor, project string, factIDs []string) []types.Fact {
+	var out []types.Fact
+	for start := 0; start < len(factIDs); start += deleteBatch {
+		ev := EventFact(sync.UnsyncEvent, actor, factIDs[start:min(start+deleteBatch, len(factIDs))])
+		ev.Metadata[sync.UnsyncedProjectKey] = project
+		ev.OwnerUser = actor
+		out = append(out, ev)
+	}
+	return out
+}
+
 // stampEventOwner sets the canonical owner on the locally-inserted
 // copy of an event fact. The insert happens on the raw MemoryDB inside
 // withLocalDB — it cannot go through sync.InsertFact (the share flow
@@ -1302,7 +1321,8 @@ func (p Publisher) ensureOwnProject(name string) error {
 		!strings.Contains(err.Error(), "already exists") {
 		return fmt.Errorf("create project %q: %w", name, err)
 	}
-	if r, ok := defaultRemote(); ok {
+	// A project local-only here isn't created on the account.
+	if r, ok := defaultRemote(); ok && !projects.IsLocalOnly(name) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_, _ = remotedb.CallToolOnce(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()}, "create_project", map[string]any{
@@ -1442,9 +1462,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	var out []LogEntry
 	for _, f := range facts {
-		// A delete event is bookkeeping for the account's own machines,
-		// not sharing history, and names facts that were never shared.
-		if f.Metadata["kind"] != "share-event" || sync.IsDeleteEvent(f) {
+		// A delete or unsync event is bookkeeping for the account's own
+		// machines, not sharing history, and names facts never shared.
+		if f.Metadata["kind"] != "share-event" || sync.IsOwnRootEvent(f) {
 			continue
 		}
 		if project != "" && f.Project != project {
