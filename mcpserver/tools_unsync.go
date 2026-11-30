@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -74,17 +75,18 @@ func addUnsyncTools(server *mcp.Server) {
 			Annotations: annDestructive,
 			Description: "Take a project off your account, keeping it on the machine that asks: memories only in the project are deleted from the account and your other machines, and memories also in other projects just leave this one. " +
 				"Refused while the project is shared; unshare it first. Clients call it from `shmem admin project unsync`, which keeps this machine's copy; an agent should run that command rather than call this tool, which by itself leaves the asking machine's copies to be deleted by the next pull.\n\n" +
-				"Args:\n    name: Project name (\"default\" for memories in no project)\n    dry_run: Only count what would change, and report sharing",
+				"Args:\n    name: Project name (\"default\" for memories in no project)\n    dry_run: Only count what would change, and report sharing\n    also_mine: Other owner names your own older memories carry (a machine's author stamp), so they count as yours",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Name   string `json:"name" jsonschema:"Project name (default for memories in no project)"`
-			DryRun bool   `json:"dry_run,omitempty" jsonschema:"Only count what would change, and report sharing"`
+			Name     string   `json:"name" jsonschema:"Project name (default for memories in no project)"`
+			DryRun   bool     `json:"dry_run,omitempty" jsonschema:"Only count what would change, and report sharing"`
+			AlsoMine []string `json:"also_mine,omitempty" jsonschema:"Other owner names your own older memories carry (a machine's author stamp), so they count as yours"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("requires authenticated access")
 			}
-			out, err := unsyncProjectSrv(scope, input.Name, input.DryRun)
+			out, err := unsyncProjectSrv(scope, input.Name, input.DryRun, input.AlsoMine...)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -145,12 +147,18 @@ func projectCountsSrv(scope RequestScope) (ProjectCountsOutput, error) {
 // too. Share events, replicas, and memories other accounts wrote into
 // the root are left alone. The machine that asked keeps its copies: it marked
 // the project local-only first, and skips both kinds of event for it.
-func unsyncProjectSrv(scope RequestScope, name string, dryRun bool) (UnsyncProjectOutput, error) {
+//
+// A memory is the caller's when its owner is the caller's account, or
+// empty, or one of alsoMine: the author stamps the caller's machines
+// wrote under before the server stamped owners from the token. Naming a
+// stamp only reaches bytes in the caller's own root, which they could
+// delete anyway, so the claim needs no check.
+func unsyncProjectSrv(scope RequestScope, name string, dryRun bool, alsoMine ...string) (UnsyncProjectOutput, error) {
 	out := UnsyncProjectOutput{Project: name, DryRun: dryRun}
 	isDefault := name == "" || name == projects.DefaultProject
 	if isDefault {
 		out.Project = projects.DefaultProject
-	} else if err := projects.ValidateProjectName(name); err != nil {
+	} else if err := projects.ValidTag(name); err != nil {
 		return out, err
 	}
 	if dir := grantsDir(scope, out.Project); dir != "" {
@@ -190,7 +198,7 @@ func unsyncProjectSrv(scope RequestScope, name string, dryRun bool) (UnsyncProje
 			if err != nil || f == nil || f.Metadata["kind"] == "share-event" || f.Metadata[store.ViaKey] != "" {
 				continue
 			}
-			if f.OwnerUser != "" && f.OwnerUser != scope.User {
+			if f.OwnerUser != "" && f.OwnerUser != scope.User && !slices.Contains(alsoMine, f.OwnerUser) {
 				out.Others++
 				continue
 			}

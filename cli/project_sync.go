@@ -173,10 +173,8 @@ func runProjectUnsync(ctx context.Context, name string, yes bool) error {
 	if name == "" {
 		name = projects.DefaultProject
 	}
-	if name != projects.DefaultProject {
-		if err := projects.ValidateProjectName(name); err != nil {
-			return err
-		}
+	if err := projects.ValidTag(name); err != nil {
+		return err
 	}
 	s, err := remotes.Load()
 	if err != nil {
@@ -189,7 +187,7 @@ func runProjectUnsync(ctx context.Context, name string, yes bool) error {
 	host := login.HostOf(r.URL)
 
 	var plan unsyncResult
-	_, ok, err = callRemoteToolStructured(ctx, "unsync_project", map[string]any{"name": name, "dry_run": true}, &plan)
+	_, ok, err = callRemoteToolStructured(ctx, "unsync_project", unsyncArgs(name, true), &plan)
 	if err != nil && isUnknownToolErr(err) {
 		return fmt.Errorf("%s can't unsync projects yet; it needs a newer shmem server", host)
 	}
@@ -253,7 +251,7 @@ func runProjectUnsync(ctx context.Context, name string, yes bool) error {
 	}
 
 	var res unsyncResult
-	if _, _, err := callRemoteToolStructured(ctx, "unsync_project", map[string]any{"name": name}, &res); err != nil {
+	if _, _, err := callRemoteToolStructured(ctx, "unsync_project", unsyncArgs(name, false), &res); err != nil {
 		return fmt.Errorf("%q is local-only here, but taking it off your account didn't finish: %w\nRun shmem admin project unsync %s again to finish", name, err, name)
 	}
 	fmt.Printf("Unsynced %q: %s deleted from your account", name, countMemories(res.Deleted))
@@ -263,6 +261,20 @@ func runProjectUnsync(ctx context.Context, name string, yes bool) error {
 	fmt.Println(".")
 	fmt.Printf("It's local-only on this machine now: its memory stays here, and new memory in it doesn't sync.\nTo sync it again: shmem admin project sync %s\n", shellQuote(name))
 	return nil
+}
+
+// unsyncArgs are unsync_project's arguments: the project, and this
+// machine's author stamp, which its older memories may carry as their
+// owner instead of the account.
+func unsyncArgs(name string, dryRun bool) map[string]any {
+	args := map[string]any{"name": name}
+	if dryRun {
+		args["dry_run"] = true
+	}
+	if stamp := os.Getenv("SHMEM_CALLER_USER"); stamp != "" {
+		args["also_mine"] = []string{stamp}
+	}
+	return args
 }
 
 // withdrawQueued takes project's writes out of the push queue.

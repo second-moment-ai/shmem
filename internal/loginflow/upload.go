@@ -1,13 +1,17 @@
 package loginflow
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
@@ -56,7 +60,9 @@ type ProjectCount struct {
 }
 
 // LocalProjects counts this machine's own memories (the ones
-// LocalMemories counts) by primary project, largest first.
+// LocalMemories counts) by primary project, largest first. A fact whose
+// row can't be read (an odd timestamp) is left out rather than failing
+// the count, as a full upload leaves it out.
 func LocalProjects(account string) ([]ProjectCount, int, error) {
 	s, err := openStore()
 	if os.IsNotExist(err) {
@@ -66,7 +72,7 @@ func LocalProjects(account string) ([]ProjectCount, int, error) {
 		return nil, 0, err
 	}
 	defer s.Close()
-	facts, err := s.All()
+	facts, _, err := s.AllReadable()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -93,11 +99,17 @@ func LocalProjects(account string) ([]ProjectCount, int, error) {
 }
 
 // holdLocal marks every project with memory here local-only, at a first
-// sync, until the person chooses which sync (ApplySyncChoice).
-func holdLocal(account string, warn io.Writer) {
+// sync with the account at url, until the person chooses which sync
+// (ApplySyncChoice), and records that the choice is pending
+// (PendingChoice), so it can still be made if this sign-in's question
+// goes unanswered.
+func holdLocal(account, url string, warn io.Writer) {
 	local, _, err := LocalProjects(account)
 	if err != nil {
 		fmt.Fprintf(warn, "warning: holding this machine's projects until you choose which sync: %v\n", err)
+		return
+	}
+	if len(local) == 0 {
 		return
 	}
 	for _, p := range local {
@@ -105,6 +117,69 @@ func holdLocal(account string, warn io.Writer) {
 			fmt.Fprintf(warn, "warning: holding project %q until you choose: %v\n", p.Name, err)
 		}
 	}
+	if err := writePending(pendingChoice{URL: url, Account: account}); err != nil {
+		fmt.Fprintf(warn, "warning: recording that this machine's projects wait for your choice: %v\n", err)
+	}
+}
+
+// pendingChoice is a first sync whose choice of projects hasn't been
+// made: the account it was for, on the server at URL.
+type pendingChoice struct {
+	URL     string `json:"url"`
+	Account string `json:"account,omitempty"`
+}
+
+func pendingPath() string {
+	return filepath.Join(projects.GetShmemRoot(), ".sync", "choice-pending.json")
+}
+
+func writePending(p pendingChoice) error {
+	path := pendingPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func clearPending() { _ = os.Remove(pendingPath()) }
+
+// PendingChoice reports a first sync still waiting for the person's
+// choice of projects on the server this machine syncs with now, as the
+// Result to answer it with (ApplySyncChoice; not a first sync any more,
+// so its catch-up resumes). Until it is made, this machine's projects
+// are held local-only, and nothing in them syncs.
+func PendingChoice() (*Result, bool) {
+	data, err := os.ReadFile(pendingPath())
+	if err != nil {
+		return nil, false
+	}
+	var p pendingChoice
+	if json.Unmarshal(data, &p) != nil || p.URL == "" {
+		return nil, false
+	}
+	s, err := remotes.Load()
+	if err != nil {
+		return nil, false
+	}
+	r, ok := s.DefaultRemote()
+	if !ok || r.URL != p.URL {
+		return nil, false
+	}
+	return &Result{Account: p.Account, Name: r.Name, URL: r.URL, Host: login.HostOf(r.URL)}, true
+}
+
+// PendingChoiceNotice is a sentence saying a first sync's choice of
+// projects is still pending ("" when it isn't), ending with how to make
+// it: how.
+func PendingChoiceNotice(how string) string {
+	if _, ok := PendingChoice(); !ok {
+		return ""
+	}
+	return "None of this machine's projects sync with your shmem account yet: no one has chosen which should, so memory saved here stays here. To choose: " + how
 }
 
 // ApplySyncChoice applies c to the projects with memory here: the ones
@@ -115,6 +190,7 @@ func ApplySyncChoice(account string, c SyncChoice) (synced, kept []ProjectCount,
 	if err != nil {
 		return nil, nil, err
 	}
+	defer clearPending()
 	for _, p := range local {
 		on := !c.Syncs(p.Name)
 		if err := projects.SetLocalOnly(p.Name, on); err != nil {
@@ -138,6 +214,11 @@ func Sum(ps []ProjectCount) int {
 	return n
 }
 
+// MaxListed is how many projects a sync question lists with counts and
+// numbers; the rest are named on one line, so every project is still
+// shown, and are picked by name.
+const MaxListed = 15
+
 // SyncQuestionText lists this machine's projects and says what syncing
 // one with the account on host means. numbered numbers them, for a
 // terminal to pick from.
@@ -149,6 +230,18 @@ func SyncQuestionText(local []ProjectCount, total int, host string, numbered boo
 	}
 	b.WriteString(" from before it synced with this account. Some may be past agent sessions shmem install imported.\n")
 	for i, p := range local {
+		if i == MaxListed {
+			rest := make([]string, 0, len(local)-MaxListed)
+			for _, q := range local[MaxListed:] {
+				rest = append(rest, q.Name)
+			}
+			pick := ""
+			if numbered {
+				pick = " (pick these by name)"
+			}
+			fmt.Fprintf(&b, "  … and %d more, smaller ones%s: %s\n", len(rest), pick, strings.Join(rest, ", "))
+			break
+		}
 		name := p.Name
 		if name == projects.DefaultProject {
 			name += " (memory saved outside a project)"

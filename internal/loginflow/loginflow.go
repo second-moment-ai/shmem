@@ -316,7 +316,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 	}
 	// After ReconcileOwner, so the projects held are the account's own.
 	if res.OffersUpload() {
-		holdLocal(c.Account, warn)
+		holdLocal(c.Account, res.URL, warn)
 	}
 	return res, nil
 }

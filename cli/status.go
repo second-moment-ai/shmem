@@ -17,6 +17,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
@@ -777,5 +778,8 @@ func printAccountLines(w io.Writer, st account.Status, now time.Time) {
 			label = ""
 		}
 		fmt.Fprintf(w, "%-9s%s\n", label, l)
+	}
+	if n := loginflow.PendingChoiceNotice("shmem login"); n != "" {
+		fmt.Fprintf(w, "%-9s%s\n", "", n)
 	}
 }

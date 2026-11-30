@@ -3,9 +3,11 @@ package projects
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // Local-only projects are this machine's own: their memory stays here
@@ -75,13 +77,36 @@ func (s LocalOnlySet) Has(project string) bool { return s[canonical(project)] }
 // on this machine.
 func IsLocalOnly(project string) bool { return LoadLocalOnly().Has(project) }
 
+// ValidTag checks a project tag as the local-only list takes it: any
+// tag the store can hold for this account's own memory. That is wider
+// than ValidateProjectName, which governs project directories: memory
+// can carry a tag from a .shmem/project file or an import that no
+// directory could be named. An "owner/name" ref is another account's
+// space, never local-only.
+func ValidTag(project string) error {
+	switch {
+	case project == "" || project == "." || project == "..":
+		return fmt.Errorf("%w: %q isn't a project", ErrInvalidName, project)
+	case strings.ContainsAny(project, "/\\\x00"):
+		return fmt.Errorf("%w: %q can't be a project of yours (a / names another account's space)", ErrInvalidName, project)
+	}
+	return nil
+}
+
 // SetLocalOnly marks project local-only on this machine, or clears the
-// mark.
+// mark. The list is read, changed and written under a lock, so two
+// processes changing marks at once (a login answer and an unsync, say)
+// don't lose one.
 func SetLocalOnly(project string, on bool) error {
 	project = canonical(project)
-	if err := ValidateProjectName(project); err != nil && project != DefaultProject {
+	if err := ValidTag(project); err != nil {
 		return err
 	}
+	unlock, err := lockLocalOnly()
+	if err != nil {
+		return fmt.Errorf("lock the local-only list: %w", err)
+	}
+	defer unlock()
 	set := LoadLocalOnly()
 	if set[project] == on {
 		return nil

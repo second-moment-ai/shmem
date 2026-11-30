@@ -156,7 +156,15 @@ func (s *loginSession) call(ctx context.Context, in loginInput) string {
 	}
 	if !in.yes() {
 		if si, ok := t.AlreadySignedIn(ctx); ok {
-			return si.Text(time.Now(), "call login with switch_account true, after the user says so.")
+			text := si.Text(time.Now(), "call login with switch_account true, after the user says so.")
+			// A first sync whose question went unanswered (this server
+			// restarted, or the agent never asked) is asked again.
+			if res, pending := loginflow.PendingChoice(); pending {
+				if q := s.offerSync(res); q != "" {
+					text += "\n\n" + q
+				}
+			}
+			return text
 		}
 	}
 	plan, err := login.Discover(ctx, nil, t.Server)
@@ -329,11 +337,28 @@ func (s *loginSession) commit(ctx context.Context, c *loginflow.Checked) string 
 	}
 	if total > 0 {
 		s.offered = res
-		out += "\n\n" + loginflow.SyncQuestionText(local, total, res.Host, false) +
-			"\n\nAsk the user which of these projects should sync: all, none, or the ones they pick; don't choose for them. " +
-			"Then call login again with sync all or none, or with sync_projects naming the ones they picked. Until then none of them sync."
+		out += "\n\n" + syncQuestion(local, total, res.Host)
 	}
 	return out
+}
+
+// offerSync opens the question about which projects sync for res and
+// returns it for the agent to ask ("" when nothing here could sync).
+func (s *loginSession) offerSync(res *loginflow.Result) string {
+	local, total, err := loginflow.LocalProjects(res.Account)
+	if err != nil || total == 0 {
+		return ""
+	}
+	s.offered = res
+	return syncQuestion(local, total, res.Host)
+}
+
+// syncQuestion is the question about which projects sync, as the agent
+// is to ask it.
+func syncQuestion(local []loginflow.ProjectCount, total int, host string) string {
+	return loginflow.SyncQuestionText(local, total, host, false) +
+		"\n\nAsk the user which of these projects should sync: all, none, or the ones they pick; don't choose for them. " +
+		"Then call login again with sync all or none, or with sync_projects naming the ones they picked. Until then none of them sync."
 }
 
 // answerSync takes the person's answer on which of this machine's
@@ -343,7 +368,13 @@ func (s *loginSession) answerSync(in loginInput) string {
 	const notWaiting = "No question about which projects sync is waiting, so nothing changed. To sync a project that stays on this machine, the user can run shmem admin project sync <name> in a terminal."
 	res := s.offered
 	if res == nil {
-		return notWaiting
+		// Asked before this server started (it restarted), and still
+		// pending on disk.
+		if pending, ok := loginflow.PendingChoice(); ok {
+			res = pending
+		} else {
+			return notWaiting
+		}
 	}
 	// The answer is for the account and server it was asked about. If
 	// this machine has signed in elsewhere since (in a terminal, say),

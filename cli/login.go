@@ -165,6 +165,11 @@ func runLogin(ctx context.Context, o loginOptions) error {
 	if o.Token == "" && !o.SwitchAccount && !o.again {
 		if s, ok := t.AlreadySignedIn(ctx); ok {
 			fmt.Println(s.Text(time.Now(), "shmem login --switch-account"))
+			// A first sync whose choice of projects was never made (its
+			// question went unanswered) is made now.
+			if res, pending := loginflow.PendingChoice(); pending {
+				finishPendingChoice(ctx, res, o)
+			}
 			return nil
 		}
 	}
@@ -210,11 +215,7 @@ func runLogin(ctx context.Context, o loginOptions) error {
 	printLines(loginflow.SignedInLine(res.Account))
 	upload, kept := false, []loginflow.ProjectCount(nil)
 	if res.OffersUpload() {
-		synced, k, err := loginflow.ApplySyncChoice(res.Account, chooseSync(ctx, res, o))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: applying your choice of projects: %v\nThis machine's projects stay on it for now. To sync one: shmem admin project sync <name>\n", err)
-		}
-		upload, kept = len(synced) > 0, k
+		upload, kept = applyChoice(ctx, res, o)
 	}
 	uploaded := syncAfterLogin(res, upload, kept, firstSyncOutput{verbose: o.Verbose, progress: isTerminal(os.Stdout) && !o.Verbose, print: printLines})
 	fmt.Println()
@@ -319,6 +320,18 @@ func readPasted(a *login.Attempt, stop <-chan struct{}) {
 		}
 		return
 	}
+}
+
+// finishPendingChoice asks, for a first sync whose question went
+// unanswered, which of this machine's projects sync, and uploads the
+// ones chosen. With no terminal to ask on and no flag, it says how.
+func finishPendingChoice(ctx context.Context, res *loginflow.Result, o loginOptions) {
+	if (o.Sync == "" || o.Sync == syncAsk) && len(o.SyncProjects) == 0 && !loginSyncInteractive() {
+		fmt.Println(loginflow.PendingChoiceNotice("shmem login in a terminal, or shmem login --sync all (or --sync-project <name>)."))
+		return
+	}
+	upload, kept := applyChoice(ctx, res, o)
+	syncAfterLogin(res, upload, kept, firstSyncOutput{verbose: o.Verbose, progress: isTerminal(os.Stdout) && !o.Verbose, print: printLines})
 }
 
 // printLines prints login's result lines, with the marks colored.

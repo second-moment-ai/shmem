@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -377,5 +379,34 @@ func TestLogin_SyncProjectCountsMemoriesOnly(t *testing.T) {
 	})
 	if !strings.Contains(out, "✓ uploaded 2 memories from this machine") || !strings.Contains(out, "· kept on this machine only: old-job (3 memories)") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+// A choice nobody made (no terminal to ask on) is reported, and running
+// login again on the signed-in machine makes it.
+func TestLogin_PendingChoiceMadeLater(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedProjects(t, "dana@laptop", map[string]int{"work": 2, "old-job": 1})
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+	loginHere(t, base, loginOptions{})
+	if n := loginflow.PendingChoiceNotice("shmem login"); !strings.Contains(n, "None of this machine's projects sync") {
+		t.Fatalf("pending notice = %q", n)
+	}
+	var status strings.Builder
+	printAccountLines(&status, account.Load(), time.Now())
+	if !strings.Contains(status.String(), "no one has chosen which should") {
+		t.Errorf("status:\n%s", status.String())
+	}
+
+	out := loginHere(t, base, loginOptions{SyncProjects: []string{"work"}})
+	for _, want := range []string{"Already signed in", "✓ uploaded 2 memories from this machine", "· kept on this machine only: old-job (1 memory)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("second login lacks %q:\n%s", want, out)
+		}
+	}
+	if _, pending := loginflow.PendingChoice(); pending {
+		t.Error("still pending after the choice")
 	}
 }

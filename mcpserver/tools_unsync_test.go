@@ -126,14 +126,6 @@ func TestUnsyncProject_Default(t *testing.T) {
 	}
 }
 
-func TestUnsyncProject_BadName(t *testing.T) {
-	isolateProjectEnv(t)
-	w := newRetractWorld(t)
-	if _, err := unsyncProjectSrv(w.owner, "../x", true); err == nil {
-		t.Error("a bad name was accepted")
-	}
-}
-
 // Memories other accounts wrote into the project (through a grant,
 // while it was shared) aren't the caller's to take off the account.
 func TestUnsyncProject_LeavesOthersMemories(t *testing.T) {
@@ -188,5 +180,51 @@ func TestUnsyncProject_SharedDefaultRefused(t *testing.T) {
 	}
 	if _, err := unsyncProjectSrv(w.owner, "default", false); err == nil || !strings.Contains(err.Error(), "unshare it first") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// Older memories of the caller's own can carry a machine's author stamp
+// as their owner; named in also_mine, they count as the caller's.
+func TestUnsyncProject_AlsoMine(t *testing.T) {
+	isolateProjectEnv(t)
+	w := newRetractWorld(t)
+	memDB, _, release, err := cachedDB(llm.NewMockLLM(), w.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := types.Fact{ID: types.NewFactID(), Content: "written before owners were stamped", Source: types.SourceUser,
+		Timestamp: time.Now(), CallerUser: "dan@laptop", OwnerUser: "dan@laptop", Project: "notes"}
+	if _, err := memDB.InsertFact(legacy); err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	dry, err := unsyncProjectSrv(w.owner, "notes", true)
+	if err != nil || dry.Others != 1 || dry.Deleted != 0 {
+		t.Fatalf("without also_mine = %+v, %v; want it counted as another's", dry, err)
+	}
+	res, err := unsyncProjectSrv(w.owner, "notes", false, "dan@laptop")
+	if err != nil || res.Deleted != 1 || res.Others != 0 {
+		t.Fatalf("with also_mine = %+v, %v; want it deleted as the caller's", res, err)
+	}
+}
+
+// A tag no project directory could be named is still the caller's to
+// unsync; a path is refused.
+func TestUnsyncProject_AnyOwnTag(t *testing.T) {
+	isolateProjectEnv(t)
+	w := newRetractWorld(t)
+	id := addTestFact(t, w.owner, "tagged oddly", "dan")
+	if _, err := AddMembershipSrv(newTestLLM(), w.owner, string(id), "My_Repo", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := unsyncProjectSrv(w.owner, "My_Repo", false)
+	if err != nil || res.Deleted != 1 {
+		t.Fatalf("unsync My_Repo = %+v, %v", res, err)
+	}
+	for _, bad := range []string{"../x", "a/b", ".."} {
+		if _, err := unsyncProjectSrv(w.owner, bad, true); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
 	}
 }

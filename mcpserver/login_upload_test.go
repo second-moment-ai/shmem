@@ -9,6 +9,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -142,5 +143,27 @@ func TestLoginTool_SyncAfterSigningElsewhere(t *testing.T) {
 	mustContain(t, "answer", got, "No question about which projects sync is waiting")
 	if len(spawnedUploads) != 1 {
 		t.Errorf("an upload started for a sign-in that no longer stands: %v", spawnedUploads)
+	}
+}
+
+// A question that went unanswered (the server restarted, or the agent
+// never asked) can still be answered: a bare call asks it again, and an
+// answer after a restart applies.
+func TestLoginTool_PendingChoiceSurvivesRestart(t *testing.T) {
+	signInWithMemory(t)
+	loginState.mu.Lock()
+	loginState.offered = nil // a restart forgets the open question
+	loginState.mu.Unlock()
+
+	got := loginState.call(context.Background(), loginInput{})
+	mustContain(t, "bare call", got, "Already signed in as dana@example.com", "Ask the user which of these projects should sync")
+
+	loginState.mu.Lock()
+	loginState.offered = nil
+	loginState.mu.Unlock()
+	got = loginState.call(context.Background(), loginInput{SyncProjects: []string{"work"}})
+	mustContain(t, "answer after a restart", got, "✓ uploading 2 memories", "kept on this machine only: old-job (3 memories)")
+	if _, pending := loginflow.PendingChoice(); pending {
+		t.Error("the choice is still pending after it was made")
 	}
 }
