@@ -481,3 +481,40 @@ func TestScanDistilledItemTakesTheDistilledTitle(t *testing.T) {
 		t.Fatalf("after merge: %+v, want one 3-fact item titled %q", pending, merged.distilledTitle)
 	}
 }
+
+// A fact shared before it was placed in its own project reads as the
+// share's target (its oldest membership). The scan judges it under the
+// project it lives in, so its moment is aimed by that project's rules;
+// one with no project of its own takes the global rules.
+func TestScanJudgesASharedFactByItsHomeProject(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "pub", 2)
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memDB.Store.AddMembership(ids[0], "home", "dan", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Close()
+	writeRules(t, root, "rules:\n  - title: notes\n    criteria: c\n    target: g/notes\nprojects:\n  - project: home\n    rules:\n      - title: gotchas\n        criteria: c\n        target: pub\n")
+
+	nom := `[{"title":"homed","summary":"s","rule":"gotchas","fact_indices":[0],"distill":false},` +
+		`{"title":"homeless","summary":"s","rule":"notes","fact_indices":[1],"distill":false}]`
+	if _, err := Scan(root, dbPath, scanLLM{nomination: nom}, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	items, _ := ib.List(StatusStaged)
+	ib.Close()
+	got := map[string]Item{}
+	for _, it := range items {
+		got[it.Title] = it
+	}
+	if it := got["homed"]; it.Project != "home" || it.Target != "pub" {
+		t.Errorf("homed: project %q target %q; want home, aimed at pub", it.Project, it.Target)
+	}
+	if it := got["homeless"]; it.Project != "" || it.Target != "g/notes" {
+		t.Errorf("homeless: project %q target %q; want no project, aimed by the global rule", it.Project, it.Target)
+	}
+}
