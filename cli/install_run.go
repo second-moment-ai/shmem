@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,7 +25,11 @@ type installOpts struct {
 	host     string // "" = every detected agent
 	provider string // "" or "auto" = detect
 	noImport bool
-	noPrompt bool // --yes: print the sign-in suggestion rather than ask
+	noPrompt bool // --yes: print the suggestions rather than ask
+
+	// allowMemory is --allow-memory-tools: "yes" allows Claude Code's
+	// memory tools, "no" removes the rules shmem wrote, "" asks once.
+	allowMemory string
 }
 
 // installHost is one agent `shmem install` knows how to wire.
@@ -185,6 +188,7 @@ func runInstall(opts installOpts) error {
 	// 2. Agents.
 	shmemCmd, shmemMCP := resolveBinaryPaths()
 	wired := 0
+	wiredNames := map[string]bool{}
 	failed := map[string]bool{}
 	for _, h := range hosts {
 		present := h.present()
@@ -205,6 +209,10 @@ func runInstall(opts installOpts) error {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}
 		wired++
+		wiredNames[h.name] = true
+	}
+	if wiredNames["claude-code"] || opts.allowMemory == "no" {
+		installMemoryToolsAllow(opts)
 	}
 	// Later runs connect agents installed after this one, and retry any
 	// that failed here.
@@ -301,20 +309,20 @@ func offerClaudeAppSignIn(noPrompt bool) {
 // confirmSignInOnTerminal asks on the terminal, defaulting to yes.
 // Without a terminal, or on Ctrl-C, the answer is no.
 func confirmSignInOnTerminal(ctx context.Context) bool {
-	if !isInteractive() {
+	if !installCanAsk() {
 		return false
 	}
 	fmt.Print("You use shmem in the Claude app. Sign this machine in to the same account? [Y/n]: ")
-	answer := make(chan string, 1)
-	go func() {
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		answer <- line
-	}()
+	// Through inputLines, install's one stdin reader: a second reader
+	// would race the one an earlier question started for this line.
 	select {
 	case <-ctx.Done():
 		fmt.Println()
 		return false
-	case line := <-answer:
+	case line, ok := <-inputLines():
+		if !ok {
+			return false // input ended
+		}
 		a := strings.ToLower(strings.TrimSpace(line))
 		return a == "" || strings.HasPrefix(a, "y")
 	}
