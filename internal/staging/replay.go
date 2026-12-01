@@ -184,9 +184,62 @@ func ScanReplaySegment(pub sharing.Publisher, l llm.LLM, seg int) (ScanResult, e
 	return scanWith(pub, l, time.Time{}, "", seg)
 }
 
+// A replay window holds about one working session. The evaluator names
+// at most a few moments per window, so a window spanning several
+// sessions loses moments it would have named had they been read apart:
+// on a sample of moments that 400-fact windows skipped, session-sized
+// windows recovered 21 of 30 against 10 of 30. A window ends at the
+// first gap of replaySessionGap between the user's facts once it holds
+// replaySessionMin of them (so sparse history, a note here and there,
+// is not one evaluation per fact), and at replaySessionCap. Scans of new
+// facts are left alone; they arrive a session at a time.
+const (
+	replaySessionGap = 30 * time.Minute
+	replaySessionMin = 20
+	replaySessionCap = 60
+)
+
+// sessionFit returns how many of facts, in time order, the window
+// takes. A window cut at the cap ends just before the latest typed
+// request past replaySessionMin, so a request stays with the work it
+// began (startAtAsk only finds it within the window). A cut never falls
+// between facts sharing an instant: the cursor is exclusive and would
+// step over the rest of them.
+func sessionFit(facts []types.Fact) int {
+	n := len(facts)
+	if n <= replaySessionMin {
+		return n
+	}
+	for i := replaySessionMin; i < n && i <= replaySessionCap; i++ {
+		if facts[i].Timestamp.Sub(facts[i-1].Timestamp) >= replaySessionGap {
+			return i
+		}
+	}
+	if n <= replaySessionCap {
+		return n
+	}
+	k := replaySessionCap
+	for p := replaySessionCap; p > replaySessionMin; p-- {
+		if isPrompt(facts[p]) {
+			k = p
+			break
+		}
+	}
+	for c := k; c > 0; c-- {
+		if !sameInstant(facts[c-1].Timestamp, facts[c].Timestamp) {
+			return c
+		}
+	}
+	for k < n && sameInstant(facts[k-1].Timestamp, facts[k].Timestamp) {
+		k++ // every fact so far shares one instant: take the whole run
+	}
+	return k
+}
+
 // segmentWindow gathers segment s's next window: up to limit facts after
-// its cursor and no later than its end, kept to the user's own activity
-// and to what one evaluator prompt holds. through is where the cursor
+// its cursor and no later than its end, kept to the user's own activity,
+// to one working session (sessionFit), and to what one evaluator prompt
+// holds. through is where the cursor
 // moves once the window is evaluated, and read how many facts that moves
 // past; done says the segment is exhausted.
 func segmentWindow(s ReplaySegment, dbPath string, limit int, project, selfUser string) (facts []types.Fact, through time.Time, read int, done bool, err error) {
@@ -215,7 +268,7 @@ func segmentWindow(s ReplaySegment, dbPath string, limit int, project, selfUser 
 			own = append(own, i)
 		}
 	}
-	if k := evaluatorFit(facts); k < len(facts) {
+	if k := min(evaluatorFit(facts), sessionFit(facts)); k < len(facts) {
 		// The rest lead the next window. The cursor is exclusive, so the
 		// cut falls between two instants: facts sharing the instant of
 		// the last one kept would otherwise be stepped over. (A window

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // runReplay works every segment of root's replay to its end, one window
@@ -189,5 +190,70 @@ func TestNewReplaySurvivesAWindowOfTheOldOne(t *testing.T) {
 	}
 	if cur := Replay(root); cur == nil || !sameReplay(*cur, fresh) || cur.Segments[0].Done {
 		t.Fatalf("replay %+v; want the new one, untouched", cur)
+	}
+}
+
+// A replay window ends at the first session gap once it holds
+// replaySessionMin facts, and at replaySessionCap, just before a request
+// when one falls past the minimum; never between facts of one instant.
+func TestSessionFit(t *testing.T) {
+	base := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	work := func(n int, step time.Duration, prompts ...int) []types.Fact {
+		out := make([]types.Fact, n)
+		for i := range out {
+			out[i] = types.Fact{Source: types.SourceTool, Metadata: map[string]string{"capture": "tool"}, Timestamp: base.Add(time.Duration(i) * step)}
+		}
+		for _, p := range prompts {
+			out[p].Source, out[p].Metadata = types.SourceUser, nil
+		}
+		return out
+	}
+	shortThenLong := append(work(5, time.Minute), work(70, time.Second)...)
+	for i := 5; i < len(shortThenLong); i++ {
+		shortThenLong[i].Timestamp = shortThenLong[i].Timestamp.Add(2 * time.Hour)
+	}
+	straddle := work(75, time.Minute)
+	for i := 55; i < len(straddle); i++ {
+		straddle[i].Timestamp = straddle[54].Timestamp.Add(time.Minute)
+	}
+	for _, c := range []struct {
+		name  string
+		facts []types.Fact
+		want  int
+	}{
+		{"few facts, however sparse", work(10, 2*time.Hour), 10},
+		{"sparse notes fill the minimum", work(30, 2*time.Hour), replaySessionMin},
+		{"one session under the cap", work(40, time.Minute), 40},
+		{"a short session joins the next", shortThenLong, replaySessionCap},
+		{"the cap falls before the latest request", work(80, time.Second, 10, 45), 45},
+		{"a request before the minimum is not a cut", work(80, time.Second, 10), replaySessionCap},
+		{"a cut backs off a tied run", straddle, 55},
+		{"one instant is taken whole", work(70, 0), 70},
+	} {
+		if got := sessionFit(c.facts); got != c.want {
+			t.Errorf("%s: sessionFit = %d; want %d", c.name, got, c.want)
+		}
+	}
+	gapped := work(40, time.Minute)
+	for i := 25; i < 40; i++ {
+		gapped[i].Timestamp = gapped[i].Timestamp.Add(time.Hour)
+	}
+	if got := sessionFit(gapped); got != 25 {
+		t.Errorf("gap at 25: sessionFit = %d; want 25", got)
+	}
+}
+
+// More facts than the cap at one instant replay in one window, not
+// cut with the rest stepped over.
+func TestReplayWindowKeepsAnInstantWhole(t *testing.T) {
+	_, dbPath := scanEnv(t)
+	at := time.Now().Add(-72 * time.Hour)
+	for i := 0; i < replaySessionCap+10; i++ {
+		insertAt(t, dbPath, "batch", at)
+	}
+	s := ReplaySegment{Until: time.Now(), Cursor: time.Unix(0, 0)}
+	facts, _, read, _, err := segmentWindow(s, dbPath, scanWindow, "", "dan")
+	if err != nil || len(facts) != replaySessionCap+10 || read != replaySessionCap+10 {
+		t.Fatalf("window of %d facts (read %d), %v; want all %d", len(facts), read, err, replaySessionCap+10)
 	}
 }

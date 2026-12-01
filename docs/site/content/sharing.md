@@ -308,7 +308,7 @@ Scans only read what arrives, so memory written before you turned
 sharing on, or before you changed your rules, is never evaluated on its
 own. `shmem share scan --since 2026-03-01` (or `--since all`) replays it:
 the server cuts that history into stretches and works through several
-at once in the background, under your current rules, leaving the scans
+at once in the background, one working session per evaluation, under your current rules, leaving the scans
 of new memory to carry on as usual. Anything already shared, nominated
 or discarded is skipped as it would be for new facts. `shmem share`
 shows how far the replay has got.
