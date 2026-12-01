@@ -91,7 +91,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Always safe to call: nominations share nothing, never-rules are respected, and auto-shares happen only where the user configured them. " +
 				"Use at natural session ends, after completing meaningful work, or when the user asks what's worth sharing. " +
 				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).\n\n" +
-				"Args:\n    since: replay older memory instead — a date (YYYY-MM-DD or RFC3339) to start from, or \"all\" for all of it. " +
+				"Args:\n    since: replay older memory instead — an RFC3339 time (or a YYYY-MM-DD date, read as UTC) to start from, or \"all\" for all of it. " +
 				"Use when the user turns sharing on or changes their rules and asks for their history to be shared under them. " +
 				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress.",
 		},
@@ -864,6 +864,11 @@ func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string
 	if sweepsOff() {
 		return nil, nil, fmt.Errorf("this server runs no background share scans (SHMEM_SCAN=off), so it can't replay history")
 	}
+	if scopeFromRequest(request).Root == "" {
+		// The sweeper takes only accounts with a root of their own (see
+		// markDirty), so nothing would work through the replay.
+		return nil, nil, fmt.Errorf("this account has no sharing workspace of its own on the server, so its history can't be replayed in the background")
+	}
 	var from time.Time
 	if since != "all" {
 		t, err := parseReplaySince(since)
@@ -879,20 +884,23 @@ func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string
 	noteWrite(scopeFromRequest(request))
 	start := "the earliest memory"
 	if !from.IsZero() {
-		start = from.Format("2006-01-02")
+		start = from.UTC().Format(time.RFC3339)
 	}
 	msg := fmt.Sprintf("Replaying memory from %s up to %s under the current share rules, in the background, a window at a time. "+
 		"Nominations and auto-shares land as each window finishes; share_status shows how far it has got.",
-		start, r.Until.Local().Format("2006-01-02 15:04"))
+		start, r.Until.UTC().Format(time.RFC3339))
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}, StructuredContent: r}, nil, nil
 }
 
-// parseReplaySince reads scan_shares' since: a date or an RFC3339 time.
+// parseReplaySince reads scan_shares' since: an RFC3339 time, or a bare
+// date, read as midnight UTC. The CLI sends the user's own midnight as
+// RFC3339; the server's zone is no guide to the caller's.
 func parseReplaySince(s string) (time.Time, error) {
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02"} {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			return t, nil
-		}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("since %q: want a date (YYYY-MM-DD), an RFC3339 time, or \"all\"", s)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -54,8 +55,8 @@ var ErrReplayFuture = errors.New("a replay starts in the past: nothing has been 
 
 // StartReplay asks the scans to work through memory written from since
 // until now. A zero since starts at the earliest memory. It replaces a
-// replay already running, and sets the backlog flag so the next scan is
-// due at once.
+// replay already running; a scan in flight with a window of the old one
+// leaves the new one in place (see advanceReplay).
 func StartReplay(root string, since time.Time) (ReplayState, error) {
 	now := time.Now().UTC()
 	if !since.IsZero() && !since.Before(now) {
@@ -67,16 +68,43 @@ func StartReplay(root string, since time.Time) (ReplayState, error) {
 		// before the earliest instant any fact could carry.
 		r.Cursor = time.Unix(0, 0).UTC()
 	}
-	if err := saveReplay(root, r); err != nil {
-		return ReplayState{}, err
+	replayMu.Lock()
+	defer replayMu.Unlock()
+	return r, saveReplay(root, r)
+}
+
+// replayMu orders the replay file's read-modify-writes in this process:
+// a scan advancing its replay against a new one being started.
+var replayMu sync.Mutex
+
+// sameReplay reports whether a and b are the same request.
+func sameReplay(a, b ReplayState) bool { return a.Until.Equal(b.Until) && a.From.Equal(b.From) }
+
+// advanceReplay saves r's progress unless another replay has replaced it.
+func advanceReplay(root string, r ReplayState) {
+	replayMu.Lock()
+	defer replayMu.Unlock()
+	if cur := Replay(root); cur != nil && sameReplay(*cur, r) {
+		saveReplay(root, r)
 	}
-	st := loadScanState(root)
-	st.Backlog = true
-	return r, saveScanState(root, st)
+}
+
+// endReplay removes r once it has reached its end, unless another replay
+// has replaced it.
+func endReplay(root string, r ReplayState) {
+	replayMu.Lock()
+	defer replayMu.Unlock()
+	if cur := Replay(root); cur != nil && sameReplay(*cur, r) {
+		os.Remove(replayPath(root))
+	}
 }
 
 // StopReplay ends a replay; nominations it made stay.
-func StopReplay(root string) { os.Remove(replayPath(root)) }
+func StopReplay(root string) {
+	replayMu.Lock()
+	defer replayMu.Unlock()
+	os.Remove(replayPath(root))
+}
 
 // replayWindow gathers the replay's next window: up to limit facts
 // after the cursor and no later than Until, kept to the user's own
@@ -106,9 +134,27 @@ func replayWindow(r ReplayState, dbPath string, limit int, project, selfUser str
 	through = raw[n-1].Timestamp
 	facts = ownActivity(raw, selfUser)
 	if k := evaluatorFit(facts); k < len(facts) {
-		// The rest lead the next window.
+		// The rest lead the next window. The cursor is exclusive, so the
+		// cut falls between two instants: facts sharing the instant of
+		// the last one kept would otherwise be stepped over.
+		// (A window whose every fact shares one instant is cut where it
+		// fits; nothing else could make progress.)
+		for c := k; c > 0; c-- {
+			if !sameInstant(facts[c-1].Timestamp, facts[c].Timestamp) {
+				k = c
+				break
+			}
+		}
 		facts = facts[:k]
 		through = facts[k-1].Timestamp
 	}
 	return facts, through, false, nil
+}
+
+// sameInstant reports whether the store's cursor comparison could tell a
+// and b apart: it compares julianday() values, whose resolution is
+// coarser than a millisecond.
+func sameInstant(a, b time.Time) bool {
+	d := a.Sub(b)
+	return d < time.Millisecond && d > -time.Millisecond
 }

@@ -189,7 +189,7 @@ func (s *sweeper) sweep(a *sweepAccount, ws sharingWorkspace, started time.Time)
 		log.Printf("shmem: background share scan for %s: %d evaluated, %d nominated, %d auto-shared",
 			a.scope.User, res.Evaluated, len(res.Nominations), len(res.AutoShared))
 	}
-	if staging.Backlog(ws.Root()) {
+	if staging.Backlog(ws.Root()) || staging.Replay(ws.Root()) != nil {
 		// More is waiting, whichever scan left it (this one, or a
 		// manual one that held the lock): the next tick scans it.
 		return

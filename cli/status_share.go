@@ -270,13 +270,35 @@ rules; anything already shared, nominated or discarded is skipped.
   shmem share scan --since all          # replay all of it`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if since != "" {
-				out, err := shareCallTool(cmd.Context(), "scan_shares", map[string]any{"since": since})
+				// Parsed here, so a date is the user's midnight, not the
+				// server's.
+				arg := "all"
+				if since != "all" {
+					t, err := parseTimeArg(since)
+					if err != nil {
+						return err
+					}
+					arg = t.UTC().Format(time.RFC3339)
+				}
+				var r staging.ReplayState
+				out, err := shareTool(cmd.Context(), "scan_shares", map[string]any{"since": arg}, &r)
 				if err != nil {
 					return shareErr(err)
 				}
-				if !quiet {
-					fmt.Println(out)
+				if quiet {
+					return nil
 				}
+				if r.Until.IsZero() {
+					fmt.Println(out) // an older server's own word
+					return nil
+				}
+				start := "your earliest memory"
+				if !r.From.IsZero() {
+					start = r.From.Local().Format("Jan 2, 2006 15:04")
+				}
+				fmt.Printf("Replaying memory from %s up to %s under your current share rules.\n"+
+					"The server works through it in the background; \"shmem share\" shows how far it has got.\n",
+					start, r.Until.Local().Format("Jan 2 15:04"))
 				return nil
 			}
 			out, err := shareCallTool(cmd.Context(), "scan_shares", nil)
@@ -299,7 +321,7 @@ rules; anything already shared, nominated or discarded is skipped.
 		},
 	}
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "No output")
-	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this date (YYYY-MM-DD or RFC3339), or "all"`)
+	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this time (YYYY-MM-DD, RFC3339, or relative like 30d), or "all"`)
 	return cmd
 }
 

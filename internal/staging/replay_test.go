@@ -2,6 +2,7 @@ package staging
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,7 +37,7 @@ func TestReplayWalksHistoryThenEnds(t *testing.T) {
 	if err != nil || res.Evaluated != 0 {
 		t.Fatalf("after the history: evaluated %d, %v; want nothing", res.Evaluated, err)
 	}
-	if Replay(root) != nil || Backlog(root) {
+	if Replay(root) != nil || ScanDue(root, dbPath, "dan", false) {
 		t.Error("the replay should end once it reaches the moment it was asked for")
 	}
 }
@@ -61,7 +62,7 @@ func TestReplayYieldsToNewFacts(t *testing.T) {
 	if r := Replay(root); r == nil || r.Windows != 0 {
 		t.Fatalf("replay %+v; want it waiting where it started", r)
 	}
-	if !Backlog(root) {
+	if !ScanDue(root, dbPath, "dan", false) {
 		t.Error("the replay should keep the next scan due")
 	}
 	res, err = Scan(root, dbPath, l, time.Time{}, "", "dan", "test")
@@ -94,5 +95,53 @@ func TestStartReplayRefusesTheFuture(t *testing.T) {
 	}
 	if Replay(root) != nil {
 		t.Error("a refused replay should leave nothing behind")
+	}
+}
+
+// A window cut to fit the prompt is cut between two instants, so facts
+// sharing the last kept fact's instant are not stepped over.
+func TestReplayCutKeepsTiedFactsTogether(t *testing.T) {
+	_, dbPath := scanEnv(t)
+	at := time.Now().Add(-48 * time.Hour)
+	body := strings.Repeat("x", maxRawChars-100) // each fact near what the evaluator reads of one
+	fit := evaluatorBudget / maxRawChars
+	for i := 0; i < fit-2; i++ {
+		insertAt(t, dbPath, body, at.Add(-time.Duration(fit-i)*time.Minute))
+	}
+	for i := 0; i < 6; i++ { // a batch written at one instant, straddling the budget
+		insertAt(t, dbPath, body, at)
+	}
+	r := ReplayState{Until: time.Now(), Cursor: time.Unix(0, 0)}
+	facts, through, done, err := replayWindow(r, dbPath, scanWindow, "", "dan")
+	if err != nil || done {
+		t.Fatal(err, done)
+	}
+	if len(facts) != fit-2 || !through.Before(at) {
+		t.Fatalf("window of %d facts through %v; want it cut before the tied pair", len(facts), through)
+	}
+	r.Cursor = through
+	if facts, _, _, _ = replayWindow(r, dbPath, scanWindow, "", "dan"); len(facts) == 0 {
+		t.Fatal("the tied facts should lead the next window")
+	}
+}
+
+// A replay started while a scan works on a window of an older one
+// survives that scan's save.
+func TestNewReplaySurvivesAScanOfTheOldOne(t *testing.T) {
+	root, _ := scanEnv(t)
+	old, err := StartReplay(root, time.Now().Add(-90*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	fresh, err := StartReplay(root, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Windows, old.Cursor = 1, time.Now().Add(-80*24*time.Hour)
+	advanceReplay(root, old)
+	endReplay(root, old)
+	if cur := Replay(root); cur == nil || !sameReplay(*cur, fresh) || cur.Windows != 0 {
+		t.Fatalf("replay %+v; want the new one, untouched", cur)
 	}
 }

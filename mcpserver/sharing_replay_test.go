@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,14 +24,14 @@ func TestScanSharesSinceStartsAReplay(t *testing.T) {
 	}
 
 	out := call(t, alice, "scan_shares", map[string]any{"since": "2026-03-01"})
-	if !strings.Contains(out, "Replaying memory from 2026-03-01") {
+	if !strings.Contains(out, "Replaying memory from 2026-03-01T00:00:00Z") {
 		t.Fatalf("scan_shares since = %q; want the replay announced", out)
 	}
 	r := staging.Replay(aliceRoot)
-	if r == nil || r.From.Local().Format("2006-01-02") != "2026-03-01" {
+	if r == nil || r.From.UTC().Format("2006-01-02") != "2026-03-01" {
 		t.Fatalf("replay %+v; want one from 2026-03-01", r)
 	}
-	if !staging.Backlog(aliceRoot) {
+	if !staging.ScanDue(aliceRoot, filepath.Join(aliceRoot, "db"), "alice", false) {
 		t.Error("the replay should make the account's next sweep due")
 	}
 	if st := call(t, alice, "share_status", nil); !strings.Contains(st, `"replay"`) {

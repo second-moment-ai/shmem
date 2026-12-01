@@ -194,34 +194,34 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		return res, err
 	}
 	// Nothing newly arrived: an active replay takes this scan for its
-	// next window of history.
+	// next window of history. An active replay is always due (see
+	// ScanDue), so it needs no backlog flag of its own.
 	var replay *ReplayState
 	var replayThrough time.Time
-	if byArrival {
-		if r := Replay(root); r != nil && (len(facts) > 0 || next.Backlog) {
-			next.Backlog = true // its turn comes at the next scan, past the cooldown
-		} else if r != nil {
+	if byArrival && len(facts) == 0 && !next.Backlog {
+		if r := Replay(root); r != nil {
 			var done bool
 			facts, replayThrough, done, err = replayWindow(*r, dbPath, scanWindow, project, actorUser)
 			if err != nil {
 				return res, err
 			}
 			if done {
-				StopReplay(root)
+				endReplay(root, *r)
 			} else {
 				replay = r
-				next.Backlog = true // due again at once, past the cooldown
 			}
 		}
 	}
-	res.More = next.Backlog
+	res.More = next.Backlog || Replay(root) != nil
 	advance := func() {
 		if replay != nil {
 			replay.Cursor = replayThrough
 			replay.Windows++
 			replay.Facts += len(facts)
-			saveReplay(root, *replay)
 			res.Replay = replay
+			// A replay asked for while this scan ran replaced the one it
+			// took a window of: keep the new one.
+			advanceReplay(root, *replay)
 		}
 		if byArrival {
 			saveScanState(root, next)
