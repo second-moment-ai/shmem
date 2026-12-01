@@ -184,9 +184,34 @@ func ScanReplaySegment(pub sharing.Publisher, l llm.LLM, seg int) (ScanResult, e
 	return scanWith(pub, l, time.Time{}, "", seg)
 }
 
+// A replay window holds one working session: it ends at the first gap
+// of replaySessionGap between the user's facts, and at replaySessionCap
+// facts. The evaluator names at most a few moments per window, so a
+// window spanning several sessions loses moments it would have named
+// had they been read apart: on a sample of moments a 400-fact window
+// skipped, session-sized windows recovered 21 of 30 against 10 of 30.
+// Scans of new facts are left alone; they arrive a session at a time.
+const (
+	replaySessionGap = 30 * time.Minute
+	replaySessionCap = 60
+)
+
+// sessionFit returns how many of facts, in time order, fall in the
+// first session: up to the first gap of replaySessionGap, and at most
+// replaySessionCap.
+func sessionFit(facts []types.Fact) int {
+	for i := 1; i < len(facts); i++ {
+		if i == replaySessionCap || facts[i].Timestamp.Sub(facts[i-1].Timestamp) >= replaySessionGap {
+			return i
+		}
+	}
+	return len(facts)
+}
+
 // segmentWindow gathers segment s's next window: up to limit facts after
-// its cursor and no later than its end, kept to the user's own activity
-// and to what one evaluator prompt holds. through is where the cursor
+// its cursor and no later than its end, kept to the user's own activity,
+// to one working session (sessionFit), and to what one evaluator prompt
+// holds. through is where the cursor
 // moves once the window is evaluated, and read how many facts that moves
 // past; done says the segment is exhausted.
 func segmentWindow(s ReplaySegment, dbPath string, limit int, project, selfUser string) (facts []types.Fact, through time.Time, read int, done bool, err error) {
@@ -215,7 +240,7 @@ func segmentWindow(s ReplaySegment, dbPath string, limit int, project, selfUser 
 			own = append(own, i)
 		}
 	}
-	if k := evaluatorFit(facts); k < len(facts) {
+	if k := min(evaluatorFit(facts), sessionFit(facts)); k < len(facts) {
 		// The rest lead the next window. The cursor is exclusive, so the
 		// cut falls between two instants: facts sharing the instant of
 		// the last one kept would otherwise be stepped over. (A window

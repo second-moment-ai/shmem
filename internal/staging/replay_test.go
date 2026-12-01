@@ -191,3 +191,33 @@ func TestNewReplaySurvivesAWindowOfTheOldOne(t *testing.T) {
 		t.Fatalf("replay %+v; want the new one, untouched", cur)
 	}
 }
+
+// A replay window ends at the first gap between working sessions, and
+// a long session is cut at replaySessionCap facts.
+func TestReplayWindowIsOneSession(t *testing.T) {
+	_, dbPath := scanEnv(t)
+	start := time.Now().Add(-72 * time.Hour)
+	for i := 0; i < 5; i++ {
+		insertAt(t, dbPath, "first session", start.Add(time.Duration(i)*time.Minute))
+	}
+	later := start.Add(4*time.Minute + replaySessionGap)
+	for i := 0; i < replaySessionCap+10; i++ {
+		insertAt(t, dbPath, "second session", later.Add(time.Duration(i)*time.Second))
+	}
+	s := ReplaySegment{Until: time.Now(), Cursor: time.Unix(0, 0)}
+	facts, through, read, _, err := segmentWindow(s, dbPath, scanWindow, "", "dan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 5 || read != 5 || !through.Before(later) {
+		t.Fatalf("window of %d facts (read %d) through %v; want the first session's 5", len(facts), read, through)
+	}
+	s.Cursor = through
+	if facts, through, _, _, _ = segmentWindow(s, dbPath, scanWindow, "", "dan"); len(facts) != replaySessionCap {
+		t.Fatalf("second window %d facts; want the session cut at %d", len(facts), replaySessionCap)
+	}
+	s.Cursor = through
+	if facts, _, _, _, _ = segmentWindow(s, dbPath, scanWindow, "", "dan"); len(facts) != 10 {
+		t.Fatalf("third window %d facts; want the session's last 10", len(facts))
+	}
+}
