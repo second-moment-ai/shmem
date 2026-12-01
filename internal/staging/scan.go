@@ -224,6 +224,9 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			facts = facts[:evaluatorFit(facts)]
 		}
 	}
+	if err == nil {
+		err = homeProjects(dbPath, facts, cfg)
+	}
 	if err != nil {
 		return res, err
 	}

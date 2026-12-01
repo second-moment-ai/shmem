@@ -481,3 +481,56 @@ func TestScanDistilledItemTakesTheDistilledTitle(t *testing.T) {
 		t.Fatalf("after merge: %+v, want one 3-fact item titled %q", pending, merged.distilledTitle)
 	}
 }
+
+// A fact shared before it was placed in its own project reads as the
+// share's target (its oldest membership). The scan judges it under the
+// project it lives in, so its moment is aimed by that project's rules.
+// One with no project of its own keeps the target's, and is held for
+// review as before; one in a project that is a target and a source
+// keeps that project's rules.
+func TestScanJudgesASharedFactByItsHomeProject(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "pub", 2)
+	native := seedScanFacts(t, dbPath, "mid", 1)
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []struct {
+		id      types.FactID
+		project string
+	}{{ids[0], "home"}, {native[0], "home"}} {
+		// An hour on, so the first membership stays the oldest.
+		if _, err := memDB.Store.AddMembership(m.id, m.project, "dan", time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	writeRules(t, root, "rules:\n  - title: notes\n    criteria: c\n"+
+		"projects:\n  - project: home\n    rules:\n      - title: gotchas\n        criteria: c\n        target: pub\n"+
+		"      - title: relay\n        criteria: c\n        target: mid\n"+
+		"  - project: mid\n    rules:\n      - title: onward\n        criteria: c\n        target: far\n")
+
+	nom := `[{"title":"homed","summary":"s","rule":"gotchas","fact_indices":[0],"distill":false},` +
+		`{"title":"homeless","summary":"s","rule":"gotchas","fact_indices":[1],"distill":false},` +
+		`{"title":"source","summary":"s","rule":"onward","fact_indices":[2],"distill":false}]`
+	if _, err := Scan(root, dbPath, scanLLM{nomination: nom}, time.Now().Add(-2*time.Hour), "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := Open(root)
+	items, _ := ib.List(StatusStaged)
+	ib.Close()
+	got := map[string]Item{}
+	for _, it := range items {
+		got[it.Title] = it
+	}
+	if it := got["homed"]; it.Project != "home" || it.Target != "pub" {
+		t.Errorf("homed: project %q target %q; want home, aimed at pub", it.Project, it.Target)
+	}
+	if it := got["homeless"]; it.Project != "pub" || it.Target != "" {
+		t.Errorf("homeless: project %q target %q; want it left in pub, unaimed", it.Project, it.Target)
+	}
+	if it := got["source"]; it.Project != "mid" || it.Target != "far" {
+		t.Errorf("source: project %q target %q; want mid's own rule, aimed at far", it.Project, it.Target)
+	}
+}
