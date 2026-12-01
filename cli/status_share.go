@@ -621,9 +621,10 @@ func truncateMiddle(s string, max int) string {
 
 // replayLine says how far a history replay has got.
 func replayLine(r staging.ReplayState) string {
-	if r.Windows == 0 {
+	facts, total, _ := r.Progress()
+	if total == 0 {
 		return "Replaying history under your current rules: starting."
 	}
-	return fmt.Sprintf("Replaying history under your current rules: through %s (%d facts so far, up to %s).",
-		r.Cursor.Local().Format("Jan 2, 2006"), r.Facts, r.Until.Local().Format("Jan 2"))
+	return fmt.Sprintf("Replaying history under your current rules: %d of %d facts read (%d%%), up to %s.",
+		facts, total, 100*facts/total, r.Until.Local().Format("Jan 2 15:04"))
 }

@@ -858,15 +858,15 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 // root (see sweeper). A local write needs nothing: in hosted mode it
 // reaches the remote, which scans it there.
 // startReplay is scan_shares with since: it records the replay and
-// leaves the windows to the account's background sweeps, since a
-// history takes far longer than one tool call.
+// starts its workers (see replayRunner), since a history takes far
+// longer than one tool call.
 func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string) (*mcp.CallToolResult, any, error) {
 	if sweepsOff() {
 		return nil, nil, fmt.Errorf("this server runs no background share scans (SHMEM_SCAN=off), so it can't replay history")
 	}
 	if scopeFromRequest(request).Root == "" {
-		// The sweeper takes only accounts with a root of their own (see
-		// markDirty), so nothing would work through the replay.
+		// Replays run only for accounts with a root of their own (see
+		// replayRunner.ensure), like the sweeps.
 		return nil, nil, fmt.Errorf("this account has no sharing workspace of its own on the server, so its history can't be replayed in the background")
 	}
 	var from time.Time
@@ -877,11 +877,11 @@ func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string
 		}
 		from = t
 	}
-	r, err := staging.StartReplay(ws.Root(), from)
+	r, err := staging.StartReplay(ws.Root(), ws.DBPath(), from, replayWorkers()*replaySegmentsPerWorker)
 	if err != nil {
 		return nil, nil, err
 	}
-	noteWrite(scopeFromRequest(request))
+	replays.ensure(scopeFromRequest(request))
 	start := "the earliest memory"
 	if !from.IsZero() {
 		start = from.UTC().Format(time.RFC3339)

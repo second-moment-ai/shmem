@@ -101,6 +101,9 @@ func (s *sweeper) markDirty(scope RequestScope) {
 	a.last = now
 	s.mu.Unlock()
 	s.start.Do(func() { go s.loop() })
+	// A replay a restart interrupted resumes with the account's next
+	// write.
+	replays.ensure(RequestScope{Root: root, User: scope.User})
 }
 
 func (s *sweeper) loop() {
@@ -189,7 +192,7 @@ func (s *sweeper) sweep(a *sweepAccount, ws sharingWorkspace, started time.Time)
 		log.Printf("shmem: background share scan for %s: %d evaluated, %d nominated, %d auto-shared",
 			a.scope.User, res.Evaluated, len(res.Nominations), len(res.AutoShared))
 	}
-	if staging.Backlog(ws.Root()) || staging.Replay(ws.Root()) != nil {
+	if staging.Backlog(ws.Root()) {
 		// More is waiting, whichever scan left it (this one, or a
 		// manual one that held the lock): the next tick scans it.
 		return

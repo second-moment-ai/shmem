@@ -5,69 +5,79 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
-// A replay evaluates the history from its start, by fact time, and ends
-// when it reaches the moment it was asked for.
-func TestReplayWalksHistoryThenEnds(t *testing.T) {
+// runReplay works every segment of root's replay to its end, one window
+// at a time, and returns how many facts the windows evaluated.
+func runReplay(t *testing.T, root, dbPath string, l scanLLM) int {
+	t.Helper()
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan", ActorAgent: "test"}
+	evaluated := 0
+	for guard := 0; Replay(root) != nil; guard++ {
+		if guard > 100 {
+			t.Fatal("the replay never finished")
+		}
+		for _, seg := range Replay(root).Pending() {
+			res, err := ScanReplaySegment(pub, l, seg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			evaluated += res.Evaluated
+		}
+	}
+	return evaluated
+}
+
+// A replay evaluates the history from its start, by fact time, across
+// its segments, and ends when every segment reaches its end. It never
+// moves the arrival cursor or the last-scan time: those belong to the
+// scans of new facts.
+func TestReplayWalksHistoryAndLeavesTheArrivalCursor(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
-	l := scanLLM{nomination: `[]`}
 	day := 24 * time.Hour
 	insertAt(t, dbPath, "before the replay's start", time.Now().Add(-90*day))
-	insertAt(t, dbPath, "early history", time.Now().Add(-60*day))
-	insertAt(t, dbPath, "later history", time.Now().Add(-30*day))
+	for i := 0; i < 6; i++ {
+		insertAt(t, dbPath, "history", time.Now().Add(-time.Duration(60-5*i)*day))
+	}
 	skipArrived(root, dbPath) // the arrival cursor has already passed them
+	before := loadScanState(root)
 
-	if _, err := StartReplay(root, time.Now().Add(-75*day)); err != nil {
+	r, err := StartReplay(root, dbPath, time.Now().Add(-75*day), 3)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !ScanDue(root, dbPath, "dan", false) {
-		t.Error("a replay should make the next scan due at once")
+	if len(r.Segments) != 3 {
+		t.Fatalf("%d segments; want 3", len(r.Segments))
 	}
-	res, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test")
-	if err != nil || res.Evaluated != 2 {
-		t.Fatalf("replay window: evaluated %d, %v; want the two facts after the start", res.Evaluated, err)
+	if _, total, _ := r.Progress(); total != 6 {
+		t.Fatalf("replay totals %d facts; want the 6 after its start", total)
 	}
-	if res.Replay == nil || res.Replay.Windows != 1 || res.Replay.Facts != 2 || !res.More {
-		t.Fatalf("replay progress %+v, more %v; want one window of two facts, more to come", res.Replay, res.More)
+	if n := runReplay(t, root, dbPath, scanLLM{nomination: `[]`}); n != 6 {
+		t.Fatalf("the replay evaluated %d facts; want 6", n)
 	}
-
-	res, err = Scan(root, dbPath, l, time.Time{}, "", "dan", "test")
-	if err != nil || res.Evaluated != 0 {
-		t.Fatalf("after the history: evaluated %d, %v; want nothing", res.Evaluated, err)
-	}
-	if Replay(root) != nil || ScanDue(root, dbPath, "dan", false) {
-		t.Error("the replay should end once it reaches the moment it was asked for")
+	after := loadScanState(root)
+	if after.Seq != before.Seq || !after.LastEval.Equal(before.LastEval) || after.Backlog != before.Backlog {
+		t.Fatalf("scan state moved from %+v to %+v; a replay must leave it alone", before, after)
 	}
 }
 
-// New facts come first: a replay takes only scans with nothing newly
-// arrived, and its cursor waits meanwhile.
-func TestReplayYieldsToNewFacts(t *testing.T) {
+// A replay window runs beside a scan of new facts: segments take their
+// own locks, not the scan's.
+func TestReplayRunsBesideTheScan(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
-	l := scanLLM{nomination: `[]`}
-	insertAt(t, dbPath, "history", time.Now().Add(-40*24*time.Hour))
-	skipArrived(root, dbPath)
-	if _, err := StartReplay(root, time.Time{}); err != nil {
+	insertAt(t, dbPath, "history", time.Now().Add(-10*24*time.Hour))
+	if _, err := StartReplay(root, dbPath, time.Time{}, 1); err != nil {
 		t.Fatal(err)
 	}
-	insertAt(t, dbPath, "just written", time.Now())
-
-	res, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test")
-	if err != nil || res.Evaluated != 1 || res.Replay != nil {
-		t.Fatalf("evaluated %d (replay %+v), %v; want only the new fact", res.Evaluated, res.Replay, err)
-	}
-	if r := Replay(root); r == nil || r.Windows != 0 {
-		t.Fatalf("replay %+v; want it waiting where it started", r)
-	}
-	if !ScanDue(root, dbPath, "dan", false) {
-		t.Error("the replay should keep the next scan due")
-	}
-	res, err = Scan(root, dbPath, l, time.Time{}, "", "dan", "test")
-	if err != nil || res.Evaluated != 1 || res.Replay == nil {
-		t.Fatalf("evaluated %d (replay %+v), %v; want the history window", res.Evaluated, res.Replay, err)
+	release := tryScanLock(root)
+	defer release()
+	res, err := ScanReplaySegment(sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan"}, scanLLM{nomination: `[]`}, 0)
+	if err != nil || res.Evaluated != 1 {
+		t.Fatalf("evaluated %d, %v; want the window while a scan holds its lock", res.Evaluated, err)
 	}
 }
 
@@ -78,23 +88,58 @@ func TestReplayStopsAtItsStart(t *testing.T) {
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
 	insertAt(t, dbPath, "history", time.Now().Add(-10*24*time.Hour))
 	insertAt(t, dbPath, "stamped ahead", time.Now().Add(time.Hour))
-	skipArrived(root, dbPath)
-	if _, err := StartReplay(root, time.Time{}); err != nil {
+	if _, err := StartReplay(root, dbPath, time.Time{}, 4); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Scan(root, dbPath, scanLLM{nomination: `[]`}, time.Time{}, "", "dan", "test")
-	if err != nil || res.Evaluated != 1 {
-		t.Fatalf("evaluated %d, %v; want only the fact before the replay started", res.Evaluated, err)
+	if n := runReplay(t, root, dbPath, scanLLM{nomination: `[]`}); n != 1 {
+		t.Fatalf("evaluated %d; want only the fact before the replay started", n)
 	}
 }
 
 func TestStartReplayRefusesTheFuture(t *testing.T) {
-	root, _ := scanEnv(t)
-	if _, err := StartReplay(root, time.Now().Add(time.Hour)); !errors.Is(err, ErrReplayFuture) {
+	root, dbPath := scanEnv(t)
+	if _, err := StartReplay(root, dbPath, time.Now().Add(time.Hour), 4); !errors.Is(err, ErrReplayFuture) {
 		t.Fatalf("err %v; want ErrReplayFuture", err)
 	}
 	if Replay(root) != nil {
 		t.Error("a refused replay should leave nothing behind")
+	}
+}
+
+// Segments split the facts about evenly, run back to back over the whole
+// range, and keep facts sharing an instant in one segment.
+func TestSplitTimes(t *testing.T) {
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	var stamps []time.Time
+	for i := 0; i < 10; i++ {
+		stamps = append(stamps, base.Add(time.Duration(i)*time.Hour))
+	}
+	tied := base.Add(20 * time.Hour)
+	for i := 0; i < 4; i++ { // the even cut, at 7, falls inside these
+		stamps = append(stamps, tied)
+	}
+	from, until := base.Add(-time.Hour), base.Add(30*time.Hour)
+	segs := splitTimes(stamps, from, until, 2)
+	if len(segs) != 2 || segs[0].Total+segs[1].Total != len(stamps) {
+		t.Fatalf("segments %+v; want two covering all %d facts", segs, len(stamps))
+	}
+	if !segs[0].From.Equal(from) || !segs[0].Until.Equal(segs[1].From) || !segs[1].Until.Equal(until) {
+		t.Fatalf("segments %+v; want them back to back over the range", segs)
+	}
+	if segs[0].Total != 7 {
+		t.Fatalf("first segment holds %d facts; want 7", segs[0].Total)
+	}
+
+	stamps = stamps[:0]
+	for i := 0; i < 6; i++ {
+		stamps = append(stamps, tied)
+	}
+	segs = splitTimes(stamps, from, until, 2)
+	if len(segs) != 1 || segs[0].Total != 6 {
+		t.Fatalf("one instant: segments %+v; want a single segment", segs)
+	}
+	if one := splitTimes(nil, base, until, 8); len(one) != 1 {
+		t.Fatalf("no facts: %d segments; want one", len(one))
 	}
 }
 
@@ -111,37 +156,38 @@ func TestReplayCutKeepsTiedFactsTogether(t *testing.T) {
 	for i := 0; i < 6; i++ { // a batch written at one instant, straddling the budget
 		insertAt(t, dbPath, body, at)
 	}
-	r := ReplayState{Until: time.Now(), Cursor: time.Unix(0, 0)}
-	facts, through, done, err := replayWindow(r, dbPath, scanWindow, "", "dan")
+	s := ReplaySegment{Until: time.Now(), Cursor: time.Unix(0, 0)}
+	facts, through, read, done, err := segmentWindow(s, dbPath, scanWindow, "", "dan")
 	if err != nil || done {
 		t.Fatal(err, done)
 	}
-	if len(facts) != fit-2 || !through.Before(at) {
-		t.Fatalf("window of %d facts through %v; want it cut before the tied pair", len(facts), through)
+	if len(facts) != fit-2 || read != fit-2 || !through.Before(at) {
+		t.Fatalf("window of %d facts (read %d) through %v; want it cut before the tied batch", len(facts), read, through)
 	}
-	r.Cursor = through
-	if facts, _, _, _ = replayWindow(r, dbPath, scanWindow, "", "dan"); len(facts) == 0 {
-		t.Fatal("the tied facts should lead the next window")
+	s.Cursor = through
+	if facts, _, _, _, _ = segmentWindow(s, dbPath, scanWindow, "", "dan"); len(facts) != 6 {
+		t.Fatalf("next window %d facts; want the tied batch", len(facts))
 	}
 }
 
-// A replay started while a scan works on a window of an older one
-// survives that scan's save.
-func TestNewReplaySurvivesAScanOfTheOldOne(t *testing.T) {
-	root, _ := scanEnv(t)
-	old, err := StartReplay(root, time.Now().Add(-90*24*time.Hour))
+// A replay started while a window of an older one runs survives that
+// window's save.
+func TestNewReplaySurvivesAWindowOfTheOldOne(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	insertAt(t, dbPath, "history", time.Now().Add(-30*24*time.Hour))
+	old, err := StartReplay(root, dbPath, time.Now().Add(-90*24*time.Hour), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Millisecond)
-	fresh, err := StartReplay(root, time.Time{})
+	fresh, err := StartReplay(root, dbPath, time.Time{}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	old.Windows, old.Cursor = 1, time.Now().Add(-80*24*time.Hour)
-	advanceReplay(root, old)
-	endReplay(root, old)
-	if cur := Replay(root); cur == nil || !sameReplay(*cur, fresh) || cur.Windows != 0 {
+	if got := advanceSegment(root, old, 0, time.Now(), 1, true); got != nil {
+		t.Fatalf("advancing the old replay returned %+v; want nothing", got)
+	}
+	if cur := Replay(root); cur == nil || !sameReplay(*cur, fresh) || cur.Segments[0].Done {
 		t.Fatalf("replay %+v; want the new one, untouched", cur)
 	}
 }

@@ -132,6 +132,14 @@ func Scan(root, dbPath string, l llm.LLM, since time.Time, project, actorUser, a
 // ScanWith is Scan for the workspace pub names: its root, store and
 // actor, and, on the server, the Host its auto-shares go through.
 func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string) (ScanResult, error) {
+	return scanWith(pub, l, since, project, -1)
+}
+
+// scanWith is ScanWith, or with seg >= 0, a window of that segment of the
+// active replay (see ScanReplaySegment). A replay window moves only its
+// segment's cursor: never the arrival cursor or the last-scan time,
+// which belong to the scans of new facts.
+func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string, seg int) (ScanResult, error) {
 	root, dbPath, actorUser := pub.Root, pub.DBPath, pub.ActorUser
 	var res ScanResult
 	if SharingDisabled() {
@@ -141,7 +149,12 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	// parallel-worktree workflow) would otherwise double-spend LLM
 	// calls and race the staging. The loser returns empty, not an error —
 	// the winner's scan covers the same window.
-	release := tryScanLock(root)
+	var release func()
+	if seg >= 0 {
+		release = trySegmentLock(root, seg)
+	} else {
+		release = tryScanLock(root)
+	}
 	if release == nil {
 		return res, nil
 	}
@@ -167,7 +180,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	if len(rules) == 0 {
 		// Nothing to evaluate against: move past what has arrived, so
 		// rules added later start from then.
-		skipArrived(root, dbPath)
+		if seg < 0 {
+			skipArrived(root, dbPath)
+		}
 		return res, nil
 	}
 	// Lazy: the remote's shared-project listing is fetched only if some
@@ -177,14 +192,33 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 		resolver = pub.TargetResolver()
 	}
 
-	// The window: by arrival since the last scan, or by fact time since
-	// an explicit moment.
+	// The window: by arrival since the last scan, by fact time since
+	// an explicit moment, or a replay segment's next.
 	var facts []types.Fact
 	var next refreshState
-	byArrival := since.IsZero()
-	if byArrival {
+	var replay *ReplayState
+	var through time.Time
+	var read int
+	byArrival := since.IsZero() && seg < 0
+	switch {
+	case seg >= 0:
+		replay = Replay(root)
+		if replay == nil || seg >= len(replay.Segments) {
+			return res, nil
+		}
+		if replay.Segments[seg].Done {
+			res.Replay = replay
+			return res, nil
+		}
+		var done bool
+		facts, through, read, done, err = segmentWindow(replay.Segments[seg], dbPath, scanWindow, project, actorUser)
+		if err == nil && done {
+			res.Replay = advanceSegment(root, *replay, seg, through, 0, true)
+			return res, nil
+		}
+	case byArrival:
 		facts, next, err = gatherWindow(root, dbPath, scanWindow, project, actorUser)
-	} else {
+	default:
 		facts, err = GatherFacts(dbPath, since, scanWindow, project, actorUser)
 		if err == nil {
 			facts = facts[:evaluatorFit(facts)]
@@ -193,35 +227,13 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	if err != nil {
 		return res, err
 	}
-	// Nothing newly arrived: an active replay takes this scan for its
-	// next window of history. An active replay is always due (see
-	// ScanDue), so it needs no backlog flag of its own.
-	var replay *ReplayState
-	var replayThrough time.Time
-	if byArrival && len(facts) == 0 && !next.Backlog {
-		if r := Replay(root); r != nil {
-			var done bool
-			facts, replayThrough, done, err = replayWindow(*r, dbPath, scanWindow, project, actorUser)
-			if err != nil {
-				return res, err
-			}
-			if done {
-				endReplay(root, *r)
-			} else {
-				replay = r
-			}
-		}
-	}
-	res.More = next.Backlog || Replay(root) != nil
+	res.More = next.Backlog
 	advance := func() {
-		if replay != nil {
-			replay.Cursor = replayThrough
-			replay.Windows++
-			replay.Facts += len(facts)
-			res.Replay = replay
-			// A replay asked for while this scan ran replaced the one it
-			// took a window of: keep the new one.
-			advanceReplay(root, *replay)
+		if seg >= 0 {
+			// A replay asked for while this window ran replaced the one it
+			// belongs to: the new one is left as it is.
+			res.Replay = advanceSegment(root, *replay, seg, through, read, false)
+			return
 		}
 		if byArrival {
 			saveScanState(root, next)
@@ -237,8 +249,8 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	}
 	res.Evaluated = len(facts)
 	if len(facts) == 0 {
-		if byArrival {
-			advance() // a replay window of only others' facts still moves the cursor
+		if byArrival || seg >= 0 {
+			advance() // a replay window of only others' facts still moves its cursor
 		} else {
 			SetLastEval(root, time.Now())
 		}
@@ -269,7 +281,9 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 			return res, fmt.Errorf("%w; %d windows in a row were skipped, so scans stop here until the scan model answers in the expected format", err, run)
 		}
 		advance()
-		recordUnreadable(root, len(facts), run+1)
+		if seg < 0 {
+			recordUnreadable(root, len(facts), run+1)
+		}
 		res.Warnings = append(res.Warnings, fmt.Sprintf(
 			"skipped %d facts: the scan model's answer for them could not be read, even on retry", len(facts)))
 		return res, nil

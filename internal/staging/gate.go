@@ -152,8 +152,8 @@ func InCooldown(root string) bool {
 		}
 	}
 	st := loadScanState(root)
-	if st.Backlog || Replay(root) != nil {
-		return false // a backlog, or a replay, is worked through without pause
+	if st.Backlog {
+		return false // a backlog is worked through without pause
 	}
 	return !st.LastEval.IsZero() && time.Since(st.LastEval) < cooldown
 }
@@ -189,7 +189,7 @@ func ScanDue(root, dbPath, selfUser string, flush bool) bool {
 	if InCooldown(root) {
 		return false
 	}
-	if loadScanState(root).Backlog || Replay(root) != nil {
+	if loadScanState(root).Backlog {
 		// Due even when the next window holds none of this user's
 		// facts: the scan moves the cursor past it.
 		return true
