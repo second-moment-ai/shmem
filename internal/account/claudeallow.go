@@ -61,6 +61,10 @@ func AllowRules() []string {
 type allowState struct {
 	Settings string   `json:"settings,omitempty"`
 	Rules    []string `json:"rules,omitempty"`
+	// Known are the rules the yes covered, written by shmem or already
+	// there: a sync adds only a rule outside them (one a newer release
+	// added), so any of them the user removes stays removed.
+	Known    []string `json:"known,omitempty"`
 	Accepted bool     `json:"accepted,omitempty"`
 	Declined bool     `json:"declined,omitempty"`
 }
@@ -166,14 +170,18 @@ func syncAllow(explicit bool) ([]string, error) {
 		return nil, err
 	}
 	allow := permList(settings, "allow")
-	before := allowState{Settings: state.Settings, Rules: slices.Clone(state.Rules), Accepted: state.Accepted}
+	before := allowState{Settings: state.Settings, Rules: slices.Clone(state.Rules), Known: slices.Clone(state.Known), Accepted: state.Accepted}
 	var added []string
 	for _, rule := range AllowRules() {
+		known := slices.Contains(state.Known, rule)
+		if !known {
+			state.Known = append(state.Known, rule)
+		}
 		if allowed(allow, rule) {
 			continue
 		}
-		if !explicit && slices.Contains(state.Rules, rule) {
-			continue // written before, removed by the user since
+		if !explicit && known {
+			continue // covered at the yes, removed by the user since
 		}
 		allow = append(allow, rule)
 		added = append(added, rule)

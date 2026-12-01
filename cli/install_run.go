@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -310,20 +309,20 @@ func offerClaudeAppSignIn(noPrompt bool) {
 // confirmSignInOnTerminal asks on the terminal, defaulting to yes.
 // Without a terminal, or on Ctrl-C, the answer is no.
 func confirmSignInOnTerminal(ctx context.Context) bool {
-	if !isInteractive() {
+	if !installCanAsk() {
 		return false
 	}
 	fmt.Print("You use shmem in the Claude app. Sign this machine in to the same account? [Y/n]: ")
-	answer := make(chan string, 1)
-	go func() {
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		answer <- line
-	}()
+	// Through inputLines, install's one stdin reader: a second reader
+	// would race the one an earlier question started for this line.
 	select {
 	case <-ctx.Done():
 		fmt.Println()
 		return false
-	case line := <-answer:
+	case line, ok := <-inputLines():
+		if !ok {
+			return false // input ended
+		}
 		a := strings.ToLower(strings.TrimSpace(line))
 		return a == "" || strings.HasPrefix(a, "y")
 	}

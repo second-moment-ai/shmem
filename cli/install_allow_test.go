@@ -75,3 +75,32 @@ func TestInstall_AllowMemoryToolsFlag(t *testing.T) {
 		t.Errorf("no removal line:\n%s", out)
 	}
 }
+
+// The sign-in question reads through inputLines, the reader an earlier
+// install question started, so it gets the next line rather than losing
+// it to that reader.
+func TestConfirmSignInSharesInstallReader(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevInput, prevCan := loginInput, installCanAsk
+	loginInput, installCanAsk = r, func() bool { return true }
+	t.Cleanup(func() { loginInput, installCanAsk = prevInput, prevCan; r.Close() })
+	if _, err := w.WriteString("n\ny\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if got := <-inputLines(); got != "n" { // the allow question's answer
+		t.Fatalf("first line = %q", got)
+	}
+	var yes bool
+	captureStdout(t, func() { yes = confirmSignInOnTerminal(context.Background()) })
+	if !yes {
+		t.Error("sign-in question didn't get its answer")
+	}
+	captureStdout(t, func() { yes = confirmSignInOnTerminal(context.Background()) })
+	if yes {
+		t.Error("ended input read as yes")
+	}
+}

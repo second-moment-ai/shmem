@@ -131,3 +131,35 @@ func TestAllowRefusesUnparseableSettings(t *testing.T) {
 		t.Fatalf("settings changed: %s", got)
 	}
 }
+
+// A rule the user already had at the yes, then removed, stays removed.
+func TestSyncRespectsRemovalOfUserRule(t *testing.T) {
+	_, claude := env(t)
+	path := filepath.Join(claude, "settings.json")
+	put(t, path, `{"permissions": {"allow": ["mcp__shmem", "Bash(shmem:*)"]}}`)
+	if _, err := AllowMemoryTools(); err != nil {
+		t.Fatal(err)
+	}
+	put(t, path, `{"permissions": {"allow": ["Bash(shmem:*)"]}}`)
+	if added, err := SyncMemoryTools(); err != nil || added != nil {
+		t.Fatalf("sync re-added a removed user rule: %v, %v", added, err)
+	}
+}
+
+// A sync after a yes still adds a rule a newer release introduced.
+func TestSyncAddsNewRule(t *testing.T) {
+	_, claude := env(t)
+	if _, err := AllowMemoryTools(); err != nil {
+		t.Fatal(err)
+	}
+	prev := allowedMCPTools
+	allowedMCPTools = append(slices.Clone(prev), "new_read_tool")
+	t.Cleanup(func() { allowedMCPTools = prev })
+	added, err := SyncMemoryTools()
+	if err != nil || !reflect.DeepEqual(added, []string{"mcp__shmem__new_read_tool"}) {
+		t.Fatalf("added = %v, %v", added, err)
+	}
+	if !slices.Contains(allowOf(t, claude), "mcp__shmem__new_read_tool") {
+		t.Fatal("new rule not written")
+	}
+}
