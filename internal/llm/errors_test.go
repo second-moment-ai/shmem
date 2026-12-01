@@ -81,6 +81,10 @@ func TestClassifyHTTP(t *testing.T) {
 			want:   KindModelNotFound,
 		},
 		{name: "403 naming the key is auth", status: 403, body: `{"error":{"message":"API key not valid. Please pass a valid API key."}}`, want: KindAuth},
+		{name: "bedrock 403 for an expired token is auth", status: 403, body: `{"message":"The security token included in the request is expired"}`, want: KindAuth},
+		{name: "bedrock 403 for an invalid token is auth", status: 403, body: `{"message":"The security token included in the request is invalid."}`, want: KindAuth},
+		{name: "bedrock 403 for a bad signature is auth", status: 403, body: `{"message":"The request signature we calculated does not match the signature you provided."}`, want: KindAuth},
+		{name: "bedrock 403 for a missing IAM permission is forbidden", status: 403, body: `{"message":"User: arn:aws:iam::123456789012:user/ci is not authorized to perform: bedrock:InvokeModel on resource: arn:aws:bedrock:us-east-1::foundation-model/x"}`, want: KindForbidden},
 		{name: "403 for a blocked region is forbidden", status: 403, body: `{"error":{"message":"Country not supported"}}`, want: KindForbidden},
 		{
 			// Vertex refuses some partner models until the project turns

@@ -216,6 +216,8 @@ func (e *ProviderError) remediation() []string {
 		}
 	case KindForbidden:
 		switch e.Provider {
+		case "bedrock":
+			out = append(out, "fix: the AWS credentials work, but they may not make this call — check that their IAM policy allows bedrock:InvokeModel and that model access is enabled for this model in the Bedrock console")
 		case "vertex":
 			out = append(out, "fix: the signed-in account may not make this call — check that it has the Vertex AI User role (roles/aiplatform.user) on SHMEM_VERTEX_PROJECT, and see the detail below for any project setting the model needs")
 		default:
@@ -323,7 +325,9 @@ var modelNotFoundMarkers = []string{
 // credentialMarkers are the substrings that mark a 403 as a rejected
 // credential rather than an account that may not make the call. Without
 // one, a 403 is KindForbidden: telling the user to rotate a key or sign
-// in again sends them after the wrong fix.
+// in again sends them after the wrong fix. Every provider that reaches
+// classifyHTTP needs its credential wording here, Bedrock included: AWS
+// answers an expired or wrong key with a 403, not a 401.
 var credentialMarkers = []string{
 	"api key",
 	"api_key",
@@ -332,6 +336,10 @@ var credentialMarkers = []string{
 	"authentication",
 	"invalid_grant",
 	"access token",
+	"security token",     // aws: "The security token included in the request is expired"
+	"expiredtoken",       // aws error code
+	"unrecognizedclient", // aws error code
+	"signature",          // aws: "The request signature we calculated does not match…"
 }
 
 // classifyHTTP maps an HTTP status + response body to an ErrKind.
