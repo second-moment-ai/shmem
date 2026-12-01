@@ -500,7 +500,8 @@ func TestScanJudgesASharedFactByItsHomeProject(t *testing.T) {
 		id      types.FactID
 		project string
 	}{{ids[0], "home"}, {native[0], "home"}} {
-		if _, err := memDB.Store.AddMembership(m.id, m.project, "dan", time.Now()); err != nil {
+		// An hour on, so the first membership stays the oldest.
+		if _, err := memDB.Store.AddMembership(m.id, m.project, "dan", time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}
