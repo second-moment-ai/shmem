@@ -738,6 +738,24 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
 	}
 
+	// Experiment.OnlyIDs: the reader sees exactly the chosen facts.
+	if exp != nil && len(exp.OnlyIDs) > 0 {
+		chosen, err := p.DB.Store.GetMany(exp.OnlyIDs)
+		if err != nil {
+			return Result{}, fmt.Errorf("experiment only_ids: %w", err)
+		}
+		byID := make(map[types.FactID]types.Fact, len(chosen))
+		for _, f := range chosen {
+			byID[f.ID] = f
+		}
+		recallResult.Facts = recallResult.Facts[:0:0]
+		for _, id := range exp.OnlyIDs {
+			if f, ok := byID[id]; ok {
+				recallResult.Facts = append(recallResult.Facts, f)
+			}
+		}
+	}
+
 	if len(recallResult.Facts) == 0 {
 		return Result{
 			Answer:       "No relevant memories found.",
@@ -803,7 +821,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
-	prompt := exp.stripAntiRefusal(BuildCitedPrompt(question, context, target.PromptType, today, false))
+	prompt := exp.stripAntiRefusal(BuildCitedPrompt(question, context, target.PromptType, today, exp.concisePrompt()))
 	if exp != nil && exp.PromptWriter == PromptWriterReader {
 		if w, werr := llm.CompleteOrGenerate(p.LLM, instructionWriterPrompt(question, today)); werr == nil {
 			if ins := strings.TrimSpace(w.Text); ins != "" {

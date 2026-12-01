@@ -235,6 +235,17 @@ type Experiment struct {
 	// fact enters the list, and the facts that fit are formatted as today.
 	FrontIDs []types.FactID `json:"front_ids,omitempty"`
 
+	// OnlyIDs, when set, replaces the retrieved facts with exactly these
+	// facts, in this order, before the context budget fills: an answer-key
+	// upper bound in which the reader sees only the facts the caller chose.
+	// Ids missing from the store are skipped.
+	OnlyIDs []types.FactID `json:"only_ids,omitempty"`
+
+	// ConcisePrompt builds the reader prompt with concise=true, the form the
+	// benchmark harnesses' fixed path uses, instead of the chat path's
+	// concise=false.
+	ConcisePrompt bool `json:"concise_prompt,omitempty"`
+
 	// Recency favours newer facts, for the questions RecencyDetect selects
 	// (every question when it is false):
 	//
@@ -931,3 +942,6 @@ func mergeWindowFirst(windowed, unfiltered []types.Fact) []types.Fact {
 	}
 	return out
 }
+
+// concisePrompt reports whether Ask builds the concise reader prompt.
+func (e *Experiment) concisePrompt() bool { return e != nil && e.ConcisePrompt }

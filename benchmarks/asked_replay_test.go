@@ -138,6 +138,21 @@ package benchmarks
 //	                     keeps the classifier's type (qa.Experiment
 //	                     ForceType with ForcePromptOnly). Records then
 //	                     carry force_prompt.
+//	ASKED_GOLD_TYPES   A JSON file mapping record ids to a question type
+//	                     ({"<record id>": "temporal", ...}), the type a
+//	                     correct classifier would give (qa.Experiment
+//	                     ForceType). Under ASKED_GOLD_SCOPE=all (default)
+//	                     every stage of Ask follows it; under prompt only
+//	                     the reader prompt and the answer extraction do.
+//	                     Records then carry gold_type and gold_scope.
+//	ASKED_ORACLE_ONLY  A JSON file mapping record ids to fact ids: the
+//	                     reader sees exactly those facts, in that order, in
+//	                     place of the retrieved ones (qa.Experiment.OnlyIDs).
+//	                     An answer-key upper bound. Records then carry
+//	                     oracle_only (ids given).
+//	ASKED_CONCISE      1: the reader prompt is built with concise=true, the
+//	                     benchmark harnesses' form (qa.Experiment
+//	                     .ConcisePrompt). Records then carry concise.
 //	ASKED_RECENCY      lift-1d, lift-7d, expand, expand-topic,
 //	                     expand-partial, expand-topic-partial or topic:
 //	                     favour newer facts (qa.Experiment.Recency, "lift"
@@ -365,6 +380,10 @@ type askedOut struct {
 	FactTokenCap    int     `json:"fact_token_cap,omitempty"`
 	ContextBudget   int     `json:"context_budget,omitempty"`
 	ForcePrompt     string  `json:"force_prompt,omitempty"`
+	GoldType        string  `json:"gold_type,omitempty"`
+	GoldScope       string  `json:"gold_scope,omitempty"`
+	OracleOnly      *int    `json:"oracle_only,omitempty"`
+	Concise         bool    `json:"concise,omitempty"`
 	StoreHasTool    *bool   `json:"store_has_tool,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
@@ -426,6 +445,27 @@ type askedListedFact struct {
 	ID     string `json:"id"`
 	Tokens int    `json:"tokens"`
 }
+
+// askedJSONMap reads a JSON object file named by an environment variable
+// (nil when the variable is unset).
+func askedJSONMap[V any](env string) (map[string]V, error) {
+	p := os.Getenv(env)
+	if p == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]V
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+var askedGoldTypes = sync.OnceValues(func() (map[string]string, error) { return askedJSONMap[string]("ASKED_GOLD_TYPES") })
+var askedOracleOnly = sync.OnceValues(func() (map[string][]string, error) { return askedJSONMap[[]string]("ASKED_ORACLE_ONLY") })
 
 // askedOracleFront reads ASKED_ORACLE_FRONT once (nil when unset).
 var askedOracleFront = sync.OnceValues(func() (map[string][]string, error) {
@@ -1551,6 +1591,40 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		forcePrompt = qts[0]
 		o.ForcePrompt = v
 	}
+	goldMap, err := askedGoldTypes()
+	if err != nil {
+		t.Fatalf("ASKED_GOLD_TYPES: %v", err)
+	}
+	var gold qa.QuestionType
+	goldScope := envOr("ASKED_GOLD_SCOPE", "all")
+	if goldScope != "all" && goldScope != "prompt" {
+		t.Fatalf("ASKED_GOLD_SCOPE=%q: want all or prompt", goldScope)
+	}
+	if v, ok := goldMap[rec.ID]; ok {
+		qts, err := qa.ParseQuestionTypes(v)
+		if err != nil || len(qts) != 1 {
+			t.Fatalf("ASKED_GOLD_TYPES[%s]=%q: want one question type", rec.ID, v)
+		}
+		if forcePrompt != "" {
+			t.Fatalf("ASKED_GOLD_TYPES and ASKED_FORCE_PROMPT both force the type; set one")
+		}
+		gold = qts[0]
+		o.GoldType, o.GoldScope = v, goldScope
+	}
+	onlyMap, err := askedOracleOnly()
+	if err != nil {
+		t.Fatalf("ASKED_ORACLE_ONLY: %v", err)
+	}
+	var only []types.FactID
+	if onlyMap != nil {
+		for _, id := range onlyMap[rec.ID] {
+			only = append(only, types.FactID(id))
+		}
+		n := len(only)
+		o.OracleOnly = &n
+	}
+	concise := os.Getenv("ASKED_CONCISE") == "1"
+	o.Concise = concise
 	recency, halfLife, recencyName := askedRecency(t)
 	recencyGate := envOr("ASKED_RECENCY_GATE", "all")
 	recencyOn := false
@@ -1646,6 +1720,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			if forcePrompt != "" {
 				exp.ForceType, exp.ForcePromptOnly = forcePrompt, true
 			}
+		}
+		if gold != "" || len(only) > 0 || concise {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			if gold != "" {
+				exp.ForceType, exp.ForcePromptOnly = gold, goldScope == "prompt"
+			}
+			exp.OnlyIDs, exp.ConcisePrompt = only, concise
 		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
