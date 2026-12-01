@@ -58,6 +58,11 @@ const (
 	KindModelNotFound ErrKind = "model_not_found"
 	// KindAuth means the credential was missing, malformed, or revoked.
 	KindAuth ErrKind = "auth"
+	// KindForbidden means the credential was accepted but the account or
+	// project may not make this call: a missing IAM role, a region the
+	// provider doesn't serve, or a project setting the model requires.
+	// Signing in again won't help; the provider's detail names the fix.
+	KindForbidden ErrKind = "forbidden"
 	// KindQuota means the account is out of credit/quota. Retrying
 	// won't help; only billing will.
 	KindQuota ErrKind = "quota"
@@ -85,7 +90,7 @@ const (
 // exists is ~63s of sleeping to arrive at the same 404.
 func (k ErrKind) Terminal() bool {
 	switch k {
-	case KindModelNotFound, KindAuth, KindQuota, KindEndpoint, KindBadRequest:
+	case KindModelNotFound, KindAuth, KindForbidden, KindQuota, KindEndpoint, KindBadRequest:
 		return true
 	default:
 		return false
@@ -125,6 +130,8 @@ func (e *ProviderError) Error() string {
 		fmt.Fprintf(&b, "%s rejected model %q: no such model — it does not exist, has been retired, or this API key has no access to it", e.Provider, e.Model)
 	case KindAuth:
 		fmt.Fprintf(&b, "%s rejected our credentials", e.Provider)
+	case KindForbidden:
+		fmt.Fprintf(&b, "%s accepted our credentials but refused the request", e.Provider)
 	case KindQuota:
 		fmt.Fprintf(&b, "%s account is out of quota or credit", e.Provider)
 	case KindRateLimit:
@@ -206,6 +213,13 @@ func (e *ProviderError) remediation() []string {
 			out = append(out, "fix: check the AWS credentials shmem uses (AWS_PROFILE; run `aws sso login` for an SSO profile), and that they may invoke the model")
 		default:
 			out = append(out, fmt.Sprintf("fix: check the %s API key in %s (rotated? truncated? wrong provider's key?)", e.Provider, envFileHint()))
+		}
+	case KindForbidden:
+		switch e.Provider {
+		case "vertex":
+			out = append(out, "fix: the signed-in account may not make this call — check that it has the Vertex AI User role (roles/aiplatform.user) on SHMEM_VERTEX_PROJECT, and see the detail below for any project setting the model needs")
+		default:
+			out = append(out, fmt.Sprintf("fix: the %s credential works, but the account may not make this call — the detail below says why", e.Provider))
 		}
 	case KindQuota:
 		out = append(out, fmt.Sprintf("fix: top up the %s account, or switch providers via SHMEM_QA_PROVIDER in %s", e.Provider, envFileHint()))
@@ -306,6 +320,20 @@ var modelNotFoundMarkers = []string{
 	"publisher model",     // vertex: "Publisher Model `…/claude-…` not found"
 }
 
+// credentialMarkers are the substrings that mark a 403 as a rejected
+// credential rather than an account that may not make the call. Without
+// one, a 403 is KindForbidden: telling the user to rotate a key or sign
+// in again sends them after the wrong fix.
+var credentialMarkers = []string{
+	"api key",
+	"api_key",
+	"credential",
+	"unauthenticated",
+	"authentication",
+	"invalid_grant",
+	"access token",
+}
+
 // classifyHTTP maps an HTTP status + response body to an ErrKind.
 //
 // Status alone is not enough: a 404 is a dead model when the body talks
@@ -325,12 +353,19 @@ func classifyHTTP(status int, body string) ErrKind {
 	case status == 401:
 		return KindAuth
 	case status == 403:
-		// 403 splits: "no access to this model" (fix the model) vs a
-		// revoked/region-blocked key (fix the credential).
+		// 403 splits three ways: "no access to this model" (fix the
+		// model), a rejected credential (fix the credential), or an
+		// account that may not make this call (fix the account or
+		// project — a role, a region, a setting the model requires).
 		if mentionsModel || strings.Contains(lower, "access to model") {
 			return KindModelNotFound
 		}
-		return KindAuth
+		for _, m := range credentialMarkers {
+			if strings.Contains(lower, m) {
+				return KindAuth
+			}
+		}
+		return KindForbidden
 	case status == 404:
 		if mentionsModel {
 			return KindModelNotFound

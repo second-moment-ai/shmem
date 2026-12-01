@@ -80,7 +80,23 @@ func TestClassifyHTTP(t *testing.T) {
 			body:   `{"error":{"message":"Project does not have access to model gpt-5.6-sol"}}`,
 			want:   KindModelNotFound,
 		},
-		{name: "403 without model context is auth", status: 403, body: `{"error":{"message":"Country not supported"}}`, want: KindAuth},
+		{name: "403 naming the key is auth", status: 403, body: `{"error":{"message":"API key not valid. Please pass a valid API key."}}`, want: KindAuth},
+		{name: "403 for a blocked region is forbidden", status: 403, body: `{"error":{"message":"Country not supported"}}`, want: KindForbidden},
+		{
+			// Vertex refuses some partner models until the project turns
+			// on data sharing with the publisher. Signing in again can't
+			// fix that.
+			name:   "vertex 403 for a project setting is forbidden",
+			status: 403,
+			body:   `{"error":{"code":403,"message":"Access to this model requires data sharing to be enabled for publisher 'anthropic'. Please set ` + "`PublisherModelConfig.data_sharing_enabled_provider`" + ` to 'anthropic' via the setPublisherModelConfig API to use this model.","status":"PERMISSION_DENIED"}}`,
+			want:   KindForbidden,
+		},
+		{
+			name:   "vertex 403 for a missing IAM role is forbidden",
+			status: 403,
+			body:   `{"error":{"code":403,"message":"Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/p/locations/global/publishers/anthropic/models/claude-haiku-5-5' (or it may not exist).","status":"PERMISSION_DENIED"}}`,
+			want:   KindForbidden,
+		},
 		{name: "quota", status: 429, body: `{"error":{"code":"insufficient_quota"}}`, want: KindQuota},
 		{name: "throttle", status: 429, body: `{"error":{"message":"Rate limit reached"}}`, want: KindRateLimit},
 		{name: "server", status: 503, body: `overloaded`, want: KindServer},
@@ -97,7 +113,7 @@ func TestClassifyHTTP(t *testing.T) {
 
 func TestErrKindTerminal(t *testing.T) {
 	// Retrying these can never change the answer; retrying the rest can.
-	for _, k := range []ErrKind{KindModelNotFound, KindAuth, KindQuota, KindEndpoint, KindBadRequest} {
+	for _, k := range []ErrKind{KindModelNotFound, KindAuth, KindForbidden, KindQuota, KindEndpoint, KindBadRequest} {
 		if !k.Terminal() {
 			t.Errorf("%s should be terminal", k)
 		}
@@ -194,6 +210,27 @@ func TestProviderErrorMessage_BedrockSaysInferenceProfile(t *testing.T) {
 }
 
 // A long provider payload must not push the remediation off screen.
+func TestProviderErrorMessage_VertexForbiddenDoesNotSaySignIn(t *testing.T) {
+	// A 403 for a project setting came back as "sign in again", which
+	// sent the user after a login that was fine.
+	pe := &ProviderError{
+		Provider: "vertex",
+		Model:    "claude-fable-5-2",
+		Kind:     KindForbidden,
+		Status:   403,
+		Detail:   "Access to this model requires data sharing to be enabled for publisher 'anthropic'.",
+	}
+	msg := pe.Error()
+	if strings.Contains(msg, "sign in") {
+		t.Errorf("forbidden remediation should not point at the login:\n%s", msg)
+	}
+	for _, want := range []string{"accepted our credentials but refused the request", "roles/aiplatform.user", "data sharing"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message should contain %q:\n%s", want, msg)
+		}
+	}
+}
+
 func TestProviderErrorMessage_DetailIsBounded(t *testing.T) {
 	pe := &ProviderError{Provider: "openai", Kind: KindServer, Detail: strings.Repeat("x", 5000)}
 	if len(pe.Error()) > 800 {
