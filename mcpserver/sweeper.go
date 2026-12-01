@@ -101,6 +101,9 @@ func (s *sweeper) markDirty(scope RequestScope) {
 	a.last = now
 	s.mu.Unlock()
 	s.start.Do(func() { go s.loop() })
+	// A replay a restart interrupted resumes with the account's next
+	// write.
+	replays.ensure(RequestScope{Root: root, User: scope.User})
 }
 
 func (s *sweeper) loop() {

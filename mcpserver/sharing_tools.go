@@ -90,12 +90,20 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "Run the user's share rules over recent facts, producing NOMINATIONS — spans of facts to share as-is, or distilled facts (share-mode rules share immediately: loudly, on the record). " +
 				"Always safe to call: nominations share nothing, never-rules are respected, and auto-shares happen only where the user configured them. " +
 				"Use at natural session ends, after completing meaningful work, or when the user asks what's worth sharing. " +
-				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).",
+				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).\n\n" +
+				"Args:\n    since: replay older memory instead — an RFC3339 time (or a YYYY-MM-DD date, read as UTC) to start from, or \"all\" for all of it. " +
+				"Use when the user turns sharing on or changes their rules and asks for their history to be shared under them. " +
+				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			Since string `json:"since,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
 			ws, err := sharingWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
+			}
+			if input.Since != "" {
+				return startReplay(request, ws, input.Since)
 			}
 			if last := staging.LastEval(ws.Root()); time.Since(last) < manualScanInterval {
 				return text(fmt.Sprintf("A share scan ran at %s; scans run at most once a minute. Its results are in share_status.", last.Local().Format("15:04:05")))
@@ -356,6 +364,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			}
 			if !sum.LastScan.IsZero() {
 				status["last_scan"] = sum.LastScan
+			}
+			if sum.Replay != nil {
+				status["replay"] = sum.Replay
 			}
 			if sum.Unreadable > 0 {
 				status["unreadable"] = sum.Unreadable
@@ -846,6 +857,54 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 // noteWrite tells the server's sweeper that an account wrote to its
 // root (see sweeper). A local write needs nothing: in hosted mode it
 // reaches the remote, which scans it there.
+// startReplay is scan_shares with since: it records the replay and
+// starts its workers (see replayRunner), since a history takes far
+// longer than one tool call.
+func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string) (*mcp.CallToolResult, any, error) {
+	if sweepsOff() {
+		return nil, nil, fmt.Errorf("this server runs no background share scans (SHMEM_SCAN=off), so it can't replay history")
+	}
+	if scopeFromRequest(request).Root == "" {
+		// Replays run only for accounts with a root of their own (see
+		// replayRunner.ensure), like the sweeps.
+		return nil, nil, fmt.Errorf("this account has no sharing workspace of its own on the server, so its history can't be replayed in the background")
+	}
+	var from time.Time
+	if since != "all" {
+		t, err := parseReplaySince(since)
+		if err != nil {
+			return nil, nil, err
+		}
+		from = t
+	}
+	r, err := staging.StartReplay(ws.Root(), ws.DBPath(), from, replayWorkers()*replaySegmentsPerWorker)
+	if err != nil {
+		return nil, nil, err
+	}
+	replays.ensure(scopeFromRequest(request))
+	start := "the earliest memory"
+	if !from.IsZero() {
+		start = from.UTC().Format(time.RFC3339)
+	}
+	msg := fmt.Sprintf("Replaying memory from %s up to %s under the current share rules, in the background, a window at a time. "+
+		"Nominations and auto-shares land as each window finishes; share_status shows how far it has got.",
+		start, r.Until.UTC().Format(time.RFC3339))
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}, StructuredContent: r}, nil, nil
+}
+
+// parseReplaySince reads scan_shares' since: an RFC3339 time, or a bare
+// date, read as midnight UTC. The CLI sends the user's own midnight as
+// RFC3339; the server's zone is no guide to the caller's.
+func parseReplaySince(s string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("since %q: want a date (YYYY-MM-DD), an RFC3339 time, or \"all\"", s)
+}
+
 func noteWrite(scope RequestScope) {
 	sweeps.markDirty(scope)
 }
