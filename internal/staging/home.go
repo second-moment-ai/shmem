@@ -8,20 +8,27 @@ import (
 
 // homeProjects sets each fact's Project to the project it lives in
 // rather than a space it was shared into. A fact's project is its oldest
-// membership, so a fact that was shared before it had a project of its
-// own (captured outside any project, or placed in one later) reads as
-// the share's target. The rules aimed from that space are a target's,
-// not a source's: its moments come out with no target, or under the
-// wrong project's rules. Such a fact takes its oldest membership outside
-// the rules' targets instead, or no project when it has none.
+// membership, so a fact shared before it was placed in its own project
+// reads as the share's target, whose rules aim nothing from it: its
+// moments are held with no target. Such a fact takes its oldest
+// membership outside the share targets instead. A fact with no such
+// membership keeps its project (it may live there, and no project's
+// rules are known to be its own), as does one whose project has rules,
+// a mode or a target of its own: that project is a source as well as a
+// target, and its rules are the fact's.
 func homeProjects(dbPath string, facts []types.Fact, cfg RulesConfig) error {
-	targets := map[string]bool{}
+	targets := map[string]bool{cfg.DefaultTarget(): true}
 	for _, t := range cfg.Targets() {
 		targets[t.Target] = true
 	}
+	for _, p := range cfg.Projects {
+		if len(p.Rules) > 0 || p.Mode != "" || p.Target != "" {
+			delete(targets, p.Project) // a source in its own right
+		}
+	}
 	var shared []int
 	for i, f := range facts {
-		if targets[f.Project] {
+		if f.Project != "" && targets[f.Project] {
 			shared = append(shared, i)
 		}
 	}
@@ -38,14 +45,12 @@ func homeProjects(dbPath string, facts []types.Fact, cfg RulesConfig) error {
 		if err != nil {
 			return err
 		}
-		home := ""
 		for _, m := range ms {
 			if !targets[m.Project] {
-				home = m.Project
+				facts[i].Project = m.Project
 				break
 			}
 		}
-		facts[i].Project = home
 	}
 	return nil
 }
