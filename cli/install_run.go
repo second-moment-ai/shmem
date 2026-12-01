@@ -26,7 +26,11 @@ type installOpts struct {
 	host     string // "" = every detected agent
 	provider string // "" or "auto" = detect
 	noImport bool
-	noPrompt bool // --yes: print the sign-in suggestion rather than ask
+	noPrompt bool // --yes: print the suggestions rather than ask
+
+	// allowMemory is --allow-memory-tools: "yes" allows Claude Code's
+	// memory tools, "no" removes the rules shmem wrote, "" asks once.
+	allowMemory string
 }
 
 // installHost is one agent `shmem install` knows how to wire.
@@ -185,6 +189,7 @@ func runInstall(opts installOpts) error {
 	// 2. Agents.
 	shmemCmd, shmemMCP := resolveBinaryPaths()
 	wired := 0
+	wiredNames := map[string]bool{}
 	failed := map[string]bool{}
 	for _, h := range hosts {
 		present := h.present()
@@ -205,6 +210,10 @@ func runInstall(opts installOpts) error {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}
 		wired++
+		wiredNames[h.name] = true
+	}
+	if wiredNames["claude-code"] || opts.allowMemory == "no" {
+		installMemoryToolsAllow(opts)
 	}
 	// Later runs connect agents installed after this one, and retry any
 	// that failed here.

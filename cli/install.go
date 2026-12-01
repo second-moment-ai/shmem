@@ -19,10 +19,11 @@ import (
 
 // newInstallCmd is the one setup command, for humans and agents alike:
 // create the memory store, wire every agent it detects, import their past
-// sessions, and find an LLM to answer with. It asks at most one question,
-// only on a terminal (signing in, for someone who already uses shmem in
-// the Claude app), so the same run works in a terminal, under
-// `curl | sh`, or from an agent following llms.txt; and it is idempotent, so re-running it is how a user picks up
+// sessions, and find an LLM to answer with. It asks at most two questions,
+// only on a terminal (allowing Claude Code's memory tools, and signing in,
+// for someone who already uses shmem in the Claude app), so the same run
+// works in a terminal, under `curl | sh`, or from an agent following
+// llms.txt; and it is idempotent, so re-running it is how a user picks up
 // a newly installed agent or a newly added API key.
 func newInstallCmd() *cobra.Command {
 	var (
@@ -31,6 +32,7 @@ func newInstallCmd() *cobra.Command {
 		yes      bool
 		provider string
 		noImport bool
+		allowMem string
 	)
 	cmd := &cobra.Command{
 		Use:   "install",
@@ -51,23 +53,37 @@ func newInstallCmd() *cobra.Command {
     with a server, a local Ollama with a model pulled (with a warning
     that local answers are slower and weaker)
 
-It is safe to re-run, and asks only one thing: when you already use
-shmem in the Claude app and this machine isn't signed in, it offers to
-sign it in to the same account (on a terminal and without --yes;
-otherwise it says how). On a signed-in machine it turns Claude Code's
-claude.ai shmem connector off, since local shmem covers the same
-account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
+It is safe to re-run, and asks at most two things, on a terminal and
+without --yes (otherwise it says how):
+
+  - whether Claude Code may run shmem's memory tools without review.
+    Claude Code's auto mode reviews each tool call and can refuse a
+    memory call; a yes adds permissions.allow rules for reading and
+    adding memory, never for deleting or sharing it. It is asked once.
+    --allow-memory-tools answers yes, and --allow-memory-tools=no
+    removes the rules shmem wrote.
+  - when you already use shmem in the Claude app and this machine isn't
+    signed in, whether to sign it in to the same account.
+
+On a signed-in machine it turns Claude Code's claude.ai shmem connector
+off, since local shmem covers the same account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
 Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 
   shmem install                       # everything detected
   shmem install --for codex-cli       # wire one agent only
-  shmem install --provider anthropic  # skip LLM detection`,
+  shmem install --provider anthropic  # skip LLM detection
+  shmem install --allow-memory-tools  # let Claude Code's auto mode run them`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
 			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
 				return fmt.Errorf("unknown provider %q. Choose one of: auto, %s", provider, strings.Join(llm.KnownProviders(), ", "))
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes})
+			switch allowMem {
+			case "", "yes", "no":
+			default:
+				return fmt.Errorf("--allow-memory-tools takes yes or no, not %q", allowMem)
+			}
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem})
 		},
 	}
 
@@ -79,6 +95,9 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().BoolVar(&yes, "yes", false, "Never ask; print the sign-in suggestion instead")
 	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
 	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
+	cmd.Flags().StringVar(&allowMem, "allow-memory-tools", "",
+		"Claude Code: allow shmem's memory tools in permissions.allow (yes), or remove the rules shmem wrote (no)")
+	cmd.Flags().Lookup("allow-memory-tools").NoOptDefVal = "yes"
 	return cmd
 }
 

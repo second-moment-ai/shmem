@@ -362,9 +362,15 @@ func readSettings(path string) (map[string]any, error) {
 }
 
 // denyList returns settings' permissions.deny strings.
-func denyList(settings map[string]any) []string {
+func denyList(settings map[string]any) []string { return permList(settings, "deny") }
+
+// setDenyList replaces permissions.deny; see setPermList.
+func setDenyList(settings map[string]any, deny []string) { setPermList(settings, "deny", deny) }
+
+// permList returns the strings in settings' permissions.<key>.
+func permList(settings map[string]any, key string) []string {
 	perms, _ := settings["permissions"].(map[string]any)
-	raw, _ := perms["deny"].([]any)
+	raw, _ := perms[key].([]any)
 	out := make([]string, 0, len(raw))
 	for _, v := range raw {
 		if s, ok := v.(string); ok {
@@ -374,30 +380,30 @@ func denyList(settings map[string]any) []string {
 	return out
 }
 
-// setDenyList replaces permissions.deny, keeping the rest of
+// setPermList replaces permissions.<key>, keeping the rest of
 // permissions, and drops the key (and an emptied permissions) when no
 // rule is left.
-func setDenyList(settings map[string]any, deny []string) {
+func setPermList(settings map[string]any, key string, rules []string) {
 	perms, _ := settings["permissions"].(map[string]any)
 	if perms == nil {
 		perms = map[string]any{}
 	}
-	// Keep any non-string entries the file had; denyList skipped them.
+	// Keep any non-string entries the file had; permList skipped them.
 	var keep []any
-	if raw, ok := perms["deny"].([]any); ok {
+	if raw, ok := perms[key].([]any); ok {
 		for _, v := range raw {
 			if _, isString := v.(string); !isString {
 				keep = append(keep, v)
 			}
 		}
 	}
-	for _, s := range deny {
+	for _, s := range rules {
 		keep = append(keep, s)
 	}
 	if len(keep) == 0 {
-		delete(perms, "deny")
+		delete(perms, key)
 	} else {
-		perms["deny"] = keep
+		perms[key] = keep
 	}
 	if len(perms) == 0 {
 		delete(settings, "permissions")
