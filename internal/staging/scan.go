@@ -73,6 +73,9 @@ type ScanResult struct {
 	// More says facts are waiting past this pass's window, for the
 	// next scan to take up.
 	More bool `json:"more,omitempty"`
+	// Replay is the replay this pass took a window of, as it stands
+	// after it (see StartReplay).
+	Replay *ReplayState `json:"replay,omitempty"`
 	// Warnings surfaces rule problems the scan routed around — e.g. a
 	// rule aiming at a target the remote doesn't know, whose
 	// nominations were staged unaimed instead of dead on arrival.
@@ -190,8 +193,36 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	if err != nil {
 		return res, err
 	}
+	// Nothing newly arrived: an active replay takes this scan for its
+	// next window of history.
+	var replay *ReplayState
+	var replayThrough time.Time
+	if byArrival {
+		if r := Replay(root); r != nil && (len(facts) > 0 || next.Backlog) {
+			next.Backlog = true // its turn comes at the next scan, past the cooldown
+		} else if r != nil {
+			var done bool
+			facts, replayThrough, done, err = replayWindow(*r, dbPath, scanWindow, project, actorUser)
+			if err != nil {
+				return res, err
+			}
+			if done {
+				StopReplay(root)
+			} else {
+				replay = r
+				next.Backlog = true // due again at once, past the cooldown
+			}
+		}
+	}
 	res.More = next.Backlog
 	advance := func() {
+		if replay != nil {
+			replay.Cursor = replayThrough
+			replay.Windows++
+			replay.Facts += len(facts)
+			saveReplay(root, *replay)
+			res.Replay = replay
+		}
 		if byArrival {
 			saveScanState(root, next)
 			return
@@ -207,7 +238,7 @@ func ScanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string)
 	res.Evaluated = len(facts)
 	if len(facts) == 0 {
 		if byArrival {
-			saveScanState(root, next)
+			advance() // a replay window of only others' facts still moves the cursor
 		} else {
 			SetLastEval(root, time.Now())
 		}

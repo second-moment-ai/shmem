@@ -150,6 +150,9 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		footer += " · last scan " + sum.LastScan.Local().Format("15:04")
 	}
 	fmt.Fprintln(out, footer)
+	if r := sum.Replay; r != nil {
+		fmt.Fprintln(out, replayLine(*r))
+	}
 	if sum.Unreadable > 0 {
 		fmt.Fprintf(out, "Skipped %d facts: the scan model's answer for them could not be read (latest %s).\n",
 			sum.Unreadable, sum.UnreadableAt.Local().Format("Jan 2 15:04"))
@@ -249,10 +252,33 @@ func newShareStatusCmd() *cobra.Command {
 // on its own after your writes arrive.
 func newShareScanCmd() *cobra.Command {
 	var quiet bool
+	var since string
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Evaluate new facts against your share rules now, nominating (or auto-sharing)",
+		Long: `Evaluate new facts against your share rules now, nominating (or
+auto-sharing) what they cover. The server also scans on its own after
+your writes arrive.
+
+With --since, replay older memory instead: history from before you
+turned sharing on, or from before a rule change. The server works
+through it in the background, a window at a time, under your current
+rules; anything already shared, nominated or discarded is skipped.
+"shmem share" shows how far it has got.`,
+		Example: `  shmem share scan
+  shmem share scan --since 2026-03-01   # replay memory from March 1
+  shmem share scan --since all          # replay all of it`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if since != "" {
+				out, err := shareCallTool(cmd.Context(), "scan_shares", map[string]any{"since": since})
+				if err != nil {
+					return shareErr(err)
+				}
+				if !quiet {
+					fmt.Println(out)
+				}
+				return nil
+			}
 			out, err := shareCallTool(cmd.Context(), "scan_shares", nil)
 			if err != nil {
 				if quiet {
@@ -273,6 +299,7 @@ func newShareScanCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "No output")
+	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this date (YYYY-MM-DD or RFC3339), or "all"`)
 	return cmd
 }
 
@@ -568,4 +595,13 @@ func truncateMiddle(s string, max int) string {
 	}
 	half := (max - 1) / 2
 	return string(r[:half]) + "…" + string(r[len(r)-(max-1-half):])
+}
+
+// replayLine says how far a history replay has got.
+func replayLine(r staging.ReplayState) string {
+	if r.Windows == 0 {
+		return "Replaying history under your current rules: starting."
+	}
+	return fmt.Sprintf("Replaying history under your current rules: through %s (%d facts so far, up to %s).",
+		r.Cursor.Local().Format("Jan 2, 2006"), r.Facts, r.Until.Local().Format("Jan 2"))
 }
