@@ -1,0 +1,193 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// A history-page line and a raw list_facts_since row, the two producers
+// of snapshots, plus a share-event row the raw export also carries.
+const (
+	snapshotHistoryLine = `{"id":"ab12cd34","timestamp":"2026-03-12T10:00:00Z","content":"Chose SQLite FTS5 for keyword search.","metadata":{"kind":"decision","storyline":"retrieval","tags":"a,b","source":"shmem-history"}}`
+	snapshotRawLine     = `{"id":"0b6e3d1c-6a43-4c55-9a39-1f0f6f3b9a10","content":"The importer keeps original timestamps.","source":"llm","timestamp":"2026-04-01T08:30:00.123456Z","caller_user":"someone@laptop","caller_agent":"claude-code","metadata":{"session_id":"s1","turn":3,"via":"pull","author_stamp":"someone@laptop"},"project":"theirs","owner_user":"someone","dedup_key":"abc"}`
+	snapshotShareLine   = `{"id":"7f0c","content":"shared 3 facts","source":"tool","timestamp":"2026-04-02T00:00:00Z","metadata":{"kind":"share-event"}}`
+)
+
+func TestParseSnapshot(t *testing.T) {
+	t.Setenv("SHMEM_CALLER_USER", "me@desk")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	in := strings.Join([]string{
+		snapshotHistoryLine,
+		``,
+		snapshotRawLine,
+		snapshotShareLine,
+		`not json`,
+		`{"content":"   "}`,
+		`{"content":"no time or source","timestamp":"yesterday","source":"robot"}`,
+	}, "\n")
+	facts, stats, err := parseSnapshot(strings.NewReader(in), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.unreadable != 2 || stats.bookkeeping != 1 {
+		t.Errorf("stats = %+v, want 2 unreadable (bad JSON, empty content) and 1 share-event", stats)
+	}
+	if len(facts) != 3 {
+		t.Fatalf("got %d facts, want 3", len(facts))
+	}
+
+	hist := facts[0]
+	if !hist.Timestamp.Equal(time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("history timestamp = %v, want the record's own time", hist.Timestamp)
+	}
+	for k, want := range map[string]string{"kind": "decision", "storyline": "retrieval", "tags": "a,b", "source": "shmem-history", "snapshot_id": "ab12cd34", "imported_from": "snapshot"} {
+		if hist.Metadata[k] != want {
+			t.Errorf("history metadata[%q] = %q, want %q", k, hist.Metadata[k], want)
+		}
+	}
+	if hist.Source != types.SourceTool {
+		t.Errorf("missing source should default to tool, got %q", hist.Source)
+	}
+
+	raw := facts[1]
+	if raw.Source != types.SourceLLM || !raw.Timestamp.Equal(time.Date(2026, 4, 1, 8, 30, 0, 123456000, time.UTC)) {
+		t.Errorf("raw = %q at %v", raw.Source, raw.Timestamp)
+	}
+	if raw.Metadata["session_id"] != "s1" {
+		t.Errorf("string metadata dropped: %v", raw.Metadata)
+	}
+	if _, ok := raw.Metadata["turn"]; ok {
+		t.Errorf("non-string metadata should be dropped, got %v", raw.Metadata)
+	}
+	for _, k := range []string{"via", "author_stamp"} {
+		if _, ok := raw.Metadata[k]; ok {
+			t.Errorf("the exporting store's local key %q was carried over: %v", k, raw.Metadata)
+		}
+	}
+	if raw.Project != "" || raw.OwnerUser != "" || raw.CallerUser != "me@desk" || raw.CallerAgent != "snapshot" {
+		t.Errorf("want the importer's identity, not the export's: %+v", raw)
+	}
+	// dedup_key means "queued for push" to the sync layer; the snapshot's
+	// identity rides metadata instead, so push --stranded still finds it.
+	if raw.DedupKey != "" {
+		t.Errorf("DedupKey = %q, want empty", raw.DedupKey)
+	}
+	if k := raw.Metadata[importKeyMeta]; !strings.HasPrefix(k, "snapshot:") {
+		t.Errorf("import key = %q, want one derived from the snapshot record", k)
+	}
+
+	odd := facts[2]
+	if odd.Source != types.SourceTool || !odd.Timestamp.Equal(now) {
+		t.Errorf("unknown source and unparseable time should fall back, got %q at %v", odd.Source, odd.Timestamp)
+	}
+	if _, ok := odd.Metadata["snapshot_id"]; ok {
+		t.Errorf("a record without an id shouldn't get snapshot_id")
+	}
+}
+
+func TestSnapshotImportKey(t *testing.T) {
+	a := snapshotImportKey(snapshotRecord{ID: "ab12cd34", Content: "x"})
+	if a != snapshotImportKey(snapshotRecord{ID: "ab12cd34", Content: "x", Timestamp: "2026-01-01"}) {
+		t.Error("key should not depend on the timestamp")
+	}
+	if a == snapshotImportKey(snapshotRecord{ID: "ab12cd34", Content: "y"}) {
+		t.Error("the same short id in another snapshot should not collide")
+	}
+}
+
+func writeSnapshot(t *testing.T, lines ...string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "shmem-history.ndjson")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestImportSnapshot_StoresAndDedupsOnRerun(t *testing.T) {
+	_ = scratchRoot(t)
+	// No timestamp: a fresh "now" each run, so only the dedup key keeps
+	// the re-import from duplicating it.
+	p := writeSnapshot(t, snapshotHistoryLine, snapshotRawLine, snapshotShareLine,
+		`{"id":"nots","content":"A record without a timestamp."}`)
+
+	for run := 1; run <= 2; run++ {
+		withSilencedStderr(t, func() {
+			if err := runImportSnapshot([]string{p}, "shmem-history", false); err != nil {
+				t.Fatalf("import run %d: %v", run, err)
+			}
+		})
+		if got := unifiedDBProjectCount(t, "shmem-history"); got != 3 {
+			t.Fatalf("after run %d: %d facts, want 3 (share-event skipped, no duplicates)", run, got)
+		}
+	}
+
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.AllByProject("shmem-history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, f := range facts {
+		if f.Metadata["snapshot_id"] != "ab12cd34" {
+			continue
+		}
+		found = true
+		if !f.Timestamp.Equal(time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)) {
+			t.Errorf("stored timestamp = %v, want the snapshot's", f.Timestamp)
+		}
+		if f.Metadata["storyline"] != "retrieval" {
+			t.Errorf("stored metadata = %v", f.Metadata)
+		}
+	}
+	if !found {
+		t.Error("history record not stored")
+	}
+	for _, f := range facts {
+		if f.OwnerUser == "someone" || f.CallerUser == "someone@laptop" {
+			t.Errorf("foreign identity stored on %s: owner=%q caller=%q", f.ID, f.OwnerUser, f.CallerUser)
+		}
+	}
+	if got := unifiedDBProjectCount(t, "theirs"); got != 0 {
+		t.Errorf("the export's own project got %d facts; --project should decide", got)
+	}
+}
+
+func TestImportSnapshot_DryRunWritesNothing(t *testing.T) {
+	_ = scratchRoot(t)
+	p := writeSnapshot(t, snapshotHistoryLine, snapshotRawLine)
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{p}, "snap-dry", true); err != nil {
+			t.Fatalf("dry run: %v", err)
+		}
+	})
+	if got := unifiedDBProjectCount(t, "snap-dry"); got != 0 {
+		t.Errorf("dry run inserted %d facts", got)
+	}
+}
+
+func TestImportSnapshot_Errors(t *testing.T) {
+	_ = scratchRoot(t)
+	if err := runImportSnapshot(nil, "x", true); err == nil {
+		t.Error("no file: want an error")
+	}
+	if err := runImportSnapshot([]string{"a", "b"}, "x", true); err == nil {
+		t.Error("two files: want an error")
+	}
+	empty := writeSnapshot(t, `not json`, snapshotShareLine)
+	if err := runImportSnapshot([]string{empty}, "x", true); err == nil || !strings.Contains(err.Error(), "no facts") {
+		t.Errorf("nothing importable: err = %v", err)
+	}
+}
