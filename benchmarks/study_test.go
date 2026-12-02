@@ -118,6 +118,9 @@ type StudyQuestionResult struct {
 	QALatencyMs     float64 `json:"qa_latency_ms"`
 	JudgeLatencyMs  float64 `json:"judge_latency_ms"`
 	Recall          float64 `json:"recall"`
+	// JudgeFallback marks a verdict that came from string matching after a
+	// failed judge call. It is persisted so a resumed run still fails on it.
+	JudgeFallback bool `json:"judge_fallback,omitempty"`
 }
 
 // shmemOffMode reports whether the harness should bypass retrieval and pass
@@ -444,6 +447,7 @@ func TestLongMemEvalStudy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create judge LLM: %v", err)
 	}
+	preflightJudge(t, judgeLLM)
 
 	// Run each model
 	for _, model := range cfg.Models {
@@ -685,9 +689,13 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			atomic.StoreInt64(&consecutiveFailures, 0)
 
 			// Judge
-			correct, _, judgeLatency := llmJudgeAnswer(
+			correct, explanation, judgeLatency := llmJudgeAnswer(
 				w.item.Question, generated, w.groundTruth, judgeLLM, w.item.QuestionType,
 			)
+			fallback := isJudgeFallback(explanation)
+			if fallback {
+				fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, w.idx, explanation)
+			}
 
 			results[i] = StudyQuestionResult{
 				QuestionID:      w.item.QuestionID,
@@ -698,6 +706,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				QALatencyMs:     qaLatency,
 				JudgeLatencyMs:  judgeLatency,
 				Recall:          w.recall,
+				JudgeFallback:   fallback,
 			}
 
 			done := atomic.AddInt64(&completed, 1)
@@ -781,6 +790,21 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		float64(qaCorrect)/float64(len(allResults))*100, qaCorrect, len(allResults),
 		totalQALatency/float64(max(len(allResults), 1)),
 		totalTime.Seconds())
+	reportJudgeFallbacks(t, model.Name, allResults)
+}
+
+// reportJudgeFallbacks fails the run when any verdict, including ones
+// resumed from an earlier run, came from string matching after a failed
+// judge call. Resuming does not re-judge them.
+func reportJudgeFallbacks(t *testing.T, modelName string, results []StudyQuestionResult) {
+	t.Helper()
+	n := 0
+	for _, r := range results {
+		if r.JudgeFallback {
+			n++
+		}
+	}
+	failOnJudgeFallbacks(t, modelName, n)
 }
 
 // runStudyModelSequential is the original sequential path for concurrency=1.
@@ -884,9 +908,13 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		consecutiveFailures = 0
 
 		// Judge
-		correct, _, judgeLatency := llmJudgeAnswer(
+		correct, explanation, judgeLatency := llmJudgeAnswer(
 			item.Question, generated, groundTruth, judgeLLM, item.QuestionType,
 		)
+		fallback := isJudgeFallback(explanation)
+		if fallback {
+			fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, i, explanation)
+		}
 
 		qr := StudyQuestionResult{
 			QuestionID:      item.QuestionID,
@@ -940,6 +968,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		float64(qaCorrect)/float64(len(allResults))*100, qaCorrect, len(allResults),
 		totalQALatency/float64(max(len(allResults), 1)),
 		totalTime.Seconds())
+	reportJudgeFallbacks(t, model.Name, allResults)
 }
 
 // --- Batch API path ---
@@ -1142,7 +1171,8 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		prompt     string
 	}
 	var judgeWork []judgeItem
-	judgeResults := make(map[string]bool) // questionID → correct
+	judgeResults := make(map[string]bool)   // questionID → correct
+	judgeFallbacks := make(map[string]bool) // questionID → scored by string match
 
 	// A question missing from qaExtracted is one whose batch request errored
 	// or expired. Drop it from `work` rather than judging a synthesised
@@ -1231,6 +1261,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				judgeResults[qid] = correct
 			} else {
 				// Fallback to string matching
+				judgeFallbacks[qid] = true
 				if answer, ok := qaExtracted[qid]; ok {
 					for _, w := range work {
 						if w.item.QuestionID == qid {
@@ -1259,6 +1290,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			GeneratedAnswer: answer,
 			QACorrect:       correct,
 			Recall:          w.recall,
+			JudgeFallback:   judgeFallbacks[w.item.QuestionID],
 		})
 	}
 
@@ -1289,6 +1321,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		len(qaAnswers), len(work),
 		len(judgeResults), len(work))
 	t.Logf("  Batch API saves ~50%% vs synchronous pricing")
+	reportJudgeFallbacks(t, model.Name, allResults)
 }
 
 // pollBatch polls an Anthropic batch until it reaches "ended" status.
