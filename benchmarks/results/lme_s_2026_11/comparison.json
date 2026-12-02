@@ -49,55 +49,6 @@
     }
   },
   {
-    "model_name": "claude-sonnet-5-5",
-    "provider": "anthropic",
-    "model_id": "claude-sonnet-5-5",
-    "corpus": {
-      "name": "longmemeval_s_cleaned.json",
-      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
-      "bytes": 277383467,
-      "questions": 500,
-      "sessions": 23867,
-      "turns": 246750,
-      "upstream": "longmemeval_s_cleaned"
-    },
-    "overall_accuracy": 0.948,
-    "avg_qa_latency_ms": 0,
-    "total_time_s": 649.995945833,
-    "by_type": {
-      "knowledge-update": {
-        "count": 78,
-        "accuracy": 0.9743589743589743,
-        "avg_latency_ms": 0
-      },
-      "multi-session": {
-        "count": 133,
-        "accuracy": 0.924812030075188,
-        "avg_latency_ms": 0
-      },
-      "single-session-assistant": {
-        "count": 56,
-        "accuracy": 0.9821428571428571,
-        "avg_latency_ms": 0
-      },
-      "single-session-preference": {
-        "count": 30,
-        "accuracy": 0.7,
-        "avg_latency_ms": 0
-      },
-      "single-session-user": {
-        "count": 70,
-        "accuracy": 1,
-        "avg_latency_ms": 0
-      },
-      "temporal-reasoning": {
-        "count": 133,
-        "accuracy": 0.9699248120300752,
-        "avg_latency_ms": 0
-      }
-    }
-  },
-  {
     "model_name": "claude-opus-5",
     "provider": "anthropic",
     "model_id": "claude-opus-5",
@@ -142,6 +93,55 @@
       "temporal-reasoning": {
         "count": 133,
         "accuracy": 0.9624060150375939,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-sonnet-5-5",
+    "provider": "anthropic",
+    "model_id": "claude-sonnet-5-5",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.948,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 649.995945833,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9743589743589743,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.924812030075188,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.7,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
         "avg_latency_ms": 0
       }
     }
@@ -241,6 +241,55 @@
         "count": 133,
         "accuracy": 0.9699248120300752,
         "avg_latency_ms": 12869.006676691723
+      }
+    }
+  },
+  {
+    "model_name": "amazon-ergo-1.0",
+    "provider": "openrouter",
+    "model_id": "amazon/ergo-1.0",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.934,
+    "avg_qa_latency_ms": 8579.181044000012,
+    "total_time_s": 892.947008041,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9230769230769231,
+        "avg_latency_ms": 7980.163512820511
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8796992481203008,
+        "avg_latency_ms": 12080.643300751892
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9642857142857143,
+        "avg_latency_ms": 3049.9161428571433
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 10491.4295
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 3758.9447714285716
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 9862.766060150374
       }
     }
   },

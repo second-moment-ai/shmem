@@ -38,6 +38,9 @@ RESULT_SETS = [
     # covers only the API call, not the wait for the cap. Claude Fable 5.2
     # ran through the Batch API; its latency comes from the 2026-11 sample.
     ("results/study_2026_11_neon", True),
+    # 2026-12-01: Amazon Ergo 1.0 through OpenRouter, synchronous at
+    # concurrency 6, alongside its long-haystack run on the same machine.
+    ("results/study_2026_12_ergo", True),
 ]
 # The charts are written next to the newest results.
 RESULTS_DIR = RESULT_SETS[-1][0]
@@ -167,6 +170,8 @@ PRICING = {
     "deepseek-v4.1-flash": 0.15,
     "qwen3.5-397b":        0.55,
     "qwen3.8-max":         2.00,
+    # Added 2026-12-01, OpenRouter's rate that day.
+    "amazon-ergo-1.0":     1.00,
 }
 
 # Which API served the model in THIS run — not who trained it. Gemma is
@@ -195,6 +200,7 @@ PROVIDER = {
     "gemma-4-31b": "openrouter", "gemma-4-26b-a4b": "openrouter",
     "deepseek-v4-pro": "openrouter", "deepseek-v4.1-flash": "openrouter",
     "qwen3.5-397b": "openrouter", "qwen3.8-max": "openrouter",
+    "amazon-ergo-1.0": "openrouter",
 }
 
 # Four categories, validated with the dataviz skill's validate_palette.js
