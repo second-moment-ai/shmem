@@ -2,8 +2,10 @@ package dashboard
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -24,9 +26,21 @@ type historySpan struct {
 	Share sharing.LogEntry
 	// IDs is what remains, in the order the share placed them.
 	IDs []string
-	// Moved: a fact of this share was placed again by a later share, so
-	// the original span reaches past this moment.
+	// Moved: a fact this share placed was placed again by a later
+	// share (whether or not it was unshared in between), so the span the
+	// server has on record reaches past this moment.
 	Moved bool
+}
+
+// Key names a share uniquely within a space: its head fact and when it
+// was shared. The head alone isn't enough, since a later share can start
+// with the same fact.
+func (sp *historySpan) Key() string {
+	head := sp.Share.FactID
+	if head == "" && len(sp.Share.FactIDs) > 0 {
+		head = sp.Share.FactIDs[0]
+	}
+	return head + "@" + sp.Share.When.UTC().Format(time.RFC3339Nano)
 }
 
 // reconstructMoments replays a space's share log, oldest first, into its
@@ -52,6 +66,7 @@ func reconstructMoments(log []sharing.LogEntry, space string) []*historySpan {
 
 	var spans []*historySpan
 	holder := map[string]*historySpan{}
+	placedBy := map[string][]*historySpan{} // every share that ever placed a fact
 	remove := func(sp *historySpan, id string) {
 		for i, x := range sp.IDs {
 			if x == id {
@@ -71,8 +86,11 @@ func reconstructMoments(log []sharing.LogEntry, space string) []*historySpan {
 			for _, id := range dedupe(ids) {
 				if prev := holder[id]; prev != nil {
 					remove(prev, id)
+				}
+				for _, prev := range placedBy[id] {
 					prev.Moved = true
 				}
+				placedBy[id] = append(placedBy[id], sp)
 				holder[id] = sp
 				sp.IDs = append(sp.IDs, id)
 			}
@@ -105,9 +123,10 @@ type historyFact struct {
 
 // historyMoment is one share as the History view shows it.
 type historyMoment struct {
-	// ID is the share's head fact: the moment's stable name, and what
-	// /api/history/unshare takes.
+	// ID names the share (historySpan.Key): what /api/history/unshare
+	// takes. Head is the share's first fact.
 	ID       string `json:"id"`
+	Head     string `json:"head"`
 	Title    string `json:"title"`
 	SharedAt string `json:"shared_at"`
 	Actor    string `json:"actor,omitempty"`
@@ -134,12 +153,12 @@ func momentsOf(spans []*historySpan, lookup func(id string) (types.Fact, bool)) 
 	out := make([]historyMoment, 0, len(spans))
 	for _, sp := range spans {
 		m := historyMoment{
-			ID: sp.Share.FactID, SharedAt: sp.Share.When.UTC().Format(time.RFC3339),
+			ID: sp.Key(), Head: sp.Share.FactID, SharedAt: sp.Share.When.UTC().Format(time.RFC3339),
 			Actor: sp.Share.Actor, Own: isOwnPerson(sp.Share.Person),
 			FactIDs: sp.IDs, Facts: []historyFact{},
 		}
-		if m.ID == "" {
-			m.ID = sp.IDs[0]
+		if m.Head == "" {
+			m.Head = sp.IDs[0]
 		}
 		if !m.Own {
 			m.SharedBy = personName(sp.Share.Person)
@@ -253,14 +272,22 @@ func (s *Server) handleHistoryUnshare(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		var found *historySpan
 		for _, sp := range reconstructMoments(log, req.Space) {
-			if sp.Share.FactID == req.ID || (sp.Share.FactID == "" && sp.IDs[0] == req.ID) {
-				return sp, nil
+			if sp.Key() == req.ID {
+				if found != nil {
+					return nil, errAmbiguousMoment
+				}
+				found = sp
 			}
 		}
-		return nil, nil
+		return found, nil
 	}
 	sp, err := find()
+	if errors.Is(err, errAmbiguousMoment) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -277,7 +304,7 @@ func (s *Server) handleHistoryUnshare(w http.ResponseWriter, r *http.Request) {
 	if !sp.Moved {
 		// One retraction for the whole span: unsharing a span member
 		// retracts what is left of its span in that space.
-		if err := shareCall(r, "unshare_facts", map[string]any{"fact_id": sp.IDs[0], "from": req.Space}, nil); err != nil {
+		if err := shareCall(r, "unshare_facts", map[string]any{"fact_id": sp.IDs[0], "from": req.Space}, nil); err != nil && !notPlaced(err) {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -292,11 +319,22 @@ func (s *Server) handleHistoryUnshare(w http.ResponseWriter, r *http.Request) {
 		// What is left goes fact by fact, so a fact a later share placed
 		// again stays with that share.
 		for _, id := range sp.IDs {
-			if err := shareCall(r, "unshare_facts", map[string]any{"fact_id": id, "from": req.Space, "only_this": true}, nil); err != nil {
+			if err := shareCall(r, "unshare_facts", map[string]any{"fact_id": id, "from": req.Space, "only_this": true}, nil); err != nil && !notPlaced(err) {
 				writeError(w, http.StatusBadGateway, err.Error())
 				return
 			}
 		}
 	}
 	writeJSON(w, map[string]any{"unshared": want, "from": req.Space})
+}
+
+var errAmbiguousMoment = errors.New("two shares match that moment; unshare its facts from the CLI (shmem unshare --only)")
+
+// notPlaced reports an unshare_facts refusal because the fact is no
+// longer in the space: someone else retracted it (in a space you write
+// to but don't own, the log here doesn't carry their unshare). That fact
+// is already where the user wants it.
+func notPlaced(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "is not currently shared anywhere") || strings.Contains(msg, " is not in ")
 }

@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,6 +98,11 @@ func TestReconstructMoments(t *testing.T) {
 			want: []spanView{{Head: "a", IDs: []string{"a"}, Moved: true}, {Head: "b", IDs: []string{"b", "c"}}},
 		},
 		{
+			name: "a fact unshared and then placed by a later share marks the first as moved",
+			log:  newestFirst(share(1, "team", "a", "b"), unshare(2, "team", "b"), share(3, "team", "b", "c")),
+			want: []spanView{{Head: "a", IDs: []string{"a"}, Moved: true}, {Head: "b", IDs: []string{"b", "c"}}},
+		},
+		{
 			name: "an unshare before its share doesn't touch it",
 			log:  newestFirst(unshare(1, "team", "a"), share(2, "team", "a")),
 			want: []spanView{{Head: "a", IDs: []string{"a"}}},
@@ -152,7 +158,7 @@ func TestMomentsOfDatesByFacts(t *testing.T) {
 		t.Fatalf("got %d moments, want 3: %+v", len(got), got)
 	}
 	old, newer, absent := got[0], got[1], got[2]
-	if old.ID != "old-2" || old.Start != "2026-03-05T09:00:00Z" || old.End != "2026-03-06T09:00:00Z" {
+	if old.Head != "old-2" || old.Start != "2026-03-05T09:00:00Z" || old.End != "2026-03-06T09:00:00Z" {
 		t.Errorf("first moment = %+v; want the older work, spanning its facts", old)
 	}
 	if old.Title != "the earlier work" || len(old.Facts) != 2 || old.Facts[0].ID != "old-1" || old.Missing != 1 {
@@ -161,7 +167,7 @@ func TestMomentsOfDatesByFacts(t *testing.T) {
 	if old.Own || old.SharedBy != "bob@desk" {
 		t.Errorf("teammate's moment: own=%v shared_by=%q", old.Own, old.SharedBy)
 	}
-	if newer.ID != "new" || !newer.Own || newer.Start != "2026-03-20T09:00:00Z" {
+	if newer.Head != "new" || !newer.Own || newer.Start != "2026-03-20T09:00:00Z" {
 		t.Errorf("second moment = %+v; want the user's later work", newer)
 	}
 	if !absent.DatedByShare || absent.Start != "2026-10-01T03:00:00Z" || absent.Title != "" || absent.Missing != 1 {
@@ -255,7 +261,7 @@ func TestHistoryRoute(t *testing.T) {
 		t.Fatalf("moments = %+v; want only the standing share", got.Moments)
 	}
 	m := got.Moments[0]
-	if m.ID != string(id) || !m.Own || m.Start != "2026-02-03T10:00:00Z" ||
+	if m.Head != string(id) || !m.Own || m.Start != "2026-02-03T10:00:00Z" ||
 		len(m.Facts) != 1 || m.Facts[0].Content != "we chose the slower migration on purpose" {
 		t.Errorf("moment = %+v", m)
 	}
@@ -287,7 +293,7 @@ func TestHistoryUnshare(t *testing.T) {
 			}
 			return orig(ctx, tool, args, dst)
 		}
-		if rec := post(srv, `{"space":"team","id":"a"}`); rec.Code != http.StatusOK {
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T01:00:00Z"}`); rec.Code != http.StatusOK {
 			t.Fatalf("unshare: %d %s", rec.Code, rec.Body.String())
 		}
 		want := []map[string]any{{"fact_id": "a", "from": "team"}}
@@ -311,7 +317,7 @@ func TestHistoryUnshare(t *testing.T) {
 			}
 			return orig(ctx, tool, args, dst)
 		}
-		if rec := post(srv, `{"space":"team","id":"a"}`); rec.Code != http.StatusOK {
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T01:00:00Z"}`); rec.Code != http.StatusOK {
 			t.Fatalf("unshare: %d %s", rec.Code, rec.Body.String())
 		}
 		want := []map[string]any{
@@ -326,7 +332,7 @@ func TestHistoryUnshare(t *testing.T) {
 	t.Run("a span that moved on goes fact by fact", func(t *testing.T) {
 		entries := []sharing.LogEntry{own(1, "a", "b"), own(2, "b", "c")}
 		srv, _, calls := historyServer(t, func() string { return logJSON(t, entries...) })
-		if rec := post(srv, `{"space":"team","id":"a"}`); rec.Code != http.StatusOK {
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T01:00:00Z"}`); rec.Code != http.StatusOK {
 			t.Fatalf("unshare: %d %s", rec.Code, rec.Body.String())
 		}
 		want := []map[string]any{{"fact_id": "a", "from": "team", "only_this": true}}
@@ -335,11 +341,66 @@ func TestHistoryUnshare(t *testing.T) {
 		}
 	})
 
+	t.Run("two shares with the same head are told apart", func(t *testing.T) {
+		// A [a,b]; a unshared alone; B [a]. Both start with a.
+		entries := []sharing.LogEntry{own(1, "a", "b"), unshare(2, "team", "a"), own(3, "a")}
+		srv, _, calls := historyServer(t, func() string { return logJSON(t, entries...) })
+		orig := callShareTool
+		callShareTool = func(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
+			if tool == "unshare_facts" {
+				entries = append(entries, unshare(4+len(entries), "team", args["fact_id"].(string)))
+			}
+			return orig(ctx, tool, args, dst)
+		}
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T03:00:00Z"}`); rec.Code != http.StatusOK {
+			t.Fatalf("unshare: %d %s", rec.Code, rec.Body.String())
+		}
+		// B placed a again, so A is marked moved too; B itself retracts
+		// a, not A's b.
+		want := []map[string]any{{"fact_id": "a", "from": "team"}}
+		if !reflect.DeepEqual(*calls, want) {
+			t.Errorf("unshare_facts calls = %v, want %v", *calls, want)
+		}
+		*calls = nil
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T01:00:00Z"}`); rec.Code != http.StatusOK {
+			t.Fatalf("unshare: %d %s", rec.Code, rec.Body.String())
+		}
+		want = []map[string]any{{"fact_id": "b", "from": "team", "only_this": true}}
+		if !reflect.DeepEqual(*calls, want) {
+			t.Errorf("unshare_facts calls = %v, want %v (A goes fact by fact)", *calls, want)
+		}
+	})
+
+	t.Run("a fact someone else already retracted doesn't block the rest", func(t *testing.T) {
+		entries := []sharing.LogEntry{own(1, "a", "b", "c")}
+		srv, _, calls := historyServer(t, func() string { return logJSON(t, entries...) })
+		orig := callShareTool
+		callShareTool = func(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
+			if tool == "unshare_facts" && args["fact_id"] == "a" {
+				orig(ctx, tool, args, dst)
+				return "", errors.New("a is not currently shared anywhere")
+			}
+			return orig(ctx, tool, args, dst)
+		}
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T01:00:00Z"}`); rec.Code != http.StatusOK {
+			t.Fatalf("unshare: %d %s", rec.Code, rec.Body.String())
+		}
+		want := []map[string]any{
+			{"fact_id": "a", "from": "team"},
+			{"fact_id": "a", "from": "team", "only_this": true},
+			{"fact_id": "b", "from": "team", "only_this": true},
+			{"fact_id": "c", "from": "team", "only_this": true},
+		}
+		if !reflect.DeepEqual(*calls, want) {
+			t.Errorf("unshare_facts calls = %v, want %v", *calls, want)
+		}
+	})
+
 	t.Run("a teammate's share is theirs to unshare", func(t *testing.T) {
 		e := share(1, "team", "a")
 		e.Person = "bob@desk"
 		srv, _, calls := historyServer(t, func() string { return logJSON(t, e) })
-		if rec := post(srv, `{"space":"team","id":"a"}`); rec.Code != http.StatusForbidden {
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T01:00:00Z"}`); rec.Code != http.StatusForbidden {
 			t.Errorf("unshare a teammate's: %d %s, want 403", rec.Code, rec.Body.String())
 		}
 		if len(*calls) != 0 {
@@ -349,7 +410,7 @@ func TestHistoryUnshare(t *testing.T) {
 
 	t.Run("nothing left", func(t *testing.T) {
 		srv, _, _ := historyServer(t, func() string { return logJSON(t, own(1, "a"), unshare(2, "team", "a")) })
-		if rec := post(srv, `{"space":"team","id":"a"}`); rec.Code != http.StatusNotFound {
+		if rec := post(srv, `{"space":"team","id":"a@2026-10-01T01:00:00Z"}`); rec.Code != http.StatusNotFound {
 			t.Errorf("unshare a retracted share: %d %s, want 404", rec.Code, rec.Body.String())
 		}
 	})

@@ -1553,7 +1553,7 @@
             <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
             ${factLink(f.id, f.id.slice(0, 12))}
           </div>
-          <div class="fact-content">${highlight(esc(f.content), words)}</div>
+          <div class="fact-content">${highlight(f.content || '', words)}</div>
         </div>`).join('') +
         (m.missing ? `<p class="muted">${m.missing} more fact${m.missing === 1 ? '' : 's'} not on this machine yet: they arrive with sync.</p>` : '');
     }));
@@ -1561,17 +1561,24 @@
     $$('.btn-unshare', container).forEach(btn => btn.addEventListener('click', () => confirmUnshare(btn, byID.get(btn.dataset.id))));
   }
 
-  function highlight(html, words) {
-    words.forEach(w => {
-      html = html.replace(new RegExp(`(${escRegex(esc(w))})`, 'gi'), '<mark>$1</mark>');
-    });
-    return html;
+  // highlight escapes text, marking the search words: matched on the raw
+  // text, so a word never lands inside an entity or an earlier <mark>.
+  function highlight(text, words) {
+    if (!words.length) return esc(text);
+    const re = new RegExp(words.map(escRegex).join('|'), 'gi');
+    let out = '', at = 0;
+    for (const m of text.matchAll(re)) {
+      if (!m[0]) continue;
+      out += esc(text.slice(at, m.index)) + `<mark>${esc(m[0])}</mark>`;
+      at = m.index + m[0].length;
+    }
+    return out + esc(text.slice(at));
   }
 
   function momentHTML(m) {
     const n = m.fact_ids.length;
     const when = m.start.slice(0, 10) === m.end.slice(0, 10) ? fmtDay(m.start) : `${fmtDay(m.start)} – ${fmtDay(m.end)}`;
-    const title = m.title || (m.missing === n ? 'Not on this machine yet' : m.id);
+    const title = m.title || (m.missing === n ? 'Not on this machine yet' : m.head);
     return `
       <div class="fact-item moment" data-id="${esc(m.id)}">
         <div>
@@ -1581,7 +1588,7 @@
             <span>${m.own ? 'shared by you' : `shared by ${esc(m.shared_by || 'a teammate')}`}</span>
             <span title="${esc(m.shared_at)}">shared ${timeAgo(m.shared_at)}</span>
           </div>
-          <div class="fact-content"><strong>${highlight(esc(title), historyState.q.toLowerCase().split(/\s+/).filter(Boolean))}</strong></div>
+          <div class="fact-content"><strong>${highlight(title, historyState.q.toLowerCase().split(/\s+/).filter(Boolean))}</strong></div>
           <details class="moment-text"><summary class="muted">full text</summary><div class="moment-facts"></div></details>
         </div>
         <div class="moment-actions">
