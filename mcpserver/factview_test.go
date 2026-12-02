@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/serverauth"
+	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
@@ -65,7 +66,7 @@ func TestShareShowPermalinks(t *testing.T) {
 	if err := json.Unmarshal([]byte(call(t, w.alice, "share_show", map[string]any{"fact_id": w.shared})), &own); err != nil {
 		t.Fatal(err)
 	}
-	if len(own.Permalinks) != 1 || own.Permalinks[0] != (Permalink{Target: "team", FactID: w.shared, Form: "unchanged", URL: link}) {
+	if len(own.Permalinks) != 1 || own.Permalinks[0] != (Permalink{Target: "team", FactID: w.shared, Form: "unchanged", URL: link, Snippet: own.Snippet}) {
 		t.Errorf("owner's permalinks = %+v, want one to team at %s", own.Permalinks, link)
 	}
 	if own.Created.IsZero() {
@@ -219,5 +220,32 @@ func TestFactAPISession(t *testing.T) {
 	SetAPIAuth(fakeSession{users: w.users, fail: true})
 	if resp, _ := get(t, w.srv+"/v1/facts/"+w.shared, cookie("bob")); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("session check failing: %d, want 503", resp.StatusCode)
+	}
+}
+
+// A build's own permalink page replaces the server's however its pattern
+// is spelled, and a pattern that doesn't cover /f/<id> leaves the
+// server's in place.
+func TestPermalinkRouteProbe(t *testing.T) {
+	page := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
+	for pattern, want := range map[string]bool{
+		"GET /f/{id}": true, "GET /f/{ref}": true, "/f/{id}": true, "GET /f/{id...}": true, "/f/": true,
+		"GET /v1/embedded/": false, "GET /fx/{id}": false, "POST /f/{id}": false,
+	} {
+		if got := routesServe(map[string]http.Handler{pattern: page}, http.MethodGet, "/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e"); got != want {
+			t.Errorf("routesServe(%q) = %v, want %v", pattern, got, want)
+		}
+	}
+
+	isolateProjectEnv(t)
+	SetExtraRoutes(func(*accountdb.DB) map[string]http.Handler {
+		return map[string]http.Handler{"GET /f/{ref}": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Write([]byte("the build's page"))
+		})}
+	})
+	t.Cleanup(func() { SetExtraRoutes(nil) })
+	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{"k": {User: "alice", Root: t.TempDir()}})
+	if _, body := get(t, srv.URL+"/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e", map[string]string{"Accept": "text/html"}); body != "the build's page" {
+		t.Errorf("a build route spelled GET /f/{ref} = %q, want the build's page", body)
 	}
 }

@@ -1,8 +1,14 @@
 package sharing
 
 import (
+	"errors"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -58,20 +64,48 @@ func TestShippedAs(t *testing.T) {
 		t.Errorf("collapsed: got %+v, want %+v", got, want)
 	}
 
+	// A narrated record: every line names the whole span, and the record
+	// is linked once, by its first line.
 	src, err := p.LoadFacts([]string{string(ids[1])})
 	if err != nil || len(src) != 1 {
 		t.Fatalf("load: %v", err)
 	}
-	line, err := p.MintNarrated(src[0], types.SourceUser, "They agreed on the plan.", src[0].Timestamp, []string{string(ids[1])}, nil)
+	span := []string{string(ids[1])}
+	line1, err := p.MintNarrated(src[0], types.SourceUser, "They agreed on the plan.", src[0].Timestamp, span, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line2, err := p.MintNarrated(src[0], types.SourceLLM, "Agent wrote it down.", src[0].Timestamp, span, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.CollapseTools = false
-	if _, err := p.Share([]string{string(line)}, "team-memories"); err != nil {
+	if _, err := p.Share([]string{string(line1), string(line2)}, "team-memories"); err != nil {
 		t.Fatalf("share narration: %v", err)
 	}
-	if got, want := p.ShippedAs(string(ids[1])), []Shipped{{"team-memories", string(line), ShippedNarrated}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("narrated: got %+v, want %+v", got, want)
+	if got, want := p.ShippedAs(string(ids[1])), []Shipped{{"team-memories", string(line1), ShippedNarrated}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("narrated: got %+v, want %+v (one link per target, the record's first line)", got, want)
+	}
+
+	// A distilled fact names its sources too, but isn't narration.
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	distilled, err := memDB.InsertFact(types.Fact{
+		ID: types.NewFactID(), Content: "# Burst clamp\n\nClamp to Burst, not Refill.", Source: types.SourceLLM,
+		Timestamp: time.Now(), CallerUser: "dan", Metadata: map[string]string{"distilled_from": string(ids[0])},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memDB.Save()
+	memDB.Close()
+	if _, err := p.Share([]string{string(distilled)}, "team-memories"); err != nil {
+		t.Fatalf("share distilled: %v", err)
+	}
+	if got := p.ShippedAs(string(ids[0])); !slices.Contains(got, Shipped{"team-memories", string(distilled), ShippedDistilled}) {
+		t.Errorf("distilled: got %+v, want an entry for %s marked distilled", got, distilled)
 	}
 
 	if _, err := p.Unshare([]string{standIn}, "team-memories"); err != nil {
@@ -82,5 +116,14 @@ func TestShippedAs(t *testing.T) {
 	}
 	if got := p.ShippedAs("never-shared"); got != nil {
 		t.Errorf("never shared: got %+v", got)
+	}
+}
+
+// A fact that isn't in the root is ErrFactNotFound, which callers tell
+// apart from a failure to read the store.
+func TestVisibilityOfMissingFact(t *testing.T) {
+	p, _ := newTestPublisher(t)
+	if _, err := p.VisibilityOf("00000000-0000-4000-8000-000000000000"); !errors.Is(err, ErrFactNotFound) {
+		t.Errorf("VisibilityOf(missing) = %v, want ErrFactNotFound", err)
 	}
 }

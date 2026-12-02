@@ -2173,12 +2173,28 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 			routes = map[string]http.Handler{}
 		}
 		routes[FactAPIPattern] = withAPIAuth(serverauth.RequireBearerToken(v, opts), factAPI())
-		if _, ok := routes[PermalinkPattern]; !ok {
+		if !routesServe(routes, http.MethodGet, types.PermalinkPath+"00000000-0000-4000-8000-000000000000") {
 			routes[PermalinkPattern] = permalinkFallback()
 		}
 	}
 
 	return withAuthRoutes(handler, version, routes)
+}
+
+// routesServe reports whether any of routes would serve a method request
+// for path: a build's own permalink page, however its pattern is spelled,
+// replaces the server's.
+func routesServe(routes map[string]http.Handler, method, path string) bool {
+	mux := http.NewServeMux()
+	for pattern, h := range routes {
+		mux.Handle(pattern, h)
+	}
+	req, err := http.NewRequest(method, path, nil)
+	if err != nil {
+		return false
+	}
+	_, pattern := mux.Handler(req)
+	return pattern != ""
 }
 
 // rejectAll is the verifier of a server whose configured auth failed

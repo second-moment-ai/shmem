@@ -1,6 +1,8 @@
 package sharing
 
 import (
+	"slices"
+
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/shares"
@@ -82,7 +84,8 @@ func (p Publisher) DerivationOf(f types.Fact) Derivation {
 const (
 	ShippedUnchanged = "unchanged" // the fact itself, under its own id
 	ShippedRedacted  = "redacted"  // a stand-in with share filters applied
-	ShippedNarrated  = "narrated"  // narration lines written from it
+	ShippedNarrated  = "narrated"  // a narrated record written from it (linked by its first line)
+	ShippedDistilled = "distilled" // a fact distilled from it
 )
 
 // Shipped is one fact that reached a target on behalf of an original:
@@ -124,19 +127,33 @@ func (p Publisher) ShippedAs(factID string) []Shipped {
 			others = append(others, e)
 		}
 	}
-	// Narration lines name their sources in distilled_from.
+	// Distilled facts and narration lines name their sources in
+	// distilled_from. Every line of a narrated record names the whole
+	// span, so a record is linked once per target, by its first line
+	// (the ledger's span_head).
 	if len(others) > 0 {
 		if memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil); err == nil {
+			narrated := map[string]bool{} // target → its record already linked
 			for _, e := range others {
 				f, err := memDB.Store.Get(types.FactID(e.Selector))
 				if err != nil || f == nil {
 					continue
 				}
-				for _, src := range splitFactIDs(f.Metadata["distilled_from"]) {
-					if src == factID {
-						out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedNarrated})
-						break
-					}
+				if !slices.Contains(splitFactIDs(f.Metadata["distilled_from"]), factID) {
+					continue
+				}
+				if !types.IsNarrated(*f) {
+					out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedDistilled})
+					continue
+				}
+				head := e.Refs["span_head"]
+				if head == "" {
+					head = e.Selector
+				}
+				key := e.Target + "\x00" + head
+				if !narrated[key] {
+					narrated[key] = true
+					out = append(out, Shipped{Target: e.Target, FactID: head, Form: ShippedNarrated})
 				}
 			}
 			memDB.Close()

@@ -56,6 +56,10 @@ type Permalink struct {
 	// narrated (see sharing.Shipped).
 	Form string `json:"form,omitempty"`
 	URL  string `json:"url,omitempty"`
+	// Snippet is the shipped fact's own first line, the label to give
+	// the link: a redacted or narrated copy doesn't say what the
+	// original did.
+	Snippet string `json:"snippet,omitempty"`
 }
 
 // publicBaseURL is this server's public address (https://<host>), from
@@ -82,6 +86,9 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 	base := publicBaseURL()
 	v := FactView{Kind: "fact"}
 	vis, err := ws.Pub.VisibilityOf(id)
+	if err != nil && !errors.Is(err, sharing.ErrFactNotFound) {
+		return FactView{}, err // the store failed; say so, not "not found"
+	}
 	if err != nil {
 		// Not in the caller's root: a fact shared to them lives in its
 		// sharer's, read through their grant. Only who shared it is
@@ -98,7 +105,7 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 		if owner := f.Person(); owner != "" && owner != scope.User {
 			v.SharedBy = displayName(scope, owner)
 		}
-		v.Permalinks = []Permalink{{Target: ref, FactID: v.ID, Form: sharing.ShippedUnchanged, URL: types.Permalink(base, v.ID)}}
+		v.Permalinks = []Permalink{{Target: ref, FactID: v.ID, Form: sharing.ShippedUnchanged, URL: types.Permalink(base, v.ID), Snippet: v.Snippet}}
 		return v, nil
 	}
 	v.ID = vis.FactID
@@ -116,7 +123,7 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 	if owner := sharedBy(facts[0], scope.User); owner != "" {
 		v.SharedBy = displayName(scope, owner)
 		for _, pl := range v.Placements {
-			v.Permalinks = append(v.Permalinks, Permalink{Target: pl.Project, FactID: v.ID, Form: sharing.ShippedUnchanged, URL: types.Permalink(base, v.ID)})
+			v.Permalinks = append(v.Permalinks, Permalink{Target: pl.Project, FactID: v.ID, Form: sharing.ShippedUnchanged, URL: types.Permalink(base, v.ID), Snippet: v.Snippet})
 		}
 		return v, nil
 	}
@@ -130,7 +137,15 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 	add := func(target, factID, form string) {
 		if k := [2]string{target, factID}; !seen[k] {
 			seen[k] = true
-			v.Permalinks = append(v.Permalinks, Permalink{Target: target, FactID: factID, Form: form, URL: types.Permalink(base, factID)})
+			snippet := v.Snippet
+			if factID != v.ID {
+				// Label with what shipped, never the original's text.
+				snippet = ""
+				if shipped, err := ws.Pub.LoadFacts([]string{factID}); err == nil && len(shipped) == 1 {
+					snippet = sharing.FactSnippet(shipped[0])
+				}
+			}
+			v.Permalinks = append(v.Permalinks, Permalink{Target: target, FactID: factID, Form: form, URL: types.Permalink(base, factID), Snippet: snippet})
 		}
 	}
 	for _, s := range ws.Pub.ShippedAs(id) {

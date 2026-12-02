@@ -15,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // Sharing needs a server: it is how what one shares reaches anyone else.
@@ -96,6 +97,11 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 		if err := json.Unmarshal(request.Params.Arguments, &args); err != nil {
 			return nil, true, err
 		}
+	}
+	// A fact link names its fact: resolve it here, so a server that
+	// predates links reads the id.
+	if ref, ok := args["fact_id"].(string); ok {
+		args["fact_id"] = types.FactIDFromRef(ref)
 	}
 	if p := localOnlyTarget(request.Params.Name, args); p != "" {
 		return nil, true, fmt.Errorf("%q is local-only on this machine: its memory stays here, and %s would put it on your account. To sync the project first: shmem admin project sync %s", p, request.Params.Name, p)

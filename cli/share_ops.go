@@ -168,10 +168,11 @@ type showView struct {
 // permalink is one of share_show's permalinks: the link to a fact as it
 // reached one target.
 type permalink struct {
-	Target string `json:"target"`
-	FactID string `json:"fact_id"`
-	Form   string `json:"form"`
-	URL    string `json:"url"`
+	Target  string `json:"target"`
+	FactID  string `json:"fact_id"`
+	Form    string `json:"form"`
+	URL     string `json:"url"`
+	Snippet string `json:"snippet"` // the shipped fact's own first line
 }
 
 func (v showView) body() string { return v.Content }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // newShareCmd implements `shmem share` — the one gate through which
@@ -175,6 +177,10 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 // ships as a single new fact carrying the span as provenance. A single
 // n- id names a nomination.
 func runShareSpan(ctx context.Context, ids []string, f *shareFlags) error {
+	ids = slices.Clone(ids)
+	for i, id := range ids {
+		ids[i] = types.FactIDFromRef(id) // a pasted link names its fact
+	}
 	nomID := ""
 	if len(ids) == 1 && strings.HasPrefix(ids[0], "n-") {
 		nomID = ids[0]
@@ -319,6 +325,7 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 	if len(f.to) > 0 {
 		return fmt.Errorf("--to cannot be combined with --amend: the revision replaces the fact in every space it's in (unshare and share again to change spaces)")
 	}
+	f.amend = types.FactIDFromRef(f.amend) // a pasted link names its fact
 	v, err := shareShow(ctx, f.amend)
 	if err != nil {
 		return err
@@ -611,7 +618,7 @@ as share notices give) unshares what sharing it placed.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			factID := args[0]
+			factID := types.FactIDFromRef(args[0]) // a pasted link names its fact
 			v, err := shareShow(ctx, factID)
 			if err != nil {
 				return err
@@ -795,7 +802,13 @@ Examples:
 			out := cmd.OutOrStdout()
 			for _, l := range links {
 				if slack {
-					fmt.Fprintf(out, "<%s|%s>\n", l.URL, slackLabel(v.Snippet))
+					// The label is what shipped there: a redacted or
+					// narrated copy's own first line, never the original's.
+					label := l.Snippet
+					if label == "" {
+						label = "shmem fact"
+					}
+					fmt.Fprintf(out, "<%s|%s>\n", l.URL, slackLabel(label))
 					continue
 				}
 				fmt.Fprintf(out, "%-20s %-10s %s\n", l.Target, l.Form, l.URL)

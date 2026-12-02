@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -235,16 +236,18 @@ func TestFactViewOfTeammatesShare(t *testing.T) {
 }
 
 // share link prints the link each target got, naming the fact that
-// shipped there, and sends the server the id from a pasted link.
+// shipped there and labelled with what shipped, and sends the server the
+// id from a pasted link.
 func TestShareLink(t *testing.T) {
 	hostedRoot(t, &fakeShareServer{})
 	const orig = "0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e"
 	var asked string
 	shareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
 		asked, _ = args["fact_id"].(string)
-		return `{"kind":"fact","id":"` + orig + `","snippet":"Retry cap <3> | done","permalinks":[` +
-			`{"target":"team","fact_id":"` + orig + `","form":"unchanged","url":"https://shmem.example.com/f/` + orig + `"},` +
-			`{"target":"eng","fact_id":"c1","form":"redacted","url":"https://shmem.example.com/f/c1"}]}`, nil
+		return `{"kind":"fact","id":"` + orig + `","snippet":"Token sk-live-123 rotated <3> | done","permalinks":[` +
+			`{"target":"team","fact_id":"` + orig + `","form":"unchanged","url":"https://shmem.example.com/f/` + orig + `","snippet":"Token sk-live-123 rotated <3> | done"},` +
+			`{"target":"eng","fact_id":"c1","form":"redacted","url":"https://shmem.example.com/f/c1","snippet":"Token [omitted] rotated <3> | done"},` +
+			`{"target":"ops","fact_id":"c2","form":"redacted","url":"https://shmem.example.com/f/c2"}]}`, nil
 	}
 	run := func(args ...string) string {
 		t.Helper()
@@ -264,7 +267,38 @@ func TestShareLink(t *testing.T) {
 	if !strings.Contains(out, "https://shmem.example.com/f/"+orig) || !strings.Contains(out, "https://shmem.example.com/f/c1") {
 		t.Errorf("links = %q", out)
 	}
-	if got, want := run(orig, "--to", "eng", "--slack"), "<https://shmem.example.com/f/c1|Retry cap &lt;3&gt; / done>\n"; got != want {
+	// A redacted copy's link is labelled with the copy, never the
+	// original's text, and one with no known label gets a neutral one.
+	if got, want := run(orig, "--to", "eng", "--slack"), "<https://shmem.example.com/f/c1|Token [omitted] rotated &lt;3&gt; / done>\n"; got != want {
 		t.Errorf("slack link = %q, want %q", got, want)
+	}
+	if got, want := run(orig, "--to", "ops", "--slack"), "<https://shmem.example.com/f/c2|shmem fact>\n"; got != want {
+		t.Errorf("unlabelled slack link = %q, want %q", got, want)
+	}
+}
+
+// unshare takes a pasted link and retracts the fact it names.
+func TestUnshareTakesALink(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	const id = "0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e"
+	var unshared string
+	shareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "share_show":
+			return `{"kind":"fact","id":"` + id + `","snippet":"s","placements":[{"project":"team","actor":"dan","ts":"2026-11-30T00:00:00Z"}]}`, nil
+		case "unshare_facts":
+			unshared, _ = args["fact_id"].(string)
+			return `{"unshared":1,"from":["team"]}`, nil
+		}
+		return "", nil
+	}
+	cmd := NewRootCmd("test")
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"unshare", "https://shmem.example.com/f/" + id, "--yes"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if unshared != id {
+		t.Errorf("unshare_facts got %q, want the id from the link", unshared)
 	}
 }
