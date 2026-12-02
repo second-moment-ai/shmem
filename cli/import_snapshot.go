@@ -13,6 +13,8 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -23,7 +25,8 @@ import (
 // required. Fields a raw export carries about who stored the fact and where
 // (owner_user, caller_user, caller_agent, project, dedup_key) are not read:
 // whoever imports a snapshot owns what they import, and --project decides
-// where it lands.
+// where it lands. Metadata keys holding the exporting store's local state
+// are dropped too (see snapshotLocalKeys).
 type snapshotRecord struct {
 	ID        string                     `json:"id"`
 	Content   string                     `json:"content"`
@@ -130,6 +133,9 @@ type snapshotStats struct {
 // load, as are share-event records (sharing bookkeeping, not memory).
 // Records without a usable timestamp get now.
 func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, error) {
+	// The importer is the author, as with the conversation importers; the
+	// record's own author fields are never read.
+	callerUser := os.Getenv("SHMEM_CALLER_USER")
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), maxSnapshotLine)
 	var facts []types.Fact
@@ -161,13 +167,15 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 		if rec.ID != "" {
 			meta["snapshot_id"] = rec.ID
 		}
+		meta[importKeyMeta] = snapshotImportKey(rec)
 		facts = append(facts, types.Fact{
-			ID:        types.NewFactID(),
-			Content:   rec.Content,
-			Source:    kind,
-			Timestamp: parseSnapshotTime(rec.Timestamp, now),
-			Metadata:  meta,
-			DedupKey:  snapshotDedupKey(rec),
+			ID:          types.NewFactID(),
+			Content:     rec.Content,
+			Source:      kind,
+			Timestamp:   parseSnapshotTime(rec.Timestamp, now),
+			Metadata:    meta,
+			CallerUser:  callerUser,
+			CallerAgent: "snapshot",
 		})
 	}
 	if err := sc.Err(); err != nil {
@@ -176,12 +184,36 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 	return facts, stats, nil
 }
 
-// snapshotMetadata keeps a record's string-valued metadata. Fact metadata
-// is string to string; other values (numbers, objects) are dropped rather
-// than failing the record.
+// snapshotLocalKeys are metadata keys that describe the exporting store
+// rather than the fact: replica markers and sync bookkeeping each store
+// stamps for itself, and copies of the identity and placement fields the
+// importer decides. Carried over, a via marker would make the importer's
+// own facts look like someone else's replica (never pushed, shown as
+// foreign).
+var snapshotLocalKeys = map[string]bool{
+	store.ViaKey:            true,
+	store.ReplicaClaimKey:   true,
+	store.AuthorStampKey:    true,
+	sync.UnsyncedProjectKey: true,
+	"id":                    true,
+	"project":               true,
+	"owner_user":            true,
+	"caller_user":           true,
+	"caller_agent":          true,
+	"dedup_key":             true,
+	"remote_id":             true,
+	importKeyMeta:           true,
+}
+
+// snapshotMetadata keeps a record's string-valued metadata, minus
+// snapshotLocalKeys. Fact metadata is string to string; other values
+// (numbers, objects) are dropped rather than failing the record.
 func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
-	meta := make(map[string]string, len(raw)+2)
+	meta := make(map[string]string, len(raw)+3)
 	for k, v := range raw {
+		if snapshotLocalKeys[k] {
+			continue
+		}
 		var s string
 		if json.Unmarshal(v, &s) == nil {
 			meta[k] = s
@@ -190,11 +222,11 @@ func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
 	return meta
 }
 
-// snapshotDedupKey identifies a record across imports from its snapshot id
+// snapshotImportKey identifies a record across imports from its snapshot id
 // and its original text, so loading the same snapshot again is a no-op even
 // for records without a timestamp (which get a fresh one each run). The text
 // is part of the key because short snapshot ids can repeat across snapshots.
-func snapshotDedupKey(rec snapshotRecord) string {
+func snapshotImportKey(rec snapshotRecord) string {
 	h := sha256.Sum256([]byte(rec.ID + "\x00" + rec.Content))
 	return "snapshot:" + hex.EncodeToString(h[:16])
 }

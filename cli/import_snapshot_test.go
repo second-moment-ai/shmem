@@ -17,11 +17,12 @@ import (
 // of snapshots, plus a share-event row the raw export also carries.
 const (
 	snapshotHistoryLine = `{"id":"ab12cd34","timestamp":"2026-03-12T10:00:00Z","content":"Chose SQLite FTS5 for keyword search.","metadata":{"kind":"decision","storyline":"retrieval","tags":"a,b","source":"shmem-history"}}`
-	snapshotRawLine     = `{"id":"0b6e3d1c-6a43-4c55-9a39-1f0f6f3b9a10","content":"The importer keeps original timestamps.","source":"llm","timestamp":"2026-04-01T08:30:00.123456Z","caller_user":"someone@laptop","caller_agent":"claude-code","metadata":{"session_id":"s1","turn":3},"project":"theirs","owner_user":"someone","dedup_key":"abc"}`
+	snapshotRawLine     = `{"id":"0b6e3d1c-6a43-4c55-9a39-1f0f6f3b9a10","content":"The importer keeps original timestamps.","source":"llm","timestamp":"2026-04-01T08:30:00.123456Z","caller_user":"someone@laptop","caller_agent":"claude-code","metadata":{"session_id":"s1","turn":3,"via":"pull","author_stamp":"someone@laptop"},"project":"theirs","owner_user":"someone","dedup_key":"abc"}`
 	snapshotShareLine   = `{"id":"7f0c","content":"shared 3 facts","source":"tool","timestamp":"2026-04-02T00:00:00Z","metadata":{"kind":"share-event"}}`
 )
 
 func TestParseSnapshot(t *testing.T) {
+	t.Setenv("SHMEM_CALLER_USER", "me@desk")
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	in := strings.Join([]string{
 		snapshotHistoryLine,
@@ -66,11 +67,21 @@ func TestParseSnapshot(t *testing.T) {
 	if _, ok := raw.Metadata["turn"]; ok {
 		t.Errorf("non-string metadata should be dropped, got %v", raw.Metadata)
 	}
-	if raw.Project != "" || raw.OwnerUser != "" || raw.CallerUser != "" || raw.CallerAgent != "" {
-		t.Errorf("identity fields carried over from the export: %+v", raw)
+	for _, k := range []string{"via", "author_stamp"} {
+		if _, ok := raw.Metadata[k]; ok {
+			t.Errorf("the exporting store's local key %q was carried over: %v", k, raw.Metadata)
+		}
 	}
-	if raw.DedupKey == "" || raw.DedupKey == "abc" || !strings.HasPrefix(raw.DedupKey, "snapshot:") {
-		t.Errorf("dedup key = %q, want one derived from the snapshot record", raw.DedupKey)
+	if raw.Project != "" || raw.OwnerUser != "" || raw.CallerUser != "me@desk" || raw.CallerAgent != "snapshot" {
+		t.Errorf("want the importer's identity, not the export's: %+v", raw)
+	}
+	// dedup_key means "queued for push" to the sync layer; the snapshot's
+	// identity rides metadata instead, so push --stranded still finds it.
+	if raw.DedupKey != "" {
+		t.Errorf("DedupKey = %q, want empty", raw.DedupKey)
+	}
+	if k := raw.Metadata[importKeyMeta]; !strings.HasPrefix(k, "snapshot:") {
+		t.Errorf("import key = %q, want one derived from the snapshot record", k)
 	}
 
 	odd := facts[2]
@@ -82,12 +93,12 @@ func TestParseSnapshot(t *testing.T) {
 	}
 }
 
-func TestSnapshotDedupKey(t *testing.T) {
-	a := snapshotDedupKey(snapshotRecord{ID: "ab12cd34", Content: "x"})
-	if a != snapshotDedupKey(snapshotRecord{ID: "ab12cd34", Content: "x", Timestamp: "2026-01-01"}) {
+func TestSnapshotImportKey(t *testing.T) {
+	a := snapshotImportKey(snapshotRecord{ID: "ab12cd34", Content: "x"})
+	if a != snapshotImportKey(snapshotRecord{ID: "ab12cd34", Content: "x", Timestamp: "2026-01-01"}) {
 		t.Error("key should not depend on the timestamp")
 	}
-	if a == snapshotDedupKey(snapshotRecord{ID: "ab12cd34", Content: "y"}) {
+	if a == snapshotImportKey(snapshotRecord{ID: "ab12cd34", Content: "y"}) {
 		t.Error("the same short id in another snapshot should not collide")
 	}
 }
