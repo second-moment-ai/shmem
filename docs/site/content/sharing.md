@@ -156,6 +156,20 @@ shared it, and nothing more. `share_show` reports the same for agents:
 `derived` (kind, source ids, and any deleted since) for your own fact,
 `shared_by` for anyone else's.
 
+## Reading back what you shared
+
+The dashboard's **History** tab (`shmem dashboard`, `#/history`) reads
+one space back at a time: one moment per share, holding only the facts
+still in the space, dated by when those facts were written rather than
+when they were shared. A timeline counts moments per week; below it the
+moments are grouped by week, newest or oldest first, with a search box
+and each moment's full text on expand. Your own moments have an
+**Unshare** button, which asks before it retracts and goes through the
+same `unshare_facts` every other surface uses. This is the place to read
+what a history replay (`shmem share scan --since all`) placed, and pull
+back what shouldn't be there. Like the other sharing views, it needs a
+shmem server.
+
 ## Deleting a shared fact
 
 Deleting a fact that sits in a shared space retracts it first. `shmem
