@@ -88,6 +88,7 @@ func TestRejudgeExisting(t *testing.T) {
 		ok, explanation, latencyMs := llmJudgeAnswer(qtext[q.QuestionID], q.GeneratedAnswer, q.GroundTruth, judgeLLM, q.QuestionType)
 		q.QACorrect = ok
 		q.JudgeLatencyMs = latencyMs
+		q.JudgeFallback = isJudgeFallback(explanation)
 		// A failed judge call falls back to substring matching, which is
 		// exactly the scoring a rejudge is usually run to replace.
 		if isJudgeFallback(explanation) {

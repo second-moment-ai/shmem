@@ -491,6 +491,16 @@ func isJudgeFallback(explanation string) bool {
 	return strings.HasPrefix(explanation, judgeFallbackPrefix)
 }
 
+// failOnJudgeFallbacks fails the test when n verdicts came from string
+// matching after a failed judge call. Those verdicts are not comparable to
+// judged ones, so the accuracy the run reports is not valid.
+func failOnJudgeFallbacks(t testing.TB, label string, n int) {
+	t.Helper()
+	if n > 0 {
+		t.Errorf("%s: %d answers were scored by string match after a failed judge call; the reported accuracy is not valid. Re-score them with TestRejudgeExisting, or rerun.", label, n)
+	}
+}
+
 // preflightJudge makes one judge call before a run spends anything on QA,
 // so a missing key, a bad key or an unavailable judge model stops the run
 // up front instead of degrading every verdict to string matching.
@@ -756,6 +766,7 @@ func TestLongMemEvalQA(t *testing.T) {
 		t.Fatalf("Create judge LLM: %v", err)
 	}
 	preflightJudge(t, judgeLLM)
+	judgeFallbacks := 0
 
 	maxFacts := 50
 	resultsByType := make(map[string][]lmeResult)
@@ -790,9 +801,13 @@ func TestLongMemEvalQA(t *testing.T) {
 		result.QALatencyMs = qaLatency
 
 		// Judge
-		correct, _, judgeLatency := llmJudgeAnswer(
+		correct, explanation, judgeLatency := llmJudgeAnswer(
 			item.Question, generated, groundTruth, judgeLLM, item.QuestionType,
 		)
+		if isJudgeFallback(explanation) {
+			judgeFallbacks++
+			fmt.Fprintf(os.Stderr, "    q%d judge failed, scored by string match: %s\n", i, explanation)
+		}
 		result.QACorrect = &correct
 		result.JudgeLatencyMs = judgeLatency
 
@@ -866,6 +881,7 @@ func TestLongMemEvalQA(t *testing.T) {
 	if outputPath != "" {
 		saveQAResults(t, outputPath, qaModel, resultsByType, totalFacts, totalTime)
 	}
+	failOnJudgeFallbacks(t, qaModel, judgeFallbacks)
 }
 
 func saveQAResults(t *testing.T, path, qaModel string, resultsByType map[string][]lmeResult, totalFacts int, totalTime time.Duration) {
