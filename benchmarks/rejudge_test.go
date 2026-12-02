@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -76,6 +75,7 @@ func TestRejudgeExisting(t *testing.T) {
 		t.Fatalf("create judge LLM (%s/%s): %v", judgeProvider, judgeModelOverride, err)
 	}
 	t.Logf("Judge: %s/%s", judgeProvider, judgeModelOverride)
+	preflightJudge(t, judgeLLM)
 
 	flipped := 0
 	correct := 0
@@ -90,7 +90,7 @@ func TestRejudgeExisting(t *testing.T) {
 		q.JudgeLatencyMs = latencyMs
 		// A failed judge call falls back to substring matching, which is
 		// exactly the scoring a rejudge is usually run to replace.
-		if strings.HasPrefix(explanation, "fallback:") {
+		if isJudgeFallback(explanation) {
 			fallbacks++
 			t.Logf("  [%s] %s: judge call failed, scored by string match: %s", q.QuestionType, q.QuestionID, explanation)
 		}

@@ -444,6 +444,7 @@ func TestLongMemEvalStudy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create judge LLM: %v", err)
 	}
+	preflightJudge(t, judgeLLM)
 
 	// Run each model
 	for _, model := range cfg.Models {
@@ -635,6 +636,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	results := make([]StudyQuestionResult, len(work))
 	var completed int64
 	var consecutiveFailures int64
+	var judgeFallbacks int64
 
 	sem := make(chan struct{}, concurrency)
 
@@ -685,9 +687,13 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			atomic.StoreInt64(&consecutiveFailures, 0)
 
 			// Judge
-			correct, _, judgeLatency := llmJudgeAnswer(
+			correct, explanation, judgeLatency := llmJudgeAnswer(
 				w.item.Question, generated, w.groundTruth, judgeLLM, w.item.QuestionType,
 			)
+			if isJudgeFallback(explanation) {
+				atomic.AddInt64(&judgeFallbacks, 1)
+				fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, w.idx, explanation)
+			}
 
 			results[i] = StudyQuestionResult{
 				QuestionID:      w.item.QuestionID,
@@ -781,6 +787,17 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		float64(qaCorrect)/float64(len(allResults))*100, qaCorrect, len(allResults),
 		totalQALatency/float64(max(len(allResults), 1)),
 		totalTime.Seconds())
+	reportJudgeFallbacks(t, model.Name, int(atomic.LoadInt64(&judgeFallbacks)))
+}
+
+// reportJudgeFallbacks fails the run when any verdict came from string
+// matching after a failed judge call. Those verdicts are not comparable to
+// judged ones, and they are persisted, so resuming will not re-judge them.
+func reportJudgeFallbacks(t *testing.T, modelName string, n int) {
+	t.Helper()
+	if n > 0 {
+		t.Errorf("%s: %d answers were scored by string match after a failed judge call; the reported accuracy is not valid. Re-score them with TestRejudgeExisting.", modelName, n)
+	}
 }
 
 // runStudyModelSequential is the original sequential path for concurrency=1.
@@ -791,6 +808,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 	allResults := make([]StudyQuestionResult, 0, len(items))
 	consecutiveFailures := 0
+	judgeFallbacks := 0
 	const maxConsecutiveFailures = 20
 
 	noCtx := shmemOffMode()
@@ -884,9 +902,13 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		consecutiveFailures = 0
 
 		// Judge
-		correct, _, judgeLatency := llmJudgeAnswer(
+		correct, explanation, judgeLatency := llmJudgeAnswer(
 			item.Question, generated, groundTruth, judgeLLM, item.QuestionType,
 		)
+		if isJudgeFallback(explanation) {
+			judgeFallbacks++
+			fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, i, explanation)
+		}
 
 		qr := StudyQuestionResult{
 			QuestionID:      item.QuestionID,
@@ -940,6 +962,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		float64(qaCorrect)/float64(len(allResults))*100, qaCorrect, len(allResults),
 		totalQALatency/float64(max(len(allResults), 1)),
 		totalTime.Seconds())
+	reportJudgeFallbacks(t, model.Name, judgeFallbacks)
 }
 
 // --- Batch API path ---
@@ -1143,6 +1166,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	}
 	var judgeWork []judgeItem
 	judgeResults := make(map[string]bool) // questionID → correct
+	judgeFallbacks := 0
 
 	// A question missing from qaExtracted is one whose batch request errored
 	// or expired. Drop it from `work` rather than judging a synthesised
@@ -1231,6 +1255,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				judgeResults[qid] = correct
 			} else {
 				// Fallback to string matching
+				judgeFallbacks++
 				if answer, ok := qaExtracted[qid]; ok {
 					for _, w := range work {
 						if w.item.QuestionID == qid {
@@ -1289,6 +1314,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		len(qaAnswers), len(work),
 		len(judgeResults), len(work))
 	t.Logf("  Batch API saves ~50%% vs synchronous pricing")
+	reportJudgeFallbacks(t, model.Name, judgeFallbacks)
 }
 
 // pollBatch polls an Anthropic batch until it reaches "ended" status.

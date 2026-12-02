@@ -472,12 +472,33 @@ func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
 
 	if err != nil {
-		// Fallback to string matching
-		return evaluateAnswerStringMatch(generated, groundTruth), fmt.Sprintf("fallback: %v", err), latencyMs
+		// Fallback to string matching. Callers must count these with
+		// isJudgeFallback and fail the run: string matching cannot score
+		// rubric-style ground truths, so a run full of fallbacks reports a
+		// plausible-looking accuracy that is far too low.
+		return evaluateAnswerStringMatch(generated, groundTruth), judgeFallbackPrefix + " " + err.Error(), latencyMs
 	}
 
 	correct, explanation := parseJudgeResponse(response, generated, groundTruth)
 	return correct, explanation, latencyMs
+}
+
+const judgeFallbackPrefix = "fallback:"
+
+// isJudgeFallback reports whether an llmJudgeAnswer explanation means the
+// judge call failed and the verdict came from string matching instead.
+func isJudgeFallback(explanation string) bool {
+	return strings.HasPrefix(explanation, judgeFallbackPrefix)
+}
+
+// preflightJudge makes one judge call before a run spends anything on QA,
+// so a missing key, a bad key or an unavailable judge model stops the run
+// up front instead of degrading every verdict to string matching.
+func preflightJudge(t testing.TB, judgeLLM llm.LLM) {
+	t.Helper()
+	if _, err := judgeLLM.Generate(`Reply with {"correct": true}.`); err != nil {
+		t.Fatalf("judge LLM is not usable (check its API key, e.g. ANTHROPIC_API_KEY for the default Anthropic judge): %v", err)
+	}
 }
 
 // evaluateAnswerStringMatch is a simple string-matching fallback.
@@ -734,6 +755,7 @@ func TestLongMemEvalQA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create judge LLM: %v", err)
 	}
+	preflightJudge(t, judgeLLM)
 
 	maxFacts := 50
 	resultsByType := make(map[string][]lmeResult)

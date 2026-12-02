@@ -566,6 +566,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create Judge LLM: %v", err)
 	}
+	preflightJudge(t, judgeLLM)
 
 	// Load dataset
 	locomoPath := os.Getenv("LOCOMO_PATH")
