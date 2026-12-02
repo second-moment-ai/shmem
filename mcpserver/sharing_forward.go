@@ -157,9 +157,15 @@ func mirrorLocally(tool string, args map[string]any) {
 		// .shmemignore rules read
 		_, _ = projects.CreateProject(str("name"), str("description"))
 	case "share_project":
-		// the grant mirror is what status, scoping and retraction read
-		projects.MirrorGrant(project, str("group"), str("permission"), os.Getenv("SHMEM_CALLER_USER"))
+		// the grant mirror is what status, scoping and retraction read.
+		// An organization's project ("org/name") is not one of this
+		// machine's own, so it has no mirror here.
+		if !strings.Contains(project, "/") {
+			projects.MirrorGrant(project, str("group"), str("permission"), os.Getenv("SHMEM_CALLER_USER"))
+		}
 	case "unshare_project":
-		projects.RemoveGrantMirror(project, str("group"))
+		if !strings.Contains(project, "/") {
+			projects.RemoveGrantMirror(project, str("group"))
+		}
 	}
 }

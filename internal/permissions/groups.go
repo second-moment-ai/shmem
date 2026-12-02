@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -21,6 +22,7 @@ var (
 	ErrAlreadyMember    = errors.New("user is already a member")
 	ErrAlreadyPending   = errors.New("user already has a pending invitation")
 	ErrInvalidGroupName = errors.New("invalid group name")
+	ErrCrossOrg         = errors.New("sharing stays inside one organization")
 )
 
 // Group represents a user-created group with members and pending invitations.
@@ -145,7 +147,7 @@ func DeleteGroup(shmemRoot, callerUser, fullName string) error {
 		if !exists {
 			return groupNotFound(given, fullName)
 		}
-		if g.Owner != callerUser {
+		if !canManage(g, callerUser) {
 			return ErrNotGroupOwner
 		}
 		delete(gf.Groups, fullName)
@@ -167,8 +169,11 @@ func InviteToGroup(shmemRoot, callerUser, fullName, targetUser string) error {
 		if !exists {
 			return groupNotFound(given, fullName)
 		}
-		if g.Owner != callerUser {
+		if !canManage(g, callerUser) {
 			return ErrNotGroupOwner
+		}
+		if err := sameOrg(g, fullName, targetUser); err != nil {
+			return err
 		}
 		if sliceContains(g.Members, targetUser) {
 			return ErrAlreadyMember
@@ -195,6 +200,11 @@ func AcceptInvitation(shmemRoot, callerUser, fullName string) error {
 		if !sliceContains(g.Pending, callerUser) {
 			return ErrNoPendingInvite
 		}
+		// Checked again here: the invitee may have changed organization
+		// since the invitation.
+		if err := sameOrg(g, fullName, callerUser); err != nil {
+			return err
+		}
 		g.Pending = sliceRemove(g.Pending, callerUser)
 		g.Members = append(g.Members, callerUser)
 		return saveGroups(path, gf)
@@ -218,6 +228,9 @@ func ListGroupsForUser(shmemRoot, callerUser string) (owned, member, pending []s
 			pending = append(pending, name)
 		}
 	}
+	sort.Strings(owned)
+	sort.Strings(member)
+	sort.Strings(pending)
 	return
 }
 
@@ -227,6 +240,9 @@ func ListGroupsForUser(shmemRoot, callerUser string) (owned, member, pending []s
 func GetGroupMembers(shmemRoot, callerUser, fullName string) (members, pendingUsers []string, err error) {
 	given := fullName
 	fullName = OwnGroup(callerUser, fullName)
+	if admins, ok := adminsGroupMembers(callerUser, fullName); ok {
+		return admins, nil, nil
+	}
 	path := groupsPath(shmemRoot)
 	gf, err := loadGroups(path)
 	if err != nil {
@@ -236,7 +252,7 @@ func GetGroupMembers(shmemRoot, callerUser, fullName string) (members, pendingUs
 	if !exists {
 		return nil, nil, groupNotFound(given, fullName)
 	}
-	if !sliceContains(g.Members, callerUser) {
+	if !sliceContains(g.Members, callerUser) && !canManage(g, callerUser) {
 		return nil, nil, ErrUserNotInGroup
 	}
 	return g.Members, g.Pending, nil
@@ -258,6 +274,9 @@ func ownGroupExists(shmemRoot, callerUser, name string) (string, error) {
 
 // IsGroupMember checks if a user is a member (not pending) of a group.
 func IsGroupMember(shmemRoot, user, fullName string) (bool, error) {
+	if slug, ok := adminsGroupOf(fullName); ok {
+		return orgRole(user, slug) == roleAdmin, nil
+	}
 	path := groupsPath(shmemRoot)
 	gf, err := loadGroups(path)
 	if err != nil {

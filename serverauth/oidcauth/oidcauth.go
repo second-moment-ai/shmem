@@ -313,6 +313,11 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 			log.Printf("oidc: set name for sub %s: %v", tok.Subject, err)
 		}
 	}
+	// The organization the token was issued for, when the issuer names
+	// one. A claim set that fails to decode names none.
+	if c, err := claimsOf(tok); err == nil {
+		id.IDPOrg, id.IDPOrgKnown = c.OrgID, true
+	}
 	return id, nil
 }
 

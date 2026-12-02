@@ -146,6 +146,11 @@ type RequestScope struct {
 	// writers race.
 	CrossUser bool
 	Owner     string // owner of the resolved root (= User when not cross-user)
+	// Org is set, with CrossUser, when the resolved root is an
+	// organization's: its slug, which is then also Owner. OrgAdmin says
+	// whether the caller is one of that organization's admins.
+	Org      string
+	OrgAdmin bool
 	// Meta is the per-request metadata filter (from the tool's metadata
 	// param): reads see only facts whose metadata matches it.
 	Meta types.MetaFilter
@@ -221,6 +226,7 @@ func SetExtraRoutes(fn func(accounts *accountdb.DB) map[string]http.Handler) {
 
 func SetServerRoot(root string) {
 	serverRoot = root
+	useOrgs(root)
 }
 
 // rebuildUserRegistry atomically swaps the package-level userRegistry
@@ -257,18 +263,43 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 		return permissions.PermRW, nil // own default project
 	}
 
+	// A project that moved into an organization answers at its old
+	// "owner/name" too.
+	followRedirect(scope, false)
+	project = scope.Project
 	owner, projectName, isCrossUser := permissions.ParseProjectRef(project)
 	if !isCrossUser {
 		return permissions.PermRW, nil // own project
 	}
 
-	// Resolve cross-user project path. Snapshot once; a reload mid-call
-	// shouldn't tear the read.
-	reg := userRegistry.Load()
-	if reg == nil {
+	// The name before the slash is an organization or an account. An
+	// organization's project is open to its members only, on its admins'
+	// say-so or a group grant.
+	ownerRoot, isOrg := ownerRoot(owner)
+	if isOrg {
+		projectPath := filepath.Join(ownerRoot, "projects", projectName)
+		granted, err := permissions.OrgProjectPerms(serverRoot, projectPath, owner, scope.User)
+		if err != nil {
+			return "", err
+		}
+		// One answer for "no such project" and "not yours to see": a
+		// project a member cannot read stays invisible to them.
+		if _, err := os.Stat(projectPath); os.IsNotExist(err) || granted == "" {
+			return "", fmt.Errorf("%w: no project %q that you can reach", permissions.ErrPermissionDenied, project)
+		}
+		scope.Root = ownerRoot
+		scope.Project = projectName
+		scope.CrossUser = true
+		scope.Owner = owner
+		scope.Org = owner
+		if s := orgStore(); s != nil {
+			scope.OrgAdmin = s.IsAdmin(owner, scope.User)
+		}
+		return granted, nil
+	}
+	if userRegistry.Load() == nil {
 		return "", fmt.Errorf("%w: no user registry configured", permissions.ErrPermissionDenied)
 	}
-	ownerRoot := reg.LookupRoot(owner)
 	if ownerRoot == "" {
 		return "", fmt.Errorf("%w: unknown user %q", permissions.ErrPermissionDenied, owner)
 	}
@@ -280,6 +311,15 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 
 	granted := permissions.PermRW
 	if owner != scope.User {
+		// Sharing stays inside an organization. Group membership already
+		// guarantees it; this holds even if a group record is stale.
+		if s := orgStore(); s != nil {
+			mine, _, merr := s.OrgOf(scope.User)
+			theirs, _, terr := s.OrgOf(owner)
+			if merr != nil || terr != nil || mine != theirs {
+				return "", fmt.Errorf("%w: %q belongs to another organization", permissions.ErrPermissionDenied, project)
+			}
+		}
 		var err error
 		granted, err = permissions.GrantedPerms(serverRoot, projectPath, scope.User)
 		if err != nil {
@@ -1142,6 +1182,11 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 				}
 			}
 			allow = func(p string) bool { return p == scope.Project }
+			if err := orgRetractAllowed(scope, func() (map[string]string, error) {
+				return membershipActors(memDB.Store, ids, scope.Project)
+			}, factIDs); err != nil {
+				return err
+			}
 		}
 		plan, err := planRetractions(memDB, scope, ids, allow)
 		if err != nil {
@@ -1780,7 +1825,11 @@ func ListSources(l llm.LLM, scope RequestScope) (string, error) {
 // ListAllProjects lists all available memory projects.
 func ListAllProjects(scope RequestScope) (string, error) {
 	if scope.Root != "" {
-		return listProjectsScoped(scope)
+		out, err := listProjectsScoped(scope)
+		if err != nil {
+			return "", err
+		}
+		return out + orgProjectsSection(scope), nil
 	}
 	projectList, err := projects.ListProjects()
 	if err != nil {
@@ -2063,6 +2112,10 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 
 	if !hosted {
 		server.AddReceivingMiddleware(appendAccountNag)
+	} else {
+		// Placement runs first, so the call it wraps is authorized
+		// against the organization the caller's sign-in names.
+		server.AddReceivingMiddleware(appendInviteNotice, orgPlacement)
 	}
 
 	addMembershipTools(server, l)
@@ -2091,6 +2144,7 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 
 	// --- Group & sharing tools ---
 	addGroupTools(server, l)
+	addOrgTools(server, l)
 	registerPeopleTool(server)
 	addProjectAdminTools(server, l)
 	addUnsyncTools(server)

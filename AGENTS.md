@@ -182,7 +182,7 @@ cmd/
   shmem/main.go          # CLI binary
   shmem-mcp/main.go      # MCP server binary (calls servermain.Main)
 cli/                     # CLI subcommands (init, add, ask, query, delete, hook, docs at top level; status, project, group, build, migrate under admin)
-mcpserver/server.go      # MCP tool functions (41 tools, testable without MCP)
+mcpserver/server.go      # MCP tool functions (testable without MCP); tools_*.go register them by area
 servermain/              # The shmem-mcp program as a package, for builds that wrap it
 serverauth/              # HTTP auth: Verifier/Directory interfaces; keysfile/ (keys.json), oidcauth/ (OIDC tokens), accountdb/ (auth.db)
 internal/
@@ -196,6 +196,7 @@ internal/
   ignore/                # .shmemignore pattern filtering (redact, substitute, drop)
   projects/              # Project management (~/.shmem/projects/)
   permissions/           # Group management, project sharing, access control
+  orgs/                  # Organizations: members, roles, invitations (orgs.json)
   tokens/                # Token estimation and budget packing
 benchmarks/              # Go benchmark tests + comparison scripts
 docs/site/content/       # The published docs, also embedded in the binary (`shmem docs`)

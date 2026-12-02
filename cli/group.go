@@ -48,24 +48,35 @@ func newGroupCmd() *cobra.Command {
 		newGroupAcceptCmd(),
 		newGroupListCmd(),
 		newGroupMembersCmd(),
+		newGroupRemoveCmd(),
+		newGroupLeaveCmd(),
 	)
 
 	return cmd
 }
 
 func newGroupCreateCmd() *cobra.Command {
-	return &cobra.Command{
+	var org bool
+	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a new group",
+		Long:  "Creates <you>/<name>, which you own. With --org, an organization admin creates <org>/<name>\ninstead: the organization owns it and its admins manage it.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hostedEnabled() {
-				out, err := callRemoteTool(cmd.Context(), "create_group", map[string]any{"name": args[0]})
+				call := map[string]any{"name": args[0]}
+				if org {
+					call["org"] = true
+				}
+				out, err := callRemoteTool(cmd.Context(), "create_group", call)
 				if err != nil {
 					return err
 				}
 				printIfNonEmpty(out)
 				return nil
+			}
+			if org {
+				return fmt.Errorf("an organization's groups live on a server; sign in first: shmem login")
 			}
 			user := getCallerUser()
 			if user == "" {
@@ -79,6 +90,8 @@ func newGroupCreateCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&org, "org", false, "Create the group as your organization's (admins only)")
+	return cmd
 }
 
 func newGroupDeleteCmd() *cobra.Command {
@@ -263,5 +276,59 @@ func newGroupMembersCmd() *cobra.Command {
 func printIfNonEmpty(s string) {
 	if s != "" {
 		fmt.Println(s)
+	}
+}
+
+func newGroupRemoveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "remove <[owner/]name> <user>",
+		Short: "Remove a member, or withdraw an invitation, from a group you manage",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hostedEnabled() {
+				out, err := callRemoteTool(cmd.Context(), "remove_from_group", map[string]any{"group": args[0], "user": args[1]})
+				if err != nil {
+					return err
+				}
+				printIfNonEmpty(out)
+				return nil
+			}
+			user := getCallerUser()
+			if user == "" {
+				return fmt.Errorf("SHMEM_CALLER_USER must be set")
+			}
+			if err := permissions.RemoveFromGroup(getShmemRoot(), user, args[0], args[1]); err != nil {
+				return err
+			}
+			fmt.Printf("Removed %s from %s\n", args[1], permissions.OwnGroup(user, args[0]))
+			return nil
+		},
+	}
+}
+
+func newGroupLeaveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "leave <owner/name>",
+		Short: "Leave a group, or turn down an invitation to it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hostedEnabled() {
+				out, err := callRemoteTool(cmd.Context(), "leave_group", map[string]any{"group": args[0]})
+				if err != nil {
+					return err
+				}
+				printIfNonEmpty(out)
+				return nil
+			}
+			user := getCallerUser()
+			if user == "" {
+				return fmt.Errorf("SHMEM_CALLER_USER must be set")
+			}
+			if err := permissions.LeaveGroup(getShmemRoot(), user, args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Left %s\n", args[0])
+			return nil
+		},
 	}
 }

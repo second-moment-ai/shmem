@@ -104,18 +104,35 @@ func registerShareUpdatesTool(server *mcp.Server) {
 		&mcp.Tool{
 			Name: "share_updates",
 			Description: "What the user's share scans produced since the last check: auto_shared (already published by the user's share-mode rules — announce them, never ask approval) and nominations (offer them at a natural pause). " +
-				"Each update is returned once; after this call they are no longer new. Safe to call any time. share_status lists every pending nomination, new or not.",
+				"It also returns notices: invitations to an organization or a group, to relay to the user. Each update is returned once; after this call they are no longer new. Safe to call any time. share_status lists every pending nomination, new or not.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			// Invitations ride along: this is the call a local server's
+			// agent hears through, and an invitee need not have turned
+			// sharing on to be told they were invited.
+			notices := takeInviteNotices(scopeFromRequest(request))
 			ws, err := sharingWorkspaceFor(request)
 			if err != nil {
-				return nil, nil, err
+				if len(notices) == 0 {
+					return nil, nil, err
+				}
+				out, _ := json.MarshalIndent(map[string]any{
+					"auto_shared": []shareUpdate{},
+					"nominations": []shareUpdate{},
+					"notices":     notices,
+					"sharing":     "off",
+				}, "", "  ")
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
 			}
 			d := takeShareUpdates(ws.Root())
-			out, _ := json.MarshalIndent(map[string]any{
+			body := map[string]any{
 				"auto_shared": shareUpdatesOf(d.AutoShared),
 				"nominations": shareUpdatesOf(d.Drafts),
-			}, "", "  ")
+			}
+			if len(notices) > 0 {
+				body["notices"] = notices
+			}
+			out, _ := json.MarshalIndent(body, "", "  ")
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
 		},
 	)

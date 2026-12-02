@@ -33,6 +33,15 @@ type Identity struct {
 	// Root is the account's data root on a multi-tenant server. Empty
 	// means the server's own root.
 	Root string
+	// IDPOrg is the organization the identity provider says this sign-in
+	// belongs to (a token's org_id claim), when it says so. The server
+	// maps it to one of its own organizations; it authorizes nothing by
+	// itself.
+	IDPOrg string
+	// IDPOrgKnown is true when the token is of a kind that carries the
+	// claim, so an empty IDPOrg means "signed in to no organization". A
+	// static key or an API key says nothing either way.
+	IDPOrgKnown bool
 }
 
 // ErrInvalidToken is returned by a Verifier when the token is absent,
@@ -97,8 +106,10 @@ func TokenVerifier(v Verifier) auth.TokenVerifier {
 			UserID:     id.User,
 			Expiration: time.Now().Add(tokenLifetime),
 			Extra: map[string]any{
-				"caller_agent": id.Agent,
-				"root":         id.Root,
+				"caller_agent":  id.Agent,
+				"root":          id.Root,
+				"idp_org":       id.IDPOrg,
+				"idp_org_known": id.IDPOrgKnown,
 			},
 		}, nil
 	}
@@ -158,6 +169,8 @@ func IdentityFromTokenInfo(info *auth.TokenInfo) Identity {
 	id := Identity{User: info.UserID}
 	id.Agent, _ = info.Extra["caller_agent"].(string)
 	id.Root, _ = info.Extra["root"].(string)
+	id.IDPOrg, _ = info.Extra["idp_org"].(string)
+	id.IDPOrgKnown, _ = info.Extra["idp_org_known"].(bool)
 	return id
 }
 

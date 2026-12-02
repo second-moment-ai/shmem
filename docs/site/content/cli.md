@@ -278,6 +278,24 @@ facts owned by another identity: 6001  (not shareable)
 Exits non-zero when the two disagree, so scripts can gate on it. See
 [Author stamp vs. account identity](../mcp-server/#author-stamp-vs-account-identity).
 
+## shmem org
+
+See and manage your [organization](../organizations/) on the server this machine is signed in to. With no subcommand, shows your organization, your role, and invitations waiting for you.
+
+| Subcommand | Description |
+|------------|-------------|
+| `create <slug> [--name]` | Create an organization and become its admin, on a server that allows more than one |
+| `invite <email> [--role member\|admin]` | Admins: invite someone |
+| `uninvite <email>` | Admins: withdraw a pending invitation |
+| `accept <org>` / `decline <org>` | Answer an invitation |
+| `role <account> <admin\|member>` | Admins: change a member's role |
+| `remove <account>` | Admins: remove a member |
+| `leave` | Leave your organization for the server's default one |
+| `set member-create-projects <on\|off>` | Admins: whether members may create organization projects |
+| `project create <name> [--description] [--group] [-p r\|rw]` | Create a project the organization owns |
+| `project share <name> <group> [-p r\|rw]` / `project unshare <name> [group]` | Manage an organization project's grants |
+| `project transfer <project> [--name]` | Move one of your shared projects into your organization |
+
 ## shmem delete
 
 Delete facts by ID. Accepts IDs as arguments or from stdin.

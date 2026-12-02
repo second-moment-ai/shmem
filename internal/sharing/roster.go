@@ -3,6 +3,7 @@ package sharing
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
@@ -116,7 +117,13 @@ func (r *ServerRoster) Readers(target string) ([]string, bool) {
 			return nil, false
 		}
 		groups = g
-		readers = append(readers, owner)
+		// An organization owns its projects but is nobody: its admins
+		// read them, through the built-in admins group listed among the
+		// grants. (An account's own group of that name holds the account,
+		// so skipping the owner there loses no reader.)
+		if !slices.Contains(g, owner+"/"+permissions.AdminsGroupName) {
+			readers = append(readers, owner)
+		}
 	} else {
 		g, ok := r.ownGroups(target)
 		if !ok {

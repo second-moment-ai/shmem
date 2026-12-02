@@ -64,6 +64,10 @@ type Grant struct {
 type ProjectPermissions struct {
 	Owner  string  `json:"owner"`
 	Grants []Grant `json:"grants,omitempty"`
+	// CreatedBy is the account that created an organization's project,
+	// or moved it there: it manages the project's grants alongside the
+	// organization's admins. Empty for an account's own project.
+	CreatedBy string `json:"created_by,omitempty"`
 
 	// Legacy single-group fields (pre-multi-grant format). Read for
 	// backward compatibility and folded into Grants on load; never
@@ -291,16 +295,25 @@ func ShareProject(shmemRoot, projectPath, callerUser, projectOwner, groupName, p
 		return err
 	}
 
-	// Serialize the load-modify-save: independent group grants coexist
-	// in the Grants list now, so two concurrent shares must not each
-	// save their own snapshot and drop the other's grant.
+	return setGrant(projectPath, projectOwner, "", groupName, perms)
+}
+
+// setGrant grants (or updates) a group's permissions on a project,
+// creating its permissions file with owner (and createdBy) when it has
+// none. It serializes the load-modify-save: independent group grants
+// coexist in the Grants list, so two concurrent shares must not each
+// save their own snapshot and drop the other's grant.
+func setGrant(projectPath, owner, createdBy, groupName, perms string) error {
 	return withProjectPermsLock(projectPath, func() error {
 		pp, err := LoadProjectPermissions(projectPath)
 		if err != nil {
 			return err
 		}
 		if pp == nil {
-			pp = &ProjectPermissions{Owner: projectOwner}
+			pp = &ProjectPermissions{Owner: owner, CreatedBy: createdBy}
+		}
+		if groupName == "" {
+			return SaveProjectPermissions(projectPath, pp)
 		}
 		updated := false
 		for i := range pp.Grants {
@@ -315,6 +328,89 @@ func ShareProject(shmemRoot, projectPath, callerUser, projectOwner, groupName, p
 		}
 		return SaveProjectPermissions(projectPath, pp)
 	})
+}
+
+// InitOrgProject writes the permissions file of a new organization
+// project: owned by the organization slug, created by createdBy, with
+// no grants yet.
+func InitOrgProject(projectPath, slug, createdBy string) error {
+	return setGrant(projectPath, slug, createdBy, "", "")
+}
+
+// GrantOrgProject grants (or updates) a group's permissions on an
+// organization's project. The caller has already checked that callerUser
+// may manage the project's grants (ManagesOrgProject). The group must
+// belong to the same organization: one the organization owns, or one
+// owned by a member, which callerUser must then belong to, as
+// ShareProject requires of an owner.
+func GrantOrgProject(shmemRoot, projectPath, slug, callerUser, groupName, perm string) (string, error) {
+	groupName = OwnGroup(callerUser, groupName)
+	if _, ok := adminsGroupOf(groupName); ok {
+		return groupName, fmt.Errorf("the admins of %s already have full access to its projects", slug)
+	}
+	exists, err := GroupExists(shmemRoot, groupName)
+	if err != nil {
+		return groupName, err
+	}
+	if !exists {
+		return groupName, fmt.Errorf("%w: %q", ErrGroupNotFound, groupName)
+	}
+	owner, _, _ := strings.Cut(groupName, "/")
+	if got := GroupOrg(owner); got != slug {
+		return groupName, fmt.Errorf("%w: group %s belongs to %q, and the project to %q", ErrCrossOrg, groupName, got, slug)
+	}
+	if owner != slug {
+		isMember, err := IsGroupMember(shmemRoot, callerUser, groupName)
+		if err != nil {
+			return groupName, err
+		}
+		if !isMember {
+			return groupName, fmt.Errorf("%w: you are not a member of group %q", ErrPermissionDenied, groupName)
+		}
+	}
+	perms, err := NormalizePerms(perm)
+	if err != nil {
+		return groupName, err
+	}
+	return groupName, setGrant(projectPath, slug, "", groupName, perms)
+}
+
+// RevokeOrgProject removes a group's grant from an organization's
+// project ("" removes every grant). The caller has checked authority.
+func RevokeOrgProject(projectPath, callerUser, groupName string) error {
+	return withProjectPermsLock(projectPath, func() error {
+		return unshareLocked(projectPath, groupName, OwnGroup(callerUser, groupName))
+	})
+}
+
+// ManagesOrgProject reports whether user may change an organization
+// project's grants: an admin of the organization, or the project's
+// creator while still a member.
+func ManagesOrgProject(projectPath, slug, user string) (bool, error) {
+	switch orgRole(user, slug) {
+	case roleAdmin:
+		return true, nil
+	case roleNone:
+		return false, nil
+	}
+	pp, err := LoadProjectPermissions(projectPath)
+	if err != nil || pp == nil {
+		return false, err
+	}
+	return pp.CreatedBy == user, nil
+}
+
+// OrgProjectPerms returns the permission letters user holds on an
+// organization's project: full for the organization's admins, the union
+// of group grants for its other members, none for anyone outside it.
+func OrgProjectPerms(shmemRoot, projectPath, slug, user string) (string, error) {
+	switch orgRole(user, slug) {
+	case roleAdmin:
+		return PermRW, nil
+	case roleNone:
+		return "", nil
+	}
+	return GrantedPerms(shmemRoot, projectPath, user)
 }
 
 // UnshareProject removes group access from a project. Only the owner

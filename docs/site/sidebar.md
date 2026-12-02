@@ -15,6 +15,7 @@
 - [Filtering captures (.shmemignore)](shmemignore/)
 - [Sharing](sharing/)
 - [Sharing rules](sharing-rules/)
+- [Organizations](organizations/)
 
 ## Hosted and teams
 - [Hosted shmem](hosted/)

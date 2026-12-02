@@ -116,10 +116,12 @@ Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `al
 
 | Subcommand | Description |
 |------------|-------------|
-| `create <name>` | Create a new group (created as `<your-user>/name`) |
+| `create <name>` | Create a new group (created as `<your-user>/name`). With `--org`, an [organization](../organizations/) admin creates `<org>/name`, owned by the organization |
 | `delete <[owner/]name>` | Delete a group you own |
-| `invite <[owner/]name> <user>` | Invite a user |
+| `invite <[owner/]name> <user>` | Invite a user, who must be in the group's organization |
 | `accept <owner/name>` | Accept a pending invitation |
+| `remove <[owner/]name> <user>` | Remove a member, or withdraw an invitation |
+| `leave <owner/name>` | Leave a group, or turn down an invitation to it |
 | `list` | List groups you own, belong to, and pending invitations |
 | `members <[owner/]name>` | Show members of a group |
 

@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/orgs"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -27,10 +28,11 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "create_group",
 			Annotations: annAdditive,
-			Description: "Use on multi-user servers to create a new group for sharing projects. You become the owner and first member.\n\nArgs:\n    name: Group name (lowercase alphanumeric with hyphens). Created as <your-user>/name.",
+			Description: "Use on multi-user servers to create a new group for sharing projects. You become the owner and first member. A group's members are all in one organization.\n\nArgs:\n    name: Group name (lowercase alphanumeric with hyphens). Created as <your-user>/name.\n    org: As an organization admin, create the group as the organization's instead (<org>/name): its admins manage it, and it does not depend on your account.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Name string `json:"name" jsonschema:"Group name (e.g. team-a)"`
+			Org  bool   `json:"org,omitempty" jsonschema:"Create the group as the organization's (admins only)"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
@@ -38,6 +40,16 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			}
 			if serverRoot == "" {
 				return nil, nil, fmt.Errorf("permissions not configured on this server")
+			}
+			if input.Org {
+				_, slug, _, err := callerOrg(scope)
+				if err != nil {
+					return nil, nil, err
+				}
+				if err := permissions.CreateOrgGroup(serverRoot, scope.User, slug, input.Name); err != nil {
+					return nil, nil, err
+				}
+				return textResult("Group %s/%s created. It belongs to the organization: its admins manage it.", slug, input.Name)
 			}
 			if err := permissions.CreateGroup(serverRoot, scope.User, input.Name); err != nil {
 				return nil, nil, err
@@ -89,6 +101,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if err := permissions.InviteToGroup(serverRoot, scope.User, input.Group, input.User); err != nil {
 				return nil, nil, err
 			}
+			forgetGroupNotice(input.User, permissions.OwnGroup(scope.User, input.Group))
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Invited %s to %s. They must accept the invitation.", input.User, permissions.OwnGroup(scope.User, input.Group))}},
 			}, nil, nil
@@ -153,6 +166,17 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 					lines = append(lines, "  "+g)
 				}
 			}
+			// An organization's admins manage its groups without
+			// belonging to them: a section of its own, after the three
+			// that clients parse.
+			if _, slug, role, err := callerOrg(scope); err == nil && role == orgs.RoleAdmin {
+				if managed, _ := permissions.OrgGroups(serverRoot, slug); len(managed) > 0 {
+					lines = append(lines, "Organization groups you manage:")
+					for _, g := range managed {
+						lines = append(lines, "  "+g)
+					}
+				}
+			}
 			if len(lines) == 0 {
 				return &mcp.CallToolResult{
 					Content: []mcp.Content{&mcp.TextContent{Text: "No groups."}},
@@ -169,12 +193,13 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "share_project",
 			Annotations: annAdditive,
-			Description: "Use on multi-user servers to grant a group read or read-write access to one of your projects.\n\nArgs:\n    project: Project name\n    group: Group name (owner/name, or the bare name of a group you own)\n    permission: Access level — \"r\" (read) or \"rw\" (read-write)",
+			Description: "Use on multi-user servers to grant a group read or read-write access to one of your projects, or to an organization project you created or administer.\n\nArgs:\n    project: Project name (<org>/<name> for an organization project)\n    group: Group name (owner/name, or the bare name of a group you own)\n    permission: Access level — \"r\" (read) or \"rw\" (read-write)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Project    string `json:"project" jsonschema:"Project name"`
 			Group      string `json:"group" jsonschema:"Group name (owner/name, or the bare name of a group you own)"`
 			Permission string `json:"permission" jsonschema:"Access level: r (read) or rw (read-write)"`
+			Org        bool   `json:"org,omitempty" jsonschema:"The project is your organization's: a bare name means <your org>/<name>"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
@@ -183,6 +208,24 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			projectName := input.Project
 			if projectName == "" {
 				projectName = projects.DefaultProject
+			}
+			if input.Org && !strings.Contains(projectName, "/") {
+				_, slug, _, err := callerOrg(scope)
+				if err != nil {
+					return nil, nil, err
+				}
+				projectName = slug + "/" + projectName
+			}
+			if strings.Contains(projectName, "/") {
+				path, slug, err := managedOrgProject(scope, projectName)
+				if err != nil {
+					return nil, nil, err
+				}
+				full, err := permissions.GrantOrgProject(serverRoot, path, slug, scope.User, input.Group, input.Permission)
+				if err != nil {
+					return nil, nil, err
+				}
+				return textResult("Shared %s with %s (%s).", projectName, full, input.Permission)
 			}
 			projectPath := filepath.Join(scope.Root, "projects", projectName)
 			if _, err := os.Stat(projectPath); os.IsNotExist(err) {
@@ -202,11 +245,12 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "unshare_project",
 			Annotations: annDestructive,
-			Description: "Use on multi-user servers to revoke group access from one of your projects.\n\nArgs:\n    project: Project name\n    group: Remove only this group's grant (empty: all grants)",
+			Description: "Use on multi-user servers to revoke group access from one of your projects, or from an organization project you created or administer.\n\nArgs:\n    project: Project name (<org>/<name> for an organization project)\n    group: Remove only this group's grant (empty: all grants)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Project string `json:"project" jsonschema:"Project name"`
 			Group   string `json:"group,omitempty" jsonschema:"Remove only this group's grant (empty: all grants)"`
+			Org     bool   `json:"org,omitempty" jsonschema:"The project is your organization's: a bare name means <your org>/<name>"`
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			if scope.User == "" {
@@ -215,6 +259,23 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			projectName := input.Project
 			if projectName == "" {
 				projectName = projects.DefaultProject
+			}
+			if input.Org && !strings.Contains(projectName, "/") {
+				_, slug, _, err := callerOrg(scope)
+				if err != nil {
+					return nil, nil, err
+				}
+				projectName = slug + "/" + projectName
+			}
+			if strings.Contains(projectName, "/") {
+				path, _, err := managedOrgProject(scope, projectName)
+				if err != nil {
+					return nil, nil, err
+				}
+				if err := permissions.RevokeOrgProject(path, scope.User, input.Group); err != nil {
+					return nil, nil, err
+				}
+				return textResult("Removed sharing from %s.", projectName)
 			}
 			projectPath := filepath.Join(scope.Root, "projects", projectName)
 			if err := permissions.UnshareProject(projectPath, scope.User, scope.User, input.Group); err != nil {
@@ -238,27 +299,18 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("sharing requires authenticated access")
 			}
-			reg := userRegistry.Load()
-			if reg == nil {
-				return nil, nil, fmt.Errorf("permissions not configured on this server")
-			}
-
-			// Get all groups the user is a member of.
-			_, memberGroups, _, err := permissions.ListGroupsForUser(serverRoot, scope.User)
+			grants, unreadable, err := sharedProjectGrantsCount(scope.User)
 			if err != nil {
 				return nil, nil, err
 			}
-			// Include owned groups too.
-			ownedGroups, _, _, _ := permissions.ListGroupsForUser(serverRoot, scope.User)
-			allGroups := append(ownedGroups, memberGroups...)
-
-			if len(allGroups) == 0 {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: "No shared projects (not a member of any groups)."}},
-				}, nil, nil
+			var lines []string
+			for _, g := range grants {
+				if g.Others {
+					lines = append(lines, fmt.Sprintf("  %s (group=%s, perms=%s, held by the organization's admins)", g.Ref, g.Group, g.Perms))
+					continue
+				}
+				lines = append(lines, fmt.Sprintf("  %s (group=%s, perms=%s)", g.Ref, g.Group, g.Perms))
 			}
-
-			lines, unreadable := sharedProjectLines(reg, scope.User, allGroups)
 			result := "Projects shared with you:\n" + strings.Join(lines, "\n")
 			if len(lines) == 0 {
 				result = "No projects shared with you."
@@ -376,4 +428,31 @@ func sharedProjectGrants(reg *permissions.UserRegistry, self string, groups []st
 		}
 	}
 	return grants, unreadable
+}
+
+// managedOrgProject resolves "<org>/<name>" to an organization
+// project's path for a caller who may change its grants: an admin of
+// the organization, or the member who created the project.
+func managedOrgProject(scope RequestScope, ref string) (path, slug string, err error) {
+	s, mine, _, err := callerOrg(scope)
+	if err != nil {
+		return "", "", err
+	}
+	slug, name, _ := strings.Cut(ref, "/")
+	denied := fmt.Errorf("%w: only the owner of a project shares it; %q is not an organization project you created or administer", permissions.ErrPermissionDenied, ref)
+	if slug != mine || !s.IsOrg(slug) || projects.ValidateProjectName(name) != nil {
+		return "", "", denied
+	}
+	path = orgProjectPath(s, slug, name)
+	if _, err := os.Stat(path); err != nil {
+		return "", "", denied
+	}
+	ok, err := permissions.ManagesOrgProject(path, slug, scope.User)
+	if err != nil {
+		return "", "", err
+	}
+	if !ok {
+		return "", "", denied
+	}
+	return path, slug, nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
+	"github.com/second-moment-ai/shmem/serverauth/orgsync"
 )
 
 // Options configures a shmem-mcp build.
@@ -46,10 +47,17 @@ type Options struct {
 	// provider is configured, or when auth.db failed to open (the server
 	// logs why). Routes must handle nil, by answering 503, say.
 	Routes func(accounts *accountdb.DB) map[string]http.Handler
+	// MultiOrg lets accounts create organizations beside the server's
+	// default one, and lets `shmem-mcp orgs create` do so. The standard
+	// build serves a single organization.
+	MultiOrg bool
+	// OrgDirectory has an invitation to an organization also sent by an
+	// identity provider (see orgsync.Directory). Nil sends none.
+	OrgDirectory orgsync.Directory
 }
 
 // Main runs shmem-mcp: the MCP server over stdio or HTTP, or the
-// accounts subcommand. cmd/shmem-mcp is the standard build; a build
+// accounts or orgs subcommand. cmd/shmem-mcp is the standard build; a build
 // for a specific identity provider calls Main with its OIDCProvider.
 func Main(o Options) {
 	version, commit := o.Version, o.Commit
@@ -65,6 +73,10 @@ func Main(o Options) {
 	if o.Routes != nil {
 		mcpserver.SetExtraRoutes(o.Routes)
 	}
+	mcpserver.SetMultiOrg(o.MultiOrg)
+	if o.OrgDirectory != nil {
+		mcpserver.SetOrgDirectory(o.OrgDirectory)
+	}
 
 	// SHMEM_PROJECT is the canonical config mechanism for MCP server
 	// instances (one server per project, configured via .mcp.json env).
@@ -76,6 +88,13 @@ func Main(o Options) {
 
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
 		if err := runAccounts(os.Stdout, shmemRoot(), os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "orgs" {
+		if err := runOrgs(os.Stdout, shmemRoot(), o.MultiOrg, os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

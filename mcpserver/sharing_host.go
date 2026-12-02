@@ -183,12 +183,21 @@ func (h serverHost) InsertFact(f types.Fact) error {
 func (h serverHost) AddMembership(factID types.FactID, project string, f *types.Fact) error {
 	scope := h.scope
 	scope.Project = project
+	followRedirect(&scope, true)
+	moved := scope.Project != project
 	if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 		return err
 	}
 	var payload *MembershipFactPayload
 	if f != nil {
 		payload = h.payload(*f, scope.CrossUser)
+	} else if moved {
+		// Into the account's own project a share carries no bytes: the
+		// root holds the fact. The project has moved into an
+		// organization, whose root does not.
+		own := h.scope
+		own.Project = project
+		payload = ownFactPayloadFor(llm.NewMockLLM(), own, string(factID))
 	}
 	_, err := AddMembershipSrv(llm.NewMockLLM(), scope, string(factID), scope.Project, payload)
 	return err
@@ -197,6 +206,7 @@ func (h serverHost) AddMembership(factID types.FactID, project string, f *types.
 func (h serverHost) RemoveMembership(factID types.FactID, project string) error {
 	scope := h.scope
 	scope.Project = project
+	followRedirect(&scope, true)
 	if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 		return err
 	}
@@ -296,26 +306,35 @@ type sharedGrant struct {
 	Ref   string // owner/name
 	Group string
 	Perms string
+	// Others marks a grant that reaches other people, not the caller:
+	// listed so the caller knows who else reads the project.
+	Others bool
 }
 
-// sharedProjectGrantsFor lists the grants that let user reach other
-// accounts' projects. complete is false when some projects couldn't be
-// read.
+// sharedProjectGrantsFor lists the grants that let user reach projects
+// that are not their own: other accounts', and their organization's.
+// complete is false when some projects couldn't be read.
 func sharedProjectGrantsFor(user string) (grants []sharedGrant, complete bool, err error) {
+	grants, unreadable, err := sharedProjectGrantsCount(user)
+	return grants, unreadable == 0, err
+}
+
+// sharedProjectGrantsCount is sharedProjectGrantsFor with the number of
+// projects it could not read.
+func sharedProjectGrantsCount(user string) (grants []sharedGrant, unreadable int, err error) {
 	reg := userRegistry.Load()
 	if reg == nil {
-		return nil, false, fmt.Errorf("permissions not configured on this server")
+		return nil, 0, fmt.Errorf("permissions not configured on this server")
 	}
 	owned, member, _, err := permissions.ListGroupsForUser(serverRoot, user)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, err
 	}
-	groups := append(owned, member...)
-	if len(groups) == 0 {
-		return nil, true, nil
+	if groups := append(owned, member...); len(groups) > 0 {
+		grants, unreadable = sharedProjectGrants(reg, user, groups)
 	}
-	grants, unreadable := sharedProjectGrants(reg, user, groups)
-	return grants, unreadable == 0, nil
+	orgGrants, orgUnreadable := orgProjectGrants(user)
+	return append(grants, orgGrants...), unreadable + orgUnreadable, nil
 }
 
 // serverRosterConn answers sharestatus's roster lookups in-process, for

@@ -243,6 +243,11 @@ func RemoveMembershipSrv(l llm.LLM, scope RequestScope, factID, project string) 
 		defer release()
 		defer markCacheDirty(path)
 
+		if err := orgRetractAllowed(scope, func() (map[string]string, error) {
+			return membershipActors(memDB.Store, []types.FactID{types.FactID(factID)}, project)
+		}, []string{factID}); err != nil {
+			return err
+		}
 		removed, err := memDB.Store.RemoveMembership(types.FactID(factID), project)
 		if err != nil {
 			return err
@@ -429,6 +434,16 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			scope.Project = input.Project
+			own := scope
+			followRedirect(&scope, true)
+			if input.Fact == nil && scope.Project != own.Project {
+				// The caller's own project has moved into an organization.
+				// A client sends no bytes with a share into its own
+				// project, since its root already holds the fact; the
+				// organization's root does not, so they are read from the
+				// caller's root here.
+				input.Fact = ownFactPayloadFor(l, own, input.FactID)
+			}
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
 			}
@@ -453,6 +468,7 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 		}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
 			scope.Project = input.Project
+			followRedirect(&scope, true)
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
 			}
@@ -519,4 +535,42 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 			}, nil, nil
 		},
 	)
+}
+
+// membershipActors maps each of ids that is in project to the account
+// that put it there.
+func membershipActors(st *store.FactStore, ids []types.FactID, project string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, id := range ids {
+		ms, err := st.MembershipsOf(id)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range ms {
+			if m.Project == project {
+				out[string(id)] = m.Actor
+			}
+		}
+	}
+	return out, nil
+}
+
+// ownFactPayloadFor reads one of the caller's own facts as the payload
+// of a share into another root, or nil when their root does not hold
+// it.
+func ownFactPayloadFor(l llm.LLM, own RequestScope, factID string) *MembershipFactPayload {
+	if !types.ValidFactID(factID) {
+		return nil
+	}
+	own.Project = ""
+	memDB, _, release, err := cachedDB(l, own)
+	if err != nil {
+		return nil
+	}
+	defer release()
+	f, err := memDB.Store.Get(types.FactID(factID))
+	if err != nil || f == nil {
+		return nil
+	}
+	return serverHost{scope: own}.payload(*f, true)
 }

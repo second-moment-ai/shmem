@@ -148,16 +148,18 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 
 | Tool | Purpose |
 |------|---------|
-| `create_group` | Create a new group (you become the owner; created as `<your-user>/name`) |
+| `create_group` | Create a new group (you become the owner; created as `<your-user>/name`). With `org`, an organization admin creates `<org>/name`, owned by the organization |
 | `delete_group` | Delete a group you own |
-| `invite_to_group` | Invite a user to a group you own |
+| `invite_to_group` | Invite a user to a group you own. They must be in the group's organization |
 | `accept_invitation` | Accept a pending invitation |
-| `list_groups` | List groups you own, belong to, and pending invitations |
+| `remove_from_group` | Remove a member, or withdraw an invitation, from a group you manage |
+| `leave_group` | Leave a group you belong to, or turn down an invitation to it |
+| `list_groups` | List groups you own, belong to, and pending invitations; for an organization admin, also the organization's groups |
 | `members_of_group` | List members of a group you own or belong to; `names: true` returns JSON with display names |
 | `people` | Display names of you and the people in your groups (JSON) |
-| `share_project` | Grant a group `r` or `rw` access to one of your projects |
+| `share_project` | Grant a group `r` or `rw` access to one of your projects, or to an organization project you created or administer (`<org>/<name>`) |
 | `unshare_project` | Revoke group access from a project; its readers drop their copies on their next sync |
-| `list_shared_projects` | List projects others have shared with you |
+| `list_shared_projects` | List projects others have shared with you, and the organization projects you can reach |
 | `create_project` | Register a project tag in your data root (config dir for per-tag `.shmemignore`), e.g. before sharing it |
 | `delete_project` | Permanently delete every fact tagged with the project from your data (irreversible). A deleted fact that is also in another of your shared projects is retracted from it first |
 | `rename_project` | Rename a project tag — UPDATEs every matching fact in your data |
@@ -166,9 +168,30 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `set_share_rules` | Replace your share rules; refused if they changed since the version you read |
 | `get_ignore_rules` | Read your account's `.shmemignore` files (global and per project), each with a version. Hosted servers, for accounts with their own data root |
 | `set_ignore_rules` | Replace one of your account's `.shmemignore` files; refused if it changed since the version you read. Hosted servers, for accounts with their own data root |
-| `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
+| `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer, plus invitations to an organization or a group to relay. Each is returned once |
 | `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `scan_shares` and the rest) work on your account's sharing workspace on the server; with it off, `share_status`, `share_log`, `share_show`, `discard_nomination` and `unshare_facts` still do, so what was shared can be reviewed and pulled back. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
 | `set_telemetry` | Local server only. Record your answer to whether shmem may send anonymous usage statistics from this machine; your agent asks you once, after an `ask_memory` answer, and calls it only with your explicit answer. See [Telemetry](../environment/#telemetry) |
+
+## Organization tools (multi-user HTTP only)
+
+Every account on a multi-user server belongs to one organization, and sharing stays inside it. See [Organizations](../organizations/). A local `shmem-mcp` relays these tools to your remote, as it does the group tools.
+
+| Tool | Purpose |
+|------|---------|
+| `org_status` | Your organization, your role, its members and admins, the organization projects you can reach, and invitations waiting for you |
+| `create_org` | Create an organization and become its admin, on a server that allows more than one |
+| `invite_to_org` | Admins: invite someone by email or account id, as `member` or `admin` |
+| `cancel_org_invitation` | Admins: withdraw a pending invitation |
+| `accept_org_invitation` | Accept an invitation; moves the account out of its current organization |
+| `decline_org_invitation` | Turn down an invitation |
+| `set_org_role` | Admins: make a member an admin, or an admin a member. An organization keeps at least one admin |
+| `remove_org_member` | Admins: remove a member, who loses the organization's projects and groups at once |
+| `leave_org` | Leave your organization for the server's default one |
+| `set_org_settings` | Admins: `member_create_projects`, whether members who are not admins may create organization projects |
+| `create_org_project` | Create a project the organization owns, `<org>/<name>`, optionally granting a group |
+| `transfer_project` | Move one of your shared projects into your organization, with its shared facts and grants |
+
+An invitation to an organization or a group is announced to the invitee once: appended to the answer of the next tool their agent calls on the server, or delivered through `share_updates` to a local `shmem-mcp`.
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.
 

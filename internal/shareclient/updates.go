@@ -153,17 +153,24 @@ func FetchUpdates(ctx context.Context, call CallFunc) error {
 		}
 		return err
 	}
-	SetCachedSharing(true)
 	var got struct {
 		AutoShared []Update `json:"auto_shared"`
 		Drafts     []Update `json:"nominations"`
+		// Notices are messages for the user from the server, such as an
+		// invitation to an organization or a group.
+		Notices []string `json:"notices"`
+		// Sharing is "off" when the account has sharing off and the
+		// server answered only to deliver notices.
+		Sharing string `json:"sharing"`
 	}
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		return fmt.Errorf("unrecognized share_updates response: %w", err)
 	}
+	SetCachedSharing(got.Sharing != "off")
 	updateInbox(func(in *Inbox) {
 		in.AutoShared = append(in.AutoShared, got.AutoShared...)
 		in.Drafts = append(in.Drafts, got.Drafts...)
+		in.Notices = append(in.Notices, got.Notices...)
 	})
 	return nil
 }

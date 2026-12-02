@@ -47,6 +47,13 @@ reporting.
 - **`caller_user` / `caller_agent` are metadata, not access boundaries.** Within
   a project they filter; they do not isolate. Cross-user access control is group
   membership and per-project permissions.
+- **An organization is an access boundary, not an isolation boundary.** Sharing
+  stays inside an organization because a group's members are all in one, checked
+  when someone is invited and when they accept, and again on every cross-account
+  read and write. Organizations on one server still share its process, its data
+  root and its operator. An organization's admins read its projects, never a
+  member's private memory. An organization tied to one at the identity provider
+  trusts that provider's `org_id` claim for who its members are.
 - **Error messages may contain prompt or fact text.** Errors go to stderr, not
   to end users in normal operation.
 - **Telemetry reports are forgeable.** Anyone can POST a plausible heartbeat to

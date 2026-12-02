@@ -6,6 +6,11 @@ system overview: the data model, what each verb does, and the invariants
 every surface (CLI, agent tools, dashboard) maintains. The rules engine
 that automates nomination has its own page: [sharing rules](../sharing-rules/).
 
+Sharing stays inside an [organization](../organizations/): every account on a
+server belongs to one, and a group's members are all in the same one. A
+server with a single organization, the default, shares as this page
+describes with no further setup.
+
 ## The model in one paragraph
 
 A **project is a set of facts**. Membership in that set is a row in a

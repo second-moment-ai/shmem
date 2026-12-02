@@ -99,6 +99,10 @@ var SelfTools = map[string]bool{
 	"create_group": true, "delete_group": true, "list_groups": true,
 	"invite_to_group": true, "accept_invitation": true, "members_of_group": true, "people": true,
 	"share_project": true, "unshare_project": true,
+	"org_status": true, "create_org": true, "invite_to_org": true, "cancel_org_invitation": true,
+	"accept_org_invitation": true, "decline_org_invitation": true, "set_org_role": true,
+	"remove_org_member": true, "leave_org": true, "set_org_settings": true,
+	"create_org_project": true, "transfer_project": true, "remove_from_group": true, "leave_group": true,
 }
 
 // skipTool reports whether a tool call should not become a fact.
