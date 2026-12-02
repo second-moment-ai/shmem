@@ -607,7 +607,8 @@ func transferProject(l llm.LLM, scope RequestScope, project, name string) (strin
 	if to, ok := s.Redirect(scope.User + "/" + project); ok {
 		return "", fmt.Errorf("%s already moved to %s", project, to)
 	}
-	srcPath := filepath.Join(scope.Root, "projects", project)
+	// An account with no root of its own is served from the server's.
+	srcPath := filepath.Join(rootOf(scope), "projects", project)
 	srcPerms, err := permissions.LoadProjectPermissions(srcPath)
 	if err != nil {
 		return "", err

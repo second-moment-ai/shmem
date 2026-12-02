@@ -437,6 +437,22 @@ type PendingInvite struct {
 	Invite
 }
 
+// AnyInvites reports whether any organization has an invitation
+// pending, so a caller can skip working out an account's addresses when
+// none could match.
+func (s *Store) AnyInvites() bool {
+	f, err := s.Load()
+	if err != nil {
+		return false
+	}
+	for _, o := range f.Orgs {
+		if len(o.Invites) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // InvitesFor lists the invitations addressed to an account: ids are
 // the account's id and any email it signs in with.
 func (s *Store) InvitesFor(ids ...string) ([]PendingInvite, error) {

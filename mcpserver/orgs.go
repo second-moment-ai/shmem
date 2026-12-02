@@ -414,7 +414,7 @@ func noticePath(root string) string { return filepath.Join(root, "invite-notices
 // pendingInvitations lists what is waiting on the account: invitations
 // to organizations and to groups.
 func pendingInvitations(user string) (orgInvites []orgs.PendingInvite, groups []string) {
-	if s := orgStore(); s != nil {
+	if s := orgStore(); s != nil && s.AnyInvites() {
 		ids := append([]string{user}, accountEmails(user)...)
 		orgInvites, _ = s.InvitesFor(ids...)
 	}
@@ -528,7 +528,7 @@ func forgetGroupNotice(account, group string) {
 var inviteNoticeTools = map[string]bool{
 	"ask_memory": true, "recall_memory": true, "get_stats": true, "list_projects": true,
 	"current_project": true, "whoami": true, "list_groups": true, "share_status": true,
-	"session_digest": true, "list_shared_projects": false,
+	"session_digest": true,
 }
 
 // appendInviteNotice ends an authenticated caller's tool answer with
