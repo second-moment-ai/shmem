@@ -175,6 +175,21 @@ type RecallExperiment struct {
 	// the pool changes. It acts on the capped path when Downweight is set;
 	// a full scan already takes every fact. false is production.
 	WeightedPool bool `json:"weighted_pool,omitempty"`
+
+	// Location, when set with a Strength > 0 and a Cwd, multiplies each
+	// matched candidate's score by Location.Weight of its metadata, in the
+	// same pass as RecencyHalfLife's lift and before the ranking is sorted.
+	// Like the lift it only reorders the candidates the indexes found, and
+	// facts the full-scan floor padded in keep the floor. nil is production.
+	Location *LocationPrior `json:"location,omitempty"`
+}
+
+// locationPrior returns x's location prior when it changes scores, else nil.
+func (x *RecallExperiment) locationPrior() *LocationPrior {
+	if x == nil || !x.Location.on() {
+		return nil
+	}
+	return x.Location
 }
 
 // weightsPool reports whether Recall cuts index pools by weighted score

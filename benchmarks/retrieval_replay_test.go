@@ -262,6 +262,8 @@ type replayArm struct {
 	Ablate             string  `json:"ablate,omitempty"`
 	Recency            string  `json:"recency,omitempty"`
 	RecencyGate        string  `json:"recency_gate,omitempty"`
+	LocationPrior      float64 `json:"location_prior,omitempty"`
+	BranchPriorOnly    bool    `json:"branch_prior_only,omitempty"`
 }
 
 // replayScopeProject is the one project every fact joins under
@@ -413,6 +415,27 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_DROP_COMMON=%q: want a fraction in (0, 1)", v)
 		}
 		e.DropCommonFraction, arm.DropCommonFraction, set = f, f, true
+	}
+	// SHMEM_EXP_LOCATION_PRIOR (a strength > 0) turns on the location
+	// prior, with the replay's own working folder as the asker's (a
+	// benchmark's facts carry no folder, so it should change nothing).
+	// SHMEM_EXP_BRANCH_PRIOR is its branch-only variant, read the same way.
+	for _, env := range []string{"SHMEM_EXP_LOCATION_PRIOR", "SHMEM_EXP_BRANCH_PRIOR"} {
+		v := os.Getenv(env)
+		if v == "" {
+			continue
+		}
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 {
+			t.Fatalf("%s=%q: want a strength > 0", env, v)
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		only := env == "SHMEM_EXP_BRANCH_PRIOR"
+		e.Location, arm.LocationPrior, set = &db.LocationPrior{Cwd: wd, Strength: f, BranchOnly: only}, f, true
+		arm.BranchPriorOnly = arm.BranchPriorOnly || only
 	}
 	if v := os.Getenv("REPLAY_ABLATE"); v != "" {
 		if err := e.Ablate(v); err != nil {
