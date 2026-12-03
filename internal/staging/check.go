@@ -334,10 +334,15 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 			}
 		}
 		hide := append(append(append([]string{}, it.Hide...), neverOmissions(cfg, target)...), flag...)
-		if fresh, rerr := reredact(pub, l, dbPath, facts, ship, hide); rerr == nil {
+		if fresh, retitled, rerr := reredact(pub, l, dbPath, facts, ship, hide); rerr == nil {
 			ship = fresh
 			again := it
 			again.ShipIDs, again.Form, again.Hide = ship, FormRedact, unionIDs(it.Hide, flag)
+			// Named for what ships now. Without the old headline to
+			// keep: the check may have objected to what it says.
+			if again.Title = retitled; retitled == "" {
+				again.Title = shippedTitle(pub, l, dbPath, ship, "", it.Title)
+			}
 			second := Signals{Reason: "could not load the redacted span to check"}
 			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
 				second = CheckRaw(l, shipView(pub, shipped), it.Rule, to, rules, never)
@@ -489,23 +494,24 @@ func factIDs(facts []types.Fact) []string {
 // the same redaction and guards as a first redaction, so the parts a
 // per-target copy left out stay out. A record the redaction leaves as
 // it was keeps what it ships; a changed one ships as a new stand-in.
-// Returns the new ship ids; on an error nothing new is left behind.
-func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fact, ship []string, hide []string) ([]string, error) {
+// Returns the new ship ids and the redaction's headline for them ("" when
+// it gave none); on an error nothing new is left behind.
+func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fact, ship []string, hide []string) ([]string, string, error) {
 	if len(ship) != len(facts) {
-		return nil, fmt.Errorf("the span ships %d records for %d facts", len(ship), len(facts))
+		return nil, "", fmt.Errorf("the span ships %d records for %d facts", len(ship), len(facts))
 	}
 	shipped, err := loadFacts(dbPath, ship)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(shipped) != len(facts) {
-		return nil, fmt.Errorf("some of the redacted span's records are missing")
+		return nil, "", fmt.Errorf("some of the redacted span's records are missing")
 	}
 	records := make([]string, len(shipped))
 	for i, f := range shipView(pub.Unscrubbed(), shipped) { // scrubbed at share time, after the filters
 		records[i] = f.Content
 	}
-	redacted, failed, err := distill.RedactRecords(l, records, hide, maxRawChars)
+	redacted, failed, title, err := distill.RedactRecords(l, records, hide, maxRawChars)
 	for i := range failed {
 		if err == nil && failed[i] != nil {
 			err = failed[i] // after a flag, every record must verify
@@ -515,7 +521,7 @@ func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fac
 		redacted, err = guardRecords(facts, records, redacted)
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	ship = append([]string{}, ship...)
 	var made []string
@@ -528,12 +534,12 @@ func reredact(pub sharing.Publisher, l llm.LLM, dbPath string, facts []types.Fac
 			if len(made) > 0 {
 				_, _ = pub.Delete(made)
 			}
-			return nil, err
+			return nil, "", err
 		}
 		ship[i] = string(id)
 		made = append(made, string(id))
 	}
-	return ship, nil
+	return ship, title, nil
 }
 
 // without is ids, in order, minus those in drop.

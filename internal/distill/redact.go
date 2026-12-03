@@ -106,7 +106,10 @@ var recordMarkerRe = regexp.MustCompile(`(?m)^<<record (\d+)>>[ \t]*$`)
 // and the raw cap apply to the span as a whole, counting a failed
 // record as kept by nothing; either one failing, the model declining,
 // or a garbled answer, fails the whole call.
-func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) (redacted []string, failed []error, err error) {
+//
+// title is a headline for the span as redacted, which the same call is
+// asked for: "" when the answer gave none (see Title).
+func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) (redacted []string, failed []error, title string, err error) {
 	redacted = make([]string, len(records))
 	failed = make([]error, len(records))
 	todo := make([]int, len(records))
@@ -123,12 +126,15 @@ func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) (re
 		if attempt > 0 {
 			limit = 0 // the cap is the span's; a retry asks for a few records
 		}
-		got, aerr := askRecords(l, sub, hide, limit, retry)
+		got, headline, aerr := askRecords(l, sub, hide, limit, retry)
 		if aerr != nil {
 			if attempt == 0 {
-				return nil, nil, aerr
+				return nil, nil, "", aerr
 			}
 			break // the records that failed before keep their errors
+		}
+		if attempt == 0 {
+			title = headline
 		}
 		var next []int
 		var notes []string
@@ -160,17 +166,18 @@ func RedactRecords(l llm.LLM, records []string, hide []string, maxChars int) (re
 		out += len(redacted[i])
 	}
 	if err := span.limits(); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if maxChars > 0 && out > maxChars {
-		return nil, nil, fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, out, maxChars)
+		return nil, nil, "", fmt.Errorf("%w: still %d chars, over the %d limit", ErrCannotRedact, out, maxChars)
 	}
-	return redacted, failed, nil
+	return redacted, failed, title, nil
 }
 
 // askRecords asks for a redaction of records, marked, and splits the
-// answer back into them, unverified.
-func askRecords(l llm.LLM, records []string, hide []string, maxChars int, retry string) ([]string, error) {
+// answer back into them, unverified. A first ask (no retry) also asks
+// for a headline of what's left, on a line before the first record.
+func askRecords(l llm.LLM, records []string, hide []string, maxChars int, retry string) ([]string, string, error) {
 	var b strings.Builder
 	for i, r := range records {
 		if i > 0 {
@@ -184,18 +191,31 @@ func askRecords(l llm.LLM, records []string, hide []string, maxChars int, retry 
 	if maxChars > 0 && b.Len() > maxChars {
 		extra += "- To fit, shorten a long message or report by leaving out sentences inside it, keeping its conclusion, rather than dropping it whole.\n"
 	}
+	if retry == "" {
+		extra += "- Before the first <<record 1>> line, and nowhere else, add one line of your own: TITLE: " + titlePlaceholder +
+			". It is the headline of the passage as you leave it: it states only what the redacted text still says, never what a placeholder or " +
+			Omitted + " hides, and never what only left-out tool output showed.\n"
+	}
 	out, err := ask(l, b.String(), hide, maxChars, extra+retry, retry != "")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	locs := recordMarkerRe.FindAllStringSubmatchIndex(out, -1)
 	if len(locs) != len(records) {
-		return nil, fmt.Errorf("%w: the answer has %d of the %d record markers", ErrCannotRedact, len(locs), len(records))
+		return nil, "", fmt.Errorf("%w: the answer has %d of the %d record markers", ErrCannotRedact, len(locs), len(records))
+	}
+	title := ""
+	if retry == "" {
+		for _, line := range strings.Split(out[:locs[0][0]], "\n") {
+			if title = titleLine(line); title != "" {
+				break
+			}
+		}
 	}
 	got := make([]string, len(records))
 	for i, loc := range locs {
 		if out[loc[2]:loc[3]] != fmt.Sprint(i+1) {
-			return nil, fmt.Errorf("%w: the record markers are out of order", ErrCannotRedact)
+			return nil, "", fmt.Errorf("%w: the record markers are out of order", ErrCannotRedact)
 		}
 		end := len(out)
 		if i+1 < len(locs) {
@@ -206,7 +226,7 @@ func askRecords(l llm.LLM, records []string, hide []string, maxChars int, retry 
 			got[i] = Omitted
 		}
 	}
-	return got, nil
+	return got, title, nil
 }
 
 // verifyRecord checks one record of a redacted span: left as it was,

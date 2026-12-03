@@ -469,11 +469,16 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			if m.Why != "" {
 				why = m.Why
 			}
-			// A narrated item is named for what ships: the narration's
-			// own title, not the scan's summary of the span, which a
-			// separate model call wrote and which can say something
-			// different.
+			// A minted item is named for what ships: the narration's or
+			// redaction's own title, not the scan's summary of the span,
+			// which a separate model call wrote and which can say
+			// something the shipped text doesn't.
 			it.Title = m.Title
+		}
+		// So is a raw span that ships with tool output left out: the
+		// scan's title may state what only that output showed.
+		if nom.Form == FormRaw && !it.Minted() && leavesOut(pub, dbPath, nom.SourceIDs) {
+			it.Title = shippedTitle(pub, l, dbPath, nom.SourceIDs, it.Title, it.Title)
 		}
 		it.NarratedWhy = narratedWhy(it, why)
 		added, aerr := ib.Add(it)
@@ -802,6 +807,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			next.NarratedWhy = why
 		case form == FormRaw:
 			next.SourceIDs = unshared(merged, shared)
+			// The wider span is named for what it ships (see Scan).
+			if leavesOut(pub, dbPath, next.SourceIDs) {
+				next.Title = shippedTitle(pub, l, dbPath, next.SourceIDs, it.Title, it.Title)
+			}
 		default:
 			// Redacted or narrated, the union leaves out what the
 			// target already holds.
@@ -925,9 +934,14 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 			records[i] = pub.Unscrubbed().ShipContent(f)
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
-		ship, rerr := redactSpan(pub, l, facts, records, records, nil, hide, hide, nom.Summary, ids)
+		ship, title, rerr := redactSpan(pub, l, facts, records, records, nil, hide, hide, nom.Summary, ids)
 		if rerr == nil {
-			return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
+			// Named for what the redaction left: its own headline, or
+			// one asked for when its answer gave none.
+			if title == "" {
+				title = shippedTitle(pub, l, dbPath, ship, nom.Title, nom.Title)
+			}
+			return minted{ShipIDs: ship, Title: title, Form: FormRedact}, nil
 		}
 		why = "the redaction failed: " + rerr.Error()
 	}
@@ -999,10 +1013,13 @@ func narrationText(facts []types.Fact) string {
 // ships as when left alone (the same, except for a per-target copy,
 // whose records carry its omission marks); mark, if set, is applied to
 // each redacted record before it's compared or minted.
-func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig []string, mark func(string) string, hide, narrateHide []string, about string, span []string) ([]string, error) {
-	redacted, failed, err := distill.RedactRecords(l, sent, hide, maxRawChars)
+//
+// title is the redaction's own headline for what it left, "" when its
+// answer gave none.
+func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig []string, mark func(string) string, hide, narrateHide []string, about string, span []string) (ship []string, title string, err error) {
+	redacted, failed, title, err := distill.RedactRecords(l, sent, hide, maxRawChars)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	for i := range failed {
 		if failed[i] != nil {
@@ -1010,7 +1027,7 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 		}
 	}
 	if redacted, err = guardRecords(facts, sent, redacted); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var bad []types.Fact
 	at := map[int]int{} // bad's index → facts'
@@ -1024,7 +1041,7 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 	if len(bad) > 0 {
 		_, ls, derr := distill.DistillLines(l, bad, about, narrateHide)
 		if derr != nil && !errors.Is(derr, distill.ErrNoSteps) {
-			return nil, fmt.Errorf("narrating the facts the redaction couldn't keep: %w", derr)
+			return nil, "", fmt.Errorf("narrating the facts the redaction couldn't keep: %w", derr)
 		}
 		// Nothing to say for them (all of it to be left out): each ships
 		// as [omitted], below.
@@ -1034,12 +1051,12 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 			lines[i] = append(lines[i], ln)
 		}
 	}
-	var ship, made []string
-	undo := func(err error) ([]string, error) {
+	var made []string
+	undo := func(err error) ([]string, string, error) {
 		if len(made) > 0 {
 			_, _ = pub.Delete(made)
 		}
-		return nil, err
+		return nil, "", err
 	}
 	for i, f := range facts {
 		text := redacted[i]
@@ -1066,7 +1083,36 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 		}
 		ship, made = append(ship, string(id)), append(made, string(id))
 	}
-	return ship, nil
+	return ship, title, nil
+}
+
+// leavesOut reports whether a span shipped raw by pub loses part of
+// what its facts hold (see Publisher.LeavesOut): the evaluator titled
+// more than ships. A span that can't be loaded doesn't.
+func leavesOut(pub sharing.Publisher, dbPath string, ids []string) bool {
+	facts, err := loadFacts(dbPath, ids)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(facts, pub.LeavesOut)
+}
+
+// shippedTitle is a headline for what ship holds as pub ships it,
+// written from that text alone (see distill.Title): keep, if set, is
+// the headline it has, kept when the text supports it. When the model
+// gives none, it is fallback: a nomination with a stale headline is
+// still better reviewed than lost.
+func shippedTitle(pub sharing.Publisher, l llm.LLM, dbPath string, ship []string, keep, fallback string) string {
+	facts, err := loadFacts(dbPath, ship)
+	if err != nil || len(facts) == 0 {
+		return fallback
+	}
+	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
+	title, err := distill.Title(l, distill.FormatFactsForDistill(shipView(pub, facts)), keep)
+	if err != nil {
+		return fallback
+	}
+	return title
 }
 
 // mintStandIns is what a redacted span ships: each fact whose record
