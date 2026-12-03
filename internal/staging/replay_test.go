@@ -2,6 +2,8 @@ package staging
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -185,7 +187,7 @@ func TestNewReplaySurvivesAWindowOfTheOldOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := advanceSegment(root, old, 0, time.Now(), 1, true); got != nil {
+	if got, _ := advanceSegment(root, old, 0, time.Now(), 1, true); got != nil {
 		t.Fatalf("advancing the old replay returned %+v; want nothing", got)
 	}
 	if cur := Replay(root); cur == nil || !sameReplay(*cur, fresh) || cur.Segments[0].Done {
@@ -292,4 +294,37 @@ func TestReplayReadBesideASave(t *testing.T) {
 	}
 	close(stop)
 	<-saved
+}
+
+// A window whose progress can't be saved is an error, not a window done:
+// the replay on disk still has it to read, and so does the result.
+func TestReplayWindowNotSavedIsAnError(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	insertAt(t, dbPath, "history", time.Now().Add(-10*24*time.Hour))
+	insertAt(t, dbPath, "more history", time.Now().Add(-5*24*time.Hour))
+	if _, err := StartReplay(root, dbPath, time.Time{}, 2); err != nil {
+		t.Fatal(err)
+	}
+	renameReplay = func(string, string) error { return errors.New("in use") }
+	t.Cleanup(func() { renameReplay = os.Rename })
+
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan"}
+	res, err := ScanReplaySegment(pub, scanLLM{nomination: `[]`}, 0)
+	if err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("err = %v; want the failed save", err)
+	}
+	for name, r := range map[string]*ReplayState{"result": res.Replay, "disk": Replay(root)} {
+		if r == nil || r.Segments[0].Windows != 0 || r.Segments[0].Facts != 0 {
+			t.Errorf("%s replay = %+v; want the window still to read", name, r)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(root, "staging-replay.json.*")); len(left) != 0 {
+		t.Errorf("temporary files left behind: %v", left)
+	}
+
+	renameReplay = os.Rename
+	if n := runReplay(t, root, dbPath, scanLLM{nomination: `[]`}); n != 2 {
+		t.Fatalf("the replay evaluated %d facts once saves worked; want 2", n)
+	}
 }

@@ -76,6 +76,9 @@ type ScanResult struct {
 	// Replay is the replay this pass took a window of, as it stands
 	// after it (see StartReplay).
 	Replay *ReplayState `json:"replay,omitempty"`
+	// replayErr is the failure to save that window's progress, which
+	// ScanReplaySegment returns.
+	replayErr error
 	// Warnings surfaces rule problems the scan routed around — e.g. a
 	// rule aiming at a target the remote doesn't know, whose
 	// nominations were staged unaimed instead of dead on arrival.
@@ -213,7 +216,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		var done bool
 		facts, through, read, done, err = segmentWindow(replay.Segments[seg], dbPath, scanWindow, project, actorUser)
 		if err == nil && done {
-			res.Replay = advanceSegment(root, *replay, seg, through, 0, true)
+			res.Replay, res.replayErr = advanceSegment(root, *replay, seg, through, 0, true)
 			return res, nil
 		}
 	case byArrival:
@@ -235,7 +238,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		if seg >= 0 {
 			// A replay asked for while this window ran replaced the one it
 			// belongs to: the new one is left as it is.
-			res.Replay = advanceSegment(root, *replay, seg, through, read, false)
+			res.Replay, res.replayErr = advanceSegment(root, *replay, seg, through, read, false)
 			return
 		}
 		if byArrival {

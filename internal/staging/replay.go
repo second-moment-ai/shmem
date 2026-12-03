@@ -3,8 +3,10 @@ package staging
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -102,10 +104,34 @@ func saveReplay(root string, r ReplayState) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+		err = whileShared(func() error { return renameReplay(tmp.Name(), path) })
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
+	}
+	return err
+}
+
+// renameReplay is os.Rename, for tests to fail.
+var renameReplay = os.Rename
+
+// On Windows a file another process has open can be neither replaced nor
+// removed, and share_status in another process opens the replay file to
+// read it. That read is over in a moment, so whileShared tries op again
+// for up to replayShareWait before giving up.
+const (
+	replayShareWait  = 500 * time.Millisecond
+	replaySharePause = 10 * time.Millisecond
+)
+
+func whileShared(op func() error) error {
+	err := op()
+	if runtime.GOOS != "windows" {
+		return err
+	}
+	for waited := time.Duration(0); err != nil && waited < replayShareWait; waited += replaySharePause {
+		time.Sleep(replaySharePause)
+		err = op()
 	}
 	return err
 }
@@ -207,7 +233,14 @@ func StopReplay(root string) {
 // none, or another replay replaced it); a finished segment has Done set.
 // A segment already being scanned elsewhere returns an empty result.
 func ScanReplaySegment(pub sharing.Publisher, l llm.LLM, seg int) (ScanResult, error) {
-	return scanWith(pub, l, time.Time{}, "", seg)
+	res, err := scanWith(pub, l, time.Time{}, "", seg)
+	if err == nil {
+		// The window was evaluated but its progress not saved: an error,
+		// so the caller backs off rather than read the window again at
+		// once.
+		err = res.replayErr
+	}
+	return res, err
 }
 
 // A replay window holds about one working session. The evaluator names
@@ -315,14 +348,18 @@ func segmentWindow(s ReplaySegment, dbPath string, limit int, project, selfUser 
 // advanceSegment records a window of segment seg read through through
 // (or, with done, the segment finished), and returns the replay as it
 // then stands; nil if another replay has replaced r. The last segment to
-// finish ends the replay.
-func advanceSegment(root string, r ReplayState, seg int, through time.Time, read int, done bool) *ReplayState {
+// finish ends the replay. If the progress can't be saved, the error says
+// so and the replay returned is the one still on disk, where the window
+// is yet to be read.
+func advanceSegment(root string, r ReplayState, seg int, through time.Time, read int, done bool) (*ReplayState, error) {
 	replayMu.Lock()
 	defer replayMu.Unlock()
 	cur := readReplay(root)
 	if cur == nil || !sameReplay(*cur, r) || seg >= len(cur.Segments) {
-		return nil
+		return nil, nil
 	}
+	onDisk := *cur
+	onDisk.Segments = append([]ReplaySegment(nil), cur.Segments...)
 	s := &cur.Segments[seg]
 	if done {
 		s.Done = true
@@ -331,12 +368,21 @@ func advanceSegment(root string, r ReplayState, seg int, through time.Time, read
 		s.Facts += read
 		s.Windows++
 	}
+	var err error
 	if len(cur.Pending()) == 0 {
-		os.Remove(replayPath(root))
+		err = whileShared(func() error {
+			if err := os.Remove(replayPath(root)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		})
 	} else {
-		saveReplay(root, *cur)
+		err = saveReplay(root, *cur)
 	}
-	return cur
+	if err != nil {
+		return &onDisk, fmt.Errorf("saving replay progress: %w", err)
+	}
+	return cur, nil
 }
 
 // sameInstant reports whether the store's cursor comparison could tell a
