@@ -2,6 +2,8 @@ package staging
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -185,7 +187,7 @@ func TestNewReplaySurvivesAWindowOfTheOldOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := advanceSegment(root, old, 0, time.Now(), 1, true); got != nil {
+	if got, _ := advanceSegment(root, old, 0, time.Now(), 1, true); got != nil {
 		t.Fatalf("advancing the old replay returned %+v; want nothing", got)
 	}
 	if cur := Replay(root); cur == nil || !sameReplay(*cur, fresh) || cur.Segments[0].Done {
@@ -255,5 +257,74 @@ func TestReplayWindowKeepsAnInstantWhole(t *testing.T) {
 	facts, _, read, _, err := segmentWindow(s, dbPath, scanWindow, "", "dan")
 	if err != nil || len(facts) != replaySessionCap+10 || read != replaySessionCap+10 {
 		t.Fatalf("window of %d facts (read %d), %v; want all %d", len(facts), read, err, replaySessionCap+10)
+	}
+}
+
+// A read of the replay beside a segment saving its progress sees the
+// replay, never a file half written: a worker reading that would take
+// the replay for gone and leave its segment unfinished.
+func TestReplayReadBesideASave(t *testing.T) {
+	root := t.TempDir()
+	at := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	r := ReplayState{From: at, Until: at.Add(time.Hour), Segments: make([]ReplaySegment, 32)}
+	if err := saveReplay(root, r); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	saved := make(chan struct{})
+	go func() {
+		defer close(saved)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				advanceSegment(root, r, 0, at.Add(time.Duration(i)), 1, false)
+			}
+		}
+	}()
+	for i := 0; i < 2000; i++ {
+		// readReplay takes no lock, so this is also what a reader in
+		// another process sees.
+		if readReplay(root) == nil {
+			close(stop)
+			<-saved
+			t.Fatalf("read %d found no replay while one was being saved", i)
+		}
+	}
+	close(stop)
+	<-saved
+}
+
+// A window whose progress can't be saved is an error, not a window done:
+// the replay on disk still has it to read, and so does the result.
+func TestReplayWindowNotSavedIsAnError(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	insertAt(t, dbPath, "history", time.Now().Add(-10*24*time.Hour))
+	insertAt(t, dbPath, "more history", time.Now().Add(-5*24*time.Hour))
+	if _, err := StartReplay(root, dbPath, time.Time{}, 2); err != nil {
+		t.Fatal(err)
+	}
+	renameReplay = func(string, string) error { return errors.New("in use") }
+	t.Cleanup(func() { renameReplay = os.Rename })
+
+	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan"}
+	res, err := ScanReplaySegment(pub, scanLLM{nomination: `[]`}, 0)
+	if err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("err = %v; want the failed save", err)
+	}
+	for name, r := range map[string]*ReplayState{"result": res.Replay, "disk": Replay(root)} {
+		if r == nil || r.Segments[0].Windows != 0 || r.Segments[0].Facts != 0 {
+			t.Errorf("%s replay = %+v; want the window still to read", name, r)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(root, "staging-replay.json.*")); len(left) != 0 {
+		t.Errorf("temporary files left behind: %v", left)
+	}
+
+	renameReplay = os.Rename
+	if n := runReplay(t, root, dbPath, scanLLM{nomination: `[]`}); n != 2 {
+		t.Fatalf("the replay evaluated %d facts once saves worked; want 2", n)
 	}
 }
