@@ -1241,7 +1241,7 @@
         <div id="shares-log"></div>
       </div>`;
 
-    renderStagingItems($('#staging-items'), items);
+    renderStagingItems($('#staging-items'), items, stagingData.default_target || '');
     renderAutoShared($('#auto-shared'), autoShared);
     renderMemoryList($('#memory-list'), memories);
     renderSpaceLog($('#space-log'), spaceData);
@@ -1374,7 +1374,15 @@
     });
   }
 
-  function renderStagingItems(container, items) {
+  // Where sharing a nomination would place it: the project its rule aims
+  // it at, else the default target.
+  function nominationTarget(it, defaultTarget) {
+    if (it.target) return `<span class="nomination-target">Shares to <strong>${esc(it.target)}</strong></span>`;
+    if (defaultTarget) return `<span class="nomination-target">Shares to <strong>${esc(defaultTarget)}</strong> <span class="muted">(your default target)</span></span>`;
+    return '<span class="nomination-target">Shares to your default target</span>';
+  }
+
+  function renderStagingItems(container, items, defaultTarget) {
     if (!items.length) {
       container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
       return;
@@ -1382,9 +1390,10 @@
     container.innerHTML = items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
+          ${nominationTarget(it, defaultTarget)}
+          <span class="muted">rule: ${esc(it.rule || 'default')}</span>
           <span class="fact-source">${esc(it.id)}</span>
           <span>${timeAgo(it.created)}</span>
-          <span class="muted">rule: ${esc(it.rule || 'default')}</span>
           <span class="muted">${(it.source_ids || []).length} facts</span>
           ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
         </div>

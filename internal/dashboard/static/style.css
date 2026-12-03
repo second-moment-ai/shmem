@@ -822,6 +822,8 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .sources-how { text-transform: none; letter-spacing: 0; margin-left: 6px; }
 /* A nomination's card: what would be shared first, set apart from the
    evaluator's reason and the private sources */
+.staging-item .fact-meta { font-size: 13px; gap: 4px 12px; }
+.nomination-target { font-size: 14px; color: var(--fg); }
 .nomination-why { margin-top: 4px; font-size: 13px; color: var(--muted); font-style: italic; }
 .nomination-why-label { font-family: var(--mono); font-size: 11px; font-style: normal; text-transform: uppercase; letter-spacing: 0.08em; border: 1px solid var(--line); border-radius: var(--radius); padding: 1px 6px; margin-right: 6px; }
 .ship-preview-toggle { margin-top: 10px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: 8px 12px; }

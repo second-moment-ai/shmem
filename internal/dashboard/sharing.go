@@ -96,6 +96,8 @@ func (s *Server) handleStaging(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"items": items, "pending_count": len(items),
 		"auto_shared": auto, "rules": st.Rules, "auto_projects": st.AutoProjects,
+		// Where a nomination with no target of its own is shared.
+		"default_target": st.DefaultTarget,
 	})
 }
 
