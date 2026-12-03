@@ -1037,6 +1037,9 @@
       distilled: 'Written from these facts',
       redacted: 'A filtered copy of this fact',
       nominated: 'The facts this nomination came from',
+      // A staged nomination's card, which shows what would be shared above this list.
+      private: 'The private facts this was written from: they are not shared',
+      captured: 'These facts as captured: what would be shared of them is the text above',
     }[kind || data.derived] || 'Shared as written';
     const items = srcs.map(c => c.missing ? `
       <li>
@@ -1238,7 +1241,7 @@
         <div id="shares-log"></div>
       </div>`;
 
-    renderStagingItems($('#staging-items'), items);
+    renderStagingItems($('#staging-items'), items, stagingData.default_target || '');
     renderAutoShared($('#auto-shared'), autoShared);
     renderMemoryList($('#memory-list'), memories);
     renderSpaceLog($('#space-log'), spaceData);
@@ -1284,7 +1287,102 @@
       </table>`;
   }
 
-  function renderStagingItems(container, items) {
+  // How a nomination ships, from its listing: narrated or redacted (the
+  // scan minted the text that ships), else its span as written.
+  function nominationForm(it) {
+    if (it.distilled_id || it.form === 'narrate') return 'narrate';
+    return (it.ship_ids || []).length ? 'redact' : 'raw';
+  }
+
+  // The facts a staged nomination came from, labelled by how it ships. A
+  // narration or redaction leaves them private; a span shared as written
+  // places these same facts, as the preview shows them (tool output left
+  // out, filters applied), so they are not called private.
+  function stagedSourcesDetails(it) {
+    const minted = nominationForm(it) !== 'raw';
+    return sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`,
+      minted ? `source facts (private, not what's shared)` : 'source facts as captured (before tool output is left out and filters apply)',
+      minted ? 'private' : 'captured');
+  }
+
+  // What sharing a nomination would publish, as the server previews it:
+  // the text of each fact that ships, after tool-output collapse, share
+  // filters and path scrubbing. The card shows it as is; nothing here
+  // rewrites it.
+  async function loadShipPreview(box, id, form) {
+    let p;
+    try {
+      p = await api(`/api/staging/preview?id=${encodeURIComponent(id)}`);
+    } catch (e) {
+      p = { error: e.message };
+    }
+    if (p.error) {
+      box.innerHTML = `<div class="warning">Couldn't load what would be shared: ${esc(p.error)}</div>`;
+      return;
+    }
+    const facts = p.facts || [];
+    const dropped = p.dropped || [];
+    const n = p.source_count;
+    const from = `${n} source fact${n === 1 ? '' : 's'}`;
+    let how;
+    if (p.distilled || form === 'narrate') {
+      how = `<strong>Narrated</strong> from ${from}: this text was written for sharing, and the sources stay private.`;
+      if (p.narrated_why) how += ` Narrated because: ${esc(p.narrated_why)}`;
+    } else if (form === 'redact') {
+      how = `<strong>Redacted</strong> copy of ${from}: the originals stay private.`;
+    } else {
+      how = `${facts.length} fact${facts.length === 1 ? '' : 's'}, as ${facts.length === 1 ? 'it' : 'they'} would be shared: tool output left out where the rule collapses it, share filters applied, paths scrubbed.`;
+    }
+    const blocked = dropped.length ? `
+      <div class="warning ship-dropped">Blocked by a drop rule, not shared:
+        ${dropped.map(d => factLink(d, d.slice(0, 8) + '…')).join(' ')}</div>` : '';
+    const body = facts.length ? facts.map((f, i) => `
+      <div class="ship-fact">
+        <div class="ship-fact-head">${facts.length > 1 ? `${i + 1}/${facts.length} · ` : ''}${factLink(f.id, (f.id || '').slice(0, 8) + '…')}</div>
+        <div class="fact-content">${esc(f.content)}</div>
+      </div>`).join('') : '<p class="muted">Nothing would be shared.</p>';
+    box.innerHTML = `<p class="ship-how muted">${how}</p>${blocked}<div class="ship-facts">${body}</div>`;
+  }
+
+  // The preview is open on every card, so each loads when its card nears
+  // the viewport rather than all at once: one server call per nomination.
+  // A <details> inserted open fires toggle on its own, so toggle loads
+  // only a card that has already come into view.
+  function wireShipPreviews(container) {
+    const load = d => {
+      if (d.dataset.loaded || !d.dataset.seen || !d.open) return;
+      d.dataset.loaded = '1';
+      loadShipPreview($('.ship-preview', d), d.dataset.id, d.dataset.form);
+    };
+    const all = $$('details.ship-preview-toggle', container);
+    const seen = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+      entries.forEach(en => {
+        if (!en.isIntersecting) return;
+        seen.unobserve(en.target);
+        en.target.dataset.seen = '1';
+        load(en.target);
+      });
+    }, { rootMargin: '400px' }) : null;
+    all.forEach(d => {
+      d.addEventListener('toggle', () => load(d));
+      if (seen) {
+        seen.observe(d);
+      } else {
+        d.dataset.seen = '1';
+        load(d);
+      }
+    });
+  }
+
+  // Where sharing a nomination would place it: the project its rule aims
+  // it at, else the default target.
+  function nominationTarget(it, defaultTarget) {
+    if (it.target) return `<span class="nomination-target">Shares to <strong>${esc(it.target)}</strong></span>`;
+    if (defaultTarget) return `<span class="nomination-target">Shares to <strong>${esc(defaultTarget)}</strong> <span class="muted">(your default target)</span></span>`;
+    return '<span class="nomination-target">Shares to your default target</span>';
+  }
+
+  function renderStagingItems(container, items, defaultTarget) {
     if (!items.length) {
       container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
       return;
@@ -1292,20 +1390,27 @@
     container.innerHTML = items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
+          ${nominationTarget(it, defaultTarget)}
+          <span class="muted">rule: ${esc(it.rule || 'default')}</span>
           <span class="fact-source">${esc(it.id)}</span>
           <span>${timeAgo(it.created)}</span>
-          <span class="muted">rule: ${esc(it.rule || 'default')}</span>
           <span class="muted">${(it.source_ids || []).length} facts</span>
           ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
         </div>
-        <div class="fact-content"><strong>${esc(it.title)}</strong> — ${esc(it.summary)}</div>
-        ${(it.source_ids || []).length ? sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`, 'sources', 'nominated') : ''}
+        <div class="fact-content"><strong>${esc(it.title)}</strong></div>
+        ${it.summary ? `<div class="nomination-why"><span class="nomination-why-label">Why it was nominated</span> ${esc(it.summary)}</div>` : ''}
+        <details class="ship-preview-toggle" data-id="${esc(it.id)}" data-form="${esc(nominationForm(it))}" open>
+          <summary>What will be shared</summary>
+          <div class="ship-preview"><p class="muted">Loading…</p></div>
+        </details>
+        ${(it.source_ids || []).length ? stagedSourcesDetails(it) : ''}
         <div class="staging-actions">
           <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
           <button class="btn-discard" data-id="${esc(it.id)}">Discard</button>
         </div>
       </div>`).join('');
     wireSourcesDetails(container);
+    wireShipPreviews(container);
 
     container.addEventListener('click', async e => {
       const discardBtn = e.target.closest('.btn-discard');

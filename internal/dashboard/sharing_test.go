@@ -68,8 +68,8 @@ func TestSharingRoutesReadTheServer(t *testing.T) {
 		}
 		return rec.Body.String()
 	}
-	if body := get("/api/staging"); !strings.Contains(body, "a nomination") {
-		t.Errorf("/api/staging = %s", body)
+	if body := get("/api/staging"); !strings.Contains(body, "a nomination") || !strings.Contains(body, `"default_target":"team"`) {
+		t.Errorf("/api/staging = %s, want the nomination and the default target", body)
 	}
 	if body := get("/api/memories"); !strings.Contains(body, "shared thing") {
 		t.Errorf("/api/memories = %s", body)

@@ -25,6 +25,7 @@ import (
 
 func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging", s.gatedShare(s.handleStaging))
+	s.mux.HandleFunc("/api/staging/preview", s.gatedShare(s.handleStagingPreview))
 	s.mux.HandleFunc("/api/staging/accept", s.gatedShare(s.handleStagingAccept))
 	s.mux.HandleFunc("/api/staging/discard", s.gatedShare(s.handleStagingDiscard))
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
@@ -95,7 +96,64 @@ func (s *Server) handleStaging(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"items": items, "pending_count": len(items),
 		"auto_shared": auto, "rules": st.Rules, "auto_projects": st.AutoProjects,
+		// Where a nomination with no target of its own is shared.
+		"default_target": st.DefaultTarget,
 	})
+}
+
+// nominationPreview is what sharing a staged nomination would publish:
+// share_show's answer for a nomination id, the same read `shmem share
+// show <n-id>` prints. Facts carry the text as it ships (tool calls
+// collapsed, share filters applied, paths scrubbed; for a narration or
+// redaction, the minted facts rather than their sources), so the card
+// shows a reviewer the share itself, not what it was made from.
+type nominationPreview struct {
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	Distilled   bool   `json:"distilled"`
+	NarratedWhy string `json:"narrated_why,omitempty"`
+	SourceCount int    `json:"source_count"`
+	Facts       []struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	} `json:"facts"`
+	// Dropped are the facts a drop rule would block from shipping.
+	Dropped []string `json:"dropped"`
+}
+
+// handleStagingPreview serves GET /api/staging/preview?id=<n-id>.
+func (s *Server) handleStagingPreview(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	// share_show reads any other id as a fact's, which is another view.
+	if !strings.HasPrefix(id, "n-") {
+		http.Error(w, "nomination id required", http.StatusBadRequest)
+		return
+	}
+	var shown struct {
+		Kind string `json:"kind"`
+		nominationPreview
+	}
+	// The facts come whole whatever the limit; it only bounds the joined
+	// body share_show also returns, which this view doesn't use.
+	if err := shareCall(r, "share_show", map[string]any{"fact_id": id, "limit": 1}, &shown); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if shown.Kind != "nomination" {
+		writeError(w, http.StatusBadGateway, "your shmem server did not return a nomination preview for "+id)
+		return
+	}
+	p := shown.nominationPreview
+	if p.Facts == nil {
+		p.Facts = []struct {
+			ID      string `json:"id"`
+			Content string `json:"content"`
+		}{}
+	}
+	if p.Dropped == nil {
+		p.Dropped = []string{}
+	}
+	writeJSON(w, p)
 }
 
 // shareLog fetches the share history (with private judgments when
