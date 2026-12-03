@@ -712,6 +712,18 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 	}
 
+	// Experiment.NearDup: near-duplicates leave the ranking before the
+	// budget is filled, so the places they held go to the next facts.
+	if nd := exp.nearDup(); nd != nil {
+		t := time.Now()
+		var gone []NearDupCollapsed
+		recallResult.Facts, gone = nd.collapse(recallResult.Facts)
+		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
+		if trace != nil {
+			trace.NearDupCollapsed = append([]NearDupCollapsed{}, gone...)
+		}
+	}
+
 	// Experiment.ParentLink: linked facts from below the cut compete for
 	// the budget.
 	if pl != nil {

@@ -89,6 +89,10 @@ type Experiment struct {
 	// is production.
 	SizeLimit *SizeLimit `json:"size_limit,omitempty"`
 
+	// NearDup collapses near-duplicate facts in the ranking before the
+	// budget is filled (NearDup). nil is production.
+	NearDup *NearDup `json:"near_dup,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//

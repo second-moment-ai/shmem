@@ -405,6 +405,10 @@ type askedOut struct {
 	RecencyPriorOn *bool  `json:"recency_prior_on,omitempty"`
 	// SizeLimit is SHMEM_EXP_SIZE_LIMIT's setting (qa.Experiment.SizeLimit).
 	SizeLimit string `json:"size_limit,omitempty"`
+	// NearDup is SHMEM_EXP_NEAR_DUP's setting and NearDupCollapsed the
+	// facts it folded into a kept one (qa.Experiment.NearDup).
+	NearDup          string                `json:"near_dup,omitempty"`
+	NearDupCollapsed []qa.NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
@@ -1805,6 +1809,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.SizeLimit = sl
 			o.SizeLimit = os.Getenv(qa.SizeLimitEnv)
 		}
+		if nd, err := qa.ParseNearDup(os.Getenv(qa.NearDupEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.NearDupEnv, err)
+		} else if nd != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.NearDup = nd
+			o.NearDup = os.Getenv(qa.NearDupEnv)
+		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1855,6 +1868,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		for _, id := range tr.ParentLinkAdmitted {
 			o.ParentLinkAdmitted = append(o.ParentLinkAdmitted, string(id))
 		}
+	}
+	if o.NearDup != "" {
+		o.NearDupCollapsed = append([]qa.NearDupCollapsed{}, tr.NearDupCollapsed...)
 	}
 	if o.RecencyPrior != "" && tr.Target != nil {
 		on := tr.Target.RecentWork

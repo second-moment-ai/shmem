@@ -511,6 +511,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.SizeLimitEnv, os.Getenv(qa.SizeLimitEnv))
 		e.SizeLimit, set = sl, true
 	}
+	nd, err := qa.ParseNearDup(os.Getenv(qa.NearDupEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.NearDupEnv, err)
+	}
+	if nd != nil {
+		t.Logf("%s=%s", qa.NearDupEnv, os.Getenv(qa.NearDupEnv))
+		e.NearDup, set = nd, true
+	}
 	if !set {
 		return nil, arm
 	}
