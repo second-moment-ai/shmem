@@ -654,7 +654,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 					kt = &KeywordTrace{}
 					tr.Keyword = kt
 				}
-				res := tkq.queryTokens(tokens, limit, window, kt, topK)
+				res := tkq.queryTokens(tokens, query, limit, window, kt, topK)
 				if kt != nil {
 					kt.DroppedTokens = dropped
 				}

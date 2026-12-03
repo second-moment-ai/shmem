@@ -3,6 +3,7 @@ package db
 import (
 	"strings"
 
+	"github.com/second-moment-ai/shmem/internal/identsplit"
 	"github.com/second-moment-ai/shmem/internal/index"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -60,13 +61,13 @@ func (f *ftsKeywordIndex) Query(query string, limit int, w store.TimeWindow) []t
 // queryTraced is Query, also recording into kt when it is non-nil (at most
 // topK hits).
 func (f *ftsKeywordIndex) queryTraced(query string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact {
-	return f.queryTokens(llm.FilterQueryTokens(query), limit, w, kt, topK)
+	return f.queryTokens(llm.FilterQueryTokens(query), query, limit, w, kt, topK)
 }
 
 // tokenKeywordQuerier is implemented by keyword indexes that can run a
 // query from already-filtered tokens (RecallExperiment's token filters).
 type tokenKeywordQuerier interface {
-	queryTokens(tokens []string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact
+	queryTokens(tokens []string, query string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact
 }
 
 // quoteFTSToken double-quotes a term so FTS5 treats it as a bare string
@@ -75,8 +76,9 @@ func quoteFTSToken(tok string) string {
 	return `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
 }
 
-// queryTokens is queryTraced from the query's tokens.
-func (f *ftsKeywordIndex) queryTokens(tokens []string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact {
+// queryTokens is queryTraced from the query's tokens. query is the raw text
+// they came from; only the SHMEM_EXP_TOOL_FIELDS experiment reads it.
+func (f *ftsKeywordIndex) queryTokens(tokens []string, query string, limit int, w store.TimeWindow, kt *KeywordTrace, topK int) []types.ScoredFact {
 	if kt != nil {
 		kt.Tokens = tokens
 		kt.Limit = limit
@@ -85,8 +87,16 @@ func (f *ftsKeywordIndex) queryTokens(tokens []string, limit int, w store.TimeWi
 		return nil
 	}
 	quoted := make([]string, len(tokens))
+	var phrases map[string]string
+	if x := identsplit.Exp(); x.On && x.Query {
+		phrases = identsplit.QueryPhrases(query)
+	}
 	for i, tok := range tokens {
 		quoted[i] = quoteFTSToken(tok)
+		if p, ok := phrases[tok]; ok {
+			// A case-changing identifier also matches its parts as a phrase.
+			quoted[i] += " OR " + quoteFTSToken(p)
+		}
 	}
 	match := strings.Join(quoted, " OR ")
 	if kt != nil {

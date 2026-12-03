@@ -27,6 +27,8 @@ import (
 
 	sqlite3 "github.com/mattn/go-sqlite3"
 
+	"github.com/second-moment-ai/shmem/internal/identsplit"
+
 	// Registers sqlite-vec's vec0 with every connection.
 	_ "github.com/second-moment-ai/shmem/internal/sqlitevec"
 )
@@ -52,6 +54,13 @@ func (d *pragmaDriver) Open(dsn string) (driver.Conn, error) {
 		return nil, err
 	}
 	c := conn.(*sqlite3.SQLiteConn)
+	if identsplit.Exp().On {
+		// The experiment's parts index is kept by triggers that call this.
+		if err := c.RegisterFunc(identsplit.FuncName, identsplit.IndexParts, true); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("sqlite: register %s: %w", identsplit.FuncName, err)
+		}
+	}
 	for _, p := range pragmas {
 		if _, err := c.ExecContext(context.Background(), "PRAGMA "+p, nil); err != nil {
 			c.Close()

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/identsplit"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
 
@@ -499,6 +500,9 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateFTS5(db); err != nil {
+		return err
+	}
+	if err := migratePartsFTS(db); err != nil {
 		return err
 	}
 	if err := migrateFactTimes(db); err != nil {
@@ -1064,6 +1068,58 @@ func migrateFTS5(db *sql.DB) error {
 	return nil
 }
 
+// partsFTSTable is the SHMEM_EXP_TOOL_FIELDS keyword index: each fact's
+// content plus a second column with the word parts of its case-changing
+// identifiers (identsplit.Subtokens). It is contentless, so it stores only
+// the index; a deletion re-derives the parts from the old content, which the
+// function makes exact because it is deterministic.
+const partsFTSTable = "facts_parts_fts"
+
+// migratePartsFTS creates and backfills the experiment's parts index while
+// SHMEM_EXP_TOOL_FIELDS is set; otherwise it does nothing. Its triggers call
+// identsplit.FuncName, which the driver registers only under the experiment,
+// so a store that has the index must be written with the experiment on.
+func migratePartsFTS(db *sql.DB) error {
+	if !identsplit.Exp().On {
+		return nil
+	}
+	var existed int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, partsFTSTable,
+	).Scan(&existed); err != nil {
+		return fmt.Errorf("migrate parts fts: probe: %w", err)
+	}
+	if existed > 0 {
+		return nil
+	}
+	t, f := partsFTSTable, identsplit.FuncName
+	stmts := []string{
+		`CREATE VIRTUAL TABLE ` + t + ` USING fts5(content, parts, content='', tokenize='porter unicode61')`,
+		`CREATE TRIGGER ` + t + `_ai AFTER INSERT ON facts BEGIN
+			INSERT INTO ` + t + `(rowid, content, parts) VALUES (new.rowid, new.content, ` + f + `(new.content));
+		END`,
+		`CREATE TRIGGER ` + t + `_ad AFTER DELETE ON facts BEGIN
+			INSERT INTO ` + t + `(` + t + `, rowid, content, parts) VALUES('delete', old.rowid, old.content, ` + f + `(old.content));
+		END`,
+		`CREATE TRIGGER ` + t + `_au AFTER UPDATE ON facts BEGIN
+			INSERT INTO ` + t + `(` + t + `, rowid, content, parts) VALUES('delete', old.rowid, old.content, ` + f + `(old.content));
+			INSERT INTO ` + t + `(rowid, content, parts) VALUES (new.rowid, new.content, ` + f + `(new.content));
+		END`,
+		`INSERT INTO ` + t + `(rowid, content, parts) SELECT rowid, content, ` + f + `(content) FROM facts`,
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("migrate parts fts: %w", err)
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migrate parts fts: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
 // KeywordHit is one FTS5 match: the fact ID and its raw BM25 score (lower is
 // a better match; unbounded-negative). Score normalization + user boosting is
 // the index adapter's job, not the store's.
@@ -1175,12 +1231,17 @@ func keywordSearchSQL(windowed bool, metaSub string) string {
 	if metaSub != "" {
 		window += ` AND +rowid IN (` + metaSub + `)`
 	}
+	table, rank := "facts_fts", "bm25(facts_fts)"
+	if x := identsplit.Exp(); x.On {
+		table = partsFTSTable
+		rank = fmt.Sprintf("bm25(%s, 1.0, %g)", partsFTSTable, x.SubWeight)
+	}
 	return `
 		SELECT f.id, f.content, f.source, ranked.score
 		FROM (
-			SELECT rowid AS rid, bm25(facts_fts) AS score
-			FROM facts_fts
-			WHERE facts_fts MATCH ? ` + window + `
+			SELECT rowid AS rid, ` + rank + ` AS score
+			FROM ` + table + `
+			WHERE ` + table + ` MATCH ? ` + window + `
 			ORDER BY score
 			LIMIT ?
 		) AS ranked
