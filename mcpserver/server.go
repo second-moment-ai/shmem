@@ -149,6 +149,20 @@ type RequestScope struct {
 	// Meta is the per-request metadata filter (from the tool's metadata
 	// param): reads see only facts whose metadata matches it.
 	Meta types.MetaFilter
+	// Reader is who made the request (callerFromRequest), recorded in
+	// the read logs. It is distinct from the caller_user / caller_agent
+	// tool arguments, which only filter which facts a read sees.
+	Reader types.CallerIdentity
+}
+
+// readerIdentity is the identity a read is logged under: the request's
+// Reader when the tool handler set one, else this process's identity
+// (env vars), for direct callers that build a RequestScope themselves.
+func readerIdentity(scope RequestScope) types.CallerIdentity {
+	if scope.Reader != (types.CallerIdentity{}) {
+		return scope.Reader
+	}
+	return GetCallerIdentity()
 }
 
 // scopeFromRequest builds a RequestScope from an MCP request's auth token.
@@ -501,9 +515,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// logged, regardless of outcome. Mirrors the CLI fix —
 	// pre-instrumentation, ~73% of real reaches went unrecorded
 	// because LogActivity sat after the success-only return.
+	// Logged under the reader, not the caller filter arguments.
+	reader := readerIdentity(scope)
 	status := "attempted"
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("recall", status, callerUser, callerAgent)
+		_ = memDB.Store.LogActivityWithStatus("recall", status, reader.User, reader.Agent)
 		if status == "succeeded" {
 			telemetry.Activation(telemetry.MilestoneFirstRead)
 		}
@@ -593,7 +609,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		for _, f := range result.Facts {
 			ids = append(ids, string(f.ID))
 		}
-		_ = memDB.Store.LogRetrievals("recall", ids, query, callerUser, callerAgent)
+		_ = memDB.Store.LogRetrievals("recall", ids, query, reader.User, reader.Agent)
 	}
 
 	// Build header
@@ -1353,9 +1369,11 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 
 	// Activity logging via defer: every ask_memory call gets recorded,
 	// regardless of outcome. Mirrors the CLI fix.
+	// Logged under the reader, not the caller filter arguments.
+	reader := readerIdentity(scope)
 	status := "attempted"
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("ask", status, callerUser, callerAgent)
+		_ = memDB.Store.LogActivityWithStatus("ask", status, reader.User, reader.Agent)
 		if status == "succeeded" {
 			telemetry.Activation(telemetry.MilestoneFirstRead)
 		}
@@ -1475,7 +1493,7 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// Per-fact retrieval telemetry. One row per fact the pipeline
 	// actually fed to the LLM. Best-effort — telemetry failure must
 	// not break the user's read.
-	_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
+	_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, reader.User, reader.Agent)
 
 	// Format response. Use the raw LLM response, not result.Answer —
 	// Answer goes through ExtractAnswer which is tuned for the
