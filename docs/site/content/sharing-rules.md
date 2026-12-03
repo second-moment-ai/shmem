@@ -298,6 +298,7 @@ missing a nomination.
 ```console
 $ shmem share rules          # print the active file (--edit to open it)
 $ shmem share scan            # run the pipeline over what arrived since the last scan
+$ shmem share scan --since all  # replay older memory under the current rules
 $ shmem share                # nominations waiting; footer shows
                              # "Rules: N draft · N share · N never."
 ```

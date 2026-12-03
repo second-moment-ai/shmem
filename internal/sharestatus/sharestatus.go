@@ -31,6 +31,8 @@ type Summary struct {
 	Window       string            `json:"window"`
 	AutoProjects map[string]string `json:"auto_projects,omitempty"`
 	LastScan     time.Time         `json:"last_scan,omitempty"`
+	// Replay is a history replay still under way (shmem share scan --since).
+	Replay *staging.ReplayState `json:"replay,omitempty"`
 	// Unreadable counts facts scans skipped because the model's answer
 	// could not be read; UnreadableAt is the latest skip.
 	Unreadable   int       `json:"unreadable,omitempty"`
@@ -115,6 +117,7 @@ type Input struct {
 	Roster   Roster
 	Now      time.Time
 	LastScan time.Time
+	Replay   *staging.ReplayState
 	// Unreadable and UnreadableAt are the scans' skip record.
 	Unreadable   int
 	UnreadableAt time.Time
@@ -145,7 +148,7 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	unreadable, unreadableAt := staging.Unreadable(root)
 	return Compute(Input{
 		Config: cfg, Pending: pending, AutoShared: autoShared, Log: log, Granted: grantedProjects(filepath.Join(root, "projects")),
-		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root),
+		You: you, Roster: roster, Now: time.Now(), LastScan: staging.LastEval(root), Replay: staging.Replay(root),
 		Unreadable: unreadable, UnreadableAt: unreadableAt, ScansStopped: staging.ScansStopped(root),
 	}), nil
 }
@@ -269,7 +272,7 @@ func Compute(in Input) Summary {
 
 	return Summary{
 		Spaces: out, Nominations: in.Pending, AutoShared: auto, Window: formatWindow(cfg.Settings.StatusWindow, window),
-		AutoProjects: autoProjects(cfg), LastScan: in.LastScan,
+		AutoProjects: autoProjects(cfg), LastScan: in.LastScan, Replay: in.Replay,
 		Unreadable: in.Unreadable, UnreadableAt: in.UnreadableAt, ScansStopped: in.ScansStopped,
 	}
 }

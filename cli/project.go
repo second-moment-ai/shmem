@@ -46,6 +46,8 @@ func newProjectCmd() *cobra.Command {
 		newProjectSharedCmd(),
 		newProjectSetPrivateCmd(),
 		newProjectUnsetPrivateCmd(),
+		newProjectUnsyncCmd(),
+		newProjectSyncCmd(),
 	)
 
 	return cmd
@@ -65,6 +67,9 @@ func newProjectListCmd() *cobra.Command {
 		Short: "List project tags in the unified DB (plus any legacy per-project dirs)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hostedEnabled() {
+				if ok, err := printSyncedProjects(cmd.Context(), os.Stdout); ok || err != nil {
+					return err
+				}
 				out, err := callRemoteTool(cmd.Context(), "list_projects", nil)
 				if err != nil {
 					return err
@@ -471,7 +476,11 @@ func newProjectShareCmd() *cobra.Command {
 					return err
 				}
 				printIfNonEmpty(out)
-				projects.MirrorGrant(args[0], group, perm, getCallerUser())
+				// A bare group name is the account's own group, as the
+				// server resolved it. With the account unknown the mirror
+				// keeps the name as given: the device stamp is never the
+				// account, so it can't name the group's owner.
+				projects.MirrorGrant(args[0], permissions.OwnGroup(cachedAccountIdentity(), group), perm, getCallerUser())
 				return nil
 			}
 
@@ -493,12 +502,12 @@ func newProjectShareCmd() *cobra.Command {
 			if err := permissions.ShareProject(root, projectPath, user, user, group, perm); err != nil {
 				return err
 			}
-			fmt.Printf("Shared %s with %s (%s)\n", projectName, group, perm)
+			fmt.Printf("Shared %s with %s (%s)\n", projectName, permissions.OwnGroup(user, group), perm)
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVarP(&group, "group", "g", "", "Group to share with (required)")
+	cmd.Flags().StringVarP(&group, "group", "g", "", "Group to share with, as owner/name or the bare name of a group you own (required)")
 	cmd.Flags().StringVarP(&perm, "permission", "p", "r", "Permission: r (read) or rw (read-write)")
 	_ = cmd.MarkFlagRequired("group")
 	return cmd
@@ -524,7 +533,12 @@ func newProjectUnshareCmd() *cobra.Command {
 				// Keep the local grant mirror in sync — status and the
 				// scoping filters read it (project share's hosted path
 				// writes it, so unshare must clear it). Honors --group.
+				// A bare name may be mirrored resolved or as given (see
+				// project share).
 				projects.RemoveGrantMirror(args[0], group)
+				if full := permissions.OwnGroup(cachedAccountIdentity(), group); full != group {
+					projects.RemoveGrantMirror(args[0], full)
+				}
 				return nil
 			}
 
@@ -543,14 +557,14 @@ func newProjectUnshareCmd() *cobra.Command {
 				return err
 			}
 			if group != "" {
-				fmt.Printf("Removed %s's access to %s\n", group, projectName)
+				fmt.Printf("Removed %s's access to %s\n", permissions.OwnGroup(user, group), projectName)
 			} else {
 				fmt.Printf("Removed sharing from %s\n", projectName)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&group, "group", "", "Remove only this group's grant (default: all groups)")
+	cmd.Flags().StringVar(&group, "group", "", "Remove only this group's grant, as owner/name or the bare name of a group you own (default: all groups)")
 	return cmd
 }
 

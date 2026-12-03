@@ -426,7 +426,7 @@ func sanitizeProjectName(name string) string {
 // --- Embedded file contents ---
 
 const claudeMDSnippet = `## Memory (shmem)
-<!-- shmem-memory-snippet: v8-mcp -->
+<!-- shmem-memory-snippet: v9-mcp -->
 
 This project uses shmem for cross-session memory. Hooks save the conversation
 automatically — never call ` + "`" + `add_memory` + "`" + ` unless the user explicitly says "remember this".
@@ -434,6 +434,12 @@ When you do write, facts are atomic: one self-contained statement per
 ` + "`" + `add_memory` + "`" + ` call, carrying its own names and keywords. Retrieval is
 keyword-based, so entities buried mid-paragraph in a multi-fact blob become
 unfindable — split multi-fact content into separate calls.
+
+**A refused call.** If your harness's permission check refuses a shmem call
+(Claude Code's auto mode, say), tell the user which call was refused and what
+it would have saved or looked up. Don't retry it another way, such as through
+the shell. In Claude Code, ` + "`" + `shmem install --allow-memory-tools` + "`" + ` lets the memory
+tools run without review.
 
 ### Reading from memory — default-on, not opt-in
 

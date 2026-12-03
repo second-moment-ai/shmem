@@ -156,6 +156,20 @@ shared it, and nothing more. `share_show` reports the same for agents:
 `derived` (kind, source ids, and any deleted since) for your own fact,
 `shared_by` for anyone else's.
 
+## Reading back what you shared
+
+The dashboard's **History** tab (`shmem dashboard`, `#/history`) reads
+one space back at a time: one moment per share, holding only the facts
+still in the space, dated by when those facts were written rather than
+when they were shared. A timeline counts moments per week; below it the
+moments are grouped by week, newest or oldest first, with a search box
+and each moment's full text on expand. Your own moments have an
+**Unshare** button, which asks before it retracts and goes through the
+same `unshare_facts` every other surface uses. This is the place to read
+what a history replay (`shmem share scan --since all`) placed, and pull
+back what shouldn't be there. Like the other sharing views, it needs a
+shmem server.
+
 ## Deleting a shared fact
 
 Deleting a fact that sits in a shared space retracts it first. `shmem
@@ -304,10 +318,20 @@ hooks), in the next tool response for an MCP-only client, or from
 `share_updates`. `SHMEM_SCAN=off` silences that delivery on your
 machine. `shmem share scan` asks for a scan now.
 
+Scans only read what arrives, so memory written before you turned
+sharing on, or before you changed your rules, is never evaluated on its
+own. `shmem share scan --since 2026-03-01` (or `--since all`) replays it:
+the server cuts that history into stretches and works through several
+at once in the background, one working session per evaluation, under your current rules, leaving the scans
+of new memory to carry on as usual. Anything already shared, nominated
+or discarded is skipped as it would be for new facts. `shmem share`
+shows how far the replay has got.
+
 For a server's operator: scans run on the server's QA model unless
 `SHMEM_SCAN_PROVIDER` / `SHMEM_SCAN_MODEL` say otherwise, at most
 `SHMEM_SCAN_WORKERS` (default 2) run at once, and `SHMEM_SCAN=off` on
-the server turns them off.
+the server turns them off. A history replay runs `SHMEM_REPLAY_WORKERS`
+(default 8) windows at once for the account that asked for it.
 
 ## For agents
 

@@ -10,112 +10,122 @@ import (
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 )
 
-// login's --upload values.
+// login's --sync values.
 const (
-	uploadAsk  = "ask"
-	uploadAll  = "all"
-	uploadNone = "none"
+	syncAsk  = "ask"
+	syncAll  = "all"
+	syncNone = "none"
 )
 
-// checkUploadFlags rejects --upload values login doesn't know, and
-// --upload-project alongside an --upload answer it contradicts.
-func checkUploadFlags(o loginOptions) error {
-	switch o.Upload {
-	case "", uploadAsk, uploadAll, uploadNone:
+// checkSyncFlags rejects --sync values login doesn't know, and
+// --sync-project alongside a --sync answer it contradicts.
+func checkSyncFlags(o loginOptions) error {
+	switch o.Sync {
+	case "", syncAsk, syncAll, syncNone:
 	default:
-		return fmt.Errorf("--upload takes ask, all or none, not %q", o.Upload)
+		return fmt.Errorf("--sync takes ask, all or none, not %q", o.Sync)
 	}
-	if len(o.UploadProjects) > 0 && (o.Upload == uploadAll || o.Upload == uploadNone) {
-		return fmt.Errorf("--upload-project picks the projects to upload, so it can't go with --upload %s", o.Upload)
+	if len(o.SyncProjects) > 0 && (o.Sync == syncAll || o.Sync == syncNone) {
+		return fmt.Errorf("--sync-project picks the projects that sync, so it can't go with --sync %s", o.Sync)
 	}
 	return nil
 }
 
-// loginUploadInteractive reports whether login can ask what to upload;
-// a var so tests choose.
-var loginUploadInteractive = isInteractive
+// loginSyncInteractive reports whether login can ask which projects
+// sync; a var so tests choose.
+var loginSyncInteractive = isInteractive
 
-// chooseUpload decides what a first sync uploads of the memory already
-// on this machine (loginflow.Upload): what the flags say, else what the
-// person answers. With no terminal to ask on, nothing uploads.
-func chooseUpload(ctx context.Context, res *loginflow.Result, o loginOptions) loginflow.Upload {
-	if !res.OffersUpload() {
-		return loginflow.Upload{}
-	}
-	switch o.Upload {
-	case uploadAll:
-		return loginflow.Upload{All: true}
-	case uploadNone:
-		return loginflow.Upload{}
+// chooseSync decides, at a first sync, which of this machine's projects
+// sync with the account (loginflow.SyncChoice): what the flags say,
+// else what the person answers. answered is false when nobody could be
+// asked (no terminal) or they stopped (Ctrl-C): the projects stay held
+// and the choice pending (loginflow.PendingChoice), to be made later.
+func chooseSync(ctx context.Context, res *loginflow.Result, o loginOptions) (choice loginflow.SyncChoice, answered bool) {
+	switch o.Sync {
+	case syncAll:
+		return loginflow.SyncChoice{All: true}, true
+	case syncNone:
+		return loginflow.SyncChoice{}, true
 	}
 	local, total, err := loginflow.LocalProjects(res.Account)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: couldn't list this machine's memories by project: %v\n", err)
+		fmt.Fprintf(os.Stderr, "warning: couldn't list this machine's projects: %v\n", err)
 	}
-	if len(o.UploadProjects) > 0 {
-		if err != nil {
-			// Nothing to check the names against; push --all leaves
-			// out what isn't there.
-			return loginflow.Upload{Projects: o.UploadProjects}
-		}
+	if len(o.SyncProjects) > 0 {
 		var known []string
-		for _, p := range o.UploadProjects {
-			if !hasProject(local, p) {
-				fmt.Fprintf(os.Stderr, "warning: no memory on this machine is in project %q; skipping it\n", p)
+		for _, p := range o.SyncProjects {
+			if err == nil && !hasProject(local, p) {
+				fmt.Fprintf(os.Stderr, "warning: this machine has no memory in project %q; skipping it\n", p)
 			} else if !containsString(known, p) {
 				known = append(known, p)
 			}
 		}
-		return loginflow.Upload{Projects: known}
+		return loginflow.SyncChoice{Projects: known}, true
 	}
 	if err == nil && total == 0 {
-		return loginflow.Upload{}
+		return loginflow.SyncChoice{}, true
 	}
-	if !loginUploadInteractive() {
+	if !loginSyncInteractive() {
 		if err == nil {
 			fmt.Println()
-			fmt.Println(loginflow.UploadQuestionText(local, total, res.Host, false))
+			fmt.Println(loginflow.SyncQuestionText(local, total, res.Host, false))
 		}
-		fmt.Println("Nothing uploaded: there's no terminal to ask on.")
+		fmt.Println("None of them sync for now: there's no terminal to ask on. To choose later: shmem login")
 		fmt.Println()
-		return loginflow.Upload{}
+		return loginflow.SyncChoice{}, false
 	}
 
 	defer fmt.Println()
 	fmt.Println()
 	if err == nil {
-		fmt.Println(loginflow.UploadQuestionText(local, total, res.Host, true))
+		fmt.Println(loginflow.SyncQuestionText(local, total, res.Host, true))
 	}
 	fmt.Println()
-	fmt.Println("  a  upload all of it")
-	fmt.Println("  n  upload none of it; keep it on this machine only")
+	fmt.Println("  a  all of them sync")
+	fmt.Println("  n  none sync; keep them all on this machine")
 	if len(local) > 0 {
-		fmt.Println("  p  pick the projects to upload")
-		fmt.Print("Upload? [a/N/p]: ")
+		fmt.Println("  p  pick the projects that sync")
+		fmt.Print("Sync? [a/N/p]: ")
 	} else {
-		fmt.Print("Upload? [a/N]: ")
+		fmt.Print("Sync? [a/N]: ")
 	}
 	line, ok := readAnswer(ctx)
 	if !ok {
-		return loginflow.Upload{}
+		return loginflow.SyncChoice{}, false
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "a", "all":
-		return loginflow.Upload{All: true}
+		return loginflow.SyncChoice{All: true}, true
 	case "p", "pick":
 		if len(local) > 0 {
 			break
 		}
 		fallthrough
 	default:
-		return loginflow.Upload{}
+		return loginflow.SyncChoice{}, true
 	}
-	fmt.Print("Projects to upload (numbers or names, separated by commas): ")
+	fmt.Print("Projects that sync (numbers or names, separated by commas): ")
 	line, ok = readAnswer(ctx)
 	if !ok {
-		return loginflow.Upload{}
+		return loginflow.SyncChoice{}, false
 	}
-	return loginflow.Upload{Projects: pickProjects(line, local)}
+	return loginflow.SyncChoice{Projects: pickProjects(line, local)}, true
+}
+
+// applyChoice makes the person's choice of projects at a first sync, or,
+// with no answer, leaves every project held and the choice pending. It
+// returns whether anything is to upload, and the projects kept here.
+func applyChoice(ctx context.Context, res *loginflow.Result, o loginOptions) (upload bool, kept []loginflow.ProjectCount) {
+	choice, answered := chooseSync(ctx, res, o)
+	if !answered {
+		held, _, _ := loginflow.LocalProjects(res.Account)
+		return false, held
+	}
+	synced, kept, err := loginflow.ApplySyncChoice(res.Account, choice)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: applying your choice of projects: %v\nThis machine's projects stay on it for now. To choose again: shmem login\n", err)
+	}
+	return len(synced) > 0, kept
 }
 
 // readAnswer reads one line typed at a question; false on Ctrl-C or
@@ -137,7 +147,7 @@ func pickProjects(answer string, local []loginflow.ProjectCount) []string {
 	var out []string
 	for _, tok := range strings.FieldsFunc(answer, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
 		name := ""
-		if n, err := strconv.Atoi(tok); err == nil && n >= 1 && n <= len(local) {
+		if n, err := strconv.Atoi(tok); err == nil && n >= 1 && n <= min(len(local), loginflow.MaxListed) {
 			name = local[n-1].Name
 		} else if hasProject(local, tok) {
 			name = tok

@@ -100,6 +100,7 @@ shmem admin project share my-app -g alice/team -p rw   # Share a project with a 
 shmem admin group create team                          # Create a group
 shmem admin group invite alice/team bob                # Invite a user
 shmem import --from files --project notes ~/notes/     # Import a directory of files
+shmem import --from snapshot history.ndjson -p hist    # Load a memory snapshot (NDJSON)
 ```
 
 See [docs/site/content/reference.md](docs/site/content/reference.md) for the full command reference.

@@ -36,6 +36,7 @@ DISPLAY = {
     "gemma-4-31b": "Gemma 4 31B", "gemma-4-26b-a4b": "Gemma 4 26B A4B",
     "deepseek-v4-pro": "DeepSeek V4 Pro", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
     "qwen3.5-397b": "Qwen3.5 397B", "qwen3.8-max": "Qwen3.8 Max",
+    "amazon-ergo-1.0": "Amazon Ergo 1.0",
 }
 VENDOR = {
     "anthropic": "Anthropic", "openai": "OpenAI", "google": "Google",
@@ -46,7 +47,7 @@ OPEN_WEIGHT_VENDOR = {
     "glm-5.3-flash": "Z.ai", "glm-5.2": "Z.ai", "gemma-4-31b": "Google",
     "gemma-4-26b-a4b": "Google", "deepseek-v4-pro": "DeepSeek",
     "deepseek-v4.1-flash": "DeepSeek", "qwen3.5-397b": "Alibaba",
-    "qwen3.8-max": "Alibaba",
+    "qwen3.8-max": "Alibaba", "amazon-ergo-1.0": "Amazon",
 }
 TYPE_ORDER = ["temporal-reasoning", "multi-session", "knowledge-update",
               "single-session-user", "single-session-assistant",

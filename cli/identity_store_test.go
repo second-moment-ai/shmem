@@ -149,6 +149,9 @@ func TestMalformedMetadataIsNotAReplica(t *testing.T) {
 	if local["alice@laptop"] != 0 || replicas["alice@laptop"] != 0 || malformed["alice@laptop"] != 1 {
 		t.Errorf("local=%v replicas=%v malformed=%v; want the row counted apart", local, replicas, malformed)
 	}
+	if ids := malformedIDs("alice@laptop"); len(ids) != 1 || ids[0] != string(id) {
+		t.Errorf("malformedIDs = %v, want [%s]", ids, id)
+	}
 	err = runMigrateOwnerIdentity(&cobra.Command{}, "alice@laptop", "alice@example.com", false)
 	if err == nil || !strings.Contains(err.Error(), "unreadable metadata") || strings.Contains(err.Error(), "another account") {
 		t.Errorf("migrate-owner-identity --from the stamp: %v", err)

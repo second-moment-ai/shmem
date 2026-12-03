@@ -3,6 +3,7 @@ package sync
 import (
 	"fmt"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -40,14 +41,15 @@ func UploadableFact(f types.Fact, account, stamp string) bool {
 // share log see it. Delete events are written on the server by
 // delete_memory itself.
 func FullUploadFact(f types.Fact, account, stamp string) bool {
-	return !IsDeleteEvent(f) && OwnFact(f, account, stamp)
+	return !IsOwnRootEvent(f) && OwnFact(f, account, stamp)
 }
 
 // Unpushed returns this root's own facts (OwnFact) that carry no
 // dedup key — written before a remote was configured, imported, or by
 // a path that bypassed the sync layer — the candidates QueueFacts
 // delivers. A fact written through InsertFact carries a dedup key and
-// is not a candidate, nor is one a push delivered (FlushPending stores
+// is not a candidate, nor is one waiting in the push queue, nor one a
+// push delivered (FlushPending stores
 // the key once the server confirms it), nor one whose computed key
 // another local row already holds, nor a share-event fact: the
 // share flow places those on the server itself and inserts only the
@@ -60,29 +62,39 @@ func FullUploadFact(f types.Fact, account, stamp string) bool {
 // same stored content, author, and timestamp QueueFacts computes, and
 // the server folds a dedup key or fact id it already holds, so a
 // re-send never duplicates.
-func (s *SyncedMemoryDB) Unpushed(stamp string) ([]types.Fact, error) {
-	facts, err := s.local.Store.All()
+//
+// A row whose stored timestamp can't be parsed is left out and counted
+// in unreadable, so one bad row doesn't hide the rest.
+func (s *SyncedMemoryDB) Unpushed(stamp string) (_ []types.Fact, unreadable int, err error) {
+	facts, unreadable, err := s.local.Store.AllReadable()
 	if err != nil {
-		return nil, fmt.Errorf("sync: read local facts: %w", err)
+		return nil, unreadable, fmt.Errorf("sync: read local facts: %w", err)
 	}
 	// A candidate whose computed key another local row already holds
 	// (typically the copy an own-root pull brought back) is synced:
 	// MarkDedupKey can never store the key on it, since the key is
 	// taken, so without this check it would be listed on every run.
-	held := make(map[string]bool)
+	// A key already in the push queue is on its way: listing it again
+	// would call a fact stranded that a drain is about to send.
+	held, err := s.queue.Keys()
+	if err != nil {
+		return nil, unreadable, fmt.Errorf("sync: read push queue: %w", err)
+	}
 	for _, f := range facts {
 		if f.DedupKey != "" {
 			held[f.DedupKey] = true
 		}
 	}
+	// A local-only project's memory stays on this machine.
+	localOnly := projects.LoadLocalOnly()
 	var out []types.Fact
 	for _, f := range facts {
-		if f.DedupKey == "" && UploadableFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil &&
+		if f.DedupKey == "" && UploadableFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil && !localOnly.Has(f.Project) &&
 			!held[ComputeDedupKey(f.Content, f.CallerUser, f.Timestamp)] {
 			out = append(out, f)
 		}
 	}
-	return out, nil
+	return out, unreadable, nil
 }
 
 // QueueFacts queues local facts for push the way InsertFact queues a

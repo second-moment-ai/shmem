@@ -134,6 +134,22 @@ func (r identityReport) explain() string {
 	return b.String()
 }
 
+// driftAdvice is whoami's advice for facts still owned by the author
+// stamp: renamable ones the migration can move, unreadable ones (their
+// metadata isn't valid JSON) it can't.
+func (r identityReport) driftAdvice(renamable int, unreadable []string) string {
+	if renamable > 0 || len(unreadable) == 0 {
+		return r.explain()
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Your facts are authored as %q but your account on this server is %q.\n", r.LocalUser, r.Account)
+	fmt.Fprintf(&b, "The only facts still owned by %q are %s with unreadable metadata\n", r.LocalUser, loginflow.Count(len(unreadable), "fact", "facts"))
+	b.WriteString("(not valid JSON), and those can't be renamed. Delete them, or repair\n")
+	b.WriteString("their metadata by hand and run `shmem whoami` again:\n\n")
+	fmt.Fprintf(&b, "  shmem delete %s\n", strings.Join(unreadable, " "))
+	return b.String()
+}
+
 // warnOnIdentityMismatch is the share pre-flight. It runs BEFORE any
 // distillation or staging work, because a surprise about identity is
 // worth raising before an LLM call is spent — but it does not block:

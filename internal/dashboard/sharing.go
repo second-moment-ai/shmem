@@ -17,11 +17,11 @@ import (
 )
 
 // Sharing surface: nominations awaiting a decision, actively-shared
-// facts, the space log, and the audit log. Sharing runs on the user's
-// shmem server, in their account, so these views are the server's
-// sharing tools (share_status, share_log) and discard is the same
-// discard_nomination an agent or the CLI calls: a decision made on any
-// surface is identical.
+// facts, the space log, the audit log, and a space's history
+// (history.go). Sharing runs on the user's shmem server, in their
+// account, so these views are the server's sharing tools (share_status,
+// share_log) and discard is the same discard_nomination an agent or the
+// CLI calls: a decision made on any surface is identical.
 
 func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging", s.gatedShare(s.handleStaging))
@@ -30,6 +30,8 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
 	s.mux.HandleFunc("/api/shares", s.gatedShare(s.handleShares))
 	s.mux.HandleFunc("/api/spacelog", s.gatedShare(s.handleSpaceLog))
+	s.mux.HandleFunc("/api/history", s.gatedShare(s.handleHistory))
+	s.mux.HandleFunc("/api/history/unshare", s.gatedShare(s.handleHistoryUnshare))
 	// Not gated: a distilled fact's own sources resolve without a server.
 	s.mux.HandleFunc("/api/shares/sources", s.handleShareSources)
 }

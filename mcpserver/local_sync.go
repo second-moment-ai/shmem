@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -181,11 +182,12 @@ func syncTick(parent context.Context) {
 // askerIdentities lists the identities that mean "the person asking" for
 // ask_memory's synthesis. On the hosted server that is the authenticated
 // account alone — the server's own env says nothing about the caller.
-// Locally it is the author stamp plus the cached account, the two spellings
-// a local fact's owner can carry.
+// Locally it is the author stamp plus the account, the two spellings a
+// local fact's owner can carry; signed out, the account this machine last
+// synced as, which login re-owned its memories to.
 func askerIdentities(scope RequestScope) []string {
 	if scope.User != "" {
 		return []string{scope.User}
 	}
-	return []string{os.Getenv("SHMEM_CALLER_USER"), sync.CachedAccount("")}
+	return []string{os.Getenv("SHMEM_CALLER_USER"), cmp.Or(sync.CachedAccount(""), sync.LastAccount())}
 }

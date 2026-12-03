@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,4 +180,26 @@ func ResetAccountState(remoteName, account string) error {
 		return err
 	}
 	return resetHistory(dir, r.URL, account)
+}
+
+// LastAccount is the account this root last synced as, read from its
+// sync state whether or not a remote is still configured ("" when it
+// never synced). Logout removes the remote but leaves the state, and
+// the facts login re-owned to that account are still this machine's
+// own: reads that ask "is this mine" keep recognizing them. Not for
+// stamping writes; that is CachedAccount.
+func LastAccount() string {
+	root, ok := hostedRoot()
+	if !ok {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".sync", "state.json"))
+	if err != nil {
+		return ""
+	}
+	var on disk
+	if json.Unmarshal(data, &on) != nil {
+		return ""
+	}
+	return on.Account
 }

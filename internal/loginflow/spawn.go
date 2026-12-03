@@ -9,16 +9,16 @@ import (
 
 // SyncCommand is the hidden `shmem` command that runs a login's first
 // sync on its own, for a sign-in that didn't come from a terminal (the
-// MCP login tool). FirstSyncFlag makes it a first sync; Upload.Args add
-// the upload the person chose.
+// MCP login tool). FirstSyncFlag makes it a first sync; UploadFlag adds
+// the upload of the projects the person chose to sync.
 var SyncCommand = []string{"sync", "--background"}
 
 // FirstSyncFlag makes SyncCommand a first sync with the account: its
 // catch-up also fetches older history.
 const FirstSyncFlag = "--first"
 
-// UploadFlag makes SyncCommand upload all of this machine's memory
-// first.
+// UploadFlag makes SyncCommand upload this machine's memory first: the
+// projects that aren't local-only (SyncChoice).
 const UploadFlag = "--upload"
 
 // shmemBinary finds the shmem CLI: beside this executable (shmem-mcp
@@ -42,9 +42,9 @@ func shmemBinary() (string, error) {
 
 // SpawnSync starts SyncCommand detached from this process and its
 // session, so it finishes even when the agent session that signed in
-// ends first: a first sync with first, uploading what up says. A
+// ends first: a first sync with first, uploading with upload. A
 // variable so tests can observe it.
-var SpawnSync = func(first bool, up Upload) error {
+var SpawnSync = func(first, upload bool) error {
 	bin, err := shmemBinary()
 	if err != nil {
 		return err
@@ -53,7 +53,9 @@ var SpawnSync = func(first bool, up Upload) error {
 	if first {
 		args = append(args, FirstSyncFlag)
 	}
-	args = append(args, up.Args()...)
+	if upload {
+		args = append(args, UploadFlag)
+	}
 	c := exec.Command(bin, args...)
 	c.Stdin, c.Stdout, c.Stderr = nil, nil, nil
 	detach(c)

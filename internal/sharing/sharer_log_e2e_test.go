@@ -37,7 +37,7 @@ func (c e2eClient) syncAll(t *testing.T) {
 	if n, err := synced.Queued(); err != nil || n != 0 {
 		t.Errorf("bob's push queue holds %d (err %v); share events are never queued", n, err)
 	}
-	unpushed, err := synced.Unpushed(c.user)
+	unpushed, _, err := synced.Unpushed(c.user)
 	if err != nil {
 		t.Fatal(err)
 	}

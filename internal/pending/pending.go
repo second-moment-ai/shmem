@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -171,6 +172,29 @@ func (q *Queue) Append(fact types.Fact) (int64, error) {
 	}
 	id, _ := res.LastInsertId()
 	return id, nil
+}
+
+// Keys returns the dedup key of every queued row.
+func (q *Queue) Keys() (map[string]bool, error) {
+	if q == nil || q.db == nil {
+		return nil, fmt.Errorf("pending: Keys on closed queue")
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	rows, err := q.db.Query(`SELECT dedup_key FROM queue`)
+	if err != nil {
+		return nil, fmt.Errorf("pending: keys: %w", err)
+	}
+	defer rows.Close()
+	keys := make(map[string]bool)
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, fmt.Errorf("pending: keys: %w", err)
+		}
+		keys[k] = true
+	}
+	return keys, rows.Err()
 }
 
 // Remove withdraws queued rows for deleted facts, matched by the fact id
@@ -438,6 +462,33 @@ func (q *Queue) Clear() (int, error) {
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+// RemoveProject withdraws every queued write in project (its primary
+// project as written; "" and "default" both name the default project),
+// for a project that stops syncing. Under the drain lock, as Clear: a
+// write withdrawn here must not still be sent by a drain mid-way.
+// Returns how many were withdrawn.
+func (q *Queue) RemoveProject(project string) (int, error) {
+	if q == nil || q.db == nil {
+		return 0, fmt.Errorf("pending: RemoveProject on closed queue")
+	}
+	release, err := lock(q.drainLockPath())
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	names := []any{project}
+	if project == "" || project == "default" {
+		names = []any{"", "default"}
+	}
+	res, err := q.db.Exec(`DELETE FROM queue WHERE project IN (?`+strings.Repeat(", ?", len(names)-1)+`)`, names...)
+	if err != nil {
+		return 0, fmt.Errorf("pending: remove project: %w", err)
+	}
+	return int(rowsAffected(res)), nil
 }
 
 // --- helpers ---

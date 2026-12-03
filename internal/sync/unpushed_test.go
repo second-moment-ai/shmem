@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -110,6 +111,10 @@ func TestUnpushedQueue(t *testing.T) {
 	if n, _ = queueUnpushed(t, s, stamp); n != 0 {
 		t.Errorf("re-run with the facts still queued queued %d more, want 0", n)
 	}
+	// Facts sitting in the queue aren't stranded: a re-run lists none.
+	if facts, _, err := s.Unpushed(stamp); err != nil || len(facts) != 0 {
+		t.Errorf("re-run with the facts still queued lists %d as stranded (err %v), want 0", len(facts), err)
+	}
 }
 
 // An unkeyed fact whose computed dedup key another local row already
@@ -159,7 +164,7 @@ func TestUnpushedSkipsKeyedTwin(t *testing.T) {
 	})
 	stranded := insert(types.Fact{Content: "never left this machine", Timestamp: ts})
 
-	got, err := s.Unpushed(stamp)
+	got, _, err := s.Unpushed(stamp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,9 +200,59 @@ func TestOwnFact(t *testing.T) {
 // queueUnpushed is the --stranded sequence: select, then queue.
 func queueUnpushed(t *testing.T, s *SyncedMemoryDB, stamp string) (int, error) {
 	t.Helper()
-	facts, err := s.Unpushed(stamp)
+	facts, _, err := s.Unpushed(stamp)
 	if err != nil {
 		return 0, err
 	}
 	return s.QueueFacts(facts)
+}
+
+// A fact whose stored timestamp can't be parsed is skipped and counted
+// rather than failing the whole listing: the rest still qualify.
+func TestUnpushedSkipsUnreadableTimestamp(t *testing.T) {
+	tmp := t.TempDir()
+	local, err := db.Open(filepath.Join(tmp, "local"), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	queue, err := pending.Open(filepath.Join(tmp, "pending"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.Close()
+	state, err := LoadState(filepath.Join(tmp, "sync"), "http://remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stamp = "alice@laptop"
+	s, err := New(Config{Local: local, Queue: queue, State: state, Account: "alice@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []types.FactID
+	for _, c := range []string{"readable", "garbled"} {
+		id, err := local.InsertFact(types.Fact{ID: types.NewFactID(), Content: c, Source: types.SourceUser,
+			Timestamp: time.Now().Add(-time.Hour), CallerUser: stamp, OwnerUser: stamp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	raw, err := sql.Open("sqlite", filepath.Join(tmp, "local", "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE facts SET timestamp = 'garbage-ts' WHERE id = ?`, string(ids[1])); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	got, unreadable, err := s.Unpushed(stamp)
+	if err != nil {
+		t.Fatalf("Unpushed: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != ids[0] || unreadable != 1 {
+		t.Errorf("Unpushed = %v, %d unreadable; want only %s, 1 unreadable", got, unreadable, ids[0])
+	}
 }

@@ -732,6 +732,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	if err := json.Unmarshal(data, &dataset); err != nil {
 		t.Fatalf("Parse LoCoMo: %v", err)
 	}
+	preflightJudge(t, judgeLLM)
 
 	if maxConvs > 0 && maxConvs < len(dataset) {
 		dataset = dataset[:maxConvs]
@@ -1088,6 +1089,13 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	t.Logf("Total facts: %d, Total questions: %d", totalFacts, len(allResults))
 	t.Logf("Overall accuracy: %.1f%% (%d/%d)",
 		float64(overallCorrect)/float64(len(allResults))*100, int(overallCorrect), len(allResults))
+	judgeFallbacks := 0
+	for _, r := range allResults {
+		if isJudgeFallback(r.Explanation) {
+			judgeFallbacks++
+		}
+	}
+	failOnJudgeFallbacks(t, "LoCoMo "+qaModel, judgeFallbacks)
 
 	categories := make([]string, 0, len(byCategory))
 	for cat := range byCategory {

@@ -301,6 +301,28 @@ func InProject(f types.Fact, project string, members map[types.FactID]bool) bool
 	return f.Project == project
 }
 
+// FactIDsWithoutMembership returns the ids of facts in no project: the
+// default project's, share events included (callers that mean memory
+// leave those out).
+func (s *FactStore) FactIDsWithoutMembership() ([]types.FactID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT id FROM facts WHERE id NOT IN (SELECT fact_id FROM memberships)`)
+	if err != nil {
+		return nil, fmt.Errorf("fact ids without membership: %w", err)
+	}
+	defer rows.Close()
+	var out []types.FactID
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, types.FactID(id))
+	}
+	return out, rows.Err()
+}
+
 // FactIDsInProjects returns the set of fact ids holding a membership in
 // any of the given projects. Used by the shared/private scoping filters.
 func (s *FactStore) FactIDsInProjects(projects []string) (map[types.FactID]bool, error) {
@@ -349,10 +371,10 @@ const ViaKey = "via"
 // account's own facts that belongs to no project, such as a memory saved
 // from a surface with no project (the Claude app connector saves into
 // the default project). Such memory belongs to the account rather than
-// to one project, so every project-scoped read includes it. A fact
-// authored in this root always qualifies; a replica (one carrying a
-// ViaKey marker) only when its owner is one of me, so another person's
-// facts never enter a scope this way. Share-event records are a ledger,
+// to one project, so every project-scoped read includes it. It must be
+// owned by one of me, or, without a ViaKey marker, by no one, so another
+// person's facts (a replica, or one from before the marker) never enter
+// a scope this way. Share-event records are a ledger,
 // not memory, and never qualify.
 func AccountWide(f types.Fact, me ...string) bool {
 	if f.Project != "" && f.Project != "default" {
@@ -361,7 +383,10 @@ func AccountWide(f types.Fact, me ...string) bool {
 	if f.Metadata["kind"] == "share-event" {
 		return false
 	}
-	if f.Metadata[ViaKey] == "" {
+	// With no via marker, an owner-less fact is this root's own; one
+	// owned by anyone but me is a teammate's replica from before the
+	// marker (sync.OwnFact judges it the same way).
+	if f.Metadata[ViaKey] == "" && f.OwnerUser == "" {
 		return true
 	}
 	for _, id := range me {

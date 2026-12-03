@@ -17,6 +17,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
@@ -315,10 +316,16 @@ func runPlainStatus(version string, probe bool) error {
 		return nil
 	}
 	defer memDB.Close()
-	n, err := memDB.Len()
+	// Memories only: share and delete events are bookkeeping, and the
+	// dashboard's counts (Stats) leave them out too.
+	bySource, err := memDB.Store.Stats("")
 	if err != nil {
 		fmt.Printf("%-9s%s\n", "Memory:", fmt.Sprintf("can't be read (%v)", err))
 		return nil
+	}
+	n := 0
+	for _, c := range bySource {
+		n += c
 	}
 	fmt.Printf("%-9s%s\n", "Memory:", memoryLine(n, earliestFactTime(memDB), time.Now()))
 
@@ -771,5 +778,8 @@ func printAccountLines(w io.Writer, st account.Status, now time.Time) {
 			label = ""
 		}
 		fmt.Fprintf(w, "%-9s%s\n", label, l)
+	}
+	if n := loginflow.PendingChoiceNotice("shmem login"); n != "" {
+		fmt.Fprintf(w, "%-9s%s\n", "", n)
 	}
 }

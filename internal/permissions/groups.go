@@ -65,13 +65,16 @@ func OwnGroup(callerUser, name string) string {
 	return callerUser + "/" + name
 }
 
-// groupNotFound reports a missing group, saying how to name one when
-// the caller gave a bare name.
-func groupNotFound(name string) error {
-	if !strings.Contains(name, "/") {
-		return fmt.Errorf("%w: %q (name a group you don't own as owner/name)", ErrGroupNotFound, name)
+// groupNotFound reports a missing group, named as resolved, saying how
+// to name one when the caller gave a bare name.
+func groupNotFound(given, resolved string) error {
+	switch {
+	case strings.Contains(given, "/"):
+		return fmt.Errorf("%w: %q", ErrGroupNotFound, resolved)
+	case given != resolved:
+		return fmt.Errorf("%w: %q (a bare name is a group you own; name anyone else's as owner/name)", ErrGroupNotFound, resolved)
 	}
-	return fmt.Errorf("%w: %q", ErrGroupNotFound, name)
+	return fmt.Errorf("%w: %q (name a group you don't own as owner/name)", ErrGroupNotFound, resolved)
 }
 
 // loadGroups reads groups.json. Returns empty GroupsFile if file does not exist.
@@ -131,6 +134,7 @@ func CreateGroup(shmemRoot, callerUser, localName string) error {
 // DeleteGroup deletes a group. Only the owner can delete; a bare name
 // is the caller's own group (OwnGroup).
 func DeleteGroup(shmemRoot, callerUser, fullName string) error {
+	given := fullName
 	fullName = OwnGroup(callerUser, fullName)
 	return withGroupsLock(shmemRoot, func(path string) error {
 		gf, err := loadGroups(path)
@@ -139,7 +143,7 @@ func DeleteGroup(shmemRoot, callerUser, fullName string) error {
 		}
 		g, exists := gf.Groups[fullName]
 		if !exists {
-			return groupNotFound(fullName)
+			return groupNotFound(given, fullName)
 		}
 		if g.Owner != callerUser {
 			return ErrNotGroupOwner
@@ -152,6 +156,7 @@ func DeleteGroup(shmemRoot, callerUser, fullName string) error {
 // InviteToGroup adds a user to the pending list. Only the owner can
 // invite; a bare name is the caller's own group (OwnGroup).
 func InviteToGroup(shmemRoot, callerUser, fullName, targetUser string) error {
+	given := fullName
 	fullName = OwnGroup(callerUser, fullName)
 	return withGroupsLock(shmemRoot, func(path string) error {
 		gf, err := loadGroups(path)
@@ -160,7 +165,7 @@ func InviteToGroup(shmemRoot, callerUser, fullName, targetUser string) error {
 		}
 		g, exists := gf.Groups[fullName]
 		if !exists {
-			return groupNotFound(fullName)
+			return groupNotFound(given, fullName)
 		}
 		if g.Owner != callerUser {
 			return ErrNotGroupOwner
@@ -185,7 +190,7 @@ func AcceptInvitation(shmemRoot, callerUser, fullName string) error {
 		}
 		g, exists := gf.Groups[fullName]
 		if !exists {
-			return groupNotFound(fullName)
+			return groupNotFound(fullName, fullName)
 		}
 		if !sliceContains(g.Pending, callerUser) {
 			return ErrNoPendingInvite
@@ -220,6 +225,7 @@ func ListGroupsForUser(shmemRoot, callerUser string) (owned, member, pending []s
 // Caller must be a member of the group; a bare name is the caller's own
 // group (OwnGroup).
 func GetGroupMembers(shmemRoot, callerUser, fullName string) (members, pendingUsers []string, err error) {
+	given := fullName
 	fullName = OwnGroup(callerUser, fullName)
 	path := groupsPath(shmemRoot)
 	gf, err := loadGroups(path)
@@ -228,12 +234,26 @@ func GetGroupMembers(shmemRoot, callerUser, fullName string) (members, pendingUs
 	}
 	g, exists := gf.Groups[fullName]
 	if !exists {
-		return nil, nil, groupNotFound(fullName)
+		return nil, nil, groupNotFound(given, fullName)
 	}
 	if !sliceContains(g.Members, callerUser) {
 		return nil, nil, ErrUserNotInGroup
 	}
 	return g.Members, g.Pending, nil
+}
+
+// ownGroupExists resolves a group named as on create (OwnGroup) and
+// reports a missing one as groupNotFound does.
+func ownGroupExists(shmemRoot, callerUser, name string) (string, error) {
+	full := OwnGroup(callerUser, name)
+	gf, err := loadGroups(groupsPath(shmemRoot))
+	if err != nil {
+		return full, err
+	}
+	if _, ok := gf.Groups[full]; !ok {
+		return full, groupNotFound(name, full)
+	}
+	return full, nil
 }
 
 // IsGroupMember checks if a user is a member (not pending) of a group.

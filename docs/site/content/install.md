@@ -12,7 +12,7 @@ With a shell, run one command:
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires every agent it finds on the machine, imports their past sessions, and picks an LLM to answer with. It's safe to re-run, and asks only one thing: if you already use shmem in the Claude app, it offers to sign this machine in to the same account (on a terminal; an agent or script, or `shmem install --yes`, gets the suggestion instead). Then:
+It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires every agent it finds on the machine, imports their past sessions, and picks an LLM to answer with. It's safe to re-run, and asks at most two things, on a terminal (an agent or script, or `shmem install --yes`, gets a suggestion instead): whether Claude Code may run shmem's memory tools without review (see [Claude Code](#claude-code)), and, if you already use shmem in the Claude app, whether to sign this machine in to the same account. Then:
 
 1. **Relay its output to the user.** It says what was wired, what was imported, and how questions will be answered.
 2. **Verify:** run `shmem ask "what was I working on last week?"` and relay the answer.
@@ -49,6 +49,7 @@ Flags, for when you need them:
 shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | antigravity | opencode
 shmem install --provider anthropic   # skip LLM detection
 shmem install --no-import            # skip importing past sessions
+shmem install --allow-memory-tools   # Claude Code: let auto mode run the memory tools (=no removes the rules)
 ```
 
 Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's config directory, `CODEX_HOME` for Codex's, and `XDG_CONFIG_HOME` for OpenCode's. A custom `SHMEM_ROOT` is written into each agent's hooks and memory tools as a default, so agents use it without the variable set in their environment. A session that sets its own `SHMEM_ROOT` overrides it for both.
@@ -66,6 +67,10 @@ Run the one-liner anyway, or just `shmem install` — it re-wires idempotently a
 ### Claude Code
 
 Merges `UserPromptSubmit` / `PostToolUse` / `Stop` hooks into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), each tagged `--caller-agent claude-code`, registers the `shmem-mcp` server at user scope (through `claude mcp add-json --scope user` when `claude` is on `PATH`, otherwise in `~/.claude.json`), and adds a short memory section to the user-level `CLAUDE.md` so Claude reaches for `ask_memory` / `recall_memory`. A `shmem` server entry that doesn't run `shmem-mcp` (a hosted URL, say) is left as it is.
+
+**Auto mode and the allow rule.** In Claude Code's auto permission mode, a safety classifier reviews every tool call that no `permissions.allow` rule covers. It judges calls one at a time, so it can refuse one memory save among several alike, even one the user asked for. Install asks once, on a terminal, whether to allow shmem's memory tools. A yes adds `permissions.allow` rules to `~/.claude/settings.json` for reading and adding memory (`mcp__shmem__ask_memory`, `recall_memory`, `add_memory` and the other read tools, and `Bash(shmem ask:*)`, `Bash(shmem query:*)`, `Bash(shmem add:*)` for the shell fallback). Deleting memory and the sharing, group and project tools stay under review, since they remove facts or publish them to other people. shmem records the rules it wrote: `shmem install --allow-memory-tools=no` removes those and no others, and a rule you remove yourself stays removed.
+
+Run by an agent, install can't ask, and prints a note instead. Relay it: ask the user whether to allow the memory tools, and on a yes run `shmem install --allow-memory-tools`. To allow them by hand, add `"mcp__shmem"` (every tool of the server) or the individual tool names to `permissions.allow`.
 
 ### Codex CLI
 
@@ -163,11 +168,11 @@ Memory stays on this machine until the user signs in to a shmem account; then it
 2. If it returns the link instead (the user hasn't finished, or no browser opened), show the user the link, then call `login` again to keep waiting.
 3. **Over SSH or with no browser**, the first call returns the link at once. Ask the user to open it on any computer and paste back the code the page shows, then call `login` with `code` set to it.
 4. If the tool returns a question (switching to another account), put it to the user and call again with `switch_account` set to their answer: `true` for yes, `false` for no.
-5. On a first sign-in to an account, the result lists the memory already on this machine by project and asks what to upload. Nothing uploads until the user answers: put the list and the question to them, and don't pick for them. Then call `login` with `upload` set to `all` or `none`, or `upload_projects` set to the projects they chose.
+5. On a first sign-in to an account, the result lists this machine's projects and asks which sync with the account. None sync until the user answers: put the list and the question to them, and don't pick for them. Then call `login` with `sync` set to `all` or `none`, or `sync_projects` set to the projects they chose. The others stay on this machine only, now and later.
 
 The upload and catch-up keep running in the background after the tool returns, so the agent session can end.
 
-**Shell fallback.** If the MCP tools aren't available yet (an install that just registered the server may need the agent session restarted before they appear), run `shmem login` in the background, or with the longest timeout your shell tool allows: it waits up to 10 minutes for the browser. Relay the link it prints right away, then relay its result lines when it finishes. With no terminal to ask on, a first sign-in uploads nothing and lists the memory already here; ask the user what to upload, then run `shmem push --all` (or `shmem push --all --project <name>` per project) for what they choose. Over SSH, `shmem login` reads the code from the terminal, which a backgrounded command can't do; ask the user to run `shmem login` in their own terminal, or restart the session so the `login` tool is available.
+**Shell fallback.** If the MCP tools aren't available yet (an install that just registered the server may need the agent session restarted before they appear), run `shmem login` in the background, or with the longest timeout your shell tool allows: it waits up to 10 minutes for the browser. Relay the link it prints right away, then relay its result lines when it finishes. With no terminal to ask on, a first sign-in syncs none of the machine's projects and lists them. Ask the user which should sync, then run `shmem login --sync-project <name>` (repeatable), or `shmem login --sync all`; the signed-in machine takes the answer without signing in again. Over SSH, `shmem login` reads the code from the terminal, which a backgrounded command can't do; ask the user to run `shmem login` in their own terminal, or restart the session so the `login` tool is available.
 
 **The new-machine recipe.** When the user says something like *"set up shmem, I already use it on my laptop"*: run the install one-liner, relay its output, then sign in with the `login` tool (or the fallback) as above. The user already asked, so don't ask again. Sign-in downloads the last 30 days right away and older memories in the background. Then verify with `ask_memory` (or `shmem ask "what was I working on last week?"`) and relay the answer: it should know what they did on the other machine.
 

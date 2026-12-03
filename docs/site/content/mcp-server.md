@@ -131,7 +131,7 @@ Signs this machine in to a shmem account: the agent's way to run `shmem login`. 
 | `code` | string | no | The sign-in code the user pasted back, when signing in without a browser on this machine (SSH) |
 | `switch_account` | bool | no | The user's answer to switching accounts: `true` to switch, `false` to stay (ends the new sign-in) |
 
-The first call starts sign-in, opens the browser where there is one, and waits up to 45 seconds: it returns the result lines, or the link to show the user before calling again. Over SSH it returns the link at once; ask the user for the code the page shows and call again with `code`. A question the user must answer (switching account, or what to upload of the memory already on the machine at a first sign-in) comes back as text to ask, never as a default yes; nothing uploads until the user answers. With no arguments on a machine already signed in, it says who you're signed in as. The upload the user chose and the catch-up run in the background, so they finish even if the agent session ends.
+The first call starts sign-in, opens the browser where there is one, and waits up to 45 seconds: it returns the result lines, or the link to show the user before calling again. Over SSH it returns the link at once; ask the user for the code the page shows and call again with `code`. A question the user must answer (switching account, or which of the machine's projects sync at a first sign-in) comes back as text to ask, never as a default yes. None of the machine's projects sync until the user answers. With no arguments on a machine already signed in, it says who you're signed in as. The upload of the projects the user chose and the catch-up run in the background, so they finish even if the agent session ends.
 
 ## whoami
 

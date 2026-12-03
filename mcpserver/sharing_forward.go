@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -41,6 +43,32 @@ func addSharingTool[In any](server *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFo
 // swapped in tests.
 var forwardRemote = shareclient.Remote
 
+// projectArgs names, per relayed tool, the argument that names one of
+// the caller's own projects for it to write to (or to share).
+var projectArgs = map[string]string{
+	"share_facts":    "to",
+	"unshare_facts":  "from",
+	"share_project":  "project",
+	"create_project": "name",
+}
+
+// localOnlyTarget is the project a relayed call would write to on the
+// account when that project is local-only here ("" otherwise): relaying
+// it would put the project back on the account, against the local-only
+// mark (projects.SetLocalOnly). Another account's space ("owner/name")
+// is never local-only.
+func localOnlyTarget(tool string, args map[string]any) string {
+	key, ok := projectArgs[tool]
+	if !ok {
+		return ""
+	}
+	p, _ := args[key].(string)
+	if p == "" || strings.Contains(p, "/") || !projects.IsLocalOnly(p) {
+		return ""
+	}
+	return p
+}
+
 // forwardSharing relays a local caller's sharing call to the remote with
 // the caller's arguments, after pushing writes still queued here (a fact
 // to share must reach the server first). forwarded is false for an
@@ -68,6 +96,9 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 		if err := json.Unmarshal(request.Params.Arguments, &args); err != nil {
 			return nil, true, err
 		}
+	}
+	if p := localOnlyTarget(request.Params.Name, args); p != "" {
+		return nil, true, fmt.Errorf("%q is local-only on this machine: its memory stays here, and %s would put it on your account. To sync the project first: shmem admin project sync %s", p, request.Params.Name, p)
 	}
 	if request.Params.Name == "distill_facts" && args["project"] == nil {
 		// The server has no current directory: distill this one's

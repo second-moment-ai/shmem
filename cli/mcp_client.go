@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -44,6 +45,39 @@ func callRemoteTool(ctx context.Context, toolName string, args map[string]any) (
 // callToolOn calls a tool on r, which need not be saved in remotes.json:
 // login checks a new credential with it before saving the credential.
 func callToolOn(ctx context.Context, r remotes.Remote, toolName string, args map[string]any) (string, error) {
+	text, _, err := callToolResultOn(ctx, r, toolName, args)
+	return text, err
+}
+
+// callRemoteToolStructured calls a tool on the default remote and
+// decodes its structured result into out. It returns the result's text
+// as well; a tool that returns no structured result leaves out as it
+// was and reports ok false.
+func callRemoteToolStructured(ctx context.Context, toolName string, args map[string]any, out any) (text string, ok bool, err error) {
+	store, err := remotes.Load()
+	if err != nil {
+		return "", false, fmt.Errorf("load remotes: %w", err)
+	}
+	r, found := store.DefaultRemote()
+	if !found {
+		return "", false, fmt.Errorf("this machine isn't signed in to a shmem server. To sign in: shmem login")
+	}
+	text, result, err := callToolResultOn(ctx, r, toolName, args)
+	if err != nil || result == nil || result.StructuredContent == nil {
+		return text, false, err
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		return text, false, fmt.Errorf("%s: %w", toolName, err)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return text, false, fmt.Errorf("%s: read its answer: %w", toolName, err)
+	}
+	return text, true, nil
+}
+
+// callToolResultOn is callToolOn with the whole result as well.
+func callToolResultOn(ctx context.Context, r remotes.Remote, toolName string, args map[string]any) (string, *mcp.CallToolResult, error) {
 	transport := &mcp.StreamableClientTransport{
 		Endpoint: r.URL,
 		HTTPClient: &http.Client{
@@ -64,7 +98,7 @@ func callToolOn(ctx context.Context, r remotes.Remote, toolName string, args map
 
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return "", fmt.Errorf("connect to %s: %w", r.URL, err)
+		return "", nil, fmt.Errorf("connect to %s: %w", r.URL, err)
 	}
 	defer session.Close()
 
@@ -76,13 +110,13 @@ func callToolOn(ctx context.Context, r remotes.Remote, toolName string, args map
 		Arguments: args,
 	})
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", toolName, err)
+		return "", nil, fmt.Errorf("%s: %w", toolName, err)
 	}
 	text := contentToString(result.Content)
 	if result.IsError {
-		return text, fmt.Errorf("%s: %s", toolName, text)
+		return text, result, fmt.Errorf("%s: %s", toolName, text)
 	}
-	return text, nil
+	return text, result, nil
 }
 
 // bearerTransport wraps an http.RoundTripper to add an Authorization

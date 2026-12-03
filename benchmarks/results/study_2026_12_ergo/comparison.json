@@ -1,0 +1,51 @@
+[
+  {
+    "model_name": "amazon-ergo-1.0",
+    "provider": "openrouter",
+    "model_id": "amazon/ergo-1.0",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.944,
+    "avg_qa_latency_ms": 6921.614145999997,
+    "total_time_s": 660.408100042,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 4490.962576923077
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 6639.726631578948
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 8871.560839285712
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8333333333333334,
+        "avg_latency_ms": 14945.212666666665
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 2749.699242857144
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 8193.876812030074
+      }
+    }
+  }
+]

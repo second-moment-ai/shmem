@@ -2,7 +2,10 @@
 
 package staging
 
-import "sync"
+import (
+	"strconv"
+	"sync"
+)
 
 var scanMu sync.Mutex
 
@@ -22,4 +25,17 @@ var rulesMu sync.Mutex
 func lockRules(string) func() {
 	rulesMu.Lock()
 	return rulesMu.Unlock
+}
+
+var segmentMu sync.Map // "root\x00seg" -> *sync.Mutex
+
+// trySegmentLock is tryScanLock for one segment of a replay, process-level
+// like tryScanLock here.
+func trySegmentLock(root string, seg int) func() {
+	m, _ := segmentMu.LoadOrStore(root+"\x00"+strconv.Itoa(seg), &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	if !mu.TryLock() {
+		return nil
+	}
+	return mu.Unlock
 }

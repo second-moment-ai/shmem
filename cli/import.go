@@ -51,6 +51,8 @@ Sources:
   opencode       Import from OpenCode chat history (~/.local/share/opencode/opencode.db, or $XDG_DATA_HOME)
   chatgpt        Import from a ChatGPT export zip (one-shot; ~/Downloads/chat-data*.zip auto-detected)
   files          Import from .md / .txt / configurable files and directories
+  snapshot       Load a memory snapshot (NDJSON, one fact per line) from a file, or -
+                 for stdin, keeping each fact's original date and metadata
   github         Import the PRs and issues the auth'd user authored, with their own
                  comments on them, via the gh CLI (not reviews on others' PRs)
   agentgateway   Import LLM conversations from an agentgateway request-log database
@@ -95,6 +97,9 @@ Examples:
 
   # All Cline history into one shmem project
   shmem import --from cline --project mywork
+
+  # Load a project's memory snapshot (NDJSON) into a project of its own
+  shmem import --from snapshot shmem-history.ndjson --project shmem-history
 
   # ChatGPT export (auto-detect chat-data*.zip in ~/Downloads/)
   shmem import --from chatgpt
@@ -229,12 +234,14 @@ Examples:
 				return runImportAgentgateway(agwDB, since, agwLimit, dryRun, targetProject, agwIncludeSystem)
 			case "files":
 				return runImportFiles(args, includeExts, targetProject, dryRun)
+			case "snapshot":
+				return runImportSnapshot(args, targetProject, dryRun)
 			case "github":
 				return runImportGithub(ghRepos, ghOrg, sinceStr, dryRun, targetProject, ghPerRepo)
 			case "":
-				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, agentgateway)")
+				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway)")
 			default:
-				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, agentgateway)", from)
+				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway)", from)
 			}
 		},
 	}

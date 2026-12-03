@@ -68,16 +68,7 @@ func shareUpdatesNotice(d staging.Delta) string {
 			if i > 0 {
 				b.WriteString("; ")
 			}
-			kind := fmt.Sprintf("span of %d fact(s)", len(it.SourceIDs))
-			switch {
-			case it.DistilledID != "":
-				kind = "distilled fact"
-			case it.Form == staging.FormNarrate:
-				kind = fmt.Sprintf("narration in %d step(s)", len(it.ShipIDs))
-			case len(it.ShipIDs) > 0:
-				kind = fmt.Sprintf("redacted span of %d fact(s)", len(it.ShipIDs))
-			}
-			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, kind)
+			fmt.Fprintf(&b, "%q (%s, %s)", it.Title, it.ID, it.Kind())
 		}
 		b.WriteString(". Preview one with share_show <n-id>; at a natural pause, offer to share it (share_facts) or drop it (discard_nomination).]")
 	}
@@ -92,14 +83,18 @@ type shareUpdate struct {
 	Target    string `json:"target,omitempty"`
 	Facts     int    `json:"facts"`
 	Distilled bool   `json:"distilled,omitempty"`
-	Note      string `json:"note,omitempty"`
+	// Form and Ships let a client word the nomination as the server
+	// does (staging.KindOf).
+	Form  string `json:"form,omitempty"`
+	Ships int    `json:"ships,omitempty"`
+	Note  string `json:"note,omitempty"`
 }
 
 func shareUpdatesOf(items []staging.Item) []shareUpdate {
 	out := make([]shareUpdate, 0, len(items))
 	for _, it := range items {
 		out = append(out, shareUpdate{ID: it.ID, Title: it.Title, Rule: it.Rule, Target: it.Target,
-			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Note: it.Note})
+			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Form: it.Form, Ships: len(it.Shipping()), Note: it.Note})
 	}
 	return out
 }

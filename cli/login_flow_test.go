@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,7 +61,7 @@ func TestLogin_FirstLoginOutput(t *testing.T) {
 	approveWhenAsked(t, iss, "dana@example.com")
 
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Errorf("login: %v", err)
 		}
 	})
@@ -100,7 +102,7 @@ func TestLogin_NewMachineCatchesUp(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 2)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -139,7 +141,7 @@ func TestLogin_CatchUpOmitsMachineWhenMostUnnamed(t *testing.T) {
 	}
 	memDB.Close()
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,13 +166,13 @@ func TestLogin_SwitchAccountUploadsMemory(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 3)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 
 	approveWhenAsked(t, iss, "erin@example.com")
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true, Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{SwitchAccount: true, Sync: syncAll}); err != nil {
 			t.Errorf("login: %v", err)
 		}
 	})
@@ -437,7 +439,7 @@ func TestLogin_HistoryDownloadOnFirstSync(t *testing.T) {
 	seedMachine(t, "dana@laptop", 2)
 	approveWhenAsked(t, iss, "dana@example.com")
 	out := captureStdout(t, func() {
-		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Upload: uploadAll}); err != nil {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -510,7 +512,7 @@ func TestLogin_UploadsWhatWasSavedWhileSignedOut(t *testing.T) {
 	base := loginServer(t, iss, nil)
 	seedMachine(t, "dana@laptop", 1)
 	approveWhenAsked(t, iss, "dana@example.com")
-	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp"}); err != nil {
+	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
 		t.Fatal(err)
 	}
 	iss.EndSessions("dana@example.com")
@@ -578,5 +580,84 @@ func TestLogin_HistoryRequestedWhenCatchUpFails(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "Re-run `shmem pull` to retry") {
 		t.Errorf("missing the retry advice:\n%s", errOut)
+	}
+}
+
+// The upload line counts memories only: the share events a full upload
+// also sends are bookkeeping, not memories.
+func TestLogin_UploadLineCountsMemoriesNotShareEvents(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedMachine(t, "dana@laptop", 3)
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []string{"share", "unshare"} {
+		f := types.Fact{ID: types.NewFactID(), Content: "[share-event] " + ev, Source: types.SourceTool,
+			Timestamp: time.Now(), CallerUser: "dana@laptop",
+			Metadata: map[string]string{"kind": "share-event", "event": ev, "project": "notes", "fact_ids": "f1"}}
+		if _, err := memDB.InsertFact(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	approveWhenAsked(t, iss, "dana@example.com")
+	out := captureStdout(t, func() {
+		if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Sync: syncAll}); err != nil {
+			t.Errorf("login: %v", err)
+		}
+	})
+	if !strings.Contains(out, "✓ uploaded 3 memories from this machine") {
+		t.Errorf("want 3 memories uploaded, share events not counted:\n%s", out)
+	}
+}
+
+// A failed catch-up says so in a plain sentence: the raw error chain
+// is kept for --verbose, and an unreachable server is named.
+func TestLogin_CatchUpFailureIsPlain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		verbose bool
+		want    []string
+		not     []string
+	}{
+		{"other", errors.New(`pull: sync: pull: remotedb: list_facts_since: calling "tools/call": rejected by transport`), false,
+			[]string{"warning: downloading from your account on ", " didn't finish", "Re-run `shmem pull` to retry"},
+			[]string{"remotedb", "tools/call"}},
+		{"other, verbose", errors.New(`remotedb: list_facts_since: rejected by transport`), true,
+			[]string{"didn't finish", "rejected by transport"}, nil},
+		{"unreachable", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, false,
+			[]string{"can't reach 127.0.0.1:"}, []string{"dial", "connection refused"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			iss := oidctest.New(t)
+			base := loginServer(t, iss, nil)
+			orig := loginCatchUp
+			loginCatchUp = func(string, time.Duration, bool, func(types.Fact)) (int, error) {
+				return 0, fmt.Errorf("pull: %w", tc.err)
+			}
+			t.Cleanup(func() { loginCatchUp = orig })
+			seedMachine(t, "dana@laptop", 0)
+			approveWhenAsked(t, iss, "dana@example.com")
+			errOut := captureStderr(t, func() {
+				captureStdout(t, func() {
+					if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Verbose: tc.verbose}); err != nil {
+						t.Error(err)
+					}
+				})
+			})
+			for _, w := range tc.want {
+				if !strings.Contains(errOut, w) {
+					t.Errorf("warning lacks %q:\n%s", w, errOut)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(errOut, w) {
+					t.Errorf("warning shows %q:\n%s", w, errOut)
+				}
+			}
+		})
 	}
 }

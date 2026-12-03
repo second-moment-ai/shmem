@@ -106,7 +106,12 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 			case len(it.ShipIDs) > 0:
 				label = "redacted"
 			}
-			detail := fmt.Sprintf("(%s · %d facts", it.ID, len(it.SourceIDs))
+			count := fmt.Sprintf("%d facts", len(it.SourceIDs))
+			if it.Form == staging.FormNarrate && it.DistilledID == "" {
+				// As scan and share show count it.
+				count = narratedKind(len(it.SourceIDs), len(it.Shipping()))
+			}
+			detail := fmt.Sprintf("(%s · %s", it.ID, count)
 			if it.Rule != "" {
 				detail += " · rule: " + truncateMiddle(it.Rule, 24)
 			}
@@ -145,6 +150,9 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 		footer += " · last scan " + sum.LastScan.Local().Format("15:04")
 	}
 	fmt.Fprintln(out, footer)
+	if r := sum.Replay; r != nil {
+		fmt.Fprintln(out, replayLine(*r))
+	}
 	if sum.Unreadable > 0 {
 		fmt.Fprintf(out, "Skipped %d facts: the scan model's answer for them could not be read (latest %s).\n",
 			sum.Unreadable, sum.UnreadableAt.Local().Format("Jan 2 15:04"))
@@ -244,10 +252,55 @@ func newShareStatusCmd() *cobra.Command {
 // on its own after your writes arrive.
 func newShareScanCmd() *cobra.Command {
 	var quiet bool
+	var since string
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Evaluate new facts against your share rules now, nominating (or auto-sharing)",
+		Long: `Evaluate new facts against your share rules now, nominating (or
+auto-sharing) what they cover. The server also scans on its own after
+your writes arrive.
+
+With --since, replay older memory instead: history from before you
+turned sharing on, or from before a rule change. The server works
+through it in the background, a window at a time, under your current
+rules; anything already shared, nominated or discarded is skipped.
+"shmem share" shows how far it has got.`,
+		Example: `  shmem share scan
+  shmem share scan --since 2026-03-01   # replay memory from March 1
+  shmem share scan --since all          # replay all of it`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if since != "" {
+				// Parsed here, so a date is the user's midnight, not the
+				// server's.
+				arg := "all"
+				if since != "all" {
+					t, err := parseTimeArg(since)
+					if err != nil {
+						return err
+					}
+					arg = t.UTC().Format(time.RFC3339)
+				}
+				var r staging.ReplayState
+				out, err := shareTool(cmd.Context(), "scan_shares", map[string]any{"since": arg}, &r)
+				if err != nil {
+					return shareErr(err)
+				}
+				if quiet {
+					return nil
+				}
+				if r.Until.IsZero() {
+					fmt.Println(out) // an older server's own word
+					return nil
+				}
+				start := "your earliest memory"
+				if !r.From.IsZero() {
+					start = r.From.Local().Format("Jan 2, 2006 15:04")
+				}
+				fmt.Printf("Replaying memory from %s up to %s under your current share rules.\n"+
+					"The server works through it in the background; \"shmem share\" shows how far it has got.\n",
+					start, r.Until.Local().Format("Jan 2 15:04"))
+				return nil
+			}
 			out, err := shareCallTool(cmd.Context(), "scan_shares", nil)
 			if err != nil {
 				if quiet {
@@ -268,6 +321,7 @@ func newShareScanCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "No output")
+	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this time (YYYY-MM-DD, RFC3339, or relative like 30d), or "all"`)
 	return cmd
 }
 
@@ -563,4 +617,14 @@ func truncateMiddle(s string, max int) string {
 	}
 	half := (max - 1) / 2
 	return string(r[:half]) + "…" + string(r[len(r)-(max-1-half):])
+}
+
+// replayLine says how far a history replay has got.
+func replayLine(r staging.ReplayState) string {
+	facts, total, _ := r.Progress()
+	if total == 0 {
+		return "Replaying history under your current rules: starting."
+	}
+	return fmt.Sprintf("Replaying history under your current rules: %d of %d facts read (%d%%), up to %s.",
+		facts, total, 100*facts/total, r.Until.Local().Format("Jan 2 15:04"))
 }

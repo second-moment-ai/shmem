@@ -27,7 +27,7 @@
 
   // --- Router ---
 
-  const pages = { overview, activity, insights, users, search, ask, projects, prune, sharing };
+  const pages = { overview, activity, insights, users, search, ask, projects, prune, sharing, history: historyPage };
 
   function route() {
     const hash = location.hash.replace('#/', '') || 'overview';
@@ -801,7 +801,9 @@
     container.innerHTML = html;
   }
 
-  function renderBarChart(container, activity) {
+  // renderBarChart draws one bar per {date, count}; unit and prefix word
+  // each bar's tooltip ("<prefix><date>: <count> <unit>").
+  function renderBarChart(container, activity, unit = 'facts', prefix = '') {
     if (!activity || activity.length === 0) {
       container.innerHTML = '<div class="muted">No activity data.</div>';
       return;
@@ -829,7 +831,7 @@
     html += '<div class="bar-bars">';
     activity.forEach(d => {
       const h = Math.max(2, (d.count / max) * 100);
-      html += `<div class="bar-bar" title="${d.date}: ${d.count} facts" style="height:${h}%"></div>`;
+      html += `<div class="bar-bar" title="${prefix}${d.date}: ${d.count} ${unit}" style="height:${h}%"></div>`;
     });
     html += '</div></div>';
     html += '</div>';
@@ -840,8 +842,9 @@
     html += '<div class="bar-x-axis">';
     for (let i = 0; i < activity.length; i += step) {
       const d = activity[i].date;
-      const label = d.slice(5); // MM-DD
-      const pct = (i / (activity.length - 1)) * 100;
+      // MM-DD, unless the chart crosses a year
+      const label = activity[0].date.slice(0, 4) === activity[activity.length - 1].date.slice(0, 4) ? d.slice(5) : d;
+      const pct = activity.length > 1 ? (i / (activity.length - 1)) * 100 : 50;
       html += `<span class="bar-x-label" style="left:${pct}%">${label}</span>`;
     }
     html += '</div>';
@@ -1366,6 +1369,268 @@
         </tbody>
       </table>`;
   }
+  // --- History ---
+  //
+  // A space read back as moments, one per share, dated by the facts it
+  // holds rather than when it was shared. The server rebuilds moments from
+  // the space's log (/api/history); text is what this machine holds.
+
+  const historyState = { space: '', order: 'newest', q: '' };
+
+  async function historyPage() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const q = historyState.space ? `?space=${encodeURIComponent(historyState.space)}` : '';
+    let res, data;
+    try {
+      res = await fetch(`/api/history${q}`);
+      data = await res.json();
+    } catch (e) {
+      data = { error: e.message };
+    }
+    if (res && res.status === 403) {
+      app.innerHTML = `
+        <div class="section">
+          <h2>History</h2>
+          <p>History reads back what you have shared, space by space: one moment per share, on a timeline, with the text and an unshare for each.</p>
+          <p class="muted">${esc(data.error || 'Sharing is not available.')}</p>
+        </div>`;
+      return;
+    }
+    if (data.error) {
+      app.innerHTML = `<div class="section"><h2>History</h2><div class="warning">${esc(data.error)}</div></div>`;
+      return;
+    }
+    const spaces = data.spaces || [];
+    if (!spaces.length) {
+      app.innerHTML = `
+        <div class="section">
+          <h2>History</h2>
+          <p class="muted">You haven't shared into any space yet. Once you do (<code>shmem share</code>, a share rule, or <code>shmem share scan --since all</code> to replay your history), each space's shares are read back here.</p>
+        </div>`;
+      return;
+    }
+    historyState.space = data.space;
+    const moments = data.moments || [];
+    const facts = moments.reduce((n, m) => n + m.fact_ids.length, 0);
+    const range = moments.length
+      ? `${fmtDay(moments[0].start)} – ${fmtDay(moments[moments.length - 1].end)}`
+      : '';
+
+    app.innerHTML = `
+      <div class="section">
+        <div class="history-head">
+          <h2>History</h2>
+          <label class="muted">Space
+            <select class="field" id="history-space">
+              ${spaces.map(s => `<option value="${esc(s.name)}"${s.name === data.space ? ' selected' : ''}>${esc(s.name)} (${s.shared})</option>`).join('')}
+            </select>
+          </label>
+        </div>
+        <p class="muted">What <strong>${esc(data.space)}</strong> holds from you and others, one moment per share, dated by when the work happened.
+        A moment keeps only the facts still in the space: unsharing removes them.</p>
+        <div class="cards history-cards">
+          <div class="card"><div class="value">${moments.length}</div><div class="label">Moments</div></div>
+          <div class="card"><div class="value">${facts}</div><div class="label">Facts</div></div>
+          <div class="card"><div class="value history-range">${esc(range) || '—'}</div><div class="label">Span</div></div>
+        </div>
+        <div id="history-timeline"></div>
+      </div>
+      <div class="section">
+        <div class="history-controls">
+          <input class="field" id="history-q" type="search" placeholder="Search this space's moments" value="${esc(historyState.q)}">
+          <div class="insights-controls">
+            <button class="range-btn${historyState.order === 'newest' ? ' active' : ''}" data-order="newest">Newest first</button>
+            <button class="range-btn${historyState.order === 'oldest' ? ' active' : ''}" data-order="oldest">Oldest first</button>
+          </div>
+        </div>
+        <div id="history-list"></div>
+      </div>`;
+
+    $('#history-space').addEventListener('change', e => {
+      historyState.space = e.target.value;
+      historyPage();
+    });
+    $$('[data-order]').forEach(b => b.addEventListener('click', () => {
+      historyState.order = b.dataset.order;
+      $$('[data-order]').forEach(x => x.classList.toggle('active', x === b));
+      renderHistoryList(moments);
+    }));
+    $('#history-q').addEventListener('input', e => {
+      historyState.q = e.target.value;
+      renderHistoryList(moments);
+    });
+
+    renderHistoryTimeline($('#history-timeline'), moments);
+    renderHistoryList(moments);
+  }
+
+  // weekOf is the Monday (local time) starting the week ts falls in.
+  function weekOf(ts) {
+    const d = new Date(ts);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return d;
+  }
+  const weekKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const fmtDay = ts => new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+  function renderHistoryTimeline(container, moments) {
+    if (!moments.length) {
+      container.innerHTML = '';
+      return;
+    }
+    // Every week from the first moment to the last, empty ones included,
+    // so the gaps read as gaps.
+    const counts = {};
+    moments.forEach(m => { const k = weekKey(weekOf(m.start)); counts[k] = (counts[k] || 0) + 1; });
+    const weeks = [];
+    const last = weekOf(moments[moments.length - 1].start);
+    for (let d = weekOf(moments[0].start); d <= last; d.setDate(d.getDate() + 7)) {
+      const k = weekKey(d);
+      weeks.push({ date: k, count: counts[k] || 0 });
+    }
+    container.innerHTML = '<h3 class="history-sub muted">Moments per week</h3><div class="history-chart"></div>';
+    renderBarChart($('.history-chart', container), weeks, 'moments', 'Week of ');
+    $$('.bar-bar', container).forEach((bar, i) => {
+      if (!weeks[i].count) return;
+      bar.classList.add('bar-link');
+      bar.addEventListener('click', () => {
+        historyState.q = '';
+        $('#history-q').value = '';
+        renderHistoryList(moments);
+        const el = document.getElementById(`week-${weeks[i].date}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+  }
+
+  function momentMatches(m, words) {
+    if (!words.length) return true;
+    const hay = [m.title, m.shared_by || '', ...m.facts.map(f => f.content)].join('\n').toLowerCase();
+    return words.every(w => hay.includes(w));
+  }
+
+  function renderHistoryList(all) {
+    const container = $('#history-list');
+    if (!container) return;
+    const words = historyState.q.toLowerCase().split(/\s+/).filter(Boolean);
+    let moments = all.filter(m => momentMatches(m, words));
+    if (historyState.order === 'newest') moments = moments.slice().reverse();
+    if (!all.length) {
+      container.innerHTML = '<p class="muted empty-pad">Nothing of what was shared here is still in the space.</p>';
+      return;
+    }
+    if (!moments.length) {
+      container.innerHTML = '<p class="muted empty-pad">No moment matches.</p>';
+      return;
+    }
+    // Moments come in order, so a week's moments are consecutive.
+    const groups = [];
+    moments.forEach(m => {
+      const k = weekKey(weekOf(m.start));
+      if (!groups.length || groups[groups.length - 1].key !== k) groups.push({ key: k, moments: [] });
+      groups[groups.length - 1].moments.push(m);
+    });
+    const byID = new Map(moments.map(m => [m.id, m]));
+    container.innerHTML = `
+      ${words.length ? `<div class="search-info">${moments.length} of ${all.length} moments match</div>` : ''}
+      ${groups.map(g => `
+        <div class="history-week" id="week-${g.key}">
+          <h3 class="history-sub muted">Week of ${fmtDay(g.key + 'T00:00:00')} <span>· ${g.moments.length} moment${g.moments.length === 1 ? '' : 's'}</span></h3>
+          ${g.moments.map(momentHTML).join('')}
+        </div>`).join('')}`;
+
+    // Full text is filled in when a moment is opened.
+    $$('details.moment-text', container).forEach(d => d.addEventListener('toggle', () => {
+      if (!d.open || d.dataset.filled) return;
+      d.dataset.filled = '1';
+      const m = byID.get(d.closest('.moment').dataset.id);
+      $('.moment-facts', d).innerHTML = m.facts.map(f => `
+        <div class="moment-fact">
+          <div class="fact-meta">
+            <span>${new Date(f.timestamp).toLocaleString()}</span>
+            <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
+            ${factLink(f.id, f.id.slice(0, 12))}
+          </div>
+          <div class="fact-content">${highlight(f.content || '', words)}</div>
+        </div>`).join('') +
+        (m.missing ? `<p class="muted">${m.missing} more fact${m.missing === 1 ? '' : 's'} not on this machine yet: they arrive with sync.</p>` : '');
+    }));
+
+    $$('.btn-unshare', container).forEach(btn => btn.addEventListener('click', () => confirmUnshare(btn, byID.get(btn.dataset.id))));
+  }
+
+  // highlight escapes text, marking the search words: matched on the raw
+  // text, so a word never lands inside an entity or an earlier <mark>.
+  function highlight(text, words) {
+    if (!words.length) return esc(text);
+    const re = new RegExp(words.map(escRegex).join('|'), 'gi');
+    let out = '', at = 0;
+    for (const m of text.matchAll(re)) {
+      if (!m[0]) continue;
+      out += esc(text.slice(at, m.index)) + `<mark>${esc(m[0])}</mark>`;
+      at = m.index + m[0].length;
+    }
+    return out + esc(text.slice(at));
+  }
+
+  function momentHTML(m) {
+    const n = m.fact_ids.length;
+    const when = m.start.slice(0, 10) === m.end.slice(0, 10) ? fmtDay(m.start) : `${fmtDay(m.start)} – ${fmtDay(m.end)}`;
+    const title = m.title || (m.missing === n ? 'Not on this machine yet' : m.head);
+    return `
+      <div class="fact-item moment" data-id="${esc(m.id)}">
+        <div>
+          <div class="fact-meta">
+            <span title="${m.dated_by_share ? 'Dated by when it was shared: its facts are not on this machine' : 'When its facts were written'}">${esc(when)}${m.dated_by_share ? ' (shared)' : ''}</span>
+            <span class="badge">${n} fact${n === 1 ? '' : 's'}</span>
+            <span>${m.own ? 'shared by you' : `shared by ${esc(m.shared_by || 'a teammate')}`}</span>
+            <span title="${esc(m.shared_at)}">shared ${timeAgo(m.shared_at)}</span>
+          </div>
+          <div class="fact-content"><strong>${highlight(title, historyState.q.toLowerCase().split(/\s+/).filter(Boolean))}</strong></div>
+          <details class="moment-text"><summary class="muted">full text</summary><div class="moment-facts"></div></details>
+        </div>
+        <div class="moment-actions">
+          ${m.own ? `<button class="btn-unshare" data-id="${esc(m.id)}" title="Pull this moment back out of the space">Unshare</button>` : ''}
+        </div>
+      </div>`;
+  }
+
+  function confirmUnshare(btn, m) {
+    const box = btn.parentElement;
+    const n = m.fact_ids.length;
+    box.innerHTML = `
+      <div class="confirm-delete">
+        <span>Unshare ${n} fact${n === 1 ? '' : 's'} from ${esc(historyState.space)}? Readers drop ${n === 1 ? 'it' : 'them'} on their next sync; the unshare stays on the space's record.</span>
+        <button class="btn-danger" data-confirm>Unshare</button>
+        <button data-cancel>Cancel</button>
+      </div>`;
+    $('[data-cancel]', box).addEventListener('click', () => {
+      box.innerHTML = `<button class="btn-unshare" data-id="${esc(m.id)}" title="Pull this moment back out of the space">Unshare</button>`;
+      $('.btn-unshare', box).addEventListener('click', e => confirmUnshare(e.currentTarget, m));
+    });
+    $('[data-confirm]', box).addEventListener('click', async e => {
+      e.currentTarget.disabled = true;
+      e.currentTarget.textContent = 'Unsharing…';
+      let res;
+      try {
+        res = await fetch('/api/history/unshare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ space: historyState.space, id: m.id }),
+        }).then(r => r.json());
+      } catch (err) {
+        res = { error: err.message };
+      }
+      if (res.error) {
+        box.innerHTML = `<span class="text-danger">${esc(res.error)}</span>`;
+        return;
+      }
+      historyPage();
+    });
+  }
+
   // pruneSummary renders a bulk delete's result: facts deleted, shared
   // spaces they were retracted from, and facts kept because a space the
   // user can only read still holds them.
