@@ -503,6 +503,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.HybridEnv, os.Getenv(qa.HybridEnv))
 		e.Hybrid, set = h, true
 	}
+	sl, err := qa.ParseSizeLimit(os.Getenv(qa.SizeLimitEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.SizeLimitEnv, err)
+	}
+	if sl != nil {
+		t.Logf("%s=%s", qa.SizeLimitEnv, os.Getenv(qa.SizeLimitEnv))
+		e.SizeLimit, set = sl, true
+	}
 	if !set {
 		return nil, arm
 	}

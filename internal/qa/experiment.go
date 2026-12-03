@@ -84,6 +84,11 @@ type Experiment struct {
 	// embedding index is configured (Hybrid). nil is production.
 	Hybrid *Hybrid `json:"hybrid,omitempty"`
 
+	// SizeLimit cuts every fact sent to a set size before the context
+	// budget fills, and may scale the fact-count budget (SizeLimit). nil
+	// is production.
+	SizeLimit *SizeLimit `json:"size_limit,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//

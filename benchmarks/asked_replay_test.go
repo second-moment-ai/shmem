@@ -117,6 +117,10 @@ package benchmarks
 //	                     budget (qa.Experiment.FactTokenCap); it applies to
 //	                     a broadened retry too. Records then carry
 //	                     fact_token_cap.
+//	ASKED_EXCERPT_DUMP   A file path: append each excerpted fact sent
+//	                     ({"record", "id", "excerpt"}, one JSON line each),
+//	                     for offline checks of what a cut kept. It holds
+//	                     fact text; use a scratch path.
 //	ASKED_CONTEXT_BUDGET A token count > 0 that lowers the reader's context
 //	                     budget (estimated tokens of facts sent) to it
 //	                     (qa.Experiment.ContextBudget); the per-fact share
@@ -399,6 +403,8 @@ type askedOut struct {
 	RecencyPrior   string `json:"recency_prior,omitempty"`
 	Hybrid         string `json:"hybrid,omitempty"`
 	RecencyPriorOn *bool  `json:"recency_prior_on,omitempty"`
+	// SizeLimit is SHMEM_EXP_SIZE_LIMIT's setting (qa.Experiment.SizeLimit).
+	SizeLimit string `json:"size_limit,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
@@ -1790,6 +1796,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.Hybrid = h
 			o.Hybrid = os.Getenv(qa.HybridEnv)
 		}
+		if sl, err := qa.ParseSizeLimit(os.Getenv(qa.SizeLimitEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.SizeLimitEnv, err)
+		} else if sl != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.SizeLimit = sl
+			o.SizeLimit = os.Getenv(qa.SizeLimitEnv)
+		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1900,6 +1915,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	for _, id := range tr.ContextExcerpted {
 		o.ReaderExcerpted = append(o.ReaderExcerpted, string(id))
+	}
+	if path := os.Getenv("ASKED_EXCERPT_DUMP"); path != "" && len(tr.ContextExcerpted) > 0 {
+		dumpExcerpts(t, path, rec.ID, tr.ContextExcerpted, excerpts)
 	}
 
 	// The served recall: the windowed one unless Ask fell back. Under
@@ -2072,6 +2090,24 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 		}
 		o.Evidence = append(o.Evidence, e)
+	}
+}
+
+// dumpExcerpts appends one JSON line per excerpted fact ({"record", "id",
+// "excerpt"}) to path, for offline checks of what a cut kept. It writes
+// fact text: point it at a scratch file, not at a run's outputs.
+func dumpExcerpts(t *testing.T, path, record string, ids []types.FactID, excerpts map[string]string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("excerpt dump: %v", err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	for _, id := range ids {
+		if err := enc.Encode(map[string]string{"record": record, "id": string(id), "excerpt": excerpts[string(id)]}); err != nil {
+			t.Fatalf("excerpt dump: %v", err)
+		}
 	}
 }
 
