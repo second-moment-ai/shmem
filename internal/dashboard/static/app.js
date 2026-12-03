@@ -43,6 +43,12 @@
   }
 
   window.addEventListener('hashchange', route);
+  // Clicking the tab you are on loads it again: the hash doesn't change,
+  // so nothing else would.
+  document.addEventListener('click', e => {
+    const link = e.target.closest && e.target.closest('.nav-link');
+    if (link && link.getAttribute('href') === (location.hash || '#/')) route();
+  });
 
   // --- Init ---
 
@@ -50,6 +56,15 @@
     // Fetch server config to get the default project
     const config = await fetch('/api/config').then(r => r.json());
     currentProject = config.default_project || '';
+    // Say whose memory this is and which server it syncs with, so two
+    // dashboards open side by side can be told apart.
+    const who = [config.account, config.server].filter(Boolean).join(' · ');
+    if (who) {
+      const el = $('#whoami');
+      el.textContent = who;
+      el.title = 'The account and server this dashboard reads';
+      el.hidden = false;
+    }
 
     const data = await api('/api/projects');
     const sel = $('#project-select');
@@ -1218,7 +1233,7 @@
 
     app.innerHTML = `
       <div class="section">
-        <h2>Status — share nominations <span class="badge">${items.length} pending</span></h2>
+        <h2>Status — share nominations <span class="badge">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button></h2>
         <p class="muted">Detected by your share rules${rules.length ? ` (${rules.length} rule${rules.length > 1 ? 's' : ''})` : ''} + the default prompt.
         Draft rules nominate; share rules publish loudly. Drafts are ready — share from the CLI or an agent.
         Auto-share: ${esc(autoSummary) || 'off'}${autoRules ? ` · ${autoRules} share rule(s)` : ''}.</p>
@@ -1241,6 +1256,7 @@
         <div id="shares-log"></div>
       </div>`;
 
+    $('#sharing-refresh').addEventListener('click', sharing);
     renderStagingItems($('#staging-items'), items, stagingData.default_target || '');
     renderAutoShared($('#auto-shared'), autoShared);
     renderMemoryList($('#memory-list'), memories);

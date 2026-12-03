@@ -119,7 +119,9 @@ func (it Item) Kind() string {
 // 0 when that isn't known; it is said when it differs from sources (a
 // narration: when more than one), so a count in a header matches the
 // facts listed under it: a redaction can ship a fact as several
-// narrated lines, and a drop rule can hold some back. Status, scan
+// narrated lines, which the header says so that a reader expecting the
+// span's own words knows some are rewritten, and a drop rule can hold
+// some back. Status, scan
 // output, share show, and the agents' update notices all use it, so a
 // nomination reads the same everywhere.
 func KindOf(sources int, narrated, redacted bool, ships int) string {
@@ -132,8 +134,13 @@ func KindOf(sources int, narrated, redacted bool, ships int) string {
 		return k
 	case redacted:
 		k := fmt.Sprintf("redacted span of %d fact(s)", sources)
-		if ships > 0 && ships != sources {
-			k += fmt.Sprintf(", ships as %d", ships)
+		switch {
+		case ships > sources:
+			// More facts than the span holds: some of it ships as
+			// narrated lines, several to a fact.
+			k += fmt.Sprintf(", ships as %d (narrated in part)", ships)
+		case ships > 0 && ships < sources:
+			k += fmt.Sprintf(", %d ship", ships)
 		}
 		return k
 	}

@@ -109,7 +109,8 @@ func TestKindOf(t *testing.T) {
 		{3, false, false, 0, "span of 3 fact(s)"}, // count unknown (an older server)
 		{6, false, false, 4, "span of 6 fact(s), 4 ship"},
 		{3, false, true, 3, "redacted span of 3 fact(s)"},
-		{3, false, true, 9, "redacted span of 3 fact(s), ships as 9"},
+		{3, false, true, 9, "redacted span of 3 fact(s), ships as 9 (narrated in part)"},
+		{3, false, true, 2, "redacted span of 3 fact(s), 2 ship"},
 		{3, true, false, 4, "narrated from 3 fact(s) as 4 facts"},
 		{3, true, false, 1, "narrated from 3 fact(s)"},
 	} {
@@ -137,7 +138,7 @@ func TestPreviewNamesARedactedSpan(t *testing.T) {
 		t.Errorf("preview = redacted %v, kind %q", p.Redacted, p.Kind())
 	}
 	p.Facts = append(p.Facts, p.Facts[0])
-	if p.Kind() != "redacted span of 2 fact(s), ships as 3" {
+	if p.Kind() != "redacted span of 2 fact(s), ships as 3 (narrated in part)" {
 		t.Errorf("kind = %q, want the facts listed counted", p.Kind())
 	}
 }

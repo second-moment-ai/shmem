@@ -25,6 +25,12 @@ func TestScrubLinks(t *testing.T) {
 		{"call line", `[Bash] git commit -m "fix" -m "Claude-Session: https://claude.ai/code/session_01AbC"`,
 			`[Bash] git commit -m "fix" -m "Claude-Session: [url]"`},
 		{"only the link", "https://claude.ai/code/session_01AbC", "[url]"},
+		{"routine", "It runs nightly from https://claude.ai/code/routines/trig_01AbC now.", "It runs nightly from [url] now."},
+		{"routine line", "Scheduled.\n\nhttps://claude.ai/code/routines/trig_01AbC", "Scheduled."},
+		// A placeholder a redaction left on a line of its own.
+		{"lone placeholder", "one\n\n[url]\n\ntwo", "one\n\ntwo"},
+		{"lone placeholder behind a bullet", "Links:\n- [url]\n- https://example.com/a", "Links:\n- https://example.com/a"},
+		{"placeholder in a sentence", "See [url] for the chart", "See [url] for the chart"},
 		// Left alone: other pages on the same site, other sites.
 		{"other pages", "Docs at https://claude.ai/login and https://example.com/code/session_1", "Docs at https://claude.ai/login and https://example.com/code/session_1"},
 		{"no links", "nothing to see\n\nhere", "nothing to see\n\nhere"},

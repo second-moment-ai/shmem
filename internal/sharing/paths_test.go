@@ -29,6 +29,11 @@ func TestScrubPaths(t *testing.T) {
 		{"as root in /root/.config", "as root in ~/.config"},
 		{"~/.claude/projects/-Users-alice/session.jsonl", "~/.claude/projects/-~/session.jsonl"},
 		{"(/Users/alice/x)", "(~/x)"},
+		// An agent's temp directory outside a session's scratch.
+		{"cloned into /tmp/claude-501/app-checkout and built", "cloned into <tmp>/app-checkout and built"},
+		{"cat /private/tmp/claude-501/out.log", "cat <tmp>/out.log"},
+		{"ls /tmp/claude-501", "ls <tmp>"},
+		{"kept: /tmp/claude-notes/x and /tmp/other", "kept: /tmp/claude-notes/x and /tmp/other"},
 	} {
 		if got := ScrubPaths(tc.in); got != tc.want {
 			t.Errorf("ScrubPaths(%q) = %q, want %q", tc.in, got, tc.want)

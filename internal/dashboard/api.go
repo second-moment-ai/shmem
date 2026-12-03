@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -168,9 +170,21 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{
+	cfg := map[string]any{
 		"default_project": s.defaultProject,
-	})
+	}
+	// Which account and server this dashboard reads, for the page to
+	// show: two dashboards open at once (a test instance beside the
+	// real one) otherwise differ only by port.
+	if r, ok := shareclient.Remote(); ok {
+		if u, err := url.Parse(r.URL); err == nil && u.Host != "" {
+			cfg["server"] = u.Host
+		}
+		if acct := sync.CachedAccount(r.Name); acct != "" {
+			cfg["account"] = acct
+		}
+	}
+	writeJSON(w, cfg)
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {

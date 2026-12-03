@@ -30,6 +30,9 @@ var pathRewrites = []struct {
 	// Session scratch and temp directories, with whatever they're under.
 	{regexp.MustCompile(pathStart + `(?:/private)?/tmp/claude-\d+/[^/\s"'` + "`" + `]+/[0-9a-fA-F-]{36}/`), "${1}<tmp>/"},
 	{regexp.MustCompile(pathStart + `(?:/private)?/var/folders/[^/\s]+/[^/\s]+/T/`), "${1}<tmp>/"},
+	// An agent's temp directory outside a session's scratch: files and
+	// checkouts it made under /tmp/claude-<uid>, which names the uid.
+	{regexp.MustCompile(pathStart + `(?:/private)?/tmp/claude-\d+` + pathEnd), "${1}<tmp>${2}"},
 	// Windows first (its C: would otherwise read as a path start), with any separator an agent prints: C:\Users\x, C:/Users/x,
 	// or JSON's escaped C:\\Users\\x.
 	{regexp.MustCompile(`(?i)` + pathStart + `[A-Z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s"']+`), "${1}~"},

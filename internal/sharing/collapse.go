@@ -74,6 +74,35 @@ var heredocRe = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 // python or sh) is code, and stays collapsed.
 var writesProseRe = regexp.MustCompile(`\bgit\s+commit\b|\bgh\s+(pr|issue|release)\s+\w+|\bgh\s+api\b.*\bbody\b|\b(cat|tee)\b.*?(>{1,2}|\btee\s+(-a\s+)?)\s*\S+\.(md|markdown|txt|rst|adoc)\b`)
 
+// openMessageRe matches a call line that ends inside a double-quoted
+// message: git commit -m "Subject, gh pr create --body "First line. The
+// text the line holds after the quote is in group 1.
+var openMessageRe = regexp.MustCompile(`\s(?:-[a-zA-Z]*[mb]|--message|--body|--notes)[= ]"((?:[^"\\]|\\.)*)$`)
+
+// closeQuoteRe finds the first double quote a backslash doesn't escape.
+var closeQuoteRe = regexp.MustCompile(`^((?:[^"\\]|\\.)*)"`)
+
+// quotedMessage is authored for a prose call whose message is a quoted
+// string running over several lines rather than a heredoc: the lines up
+// to the closing quote are the message (after its first line, which the
+// call line already shows), and what follows that line is the rest.
+// Without a closing quote the message can't be told from the output.
+func quotedMessage(call, after string) (text, rest string) {
+	if !openMessageRe.MatchString(call) {
+		return "", after
+	}
+	lines := strings.Split(after, "\n")
+	for i, l := range lines {
+		m := closeQuoteRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		body := append(append([]string{}, lines[:i]...), m[1])
+		return strings.TrimSpace(strings.Join(body, "\n")), strings.Join(lines[i+1:], "\n")
+	}
+	return "", after
+}
+
 // proseExt are the file kinds whose written text is prose a reader
 // wants; code and data stay collapsed.
 var proseExt = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".rst": true, ".adoc": true}
@@ -81,14 +110,18 @@ var proseExt = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".r
 // authored splits what follows a call line into the text the agent wrote
 // for the call and the rest (output, or the command after a heredoc).
 // It finds the body of a heredoc that sends prose (writesProseRe), up to
-// its terminator line, and a prose file written with Write (whose text follows the call line, or sits in
+// its terminator line, a quoted message that runs past the call line
+// (quotedMessage), and a prose file written with Write (whose text follows the call line, or sits in
 // a JSON object's "content" in older captures). Anything else has no
 // authored text: all of it is rest.
 func authored(call, after string) (text, rest string) {
 	if strings.HasPrefix(call, "[Bash]") {
-		m := heredocRe.FindStringSubmatch(call)
-		if m == nil || !writesProseRe.MatchString(call) {
+		if !writesProseRe.MatchString(call) {
 			return "", after
+		}
+		m := heredocRe.FindStringSubmatch(call)
+		if m == nil {
+			return quotedMessage(call, after)
 		}
 		lines := strings.Split(after, "\n")
 		for i, l := range lines {
