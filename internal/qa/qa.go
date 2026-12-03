@@ -502,7 +502,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Retrieval budget: an operator override, an explicitly-supplied
 	// caller value, or the question's answer shape. Local and
 	// deterministic.
-	resolvedMaxFacts := p.routeMaxFacts(exp.budgetType(target.RetrievalType), maxFacts, explicitMaxFacts)
+	resolvedMaxFacts := exp.sizeLimit().scaleBudget(p.routeMaxFacts(exp.budgetType(target.RetrievalType), maxFacts, explicitMaxFacts))
 	if os.Getenv(envVerbose) != "" {
 		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d\n", questionType, resolvedMaxFacts)
 	}
@@ -799,7 +799,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		recallResult.Facts = exp.frontFirst(recallResult.Facts)
 		originalCount := len(recallResult.Facts)
 		beforeFit := recallResult.Facts
-		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget, exp.perFactTokens(contextTokenBudget))
+		recallResult.Facts, factsExcerpted = fitContextBudget(question, exp.sizeLimit().cutFacts(question, recallResult.Facts), contextTokenBudget, exp.perFactTokens(contextTokenBudget))
 		factsDropped = originalCount - len(recallResult.Facts)
 		if trace != nil {
 			trace.ContextBudget = contextTokenBudget

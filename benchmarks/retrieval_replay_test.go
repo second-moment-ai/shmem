@@ -495,6 +495,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.RecencyPriorEnv, os.Getenv(qa.RecencyPriorEnv))
 		e.RecencyPrior, set = rp, true
 	}
+	sl, err := qa.ParseSizeLimit(os.Getenv(qa.SizeLimitEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.SizeLimitEnv, err)
+	}
+	if sl != nil {
+		t.Logf("%s=%s", qa.SizeLimitEnv, os.Getenv(qa.SizeLimitEnv))
+		e.SizeLimit, set = sl, true
+	}
 	if !set {
 		return nil, arm
 	}
