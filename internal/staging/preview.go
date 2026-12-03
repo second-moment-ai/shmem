@@ -20,7 +20,7 @@ type Preview struct {
 	Target      string       `json:"target"` // pre-aimed target, "" = default at share time
 	Status      string       `json:"status"` // staged / shared / discarded / auto_shared
 	Distilled   bool         `json:"distilled"`
-	Redacted    bool         `json:"redacted"` // ships its span with redacted stand-ins
+	Redacted    bool         `json:"redacted"`               // ships its span with redacted stand-ins
 	NarratedWhy string       `json:"narrated_why,omitempty"` // why a narrated nomination is narrated
 	SourceCount int          `json:"source_count"`
 	Facts       []types.Fact `json:"facts"`             // what would ship, post-redaction

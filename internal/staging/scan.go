@@ -45,7 +45,9 @@ import (
 // every auto-share returns in the result for the caller to announce,
 // lands in the log, and shows in status. A failed auto-share (e.g. a
 // drop share-filter) fails closed: the nomination stays pending with a
-// note.
+// note. A history replay is the exception: its share-mode matches are
+// staged for review unless it was started with auto-share (see
+// ReplayState).
 // scanWindow bounds the raw facts a single pass pulls since the cursor,
 // before GatherFacts filters derived kinds and foreign replicas out. It
 // is also the window ShouldScan's gate probes, so the gate asks exactly
@@ -333,6 +335,11 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			// never auto-share it under one project's rule — fall back to
 			// a draft the user reviews and aims explicitly.
 			mode, target = ModeDraft, ""
+		}
+		if replay != nil && !replay.AutoShare && mode == ModeShare {
+			// A replay nominates only, unless asked to share (see
+			// ReplayState): the rule's target still aims the draft.
+			mode = ModeDraft
 		}
 		// A target the remote definitively doesn't know would make the
 		// nomination dead on arrival (and a share-mode rule would

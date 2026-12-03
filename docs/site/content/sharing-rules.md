@@ -91,12 +91,32 @@ is labeled again and the target still gets only its own parts.
 
 In every form, paths leave your machine's details behind: a home
 directory ships as `~`, and an agent's scratch or temp directory as
-`<tmp>`. A fact you share by id ships as written.
+`<tmp>`. So do links to your own agent sessions and artifacts
+(`claude.ai/code/session_…`, `claude.ai/artifact/…`): a
+`Claude-Session:` trailer on a commit message, or a line that is only
+such a link, is left out, and a link inside a sentence ships as `[url]`.
+Your own copy of the fact keeps them. A fact you share by id ships as
+written.
+
+A nomination is titled for what ships. The scan writes a headline from
+the span as it read it; when the shipped text says less (a redaction cut
+parts, or a raw span's tool output is left out), the headline is written
+again from the shipped text, so it never states a finding the note
+doesn't hold. A span that ships as the scan read it keeps the scan's
+headline, at no extra model call.
+
+The scan drops a nomination whose rule name is not one of your rules
+(a model sometimes answers with something else, such as another
+nomination's headline) and says so in a warning, rather than stage it
+under a rule that doesn't exist.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
-scan output, a line in status, an entry in the log.
+scan output, a line in status, an entry in the log. A history replay
+(`shmem share scan --since …`) is the exception: it only nominates, so
+what a `mode: share` rule matches in older memory is staged for your
+review unless you start the replay with `--auto-share`.
 
 Before a `mode: share` rule ships anything, a second model call checks
 what would ship against the target's `never` rules. If it finds a
@@ -202,7 +222,7 @@ projects:                        # per-project configuration
 |---|---|
 | `title` | Unique name. Nominations and log entries cite it. |
 | `criteria` | Natural language: what the rule matches. The evaluator reads this verbatim. |
-| `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
+| `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably (a history replay stages its matches for review instead, unless started with `--auto-share`). Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
 | `target` | Where the rule's matches go. On a `share` rule: where it shares. On a `draft` rule: pre-aims the nomination — approving it shares there without `--to`. |
 | `tool-output` | What a nomination keeps of each tool call. `collapse` (default): the call line alone (`[Bash] go test ./...`), with `[output omitted]` where its output was. `keep`: the output too, for a rule whose shares are about what a tool printed, such as bug reports quoting a command's exact output. Facts you share by id always ship as written. |
 
@@ -299,7 +319,8 @@ missing a nomination.
 ```console
 $ shmem share rules          # print the active file (--edit to open it)
 $ shmem share scan            # run the pipeline over what arrived since the last scan
-$ shmem share scan --since all  # replay older memory under the current rules
+$ shmem share scan --since all  # replay older memory under the current rules: nominates only
+$ shmem share scan --since all --auto-share   # ...and let mode: share rules share what it finds
 $ shmem share forget --all    # after changing rules: clear what awaits review, then replay
 $ shmem share                # nominations waiting; footer shows
                              # "Rules: N draft · N share · N never."

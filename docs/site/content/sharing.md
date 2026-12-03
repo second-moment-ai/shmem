@@ -168,7 +168,8 @@ moments are grouped by week, newest or oldest first, with a search box
 and each moment's full text on expand. Your own moments have an
 **Unshare** button, which asks before it retracts and goes through the
 same `unshare_facts` every other surface uses. This is the place to read
-what a history replay (`shmem share scan --since all`) placed, and pull
+what a history replay run with `--auto-share`
+(`shmem share scan --since all --auto-share`) placed, and pull
 back what shouldn't be there. Like the other sharing views, it needs a
 shmem server.
 
@@ -327,7 +328,16 @@ the server cuts that history into stretches and works through several
 at once in the background, one working session per evaluation, under your current rules, leaving the scans
 of new memory to carry on as usual. Anything already shared, nominated
 or discarded is skipped as it would be for new facts. `shmem share`
-shows how far the replay has got.
+shows how far the replay has got, and which mode it runs in.
+
+A replay only nominates. What a `mode: share` rule matches in older
+memory is staged for your review, aimed at the rule's target, as a
+draft rule's would be: a replay reads weeks of work in minutes, and
+shares placed at that rate reach a space's readers before you have
+looked at one. To have those rules share what the replay finds, as they
+do for new memory, ask for it by name: `shmem share scan --since all
+--auto-share` (for an agent, `scan_shares` with `auto_share`). A replay
+started that way says so when it starts and in `shmem share`.
 
 ### Clearing nominations
 

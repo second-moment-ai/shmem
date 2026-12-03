@@ -93,17 +93,23 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).\n\n" +
 				"Args:\n    since: replay older memory instead — an RFC3339 time (or a YYYY-MM-DD date, read as UTC) to start from, or \"all\" for all of it. " +
 				"Use when the user turns sharing on or changes their rules and asks for their history to be shared under them. " +
-				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress.",
+				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress. " +
+				"A replay only NOMINATES: what a share-mode rule matches is staged for the user to review, not shared, because a history is read far faster than anyone can check what it places.\n" +
+				"    auto_share: with since, let share-mode rules share what the replay finds without review, as they do for new facts. Set it ONLY when the user asks for exactly that; say first that it can place many shares in minutes.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Since string `json:"since,omitempty"`
+			Since     string `json:"since,omitempty"`
+			AutoShare bool   `json:"auto_share,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			ws, err := sharingWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
 			if input.Since != "" {
-				return startReplay(request, ws, input.Since)
+				return startReplay(request, ws, input.Since, input.AutoShare)
+			}
+			if input.AutoShare {
+				return nil, nil, fmt.Errorf("auto_share applies to a replay: pass it with since. A scan of new facts already shares what share-mode rules match")
 			}
 			if last := staging.LastEval(ws.Root()); time.Since(last) < manualScanInterval {
 				return text(fmt.Sprintf("A share scan ran at %s; scans run at most once a minute. Its results are in share_status.", last.Local().Format("15:04:05")))
@@ -897,8 +903,9 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 // reaches the remote, which scans it there.
 // startReplay is scan_shares with since: it records the replay and
 // starts its workers (see replayRunner), since a history takes far
-// longer than one tool call.
-func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string) (*mcp.CallToolResult, any, error) {
+// longer than one tool call. The replay only nominates unless autoShare
+// is set (see staging.ReplayState).
+func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string, autoShare bool) (*mcp.CallToolResult, any, error) {
 	if sweepsOff() {
 		return nil, nil, fmt.Errorf("this server runs no background share scans (SHMEM_SCAN=off), so it can't replay history")
 	}
@@ -915,7 +922,7 @@ func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string
 		}
 		from = t
 	}
-	r, err := staging.StartReplay(ws.Root(), ws.DBPath(), from, replayWorkers()*replaySegmentsPerWorker)
+	r, err := staging.StartReplay(ws.Root(), ws.DBPath(), from, replayWorkers()*replaySegmentsPerWorker, autoShare)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -924,9 +931,14 @@ func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string
 	if !from.IsZero() {
 		start = from.UTC().Format(time.RFC3339)
 	}
+	mode := "It only nominates: what a share-mode rule matches is staged for review, not shared (pass auto_share to share it without review). " +
+		"Nominations land as each window finishes"
+	if r.AutoShare {
+		mode = "It auto-shares: what a share-mode rule matches is shared without review. Nominations and auto-shares land as each window finishes"
+	}
 	msg := fmt.Sprintf("Replaying memory from %s up to %s under the current share rules, in the background, a window at a time. "+
-		"Nominations and auto-shares land as each window finishes; share_status shows how far it has got.",
-		start, r.Until.UTC().Format(time.RFC3339))
+		"%s; share_status shows how far it has got.",
+		start, r.Until.UTC().Format(time.RFC3339), mode)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}, StructuredContent: r}, nil, nil
 }
 

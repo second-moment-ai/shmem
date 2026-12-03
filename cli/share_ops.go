@@ -149,7 +149,7 @@ type showView struct {
 	Status      string              `json:"status"`
 	Staged      bool                `json:"staged"`
 	Distilled   bool                `json:"distilled"`
-	Redacted    bool                `json:"redacted"` // a nomination that ships its span redacted
+	Redacted    bool                `json:"redacted"`     // a nomination that ships its span redacted
 	NarratedWhy string              `json:"narrated_why"` // why a narrated nomination is narrated
 	SourceCount int                 `json:"source_count"`
 	Dropped     []string            `json:"dropped"`
