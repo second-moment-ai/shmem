@@ -269,11 +269,15 @@ func TestShareLink(t *testing.T) {
 	}
 	// A redacted copy's link is labelled with the copy, never the
 	// original's text, and one with no known label gets a neutral one.
-	if got, want := run(orig, "--to", "eng", "--slack"), "<https://shmem.example.com/f/c1|Token [omitted] rotated &lt;3&gt; / done>\n"; got != want {
-		t.Errorf("slack link = %q, want %q", got, want)
+	// --to prints the bare URL, which pastes as a link anywhere.
+	if got, want := run(orig, "--to", "eng"), "https://shmem.example.com/f/c1\n"; got != want {
+		t.Errorf("one target's link = %q, want %q", got, want)
 	}
-	if got, want := run(orig, "--to", "ops", "--slack"), "<https://shmem.example.com/f/c2|shmem fact>\n"; got != want {
-		t.Errorf("unlabelled slack link = %q, want %q", got, want)
+	if got, want := run(orig, "--to", "eng", "--mrkdwn"), "<https://shmem.example.com/f/c1|Token [omitted] rotated &lt;3&gt; / done>\n"; got != want {
+		t.Errorf("mrkdwn link = %q, want %q", got, want)
+	}
+	if got, want := run(orig, "--to", "ops", "--mrkdwn"), "<https://shmem.example.com/f/c2|shmem fact>\n"; got != want {
+		t.Errorf("unlabelled mrkdwn link = %q, want %q", got, want)
 	}
 }
 

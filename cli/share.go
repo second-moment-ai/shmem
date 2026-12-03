@@ -54,7 +54,7 @@ Examples:
   shmem share <fact-id> --edit               # revise in $EDITOR; the revision ships
   shmem share --amend <fact-id>              # retract-and-replace: unshare, edit, re-share
   shmem share show <fact-id>                 # where is this fact visible right now?
-  shmem share link <fact-id> --slack         # links to paste in Slack, one per target
+  shmem share link <fact-id> --to <target>   # the link to paste in Slack, for one target
   shmem share enable                         # turn sharing on for your account`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -758,7 +758,7 @@ func unshareProjectEverywhere(cmd *cobra.Command, project, group string) error {
 // redacted or narrated the fact placed a new fact, which is the one each
 // link names; a link to the original would open only for its owner.
 func newShareLinkCmd() *cobra.Command {
-	var slack bool
+	var mrkdwn bool
 	var target string
 	cmd := &cobra.Command{
 		Use:   "link <fact-id>",
@@ -772,10 +772,16 @@ Anyone who can see the fact opens the link in a browser on your shmem
 server; an agent passes it to the share_show tool, or runs
 'shmem share show <link>'.
 
+With --to, only that target's link is printed, bare, ready to paste:
+Slack, and most chat apps, turn a pasted URL into a link. --mrkdwn
+prints Slack's <link|title> form instead, which only messages sent
+through Slack's API (a bot, an agent's Slack tool) render; pasted into
+the Slack app it shows as written.
+
 Examples:
-  shmem share link 25c87a9d-…                 # every target, with how it shipped
-  shmem share link 25c87a9d-… --slack         # ready to paste: <link|title>
-  shmem share link 25c87a9d-… --to eng        # just the link for eng`,
+  shmem share link 25c87a9d-…                    # every target, with how it shipped
+  shmem share link 25c87a9d-… --to eng | pbcopy  # eng's link, to paste
+  shmem share link 25c87a9d-… --to eng --mrkdwn  # for a message sent through Slack's API`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			v, err := shareShow(cmd.Context(), args[0])
@@ -801,7 +807,7 @@ Examples:
 			}
 			out := cmd.OutOrStdout()
 			for _, l := range links {
-				if slack {
+				if mrkdwn {
 					// The label is what shipped there: a redacted or
 					// narrated copy's own first line, never the original's.
 					label := l.Snippet
@@ -811,17 +817,22 @@ Examples:
 					fmt.Fprintf(out, "<%s|%s>\n", l.URL, slackLabel(label))
 					continue
 				}
+				if target != "" {
+					fmt.Fprintln(out, l.URL) // bare, to paste or pipe
+					continue
+				}
 				fmt.Fprintf(out, "%-20s %-10s %s\n", l.Target, l.Form, l.URL)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&slack, "slack", false, "Print each link in Slack's <link|title> form")
+	cmd.Flags().BoolVar(&mrkdwn, "mrkdwn", false, "Print each link as <link|title>, for messages sent through Slack's API (not for pasting into the Slack app)")
 	cmd.Flags().StringVar(&target, "to", "", "Only the link for this target")
 	return cmd
 }
 
-// slackLabel makes a fact's snippet safe as the label of a Slack link,
+// slackLabel makes a fact's snippet safe as the label of a Slack mrkdwn
+// link,
 // where <, > and | end the link and & starts an entity.
 func slackLabel(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "|", "/", "\n", " ").Replace(s)
