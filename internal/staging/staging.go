@@ -104,17 +104,24 @@ type Sibling struct {
 // or an older nomination's one distilled fact.
 func (it Item) Narrated() bool { return it.DistilledID != "" || it.Form == FormNarrate }
 
+// Redacted reports whether the item ships its span redacted: minted
+// stand-ins among its facts, and not a narration.
+func (it Item) Redacted() bool { return !it.Narrated() && len(it.ShipIDs) > 0 }
+
 // Kind says what the item ships, worded as every list of nominations
 // words it (see KindOf).
 func (it Item) Kind() string {
-	narrated := it.Narrated()
-	return KindOf(len(it.SourceIDs), narrated, !narrated && len(it.ShipIDs) > 0, len(it.Shipping()))
+	return KindOf(len(it.SourceIDs), it.Narrated(), it.Redacted(), len(it.Shipping()))
 }
 
 // KindOf words what a nomination of sources facts ships: the span as
-// is, redacted, or narrated (as ships facts, when known and more than
-// one). Status, scan output, share show, and the agents' update notices
-// all use it, so a nomination reads the same everywhere.
+// is, redacted, or narrated. ships is how many facts sharing it places,
+// 0 when that isn't known; it is said when it differs from sources (a
+// narration: when more than one), so a count in a header matches the
+// facts listed under it: a redaction can ship a fact as several
+// narrated lines, and a drop rule can hold some back. Status, scan
+// output, share show, and the agents' update notices all use it, so a
+// nomination reads the same everywhere.
 func KindOf(sources int, narrated, redacted bool, ships int) string {
 	switch {
 	case narrated:
@@ -124,9 +131,17 @@ func KindOf(sources int, narrated, redacted bool, ships int) string {
 		}
 		return k
 	case redacted:
-		return fmt.Sprintf("redacted span of %d fact(s)", sources)
+		k := fmt.Sprintf("redacted span of %d fact(s)", sources)
+		if ships > 0 && ships != sources {
+			k += fmt.Sprintf(", ships as %d", ships)
+		}
+		return k
 	}
-	return fmt.Sprintf("span of %d fact(s)", sources)
+	k := fmt.Sprintf("span of %d fact(s)", sources)
+	if ships > 0 && ships != sources {
+		k += fmt.Sprintf(", %d ship", ships)
+	}
+	return k
 }
 
 // shipForm is how the item ships: FormNarrate for a narration (an older

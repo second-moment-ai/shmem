@@ -302,6 +302,37 @@ func TestShareForget(t *testing.T) {
 	for _, bad := range [][]string{{}, {"--all", "n-1"}, {"--discarded", "n-1"}} {
 		if calls, _, err := runShareForget(t, true, bad...); err == nil || len(calls) != 0 {
 			t.Errorf("share forget %v: calls = %v, err = %v; want a usage error", bad, calls, err)
+
+// The header names the form that ships and counts the facts the body
+// lists, so a redaction that ships a fact as several lines, or a drop
+// rule that holds some back, doesn't leave the two disagreeing.
+func TestNominationPreviewHeaderMatchesWhatShips(t *testing.T) {
+	type fact = struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}
+	for _, tc := range []struct {
+		name            string
+		redacted        bool
+		sources, ships  int
+		dropped         []string
+		want, mustNotBe string
+	}{
+		{"redacted, more ship", true, 3, 9, nil, "· redacted span of 3 fact(s), ships as 9 ·", ""},
+		{"redacted, same count", true, 3, 3, nil, "· redacted span of 3 fact(s) ·", "ships as"},
+		{"span, some dropped", false, 6, 4, []string{"a", "b"}, "· span of 6 fact(s), 4 ship ·", ""},
+		{"span, all ship", false, 6, 6, nil, "· span of 6 fact(s) ·", "ship ·"},
+	} {
+		v := showView{ID: "n-1", Title: "t", Rule: "r", Staged: true, Redacted: tc.redacted, SourceCount: tc.sources, Dropped: tc.dropped, Content: "body"}
+		v.Facts = make([]fact, tc.ships)
+		var b strings.Builder
+		renderNominationPreview(&b, v)
+		got := b.String()
+		if !strings.Contains(got, tc.want) || (tc.mustNotBe != "" && strings.Contains(got, tc.mustNotBe)) {
+			t.Errorf("%s: header = %q, want %q", tc.name, got, tc.want)
+		}
+		if len(tc.dropped) > 0 && !strings.Contains(got, "⚠ 2 fact(s) blocked by a drop rule") {
+			t.Errorf("%s: the dropped-by-rule warning is gone: %q", tc.name, got)
 		}
 	}
 }

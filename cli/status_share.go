@@ -112,6 +112,9 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 				// As scan and share show count it.
 				count = narratedKind(len(it.SourceIDs), len(it.Shipping()))
 			}
+			if n := len(it.Shipping()); it.Redacted() && n != len(it.SourceIDs) {
+				count += fmt.Sprintf(", ships as %d", n)
+			}
 			detail := fmt.Sprintf("(%s · %s", it.ID, count)
 			if it.Rule != "" {
 				detail += " · rule: " + truncateMiddle(it.Rule, 24)
@@ -335,10 +338,7 @@ func printScanResult(res staging.ScanResult) {
 	}
 	fmt.Printf("Scanned %d facts:\n", res.Evaluated)
 	for _, n := range res.Nominations {
-		kind := fmt.Sprintf("span of %d fact(s)", n.Facts)
-		if n.Distilled {
-			kind = narratedKind(n.Facts, n.Ships)
-		}
+		kind := staging.KindOf(n.Facts, n.Distilled, n.Redacted, n.Ships)
 		detail := fmt.Sprintf("%s · %s · rule: %s", n.ID, kind, n.Rule)
 		if n.Target != "" {
 			detail += " · → " + n.Target

@@ -93,7 +93,8 @@ type NomInfo struct {
 	Facts     int    `json:"facts"`
 	Ships     int    `json:"ships,omitempty"` // facts sharing it places
 	Distilled bool   `json:"distilled"`
-	Target    string `json:"target,omitempty"` // pre-aimed by the rule
+	Redacted  bool   `json:"redacted,omitempty"` // ships its span redacted
+	Target    string `json:"target,omitempty"`   // pre-aimed by the rule
 	// Narrated says why a narrated nomination is narrated rather than
 	// shared as its span or a redaction of it ("" when it isn't).
 	Narrated string `json:"narrated,omitempty"`
@@ -379,7 +380,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && merged.reminted {
 					var held string
 					pending[i], held, _ = recheck(ib, pub, l, dbPath, cfg, pending[i], nom, checkTarget)
-					merged.Distilled, merged.Ships = pending[i].Narrated(), len(pending[i].Shipping())
+					merged.Distilled, merged.Redacted, merged.Ships = pending[i].Narrated(), pending[i].Redacted(), len(pending[i].Shipping())
 					if held != "" {
 						ib.SetNote(pending[i].ID, draftHeld(held))
 						res.Blocked = append(res.Blocked, pending[i].ID)
@@ -528,7 +529,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 				ib.SetNote(it.ID, held)
 				res.Blocked = append(res.Blocked, it.ID)
 				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-					Facts: len(it.SourceIDs), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
+					Facts: len(it.SourceIDs), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
 				continue
 			}
 			var status string
@@ -545,7 +546,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			continue // auto-shared items report under shared:, not nominated:
 		}
 		res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
+			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
 	}
 
 	advance()
@@ -754,7 +755,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			// new to persist. (A raw item that a redact or narrate
 			// nomination falls inside is minted below, so it doesn't
 			// ship raw.)
-			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target}, nil
+			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: it.Target}, nil
 		}
 
 		// Mint over the widened span BEFORE persisting anything: a
@@ -845,7 +846,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			_, _ = pub.Delete(gone)
 		}
 		*it = next // keep the caller's snapshot current
-		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target, reminted: true}, nil
+		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: it.Target, reminted: true}, nil
 	}
 	return nil, nil
 }

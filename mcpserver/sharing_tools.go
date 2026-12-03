@@ -482,7 +482,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
 				"Pass a fact id to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
 				"For your own fact, `derived` says what it was made from (kind distilled or redacted, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
-				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the distilled body, or every fact in the verbatim span — before you decide. This is how you show the user a nomination's content without touching the database. " +
+				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the narrated lines, or every fact of the span as it ships (redacted or as written) — before you decide; `form` words it (\"redacted span of 3 fact(s), ships as 9\") and `ships` counts the facts listed, which can differ from `source_count`. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
 				"Args:\n    fact_id: the fact or nomination id to inspect\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
@@ -514,7 +514,12 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				if p.NarratedWhy != "" {
 					out["narrated_why"] = p.NarratedWhy // why it ships narrated, not raw or redacted
 				}
+				out["redacted"] = p.Redacted
 				out["source_count"] = p.SourceCount
+				// What ships, in the words every list uses, counting the
+				// facts below rather than the span they came from.
+				out["ships"] = len(p.Facts)
+				out["form"] = p.Kind()
 				if len(p.Dropped) > 0 {
 					out["dropped"] = p.Dropped // fact ids a drop rule would block from shipping
 				}

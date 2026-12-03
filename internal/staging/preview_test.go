@@ -97,3 +97,47 @@ func TestPreviewNomination(t *testing.T) {
 		t.Error("missing nomination must error")
 	}
 }
+
+func TestKindOf(t *testing.T) {
+	for _, tc := range []struct {
+		sources            int
+		narrated, redacted bool
+		ships              int
+		want               string
+	}{
+		{3, false, false, 3, "span of 3 fact(s)"},
+		{3, false, false, 0, "span of 3 fact(s)"}, // count unknown (an older server)
+		{6, false, false, 4, "span of 6 fact(s), 4 ship"},
+		{3, false, true, 3, "redacted span of 3 fact(s)"},
+		{3, false, true, 9, "redacted span of 3 fact(s), ships as 9"},
+		{3, true, false, 4, "narrated from 3 fact(s) as 4 facts"},
+		{3, true, false, 1, "narrated from 3 fact(s)"},
+	} {
+		if got := KindOf(tc.sources, tc.narrated, tc.redacted, tc.ships); got != tc.want {
+			t.Errorf("KindOf(%d, %v, %v, %d) = %q, want %q", tc.sources, tc.narrated, tc.redacted, tc.ships, got, tc.want)
+		}
+	}
+}
+
+// A redacted nomination's preview says so, and its kind counts the
+// facts it lists.
+func TestPreviewNamesARedactedSpan(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+	res, err := Scan(root, dbPath, newFormLLM(redactNom, hideAcme), time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil || len(res.Nominations) != 1 || !res.Nominations[0].Redacted {
+		t.Fatalf("want one redacted nomination: %+v %v", res, err)
+	}
+	p, err := PreviewNomination(root, dbPath, res.Nominations[0].ID, "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Redacted || p.Distilled || p.Kind() != "redacted span of 2 fact(s)" {
+		t.Errorf("preview = redacted %v, kind %q", p.Redacted, p.Kind())
+	}
+	p.Facts = append(p.Facts, p.Facts[0])
+	if p.Kind() != "redacted span of 2 fact(s), ships as 3" {
+		t.Errorf("kind = %q, want the facts listed counted", p.Kind())
+	}
+}

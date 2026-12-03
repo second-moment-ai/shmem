@@ -20,6 +20,7 @@ type Preview struct {
 	Target      string       `json:"target"` // pre-aimed target, "" = default at share time
 	Status      string       `json:"status"` // staged / shared / discarded / auto_shared
 	Distilled   bool         `json:"distilled"`
+	Redacted    bool         `json:"redacted"` // ships its span with redacted stand-ins
 	NarratedWhy string       `json:"narrated_why,omitempty"` // why a narrated nomination is narrated
 	SourceCount int          `json:"source_count"`
 	Facts       []types.Fact `json:"facts"`             // what would ship, post-redaction
@@ -81,9 +82,18 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 		Target:      it.Target,
 		Status:      it.Status,
 		Distilled:   it.Narrated(),
+		Redacted:    it.Redacted(),
 		NarratedWhy: narratedWhy(it, it.NarratedWhy),
 		SourceCount: len(it.SourceIDs),
 		Facts:       facts,
 		Dropped:     dropped,
 	}, nil
+}
+
+// Kind words what the nomination ships (see KindOf), counting the
+// facts the preview lists: what ships after the share filters, which
+// can be fewer than the span (a drop rule) or more (a fact shipped as
+// several narrated lines).
+func (p Preview) Kind() string {
+	return KindOf(p.SourceCount, p.Distilled, p.Redacted, len(p.Facts))
 }
