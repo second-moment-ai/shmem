@@ -376,6 +376,8 @@ type askedOut struct {
 	Ablate          string  `json:"ablate,omitempty"`
 	CandidateLimit  int     `json:"candidate_limit,omitempty"`
 	WeightedPool    bool    `json:"weighted_pool,omitempty"`
+	LocationPrior   float64 `json:"location_prior,omitempty"`
+	AskerLocated    *bool   `json:"asker_located,omitempty"`
 	ToolFactor      float64 `json:"tool_factor,omitempty"`
 	FactTokenCap    int     `json:"fact_token_cap,omitempty"`
 	ContextBudget   int     `json:"context_budget,omitempty"`
@@ -465,6 +467,13 @@ func askedJSONMap[V any](env string) (map[string]V, error) {
 }
 
 var askedGoldTypes = sync.OnceValues(func() (map[string]string, error) { return askedJSONMap[string]("ASKED_GOLD_TYPES") })
+
+// askedAskerLocation reads ASKED_ASKER_LOCATION once: per record id, the
+// asking turn's working folder and git branch (nil when unset).
+var askedAskerLocation = sync.OnceValues(func() (map[string]db.LocationPrior, error) {
+	return askedJSONMap[db.LocationPrior]("ASKED_ASKER_LOCATION")
+})
+
 var askedOracleOnly = sync.OnceValues(func() (map[string][]string, error) { return askedJSONMap[[]string]("ASKED_ORACLE_ONLY") })
 
 // askedOracleFront reads ASKED_ORACLE_FRONT once (nil when unset).
@@ -1570,6 +1579,27 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 		o.ContextBudget = n
 	}
+	// SHMEM_EXP_LOCATION_PRIOR (a strength > 0) turns on the location
+	// prior; the asker's folder and branch come from ASKED_ASKER_LOCATION,
+	// as production would take them from the caller.
+	var location *db.LocationPrior
+	if v := os.Getenv("SHMEM_EXP_LOCATION_PRIOR"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 {
+			t.Fatalf("SHMEM_EXP_LOCATION_PRIOR=%q: want a strength > 0", v)
+		}
+		locs, err := askedAskerLocation()
+		if err != nil || locs == nil {
+			t.Fatalf("SHMEM_EXP_LOCATION_PRIOR needs ASKED_ASKER_LOCATION: %v", err)
+		}
+		o.LocationPrior = f
+		l, ok := locs[rec.ID]
+		ok = ok && l.Cwd != ""
+		o.AskerLocated = &ok
+		if ok {
+			location = &db.LocationPrior{Cwd: l.Cwd, Branch: l.Branch, Strength: f}
+		}
+	}
 	frontMap, err := askedOracleFront()
 	if err != nil {
 		t.Fatalf("ASKED_ORACLE_FRONT: %v", err)
@@ -1705,6 +1735,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 				exp = &qa.Experiment{}
 			}
 			exp.WeightedPool = true
+		}
+		if location != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.Location = location
 		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {

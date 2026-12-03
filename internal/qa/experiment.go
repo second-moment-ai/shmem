@@ -284,6 +284,11 @@ type Experiment struct {
 	// DetectRecentWork reads them; the router records the decision in
 	// QuestionTarget.RecentWork.
 	RecencyDetect bool `json:"recency_detect,omitempty"`
+
+	// Location favours facts captured in the asker's repository and branch
+	// (db.RecallExperiment.Location); every Recall Ask makes carries it.
+	// nil is production.
+	Location *db.LocationPrior `json:"location,omitempty"`
 }
 
 // Recency values.
@@ -609,7 +614,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
 		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.UserBoostProvenance == "" && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
-		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool) {
+		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool && e.Location == nil) {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -629,6 +634,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		NoTemporalExpansion:  e.NoTemporalExpansion,
 		NoFloorPad:           e.NoFloorPad,
 		WeightedPool:         e.WeightedPool,
+		Location:             e.Location,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {
