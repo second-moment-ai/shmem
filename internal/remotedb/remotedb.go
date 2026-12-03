@@ -51,10 +51,29 @@ type Config struct {
 // token from a network failure.
 var ErrUnauthorized = errors.New("server refused this client's credentials (401 Unauthorized)")
 
+// ErrRequestTooLarge marks a call the remote refused with 413 Request
+// Entity Too Large: the request body was over the server's limit.
+// Nothing in it was stored, and the session it was sent on is closed.
+// Callers test for it with errors.Is and send less per request.
+var ErrRequestTooLarge = errors.New("request larger than the server accepts (413 Request Entity Too Large)")
+
+// MaxBatchBytes is the most encoded fact data (see BatchFactSize) a
+// caller should put in one BatchInsert. The server reads request bodies
+// through the MCP SDK's streamable-HTTP handler, which mcpserver's
+// NewHTTPHandler leaves at mcp.DefaultMaxRequestBodyBytes (4 MiB) and
+// which answers a larger body with 413. The budget stays a quarter
+// under that, for the JSON-RPC envelope and for a reverse proxy that
+// counts differently.
+const MaxBatchBytes = 3 << 20
+
 // RemoteMemoryDB owns one MCP session against a remote shmem-mcp.
 // Must be Closed when done.
 type RemoteMemoryDB struct {
 	session *mcp.ClientSession
+
+	// transport is the session's HTTP round-tripper, which records the
+	// status codes the MCP client reports only as text.
+	transport *bearerTransport
 
 	// authorStamp is this machine's local author identity, from
 	// Config.AuthorStamp. Empty means "canonicalize nothing".
@@ -130,7 +149,7 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 		return nil, fmt.Errorf("remotedb: connect: %w", err)
 	}
 
-	return &RemoteMemoryDB{session: session, authorStamp: cfg.AuthorStamp}, nil
+	return &RemoteMemoryDB{session: session, transport: bt, authorStamp: cfg.AuthorStamp}, nil
 }
 
 // Close terminates the MCP session and releases server-side state.
@@ -404,44 +423,23 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 
 	payload := make([]map[string]any, 0, len(facts))
 	for _, f := range facts {
-		entry := map[string]any{
-			"content": f.Content,
-			"source":  string(f.Source),
-		}
-		// As in Insert: the server keeps the fact's own id.
-		if f.ID != "" {
-			entry["id"] = string(f.ID)
-		}
-		if f.Project != "" {
-			entry["project"] = f.Project
-		}
-		key := f.DedupKey
-		if key == "" {
-			if mk, ok := f.Metadata["dedup_key"]; ok {
-				key = mk
-			}
-		}
-		if key != "" {
-			entry["dedup_key"] = key
-		}
-		if !f.Timestamp.IsZero() {
-			entry["timestamp"] = f.Timestamp.Format(time.RFC3339Nano)
-		}
-		callerUser := f.CallerUser
-		if callerUser == "" {
-			callerUser = f.Metadata["caller_user"]
-		}
-		if m := withAuthorStamp(cleanClientMetadata(f.Metadata), callerUser); len(m) > 0 {
-			entry["metadata"] = m
-		}
-		payload = append(payload, entry)
+		payload = append(payload, batchEntry(f))
 	}
 
+	var refusedBefore int64
+	if r.transport != nil {
+		refusedBefore = r.transport.tooLarge.Load()
+	}
 	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "add_memory_batch",
 		Arguments: map[string]any{"facts": payload},
 	})
 	if err != nil {
+		// The MCP client reports a 413 only as status text, so the
+		// transport's count of them is what classifies the failure.
+		if r.transport != nil && r.transport.tooLarge.Load() != refusedBefore {
+			return res, fmt.Errorf("remotedb: add_memory_batch: %w: %w", ErrRequestTooLarge, err)
+		}
 		return res, fmt.Errorf("remotedb: add_memory_batch: %w", err)
 	}
 	if result.IsError {
@@ -453,6 +451,53 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 	return res, nil
 }
 
+// batchEntry is one fact as add_memory_batch takes it.
+func batchEntry(f types.Fact) map[string]any {
+	entry := map[string]any{
+		"content": f.Content,
+		"source":  string(f.Source),
+	}
+	// As in Insert: the server keeps the fact's own id.
+	if f.ID != "" {
+		entry["id"] = string(f.ID)
+	}
+	if f.Project != "" {
+		entry["project"] = f.Project
+	}
+	key := f.DedupKey
+	if key == "" {
+		if mk, ok := f.Metadata["dedup_key"]; ok {
+			key = mk
+		}
+	}
+	if key != "" {
+		entry["dedup_key"] = key
+	}
+	if !f.Timestamp.IsZero() {
+		entry["timestamp"] = f.Timestamp.Format(time.RFC3339Nano)
+	}
+	callerUser := f.CallerUser
+	if callerUser == "" {
+		callerUser = f.Metadata["caller_user"]
+	}
+	if m := withAuthorStamp(cleanClientMetadata(f.Metadata), callerUser); len(m) > 0 {
+		entry["metadata"] = m
+	}
+	return entry
+}
+
+// BatchFactSize is how many bytes f adds to a BatchInsert request body:
+// its JSON encoding, escapes included, and the comma after it. Callers
+// keep a batch's sum under MaxBatchBytes.
+func BatchFactSize(f types.Fact) int {
+	raw, err := json.Marshal(batchEntry(f))
+	if err != nil {
+		// Strings and string maps always encode; fall back to the content.
+		return len(f.Content) + 1
+	}
+	return len(raw) + 1
+}
+
 // --- internal helpers ---
 
 type bearerTransport struct {
@@ -461,6 +506,9 @@ type bearerTransport struct {
 
 	// refused is set once the remote answers any request with 401.
 	refused atomic.Bool
+
+	// tooLarge counts the requests the remote answered with 413.
+	tooLarge atomic.Int64
 }
 
 func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -481,6 +529,9 @@ func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := base.RoundTrip(r2)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
 		b.refused.Store(true)
+	}
+	if err == nil && resp.StatusCode == http.StatusRequestEntityTooLarge {
+		b.tooLarge.Add(1)
 	}
 	return resp, err
 }
