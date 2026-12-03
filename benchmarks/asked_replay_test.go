@@ -121,6 +121,11 @@ package benchmarks
 //	                     ({"record", "id", "excerpt"}, one JSON line each),
 //	                     for offline checks of what a cut kept. It holds
 //	                     fact text; use a scratch path.
+//	ASKED_CANDIDATE_DUMP A file path: append one JSON line per record with
+//	                     every candidate of the served recall (all ranks,
+//	                     not ASKED_CANDIDATES' cut): final score and rank,
+//	                     each index's score, the read-time weight, and
+//	                     whether it was sent. Ids and numbers only.
 //	ASKED_CONTEXT_BUDGET A token count > 0 that lowers the reader's context
 //	                     budget (estimated tokens of facts sent) to it
 //	                     (qa.Experiment.ContextBudget); the per-fact share
@@ -2051,6 +2056,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		if len(rt.Final.Items) < rt.Final.Total {
 			t.Fatalf("%s: final ranking truncated (%d of %d)", rec.ID, len(rt.Final.Items), rt.Final.Total)
 		}
+		if path := os.Getenv("ASKED_CANDIDATE_DUMP"); path != "" {
+			dumpCandidates(t, path, rec.ID, rt, cands, o.ReaderIDs)
+		}
 	}
 	o.CandidateTotal = len(cands)
 	candRank := map[string]int{}
@@ -2139,6 +2147,84 @@ func dumpExcerpts(t *testing.T, path, record string, ids []types.FactID, excerpt
 		if err := enc.Encode(map[string]string{"record": record, "id": string(id), "excerpt": excerpts[string(id)]}); err != nil {
 			t.Fatalf("excerpt dump: %v", err)
 		}
+	}
+}
+
+// dumpCandidates appends one JSON line for a record: every candidate of the
+// served recall in final rank order, with its final score, the score each
+// index gave it (absent when the index did not hold it), the fused score
+// before the read-time weights and the weight applied, and whether it was
+// sent; plus the sent ids in reader order. Ids and numbers only.
+func dumpCandidates(t *testing.T, path, record string, rt *db.RecallTrace, cands []askedCandidate, sent []string) {
+	t.Helper()
+	kw, emb, rcy := map[types.FactID]float64{}, map[types.FactID]float64{}, map[types.FactID]float64{}
+	if rt.Keyword != nil {
+		for _, h := range rt.Keyword.Hits {
+			kw[h.ID] = h.Score
+		}
+	}
+	for _, x := range []struct {
+		it *db.IndexTrace
+		m  map[types.FactID]float64
+	}{{rt.Embedding, emb}, {rt.Recency, rcy}} {
+		if x.it != nil {
+			for _, s := range x.it.Items {
+				x.m[s.ID] = s.Score
+			}
+		}
+	}
+	type changed struct{ before, weight float64 }
+	dw := map[types.FactID]changed{}
+	if rt.Downweight != nil {
+		if len(rt.Downweight.Changed) < rt.Downweight.ChangedTotal {
+			t.Fatalf("%s: candidate dump: weight list truncated", record)
+		}
+		for _, c := range rt.Downweight.Changed {
+			dw[c.ID] = changed{c.Before, c.Weight}
+		}
+	}
+	isSent := map[string]bool{}
+	for _, id := range sent {
+		isSent[id] = true
+	}
+	opt := func(m map[types.FactID]float64, id types.FactID) *float64 {
+		if v, ok := m[id]; ok {
+			return &v
+		}
+		return nil
+	}
+	type row struct {
+		ID       string   `json:"id"`
+		Rank     int      `json:"rank"`
+		Score    float64  `json:"score"`
+		Keyword  *float64 `json:"kw,omitempty"`
+		Emb      *float64 `json:"emb,omitempty"`
+		Recency  *float64 `json:"rec,omitempty"`
+		Before   *float64 `json:"before,omitempty"`
+		Weight   *float64 `json:"w,omitempty"`
+		Padded   bool     `json:"padded,omitempty"`
+		Expanded bool     `json:"expanded,omitempty"`
+		Sent     bool     `json:"sent,omitempty"`
+	}
+	rows := make([]row, 0, len(cands))
+	for i, c := range cands {
+		id := types.FactID(c.ID)
+		r := row{ID: c.ID, Rank: i + 1, Score: c.Score, Keyword: opt(kw, id), Emb: opt(emb, id),
+			Recency: opt(rcy, id), Padded: c.Padded, Expanded: c.Expanded, Sent: isSent[c.ID]}
+		if d, ok := dw[id]; ok {
+			b, w := d.before, d.weight
+			r.Before, r.Weight = &b, &w
+		}
+		rows = append(rows, r)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("candidate dump: %v", err)
+	}
+	defer f.Close()
+	if err := json.NewEncoder(f).Encode(map[string]any{"record": record, "combination": rt.Combination,
+		"candidates": rows, "sent": sent}); err != nil {
+		t.Fatalf("candidate dump: %v", err)
 	}
 }
 
