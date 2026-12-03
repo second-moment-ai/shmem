@@ -186,6 +186,37 @@ type RecallExperiment struct {
 	// Like the lift it only reorders the candidates the indexes found, and
 	// facts the full-scan floor padded in keep the floor. nil is production.
 	Location *LocationPrior `json:"location,omitempty"`
+
+	// EmbeddingWeight, when > 0, replaces the embedding index's weight in
+	// rank fusion (MemoryConfig.SemanticWeight, 0.4 by default, against
+	// the keyword index's 0.4 and the temporal index's 0.2). It acts only
+	// when an embedding index is configured and the recall fuses by rank.
+	// 0 is production.
+	EmbeddingWeight float64 `json:"embedding_weight,omitempty"`
+
+	// EmbeddingCandidates, when > 0, is the embedding index's candidate
+	// limit on the capped path, in place of the per-index limit the other
+	// indexes use. Ignored on the full-scan path, where every index ranks
+	// the whole store. 0 is production.
+	EmbeddingCandidates int `json:"embedding_candidates,omitempty"`
+}
+
+// embeddingWeight returns the embedding index's rank-fusion weight under x:
+// EmbeddingWeight when set, else def.
+func (x *RecallExperiment) embeddingWeight(def float64) float64 {
+	if x == nil || x.EmbeddingWeight <= 0 {
+		return def
+	}
+	return x.EmbeddingWeight
+}
+
+// embeddingLimit returns the embedding index's candidate limit under x:
+// EmbeddingCandidates on the capped path when set, else def.
+func (x *RecallExperiment) embeddingLimit(def int, fullScan bool) int {
+	if x == nil || x.EmbeddingCandidates <= 0 || fullScan {
+		return def
+	}
+	return x.EmbeddingCandidates
 }
 
 // locationPrior returns x's location prior when it changes scores, else nil.

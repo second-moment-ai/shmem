@@ -495,6 +495,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.RecencyPriorEnv, os.Getenv(qa.RecencyPriorEnv))
 		e.RecencyPrior, set = rp, true
 	}
+	h, err := qa.ParseHybrid(os.Getenv(qa.HybridEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.HybridEnv, err)
+	}
+	if h != nil {
+		t.Logf("%s=%s", qa.HybridEnv, os.Getenv(qa.HybridEnv))
+		e.Hybrid, set = h, true
+	}
 	if !set {
 		return nil, arm
 	}
