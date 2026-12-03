@@ -18,6 +18,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -36,17 +37,22 @@ func TestSplitStore(t *testing.T) {
 	if _, err := os.Stat(dst); err == nil {
 		t.Fatalf("%s exists", dst)
 	}
+	// The copy is written under a temporary name and renamed only once
+	// the split is committed, so a failed run leaves no store behind.
+	tmp := dst + ".partial"
+	os.Remove(tmp)
+	defer os.Remove(tmp)
 	in, err := sql.Open("sqlite", "file:"+src+"?immutable=1&mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := in.Exec(`VACUUM INTO ?`, dst); err != nil {
+	if _, err := in.Exec(`VACUUM INTO ?`, tmp); err != nil {
 		in.Close()
 		t.Fatalf("copy: %v", err)
 	}
 	in.Close()
 
-	conn, err := openRaw(dst)
+	conn, err := openRaw(tmp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +80,30 @@ func TestSplitStore(t *testing.T) {
 	}
 	rows.Close()
 
-	const cols = `source, timestamp, created_at, caller_user, caller_agent, project, scope, shared_with, owner_user`
+	// Older stores lack some columns: copy whichever the store has.
+	var keep []string
+	hasDedup := false
+	crows, err := tx.Query(`SELECT name FROM pragma_table_info('facts')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for crows.Next() {
+		var c string
+		crows.Scan(&c)
+		switch c {
+		case "id", "content", "metadata", "remote_id":
+		case "dedup_key":
+			hasDedup = true
+		default:
+			keep = append(keep, c)
+		}
+	}
+	crows.Close()
+	cols := strings.Join(keep, ", ")
+	dedupCol, dedupVal := "", ""
+	if hasDedup {
+		dedupCol, dedupVal = "dedup_key, ", "CASE WHEN dedup_key IS NULL THEN NULL ELSE dedup_key || ':piece:' || ? END, "
+	}
 	pieces, maxLen := 0, 0
 	for _, l := range todo {
 		md := map[string]string{}
@@ -89,9 +118,14 @@ func TestSplitStore(t *testing.T) {
 		}
 		for _, p := range parts {
 			mj, _ := json.Marshal(p.Metadata)
-			if _, err := tx.Exec(`INSERT INTO facts (id, content, metadata, remote_id, dedup_key, `+cols+`)
-				SELECT ?, ?, ?, '', CASE WHEN dedup_key IS NULL THEN NULL ELSE dedup_key || ':piece:' || ? END, `+cols+`
-				FROM facts WHERE id = ?`, string(p.ID), p.Content, string(mj), p.Metadata[db.SplitPieceKey], l.id); err != nil {
+			args := []any{string(p.ID), p.Content, string(mj)}
+			if hasDedup {
+				args = append(args, p.Metadata[db.SplitPieceKey])
+			}
+			args = append(args, l.id)
+			if _, err := tx.Exec(`INSERT INTO facts (id, content, metadata, `+dedupCol+cols+`)
+				SELECT ?, ?, ?, `+dedupVal+cols+`
+				FROM facts WHERE id = ?`, args...); err != nil {
 				t.Fatalf("insert piece: %v", err)
 			}
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts)
@@ -116,5 +150,9 @@ func TestSplitStore(t *testing.T) {
 	}
 	var n int
 	conn.QueryRow(`SELECT count(*) FROM facts`).Scan(&n)
+	conn.Close()
+	if err := os.Rename(tmp, dst); err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("split %d facts into %d pieces (longest %d bytes); store now holds %d facts", len(todo), pieces, maxLen, n)
 }
