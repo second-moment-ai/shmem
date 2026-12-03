@@ -262,6 +262,7 @@ type replayArm struct {
 	Ablate             string  `json:"ablate,omitempty"`
 	Recency            string  `json:"recency,omitempty"`
 	RecencyGate        string  `json:"recency_gate,omitempty"`
+	LocationPrior      float64 `json:"location_prior,omitempty"`
 }
 
 // replayScopeProject is the one project every fact joins under
@@ -413,6 +414,20 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 			t.Fatalf("REPLAY_DROP_COMMON=%q: want a fraction in (0, 1)", v)
 		}
 		e.DropCommonFraction, arm.DropCommonFraction, set = f, f, true
+	}
+	// SHMEM_EXP_LOCATION_PRIOR (a strength > 0) turns on the location
+	// prior, with the replay's own working folder as the asker's (a
+	// benchmark's facts carry no folder, so it should change nothing).
+	if v := os.Getenv("SHMEM_EXP_LOCATION_PRIOR"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 {
+			t.Fatalf("SHMEM_EXP_LOCATION_PRIOR=%q: want a strength > 0", v)
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Location, arm.LocationPrior, set = &db.LocationPrior{Cwd: wd, Strength: f}, f, true
 	}
 	if v := os.Getenv("REPLAY_ABLATE"); v != "" {
 		if err := e.Ablate(v); err != nil {
