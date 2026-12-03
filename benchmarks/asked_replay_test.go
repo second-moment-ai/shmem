@@ -397,6 +397,7 @@ type askedOut struct {
 	// RecencyPriorOn whether its detector took the question as one about
 	// recent work or the latest state (qa.Experiment.RecencyPrior).
 	RecencyPrior   string `json:"recency_prior,omitempty"`
+	Hybrid         string `json:"hybrid,omitempty"`
 	RecencyPriorOn *bool  `json:"recency_prior_on,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
@@ -1779,6 +1780,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.RecencyPrior = rp
 			o.RecencyPrior = os.Getenv(qa.RecencyPriorEnv)
+		}
+		if h, err := qa.ParseHybrid(os.Getenv(qa.HybridEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.HybridEnv, err)
+		} else if h != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.Hybrid = h
+			o.Hybrid = os.Getenv(qa.HybridEnv)
 		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {

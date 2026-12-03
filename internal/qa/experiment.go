@@ -80,6 +80,10 @@ type Experiment struct {
 	// (RecencyPrior). nil is production.
 	RecencyPrior *RecencyPrior `json:"recency_prior,omitempty"`
 
+	// Hybrid tunes the fusion of embedding and keyword candidates when an
+	// embedding index is configured (Hybrid). nil is production.
+	Hybrid *Hybrid `json:"hybrid,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//
@@ -624,7 +628,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
 		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.UserBoostProvenance == "" && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
-		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool && e.Location == nil) {
+		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool && e.Location == nil && e.Hybrid == nil) {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -645,6 +649,9 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		NoFloorPad:           e.NoFloorPad,
 		WeightedPool:         e.WeightedPool,
 		Location:             e.Location,
+	}
+	if e.Hybrid != nil {
+		rx.EmbeddingWeight, rx.EmbeddingCandidates = e.Hybrid.Weight, e.Hybrid.Candidates
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {

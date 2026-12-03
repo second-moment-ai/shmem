@@ -744,13 +744,13 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 		var embResults []types.ScoredFact
 		if rx.weightsPool(recallOpts.Downweight, fullScan) {
-			pool, _, err := db.weightedPool(perIndexLimit, embQuery, 1, recallOpts.Downweight)
+			pool, _, err := db.weightedPool(rx.embeddingLimit(perIndexLimit, fullScan), embQuery, 1, recallOpts.Downweight)
 			if err != nil {
 				return types.RecallResult{Query: query}, err
 			}
 			embResults = pool
 		} else {
-			embResults = embQuery(perIndexLimit)
+			embResults = embQuery(rx.embeddingLimit(perIndexLimit, fullScan))
 		}
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
@@ -801,6 +801,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 		for indexName, order := range indexRankings {
 			weight := db.indexWeight(indexName)
+			if indexName == "embedding" {
+				weight = rx.embeddingWeight(weight)
+			}
 			for rank, factID := range order {
 				allResults[factID] += weight / float64(rrfK+rank+1)
 			}
