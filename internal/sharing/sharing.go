@@ -91,6 +91,11 @@ type Publisher struct {
 	// through the same stand-in. Set for every nominated span, whatever
 	// its form; a fact shared by id ships as written.
 	ScrubPaths bool
+	// TidyHandbacks ships a subagent's hand-back as its label and the
+	// report, without the harness's wrapping (see TidyHandback). It is
+	// implied by CollapseTools and ScrubPaths, so every nominated span
+	// has it; set it for a span read with neither.
+	TidyHandbacks bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has

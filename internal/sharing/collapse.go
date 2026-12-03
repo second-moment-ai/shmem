@@ -189,7 +189,8 @@ func IsToolCall(f types.Fact) bool {
 // ShipContent is f's content as a share by p would ship it, before the
 // share filters run: a tool call collapsed when p.CollapseTools is set,
 // and paths and private links scrubbed when p.ScrubPaths is (see
-// ScrubPaths, ScrubLinks); otherwise the content as stored.
+// ScrubPaths, ScrubLinks). Either also unwraps a subagent's hand-back
+// (see TidyHandback). Otherwise the content as stored.
 func (p Publisher) ShipContent(f types.Fact) string {
 	return p.scrub(p.collapsed(f))
 }
@@ -207,15 +208,26 @@ func (p Publisher) collapsed(f types.Fact) string {
 	if p.CollapseTools && IsToolCall(f) {
 		return CollapseTool(f.Content)
 	}
+	return p.tidied(f)
+}
+
+// tidied is f's content without a subagent hand-back's wrapping when p
+// ships a nominated span (see TidyHandback); otherwise as stored.
+func (p Publisher) tidied(f types.Fact) string {
+	if p.CollapseTools || p.ScrubPaths || p.TidyHandbacks {
+		c, _ := TidyHandback(f)
+		return c
+	}
 	return f.Content
 }
 
 // LeavesOut reports whether p ships f without part of what it holds:
 // a tool call's output left out, or its call or authored text clipped.
 // The path and link scrub doesn't count: it rewrites, and what it
-// drops says nothing about the work.
+// drops says nothing about the work, and neither does unwrapping a
+// subagent's hand-back.
 func (p Publisher) LeavesOut(f types.Fact) bool {
-	return strings.TrimSpace(p.collapsed(f)) != strings.TrimSpace(f.Content)
+	return strings.TrimSpace(p.collapsed(f)) != strings.TrimSpace(p.tidied(f))
 }
 
 // scrub is s with its paths and its private links scrubbed when p
@@ -232,6 +244,7 @@ func (p Publisher) scrub(s string) string {
 // paths and links until they are shared, where the share filters read
 // them first.
 func (p Publisher) Unscrubbed() Publisher {
+	p.TidyHandbacks = p.TidyHandbacks || p.ScrubPaths
 	p.ScrubPaths = false
 	return p
 }
