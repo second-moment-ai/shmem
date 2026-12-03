@@ -459,7 +459,12 @@ func (x *RecallExperiment) keywordIndex(idx keywordIndexer) keywordIndexer {
 			// other paths read stays neutral.
 			if w := x.RolePrior.resolve(f.store); w != nil {
 				c.roleWeights = w
-				c.userBoost = 1
+				if sc := x.RolePrior.scope(f.store); sc != nil {
+					// Per session: facts outside sc keep the boost.
+					c.roleScope = sc
+				} else {
+					c.userBoost = 1
+				}
 			}
 		}
 		if x.UserBoost > 0 {

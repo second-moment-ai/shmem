@@ -2,6 +2,8 @@ package db
 
 import (
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 func TestParseRolePrior(t *testing.T) {
@@ -77,5 +79,57 @@ func TestRolePriorScoring(t *testing.T) {
 	}
 	if len(w) == 0 || !one {
 		t.Fatalf("weights %v", w)
+	}
+}
+
+func TestRolePriorToolSessions(t *testing.T) {
+	memDB := traceDBCases()[0].open(t)
+	add := func(src types.Source, sid, content string) types.FactID {
+		t.Helper()
+		meta := map[string]string{}
+		if sid != "" {
+			meta["session_id"] = sid
+		}
+		id, err := memDB.InsertFact(types.Fact{Content: content, Source: src, Timestamp: traceBase, Metadata: meta})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	agentUser := add(types.SourceUser, "agent", "please fix the walrus parser")
+	agentTool := add(types.SourceTool, "agent", "walrus parser test output")
+	chatUser := add(types.SourceUser, "chat", "thinking about the walrus parser design")
+	looseUser := add(types.SourceUser, "", "walrus parser idea without a session")
+
+	scope, err := memDB.Store.FactIDsInSessionsWithSource(types.SourceTool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scope) != 2 || !scope[agentUser] || !scope[agentTool] {
+		t.Fatalf("tool-session facts %v", scope)
+	}
+
+	p, err := ParseRolePrior("tool-sessions,user=0.5,tool=3")
+	if err != nil || !p.ToolSessions || p.String() != "tool-sessions,tool=3,user=0.5" {
+		t.Fatalf("parse: %+v %v", p, err)
+	}
+	tr := &RecallTrace{}
+	if _, err := memDB.Recall("walrus parser", 4, 0, RecallOptions{Trace: tr, Experiment: &RecallExperiment{RolePrior: p}}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[types.FactID]float64{agentUser: 0.5, agentTool: 3, chatUser: 2, looseUser: 2}
+	seen := 0
+	for _, h := range tr.Keyword.Hits {
+		w, ok := want[h.ID]
+		if !ok {
+			continue
+		}
+		seen++
+		if got := h.Score / h.Normalized; got < w-1e-9 || got > w+1e-9 {
+			t.Errorf("fact %s: weight %v, want %v", h.ID, got, w)
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("saw %d of %d facts", seen, len(want))
 	}
 }

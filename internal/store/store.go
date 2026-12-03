@@ -2007,6 +2007,36 @@ func (s *FactStore) HasSource(src types.Source) (bool, error) {
 	return found, err
 }
 
+// FactIDsInSessionsWithSource returns the ids of every fact whose
+// metadata session_id names a session holding at least one fact with
+// source src (for src "tool", the facts of agent-work sessions). Facts
+// without a session_id are never included. It is one pass over the store;
+// a writer could keep the same set incrementally by marking a session when
+// its first src fact arrives.
+func (s *FactStore) FactIDsInSessionsWithSource(src types.Source) (map[types.FactID]bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`WITH f AS (
+			SELECT id, source,
+				json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.session_id') AS sid
+			FROM facts)
+		SELECT id FROM f WHERE sid IS NOT NULL AND sid != ''
+			AND sid IN (SELECT sid FROM f WHERE source = ? AND sid IS NOT NULL AND sid != '')`, string(src))
+	if err != nil {
+		return nil, fmt.Errorf("facts in sessions with source: %w", err)
+	}
+	ids, err := scanIDs(rows)
+	if err != nil {
+		return nil, fmt.Errorf("facts in sessions with source: %w", err)
+	}
+	out := make(map[types.FactID]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
 // AllIDs returns every fact ID (no content/metadata) in insertion order.
 // Lightweight companion to All() for the full-scan retrieval path, which
 // needs every ID to floor unmatched facts at a minimum score without paying

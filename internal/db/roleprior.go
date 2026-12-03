@@ -29,10 +29,17 @@ import (
 // ToolStores applies the weights only to a store that holds tool-output
 // facts (an agent work log); a store without them (a chat log) keeps the
 // production user boost.
+//
+// ToolSessions applies the weights per session instead: only to facts whose
+// session (metadata session_id) holds at least one tool-output fact, an
+// agent-work session. Facts in sessions without tool calls (chat or
+// brainstorming) and facts with no session_id keep the production user
+// boost, in every store.
 type RolePrior struct {
 	Weights      map[string]float64 `json:"weights,omitempty"`
 	InverseShare float64            `json:"inverse_share,omitempty"`
 	ToolStores   bool               `json:"tool_stores,omitempty"`
+	ToolSessions bool               `json:"tool_sessions,omitempty"`
 }
 
 // ParseRolePrior reads a role-prior setting:
@@ -42,6 +49,8 @@ type RolePrior struct {
 //	"user=1.2,llm=1.6,..."  explicit weights; unnamed roles take 1
 //	"tool-stores"           (with any of the above) only in stores
 //	                        holding tool facts
+//	"tool-sessions"         (with any of the above) only to facts in
+//	                        sessions holding tool facts
 //
 // An explicit list may follow an inverse-share term after a comma. An
 // empty string is off (nil).
@@ -57,6 +66,8 @@ func ParseRolePrior(v string) (*RolePrior, error) {
 		case term == "equal":
 		case term == "tool-stores":
 			p.ToolStores = true
+		case term == "tool-sessions":
+			p.ToolSessions = true
 		case term == "inverse-share" || strings.HasPrefix(term, "inverse-share:"):
 			p.InverseShare = 1
 			if i := strings.IndexByte(term, ':'); i >= 0 {
@@ -86,8 +97,14 @@ func (p *RolePrior) String() string {
 		return ""
 	}
 	var parts []string
+	gates := 0
 	if p.ToolStores {
 		parts = append(parts, "tool-stores")
+		gates++
+	}
+	if p.ToolSessions {
+		parts = append(parts, "tool-sessions")
+		gates++
 	}
 	if p.InverseShare > 0 {
 		parts = append(parts, "inverse-share:"+strconv.FormatFloat(p.InverseShare, 'g', -1, 64))
@@ -100,7 +117,7 @@ func (p *RolePrior) String() string {
 	for _, k := range keys {
 		parts = append(parts, k+"="+strconv.FormatFloat(p.Weights[k], 'g', -1, 64))
 	}
-	if len(parts) == 0 || (p.ToolStores && len(parts) == 1) {
+	if len(parts) == gates {
 		parts = append(parts, "equal")
 	}
 	return strings.Join(parts, ",")
@@ -183,4 +200,45 @@ func roleWeight(w map[string]float64, role string) float64 {
 		return x
 	}
 	return 1
+}
+
+// toolSessionFacts caches a store's facts in tool-holding sessions, keyed
+// by the store and its size, so a replay pays for the pass once per store
+// state.
+var toolSessionFacts struct {
+	mu sync.Mutex
+	m  map[*store.FactStore]toolSessionEntry
+}
+
+type toolSessionEntry struct {
+	n   int
+	ids map[types.FactID]bool
+}
+
+// scope returns the facts the weights apply to in store s under
+// ToolSessions (nil when the prior is not per session: every fact). An
+// error leaves the weights applying to no fact, so the store scores as in
+// production.
+func (p *RolePrior) scope(s *store.FactStore) map[types.FactID]bool {
+	if !p.ToolSessions || s == nil {
+		return nil
+	}
+	n, err := s.Len()
+	if err != nil {
+		return map[types.FactID]bool{}
+	}
+	toolSessionFacts.mu.Lock()
+	defer toolSessionFacts.mu.Unlock()
+	if e, ok := toolSessionFacts.m[s]; ok && e.n == n {
+		return e.ids
+	}
+	ids, err := s.FactIDsInSessionsWithSource(types.SourceTool)
+	if err != nil {
+		return map[types.FactID]bool{}
+	}
+	if toolSessionFacts.m == nil {
+		toolSessionFacts.m = map[*store.FactStore]toolSessionEntry{}
+	}
+	toolSessionFacts.m[s] = toolSessionEntry{n: n, ids: ids}
+	return ids
 }

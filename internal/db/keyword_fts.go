@@ -36,6 +36,9 @@ type ftsKeywordIndex struct {
 	// roleWeights, when non-nil, replaces userBoost with one weight per
 	// fact role (RecallExperiment.RolePrior); nil in production.
 	roleWeights map[string]float64
+	// roleScope, when non-nil, limits roleWeights to the facts it holds;
+	// the rest take userBoost (RolePrior.ToolSessions). nil in production.
+	roleScope map[types.FactID]bool
 }
 
 func newFTSKeywordIndex(s *store.FactStore, userBoost float64) *ftsKeywordIndex {
@@ -123,7 +126,7 @@ func (f *ftsKeywordIndex) queryTokens(tokens []string, limit int, w store.TimeWi
 			clamped = true
 		}
 		boosted := f.isUser(h)
-		if f.roleWeights != nil {
+		if f.roleWeights != nil && (f.roleScope == nil || f.roleScope[h.ID]) {
 			score *= roleWeight(f.roleWeights, factRole(h.Source, h.Content, f.provenance))
 		} else if boosted {
 			score *= f.userBoost
