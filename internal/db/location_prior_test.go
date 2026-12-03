@@ -51,3 +51,26 @@ func TestLocationPriorWeight(t *testing.T) {
 		t.Errorf("nil prior: weight %v, want 1", w)
 	}
 }
+
+func TestLocationPriorBranchOnly(t *testing.T) {
+	p := &LocationPrior{Cwd: "/Users/u/src/app", Branch: "feature", Strength: 0.5, BranchOnly: true}
+	for _, c := range []struct {
+		meta map[string]string
+		want float64
+	}{
+		{nil, 1},
+		{map[string]string{"cwd": "/Users/u/src/other", "git_branch": "feature"}, 1},
+		{map[string]string{"cwd": "/Users/u/src/app", "git_branch": "main"}, 1},
+		{map[string]string{"cwd": "/Users/u/src/app/sub", "git_branch": "feature"}, 1.5},
+	} {
+		if got := p.Weight(c.meta); got != c.want {
+			t.Errorf("Weight(%v) = %v, want %v", c.meta, got, c.want)
+		}
+	}
+	for _, b := range []string{"main", "master", "develop", "trunk", "HEAD", ""} {
+		q := &LocationPrior{Cwd: "/Users/u/src/app", Branch: b, Strength: 0.5, BranchOnly: true}
+		if w := q.Weight(map[string]string{"cwd": "/Users/u/src/app", "git_branch": b}); w != 1 {
+			t.Errorf("branch %q: weight %v, want 1", b, w)
+		}
+	}
+}

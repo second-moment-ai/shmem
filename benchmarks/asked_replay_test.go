@@ -378,6 +378,7 @@ type askedOut struct {
 	WeightedPool    bool    `json:"weighted_pool,omitempty"`
 	LocationPrior   float64 `json:"location_prior,omitempty"`
 	AskerLocated    *bool   `json:"asker_located,omitempty"`
+	BranchPriorOnly bool    `json:"branch_prior_only,omitempty"`
 	ToolFactor      float64 `json:"tool_factor,omitempty"`
 	FactTokenCap    int     `json:"fact_token_cap,omitempty"`
 	ContextBudget   int     `json:"context_budget,omitempty"`
@@ -1587,22 +1588,31 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	// SHMEM_EXP_LOCATION_PRIOR (a strength > 0) turns on the location
 	// prior; the asker's folder and branch come from ASKED_ASKER_LOCATION,
 	// as production would take them from the caller.
+	// SHMEM_EXP_BRANCH_PRIOR (a strength > 0) is the branch-only variant:
+	// no repository-level boost, task branches only. Set one of the two.
 	var location *db.LocationPrior
-	if v := os.Getenv("SHMEM_EXP_LOCATION_PRIOR"); v != "" {
+	locEnv, branchOnly := "SHMEM_EXP_LOCATION_PRIOR", false
+	if os.Getenv("SHMEM_EXP_BRANCH_PRIOR") != "" {
+		if os.Getenv(locEnv) != "" {
+			t.Fatalf("set SHMEM_EXP_LOCATION_PRIOR or SHMEM_EXP_BRANCH_PRIOR, not both")
+		}
+		locEnv, branchOnly = "SHMEM_EXP_BRANCH_PRIOR", true
+	}
+	if v := os.Getenv(locEnv); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || f <= 0 {
-			t.Fatalf("SHMEM_EXP_LOCATION_PRIOR=%q: want a strength > 0", v)
+			t.Fatalf("%s=%q: want a strength > 0", locEnv, v)
 		}
 		locs, err := askedAskerLocation()
 		if err != nil || locs == nil {
-			t.Fatalf("SHMEM_EXP_LOCATION_PRIOR needs ASKED_ASKER_LOCATION: %v", err)
+			t.Fatalf("%s needs ASKED_ASKER_LOCATION: %v", locEnv, err)
 		}
-		o.LocationPrior = f
+		o.LocationPrior, o.BranchPriorOnly = f, branchOnly
 		l, ok := locs[rec.ID]
 		ok = ok && l.Cwd != ""
 		o.AskerLocated = &ok
 		if ok {
-			location = &db.LocationPrior{Cwd: l.Cwd, Branch: l.Branch, Strength: f}
+			location = &db.LocationPrior{Cwd: l.Cwd, Branch: l.Branch, Strength: f, BranchOnly: branchOnly}
 		}
 	}
 	frontMap, err := askedOracleFront()

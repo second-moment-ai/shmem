@@ -20,7 +20,19 @@ type LocationPrior struct {
 	// Strength (> 0) sets the factor: 1 + Strength for a same-repository
 	// fact, 1 + 2*Strength when its branch matches too.
 	Strength float64 `json:"strength,omitempty"`
+	// BranchOnly drops the repository-level boost: only a same-repository
+	// fact on the asker's branch is lifted, by 1 + Strength, and only when
+	// that branch is a task branch (not detached, not a default branch).
+	BranchOnly bool `json:"branch_only,omitempty"`
 }
+
+// defaultBranches are the conventional long-lived integration branches.
+// Every repository has one, so a match on them says little about the task.
+var defaultBranches = map[string]bool{"main": true, "master": true, "develop": true, "trunk": true}
+
+// taskBranch reports whether b names a task branch: known, not detached,
+// not a default branch.
+func taskBranch(b string) bool { return b != "" && b != "HEAD" && !defaultBranches[b] }
 
 // on reports whether p changes any score.
 func (p *LocationPrior) on() bool { return p != nil && p.Strength > 0 && p.Cwd != "" }
@@ -32,6 +44,12 @@ func (p *LocationPrior) Weight(meta map[string]string) float64 {
 	}
 	cwd := meta["cwd"]
 	if cwd == "" || !SameRepository(p.Cwd, cwd) {
+		return 1
+	}
+	if p.BranchOnly {
+		if taskBranch(p.Branch) && meta["git_branch"] == p.Branch {
+			return 1 + p.Strength
+		}
 		return 1
 	}
 	w := 1 + p.Strength
