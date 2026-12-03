@@ -36,7 +36,7 @@ This covers two things:
 - **Sharing** — the `shmem share` and
   `shmem unshare` verbs, the sharing tools (`share_facts`, `unshare_facts`,
   `share_status`, `share_log`, `share_show`, `scan_shares`,
-  `discard_nomination`, `distill_facts`, `set_sharing`, `get_share_rules`,
+  `discard_nomination`, `forget_nomination`, `distill_facts`, `set_sharing`, `get_share_rules`,
   `set_share_rules`, `share_updates`, and the internal
   `import_share_history`), the server's background scans, and
   the sharing views in the dashboard.

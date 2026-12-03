@@ -1429,14 +1429,14 @@ type LogEntry struct {
 	Count   string   `json:"count,omitempty"`
 	Target  string   `json:"target"`
 	Snippet string   `json:"snippet"`
-	Private bool     `json:"private,omitempty"` // a local-only judgment (discard)
+	Private bool     `json:"private,omitempty"` // a private judgment (discard, forget)
 }
 
 // ShareLog returns the history of shared facts across every space held
 // locally (own and swept), newest first. project filters to one space;
 // a non-zero since drops entries older than it; includePrivate folds in
-// the private ledger's discard judgments (which never leave this
-// machine). Events carry ids only — snippets are joined from the live
+// the private ledger's discard and forget judgments (which never leave
+// this machine). Events carry ids only — snippets are joined from the live
 // fact here, so retraction leaves no residue.
 func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool) ([]LogEntry, error) {
 	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
@@ -1487,13 +1487,20 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	if includePrivate {
 		if ledger, lerr := shares.Open(p.Root); lerr == nil {
-			if entries, eerr := ledger.List(shares.Filter{Action: shares.ActionNominationDiscard}); eerr == nil {
+			for action, event := range map[shares.Action]string{
+				shares.ActionNominationDiscard: "discard",
+				shares.ActionNominationForget:  "forget",
+			} {
+				entries, eerr := ledger.List(shares.Filter{Action: action})
+				if eerr != nil {
+					continue
+				}
 				for _, e := range entries {
 					if e.Timestamp.Before(since) {
 						continue
 					}
 					out = append(out, LogEntry{
-						When: e.Timestamp, Actor: e.ActorUser, Event: "discard",
+						When: e.Timestamp, Actor: e.ActorUser, Event: event,
 						FactID: e.Selector, Snippet: e.Refs["title"], Private: true,
 					})
 				}

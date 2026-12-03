@@ -259,3 +259,80 @@ func TestShareStatusListsAutoShares(t *testing.T) {
 		t.Fatalf("share_status = %q; want the auto-share", out)
 	}
 }
+
+// forget_nomination clears what awaits review on the account's
+// workspace, leaving shared and discarded nominations, and works while
+// the account has sharing off.
+func TestForgetNominationOverHTTP(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	ctx := context.Background()
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []staging.Item{
+		{ID: "n-one", Title: "one", SourceIDs: []string{"a"}},
+		{ID: "n-two", Title: "two", SourceIDs: []string{"b"}},
+		{ID: "n-three", Title: "three", SourceIDs: []string{"c"}},
+		{ID: "n-no", Title: "turned down", SourceIDs: []string{"d"}, Status: staging.StatusDiscarded},
+		{ID: "n-out", Title: "shared", SourceIDs: []string{"e"}, Status: staging.StatusShared},
+	} {
+		if ok, err := ib.Add(it); err != nil || !ok {
+			t.Fatalf("add %s: %v %v", it.ID, ok, err)
+		}
+	}
+	ib.Close()
+	statuses := func() map[string]string {
+		t.Helper()
+		ib, err := staging.Open(aliceRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ib.Close()
+		items, _ := ib.List("")
+		out := map[string]string{}
+		for _, it := range items {
+			out[it.ID] = it.Status
+		}
+		return out
+	}
+
+	if out := call(t, alice, "forget_nomination", map[string]any{"nomination_ids": []string{"n-one"}}); !strings.Contains(out, "Forgot n-one") {
+		t.Fatalf("forget one = %q", out)
+	}
+	if _, err := alice.CallTool(ctx, "forget_nomination", map[string]any{"nomination_ids": []string{"n-out"}}); err == nil || !strings.Contains(err.Error(), "already shared") {
+		t.Fatalf("forgetting a shared nomination: err = %v, want a refusal", err)
+	}
+
+	// The dry run a client confirms with, then the real thing, each with
+	// a result the CLI reads.
+	var res staging.ForgetResult
+	if _, err := alice.CallToolStructured(ctx, "forget_nomination", map[string]any{"all": true, "dry_run": true}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Forgotten) != 2 || !res.DryRun || len(statuses()) != 4 {
+		t.Fatalf("dry run = %+v, staging %v", res, statuses())
+	}
+	// Forgetting shares nothing, so it works with sharing off for the
+	// account, as discard does.
+	call(t, alice, "set_sharing", map[string]any{"enabled": false})
+	res = staging.ForgetResult{}
+	if _, err := alice.CallToolStructured(ctx, "forget_nomination", map[string]any{"all": true}, &res); err != nil {
+		t.Fatal(err)
+	}
+	got := statuses()
+	if len(res.Forgotten) != 2 || len(got) != 2 || got["n-no"] != staging.StatusDiscarded || got["n-out"] != staging.StatusShared {
+		t.Fatalf("forget all = %+v, staging %v; want only the discarded and the shared one left", res, got)
+	}
+	if out := call(t, alice, "forget_nomination", map[string]any{"all": true, "include_discarded": true}); !strings.Contains(out, "Forgot n-no") {
+		t.Fatalf("forget discarded = %q", out)
+	}
+	if got := statuses(); len(got) != 1 || got["n-out"] != staging.StatusShared {
+		t.Fatalf("staging = %v; the shared nomination must stay", got)
+	}
+	if out := call(t, alice, "share_log", map[string]any{"include_private": true}); strings.Count(out, `"forget"`) != 4 {
+		t.Errorf("share_log with private judgments = %s; want the four forgets", out)
+	}
+}

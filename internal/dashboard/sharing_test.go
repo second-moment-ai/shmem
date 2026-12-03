@@ -46,6 +46,7 @@ func TestSharingRoutesReadTheServer(t *testing.T) {
 	orig := callShareTool
 	t.Cleanup(func() { callShareTool = orig })
 	var discarded string
+	var forgotten []string
 	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
 		switch tool {
 		case "share_status":
@@ -55,6 +56,9 @@ func TestSharingRoutesReadTheServer(t *testing.T) {
 		case "discard_nomination":
 			discarded, _ = args["nomination_id"].(string)
 			return "Discarded", nil
+		case "forget_nomination":
+			forgotten, _ = args["nomination_ids"].([]string)
+			return "Forgot", nil
 		}
 		return "", nil
 	}
@@ -86,6 +90,12 @@ func TestSharingRoutesReadTheServer(t *testing.T) {
 	srv.mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || discarded != "n-1" {
 		t.Errorf("discard: %d %s (server got %q)", rec.Code, rec.Body.String(), discarded)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/staging/forget", strings.NewReader(`{"id":"n-2"}`))
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || len(forgotten) != 1 || forgotten[0] != "n-2" {
+		t.Errorf("forget: %d %s (server got %q)", rec.Code, rec.Body.String(), forgotten)
 	}
 }
 

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,7 +19,7 @@ import (
 )
 
 // The read/plumbing subcommands of `shmem share`: status (also the bare
-// verb), scan, log, rules, discard.
+// verb), scan, log, rules, discard, forget.
 
 // renderShareStatus is bare `shmem share`: a pure READ of the sharing
 // setup. One block per space you share into — who can read it, the
@@ -264,7 +265,8 @@ With --since, replay older memory instead: history from before you
 turned sharing on, or from before a rule change. The server works
 through it in the background, a window at a time, under your current
 rules; anything already shared, nominated or discarded is skipped.
-"shmem share" shows how far it has got.`,
+"shmem share" shows how far it has got. To have nominations proposed
+afresh under changed rules, clear them first: shmem share forget --all`,
 		Example: `  shmem share scan
   shmem share scan --since 2026-03-01   # replay memory from March 1
   shmem share scan --since all          # replay all of it`,
@@ -380,8 +382,13 @@ func printScanNotes(res staging.ScanResult) {
 func newShareDiscardCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "discard <n-id>",
-		Short: "Drop a nomination (recorded privately; never re-nominated)",
-		Args:  cobra.ExactArgs(1),
+		Short: "Turn a nomination down for good (recorded privately; never re-nominated)",
+		Long: `Turn a nomination down. The decision is recorded privately, and the
+same facts are never nominated again.
+
+To clear a nomination without that lasting no, so a later scan may
+propose it again (after changing your rules, say), use: shmem share forget`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := shareCallTool(cmd.Context(), "discard_nomination", map[string]any{"nomination_id": args[0]}); err != nil {
 				return shareErr(err)
@@ -390,6 +397,121 @@ func newShareDiscardCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// forgetResult is forget_nomination's structured result, as the CLI
+// reads it.
+type forgetResult struct {
+	Forgotten []struct {
+		ID     string `json:"id"`
+		Title  string `json:"title"`
+		Status string `json:"status"`
+	} `json:"forgotten"`
+	MintedDeleted int    `json:"minted_deleted"`
+	MintedKept    int    `json:"minted_kept"`
+	Warning       string `json:"warning"`
+}
+
+// newShareForgetCmd implements `shmem share forget` — clear
+// nominations without recording a decision, so they may be nominated
+// again.
+func newShareForgetCmd() *cobra.Command {
+	var all, discarded, yes bool
+	cmd := &cobra.Command{
+		Use:   "forget <n-id>... | --all",
+		Short: "Clear nominations without deciding on them (they may be nominated again)",
+		Long: `Remove nominations from your review list as if they had never been
+proposed. Unlike discard, which records a no so the same facts are never
+nominated again, forget keeps nothing: a later scan that reads those
+facts may nominate them again, under your rules as they are then.
+
+Use it to start over after changing your rules, or to undo a discard
+(name the discarded nomination, or use --all --discarded).
+
+Forget shares and unshares nothing, and a nomination you already shared
+can't be forgotten. Your own facts stay in memory. The redacted or
+narrated copies a scan wrote for a forgotten nomination are deleted with
+it, unless something shared still uses them.
+
+A scan reads only facts that arrived since the last one, so to have
+forgotten moments proposed again, replay your history:
+
+  shmem share scan --since 2026-01-01`,
+		Example: `  shmem share forget n-1a2b3c4d
+  shmem share forget --all
+  shmem share forget --all --discarded --yes`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !all && len(args) == 0 {
+				return errors.New("name the nominations to forget, or pass --all")
+			}
+			if all && len(args) > 0 {
+				return errors.New("pass nomination ids or --all, not both")
+			}
+			if discarded && !all {
+				return errors.New("--discarded goes with --all; to forget one discarded nomination, name it")
+			}
+			ctx := cmd.Context()
+			req := map[string]any{"nomination_ids": args, "all": all, "include_discarded": discarded}
+			if !yes {
+				req["dry_run"] = true
+				var plan forgetResult
+				if _, err := shareTool(ctx, "forget_nomination", req, &plan); err != nil {
+					return shareErr(err)
+				}
+				if len(plan.Forgotten) == 0 {
+					fmt.Println("No nominations to forget.")
+					return nil
+				}
+				staged := 0
+				for _, f := range plan.Forgotten {
+					if f.Status != staging.StatusDiscarded {
+						staged++
+					}
+				}
+				what := fmt.Sprintf("%d nomination(s) awaiting review", staged)
+				if n := len(plan.Forgotten) - staged; n > 0 && staged > 0 {
+					what += fmt.Sprintf(" and %d discarded", n)
+				} else if n > 0 {
+					what = fmt.Sprintf("%d discarded nomination(s)", n)
+				}
+				if !confirm(fmt.Sprintf("Forget %s? Nothing is shared or unshared, and a later scan may nominate them again.", what)) {
+					fmt.Println("Aborted.")
+					return nil
+				}
+				// Forget what was confirmed, by id: a nomination a scan
+				// adds while the question waits is not part of the yes.
+				ids := make([]string, 0, len(plan.Forgotten))
+				for _, f := range plan.Forgotten {
+					ids = append(ids, f.ID)
+				}
+				req = map[string]any{"nomination_ids": ids}
+			}
+			var res forgetResult
+			if _, err := shareTool(ctx, "forget_nomination", req, &res); err != nil {
+				return shareErr(err)
+			}
+			if len(res.Forgotten) == 0 {
+				fmt.Println("No nominations to forget.")
+				return nil
+			}
+			fmt.Printf("Forgot %d nomination(s).\n", len(res.Forgotten))
+			if res.MintedDeleted > 0 {
+				fmt.Printf("Deleted %d redacted or narrated fact(s) written for them.\n", res.MintedDeleted)
+			}
+			if res.MintedKept > 0 {
+				fmt.Printf("Kept %d such fact(s) that something shared or another nomination still uses.\n", res.MintedKept)
+			}
+			if res.Warning != "" {
+				fmt.Fprintf(os.Stderr, "warning: %s\n", res.Warning)
+			}
+			fmt.Println("To have them proposed again under your current rules: shmem share scan --since <date>")
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "Forget every nomination awaiting review")
+	cmd.Flags().BoolVar(&discarded, "discarded", false, "With --all, also forget discarded nominations, so they may be nominated again")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Don't ask for confirmation")
+	return cmd
 }
 
 // newShareRulesCmd shows or edits share-rules.yml.
@@ -493,7 +615,7 @@ func newShareLogCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Only events from this shared project")
 	cmd.Flags().StringVar(&since, "since", "", "Only events after this time (relative like 7d, 48h, 2w, or a date)")
-	cmd.Flags().BoolVar(&all, "all", false, "Include private judgments (discards), which no one else sees")
+	cmd.Flags().BoolVar(&all, "all", false, "Include private judgments (discards and forgets), which no one else sees")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return cmd
 }

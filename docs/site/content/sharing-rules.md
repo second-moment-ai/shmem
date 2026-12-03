@@ -133,7 +133,8 @@ tool call's line it had dropped (a call line is kept so a reader can
 follow what was done). If the check flags it, the draft gets one
 redraft, and if that is flagged too it is held with a note saying why.
 
-Deduplication is built in: a span you discarded never re-nominates;
+Deduplication is built in: a span you discarded never re-nominates
+(unless you [forget](/docs/sharing#clearing-nominations) the discard);
 overlapping nominations for the same target merge, and a merged
 nomination ships in the stricter of the two forms (raw, then redacted,
 then narrated), leaving out what either had to; already-shared content
@@ -299,6 +300,7 @@ missing a nomination.
 $ shmem share rules          # print the active file (--edit to open it)
 $ shmem share scan            # run the pipeline over what arrived since the last scan
 $ shmem share scan --since all  # replay older memory under the current rules
+$ shmem share forget --all    # after changing rules: clear what awaits review, then replay
 $ shmem share                # nominations waiting; footer shows
                              # "Rules: N draft · N share · N never."
 ```

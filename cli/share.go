@@ -90,7 +90,7 @@ Examples:
 	cmd.Flags().BoolVar(&f.draft, "draft", false, "Mint the distilled fact but don't share it")
 	cmd.Flags().StringVar(&f.amend, "amend", "", "Retract-and-replace an already-shared fact (opens $EDITOR)")
 	cmd.AddCommand(newShareProjectCmd(), newShareStatusCmd(), newShareScanCmd(),
-		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareShowCmd(),
+		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareForgetCmd(), newShareShowCmd(),
 		newShareEnableCmd(true), newShareEnableCmd(false), newShareFetchUpdatesCmd())
 	return cmd
 }

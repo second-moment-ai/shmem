@@ -1,11 +1,13 @@
 // Package staging is the staging area for sharing: a scan proposes
 // NOMINATIONS — share-worthy moments surfaced by the user's
 // natural-language rules — which are
-// STAGED here until they are shared or discarded. A nomination is either
+// STAGED here until they are shared, discarded or forgotten. A nomination is either
 // a SPAN of existing facts (shared as-is) or points at a DISTILLED fact
 // the scan minted (a new fact with distilled_from provenance). Rules
 // nominate; only rules the user explicitly set to share mode publish —
-// loudly. Discards are recorded and the same span never re-nominates.
+// loudly. Discards are recorded and the same span never re-nominates;
+// a forgotten nomination leaves no row, so a later scan may propose its
+// facts again.
 package staging
 
 import (
@@ -524,6 +526,28 @@ func (d *DB) shareSpan(sourceIDs []string, target, defaultTarget, distilledID, p
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// Remove deletes the items with these ids, all or none. Nothing of them
+// stays for a later scan to dedup against (see Forget). Only an item
+// awaiting review or discarded goes: one shared since the caller looked
+// fails the call, so a shared nomination's row is never lost.
+func (d *DB) Remove(ids []string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		res, err := tx.Exec(`DELETE FROM items WHERE id = ? AND status IN (?, ?)`, id, StatusStaged, StatusDiscarded)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("nomination %s was shared or removed meanwhile; nothing was forgotten, so try again", id)
+		}
+	}
+	return tx.Commit()
 }
 
 // StagedCount is a cheap badge count for surfaces (dashboard, nudges).
