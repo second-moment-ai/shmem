@@ -199,6 +199,29 @@ type RecallExperiment struct {
 	// indexes use. Ignored on the full-scan path, where every index ranks
 	// the whole store. 0 is production.
 	EmbeddingCandidates int `json:"embedding_candidates,omitempty"`
+
+	// PoolScale, when > 1, multiplies every index's candidate limit on the
+	// capped path (after CandidateLimit and the time-window pool), so a
+	// store whose long facts were split into pieces reaches as many
+	// distinct facts as before. Ignored on the full-scan path. 0 is
+	// production.
+	PoolScale float64 `json:"pool_scale,omitempty"`
+
+	// SplitGroup makes the pieces of one split fact (SplitParentKey)
+	// compete as one candidate: each index's pool is cut at its candidate
+	// limit counted in distinct parents, a piece's rank in an index is the
+	// number of distinct parents ranked above it plus one, and the final
+	// cut keeps maxFacts distinct parents together with every ranked piece
+	// of a kept parent. false is production.
+	SplitGroup bool `json:"split_group,omitempty"`
+}
+
+// scalePool returns the per-index candidate limit under x's PoolScale.
+func (x *RecallExperiment) scalePool(limit int, fullScan bool) int {
+	if x == nil || x.PoolScale <= 1 || fullScan || limit <= 0 {
+		return limit
+	}
+	return int(math.Ceil(float64(limit) * x.PoolScale))
 }
 
 // embeddingWeight returns the embedding index's rank-fusion weight under x:

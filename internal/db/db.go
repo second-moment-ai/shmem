@@ -183,6 +183,9 @@ type MemoryDB struct {
 	// splitFacts, when set, splits long facts into pieces at save time
 	// (SetSplitFacts). Off by default.
 	splitFacts *SplitFacts
+	// splitParents caches the piece -> parent map for
+	// RecallExperiment.SplitGroup.
+	splitParents splitParentCache
 	// dfCache memoizes keyword document frequencies for
 	// RecallExperiment.DropCommonFraction.
 	dfCache docFreqCache
@@ -642,8 +645,20 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	if filtered && perIndexLimit < windowCandidatePool {
 		perIndexLimit = windowCandidatePool
 	}
+	perIndexLimit = rx.scalePool(perIndexLimit, fullScan)
 	if fullScan {
 		perIndexLimit = storeLen
+	}
+	// RecallExperiment.SplitGroup: pools and ranks count split facts once.
+	var parentOf func(types.FactID) types.FactID
+	if rx != nil && rx.SplitGroup {
+		parentOf = db.splitParentOf()
+	}
+	grouped := func(query func(limit int) []types.ScoredFact, limit int) []types.ScoredFact {
+		if parentOf == nil || fullScan {
+			return query(limit)
+		}
+		return groupedQuery(query, limit, parentOf)
 	}
 	if tr != nil {
 		tr.FullScan = fullScan
@@ -692,7 +707,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				tr.Keyword.keepPool(pool, depth)
 			}
 		} else {
-			kwResults = kwQuery(perIndexLimit)
+			kwResults = grouped(kwQuery, perIndexLimit)
 		}
 		if tr != nil {
 			tr.KeywordMs = float64(time.Since(kwStart).Microseconds()) / 1000
@@ -735,9 +750,24 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// Below the threshold it still does its real job further down — temporal
 	// EXPANSION around the top anchors — which is a different mechanism.
 	if !fullScan && db.config.EnableTemporalIndex && rx.temporalHint(query) != "" && (rx == nil || !rx.NoRecency) {
-		recent, err := db.Store.RecentIDs(window, perIndexLimit)
-		if err != nil {
-			return types.RecallResult{Query: query}, err
+		var recentErr error
+		recentList := grouped(func(limit int) []types.ScoredFact {
+			ids, err := db.Store.RecentIDs(window, limit)
+			if err != nil {
+				recentErr = err
+			}
+			out := make([]types.ScoredFact, len(ids))
+			for i, id := range ids {
+				out[i] = types.ScoredFact{FactID: id}
+			}
+			return out
+		}, perIndexLimit)
+		if recentErr != nil {
+			return types.RecallResult{Query: query}, recentErr
+		}
+		recent := make([]types.FactID, len(recentList))
+		for i, sf := range recentList {
+			recent[i] = sf.FactID
 		}
 		if len(recent) > 0 {
 			// Newest scores 1, falling linearly with position.
@@ -765,7 +795,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			}
 			embResults = pool
 		} else {
-			embResults = embQuery(rx.embeddingLimit(perIndexLimit, fullScan))
+			embResults = grouped(embQuery, rx.embeddingLimit(perIndexLimit, fullScan))
 		}
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
@@ -818,6 +848,12 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			weight := db.indexWeight(indexName)
 			if indexName == "embedding" {
 				weight = rx.embeddingWeight(weight)
+			}
+			if parentOf != nil {
+				for i, rank := range parentRanks(order, parentOf) {
+					allResults[order[i]] += weight / float64(rrfK+rank)
+				}
+				continue
 			}
 			for rank, factID := range order {
 				allResults[factID] += weight / float64(rrfK+rank+1)
@@ -1177,7 +1213,12 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		tokensUsed = used
 	} else {
 		// Traditional max_facts selection
-		facts, _, err = db.memoryFacts(rankedList, maxFacts)
+		n := maxFacts
+		if parentOf != nil && maxFacts > 0 {
+			rankedList = groupSelect(rankedList, maxFacts, parentOf)
+			n = len(rankedList)
+		}
+		facts, _, err = db.memoryFacts(rankedList, n)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}

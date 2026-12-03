@@ -260,6 +260,12 @@ func (r forcedRouter) Route(question string) QuestionTarget {
 // nothing differs from production.
 func (e *Experiment) recallForTarget(t QuestionTarget, now time.Time) *db.RecallExperiment {
 	rx := e.recall()
+	if e != nil && (e.SplitPool > 1 || e.splitGroup() != nil) {
+		if rx == nil {
+			rx = &db.RecallExperiment{}
+		}
+		rx.PoolScale, rx.SplitGroup = e.SplitPool, e.splitGroup() != nil
+	}
 	if e.recencyFor(t) == RecencyLift && e.RecencyHalfLife > 0 {
 		if rx == nil {
 			rx = &db.RecallExperiment{}

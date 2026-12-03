@@ -714,9 +714,13 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 	}
 	recallResult.Facts = keepFacts(recallResult.Facts, tracedKeep("recall"))
+	// Experiment.SplitGroup: each split fact keeps its best pieces, and
+	// the budget counts it once.
+	sg := exp.splitGroup()
+	recallResult.Facts = sg.pick(recallResult.Facts)
 	if backfillWindow {
-		if len(recallResult.Facts) > resolvedMaxFacts {
-			recallResult.Facts = recallResult.Facts[:resolvedMaxFacts]
+		if n := sg.entries(recallResult.Facts, resolvedMaxFacts); len(recallResult.Facts) > n {
+			recallResult.Facts = recallResult.Facts[:n]
 		}
 		if trace != nil && trace.WindowBackfill != nil {
 			trace.WindowBackfill.Returned = len(recallResult.Facts)
@@ -740,7 +744,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if pl != nil {
 		t := time.Now()
 		var admitted []types.FactID
-		recallResult.Facts, admitted = admitParentLinked(p.DB.Store, recallResult.Facts, resolvedMaxFacts, pl)
+		recallResult.Facts, admitted = admitParentLinked(p.DB.Store, recallResult.Facts, sg.entries(recallResult.Facts, resolvedMaxFacts), pl)
 		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
 		if trace != nil {
 			trace.ParentLinkAdmitted = append([]types.FactID{}, admitted...)

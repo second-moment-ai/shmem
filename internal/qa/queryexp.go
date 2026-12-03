@@ -161,13 +161,22 @@ func (p *Pipeline) expandedRecall(qe *QueryExpansion, rewrites []string, query s
 	score := map[types.FactID]float64{}
 	first := map[types.FactID]int{} // order of first sight, for ties
 	byID := map[types.FactID]types.Fact{}
+	sg := opts.Experiment != nil && opts.Experiment.SplitGroup
 	add := func(facts []types.Fact, w float64) {
+		var ranks []int
+		if sg {
+			ranks = parentRanks(facts)
+		}
 		for i, f := range facts {
 			if _, ok := byID[f.ID]; !ok {
 				byID[f.ID] = f
 				first[f.ID] = len(first)
 			}
-			score[f.ID] += w / (k + float64(i+1))
+			r := i + 1
+			if sg {
+				r = ranks[i]
+			}
+			score[f.ID] += w / (k + float64(r))
 		}
 	}
 	add(base.Facts, 1)
@@ -190,12 +199,16 @@ func (p *Pipeline) expandedRecall(qe *QueryExpansion, rewrites []string, query s
 		}
 		return first[ids[i]] < first[ids[j]]
 	})
-	if maxFacts > 0 && len(ids) > maxFacts {
-		ids = ids[:maxFacts]
-	}
 	facts := make([]types.Fact, 0, len(ids))
 	for _, id := range ids {
 		facts = append(facts, byID[id])
+	}
+	n := maxFacts
+	if sg {
+		n = splitEntries(facts, maxFacts)
+	}
+	if n > 0 && len(facts) > n {
+		facts = facts[:n]
 	}
 	base.Facts = facts
 	return base, nil

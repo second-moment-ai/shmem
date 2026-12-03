@@ -98,6 +98,15 @@ type Experiment struct {
 	// production.
 	QueryExpansion *QueryExpansion `json:"query_expansion,omitempty"`
 
+	// SplitPool (> 1) multiplies every index's candidate limit
+	// (db.RecallExperiment.PoolScale), for a store whose long facts were
+	// split into pieces. 0 is production.
+	SplitPool float64 `json:"split_pool,omitempty"`
+
+	// SplitGroup makes a split fact's pieces compete and count as one
+	// fact (SplitGroup). nil is production.
+	SplitGroup *SplitGroup `json:"split_group,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//

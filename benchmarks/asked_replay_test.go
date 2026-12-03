@@ -407,7 +407,11 @@ type askedOut struct {
 	SizeLimit string `json:"size_limit,omitempty"`
 	// NearDup is SHMEM_EXP_NEAR_DUP's setting and NearDupCollapsed the
 	// facts it folded into a kept one (qa.Experiment.NearDup).
-	NearDup          string                `json:"near_dup,omitempty"`
+	NearDup string `json:"near_dup,omitempty"`
+	// SplitPool and SplitGroup are SHMEM_EXP_SPLIT_POOL's and
+	// SHMEM_EXP_SPLIT_GROUP's settings.
+	SplitPool        string                `json:"split_pool,omitempty"`
+	SplitGroup       string                `json:"split_group,omitempty"`
 	NearDupCollapsed []qa.NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
 	// QueryExpansion is SHMEM_EXP_QUERY_EXPANSION's setting and
 	// QueryRewrites the number of rewrites searched.
@@ -1828,6 +1832,24 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.QueryExpansion = qe
 			o.QueryExpansion = os.Getenv(qa.QueryExpansionEnv)
+		}
+		if sp, err := qa.ParseSplitPool(os.Getenv(qa.SplitPoolEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.SplitPoolEnv, err)
+		} else if sp > 1 {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.SplitPool = sp
+			o.SplitPool = os.Getenv(qa.SplitPoolEnv)
+		}
+		if sg, err := qa.ParseSplitGroup(os.Getenv(qa.SplitGroupEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.SplitGroupEnv, err)
+		} else if sg != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.SplitGroup = sg
+			o.SplitGroup = os.Getenv(qa.SplitGroupEnv)
 		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {

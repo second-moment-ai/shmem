@@ -522,6 +522,18 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	if qe := queryExpansionFromEnv(t); qe != nil {
 		e.QueryExpansion, set = qe, true
 	}
+	if sp, err := qa.ParseSplitPool(os.Getenv(qa.SplitPoolEnv)); err != nil {
+		t.Fatalf("%s: %v", qa.SplitPoolEnv, err)
+	} else if sp > 1 {
+		t.Logf("%s=%s", qa.SplitPoolEnv, os.Getenv(qa.SplitPoolEnv))
+		e.SplitPool, set = sp, true
+	}
+	if sg, err := qa.ParseSplitGroup(os.Getenv(qa.SplitGroupEnv)); err != nil {
+		t.Fatalf("%s: %v", qa.SplitGroupEnv, err)
+	} else if sg != nil {
+		t.Logf("%s=%s", qa.SplitGroupEnv, os.Getenv(qa.SplitGroupEnv))
+		e.SplitGroup, set = sg, true
+	}
 	if !set {
 		return nil, arm
 	}
