@@ -28,6 +28,7 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging/preview", s.gatedShare(s.handleStagingPreview))
 	s.mux.HandleFunc("/api/staging/accept", s.gatedShare(s.handleStagingAccept))
 	s.mux.HandleFunc("/api/staging/discard", s.gatedShare(s.handleStagingDiscard))
+	s.mux.HandleFunc("/api/staging/forget", s.gatedShare(s.handleStagingForget))
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
 	s.mux.HandleFunc("/api/shares", s.gatedShare(s.handleShares))
 	s.mux.HandleFunc("/api/spacelog", s.gatedShare(s.handleSpaceLog))
@@ -252,6 +253,27 @@ func (s *Server) handleStagingDiscard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"discarded": req.ID})
+}
+
+// handleStagingForget clears one nomination without recording a
+// decision (forget_nomination), so a later scan may nominate it again.
+func (s *Server) handleStagingForget(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		http.Error(w, "id required", http.StatusBadRequest)
+		return
+	}
+	if err := shareCall(r, "forget_nomination", map[string]any{"nomination_ids": []string{req.ID}}, nil); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"forgotten": req.ID})
 }
 
 // standing keeps the share events no later unshare in the same space

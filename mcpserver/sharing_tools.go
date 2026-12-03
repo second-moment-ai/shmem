@@ -390,7 +390,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "discard_nomination",
-			Description: "Discard a pending nomination the user does not want to share. Recorded privately; the same facts are never re-nominated.\n\n" +
+			Description: "Discard a pending nomination the user does not want to share. Recorded privately; the same facts are never re-nominated. To clear a nomination without that lasting no (say, to have it proposed afresh under changed rules), use forget_nomination.\n\n" +
 				"Args:\n    nomination_id: the nomination (n-…)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
@@ -404,6 +404,39 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				return nil, nil, err
 			}
 			return text("Discarded " + input.NominationID)
+		},
+	)
+
+	// forget_nomination
+	addSharingTool(server,
+		&mcp.Tool{
+			Name:        "forget_nomination",
+			Annotations: annDestructive,
+			Description: "Remove nominations from the user's review list without recording a decision, so a later scan may nominate the same facts again. " +
+				"Use when the user wants to clear nominations rather than turn them down: after changing their share rules, or to undo a discard. " +
+				"discard_nomination is the lasting no; this is the clean slate. Shares and unshares nothing; a nomination already shared can't be forgotten. " +
+				"The source facts stay in memory; the redacted or narrated facts a scan wrote for a forgotten nomination are deleted with it, unless something shared still holds them. " +
+				"Forgotten nominations come back only when their facts are scanned again: scan_shares with since replays history under the current rules. " +
+				"Before all, tell the user how many would go (dry_run) and get their yes.\n\n" +
+				"Args:\n    nomination_ids: the nominations to forget (n-…), awaiting review or discarded\n    all: forget every nomination awaiting review, instead of naming them\n    include_discarded: with all, also forget discarded nominations, so those facts can be nominated again\n    dry_run: report what would be forgotten and change nothing",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			NominationIDs    []string `json:"nomination_ids,omitempty"`
+			All              bool     `json:"all,omitempty"`
+			IncludeDiscarded bool     `json:"include_discarded,omitempty"`
+			DryRun           bool     `json:"dry_run,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			ws, err := ownWorkspaceFor(request)
+			if err != nil {
+				return nil, nil, err
+			}
+			res, err := staging.Forget(ws.Pub, staging.ForgetRequest{
+				IDs: input.NominationIDs, All: input.All, Discarded: input.IncludeDiscarded, DryRun: input.DryRun,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			return structured(forgetMessage(res), res)
 		},
 	)
 
@@ -1045,4 +1078,34 @@ func editProvenance(facts []types.Fact) []string {
 		add(string(f.ID))
 	}
 	return out
+}
+
+// forgetMessage words forget_nomination's result.
+func forgetMessage(res staging.ForgetResult) string {
+	n := len(res.Forgotten)
+	if n == 0 {
+		return "No nominations to forget."
+	}
+	verb := "Forgot"
+	if res.DryRun {
+		verb = "Would forget"
+	}
+	msg := fmt.Sprintf("%s %d nomination(s)", verb, n)
+	if n == 1 {
+		msg = fmt.Sprintf("%s %s", verb, res.Forgotten[0].ID)
+	}
+	if res.MintedDeleted > 0 {
+		msg += fmt.Sprintf(", with %d fact(s) written for sharing them", res.MintedDeleted)
+	}
+	msg += "."
+	if res.MintedKept > 0 {
+		msg += fmt.Sprintf(" %d such fact(s) stay: something shared or another nomination still uses them.", res.MintedKept)
+	}
+	if !res.DryRun {
+		msg += " Nothing was shared or unshared. A scan may nominate these facts again when it reads them: scan_shares with since replays history."
+	}
+	if res.Warning != "" {
+		msg += " Warning: " + res.Warning
+	}
+	return msg
 }

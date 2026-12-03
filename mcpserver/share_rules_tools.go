@@ -24,7 +24,7 @@ import (
 // for the tools that share nothing new: an account may keep rules on
 // the server before turning sharing on (a client moving its rules there
 // does exactly that), and one that turned sharing off can still see,
-// retract and discard what sharing already did.
+// retract, discard and forget what sharing already did.
 func ownWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error) {
 	scope := scopeFromRequest(request)
 	agent := callerFromRequest(request).Agent

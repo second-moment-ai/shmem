@@ -65,7 +65,9 @@ from the act of sharing into it.
 | `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
 | `shmem unshare <id>` | Removes the membership. Retracts the whole span by default (`--only` for one fact); `--from` picks a space, `--everywhere` retracts from all. Warns when other granted spaces still hold the fact. |
 | `shmem share log [--since 7d]` | The audience-visible history: share/unshare events across every space you can see. `--since` narrows it to a window. |
-| `shmem share enable` / `disable` | Turns sharing on or off for your account on the server. Off, nothing new is nominated or shared; status, log, show, discard and unshare still work on what sharing already did. |
+| `shmem share discard <n-id>` | Turns a nomination down for good. The no is recorded privately, and those facts are never nominated again. |
+| `shmem share forget <n-id>...` / `--all` | Clears nominations without deciding on them, as if they had never been proposed: a later scan that reads those facts may nominate them again. For starting over after a rule change (`--all`), or undoing a discard (name it, or `--all --discarded`). Asks first unless `--yes`. See [Clearing nominations](#clearing-nominations). |
+| `shmem share enable` / `disable` | Turns sharing on or off for your account on the server. Off, nothing new is nominated or shared; status, log, show, discard, forget and unshare still work on what sharing already did. |
 | `shmem share` (bare) | Status: one block per space you share into (who can read it, the rules aimed at it, its never rules, and how much has been shared, by whom and recently), then the nominations awaiting review. Same as `shmem share status`. |
 
 ## Events carry no content
@@ -80,8 +82,8 @@ When you share into, or unshare from, someone else's project, the event
 goes into their space and a copy into your own account, so the act
 shows in your `share log` too, named by the space's `owner/name`.
 Your **private ledger** (`shares.db`, in your account on the server and
-never replicated) keeps snippets, provenance, and your discard
-decisions.
+never replicated) keeps snippets, provenance, and your discard and
+forget decisions.
 
 A shared fact carries only the metadata that says what it is: the
 space log's ids and counts, a title, and an imported record's own
@@ -266,7 +268,7 @@ still hold the fact, and `--everywhere` retracts from all of them.
    redact/substitute hit mints the cleaned content as a new private fact
    and ships that — every shared fact is byte-identical to a fact in
    your store. A drop hit blocks the share loudly.
-3. **The ledger**: every act — shares, unshares, grants, discards — in an
+3. **The ledger**: every act — shares, unshares, grants, discards, forgets — in an
    append-only private record.
 
 ## Turning sharing on
@@ -326,6 +328,42 @@ at once in the background, one working session per evaluation, under your curren
 of new memory to carry on as usual. Anything already shared, nominated
 or discarded is skipped as it would be for new facts. `shmem share`
 shows how far the replay has got.
+
+### Clearing nominations
+
+There are two ways to take a nomination off your review list, and they
+mean different things:
+
+- **`shmem share discard <n-id>`** is "no, never". The decision is
+  recorded, and no scan nominates those facts again.
+- **`shmem share forget <n-id>...`** is "clear it; it may come back".
+  Nothing about the nomination is kept, so a later scan that reads
+  those facts judges them afresh under your rules as they are then.
+
+Forget is for iterating on rules. A replay skips whatever is already
+nominated, so after changing a rule, the nominations the old rule
+produced would otherwise stay as they are:
+
+```console
+$ shmem share forget --all             # clear everything awaiting review
+$ shmem share scan --since 2026-03-01  # replay under the current rules
+```
+
+`--all` takes only what awaits review. Add `--discarded` to clear your
+discards too, so those facts can be nominated again; to undo one
+discard, name it. Forgetting on its own proposes nothing: scans read
+only memory that arrived since the last one, so a forgotten moment
+returns when a replay (`shmem share scan --since ...`) covers it. Run
+`forget --all` once a replay has finished, since one still running
+goes on nominating.
+
+Forget shares and unshares nothing, and a nomination you already shared
+can't be forgotten (`shmem unshare` pulls a share back). Your own facts
+are untouched. The redacted stand-ins or narrated lines a scan wrote
+for a forgotten nomination exist only to be shared by it, so they are
+deleted with it, unless a shared space or another nomination still
+holds them; the next nomination of that moment writes its own. Each
+forget is recorded in your private ledger (`shmem share log --all`).
 
 For a server's operator: scans run on the server's QA model unless
 `SHMEM_SCAN_PROVIDER` / `SHMEM_SCAN_MODEL` say otherwise, at most

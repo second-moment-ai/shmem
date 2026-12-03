@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -231,5 +233,72 @@ func TestFactViewOfTeammatesShare(t *testing.T) {
 	renderFactVisibility(&b, v)
 	if !strings.Contains(b.String(), "shared with you by Alice in alice/team") || strings.Contains(b.String(), "unshare") {
 		t.Fatalf("teammate's fact view = %q", b.String())
+	}
+}
+
+// runShareForget runs `shmem share forget` against a fake server that
+// holds staged and discarded nominations, answering the confirmation
+// with answer. It returns the calls the server saw.
+func runShareForget(t *testing.T, answer bool, args ...string) (calls []map[string]any, asked []string, err error) {
+	t.Helper()
+	hostedRoot(t, &fakeShareServer{})
+	shareTool = func(_ context.Context, tool string, a map[string]any, dst any) (string, error) {
+		if tool != "forget_nomination" {
+			return "", nil
+		}
+		calls = append(calls, maps.Clone(a)) // the command reuses its request map
+		out := `{"forgotten":[{"id":"n-1","title":"one","status":"staged"},{"id":"n-2","title":"two","status":"staged"},{"id":"n-3","title":"three","status":"discarded"}],"minted_deleted":1}`
+		if dst != nil {
+			if err := json.Unmarshal([]byte(out), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out, nil
+	}
+	origConfirm := confirm
+	confirm = func(q string) bool { asked = append(asked, q); return answer }
+	t.Cleanup(func() { confirm = origConfirm })
+	cmd := NewRootCmd("test")
+	cmd.SetArgs(append([]string{"share", "forget"}, args...))
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err = cmd.Execute()
+	return calls, asked, err
+}
+
+func TestShareForget(t *testing.T) {
+	// --all asks first, with the count from a dry run, then forgets.
+	calls, asked, err := runShareForget(t, true, "--all", "--discarded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || !strings.Contains(asked[0], "2 nomination(s) awaiting review and 1 discarded") {
+		t.Errorf("confirmation = %q", asked)
+	}
+	if len(calls) != 2 || calls[0]["dry_run"] != true || calls[1]["dry_run"] != nil ||
+		calls[1]["all"] != true || calls[1]["include_discarded"] != true {
+		t.Errorf("calls = %v, want a dry run then the forget", calls)
+	}
+
+	// A no changes nothing.
+	calls, _, err = runShareForget(t, false, "--all")
+	if err != nil || len(calls) != 1 || calls[0]["dry_run"] != true {
+		t.Errorf("declined: calls = %v, err = %v; want only the dry run", calls, err)
+	}
+
+	// --yes skips the question; ids go through as given.
+	calls, asked, err = runShareForget(t, true, "--yes", "n-1", "n-2")
+	if err != nil || len(asked) != 0 || len(calls) != 1 || calls[0]["dry_run"] != nil {
+		t.Fatalf("--yes: calls = %v, asked = %q, err = %v", calls, asked, err)
+	}
+	if ids, _ := calls[0]["nomination_ids"].([]string); len(ids) != 2 || ids[0] != "n-1" || calls[0]["all"] != false {
+		t.Errorf("--yes call = %v", calls[0])
+	}
+
+	// Nothing named, both named, or --discarded without --all: refused
+	// before the server hears of it.
+	for _, bad := range [][]string{{}, {"--all", "n-1"}, {"--discarded", "n-1"}} {
+		if calls, _, err := runShareForget(t, true, bad...); err == nil || len(calls) != 0 {
+			t.Errorf("share forget %v: calls = %v, err = %v; want a usage error", bad, calls, err)
+		}
 	}
 }

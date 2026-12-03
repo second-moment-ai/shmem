@@ -39,6 +39,7 @@ const (
 	ActionProjectUnshare    Action = "project-unshare"    // project sharing revoked
 	ActionNominationShare   Action = "nomination-share"   // a staged nomination was shared
 	ActionNominationDiscard Action = "nomination-discard" // a staged nomination was discarded
+	ActionNominationForget  Action = "nomination-forget"  // a nomination was removed from staging, free to be nominated again
 	ActionNudgeAccept       Action = "nudge-accept"       // an agent nudge was accepted
 	ActionNudgeDismiss      Action = "nudge-dismiss"      // an agent nudge was dismissed
 )

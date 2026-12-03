@@ -2068,7 +2068,8 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	addMembershipTools(server, l)
 
 	// Agent sharing tools (scan_shares, distill_facts, share_facts,
-	// share_status, discard_nomination, unshare_facts, set_sharing), on
+	// share_status, discard_nomination, forget_nomination, unshare_facts,
+	// set_sharing), on
 	// the caller's sharing workspace: the local root, or the account's
 	// root for an authenticated caller.
 	registerSharingTools(server, l)

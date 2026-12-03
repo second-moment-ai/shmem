@@ -1237,7 +1237,7 @@
       </div>
       <div class="section">
         <h2>Private audit log</h2>
-        <p class="muted">Every sharing action, including your private judgments (discards), which no one else sees.</p>
+        <p class="muted">Every sharing action, including your private judgments (discards and forgets), which no one else sees.</p>
         <div id="shares-log"></div>
       </div>`;
 
@@ -1406,7 +1406,8 @@
         ${(it.source_ids || []).length ? stagedSourcesDetails(it) : ''}
         <div class="staging-actions">
           <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
-          <button class="btn-discard" data-id="${esc(it.id)}">Discard</button>
+          <button class="btn-discard" data-id="${esc(it.id)}" data-act="forget" title="Clear it without deciding: a later scan may nominate it again">Forget</button>
+          <button class="btn-discard" data-id="${esc(it.id)}" title="Turn it down for good: these facts are never nominated again">Discard</button>
         </div>
       </div>`).join('');
     wireSourcesDetails(container);
@@ -1416,9 +1417,10 @@
       const discardBtn = e.target.closest('.btn-discard');
       if (!discardBtn) return;
       const id = discardBtn.dataset.id;
+      const forget = discardBtn.dataset.act === 'forget';
       discardBtn.disabled = true;
-      discardBtn.textContent = 'Discarding…';
-      const res = await fetch('/api/staging/discard', {
+      discardBtn.textContent = forget ? 'Forgetting…' : 'Discarding…';
+      const res = await fetch(forget ? '/api/staging/forget' : '/api/staging/discard', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),

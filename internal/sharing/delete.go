@@ -187,6 +187,32 @@ func (p Publisher) Delete(factIDs []string) (DeleteResult, error) {
 	return res, nil
 }
 
+// DeleteUnshared deletes the facts among factIDs that sit in no shared
+// space, and reports the ones it left because one does. Unlike Delete it
+// never retracts: a fact someone can read stays as it is.
+func (p Publisher) DeleteUnshared(factIDs []string) (deleted, kept []string, err error) {
+	if len(factIDs) == 0 {
+		return nil, nil, nil
+	}
+	sharesOf, err := p.sharesOfAll(factIDs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("find spaces holding the facts: %w", err)
+	}
+	var free []string
+	for _, id := range factIDs {
+		if len(sharesOf[id]) > 0 {
+			kept = append(kept, id)
+		} else {
+			free = append(free, id)
+		}
+	}
+	if len(free) == 0 {
+		return nil, kept, nil
+	}
+	res, err := p.Delete(free)
+	return res.Deleted, kept, err
+}
+
 // deleteOnServer deletes facts from the user's server root in batches,
 // returning how many leading ids the server confirmed before any
 // failure. The server's delete retracts each fact from the user's
