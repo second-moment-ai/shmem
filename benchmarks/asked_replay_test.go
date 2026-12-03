@@ -405,6 +405,10 @@ type askedOut struct {
 	RecencyPriorOn *bool  `json:"recency_prior_on,omitempty"`
 	// SizeLimit is SHMEM_EXP_SIZE_LIMIT's setting (qa.Experiment.SizeLimit).
 	SizeLimit string `json:"size_limit,omitempty"`
+	// QueryExpansion is SHMEM_EXP_QUERY_EXPANSION's setting and
+	// QueryRewrites the number of rewrites searched.
+	QueryExpansion string `json:"query_expansion,omitempty"`
+	QueryRewrites  int    `json:"query_rewrites,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
@@ -1805,6 +1809,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.SizeLimit = sl
 			o.SizeLimit = os.Getenv(qa.SizeLimitEnv)
 		}
+		if qe := queryExpansionFromEnv(t); qe != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.QueryExpansion = qe
+			o.QueryExpansion = os.Getenv(qa.QueryExpansionEnv)
+		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1837,6 +1848,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		return res, tr, err
 	}
 	res, tr, err := ask(filter)
+	if n := rewriteMisses.Load(); n > 0 {
+		t.Fatalf("rewrite cache: %d questions had no entry", n)
+	}
 	if err == nil && res.FactsConsulted == 0 && filter != nil {
 		o.Broadened = true
 		allowed, filter = nil, nil
@@ -1850,6 +1864,7 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	o.RegexType = string(res.QuestionType)
 	o.Budget, o.BudgetSource = tr.ResolvedBudget, tr.BudgetSource
+	o.QueryRewrites = tr.QueryRewrites
 	if o.ParentLink != "" {
 		o.ParentLinkAdmitted = []string{}
 		for _, id := range tr.ParentLinkAdmitted {

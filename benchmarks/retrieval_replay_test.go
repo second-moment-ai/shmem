@@ -511,6 +511,9 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.SizeLimitEnv, os.Getenv(qa.SizeLimitEnv))
 		e.SizeLimit, set = sl, true
 	}
+	if qe := queryExpansionFromEnv(t); qe != nil {
+		e.QueryExpansion, set = qe, true
+	}
 	if !set {
 		return nil, arm
 	}
@@ -668,6 +671,9 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 	res, err := p.Ask(rec.Question, 0, nil, opts)
 	if err != nil {
 		rec.Error = err.Error()
+	}
+	if n := rewriteMisses.Load(); n > 0 {
+		t.Fatalf("rewrite cache: %d questions had no entry", n)
 	}
 	rec.Now = now.Format(time.RFC3339)
 	rec.RegexType = string(res.QuestionType)

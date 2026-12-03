@@ -541,6 +541,17 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	pl := exp.parentLink()
 	recallMax := pl.recallDepth(resolvedMaxFacts)
 
+	// Experiment.QueryExpansion: the rewrites every recall below also
+	// searches.
+	qe := exp.queryExpansion()
+	var rewrites []string
+	if qe != nil {
+		rewrites = qe.rewritesFor(p.LLM, question)
+		if trace != nil {
+			trace.QueryRewrites = len(rewrites)
+		}
+	}
+
 	t0 := time.Now()
 	var recallResult types.RecallResult
 
@@ -556,7 +567,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			rec = &trace.Recalls[len(trace.Recalls)-1]
 			windowed.Trace = rec.Trace
 		}
-		filtered, err := p.DB.Recall(recallQ, recallMax, 0, windowed)
+		filtered, err := p.expandedRecall(qe, rewrites, recallQ, recallMax, windowed)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
 		}
@@ -583,7 +594,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 					bfTrace = &db.RecallTrace{TopK: trace.TopK}
 					trace.WindowBackfill = &WindowBackfillTrace{WindowedKept: kept}
 				}
-				unfiltered, err := p.DB.Recall(recallQ, recallMax, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: bfTrace, Experiment: timeFilter.Experiment})
+				unfiltered, err := p.expandedRecall(qe, rewrites, recallQ, recallMax, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: bfTrace, Experiment: timeFilter.Experiment})
 				if trace != nil {
 					rec := AskRecall{Label: "backfill", Facts: len(unfiltered.Facts), Trace: bfTrace}
 					if err != nil {
@@ -640,7 +651,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			trace.FallbackReason = fallbackReason
 		}
 		var err2 error
-		recallResult, err2 = p.DB.Recall(recallQ, recallMax, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace, Experiment: timeFilter.Experiment})
+		recallResult, err2 = p.expandedRecall(qe, rewrites, recallQ, recallMax, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace, Experiment: timeFilter.Experiment})
 		if err2 == nil && len(expanded) > 0 {
 			// The windows' facts first, then the unfiltered ranking, cut
 			// to the budget after the caller's filter (below).

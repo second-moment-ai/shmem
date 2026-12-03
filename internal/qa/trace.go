@@ -89,6 +89,10 @@ type AskTrace struct {
 	// ParentLinkAdmitted lists the facts Experiment.ParentLink promoted
 	// into the budget; nil when the experiment is off.
 	ParentLinkAdmitted []types.FactID `json:"parent_link_admitted,omitempty"`
+
+	// QueryRewrites is the number of rewrites Experiment.QueryExpansion
+	// searched alongside the question.
+	QueryRewrites int `json:"query_rewrites,omitempty"`
 }
 
 // WindowBackfillTrace records a WindowMinFacts backfill: how many facts the
