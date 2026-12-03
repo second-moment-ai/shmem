@@ -464,6 +464,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.ParentLinkEnv, os.Getenv(qa.ParentLinkEnv))
 		e.ParentLink, set = pl, true
 	}
+	rp, err := db.ParseRolePrior(os.Getenv(qa.RolePriorEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.RolePriorEnv, err)
+	}
+	if rp != nil {
+		t.Logf("%s=%s", qa.RolePriorEnv, rp)
+		e.RolePrior, set = rp, true
+	}
 	if !set {
 		return nil, arm
 	}
