@@ -820,6 +820,18 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .share-sources-toggle { margin-top: 6px; }
 .share-sources { margin-top: 8px; }
 .sources-how { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+/* A nomination's card: what would be shared first, set apart from the
+   evaluator's reason and the private sources */
+.nomination-why { margin-top: 4px; font-size: 13px; color: var(--muted); font-style: italic; }
+.nomination-why-label { font-family: var(--mono); font-size: 11px; font-style: normal; text-transform: uppercase; letter-spacing: 0.08em; border: 1px solid var(--line); border-radius: var(--radius); padding: 1px 6px; margin-right: 6px; }
+.ship-preview-toggle { margin-top: 10px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: 8px 12px; }
+.ship-preview-toggle > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.ship-preview { margin-top: 8px; }
+.ship-how { margin: 0 0 8px; }
+.ship-dropped { margin-bottom: 8px; padding: 8px 12px; }
+.ship-facts { max-height: 420px; overflow-y: auto; }
+.ship-fact + .ship-fact { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.ship-fact-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 2px; }
 .fact-link { text-decoration: none; }
 .fact-link:hover code { color: var(--link); text-decoration: underline; }
 
