@@ -180,6 +180,9 @@ type MemoryDB struct {
 	embeddingIndex *index.EmbeddingIndex
 
 	mu sync.RWMutex
+	// splitFacts, when set, splits long facts into pieces at save time
+	// (SetSplitFacts). Off by default.
+	splitFacts *SplitFacts
 	// dfCache memoizes keyword document frequencies for
 	// RecallExperiment.DropCommonFraction.
 	dfCache docFreqCache
@@ -266,6 +269,15 @@ func (db *MemoryDB) Insert(content string, source types.Source, ts time.Time, me
 // If Fact.ID is empty it's generated; if Timestamp is zero it's set to now.
 // Insert is preserved as a thin wrapper for backward compatibility.
 func (db *MemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
+	if sf := db.splitSetting(); sf != nil {
+		if pieces := sf.Split(fact); len(pieces) > 1 {
+			ids, err := db.InsertBatch(pieces)
+			if err != nil || len(ids) == 0 {
+				return "", err
+			}
+			return ids[0], nil
+		}
+	}
 	// Enforce the server's fact-size cap at the local write too. Accepting
 	// an oversized fact here would enqueue it for remote push in hosted
 	// mode, where the server rejects it on every retry, forever.
@@ -314,6 +326,9 @@ func (db *MemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
 // and one oversized record must not discard the rest. The returned IDs
 // cover only the inserted facts.
 func (db *MemoryDB) InsertBatch(items []types.Fact) ([]types.FactID, error) {
+	if sf := db.splitSetting(); sf != nil {
+		items = sf.SplitAll(items)
+	}
 	kept := items[:0:0]
 	for i := range items {
 		if err := types.CheckFactSize(items[i].Content); err != nil {

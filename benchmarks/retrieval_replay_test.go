@@ -644,6 +644,18 @@ func buildReplayStore(t *testing.T, bench, scope string, facts []types.Fact, tur
 			s.userTurns[s.turnOf[string(f.ID)]] = true
 		}
 	}
+	// Save-time splitting (db.SplitFactsEnv): each piece maps back to its
+	// fact's turn.
+	if sf, err := db.ParseSplitFacts(os.Getenv(db.SplitFactsEnv)); err != nil {
+		t.Fatalf("%s: %v", db.SplitFactsEnv, err)
+	} else if sf != nil {
+		facts = sf.SplitAll(facts)
+		for _, f := range facts {
+			if p := f.Metadata[db.SplitParentKey]; p != "" {
+				s.turnOf[string(f.ID)] = s.turnOf[p]
+			}
+		}
+	}
 	if os.Getenv("REPLAY_SCOPE_IN_INDEX") == "1" {
 		for i := range facts {
 			facts[i].Project = replayScopeProject
