@@ -161,6 +161,10 @@ type RecallExperiment struct {
 	// RecencyNow is the time a fact's age is measured from (the question's
 	// time); zero means the time of the recall.
 	RecencyNow time.Time `json:"recency_now,omitempty"`
+	// RecencyWeight scales the lift's recency term: the factor becomes
+	// 1 + RecencyWeight * 2^(-age/RecencyHalfLife). 0 means 1 (the full
+	// lift above).
+	RecencyWeight float64 `json:"recency_weight,omitempty"`
 
 	// WeightedPool cuts each index's candidate pool by the score the
 	// ranking will use, not by the index's own score. In production the
@@ -271,17 +275,27 @@ func RecencyLift(age, halfLife time.Duration) float64 {
 	return 1 + math.Exp2(-float64(age)/float64(halfLife))
 }
 
-// recencyLifts reports whether Recall lifts newer facts under x, and the
-// time ages are measured from.
-func (x *RecallExperiment) recencyLifts() (time.Duration, time.Time, bool) {
+// WeightedRecencyLift is RecencyLift with its recency term scaled by
+// weight: 1 + weight*(RecencyLift(age, halfLife)-1).
+func WeightedRecencyLift(age, halfLife time.Duration, weight float64) float64 {
+	return 1 + weight*(RecencyLift(age, halfLife)-1)
+}
+
+// recencyLifts reports whether Recall lifts newer facts under x, the time
+// ages are measured from, and the weight of the recency term.
+func (x *RecallExperiment) recencyLifts() (time.Duration, time.Time, float64, bool) {
 	if x == nil || x.RecencyHalfLife <= 0 {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
 	}
 	now := x.RecencyNow
 	if now.IsZero() {
 		now = time.Now()
 	}
-	return x.RecencyHalfLife, now, true
+	w := x.RecencyWeight
+	if w <= 0 {
+		w = 1
+	}
+	return x.RecencyHalfLife, now, w, true
 }
 
 // expands reports whether Recall runs temporal expansion under x.

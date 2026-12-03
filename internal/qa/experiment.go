@@ -75,6 +75,11 @@ type Experiment struct {
 	// lowest-ranked ones (see ParentLink). nil is production.
 	ParentLink *ParentLink `json:"parent_link,omitempty"`
 
+	// RecencyPrior lifts newer facts, fully for questions about recent
+	// work or the latest state and weakly (or not) for the rest
+	// (RecencyPrior). nil is production.
+	RecencyPrior *RecencyPrior `json:"recency_prior,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//

@@ -892,7 +892,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 	boostFused := fusionWeights == FusionWeightsFused && userBoost != 1
 	// RecallExperiment.RecencyHalfLife lifts newer facts in the same pass.
-	halfLife, recencyNow, lift := rx.recencyLifts()
+	halfLife, recencyNow, recencyWeight, lift := rx.recencyLifts()
 	if (downweight != nil || boostFused || lift) && len(allResults) > 0 {
 		ids := make([]types.FactID, 0, len(allResults))
 		for fid := range allResults {
@@ -914,7 +914,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 					w *= userBoost
 				}
 				if lift && allResults[cands[i].ID] > padFloor {
-					w *= RecencyLift(recencyNow.Sub(cands[i].Timestamp), halfLife)
+					w *= WeightedRecencyLift(recencyNow.Sub(cands[i].Timestamp), halfLife, recencyWeight)
 				}
 				if w != 1.0 {
 					if dt != nil {
