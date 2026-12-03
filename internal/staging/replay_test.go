@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -48,7 +50,7 @@ func TestReplayWalksHistoryAndLeavesTheArrivalCursor(t *testing.T) {
 	skipArrived(root, dbPath) // the arrival cursor has already passed them
 	before := loadScanState(root)
 
-	r, err := StartReplay(root, dbPath, time.Now().Add(-75*day), 3)
+	r, err := StartReplay(root, dbPath, time.Now().Add(-75*day), 3, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ func TestReplayRunsBesideTheScan(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
 	insertAt(t, dbPath, "history", time.Now().Add(-10*24*time.Hour))
-	if _, err := StartReplay(root, dbPath, time.Time{}, 1); err != nil {
+	if _, err := StartReplay(root, dbPath, time.Time{}, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	release := tryScanLock(root)
@@ -91,7 +93,7 @@ func TestReplayStopsAtItsStart(t *testing.T) {
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
 	insertAt(t, dbPath, "history", time.Now().Add(-10*24*time.Hour))
 	insertAt(t, dbPath, "stamped ahead", time.Now().Add(time.Hour))
-	if _, err := StartReplay(root, dbPath, time.Time{}, 4); err != nil {
+	if _, err := StartReplay(root, dbPath, time.Time{}, 4, false); err != nil {
 		t.Fatal(err)
 	}
 	if n := runReplay(t, root, dbPath, scanLLM{nomination: `[]`}); n != 1 {
@@ -101,7 +103,7 @@ func TestReplayStopsAtItsStart(t *testing.T) {
 
 func TestStartReplayRefusesTheFuture(t *testing.T) {
 	root, dbPath := scanEnv(t)
-	if _, err := StartReplay(root, dbPath, time.Now().Add(time.Hour), 4); !errors.Is(err, ErrReplayFuture) {
+	if _, err := StartReplay(root, dbPath, time.Now().Add(time.Hour), 4, false); !errors.Is(err, ErrReplayFuture) {
 		t.Fatalf("err %v; want ErrReplayFuture", err)
 	}
 	if Replay(root) != nil {
@@ -178,12 +180,12 @@ func TestReplayCutKeepsTiedFactsTogether(t *testing.T) {
 func TestNewReplaySurvivesAWindowOfTheOldOne(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	insertAt(t, dbPath, "history", time.Now().Add(-30*24*time.Hour))
-	old, err := StartReplay(root, dbPath, time.Now().Add(-90*24*time.Hour), 1)
+	old, err := StartReplay(root, dbPath, time.Now().Add(-90*24*time.Hour), 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Millisecond)
-	fresh, err := StartReplay(root, dbPath, time.Time{}, 1)
+	fresh, err := StartReplay(root, dbPath, time.Time{}, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +305,7 @@ func TestReplayWindowNotSavedIsAnError(t *testing.T) {
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
 	insertAt(t, dbPath, "history", time.Now().Add(-10*24*time.Hour))
 	insertAt(t, dbPath, "more history", time.Now().Add(-5*24*time.Hour))
-	if _, err := StartReplay(root, dbPath, time.Time{}, 2); err != nil {
+	if _, err := StartReplay(root, dbPath, time.Time{}, 2, false); err != nil {
 		t.Fatal(err)
 	}
 	renameReplay = func(string, string) error { return errors.New("in use") }
@@ -327,4 +329,68 @@ func TestReplayWindowNotSavedIsAnError(t *testing.T) {
 	if n := runReplay(t, root, dbPath, scanLLM{nomination: `[]`}); n != 2 {
 		t.Fatalf("the replay evaluated %d facts once saves worked; want 2", n)
 	}
+}
+
+// A replay only nominates: what a share-mode rule matches is staged for
+// review, aimed at the rule's target, and nothing reaches the space.
+// Asked to auto-share, it shares as a scan of new facts does.
+func TestReplayNominatesUnlessAskedToShare(t *testing.T) {
+	const rules = "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n    mode: share\n    target: team-memories\n"
+	l := scanLLM{nomination: `[{"title": "Old gotcha", "summary": "s", "rule": "gotchas", "fact_indices": [0, 1], "form": "raw"}]`}
+	inSpace := func(dbPath string) int {
+		memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+		defer memDB.Close()
+		facts, _ := memDB.Store.AllByProject("team-memories")
+		return len(facts)
+	}
+	seed := func(t *testing.T) (root, dbPath string) {
+		root, dbPath = scanEnv(t)
+		writeRules(t, root, rules)
+		for i := 0; i < 2; i++ {
+			insertAt(t, dbPath, "history", time.Now().Add(-time.Duration(30-i)*24*time.Hour))
+		}
+		skipArrived(root, dbPath)
+		return root, dbPath
+	}
+
+	t.Run("nominates", func(t *testing.T) {
+		root, dbPath := seed(t)
+		r, err := StartReplay(root, dbPath, time.Time{}, 1, false)
+		if err != nil || r.AutoShare {
+			t.Fatalf("replay = %+v, %v", r, err)
+		}
+		runReplay(t, root, dbPath, l)
+		staged := stagedItems(t, root)
+		if len(staged) != 1 || staged[0].Target != "team-memories" || staged[0].Rule != "gotchas" {
+			t.Fatalf("staged = %+v, want the match staged for review, aimed at the rule's target", staged)
+		}
+		if n := inSpace(dbPath); n != 0 {
+			t.Errorf("the space holds %d facts; a replay must share nothing unasked", n)
+		}
+		// The same rule still shares what a scan of new facts finds.
+		insertAt(t, dbPath, "new work", time.Now().Add(-2*time.Minute))
+		insertAt(t, dbPath, "more new work", time.Now().Add(-time.Minute))
+		res, err := Scan(root, dbPath, scanLLM{nomination: `[{"title": "New gotcha", "summary": "s", "rule": "gotchas", "fact_indices": [0, 1], "form": "raw"}]`}, time.Time{}, "", "dan", "test")
+		if err != nil || len(res.AutoShared) != 1 {
+			t.Fatalf("a scan of new facts should auto-share: %+v %v", res, err)
+		}
+	})
+
+	t.Run("auto-share", func(t *testing.T) {
+		root, dbPath := seed(t)
+		r, err := StartReplay(root, dbPath, time.Time{}, 1, true)
+		if err != nil || !r.AutoShare {
+			t.Fatalf("replay = %+v, %v", r, err)
+		}
+		if saved := Replay(root); saved == nil || !saved.AutoShare {
+			t.Fatalf("the saved replay lost its mode: %+v", saved)
+		}
+		runReplay(t, root, dbPath, l)
+		if staged := stagedItems(t, root); len(staged) != 0 {
+			t.Errorf("staged = %+v, want the match shared", staged)
+		}
+		if n := inSpace(dbPath); n < 2 {
+			t.Errorf("the space holds %d facts, want the shared span", n)
+		}
+	})
 }

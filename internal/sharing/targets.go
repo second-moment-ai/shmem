@@ -10,6 +10,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
 // Target validation (issue #439). A rule or nomination can aim at a
@@ -26,12 +27,56 @@ import (
 // rewrites a target it cannot verify — it suggests, and when the
 // listing is unavailable it reports "unverifiable", never "invalid".
 
+// A target may also spell out the caller's own account as its owner
+// ("alice@example.com/team-notes", or by the identity prefix,
+// "alice/team-notes"): a rules file written for a whole team names the
+// space the same way for its owner as for everyone else. That is the
+// owner's own project, not a foreign one, and every surface reads it as
+// the bare name (OwnTarget), so it resolves, shares, dedups and groups
+// exactly as "team-notes" does.
+
+// OwnTarget returns target as the bare project name when its owner part
+// is account, the caller's own, written in full or as its identity
+// prefix (the part before the @). Any other target, and every target
+// when account is unknown, is returned as given.
+//
+// The prefix spelling is the one suggestRef accepts. Where an account
+// whose whole identity is that prefix also exists ("alice" beside
+// "alice@example.com"), the short spelling reads as the caller's own;
+// the other account's project is reached by no other spelling, so a
+// server mixing the two forms should write owners in full.
+func OwnTarget(target, account string) string {
+	owner, name, qualified := permissions.ParseProjectRef(target)
+	if !qualified || account == "" || owner == "" || name == "" {
+		return target
+	}
+	if owner == account || strings.HasPrefix(account, owner+"@") {
+		return name
+	}
+	return target
+}
+
+// OwnTarget is the package-level OwnTarget for the Publisher's account:
+// the one it was given, else on a client the one its root last synced
+// as.
+func (p Publisher) OwnTarget(target string) string {
+	if !strings.Contains(target, "/") {
+		return target
+	}
+	account := p.Account
+	if account == "" && p.Host == nil {
+		account = shsync.LastAccount()
+	}
+	return OwnTarget(target, account)
+}
+
 // TargetStatus classifies how a share target resolved.
 type TargetStatus int
 
 const (
-	// TargetOwn is a bare name: a project in the user's own root,
-	// auto-created on first share — always valid.
+	// TargetOwn is a bare name, or the user's own account as owner: a
+	// project in the user's own root, auto-created on first share —
+	// always valid.
 	TargetOwn TargetStatus = iota
 	// TargetKnown is a foreign ref the remote lists for this user.
 	TargetKnown
@@ -79,6 +124,9 @@ const targetListTimeout = 5 * time.Second
 // caching it for the resolver's lifetime. Zero foreign targets = zero
 // network calls.
 type TargetResolver struct {
+	// own maps a target naming the caller's own account to its bare
+	// name (see OwnTarget); nil leaves targets as given.
+	own   func(string) string
 	fetch func() ([]string, bool)
 	once  sync.Once
 	refs  []string
@@ -94,10 +142,12 @@ func NewTargetResolver() *TargetResolver {
 // TargetResolver builds the resolver for this Publisher's account: its
 // Host's listing on the server, else the default remote's.
 func (p Publisher) TargetResolver() *TargetResolver {
+	r := NewTargetResolver()
 	if p.Host != nil {
-		return NewTargetResolverFunc(p.Host.SharedProjects)
+		r = NewTargetResolverFunc(p.Host.SharedProjects)
 	}
-	return NewTargetResolver()
+	r.own = p.OwnTarget
+	return r
 }
 
 // NewTargetResolverFunc injects the listing — tests, or a caller that
@@ -108,6 +158,9 @@ func NewTargetResolverFunc(fetch func() ([]string, bool)) *TargetResolver {
 
 // Check classifies one share target.
 func (r *TargetResolver) Check(target string) TargetCheck {
+	if r.own != nil {
+		target = r.own(target)
+	}
 	owner, name, isForeign := permissions.ParseProjectRef(target)
 	if !isForeign {
 		return TargetCheck{Status: TargetOwn}

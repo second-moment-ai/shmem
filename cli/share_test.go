@@ -15,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
 func TestResolveTargetsValidatesExplicitTo(t *testing.T) {
@@ -302,6 +303,127 @@ func TestShareForget(t *testing.T) {
 	for _, bad := range [][]string{{}, {"--all", "n-1"}, {"--discarded", "n-1"}} {
 		if calls, _, err := runShareForget(t, true, bad...); err == nil || len(calls) != 0 {
 			t.Errorf("share forget %v: calls = %v, err = %v; want a usage error", bad, calls, err)
+		}
+	}
+}
+
+// The header names the form that ships and counts the facts the body
+// lists, so a redaction that ships a fact as several lines, or a drop
+// rule that holds some back, doesn't leave the two disagreeing.
+func TestNominationPreviewHeaderMatchesWhatShips(t *testing.T) {
+	type fact = struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}
+	for _, tc := range []struct {
+		name            string
+		redacted        bool
+		sources, ships  int
+		dropped         []string
+		want, mustNotBe string
+	}{
+		{"redacted, more ship", true, 3, 9, nil, "· redacted span of 3 fact(s), ships as 9 ·", ""},
+		{"redacted, same count", true, 3, 3, nil, "· redacted span of 3 fact(s) ·", "ships as"},
+		{"span, some dropped", false, 6, 4, []string{"a", "b"}, "· span of 6 fact(s), 4 ship ·", ""},
+		{"span, all ship", false, 6, 6, nil, "· span of 6 fact(s) ·", "ship ·"},
+	} {
+		v := showView{ID: "n-1", Title: "t", Rule: "r", Staged: true, Redacted: tc.redacted, SourceCount: tc.sources, Dropped: tc.dropped, Content: "body"}
+		v.Facts = make([]fact, tc.ships)
+		var b strings.Builder
+		renderNominationPreview(&b, v)
+		got := b.String()
+		if !strings.Contains(got, tc.want) || (tc.mustNotBe != "" && strings.Contains(got, tc.mustNotBe)) {
+			t.Errorf("%s: header = %q, want %q", tc.name, got, tc.want)
+		}
+		if len(tc.dropped) > 0 && !strings.Contains(got, "⚠ 2 fact(s) blocked by a drop rule") {
+			t.Errorf("%s: the dropped-by-rule warning is gone: %q", tc.name, got)
+		}
+	}
+}
+
+// A replay sends auto_share only when asked, and says which mode the
+// server answered with, including a server too old to nominate only.
+func TestShareScanSinceSaysItsMode(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		answer string
+		sent   bool
+		want   string
+	}{
+		{"nominates", []string{"share", "scan", "--since", "28d"}, `{"until":"2026-11-01T00:00:00Z","auto_share":false}`, false, "It only nominates"},
+		{"auto-share", []string{"share", "scan", "--since", "28d", "--auto-share"}, `{"until":"2026-11-01T00:00:00Z","auto_share":true}`, true, "Auto-share is on"},
+		{"older server", []string{"share", "scan", "--since", "28d"}, `{"until":"2026-11-01T00:00:00Z"}`, false, "predates nominate-only replays"},
+	} {
+		var got map[string]any
+		shareTool = func(_ context.Context, tool string, args map[string]any, out any) (string, error) {
+			got = args
+			return "", json.Unmarshal([]byte(tc.answer), out)
+		}
+		cmd := NewRootCmd("test")
+		cmd.SetArgs(tc.args)
+		var err error
+		printed := captureStdout(t, func() { err = cmd.Execute() })
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, sent := got["auto_share"]; sent != tc.sent {
+			t.Errorf("%s: sent %v; auto_share sent = %v, want %v", tc.name, got, sent, tc.sent)
+		}
+		if !strings.Contains(printed, tc.want) {
+			t.Errorf("%s: printed %q, want %q", tc.name, printed, tc.want)
+		}
+	}
+
+	cmd := NewRootCmd("test")
+	cmd.SetArgs([]string{"share", "scan", "--auto-share"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "use it with --since") {
+		t.Errorf("--auto-share without --since: err = %v; want it refused", err)
+	}
+}
+
+func TestReplayLineSaysItsMode(t *testing.T) {
+	r := staging.ReplayState{Segments: []staging.ReplaySegment{{Total: 10, Facts: 5}}}
+	if got := replayLine(r, false); !strings.Contains(got, "(nominating only): 5 of 10 facts read") {
+		t.Errorf("replay line = %q", got)
+	}
+	r.AutoShare = true
+	if got := replayLine(r, false); !strings.Contains(got, "(auto-sharing under share-mode rules)") {
+		t.Errorf("replay line = %q", got)
+	}
+	// A server that didn't say is one that shares: never "nominating only".
+	r.AutoShare = false
+	if got := replayLine(r, true); strings.Contains(got, "nominating only") || !strings.Contains(got, "predates nominate-only replays") {
+		t.Errorf("replay line for an older server = %q", got)
+	}
+}
+
+// `shmem share` reads a replay that doesn't say whether it auto-shares
+// as an older server's, which shares: it must not report "nominating
+// only". A replay that says so is taken at its word.
+func TestShareStatusReplayLineForAnOlderServer(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	orig := shareTool
+	t.Cleanup(func() { shareTool = orig })
+	for _, tc := range []struct{ name, replay, want, mustNot string }{
+		{"older server", `{"segments":[{"total":10,"facts":5}]}`, "predates nominate-only replays", "nominating only"},
+		{"nominates", `{"segments":[{"total":10,"facts":5}],"auto_share":false}`, "(nominating only)", "predates"},
+		{"auto-shares", `{"segments":[{"total":10,"facts":5}],"auto_share":true}`, "(auto-sharing under share-mode rules)", "predates"},
+	} {
+		shareTool = func(context.Context, string, map[string]any, any) (string, error) {
+			return `{"replay":` + tc.replay + `}`, nil
+		}
+		cmd := NewRootCmd("test")
+		cmd.SetArgs([]string{"share"})
+		var err error
+		printed := captureStdout(t, func() { err = cmd.Execute() })
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !strings.Contains(printed, tc.want) || strings.Contains(printed, tc.mustNot) {
+			t.Errorf("%s: printed %q, want %q and not %q", tc.name, printed, tc.want, tc.mustNot)
 		}
 	}
 }

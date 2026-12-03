@@ -66,3 +66,31 @@ func TestTargetWarningsSilentWhenUnverifiable(t *testing.T) {
 		t.Errorf("unverifiable listing must not warn: %v", warnings)
 	}
 }
+
+// A target whose owner is the caller's own account is the bare project:
+// neither a rule, the default target nor a staged aim written that way
+// warns, in either spelling, while a foreign owner still does.
+func TestTargetWarningsOwnAccountAsOwner(t *testing.T) {
+	stubTargetResolver(t, []string{}, true)
+	pub := sharing.Publisher{Account: "alice@example.com"}
+	pending := []staging.Item{
+		{ID: "n-11111111", Target: "alice@example.com/team-notes"},
+		{ID: "n-22222222", Target: "alice/team-notes"},
+	}
+	cfg := staging.RulesConfig{
+		Settings: staging.Settings{DefaultTarget: "alice@example.com/team-notes"},
+		Rules: []staging.Rule{
+			{Title: "full", Target: "alice@example.com/team-notes"},
+			{Title: "prefix", Target: "alice/team-notes"},
+		},
+	}
+	if warnings := targetWarnings(pub, pending, cfg); len(warnings) != 0 {
+		t.Errorf("own-qualified targets must not warn: %v", warnings)
+	}
+
+	cfg.Rules = append(cfg.Rules, staging.Rule{Title: "theirs", Target: "bob@example.com/team-notes"})
+	warnings := targetWarnings(pub, pending, cfg)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], `rule "theirs"`) {
+		t.Errorf("a foreign owner must still warn, and only it: %v", warnings)
+	}
+}

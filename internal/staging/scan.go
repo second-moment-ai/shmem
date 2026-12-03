@@ -45,7 +45,9 @@ import (
 // every auto-share returns in the result for the caller to announce,
 // lands in the log, and shows in status. A failed auto-share (e.g. a
 // drop share-filter) fails closed: the nomination stays pending with a
-// note.
+// note. A history replay is the exception: its share-mode matches are
+// staged for review unless it was started with auto-share (see
+// ReplayState).
 // scanWindow bounds the raw facts a single pass pulls since the cursor,
 // before GatherFacts filters derived kinds and foreign replicas out. It
 // is also the window ShouldScan's gate probes, so the gate asks exactly
@@ -93,7 +95,8 @@ type NomInfo struct {
 	Facts     int    `json:"facts"`
 	Ships     int    `json:"ships,omitempty"` // facts sharing it places
 	Distilled bool   `json:"distilled"`
-	Target    string `json:"target,omitempty"` // pre-aimed by the rule
+	Redacted  bool   `json:"redacted,omitempty"` // ships its span redacted
+	Target    string `json:"target,omitempty"`   // pre-aimed by the rule
 	// Narrated says why a narrated nomination is narrated rather than
 	// shared as its span or a redaction of it ("" when it isn't).
 	Narrated string `json:"narrated,omitempty"`
@@ -168,7 +171,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	// Each scan reads targets' readers afresh, so a grant change
 	// reaches the next scan's checks.
 	forgetReaders(root)
-	cfg, err := LoadRulesConfig(root)
+	cfg, err := LoadRulesConfigFor(pub)
 	if err != nil {
 		return res, err
 	}
@@ -193,6 +196,14 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	resolver := newTargetResolver()
 	if pub.Host != nil {
 		resolver = pub.TargetResolver()
+	}
+	// Items and shares recorded with the account as their target's
+	// owner are the bare project's, for every dedup step below.
+	ownItems := func(items []Item) []Item {
+		for i := range items {
+			items[i].Target = pub.OwnTarget(items[i].Target)
+		}
+		return items
 	}
 
 	// The window: by arrival since the last scan, by fact time since
@@ -269,9 +280,10 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	}
 	defer ib.Close()
 
-	activeShares, sharedSources := sharedState(root, dbPath)
-	coverSettled(sharedSources, settledItems(ib))
+	activeShares, sharedSources := sharedState(root, dbPath, pub.OwnTarget)
+	coverSettled(sharedSources, ownItems(settledItems(ib)))
 	pending, _ := ib.List(StatusStaged)
+	pending = ownItems(pending)
 	coverage := coverageTitles(pending, activeShares)
 
 	noms, err := Evaluate(l, facts, rules, evaluatorNever(cfg, rules), coverage)
@@ -298,11 +310,19 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		return res, err
 	}
 
+	// A nomination under a name that is no rule's is dropped, loudly.
+	var invented []Nomination
+	noms, invented = knownRules(noms, rules)
+	for _, n := range invented {
+		res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
+			"dropped a nomination (%q): the scan model named rule %q for it, which isn't one of your rules", n.Title, n.Rule))
+	}
+
 	discarded := discardedSpans(ib)
 	noms = oneMomentPerRequest(noms, facts, discarded)
 	noms = startAtAsk(noms, facts, claimedFacts(ib, sharedSources), requestAllowed(pub, l, cfg))
 
-	settled := settledItems(ib)
+	settled := ownItems(settledItems(ib))
 	siblings := newSiblingGroups(cfg, noms)
 	for _, nom := range noms {
 		span, evaluated := spanHash(nom.SourceIDs), nom.SourceIDs
@@ -324,6 +344,11 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			// never auto-share it under one project's rule — fall back to
 			// a draft the user reviews and aims explicitly.
 			mode, target = ModeDraft, ""
+		}
+		if replay != nil && !replay.AutoShare && mode == ModeShare {
+			// A replay nominates only, unless asked to share (see
+			// ReplayState): the rule's target still aims the draft.
+			mode = ModeDraft
 		}
 		// A target the remote definitively doesn't know would make the
 		// nomination dead on arrival (and a share-mode rule would
@@ -371,7 +396,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && merged.reminted {
 					var held string
 					pending[i], held, _ = recheck(ib, pub, l, dbPath, cfg, pending[i], nom, checkTarget)
-					merged.Distilled, merged.Ships = pending[i].Narrated(), len(pending[i].Shipping())
+					merged.Distilled, merged.Redacted, merged.Ships = pending[i].Narrated(), pending[i].Redacted(), len(pending[i].Shipping())
 					if held != "" {
 						ib.SetNote(pending[i].ID, draftHeld(held))
 						res.Blocked = append(res.Blocked, pending[i].ID)
@@ -469,11 +494,16 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			if m.Why != "" {
 				why = m.Why
 			}
-			// A narrated item is named for what ships: the narration's
-			// own title, not the scan's summary of the span, which a
-			// separate model call wrote and which can say something
-			// different.
+			// A minted item is named for what ships: the narration's or
+			// redaction's own title, not the scan's summary of the span,
+			// which a separate model call wrote and which can say
+			// something the shipped text doesn't.
 			it.Title = m.Title
+		}
+		// So is a raw span that ships with tool output left out: the
+		// scan's title may state what only that output showed.
+		if nom.Form == FormRaw && !it.Minted() && leavesOut(pub, dbPath, nom.SourceIDs) {
+			it.Title = shippedTitle(pub, l, dbPath, nom.SourceIDs, it.Title, it.Title)
 		}
 		it.NarratedWhy = narratedWhy(it, why)
 		added, aerr := ib.Add(it)
@@ -515,7 +545,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 				ib.SetNote(it.ID, held)
 				res.Blocked = append(res.Blocked, it.ID)
 				res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-					Facts: len(it.SourceIDs), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
+					Facts: len(it.SourceIDs), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
 				continue
 			}
 			var status string
@@ -532,7 +562,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			continue // auto-shared items report under shared:, not nominated:
 		}
 		res.Nominations = append(res.Nominations, NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule,
-			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
+			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: target, Narrated: narratedWhy(it, why)})
 	}
 
 	advance()
@@ -619,7 +649,7 @@ func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target st
 // key holds every target's sources: an unaimed nomination counts a share
 // anywhere. The ledger drives this (shares minus unshares); live
 // placement is the memberships relation, which `share show` reads.
-func sharedState(root, dbPath string) ([]shares.Entry, map[string]map[string]string) {
+func sharedState(root, dbPath string, own func(string) string) ([]shares.Entry, map[string]map[string]string) {
 	var activeShares []shares.Entry
 	sharedSources := map[string]map[string]string{}
 	ledger, err := shares.Open(root)
@@ -635,6 +665,7 @@ func sharedState(root, dbPath string) ([]shares.Entry, map[string]map[string]str
 		if e.Unit != shares.UnitFact {
 			continue
 		}
+		e.Target = own(e.Target)
 		activeShares = append(activeShares, e)
 		markShared(sharedSources, e.Target, []string{e.Selector})
 		// A redacted share placed a stand-in; its source is covered too.
@@ -741,7 +772,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			// new to persist. (A raw item that a redact or narrate
 			// nomination falls inside is minted below, so it doesn't
 			// ship raw.)
-			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target}, nil
+			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: it.Target}, nil
 		}
 
 		// Mint over the widened span BEFORE persisting anything: a
@@ -802,6 +833,10 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			next.NarratedWhy = why
 		case form == FormRaw:
 			next.SourceIDs = unshared(merged, shared)
+			// The wider span is named for what it ships (see Scan).
+			if leavesOut(pub, dbPath, next.SourceIDs) {
+				next.Title = shippedTitle(pub, l, dbPath, next.SourceIDs, it.Title, it.Title)
+			}
 		default:
 			// Redacted or narrated, the union leaves out what the
 			// target already holds.
@@ -828,7 +863,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			_, _ = pub.Delete(gone)
 		}
 		*it = next // keep the caller's snapshot current
-		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Ships: len(it.Shipping()), Target: it.Target, reminted: true}, nil
+		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: it.Target, reminted: true}, nil
 	}
 	return nil, nil
 }
@@ -925,9 +960,14 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 			records[i] = pub.Unscrubbed().ShipContent(f)
 		}
 		hide := append(append([]string{}, nom.Redact...), omissions...)
-		ship, rerr := redactSpan(pub, l, facts, records, records, nil, hide, hide, nom.Summary, ids)
+		ship, title, rerr := redactSpan(pub, l, facts, records, records, nil, hide, hide, nom.Summary, ids)
 		if rerr == nil {
-			return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
+			// Named for what the redaction left: its own headline, or
+			// one asked for when its answer gave none.
+			if title == "" {
+				title = shippedTitle(pub, l, dbPath, ship, nom.Title, nom.Title)
+			}
+			return minted{ShipIDs: ship, Title: title, Form: FormRedact}, nil
 		}
 		why = "the redaction failed: " + rerr.Error()
 	}
@@ -999,10 +1039,13 @@ func narrationText(facts []types.Fact) string {
 // ships as when left alone (the same, except for a per-target copy,
 // whose records carry its omission marks); mark, if set, is applied to
 // each redacted record before it's compared or minted.
-func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig []string, mark func(string) string, hide, narrateHide []string, about string, span []string) ([]string, error) {
-	redacted, failed, err := distill.RedactRecords(l, sent, hide, maxRawChars)
+//
+// title is the redaction's own headline for what it left, "" when its
+// answer gave none.
+func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig []string, mark func(string) string, hide, narrateHide []string, about string, span []string) (ship []string, title string, err error) {
+	redacted, failed, title, err := distill.RedactRecords(l, sent, hide, maxRawChars)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	for i := range failed {
 		if failed[i] != nil {
@@ -1010,7 +1053,7 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 		}
 	}
 	if redacted, err = guardRecords(facts, sent, redacted); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var bad []types.Fact
 	at := map[int]int{} // bad's index → facts'
@@ -1024,7 +1067,7 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 	if len(bad) > 0 {
 		_, ls, derr := distill.DistillLines(l, bad, about, narrateHide)
 		if derr != nil && !errors.Is(derr, distill.ErrNoSteps) {
-			return nil, fmt.Errorf("narrating the facts the redaction couldn't keep: %w", derr)
+			return nil, "", fmt.Errorf("narrating the facts the redaction couldn't keep: %w", derr)
 		}
 		// Nothing to say for them (all of it to be left out): each ships
 		// as [omitted], below.
@@ -1034,12 +1077,12 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 			lines[i] = append(lines[i], ln)
 		}
 	}
-	var ship, made []string
-	undo := func(err error) ([]string, error) {
+	var made []string
+	undo := func(err error) ([]string, string, error) {
 		if len(made) > 0 {
 			_, _ = pub.Delete(made)
 		}
-		return nil, err
+		return nil, "", err
 	}
 	for i, f := range facts {
 		text := redacted[i]
@@ -1066,7 +1109,36 @@ func redactSpan(pub sharing.Publisher, l llm.LLM, facts []types.Fact, sent, orig
 		}
 		ship, made = append(ship, string(id)), append(made, string(id))
 	}
-	return ship, nil
+	return ship, title, nil
+}
+
+// leavesOut reports whether a span shipped raw by pub loses part of
+// what its facts hold (see Publisher.LeavesOut): the evaluator titled
+// more than ships. A span that can't be loaded doesn't.
+func leavesOut(pub sharing.Publisher, dbPath string, ids []string) bool {
+	facts, err := loadFacts(dbPath, ids)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(facts, pub.LeavesOut)
+}
+
+// shippedTitle is a headline for what ship holds as pub ships it,
+// written from that text alone (see distill.Title): keep, if set, is
+// the headline it has, kept when the text supports it. When the model
+// gives none, it is fallback: a nomination with a stale headline is
+// still better reviewed than lost.
+func shippedTitle(pub sharing.Publisher, l llm.LLM, dbPath string, ship []string, keep, fallback string) string {
+	facts, err := loadFacts(dbPath, ship)
+	if err != nil || len(facts) == 0 {
+		return fallback
+	}
+	sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
+	title, err := distill.Title(l, distill.FormatFactsForDistill(shipView(pub, facts)), keep)
+	if err != nil {
+		return fallback
+	}
+	return title
 }
 
 // mintStandIns is what a redacted span ships: each fact whose record

@@ -86,8 +86,10 @@ type Publisher struct {
 	// doesn't keep tool output; a fact shared by id ships as written.
 	CollapseTools bool
 	// ScrubPaths ships home directories as ~ and agent scratch and temp
-	// directories as <tmp> (see ScrubPaths), through the same stand-in.
-	// Set for every nominated span; a fact shared by id ships as written.
+	// directories as <tmp> (see ScrubPaths), and leaves out links to
+	// the author's agent sessions and artifacts (see ScrubLinks),
+	// through the same stand-in. Set for every nominated span, whatever
+	// its form; a fact shared by id ships as written.
 	ScrubPaths bool
 }
 
@@ -165,6 +167,10 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 	if len(factIDs) == 0 {
 		return Result{}, fmt.Errorf("nothing to share: no fact ids given")
 	}
+	// The caller's own account as owner is their own project (see
+	// OwnTarget): placed, checked for conflicts and recorded under the
+	// bare name, like any share to it.
+	target = p.OwnTarget(target)
 	_, projectName, isForeign := permissions.ParseProjectRef(target)
 
 	srcFacts, err := p.getFacts(factIDs)
@@ -287,6 +293,7 @@ func (p Publisher) Unshare(factIDs []string, target string) (Result, error) {
 	if len(factIDs) == 0 {
 		return Result{}, fmt.Errorf("nothing to unshare: no fact ids given")
 	}
+	target = p.OwnTarget(target)
 	_, projectName, isForeign := permissions.ParseProjectRef(target)
 
 	// Snippets for the private ledger, captured before any deletion.
@@ -445,6 +452,7 @@ func (p Publisher) foreignPlacements(factIDs []string, out map[string][]store.Me
 // space: a foreign ref (owner/name), or an own project with at least
 // one group grant.
 func (p Publisher) isSharedSpace(name string) bool {
+	name = p.OwnTarget(name)
 	if _, _, isForeign := permissions.ParseProjectRef(name); isForeign {
 		return true
 	}
@@ -849,6 +857,7 @@ func (p Publisher) unshareRemote(target string, ids []string, eventFact types.Fa
 // first drop), it collects every drop so the reviewer sees the full
 // picture.
 func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []types.Fact, dropped []string, err error) {
+	target = p.OwnTarget(target)
 	_, projectName, _ := permissions.ParseProjectRef(target)
 	filters := p.shareFilterSet(projectName)
 	for _, f := range facts {
@@ -1074,7 +1083,9 @@ func (p Publisher) checkRedactedConflict(srcFacts []types.Fact, target string) e
 		return err
 	}
 	for _, e := range active {
-		if e.Unit != shares.UnitFact || e.Target != target {
+		// An entry from before own-qualified targets were read as bare
+		// names may carry the owner; it is the same project.
+		if e.Unit != shares.UnitFact || p.OwnTarget(e.Target) != target {
 			continue
 		}
 		if src := e.Refs["redacted_source"]; src != "" && sources[src] {
@@ -1210,6 +1221,7 @@ func Snippet(f types.Fact) string { return factSnippet(f) }
 // unshared). Falls back to just the fact itself — half a story is
 // worse than none, so retraction surfaces default to the whole span.
 func (p Publisher) SpanOf(factID, target string) []string {
+	target = p.OwnTarget(target)
 	ledger, err := shares.Open(p.Root)
 	if err != nil {
 		return []string{factID}
@@ -1439,6 +1451,7 @@ type LogEntry struct {
 // this machine). Events carry ids only — snippets are joined from the live
 // fact here, so retraction leaves no residue.
 func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool) ([]LogEntry, error) {
+	project = p.OwnTarget(project)
 	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		return nil, err
@@ -1565,6 +1578,7 @@ func AudienceOf(project string) []string {
 // AudienceOf is the package-level AudienceOf for a project of the
 // Publisher's root.
 func (p Publisher) AudienceOf(project string) []string {
+	project = p.OwnTarget(project)
 	if _, _, isForeign := permissions.ParseProjectRef(project); isForeign {
 		return nil
 	}

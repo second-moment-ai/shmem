@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"testing"
 	"time"
 
@@ -28,6 +30,9 @@ func (a answersLLM) CanGenerate() bool                              { return tru
 func (a answersLLM) Generate(prompt string) (string, error) {
 	if strings.Contains(prompt, checkPrompt) {
 		return cleanCheck, nil
+	}
+	if strings.Contains(prompt, distill.TitlePromptLead) {
+		return "", nil
 	}
 	if !strings.Contains(prompt, "ACTIVITY LOG") {
 		return "TITLE: ignored\n\nAgent wrote the distilled body.", nil

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -43,6 +44,8 @@ func (c checkLLM) Generate(prompt string) (string, error) {
 	switch {
 	case strings.Contains(prompt, "ACTIVITY LOG"):
 		return c.nomination, nil
+	case strings.Contains(prompt, distill.TitlePromptLead):
+		return "", nil // no headline: the item keeps its title
 	case strings.Contains(prompt, checkPrompt):
 		*c.checked = append(*c.checked, prompt)
 		return pop(c.checks), nil

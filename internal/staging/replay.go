@@ -25,10 +25,22 @@ import (
 // the arrival cursor's. Dedup, discards and never-rules apply exactly as
 // they do to new facts; segments are disjoint, so their windows never
 // share a fact.
+//
+// One thing differs from a scan of new facts: a replay only nominates.
+// A rule in share mode stages what it matches, aimed at its target, for
+// the person to review, as a draft rule would. A history is weeks of
+// work read in minutes, and shares placed at that rate reach a space's
+// readers before anyone has looked at one. AutoShare, asked for by
+// name, lets share-mode rules share as they do for new facts.
 type ReplayState struct {
 	From     time.Time       `json:"from"`  // asked to start here (zero: the earliest memory)
 	Until    time.Time       `json:"until"` // when it was asked for; the end of history
 	Segments []ReplaySegment `json:"segments"`
+	// AutoShare lets share-mode rules share what this replay finds
+	// without review. Off unless the replay was asked for with it.
+	// Always written, so a client can tell a server that only nominates
+	// from one too old to know the difference.
+	AutoShare bool `json:"auto_share"`
 }
 
 // ReplaySegment is one stretch of a replay's history: facts after From
@@ -152,8 +164,9 @@ var ErrReplayFuture = errors.New("a replay starts in the past: nothing has been 
 // to be replayed, cut into at most parts segments of about equal size. A
 // zero since starts at the earliest memory. It replaces a replay already
 // running; a scan in flight with a window of the old one leaves the new
-// one in place.
-func StartReplay(root, dbPath string, since time.Time, parts int) (ReplayState, error) {
+// one in place. The replay only nominates unless autoShare is set (see
+// ReplayState).
+func StartReplay(root, dbPath string, since time.Time, parts int, autoShare bool) (ReplayState, error) {
 	now := time.Now().UTC()
 	if !since.IsZero() && !since.Before(now) {
 		return ReplayState{}, ErrReplayFuture
@@ -168,7 +181,7 @@ func StartReplay(root, dbPath string, since time.Time, parts int) (ReplayState, 
 	if err != nil {
 		return ReplayState{}, err
 	}
-	r := ReplayState{From: since.UTC(), Until: now, Segments: splitTimes(stamps, start, now, parts)}
+	r := ReplayState{From: since.UTC(), Until: now, Segments: splitTimes(stamps, start, now, parts), AutoShare: autoShare}
 	replayMu.Lock()
 	defer replayMu.Unlock()
 	return r, saveReplay(root, r)

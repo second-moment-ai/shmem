@@ -46,6 +46,16 @@ func renderShareStatus(ctx context.Context, asJSON bool) error {
 	if err := json.Unmarshal([]byte(out), &view); err != nil {
 		return fmt.Errorf("unrecognized share_status response: %w", err)
 	}
+	// A server from before replays nominated only sends no auto_share,
+	// and shares what a share-mode rule matches: absent is not false.
+	var sent struct {
+		Replay *struct {
+			AutoShare *bool `json:"auto_share"`
+		} `json:"replay"`
+	}
+	if json.Unmarshal([]byte(out), &sent) == nil && sent.Replay != nil && sent.Replay.AutoShare == nil {
+		view.Summary.ReplayModeUnknown = true
+	}
 	if view.SharingOff {
 		fmt.Println("Sharing is off for your account: nothing new is nominated or shared. Turn it on with: shmem share enable")
 		fmt.Println()
@@ -112,6 +122,9 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 				// As scan and share show count it.
 				count = narratedKind(len(it.SourceIDs), len(it.Shipping()))
 			}
+			if n := len(it.Shipping()); it.Redacted() && n != len(it.SourceIDs) {
+				count += fmt.Sprintf(", ships as %d", n)
+			}
 			detail := fmt.Sprintf("(%s · %s", it.ID, count)
 			if it.Rule != "" {
 				detail += " · rule: " + truncateMiddle(it.Rule, 24)
@@ -152,7 +165,7 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 	}
 	fmt.Fprintln(out, footer)
 	if r := sum.Replay; r != nil {
-		fmt.Fprintln(out, replayLine(*r))
+		fmt.Fprintln(out, replayLine(*r, sum.ReplayModeUnknown))
 	}
 	if sum.Unreadable > 0 {
 		fmt.Fprintf(out, "Skipped %d facts: the scan model's answer for them could not be read (latest %s).\n",
@@ -252,7 +265,7 @@ func newShareStatusCmd() *cobra.Command {
 // (share-mode rules share immediately, loudly). The server also runs it
 // on its own after your writes arrive.
 func newShareScanCmd() *cobra.Command {
-	var quiet bool
+	var quiet, autoShare bool
 	var since string
 	cmd := &cobra.Command{
 		Use:   "scan",
@@ -266,11 +279,21 @@ turned sharing on, or from before a rule change. The server works
 through it in the background, a window at a time, under your current
 rules; anything already shared, nominated or discarded is skipped.
 "shmem share" shows how far it has got. To have nominations proposed
-afresh under changed rules, clear them first: shmem share forget --all`,
+afresh under changed rules, clear them first: shmem share forget --all
+
+A replay only nominates: what a rule in "mode: share" matches is staged
+for you to review, like a draft rule's, because a history is read far
+faster than you can check what it places. Add --auto-share to let those
+rules share what the replay finds without review, as they do for new
+facts.`,
 		Example: `  shmem share scan
-  shmem share scan --since 2026-03-01   # replay memory from March 1
-  shmem share scan --since all          # replay all of it`,
+  shmem share scan --since 2026-03-01   # replay memory from March 1, nominating
+  shmem share scan --since all          # replay all of it, nominating
+  shmem share scan --since all --auto-share   # ...and let share-mode rules share`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if autoShare && since == "" {
+				return fmt.Errorf("--auto-share applies to a replay: use it with --since. A scan of new facts already shares what share-mode rules match")
+			}
 			if since != "" {
 				// Parsed here, so a date is the user's midnight, not the
 				// server's.
@@ -282,8 +305,17 @@ afresh under changed rules, clear them first: shmem share forget --all`,
 					}
 					arg = t.UTC().Format(time.RFC3339)
 				}
-				var r staging.ReplayState
-				out, err := shareTool(cmd.Context(), "scan_shares", map[string]any{"since": arg}, &r)
+				// The outer auto_share shadows the state's own: absent
+				// from a server that predates nominate-only replays.
+				var r struct {
+					staging.ReplayState
+					Mode *bool `json:"auto_share"`
+				}
+				toolArgs := map[string]any{"since": arg}
+				if autoShare {
+					toolArgs["auto_share"] = true
+				}
+				out, err := shareTool(cmd.Context(), "scan_shares", toolArgs, &r)
 				if err != nil {
 					return shareErr(err)
 				}
@@ -299,8 +331,9 @@ afresh under changed rules, clear them first: shmem share forget --all`,
 					start = r.From.Local().Format("Jan 2, 2006 15:04")
 				}
 				fmt.Printf("Replaying memory from %s up to %s under your current share rules.\n"+
+					"%s\n"+
 					"The server works through it in the background; \"shmem share\" shows how far it has got.\n",
-					start, r.Until.Local().Format("Jan 2 15:04"))
+					start, r.Until.Local().Format("Jan 2 15:04"), replayModeNote(r.Mode))
 				return nil
 			}
 			out, err := shareCallTool(cmd.Context(), "scan_shares", nil)
@@ -323,7 +356,8 @@ afresh under changed rules, clear them first: shmem share forget --all`,
 		},
 	}
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "No output")
-	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this time (YYYY-MM-DD, RFC3339, or relative like 30d), or "all"`)
+	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this time (YYYY-MM-DD, RFC3339, or relative like 30d), or "all"; nominates only`)
+	cmd.Flags().BoolVar(&autoShare, "auto-share", false, `With --since: let "mode: share" rules share what the replay finds without review`)
 	return cmd
 }
 
@@ -335,10 +369,7 @@ func printScanResult(res staging.ScanResult) {
 	}
 	fmt.Printf("Scanned %d facts:\n", res.Evaluated)
 	for _, n := range res.Nominations {
-		kind := fmt.Sprintf("span of %d fact(s)", n.Facts)
-		if n.Distilled {
-			kind = narratedKind(n.Facts, n.Ships)
-		}
+		kind := staging.KindOf(n.Facts, n.Distilled, n.Redacted, n.Ships)
 		detail := fmt.Sprintf("%s · %s · rule: %s", n.ID, kind, n.Rule)
 		if n.Target != "" {
 			detail += " · → " + n.Target
@@ -741,12 +772,36 @@ func truncateMiddle(s string, max int) string {
 	return string(r[:half]) + "…" + string(r[len(r)-(max-1-half):])
 }
 
-// replayLine says how far a history replay has got.
-func replayLine(r staging.ReplayState) string {
+// replayLine says how far a history replay has got, and whether it
+// shares what share-mode rules match or only nominates it. unknown is
+// a server that didn't say: one from before replays nominated only,
+// which shares them.
+func replayLine(r staging.ReplayState, unknown bool) string {
+	mode := "nominating only"
+	switch {
+	case unknown:
+		mode = "this server predates nominate-only replays: sharing under share-mode rules without review"
+	case r.AutoShare:
+		mode = "auto-sharing under share-mode rules"
+	}
 	facts, total, _ := r.Progress()
 	if total == 0 {
-		return "Replaying history under your current rules: starting."
+		return fmt.Sprintf("Replaying history under your current rules (%s): starting.", mode)
 	}
-	return fmt.Sprintf("Replaying history under your current rules: %d of %d facts read (%d%%), up to %s.",
-		facts, total, 100*facts/total, r.Until.Local().Format("Jan 2 15:04"))
+	return fmt.Sprintf("Replaying history under your current rules (%s): %d of %d facts read (%d%%), up to %s.",
+		mode, facts, total, 100*facts/total, r.Until.Local().Format("Jan 2 15:04"))
+}
+
+// replayModeNote is the line a replay's start prints about what it
+// does with a share-mode rule's matches, from the server's answer. A
+// server from before replays nominated only says nothing (nil): it
+// shares them whatever was asked, and the note says so.
+func replayModeNote(autoShare *bool) string {
+	switch {
+	case autoShare == nil:
+		return "This server predates nominate-only replays: what a \"mode: share\" rule matches is shared without review."
+	case *autoShare:
+		return "Auto-share is on: what a \"mode: share\" rule matches is shared without review."
+	}
+	return "It only nominates: what a \"mode: share\" rule matches is staged for your review, not shared. Add --auto-share to share it without review."
 }

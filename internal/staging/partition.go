@@ -501,11 +501,14 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 		// out too.
 		narrate := append(append([]string{}, hide...), nom.omit...)
 		mark := func(s string) string { return strings.ReplaceAll(s, omittedMark, distill.Omitted) }
-		ship, rerr := redactSpan(pub, l, c.facts, records, c.sources, mark, hide, narrate, nom.Summary, nom.SourceIDs)
+		ship, title, rerr := redactSpan(pub, l, c.facts, records, c.sources, mark, hide, narrate, nom.Summary, nom.SourceIDs)
 		if rerr != nil {
 			return minted{}, rerr
 		}
-		return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
+		if title == "" {
+			title = shippedTitle(pub, l, pub.DBPath, ship, nom.Title, nom.Title)
+		}
+		return minted{ShipIDs: ship, Title: title, Form: FormRedact}, nil
 	}
 	for i := range records {
 		records[i] = strings.ReplaceAll(records[i], omittedMark, distill.Omitted)
@@ -514,7 +517,8 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 	if err != nil {
 		return minted{}, err
 	}
-	return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
+	// A copy that left parts out for other targets is named for its own.
+	return minted{ShipIDs: ship, Title: shippedTitle(pub, l, pub.DBPath, ship, nom.Title, nom.Title), Form: FormRedact}, nil
 }
 
 // siblingGroups finds the nominations that share a span but aim at

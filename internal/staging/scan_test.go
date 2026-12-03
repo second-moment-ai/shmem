@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -30,6 +31,9 @@ func (s scanLLM) Generate(prompt string) (string, error) {
 	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
+	}
+	if strings.Contains(prompt, distill.TitlePromptLead) {
+		return "", nil // no headline: the item keeps its title
 	}
 	return "TITLE: ignored\n\nAgent wrote the distilled body.", nil
 }
@@ -230,6 +234,9 @@ func (s failDistillLLM) Generate(prompt string) (string, error) {
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
 	}
+	if strings.Contains(prompt, distill.TitlePromptLead) {
+		return "", nil // no headline: the item keeps its title
+	}
 	return "", fmt.Errorf("distill unavailable")
 }
 
@@ -426,6 +433,9 @@ func (s titledLLM) Generate(prompt string) (string, error) {
 	}
 	if strings.Contains(prompt, "ACTIVITY LOG") {
 		return s.nomination, nil
+	}
+	if strings.Contains(prompt, distill.TitlePromptLead) {
+		return "", nil // no headline: the item keeps its title
 	}
 	return "TITLE: " + s.distilledTitle + "\n\nAgent wrote the distilled body.", nil
 }

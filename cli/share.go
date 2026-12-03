@@ -472,12 +472,11 @@ func narratedKind(sources, ships int) string {
 
 // renderNominationPreview renders a staged nomination: its metadata and
 // next steps in the header, then the exact content sharing it would ship
-// (the distilled fact, or every fact in the verbatim span).
+// (the narrated lines, or every fact of the span as it ships). The
+// header names the form and counts the facts the body lists, so the two
+// agree when a redaction or a drop rule changed how many ship.
 func renderNominationPreview(b *strings.Builder, v showView) {
-	kind := fmt.Sprintf("span of %d fact(s)", v.SourceCount)
-	if v.Distilled {
-		kind = narratedKind(v.SourceCount, len(v.Facts))
-	}
+	kind := staging.KindOf(v.SourceCount, v.Distilled, v.Redacted, len(v.Facts))
 	target := v.Target
 	if target == "" {
 		target = "(default target at share time)"
