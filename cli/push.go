@@ -89,7 +89,7 @@ Local DB is never modified — push is purely additive on the remote.`,
 	cmd.Flags().BoolVar(&stranded, "stranded", false, "List this machine's own facts that never entered the push queue (never replicas or other users' facts), confirm, then queue and drain them")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "With --stranded, push without asking")
 	cmd.Flags().StringArrayVar(&only, "project", nil, "With --all, push only the facts in this project (repeatable)")
-	cmd.Flags().IntVar(&batchSize, "batch", 100, "Facts per server request (only used with --all)")
+	cmd.Flags().IntVar(&batchSize, "batch", 100, "Most facts per server request; large facts go in smaller batches (only used with --all)")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Concurrent batch workers (only used with --all)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "Drain deadline (each successful send commits immediately so partial progress survives)")
 	cmd.MarkFlagsMutuallyExclusive("all", "stranded")
@@ -331,6 +331,65 @@ func warnUnreadable(n int) {
 	}
 }
 
+// pushBatchBytes is the most encoded fact data one full-upload request
+// carries, whatever --batch says: the server refuses a larger body (see
+// remotedb.MaxBatchBytes). Tests change it.
+var pushBatchBytes = remotedb.MaxBatchBytes
+
+// pushErrorsShown is how many distinct batch errors a full upload prints.
+const pushErrorsShown = 5
+
+// cutBatches splits facts into consecutive batches of at most count
+// facts and at most maxBytes of encoded data. A fact larger than
+// maxBytes on its own still gets a batch, alone.
+func cutBatches(facts []types.Fact, count, maxBytes int) [][]types.Fact {
+	var out [][]types.Fact
+	start, size := 0, 0
+	for i := range facts {
+		n := remotedb.BatchFactSize(facts[i])
+		if i > start && (i-start >= count || size+n > maxBytes) {
+			out = append(out, facts[start:i])
+			start, size = i, 0
+		}
+		size += n
+	}
+	if start < len(facts) {
+		out = append(out, facts[start:])
+	}
+	return out
+}
+
+// pushErrors collects the batch failures of a full upload: the first
+// few distinct ones, in the order they happened.
+type pushErrors struct {
+	mu    stdsync.Mutex
+	seen  map[string]bool
+	first string
+}
+
+// add records err and reports whether it is one of the first few
+// distinct errors, the ones worth printing.
+func (p *pushErrors) add(err error) bool {
+	msg := err.Error()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seen[msg] || len(p.seen) >= pushErrorsShown {
+		return false
+	}
+	if p.seen == nil {
+		p.seen = map[string]bool{}
+		p.first = msg
+	}
+	p.seen[msg] = true
+	return true
+}
+
+func (p *pushErrors) firstCause() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.first
+}
+
 func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (pushAllStats, error) {
 	var st pushAllStats
 	printf := func(format string, a ...any) {
@@ -428,7 +487,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		printf("Local-only:  %d facts in %s left out (name one with --project to push it)\n", localOnlyLeft, strings.Join(projects.LocalOnlyProjects(), ", "))
 	}
 	printf("Remote:      %s\n", remoteLabel(r))
-	printf("Workers:     %d × batch %d\n", workers, batchSize)
+	printf("Workers:     %d × batch %d (at most %d MiB each)\n", workers, batchSize, pushBatchBytes>>20)
 	printf("\n")
 
 	if total == 0 {
@@ -438,11 +497,14 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 
 	// One MCP session per worker. Independent sessions sidestep any
 	// SDK-internal serialization across CallTool calls.
+	connect := func() (*remotedb.RemoteMemoryDB, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
+	}
 	rs := make([]*remotedb.RemoteMemoryDB, workers)
 	for i := 0; i < workers; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		conn, cerr := remotedb.New(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()})
-		cancel()
+		conn, cerr := connect()
 		if cerr != nil {
 			for j := 0; j < i; j++ {
 				_ = rs[j].Close()
@@ -491,14 +553,14 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	// batch counts as memories by its part, not its offset (with no
 	// memories, the share events start at 0 too).
 	for p, part := range [][2]int{{0, memories}, {memories, total}} {
-		for i := part[0]; i < part[1]; i += batchSize {
-			end := min(i+batchSize, part[1])
-			batches = append(batches, job{idx: len(batches), batch: facts[i:end], memories: p == 0})
+		for _, b := range cutBatches(facts[part[0]:part[1]], batchSize, pushBatchBytes) {
+			batches = append(batches, job{idx: len(batches), batch: b, memories: p == 0})
 		}
 	}
 
 	jobs := make(chan job, workers*2)
-	var stored, deduped, skipped, failedFacts, doneBatches atomic.Int64
+	var stored, deduped, skipped, failedFacts atomic.Int64
+	var failures pushErrors
 	var storedMem, dedupedMem atomic.Int64
 	var wg stdsync.WaitGroup
 	start := time.Now()
@@ -537,18 +599,45 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
-			conn := rs[workerID]
-			for j := range jobs {
-				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-				res, ierr := conn.BatchInsert(ctx, j.batch)
-				cancel()
-				if ierr != nil {
-					failedFacts.Add(int64(len(j.batch)))
-					n := doneBatches.Add(1)
-					if n <= 5 && out.verbose {
-						fmt.Fprintf(os.Stderr, "  batch %d failed (%d facts): %v\n", j.idx, len(j.batch), ierr)
+			// send uploads one batch on this worker's session. A failed
+			// call can leave the session closed (a refused request body
+			// does), which would fail every later batch too, so the
+			// session is dropped and the next send opens a new one.
+			send := func(batch []types.Fact) (remotedb.BatchInsertResult, error) {
+				if rs[workerID] == nil {
+					conn, cerr := connect()
+					if cerr != nil {
+						return remotedb.BatchInsertResult{}, fmt.Errorf("reconnect to remote: %w", cerr)
 					}
-					continue
+					rs[workerID] = conn
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				res, ierr := rs[workerID].BatchInsert(ctx, batch)
+				if ierr != nil {
+					_ = rs[workerID].Close()
+					rs[workerID] = nil
+				}
+				return res, ierr
+			}
+			// upload sends a batch, halving it for as long as the server
+			// refuses it as too large: the byte budget is an estimate,
+			// and a server or proxy may accept less than it assumes.
+			var upload func(j job, batch []types.Fact)
+			upload = func(j job, batch []types.Fact) {
+				res, ierr := send(batch)
+				if ierr != nil && errors.Is(ierr, remotedb.ErrRequestTooLarge) && len(batch) > 1 {
+					half := len(batch) / 2
+					upload(j, batch[:half])
+					upload(j, batch[half:])
+					return
+				}
+				if ierr != nil {
+					failedFacts.Add(int64(len(batch)))
+					if failures.add(ierr) && out.verbose {
+						fmt.Fprintf(os.Stderr, "  batch %d failed (%d facts): %v\n", j.idx, len(batch), ierr)
+					}
+					return
 				}
 				stored.Add(int64(res.Stored))
 				deduped.Add(int64(res.Deduped))
@@ -558,7 +647,9 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 				}
 				skipped.Add(int64(res.Skipped))
 				failedFacts.Add(int64(res.Failed))
-				doneBatches.Add(1)
+			}
+			for j := range jobs {
+				upload(j, j.batch)
 			}
 		}(w)
 	}
@@ -586,6 +677,9 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	printf("Done. stored=%d deduped=%d skipped=%d failed=%d duration=%s\n",
 		st.Stored, st.Deduped, st.Skipped, st.Failed, elapsed)
 	if st.Failed > 0 {
+		if cause := failures.firstCause(); cause != "" {
+			return st, fmt.Errorf("%d facts failed to upload (first error: %s) — re-run to retry (idempotent)", st.Failed, cause)
+		}
 		return st, fmt.Errorf("%d facts failed to upload — re-run to retry (idempotent)", st.Failed)
 	}
 	return st, nil
