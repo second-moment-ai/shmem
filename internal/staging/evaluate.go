@@ -68,6 +68,11 @@ type Nomination struct {
 	// the parts of a moment nominated for several targets that only
 	// concern the others. Set by the scan, never by the evaluator.
 	omit []string
+	// unmatched is set when the evaluator's rule is no rule's title,
+	// an empty or missing one included; Rule is then empty and named
+	// is what it answered. Set by ruleless.
+	unmatched bool
+	named     string
 	// Resolved by Evaluate from FactIndices:
 	SourceIDs []string `json:"-"`
 	Project   string   `json:"-"`
@@ -350,7 +355,7 @@ func (h *hideList) UnmarshalJSON(b []byte) error {
 // an answer is read as the title it starts with (the longest, when one
 // title begins another), and a title in another case as the title.
 // Anything else is kept as given: a name that is no rule's, which the
-// scan drops (see knownRules).
+// scan stages under no rule (see ruleless).
 func ruleTitle(got string, rules []Rule) string {
 	name := strings.TrimSpace(got)
 	best, folded := "", ""
@@ -379,23 +384,28 @@ func ruleTitle(got string, rules []Rule) string {
 	return got
 }
 
-// knownRules splits noms into those whose rule is one of rules, the
-// ones the evaluator was given, and the rest. A model sometimes answers
-// "rule" with something that is no rule's title (another nomination's
-// headline, a phrase of its own). Nothing aims such a nomination and
-// nothing says what it matched, so it isn't staged under the invented
-// name.
-func knownRules(noms []Nomination, rules []Rule) (known, unknown []Nomination) {
+// ruleless marks unmatched each nomination whose rule is none of
+// rules, the ones the evaluator was given, clearing the rule and
+// keeping what it answered in named. A model sometimes answers "rule"
+// with something that is no rule's title (another nomination's
+// headline, a phrase of its own, nothing at all). The moment is still
+// one the model judged worth sharing, so the scan keeps it, but under
+// no rule: nothing aims it or shares it without review, and it isn't
+// listed under the invented name. They are returned after the matched
+// ones, each group in the order given.
+func ruleless(noms []Nomination, rules []Rule) []Nomination {
 	titles := map[string]bool{}
 	for _, r := range rules {
 		titles[r.Title] = true
 	}
+	var matched, unmatched []Nomination
 	for _, n := range noms {
-		if titles[n.Rule] {
-			known = append(known, n)
-		} else {
-			unknown = append(unknown, n)
+		if n.Rule != "" && titles[n.Rule] {
+			matched = append(matched, n)
+			continue
 		}
+		n.unmatched, n.named, n.Rule = true, n.Rule, ""
+		unmatched = append(unmatched, n)
 	}
-	return known, unknown
+	return append(matched, unmatched...)
 }

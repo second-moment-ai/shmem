@@ -105,10 +105,14 @@ again from the shipped text, so it never states a finding the note
 doesn't hold. A span that ships as the scan read it keeps the scan's
 headline, at no extra model call.
 
-The scan drops a nomination whose rule name is not one of your rules
-(a model sometimes answers with something else, such as another
-nomination's headline) and says so in a warning, rather than stage it
-under a rule that doesn't exist.
+A nomination whose rule name is not one of your rules (a model
+sometimes answers with something else, such as another nomination's
+headline, or with nothing) is staged under no rule and with no target,
+never shared without review, whatever a project's `mode` says. Its note
+and a scan warning give the name the model answered; pick a target when
+you approve it. It is kept apart from nominations your rules aim: it
+never merges with one, and it is the first to go when an answer names
+more moments than the scan takes.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
