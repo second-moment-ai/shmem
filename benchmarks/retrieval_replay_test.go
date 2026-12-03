@@ -456,6 +456,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	default:
 		t.Fatalf("REPLAY_USER_BOOST_ORACLE=%q: want half, any or unset", v)
 	}
+	pl, err := qa.ParseParentLink(os.Getenv(qa.ParentLinkEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.ParentLinkEnv, err)
+	}
+	if pl != nil {
+		t.Logf("%s=%s", qa.ParentLinkEnv, os.Getenv(qa.ParentLinkEnv))
+		e.ParentLink, set = pl, true
+	}
 	if !set {
 		return nil, arm
 	}
