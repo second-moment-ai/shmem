@@ -85,6 +85,10 @@ const (
 //	                Experiment, and retrievalArm refuses it unless
 //	                SHMEM_EMBED_MODEL is set (the embedding index is a store
 //	                setting, as in the replay, not an Experiment field).
+//	replay-env      the Experiment the retrieval replay's switches select
+//	                (replayExperiment: REPLAY_* and the SHMEM_EXP_*
+//	                settings), so an answer run measures a replay's stack.
+//	                requireRetrievalArm reads it once; nil when none is set.
 func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 	switch name {
 	case "", "baseline":
@@ -134,8 +138,13 @@ func retrievalArmExperiment(name string) (*qa.Experiment, error) {
 		// Retrieval follows the classifier as in production; the reader
 		// prompt and the answer extraction follow the gold type.
 		return &qa.Experiment{ForcePromptOnly: true}, nil
+	case "replay-env":
+		if !replayEnvRead {
+			return nil, fmt.Errorf("%s=replay-env: the replay switches are read by requireRetrievalArm, which has not run", retrievalArmEnv)
+		}
+		return replayEnvExp, nil
 	}
-	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal, no-does-say, model-prompt, embed-router, no-user-boost, ablate-neutral, hybrid, gold-type or gold-prompt", retrievalArmEnv, name)
+	return nil, fmt.Errorf("%s=%q: want baseline, narrow, narrow+session, regex-remove, regex-remove+prompts, extract-full-default, no-anti-refusal, no-does-say, model-prompt, embed-router, no-user-boost, ablate-neutral, hybrid, gold-type, gold-prompt or replay-env", retrievalArmEnv, name)
 }
 
 // ablateNeutral is the ablate-neutral arm's list (qa.Experiment.Ablate).
@@ -165,9 +174,20 @@ func retrievalArm() (string, *qa.Experiment, error) {
 	return name, exp, nil
 }
 
+// replayEnvExp is the replay-env arm's Experiment, read once by
+// requireRetrievalArm.
+var (
+	replayEnvExp  *qa.Experiment
+	replayEnvRead bool
+)
+
 // requireRetrievalArm fails the test on a bad arm and logs the arm.
 func requireRetrievalArm(t *testing.T) string {
 	t.Helper()
+	if os.Getenv(retrievalArmEnv) == "replay-env" && !replayEnvRead {
+		replayEnvExp, _ = replayExperiment(t)
+		replayEnvRead = true
+	}
 	name, exp, err := retrievalArm()
 	if err != nil {
 		t.Fatal(err)
