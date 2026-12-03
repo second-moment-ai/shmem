@@ -1398,7 +1398,7 @@
           ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
         </div>
         <div class="fact-content"><strong>${esc(it.title)}</strong></div>
-        ${it.summary ? `<div class="nomination-why"><span class="nomination-why-label">Why it was nominated · not shared</span> ${esc(it.summary)}</div>` : ''}
+        ${it.summary ? `<div class="nomination-why"><span class="nomination-why-label">Why it was nominated</span> ${esc(it.summary)}</div>` : ''}
         <details class="ship-preview-toggle" data-id="${esc(it.id)}" data-form="${esc(nominationForm(it))}" open>
           <summary>What will be shared</summary>
           <div class="ship-preview"><p class="muted">Loading…</p></div>
