@@ -1036,7 +1036,10 @@
     const how = {
       distilled: 'Written from these facts',
       redacted: 'A filtered copy of this fact',
-      nominated: 'The private facts this nomination came from, not the text that is shared',
+      nominated: 'The facts this nomination came from',
+      // A staged nomination's card, which shows what would be shared above this list.
+      private: 'The private facts this was written from: they are not shared',
+      captured: 'These facts as captured: what would be shared of them is the text above',
     }[kind || data.derived] || 'Shared as written';
     const items = srcs.map(c => c.missing ? `
       <li>
@@ -1291,6 +1294,17 @@
     return (it.ship_ids || []).length ? 'redact' : 'raw';
   }
 
+  // The facts a staged nomination came from, labelled by how it ships. A
+  // narration or redaction leaves them private; a span shared as written
+  // places these same facts, as the preview shows them (tool output left
+  // out, filters applied), so they are not called private.
+  function stagedSourcesDetails(it) {
+    const minted = nominationForm(it) !== 'raw';
+    return sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`,
+      minted ? `source facts (private, not what's shared)` : 'source facts as captured (before tool output is left out and filters apply)',
+      minted ? 'private' : 'captured');
+  }
+
   // What sharing a nomination would publish, as the server previews it:
   // the text of each fact that ships, after tool-output collapse, share
   // filters and path scrubbing. The card shows it as is; nothing here
@@ -1332,9 +1346,11 @@
 
   // The preview is open on every card, so each loads when its card nears
   // the viewport rather than all at once: one server call per nomination.
+  // A <details> inserted open fires toggle on its own, so toggle loads
+  // only a card that has already come into view.
   function wireShipPreviews(container) {
     const load = d => {
-      if (d.dataset.loaded || !d.open) return;
+      if (d.dataset.loaded || !d.dataset.seen || !d.open) return;
       d.dataset.loaded = '1';
       loadShipPreview($('.ship-preview', d), d.dataset.id, d.dataset.form);
     };
@@ -1343,12 +1359,18 @@
       entries.forEach(en => {
         if (!en.isIntersecting) return;
         seen.unobserve(en.target);
+        en.target.dataset.seen = '1';
         load(en.target);
       });
     }, { rootMargin: '400px' }) : null;
     all.forEach(d => {
       d.addEventListener('toggle', () => load(d));
-      if (seen) seen.observe(d); else load(d);
+      if (seen) {
+        seen.observe(d);
+      } else {
+        d.dataset.seen = '1';
+        load(d);
+      }
     });
   }
 
@@ -1372,7 +1394,7 @@
           <summary>What will be shared</summary>
           <div class="ship-preview"><p class="muted">Loading…</p></div>
         </details>
-        ${(it.source_ids || []).length ? sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`, `source facts (private, not what's shared)`, 'nominated') : ''}
+        ${(it.source_ids || []).length ? stagedSourcesDetails(it) : ''}
         <div class="staging-actions">
           <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
           <button class="btn-discard" data-id="${esc(it.id)}">Discard</button>
