@@ -174,3 +174,8 @@ func admitParentLinked(s *store.FactStore, ranked []types.Fact, budget int, pl *
 	}
 	return out, admitted
 }
+
+// RolePriorEnv names the environment variable the replays read to turn on
+// Experiment.RolePrior (db.ParseRolePrior gives its syntax). The qa package
+// never reads it itself.
+const RolePriorEnv = "SHMEM_EXP_ROLE_PRIOR"

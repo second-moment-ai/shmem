@@ -391,7 +391,9 @@ type askedOut struct {
 
 	// ParentLink is SHMEM_EXP_PARENT_LINK's setting and ParentLinkAdmitted
 	// the facts it promoted into the budget (qa.Experiment.ParentLink).
-	ParentLink         string   `json:"parent_link,omitempty"`
+	ParentLink string `json:"parent_link,omitempty"`
+	// RolePrior is SHMEM_EXP_ROLE_PRIOR's setting (qa.Experiment.RolePrior).
+	RolePrior          string   `json:"role_prior,omitempty"`
 	ParentLinkAdmitted []string `json:"parent_link_admitted,omitempty"`
 	// RecencyPrior is SHMEM_EXP_RECENCY_PRIOR's setting and
 	// RecencyPriorOn whether its detector took the question as one about
@@ -1779,6 +1781,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.RecencyPrior = rp
 			o.RecencyPrior = os.Getenv(qa.RecencyPriorEnv)
+		}
+		if rp, err := db.ParseRolePrior(os.Getenv(qa.RolePriorEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.RolePriorEnv, err)
+		} else if rp != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.RolePrior = rp
+			o.RolePrior = rp.String()
 		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {

@@ -57,6 +57,11 @@ type RecallExperiment struct {
 	// effect under rank fusion unless FusionWeights restores the boost.
 	UserBoost float64 `json:"user_boost,omitempty"`
 
+	// RolePrior, when set, replaces the keyword index's user boost with
+	// one multiplicative weight per fact role (see RolePrior). nil is
+	// production.
+	RolePrior *RolePrior `json:"role_prior,omitempty"`
+
 	// UserBoostNoToolStore keeps the user boost only while the store holds
 	// no tool-output facts (source "tool"); when it holds any, the recall
 	// is scored as under NoUserBoost. The store is probed once per Recall
@@ -444,11 +449,19 @@ func (x *RecallExperiment) forStore(hasTool func() (bool, error)) (*RecallExperi
 // keywordIndex returns idx, or a copy of it with x's user boost when x
 // sets one (NoUserBoost, UserBoost or UserBoostProvenance).
 func (x *RecallExperiment) keywordIndex(idx keywordIndexer) keywordIndexer {
-	if x == nil || (!x.NoUserBoost && x.UserBoost <= 0 && x.UserBoostProvenance == "") {
+	if x == nil || (!x.NoUserBoost && x.UserBoost <= 0 && x.UserBoostProvenance == "" && x.RolePrior == nil) {
 		return idx
 	}
 	if f, ok := idx.(*ftsKeywordIndex); ok {
 		c := *f
+		if x.RolePrior != nil {
+			// The role weights carry the user's weight; the boost the
+			// other paths read stays neutral.
+			if w := x.RolePrior.resolve(f.store); w != nil {
+				c.roleWeights = w
+				c.userBoost = 1
+			}
+		}
 		if x.UserBoost > 0 {
 			c.userBoost = x.UserBoost
 		}

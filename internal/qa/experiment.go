@@ -106,6 +106,11 @@ type Experiment struct {
 	UserBoost          float64 `json:"user_boost,omitempty"`
 	Fusion             string  `json:"fusion,omitempty"`
 
+	// RolePrior replaces the keyword index's user boost with one weight
+	// per fact role (db.RecallExperiment.RolePrior; RolePriorEnv). nil is
+	// production.
+	RolePrior *db.RolePrior `json:"role_prior,omitempty"`
+
 	// UserBoostTypes, when non-nil, keeps the keyword index's user boost
 	// only for questions whose routed retrieval type
 	// (QuestionTarget.RetrievalType) is listed; every other question is
@@ -624,7 +629,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
 		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.UserBoostProvenance == "" && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
-		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool && e.Location == nil) {
+		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool && e.Location == nil && e.RolePrior == nil) {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -645,6 +650,7 @@ func (e *Experiment) recall() *db.RecallExperiment {
 		NoFloorPad:           e.NoFloorPad,
 		WeightedPool:         e.WeightedPool,
 		Location:             e.Location,
+		RolePrior:            e.RolePrior,
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {

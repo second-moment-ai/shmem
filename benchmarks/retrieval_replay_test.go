@@ -495,6 +495,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.RecencyPriorEnv, os.Getenv(qa.RecencyPriorEnv))
 		e.RecencyPrior, set = rp, true
 	}
+	rolep, err := db.ParseRolePrior(os.Getenv(qa.RolePriorEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.RolePriorEnv, err)
+	}
+	if rolep != nil {
+		t.Logf("%s=%s", qa.RolePriorEnv, rolep)
+		e.RolePrior, set = rolep, true
+	}
 	if !set {
 		return nil, arm
 	}
