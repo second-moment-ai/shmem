@@ -86,8 +86,10 @@ type Publisher struct {
 	// doesn't keep tool output; a fact shared by id ships as written.
 	CollapseTools bool
 	// ScrubPaths ships home directories as ~ and agent scratch and temp
-	// directories as <tmp> (see ScrubPaths), through the same stand-in.
-	// Set for every nominated span; a fact shared by id ships as written.
+	// directories as <tmp> (see ScrubPaths), and leaves out links to
+	// the author's agent sessions and artifacts (see ScrubLinks),
+	// through the same stand-in. Set for every nominated span, whatever
+	// its form; a fact shared by id ships as written.
 	ScrubPaths bool
 }
 

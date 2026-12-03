@@ -155,8 +155,8 @@ func IsToolCall(f types.Fact) bool {
 
 // ShipContent is f's content as a share by p would ship it, before the
 // share filters run: a tool call collapsed when p.CollapseTools is set,
-// and paths scrubbed when p.ScrubPaths is (see ScrubPaths); otherwise
-// the content as stored.
+// and paths and private links scrubbed when p.ScrubPaths is (see
+// ScrubPaths, ScrubLinks); otherwise the content as stored.
 func (p Publisher) ShipContent(f types.Fact) string {
 	return p.scrub(p.collapsed(f))
 }
@@ -177,17 +177,27 @@ func (p Publisher) collapsed(f types.Fact) string {
 	return f.Content
 }
 
-// scrub is s with its paths scrubbed when p scrubs them.
+// LeavesOut reports whether p ships f without part of what it holds:
+// a tool call's output left out, or its call or authored text clipped.
+// The path and link scrub doesn't count: it rewrites, and what it
+// drops says nothing about the work.
+func (p Publisher) LeavesOut(f types.Fact) bool {
+	return strings.TrimSpace(p.collapsed(f)) != strings.TrimSpace(f.Content)
+}
+
+// scrub is s with its paths and its private links scrubbed when p
+// scrubs them (see ScrubPaths, ScrubLinks).
 func (p Publisher) scrub(s string) string {
 	if p.ScrubPaths {
-		return ScrubPaths(s)
+		return ScrubLinks(ScrubPaths(s))
 	}
 	return s
 }
 
-// Unscrubbed is p without the path scrub: what a nominated span is
-// redacted or narrated from, so the facts it mints keep their paths
-// until they are shared, where the share filters read them first.
+// Unscrubbed is p without the path and link scrub: what a nominated
+// span is redacted or narrated from, so the facts it mints keep their
+// paths and links until they are shared, where the share filters read
+// them first.
 func (p Publisher) Unscrubbed() Publisher {
 	p.ScrubPaths = false
 	return p
