@@ -478,7 +478,13 @@ forgotten moments proposed again, replay your history:
 					fmt.Println("Aborted.")
 					return nil
 				}
-				delete(req, "dry_run")
+				// Forget what was confirmed, by id: a nomination a scan
+				// adds while the question waits is not part of the yes.
+				ids := make([]string, 0, len(plan.Forgotten))
+				for _, f := range plan.Forgotten {
+					ids = append(ids, f.ID)
+				}
+				req = map[string]any{"nomination_ids": ids}
 			}
 			var res forgetResult
 			if _, err := shareTool(ctx, "forget_nomination", req, &res); err != nil {

@@ -67,8 +67,8 @@ type ForgetResult struct {
 	Forgotten []Forgotten `json:"forgotten"`
 	// MintedDeleted counts the facts the scan wrote for the forgotten
 	// nominations (redacted stand-ins, narrations) that were deleted
-	// with them; MintedKept, the ones left because a shared space or
-	// another nomination still holds them.
+	// with them; MintedKept, the ones left because a share placed them
+	// somewhere or another nomination still names them.
 	MintedDeleted int  `json:"minted_deleted"`
 	MintedKept    int  `json:"minted_kept"`
 	DryRun        bool `json:"dry_run,omitempty"`
@@ -94,7 +94,8 @@ type ForgetResult struct {
 // The facts a scan minted for a forgotten nomination (the stand-ins of
 // a redaction, a narration's lines, an older nomination's distilled
 // fact) exist only to be shared by it, so they are deleted too, unless
-// another nomination names them or a shared space holds them. The
+// another nomination names them or a share placed them somewhere (the
+// project they were minted into doesn't count, shared or not). The
 // nomination's source facts are the user's memory and are never
 // touched.
 //
@@ -188,7 +189,14 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 		}
 	}
 	if req.DryRun || len(going) == 0 {
-		res.MintedDeleted = len(minted)
+		// Count as the real run would: a minted fact a share placed
+		// somewhere stays.
+		shared, err := pub.SharedElsewhere(minted)
+		if err != nil {
+			return res, err
+		}
+		res.MintedKept += len(shared)
+		res.MintedDeleted = len(minted) - len(shared)
 		return res, nil
 	}
 

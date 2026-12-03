@@ -361,8 +361,8 @@ Forget shares and unshares nothing, and a nomination you already shared
 can't be forgotten (`shmem unshare` pulls a share back). Your own facts
 are untouched. The redacted stand-ins or narrated lines a scan wrote
 for a forgotten nomination exist only to be shared by it, so they are
-deleted with it, unless a shared space or another nomination still
-holds them; the next nomination of that moment writes its own. Each
+deleted with it, unless a share placed them somewhere or another
+nomination still names them; the next nomination of that moment writes its own. Each
 forget is recorded in your private ledger (`shmem share log --all`).
 
 For a server's operator: scans run on the server's QA model unless

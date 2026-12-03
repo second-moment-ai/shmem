@@ -274,9 +274,12 @@ func TestShareForget(t *testing.T) {
 	if len(asked) != 1 || !strings.Contains(asked[0], "2 nomination(s) awaiting review and 1 discarded") {
 		t.Errorf("confirmation = %q", asked)
 	}
-	if len(calls) != 2 || calls[0]["dry_run"] != true || calls[1]["dry_run"] != nil ||
-		calls[1]["all"] != true || calls[1]["include_discarded"] != true {
-		t.Errorf("calls = %v, want a dry run then the forget", calls)
+	// The forget names what the dry run listed, so nothing nominated
+	// while the question waited goes with it.
+	confirmed, _ := calls[len(calls)-1]["nomination_ids"].([]string)
+	if len(calls) != 2 || calls[0]["dry_run"] != true || calls[0]["all"] != true || calls[0]["include_discarded"] != true ||
+		calls[1]["dry_run"] != nil || calls[1]["all"] != nil || !slices.Equal(confirmed, []string{"n-1", "n-2", "n-3"}) {
+		t.Errorf("calls = %v, want a dry run then a forget of the ids it listed", calls)
 	}
 
 	// A no changes nothing.

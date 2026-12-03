@@ -529,7 +529,9 @@ func (d *DB) shareSpan(sourceIDs []string, target, defaultTarget, distilledID, p
 }
 
 // Remove deletes the items with these ids, all or none. Nothing of them
-// stays for a later scan to dedup against (see Forget).
+// stays for a later scan to dedup against (see Forget). Only an item
+// awaiting review or discarded goes: one shared since the caller looked
+// fails the call, so a shared nomination's row is never lost.
 func (d *DB) Remove(ids []string) error {
 	tx, err := d.db.Begin()
 	if err != nil {
@@ -537,12 +539,12 @@ func (d *DB) Remove(ids []string) error {
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		res, err := tx.Exec(`DELETE FROM items WHERE id = ?`, id)
+		res, err := tx.Exec(`DELETE FROM items WHERE id = ? AND status IN (?, ?)`, id, StatusStaged, StatusDiscarded)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			return fmt.Errorf("nomination %s not found", id)
+			return fmt.Errorf("nomination %s was shared or removed meanwhile; nothing was forgotten, so try again", id)
 		}
 	}
 	return tx.Commit()

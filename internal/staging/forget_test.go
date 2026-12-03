@@ -1,6 +1,8 @@
 package staging
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -262,6 +265,11 @@ func TestForgetKeepsMintedFactsStillShared(t *testing.T) {
 	memDB.Save()
 	memDB.Close()
 
+	// The dry run counts it as the real run will.
+	plan, err := Forget(testPub(root, dbPath), ForgetRequest{All: true, DryRun: true})
+	if err != nil || plan.MintedDeleted != 0 || plan.MintedKept != 1 {
+		t.Fatalf("dry run: %+v %v", plan, err)
+	}
 	got, err := Forget(testPub(root, dbPath), ForgetRequest{All: true})
 	if err != nil || len(got.Forgotten) != 1 || got.MintedDeleted != 0 || got.MintedKept != 1 {
 		t.Fatalf("forget: %+v %v", got, err)
@@ -305,5 +313,79 @@ func TestForgetKeepsMintedFactsAnotherNominationUses(t *testing.T) {
 	}
 	if !hasFact(t, dbPath, string(minted[0])) {
 		t.Error("a fact a shared nomination ships was deleted")
+	}
+}
+
+// Stand-ins are minted into their source's project. When that project
+// is shared with a group they still go with the nomination: being there
+// is not a share of them, and left behind they would pile up with every
+// forget and replay.
+func TestForgetDeletesMintedFactsInASharedProject(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	writeRules(t, root, clientRules)
+	dir := filepath.Join(root, "projects", "proj")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := permissions.SaveProjectPermissions(dir, &permissions.ProjectPermissions{
+		Owner:  "dan",
+		Grants: []permissions.Grant{{Group: "dan/crew", Perms: permissions.PermRead}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	l := newFormLLM(redactNom, hideAcme)
+	since := time.Now().Add(-2 * time.Hour)
+	for round := range 2 {
+		res, err := Scan(root, dbPath, l, since, "", "dan", "test")
+		if err != nil || len(res.Nominations) != 1 {
+			t.Fatalf("round %d scan: %+v %v", round, res, err)
+		}
+		if n := len(standInsIn(t, dbPath)); n != 1 {
+			t.Fatalf("round %d: %d stand-ins, want 1", round, n)
+		}
+		plan, err := Forget(testPub(root, dbPath), ForgetRequest{All: true, DryRun: true})
+		if err != nil || plan.MintedDeleted != 1 || plan.MintedKept != 0 {
+			t.Fatalf("round %d dry run: %+v %v", round, plan, err)
+		}
+		got, err := Forget(testPub(root, dbPath), ForgetRequest{All: true})
+		if err != nil || got.MintedDeleted != 1 || got.MintedKept != 0 || got.Warning != "" {
+			t.Fatalf("round %d forget: %+v %v", round, got, err)
+		}
+		if left := standInsIn(t, dbPath); len(left) != 0 {
+			t.Fatalf("round %d: stand-ins left in the shared project: %v", round, left)
+		}
+	}
+	for _, id := range ids {
+		if !hasFact(t, dbPath, string(id)) {
+			t.Errorf("source fact %s was deleted", id)
+		}
+	}
+}
+
+// A nomination shared after Forget looked keeps its row: the removal
+// checks again, and fails whole.
+func TestRemoveRefusesAShareThatLandedMeanwhile(t *testing.T) {
+	ib, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ib.Close()
+	for _, it := range []Item{{ID: "n-a", SourceIDs: []string{"a"}}, {ID: "n-b", SourceIDs: []string{"b"}}} {
+		if ok, err := ib.Add(it); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	if err := ib.SetStatus("n-b", StatusShared, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := ib.Remove([]string{"n-a", "n-b"}); err == nil {
+		t.Fatal("removing a shared nomination should fail")
+	}
+	if items, _ := ib.List(""); len(items) != 2 {
+		t.Fatalf("a refused removal changed staging: %+v", items)
+	}
+	if err := ib.Remove([]string{"n-a"}); err != nil {
+		t.Fatal(err)
 	}
 }

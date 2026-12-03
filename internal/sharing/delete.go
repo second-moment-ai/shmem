@@ -187,20 +187,54 @@ func (p Publisher) Delete(factIDs []string) (DeleteResult, error) {
 	return res, nil
 }
 
-// DeleteUnshared deletes the facts among factIDs that sit in no shared
-// space, and reports the ones it left because one does. Unlike Delete it
-// never retracts: a fact someone can read stays as it is.
+// SharedElsewhere reports which of factIDs a share placed somewhere:
+// the ones a shared space other than their own project holds. A fact's
+// own project doesn't count, even when it is shared with a group: a
+// fact minted there (a redaction stand-in, a narrated line) is in it
+// from birth, not because anyone shared it.
+func (p Publisher) SharedElsewhere(factIDs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(factIDs) == 0 {
+		return out, nil
+	}
+	sharesOf, err := p.sharesOfAll(factIDs)
+	if err != nil {
+		return nil, fmt.Errorf("find spaces holding the facts: %w", err)
+	}
+	home := map[string]string{}
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		for id := range sharesOf {
+			if f, err := memDB.Store.Get(types.FactID(id)); err == nil && f != nil {
+				home[id] = f.Project
+			}
+		}
+	})
+	for id, ms := range sharesOf {
+		for _, m := range ms {
+			if h, ok := home[id]; !ok || m.Project != h {
+				out[id] = true
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// DeleteUnshared deletes the facts among factIDs that no share placed
+// anywhere (see SharedElsewhere), and reports the ones it left because
+// one did: unlike Delete, it never pulls a share back. A deleted fact
+// leaves its own project too, as with Delete.
 func (p Publisher) DeleteUnshared(factIDs []string) (deleted, kept []string, err error) {
 	if len(factIDs) == 0 {
 		return nil, nil, nil
 	}
-	sharesOf, err := p.sharesOfAll(factIDs)
+	shared, err := p.SharedElsewhere(factIDs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("find spaces holding the facts: %w", err)
+		return nil, nil, err
 	}
 	var free []string
 	for _, id := range factIDs {
-		if len(sharesOf[id]) > 0 {
+		if shared[id] {
 			kept = append(kept, id)
 		} else {
 			free = append(free, id)
