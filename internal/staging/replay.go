@@ -69,6 +69,13 @@ func replayPath(root string) string { return filepath.Join(root, "staging-replay
 
 // Replay returns the active replay, or nil.
 func Replay(root string) *ReplayState {
+	replayMu.Lock()
+	defer replayMu.Unlock()
+	return readReplay(root)
+}
+
+// readReplay is Replay for a caller holding replayMu.
+func readReplay(root string) *ReplayState {
 	data, err := os.ReadFile(replayPath(root))
 	if err != nil {
 		return nil
@@ -80,14 +87,33 @@ func Replay(root string) *ReplayState {
 	return &r
 }
 
+// saveReplay replaces the replay file whole, by rename, so a reader in
+// another process sees the old state or the new and never a file half
+// written, which reads as no replay at all.
 func saveReplay(root string, r ReplayState) error {
 	data, _ := json.Marshal(r)
-	return os.WriteFile(replayPath(root), data, 0600)
+	path := replayPath(root)
+	tmp, err := os.CreateTemp(root, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
-// replayMu orders the replay file's read-modify-writes in this process:
-// segments saving progress side by side, and a new replay replacing one
-// in flight.
+// replayMu orders access to the replay file in this process: segments
+// saving progress side by side, a new replay replacing one in flight,
+// and every read. A worker that read the file mid-write would take its
+// segment's replay for gone and leave the segment unfinished.
 var replayMu sync.Mutex
 
 // sameReplay reports whether a and b are the same request.
@@ -293,7 +319,7 @@ func segmentWindow(s ReplaySegment, dbPath string, limit int, project, selfUser 
 func advanceSegment(root string, r ReplayState, seg int, through time.Time, read int, done bool) *ReplayState {
 	replayMu.Lock()
 	defer replayMu.Unlock()
-	cur := Replay(root)
+	cur := readReplay(root)
 	if cur == nil || !sameReplay(*cur, r) || seg >= len(cur.Segments) {
 		return nil
 	}

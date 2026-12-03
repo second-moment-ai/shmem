@@ -257,3 +257,39 @@ func TestReplayWindowKeepsAnInstantWhole(t *testing.T) {
 		t.Fatalf("window of %d facts (read %d), %v; want all %d", len(facts), read, err, replaySessionCap+10)
 	}
 }
+
+// A read of the replay beside a segment saving its progress sees the
+// replay, never a file half written: a worker reading that would take
+// the replay for gone and leave its segment unfinished.
+func TestReplayReadBesideASave(t *testing.T) {
+	root := t.TempDir()
+	at := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	r := ReplayState{From: at, Until: at.Add(time.Hour), Segments: make([]ReplaySegment, 32)}
+	if err := saveReplay(root, r); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	saved := make(chan struct{})
+	go func() {
+		defer close(saved)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				advanceSegment(root, r, 0, at.Add(time.Duration(i)), 1, false)
+			}
+		}
+	}()
+	for i := 0; i < 2000; i++ {
+		// readReplay takes no lock, so this is also what a reader in
+		// another process sees.
+		if readReplay(root) == nil {
+			close(stop)
+			<-saved
+			t.Fatalf("read %d found no replay while one was being saved", i)
+		}
+	}
+	close(stop)
+	<-saved
+}
