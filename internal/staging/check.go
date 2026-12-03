@@ -338,10 +338,15 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 			ship = fresh
 			again := it
 			again.ShipIDs, again.Form, again.Hide = ship, FormRedact, unionIDs(it.Hide, flag)
-			// Named for what ships now. Without the old headline to
-			// keep: the check may have objected to what it says.
-			if again.Title = retitled; retitled == "" {
-				again.Title = shippedTitle(pub, l, dbPath, ship, "", it.Title)
+			// Named for what ships, once it is known what does: the
+			// redaction's own headline when the records it read all
+			// ship, else one written from those that do. Without the
+			// old headline to keep: the check may have objected to it.
+			named := func(n Item, title string) Item {
+				if n.Title = title; title == "" {
+					n.Title = shippedTitle(pub, l, dbPath, n.ShipIDs, "", it.Title)
+				}
+				return n
 			}
 			second := Signals{Reason: "could not load the redacted span to check"}
 			if shipped, lerr := loadFacts(dbPath, ship); lerr == nil && len(shipped) == len(ship) {
@@ -350,8 +355,9 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 			rejected = without(standIns(it), ship)
 			switch {
 			case second.Clean():
-				return again, rejected, ""
+				return named(again, retitled), rejected, ""
 			case !second.Judged:
+				again = named(again, retitled)
 				return again, rejected, heldNote(cfg, again, target, second, again.Title, "")
 			}
 			// Still flagged, and the check pointed at records: leave just
@@ -364,8 +370,11 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 						kept = append(kept, shipped[i])
 					}
 					if third := CheckRaw(l, shipView(pub, kept), it.Rule, to, rules, never); third.Clean() {
+						// The redaction's headline was written from the
+						// records just left out too, so it isn't used.
 						pared := again
 						pared.ShipIDs = factIDs(kept)
+						pared = named(pared, "")
 						return pared, without(append(standIns(it), standIns(again)...), pared.ShipIDs), ""
 					}
 				}

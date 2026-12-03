@@ -33,6 +33,11 @@ type Summary struct {
 	LastScan     time.Time         `json:"last_scan,omitempty"`
 	// Replay is a history replay still under way (shmem share scan --since).
 	Replay *staging.ReplayState `json:"replay,omitempty"`
+	// ReplayModeUnknown is set by a reader of another server's summary
+	// whose replay didn't say whether it auto-shares: a server from
+	// before replays could only nominate, which shares what a
+	// share-mode rule matches.
+	ReplayModeUnknown bool `json:"-"`
 	// Unreadable counts facts scans skipped because the model's answer
 	// could not be read; UnreadableAt is the latest skip.
 	Unreadable   int       `json:"unreadable,omitempty"`

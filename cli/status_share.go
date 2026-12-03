@@ -46,6 +46,16 @@ func renderShareStatus(ctx context.Context, asJSON bool) error {
 	if err := json.Unmarshal([]byte(out), &view); err != nil {
 		return fmt.Errorf("unrecognized share_status response: %w", err)
 	}
+	// A server from before replays nominated only sends no auto_share,
+	// and shares what a share-mode rule matches: absent is not false.
+	var sent struct {
+		Replay *struct {
+			AutoShare *bool `json:"auto_share"`
+		} `json:"replay"`
+	}
+	if json.Unmarshal([]byte(out), &sent) == nil && sent.Replay != nil && sent.Replay.AutoShare == nil {
+		view.Summary.ReplayModeUnknown = true
+	}
 	if view.SharingOff {
 		fmt.Println("Sharing is off for your account: nothing new is nominated or shared. Turn it on with: shmem share enable")
 		fmt.Println()
@@ -155,7 +165,7 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 	}
 	fmt.Fprintln(out, footer)
 	if r := sum.Replay; r != nil {
-		fmt.Fprintln(out, replayLine(*r))
+		fmt.Fprintln(out, replayLine(*r, sum.ReplayModeUnknown))
 	}
 	if sum.Unreadable > 0 {
 		fmt.Fprintf(out, "Skipped %d facts: the scan model's answer for them could not be read (latest %s).\n",
@@ -763,10 +773,15 @@ func truncateMiddle(s string, max int) string {
 }
 
 // replayLine says how far a history replay has got, and whether it
-// shares what share-mode rules match or only nominates it.
-func replayLine(r staging.ReplayState) string {
+// shares what share-mode rules match or only nominates it. unknown is
+// a server that didn't say: one from before replays nominated only,
+// which shares them.
+func replayLine(r staging.ReplayState, unknown bool) string {
 	mode := "nominating only"
-	if r.AutoShare {
+	switch {
+	case unknown:
+		mode = "this server predates nominate-only replays: sharing under share-mode rules without review"
+	case r.AutoShare:
 		mode = "auto-sharing under share-mode rules"
 	}
 	facts, total, _ := r.Progress()

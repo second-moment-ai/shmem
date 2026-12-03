@@ -1162,12 +1162,23 @@ func TestScanFlaggedRecordIsLeftOut(t *testing.T) {
 		}
 		return strings.Replace(s, "the invoice", "the [redacted]", 1)
 	}, flagged, pointed, cleanCheck)
+	*l.title = "Pilot closed"
 	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.AutoShared) != 1 || res.AutoShared[0].Narrated != "" {
 		t.Fatalf("want the span shared redacted, without the flagged record: %+v", res)
+	}
+	// Its headline is written once for the re-redaction, after the
+	// record is left out and from what is left: not from the record the
+	// check objected to.
+	titled := *l.titled
+	if len(titled) != 2 || strings.Contains(titled[1], "Next step") || !strings.Contains(titled[1], "Closed the pilot") {
+		t.Errorf("title prompts = %q, want one for the scan's redaction and one for the pared span alone", titled)
+	}
+	if res.AutoShared[0].Title != "Pilot closed" {
+		t.Errorf("title = %q", res.AutoShared[0].Title)
 	}
 	calls := l.called()
 	kinds := make([]string, len(calls))

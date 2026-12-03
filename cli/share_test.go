@@ -386,11 +386,44 @@ func TestShareScanSinceSaysItsMode(t *testing.T) {
 
 func TestReplayLineSaysItsMode(t *testing.T) {
 	r := staging.ReplayState{Segments: []staging.ReplaySegment{{Total: 10, Facts: 5}}}
-	if got := replayLine(r); !strings.Contains(got, "(nominating only): 5 of 10 facts read") {
+	if got := replayLine(r, false); !strings.Contains(got, "(nominating only): 5 of 10 facts read") {
 		t.Errorf("replay line = %q", got)
 	}
 	r.AutoShare = true
-	if got := replayLine(r); !strings.Contains(got, "(auto-sharing under share-mode rules)") {
+	if got := replayLine(r, false); !strings.Contains(got, "(auto-sharing under share-mode rules)") {
 		t.Errorf("replay line = %q", got)
+	}
+	// A server that didn't say is one that shares: never "nominating only".
+	r.AutoShare = false
+	if got := replayLine(r, true); strings.Contains(got, "nominating only") || !strings.Contains(got, "predates nominate-only replays") {
+		t.Errorf("replay line for an older server = %q", got)
+	}
+}
+
+// `shmem share` reads a replay that doesn't say whether it auto-shares
+// as an older server's, which shares: it must not report "nominating
+// only". A replay that says so is taken at its word.
+func TestShareStatusReplayLineForAnOlderServer(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	orig := shareTool
+	t.Cleanup(func() { shareTool = orig })
+	for _, tc := range []struct{ name, replay, want, mustNot string }{
+		{"older server", `{"segments":[{"total":10,"facts":5}]}`, "predates nominate-only replays", "nominating only"},
+		{"nominates", `{"segments":[{"total":10,"facts":5}],"auto_share":false}`, "(nominating only)", "predates"},
+		{"auto-shares", `{"segments":[{"total":10,"facts":5}],"auto_share":true}`, "(auto-sharing under share-mode rules)", "predates"},
+	} {
+		shareTool = func(context.Context, string, map[string]any, any) (string, error) {
+			return `{"replay":` + tc.replay + `}`, nil
+		}
+		cmd := NewRootCmd("test")
+		cmd.SetArgs([]string{"share"})
+		var err error
+		printed := captureStdout(t, func() { err = cmd.Execute() })
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !strings.Contains(printed, tc.want) || strings.Contains(printed, tc.mustNot) {
+			t.Errorf("%s: printed %q, want %q and not %q", tc.name, printed, tc.want, tc.mustNot)
+		}
 	}
 }
