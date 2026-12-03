@@ -93,6 +93,11 @@ type Experiment struct {
 	// budget is filled (NearDup). nil is production.
 	NearDup *NearDup `json:"near_dup,omitempty"`
 
+	// QueryExpansion searches a few model-written rewrites of the question
+	// alongside it and fuses the rankings (QueryExpansion). nil is
+	// production.
+	QueryExpansion *QueryExpansion `json:"query_expansion,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//

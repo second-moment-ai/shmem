@@ -92,6 +92,10 @@ type AskTrace struct {
 	// NearDupCollapsed lists the facts Experiment.NearDup folded into a
 	// similar, kept fact; nil when the experiment is off.
 	NearDupCollapsed []NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
+
+	// QueryRewrites is the number of rewrites Experiment.QueryExpansion
+	// searched alongside the question.
+	QueryRewrites int `json:"query_rewrites,omitempty"`
 }
 
 // WindowBackfillTrace records a WindowMinFacts backfill: how many facts the

@@ -409,6 +409,10 @@ type askedOut struct {
 	// facts it folded into a kept one (qa.Experiment.NearDup).
 	NearDup          string                `json:"near_dup,omitempty"`
 	NearDupCollapsed []qa.NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
+	// QueryExpansion is SHMEM_EXP_QUERY_EXPANSION's setting and
+	// QueryRewrites the number of rewrites searched.
+	QueryExpansion string `json:"query_expansion,omitempty"`
+	QueryRewrites  int    `json:"query_rewrites,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
@@ -1818,6 +1822,13 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.NearDup = nd
 			o.NearDup = os.Getenv(qa.NearDupEnv)
 		}
+		if qe := queryExpansionFromEnv(t); qe != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.QueryExpansion = qe
+			o.QueryExpansion = os.Getenv(qa.QueryExpansionEnv)
+		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1850,6 +1861,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		return res, tr, err
 	}
 	res, tr, err := ask(filter)
+	if n := rewriteMisses.Load(); n > 0 {
+		t.Fatalf("rewrite cache: %d questions had no entry", n)
+	}
 	if err == nil && res.FactsConsulted == 0 && filter != nil {
 		o.Broadened = true
 		allowed, filter = nil, nil
@@ -1863,6 +1877,7 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	o.RegexType = string(res.QuestionType)
 	o.Budget, o.BudgetSource = tr.ResolvedBudget, tr.BudgetSource
+	o.QueryRewrites = tr.QueryRewrites
 	if o.ParentLink != "" {
 		o.ParentLinkAdmitted = []string{}
 		for _, id := range tr.ParentLinkAdmitted {
