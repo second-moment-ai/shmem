@@ -171,7 +171,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	// Each scan reads targets' readers afresh, so a grant change
 	// reaches the next scan's checks.
 	forgetReaders(root)
-	cfg, err := LoadRulesConfig(root)
+	cfg, err := LoadRulesConfigFor(pub)
 	if err != nil {
 		return res, err
 	}
@@ -196,6 +196,14 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	resolver := newTargetResolver()
 	if pub.Host != nil {
 		resolver = pub.TargetResolver()
+	}
+	// Items and shares recorded with the account as their target's
+	// owner are the bare project's, for every dedup step below.
+	ownItems := func(items []Item) []Item {
+		for i := range items {
+			items[i].Target = pub.OwnTarget(items[i].Target)
+		}
+		return items
 	}
 
 	// The window: by arrival since the last scan, by fact time since
@@ -272,9 +280,10 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	}
 	defer ib.Close()
 
-	activeShares, sharedSources := sharedState(root, dbPath)
-	coverSettled(sharedSources, settledItems(ib))
+	activeShares, sharedSources := sharedState(root, dbPath, pub.OwnTarget)
+	coverSettled(sharedSources, ownItems(settledItems(ib)))
 	pending, _ := ib.List(StatusStaged)
+	pending = ownItems(pending)
 	coverage := coverageTitles(pending, activeShares)
 
 	noms, err := Evaluate(l, facts, rules, evaluatorNever(cfg, rules), coverage)
@@ -313,7 +322,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	noms = oneMomentPerRequest(noms, facts, discarded)
 	noms = startAtAsk(noms, facts, claimedFacts(ib, sharedSources), requestAllowed(pub, l, cfg))
 
-	settled := settledItems(ib)
+	settled := ownItems(settledItems(ib))
 	siblings := newSiblingGroups(cfg, noms)
 	for _, nom := range noms {
 		span, evaluated := spanHash(nom.SourceIDs), nom.SourceIDs
@@ -640,7 +649,7 @@ func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target st
 // key holds every target's sources: an unaimed nomination counts a share
 // anywhere. The ledger drives this (shares minus unshares); live
 // placement is the memberships relation, which `share show` reads.
-func sharedState(root, dbPath string) ([]shares.Entry, map[string]map[string]string) {
+func sharedState(root, dbPath string, own func(string) string) ([]shares.Entry, map[string]map[string]string) {
 	var activeShares []shares.Entry
 	sharedSources := map[string]map[string]string{}
 	ledger, err := shares.Open(root)
@@ -656,6 +665,7 @@ func sharedState(root, dbPath string) ([]shares.Entry, map[string]map[string]str
 		if e.Unit != shares.UnitFact {
 			continue
 		}
+		e.Target = own(e.Target)
 		activeShares = append(activeShares, e)
 		markShared(sharedSources, e.Target, []string{e.Selector})
 		// A redacted share placed a stand-in; its source is covered too.

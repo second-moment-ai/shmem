@@ -7,6 +7,8 @@ import (
 	"time"
 
 	yaml "go.yaml.in/yaml/v4"
+
+	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
 // Rule modes. Draft rules nominate into `shmem memory status`; share
@@ -139,6 +141,39 @@ never:
 #       - title: off-topic
 #         criteria: anything unrelated to performance work
 `
+
+// LoadRulesConfigFor is LoadRulesConfig for pub's root, with every
+// target that names pub's own account as owner read as the bare project
+// name (see sharing.OwnTarget). A rules file shared by a team writes a
+// space the same way for everyone, its owner included; the owner's scan
+// must aim at, dedup against, and apply the never-rules of the same
+// project a bare name would.
+func LoadRulesConfigFor(pub sharing.Publisher) (RulesConfig, error) {
+	cfg, err := LoadRulesConfig(pub.Root)
+	return cfg.OwnTargets(pub.OwnTarget), err
+}
+
+// OwnTargets returns c with own applied to every target it names: the
+// default target, each rule's, and each project entry's name and
+// target.
+func (c RulesConfig) OwnTargets(own func(string) string) RulesConfig {
+	rules := func(in []Rule) []Rule {
+		out := append([]Rule(nil), in...)
+		for i := range out {
+			out[i].Target = own(out[i].Target)
+		}
+		return out
+	}
+	c.Settings.DefaultTarget = own(c.Settings.DefaultTarget)
+	c.Rules = rules(c.Rules)
+	c.Projects = append([]ProjectRule(nil), c.Projects...)
+	for i := range c.Projects {
+		c.Projects[i].Project = own(c.Projects[i].Project)
+		c.Projects[i].Target = own(c.Projects[i].Target)
+		c.Projects[i].Rules = rules(c.Projects[i].Rules)
+	}
+	return c
+}
 
 // LoadRulesConfig parses share-rules.yml. A missing file returns an
 // empty config, which nominates nothing.

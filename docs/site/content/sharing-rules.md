@@ -293,6 +293,12 @@ client never rewrites a target on its own; the server stays the
 authority, so when no remote is reachable the target is treated as
 unverifiable, not invalid.
 
+A target whose owner is your own account is not foreign: `you@example.com/team-memories`,
+or `you/team-memories` by the part before the `@`, is the same target as
+the bare `team-memories`, in rules, in `--to`, and when unsharing. It is
+read as the bare name everywhere, so one moment is never nominated or
+shared twice under two spellings.
+
 Note that a nomination keeps the target aimed at scan time: fixing a
 rule does **not** re-aim already-staged nominations — share those with
 an explicit `--to`.

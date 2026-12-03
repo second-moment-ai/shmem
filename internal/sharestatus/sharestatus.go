@@ -132,7 +132,7 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	if err := staging.EnsureRulesFile(root); err != nil {
 		return Summary{}, err
 	}
-	cfg, _ := staging.LoadRulesConfig(root)
+	cfg, _ := staging.LoadRulesConfigFor(pub)
 	ib, err := staging.Open(root)
 	if err != nil {
 		return Summary{}, err
@@ -140,6 +140,12 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	pending, _ := ib.List(staging.StatusStaged)
 	autoShared, _ := ib.List(staging.StatusAutoShared)
 	ib.Close()
+	// One space per project, however an item's target spells its owner.
+	for _, items := range [][]staging.Item{pending, autoShared} {
+		for i := range items {
+			items[i].Target = pub.OwnTarget(items[i].Target)
+		}
+	}
 
 	log, err := pub.ShareLog("", time.Time{}, false)
 	if err != nil {

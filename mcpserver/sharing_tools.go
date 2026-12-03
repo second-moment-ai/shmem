@@ -177,7 +177,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// target-scoped never-rule must not be bypassed just because
 			// the target wasn't known at distill time.
 			var omissions []string
-			if cfg, cerr := staging.LoadRulesConfig(ws.Root()); cerr == nil {
+			if cfg, cerr := staging.LoadRulesConfigFor(ws.Pub); cerr == nil {
 				var targets []string
 				if input.To != "" {
 					targets = []string{input.To}
@@ -292,12 +292,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				target = preAimed
 			}
 			if target == "" {
-				if cfg, cerr := staging.LoadRulesConfig(p.Root); cerr == nil {
+				if cfg, cerr := staging.LoadRulesConfigFor(p); cerr == nil {
 					target = cfg.DefaultTarget()
 				} else {
 					target = sharing.DefaultSpace
 				}
 			}
+			// The account's own name as owner is its own project.
+			target = p.OwnTarget(target)
 			res, err := p.Share(ids, target)
 			if err != nil {
 				// A failed share must leave no residue: delete the fact we
@@ -354,7 +356,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err != nil {
 				return nil, nil, err
 			}
-			cfg, _ := staging.LoadRulesConfig(ws.Root())
+			cfg, _ := staging.LoadRulesConfigFor(ws.Pub)
 			status := map[string]any{
 				"spaces":         sum.Spaces,
 				"nominations":    sum.Nominations,
@@ -637,6 +639,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if len(memberships) == 0 {
 				return nil, nil, fmt.Errorf("%s is not currently shared anywhere", input.FactID)
 			}
+			input.From = p.OwnTarget(input.From)
 			var targets []string
 			for _, m := range memberships {
 				if input.From == "" || input.From == "all" || input.From == m.Project {
@@ -872,6 +875,9 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 	if pub.Host != nil {
 		resolver = pub.TargetResolver()
 	}
+	// A target naming the account itself as owner is its own project,
+	// which needs no listing to be known.
+	cfg = cfg.OwnTargets(pub.OwnTarget)
 	var out []string
 	seen := map[string]bool{}
 	add := func(msg string) {
@@ -884,7 +890,7 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 		if it.Target == "" {
 			continue
 		}
-		if chk := resolver.Check(it.Target); chk.Status == sharing.TargetUnknown {
+		if chk := resolver.Check(pub.OwnTarget(it.Target)); chk.Status == sharing.TargetUnknown {
 			add(fmt.Sprintf("nomination %s aims at %q, which the remote doesn't know (%s) — share it with an explicit 'to'",
 				it.ID, it.Target, chk.Hint()))
 		}

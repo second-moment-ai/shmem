@@ -60,11 +60,11 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 	// loaded we fall back to the raw facts rather than hide the content.
 	target := it.Target
 	if target == "" {
-		if cfg, cerr := LoadRulesConfig(root); cerr == nil {
+		if cfg, cerr := LoadRulesConfigFor(pub); cerr == nil {
 			target = cfg.DefaultTarget()
 		}
 	}
-	if cfg, cerr := LoadRulesConfig(root); cerr == nil {
+	if cfg, cerr := LoadRulesConfigFor(pub); cerr == nil {
 		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
 		pub.ScrubPaths = true
 	} else {
