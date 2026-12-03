@@ -487,6 +487,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.ParentLinkEnv, os.Getenv(qa.ParentLinkEnv))
 		e.ParentLink, set = pl, true
 	}
+	rp, err := qa.ParseRecencyPrior(os.Getenv(qa.RecencyPriorEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.RecencyPriorEnv, err)
+	}
+	if rp != nil {
+		t.Logf("%s=%s", qa.RecencyPriorEnv, os.Getenv(qa.RecencyPriorEnv))
+		e.RecencyPrior, set = rp, true
+	}
 	if !set {
 		return nil, arm
 	}

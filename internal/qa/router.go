@@ -223,6 +223,9 @@ func (e *Experiment) router() Router {
 	if e.RecencyDetect {
 		r = recentWorkRouter{inner: r}
 	}
+	if rp := e.recencyPrior(); rp != nil {
+		r = recencyPriorRouter{inner: r, prior: rp}
+	}
 	if e.ForceType != "" {
 		r = forcedRouter{inner: r, qt: e.ForceType, promptOnly: e.ForcePromptOnly}
 	}
@@ -262,6 +265,14 @@ func (e *Experiment) recallForTarget(t QuestionTarget, now time.Time) *db.Recall
 			rx = &db.RecallExperiment{}
 		}
 		rx.RecencyHalfLife, rx.RecencyNow = e.RecencyHalfLife, now
+	}
+	if rp := e.recencyPrior(); rp != nil {
+		if w := rp.weightFor(t); w > 0 {
+			if rx == nil {
+				rx = &db.RecallExperiment{}
+			}
+			rx.RecencyHalfLife, rx.RecencyNow, rx.RecencyWeight = rp.HalfLife, now, w
+		}
 	}
 	if !e.userBoostFor(t.RetrievalType) {
 		if rx == nil {

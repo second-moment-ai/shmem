@@ -393,6 +393,11 @@ type askedOut struct {
 	// the facts it promoted into the budget (qa.Experiment.ParentLink).
 	ParentLink         string   `json:"parent_link,omitempty"`
 	ParentLinkAdmitted []string `json:"parent_link_admitted,omitempty"`
+	// RecencyPrior is SHMEM_EXP_RECENCY_PRIOR's setting and
+	// RecencyPriorOn whether its detector took the question as one about
+	// recent work or the latest state (qa.Experiment.RecencyPrior).
+	RecencyPrior   string `json:"recency_prior,omitempty"`
+	RecencyPriorOn *bool  `json:"recency_prior_on,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
@@ -1766,6 +1771,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.Location = location
 		}
+		if rp, err := qa.ParseRecencyPrior(os.Getenv(qa.RecencyPriorEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.RecencyPriorEnv, err)
+		} else if rp != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.RecencyPrior = rp
+			o.RecencyPrior = os.Getenv(qa.RecencyPriorEnv)
+		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1816,6 +1830,10 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		for _, id := range tr.ParentLinkAdmitted {
 			o.ParentLinkAdmitted = append(o.ParentLinkAdmitted, string(id))
 		}
+	}
+	if o.RecencyPrior != "" && tr.Target != nil {
+		on := tr.Target.RecentWork
+		o.RecencyPriorOn = &on
 	}
 	o.FallbackReason = tr.FallbackReason
 	o.TimeWindow = tr.TimeFilter.PatternIndex >= 0

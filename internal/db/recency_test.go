@@ -29,6 +29,9 @@ func TestRecencyLift(t *testing.T) {
 	if got := RecencyLift(100*day, day); got < 1 || got > 1+1e-12 {
 		t.Errorf("an old fact's lift = %v, want 1 to rounding", got)
 	}
+	if got := WeightedRecencyLift(day, day, 0.5); math.Abs(got-1.25) > 1e-12 {
+		t.Errorf("WeightedRecencyLift(day, day, 0.5) = %v, want 1.25", got)
+	}
 }
 
 // The lift reorders matched facts by age and leaves the full-scan floor's
