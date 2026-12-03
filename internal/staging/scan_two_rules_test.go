@@ -409,7 +409,7 @@ func TestScanSkipsSpanSettledUnaimed(t *testing.T) {
 func TestScanAimedMergesIntoUnaimed(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedScanFacts(t, dbPath, "proj", 3)
-	writeRules(t, root, "rules:\n  - title: team\n    criteria: work on the storage layer\n    target: team-notes\n")
+	writeRules(t, root, "rules:\n  - title: default\n    criteria: anything worth keeping\n  - title: team\n    criteria: work on the storage layer\n    target: team-notes\n")
 	l := scanLLM{nomination: `[
 	 {"title": "A", "summary": "s", "rule": "default", "fact_indices": [0, 1], "distill": false},
 	 {"title": "B", "summary": "s", "rule": "team", "fact_indices": [1, 2], "distill": false}]`}

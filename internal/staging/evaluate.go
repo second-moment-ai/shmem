@@ -317,14 +317,19 @@ func (h *hideList) UnmarshalJSON(b []byte) error {
 // fixes (target: team)") or keep the quotes the list puts around the
 // title; an unknown name would lose the rule's mode and target, so such
 // an answer is read as the title it starts with (the longest, when one
-// title begins another). Anything else is kept as given.
+// title begins another), and a title in another case as the title.
+// Anything else is kept as given: a name that is no rule's, which the
+// scan drops (see knownRules).
 func ruleTitle(got string, rules []Rule) string {
 	name := strings.TrimSpace(got)
-	best := ""
+	best, folded := "", ""
 	for _, r := range rules {
 		t := r.Title
 		if name == t {
 			return t
+		}
+		if folded == "" && strings.EqualFold(strings.Trim(name, `"`), t) {
+			folded = t
 		}
 		rest, ok := strings.CutPrefix(strings.TrimPrefix(name, `"`), t)
 		if !ok || len(t) <= len(best) {
@@ -337,5 +342,29 @@ func ruleTitle(got string, rules []Rule) string {
 	if best != "" {
 		return best
 	}
+	if folded != "" {
+		return folded
+	}
 	return got
+}
+
+// knownRules splits noms into those whose rule is one of rules, the
+// ones the evaluator was given, and the rest. A model sometimes answers
+// "rule" with something that is no rule's title (another nomination's
+// headline, a phrase of its own). Nothing aims such a nomination and
+// nothing says what it matched, so it isn't staged under the invented
+// name.
+func knownRules(noms []Nomination, rules []Rule) (known, unknown []Nomination) {
+	titles := map[string]bool{}
+	for _, r := range rules {
+		titles[r.Title] = true
+	}
+	for _, n := range noms {
+		if titles[n.Rule] {
+			known = append(known, n)
+		} else {
+			unknown = append(unknown, n)
+		}
+	}
+	return known, unknown
 }

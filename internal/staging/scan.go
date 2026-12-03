@@ -298,6 +298,14 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		return res, err
 	}
 
+	// A nomination under a name that is no rule's is dropped, loudly.
+	var invented []Nomination
+	noms, invented = knownRules(noms, rules)
+	for _, n := range invented {
+		res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
+			"dropped a nomination (%q): the scan model named rule %q for it, which isn't one of your rules", n.Title, n.Rule))
+	}
+
 	discarded := discardedSpans(ib)
 	noms = oneMomentPerRequest(noms, facts, discarded)
 	noms = startAtAsk(noms, facts, claimedFacts(ib, sharedSources), requestAllowed(pub, l, cfg))
