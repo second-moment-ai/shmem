@@ -386,6 +386,11 @@ type askedOut struct {
 	Concise         bool    `json:"concise,omitempty"`
 	StoreHasTool    *bool   `json:"store_has_tool,omitempty"`
 
+	// ParentLink is SHMEM_EXP_PARENT_LINK's setting and ParentLinkAdmitted
+	// the facts it promoted into the budget (qa.Experiment.ParentLink).
+	ParentLink         string   `json:"parent_link,omitempty"`
+	ParentLinkAdmitted []string `json:"parent_link_admitted,omitempty"`
+
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
 	OracleFrontListed *int              `json:"oracle_front_listed,omitempty"`
@@ -1706,6 +1711,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.WeightedPool = true
 		}
+		if pl, err := qa.ParseParentLink(os.Getenv(qa.ParentLinkEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.ParentLinkEnv, err)
+		} else if pl != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.ParentLink = pl
+			o.ParentLink = os.Getenv(qa.ParentLinkEnv)
+		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1751,6 +1765,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	o.RegexType = string(res.QuestionType)
 	o.Budget, o.BudgetSource = tr.ResolvedBudget, tr.BudgetSource
+	if o.ParentLink != "" {
+		o.ParentLinkAdmitted = []string{}
+		for _, id := range tr.ParentLinkAdmitted {
+			o.ParentLinkAdmitted = append(o.ParentLinkAdmitted, string(id))
+		}
+	}
 	o.FallbackReason = tr.FallbackReason
 	o.TimeWindow = tr.TimeFilter.PatternIndex >= 0
 	o.ContextDropped = len(tr.ContextDropped)

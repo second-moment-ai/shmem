@@ -536,6 +536,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 	}
 
+	// Experiment.ParentLink: the recalls return the competitors below the
+	// cut as well; the list is cut back to the budget after the filter.
+	pl := exp.parentLink()
+	recallMax := pl.recallDepth(resolvedMaxFacts)
+
 	t0 := time.Now()
 	var recallResult types.RecallResult
 
@@ -551,7 +556,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			rec = &trace.Recalls[len(trace.Recalls)-1]
 			windowed.Trace = rec.Trace
 		}
-		filtered, err := p.DB.Recall(recallQ, resolvedMaxFacts, 0, windowed)
+		filtered, err := p.DB.Recall(recallQ, recallMax, 0, windowed)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
 		}
@@ -578,7 +583,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 					bfTrace = &db.RecallTrace{TopK: trace.TopK}
 					trace.WindowBackfill = &WindowBackfillTrace{WindowedKept: kept}
 				}
-				unfiltered, err := p.DB.Recall(recallQ, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: bfTrace, Experiment: timeFilter.Experiment})
+				unfiltered, err := p.DB.Recall(recallQ, recallMax, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: bfTrace, Experiment: timeFilter.Experiment})
 				if trace != nil {
 					rec := AskRecall{Label: "backfill", Facts: len(unfiltered.Facts), Trace: bfTrace}
 					if err != nil {
@@ -635,7 +640,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			trace.FallbackReason = fallbackReason
 		}
 		var err2 error
-		recallResult, err2 = p.DB.Recall(recallQ, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace, Experiment: timeFilter.Experiment})
+		recallResult, err2 = p.DB.Recall(recallQ, recallMax, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta, Trace: unfilteredTrace, Experiment: timeFilter.Experiment})
 		if err2 == nil && len(expanded) > 0 {
 			// The windows' facts first, then the unfiltered ranking, cut
 			// to the budget after the caller's filter (below).
@@ -704,6 +709,18 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 		if trace != nil && trace.WindowBackfill != nil {
 			trace.WindowBackfill.Returned = len(recallResult.Facts)
+		}
+	}
+
+	// Experiment.ParentLink: linked facts from below the cut compete for
+	// the budget.
+	if pl != nil {
+		t := time.Now()
+		var admitted []types.FactID
+		recallResult.Facts, admitted = admitParentLinked(p.DB.Store, recallResult.Facts, resolvedMaxFacts, pl)
+		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
+		if trace != nil {
+			trace.ParentLinkAdmitted = append([]types.FactID{}, admitted...)
 		}
 	}
 

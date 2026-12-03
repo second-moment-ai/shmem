@@ -86,6 +86,9 @@ type AskTrace struct {
 	// behind the top facts, before the cut back to the list's length; nil
 	// when the experiment is off.
 	NeighboursAdded *int `json:"neighbours_added,omitempty"`
+	// ParentLinkAdmitted lists the facts Experiment.ParentLink promoted
+	// into the budget; nil when the experiment is off.
+	ParentLinkAdmitted []types.FactID `json:"parent_link_admitted,omitempty"`
 }
 
 // WindowBackfillTrace records a WindowMinFacts backfill: how many facts the

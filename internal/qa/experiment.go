@@ -70,6 +70,11 @@ type Experiment struct {
 	// must agree with the store's metadata; nothing checks that.
 	SessionTurns func(sessionID string, turnIdx int) []types.FactID `json:"-"`
 
+	// ParentLink, when set, promotes facts linked by capture metadata to
+	// the top facts from just below the budget cut into it, in place of the
+	// lowest-ranked ones (see ParentLink). nil is production.
+	ParentLink *ParentLink `json:"parent_link,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//
