@@ -310,16 +310,12 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		return res, err
 	}
 
-	// A nomination under a name that is no rule's is dropped, loudly.
-	var invented []Nomination
-	noms, invented = knownRules(noms, rules)
-	for _, n := range invented {
-		res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
-			"dropped a nomination (%q): the scan model named rule %q for it, which isn't one of your rules", n.Title, n.Rule))
-	}
-	// Then held to the prompt's limit, counted in moments, so a name
-	// that was dropped doesn't take a real moment's place.
-	noms = capMoments(noms, maxMoments)
+	// A nomination under a name that is no rule's is kept, under no
+	// rule: staged unaimed for review below, with a note saying so.
+	// Then the answer is held to the prompt's limit, counted in
+	// moments, those under a real rule first, so a name that isn't a
+	// rule doesn't take a real moment's place.
+	noms = capMoments(ruleless(noms, rules), maxMoments)
 
 	discarded := discardedSpans(ib)
 	noms = oneMomentPerRequest(noms, facts, discarded)
@@ -348,6 +344,20 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			// a draft the user reviews and aims explicitly.
 			mode, target = ModeDraft, ""
 		}
+		aimNote := ""
+		if nom.unmatched {
+			// No rule matched it, so none aims it or shares it without
+			// review, a project's share default included. Said in the
+			// scan result and on the item: a background scan's result
+			// is never read.
+			mode, target = ModeDraft, ""
+			why := fmt.Sprintf("the scan model named rule %q for it, which isn't one of your rules", nom.named)
+			if nom.named == "" {
+				why = "the scan model named no rule for it"
+			}
+			aimNote = "no target: " + why + "; pick a target when you approve it"
+			res.Warnings = appendUnique(res.Warnings, fmt.Sprintf("nominated %q unaimed for review: %s", nom.Title, why))
+		}
 		if replay != nil && !replay.AutoShare && mode == ModeShare {
 			// A replay nominates only, unless asked to share (see
 			// ReplayState): the rule's target still aims the draft.
@@ -360,7 +370,6 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		// hook path never surfaces the result. Unverifiable (no remote,
 		// remote unreachable) keeps the aim — the server stays the
 		// authority.
-		aimNote := ""
 		if target != "" {
 			if chk := resolver.Check(target); chk.Status == sharing.TargetUnknown {
 				res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
@@ -761,6 +770,13 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 	for idx := range pending {
 		it := &pending[idx]
 		if it.Status != StatusStaged || (target != "" && it.Target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
+			continue
+		}
+		// A nomination no rule matched stays apart from the aimed ones:
+		// it joins only an unaimed item, and an aimed nomination never
+		// folds into the item one made, where it would lose its rule,
+		// its target and its auto-share.
+		if (nom.unmatched && it.Target != "") || (target != "" && it.Rule == "" && it.Target == "") {
 			continue
 		}
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)

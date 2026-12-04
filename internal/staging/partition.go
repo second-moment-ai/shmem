@@ -536,7 +536,8 @@ func newSiblingGroups(cfg RulesConfig, noms []Nomination) *siblingGroups {
 	g := &siblingGroups{groups: map[string][]Nomination{}, copies: map[string]map[string]targetCopy{}, failed: map[string]bool{}}
 	byTarget := map[string]map[string]bool{}
 	for _, nom := range noms {
-		if nom.CrossProject {
+		if nom.CrossProject || nom.unmatched {
+			// Staged unaimed: no target's copy is split against it.
 			continue
 		}
 		_, target := cfg.ModeFor(nom.Rule, nom.Project)
