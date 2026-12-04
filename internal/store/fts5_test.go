@@ -87,3 +87,28 @@ func TestFTS5_BackfillExistingCorpus(t *testing.T) {
 		t.Fatalf("backfill: MATCH tomatoes got %+v, want [a]", hits)
 	}
 }
+
+func TestKeywordMatchIDs(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	addFact(t, s, "a", "edit pkg/mod/file.go today", types.SourceUser)
+	addFact(t, s, "b", "pkg/mod/file.go again", types.SourceUser)
+	addFact(t, s, "c", "pkg mod file go words apart", types.SourceUser)
+	addFact(t, s, "d", "nothing here", types.SourceUser)
+	ids, err := s.KeywordMatchIDs(`"pkg mod file go"`, 10)
+	if err != nil || len(ids) != 3 {
+		t.Fatalf("phrase: %v %v", ids, err)
+	}
+	if ids, _ := s.KeywordMatchIDs(`"pkg mod file go"`, 2); len(ids) != 2 {
+		t.Fatalf("limit: %v", ids)
+	}
+	if ids, _ := s.KeywordMatchIDs(`"absent"`, 2); len(ids) != 0 {
+		t.Fatalf("absent: %v", ids)
+	}
+	if ids, _ := s.KeywordMatchIDs("", 2); ids != nil {
+		t.Fatalf("empty: %v", ids)
+	}
+}

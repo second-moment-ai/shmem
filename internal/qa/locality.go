@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -174,8 +173,7 @@ func phraseMatch(words []string) string {
 type localityStore interface {
 	Neighbors(id types.FactID, window int) ([]types.FactID, error)
 	GetMany(ids []types.FactID) ([]types.Fact, error)
-	KeywordMatchCount(match string) (int, error)
-	KeywordSearch(match string, limit int) ([]store.KeywordHit, error)
+	KeywordMatchIDs(match string, limit int) ([]types.FactID, error)
 }
 
 const localityLink = 60.0
@@ -218,7 +216,7 @@ func (l *Locality) propagate(s localityStore, ranked []types.Fact, budget int, k
 		order = append(order, c)
 		return c
 	}
-	df := map[string]int{}
+	matched := map[string][]types.FactID{}
 	linkedIDs := map[string]bool{}
 	nSeeds := min(l.Seeds, len(ranked))
 	for i := 0; i < nSeeds; i++ {
@@ -244,28 +242,26 @@ func (l *Locality) propagate(s localityStore, ranked []types.Fact, budget int, k
 		if l.MaxDF > 0 {
 			for _, words := range identifiers(seed.Content) {
 				m := phraseMatch(words)
-				n, ok := df[m]
+				hits, ok := matched[m]
 				if !ok {
+					// One more than MaxDF tells a rare identifier from a
+					// common one without counting every match.
 					var err error
-					if n, err = s.KeywordMatchCount(m); err != nil {
-						n = 0
+					if hits, err = s.KeywordMatchIDs(m, l.MaxDF+1); err != nil {
+						hits = nil
 					}
-					df[m] = n
+					matched[m] = hits
 				}
-				if n < 2 || n > l.MaxDF {
-					continue
-				}
-				hits, err := s.KeywordSearch(m, l.MaxDF)
-				if err != nil {
+				if len(hits) < 2 || len(hits) > l.MaxDF {
 					continue
 				}
 				linkedIDs[m] = true
-				for _, h := range hits {
-					if got[h.ID] {
+				for _, id := range hits {
+					if got[id] {
 						continue
 					}
-					if c := get(h.ID); c != nil {
-						got[h.ID] = true
+					if c := get(id); c != nil {
+						got[id] = true
 						c.ids += give
 					}
 				}

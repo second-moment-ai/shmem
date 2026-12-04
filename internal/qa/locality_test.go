@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -97,12 +96,13 @@ func (s *fakeLocStore) match(m string) []types.Fact {
 	return out
 }
 
-func (s *fakeLocStore) KeywordMatchCount(m string) (int, error) { return len(s.match(m)), nil }
-
-func (s *fakeLocStore) KeywordSearch(m string, limit int) ([]store.KeywordHit, error) {
-	var out []store.KeywordHit
+func (s *fakeLocStore) KeywordMatchIDs(m string, limit int) ([]types.FactID, error) {
+	var out []types.FactID
 	for _, f := range s.match(m) {
-		out = append(out, store.KeywordHit{ID: f.ID})
+		if len(out) == limit {
+			break
+		}
+		out = append(out, f.ID)
 	}
 	return out, nil
 }

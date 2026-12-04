@@ -1157,6 +1157,30 @@ func (s *FactStore) KeywordMatchCount(match string) (int, error) {
 	return n, nil
 }
 
+// KeywordMatchIDs returns up to limit ids of facts matching an FTS5 MATCH
+// expression, in no particular order. It stops at limit, so asking whether
+// a term is rare (limit = the most facts it may appear in, plus one) costs
+// little even for a common term.
+func (s *FactStore) KeywordMatchIDs(match string, limit int) ([]types.FactID, error) {
+	if match == "" || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT f.id FROM (SELECT rowid AS rid FROM facts_fts WHERE facts_fts MATCH ? LIMIT ?) m JOIN facts f ON f.rowid = m.rid`, match, limit)
+	if err != nil {
+		return nil, fmt.Errorf("keyword match ids: %w", err)
+	}
+	defer rows.Close()
+	var out []types.FactID
+	for rows.Next() {
+		var id types.FactID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("keyword match ids scan: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // keywordSearchSQL is KeywordSearchIn's query; windowed adds the time window.
 //
 // The window filters on fact_times, whose ts_ms index covers its rowid, so
