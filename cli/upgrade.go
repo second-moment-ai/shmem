@@ -2,7 +2,10 @@ package cli
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -124,19 +127,12 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	if !supportedPlatform(osName, arch) {
 		return fmt.Errorf("unsupported platform: %s/%s", osName, arch)
 	}
-	url := fmt.Sprintf(
-		"https://github.com/second-moment-ai/homebrew-tap/releases/download/v%s/shmem_%s_%s_%s.tar.gz",
-		target, target, osName, arch,
-	)
-	fmt.Printf("Fetching %s\n", url)
+	archive := fmt.Sprintf("shmem_%s_%s_%s.tar.gz", target, osName, arch)
+	fmt.Printf("Fetching %s/v%s/%s\n", releaseBaseURL, target, archive)
 
-	resp, err := http.Get(url)
+	body, err := downloadVerified(releaseBaseURL+"/v"+target, archive)
 	if err != nil {
-		return fmt.Errorf("download: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("download: HTTP %d (does v%s exist on the tap?)", resp.StatusCode, target)
+		return err
 	}
 
 	tmp, err := os.MkdirTemp("", "shmem-upgrade-")
@@ -145,7 +141,7 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	}
 	defer os.RemoveAll(tmp)
 
-	if err := extractShmemBinaries(resp.Body, tmp); err != nil {
+	if err := extractShmemBinaries(bytes.NewReader(body), tmp); err != nil {
 		return fmt.Errorf("extract: %w", err)
 	}
 
@@ -192,6 +188,85 @@ After that, 'shmem upgrade' handles all future updates automatically.
 		fmt.Printf("Updated the shmem plugin in %s; restart OpenCode to load it.\n", path)
 	}
 	return nil
+}
+
+// releaseBaseURL is where release assets are published: the public
+// homebrew-tap repo's releases, one directory per tag. A variable so tests
+// can serve a release locally.
+var releaseBaseURL = "https://github.com/second-moment-ai/homebrew-tap/releases/download"
+
+// Size limits on what an upgrade will read: far above a real archive
+// (tens of MB) and a real checksums.txt (under 1 KB).
+const (
+	maxArchiveBytes   = 512 << 20
+	maxChecksumsBytes = 1 << 20
+)
+
+// downloadVerified fetches one archive of a release and returns its bytes
+// only if their SHA-256 matches the entry for it in the release's
+// checksums.txt. Nothing from an archive is unpacked or installed before
+// this check. It catches a truncated, corrupted, or swapped archive; the
+// checksums come from the same release, so it is not a defense against
+// someone who can rewrite the whole release.
+func downloadVerified(releaseURL, archive string) ([]byte, error) {
+	body, err := httpGetLimited(releaseURL+"/"+archive, maxArchiveBytes)
+	if err != nil {
+		return nil, fmt.Errorf("download: %w (does this version exist on the tap?)", err)
+	}
+	sums, err := httpGetLimited(releaseURL+"/checksums.txt", maxChecksumsBytes)
+	if err != nil {
+		return nil, fmt.Errorf("download checksums.txt: %w; not installing an archive that can't be verified", err)
+	}
+	want, ok := checksumFor(string(sums), archive)
+	if !ok {
+		return nil, fmt.Errorf("checksums.txt has no entry for %s; not installing an archive that can't be verified", archive)
+	}
+	sum := sha256.Sum256(body)
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return nil, fmt.Errorf("checksum mismatch for %s: got %s, release says %s; nothing was installed", archive, got, want)
+	}
+	return body, nil
+}
+
+// httpGetLimited returns the body of a 200 response, failing if it is
+// larger than limit bytes.
+func httpGetLimited(url string, limit int64) ([]byte, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", url, limit)
+	}
+	return body, nil
+}
+
+// checksumFor finds name in a checksums.txt (lines of "<sha256 hex>  <file>",
+// as sha256sum and GoReleaser write them) and returns its lowercase digest.
+func checksumFor(sums, name string) (string, bool) {
+	for _, line := range strings.Split(sums, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || strings.TrimPrefix(fields[1], "*") != name {
+			continue
+		}
+		digest := strings.ToLower(fields[0])
+		if len(digest) != sha256.Size*2 {
+			return "", false
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return "", false
+		}
+		return digest, true
+	}
+	return "", false
 }
 
 func supportedPlatform(osName, arch string) bool {

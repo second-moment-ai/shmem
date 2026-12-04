@@ -4,6 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,5 +169,99 @@ func assertFileMissing(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("file %s present unexpectedly (err=%v)", path, err)
+	}
+}
+
+// serveRelease serves files as one release directory, the way the tap's
+// release download URLs do.
+func serveRelease(t *testing.T, files map[string][]byte) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := files[strings.TrimPrefix(r.URL.Path, "/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestDownloadVerified(t *testing.T) {
+	const name = "shmem_1.2.3_linux_amd64.tar.gz"
+	archive := makeTestTarball(t, map[string]string{"shmem": "binary"})
+	other := "0000000000000000000000000000000000000000000000000000000000000000  shmem_1.2.3_darwin_arm64.tar.gz\n"
+
+	t.Run("matching checksum returns the archive", func(t *testing.T) {
+		url := serveRelease(t, map[string][]byte{
+			name:            archive,
+			"checksums.txt": []byte(other + sha256Hex(archive) + "  " + name + "\n"),
+		})
+		got, err := downloadVerified(url, name)
+		if err != nil {
+			t.Fatalf("downloadVerified: %v", err)
+		}
+		if !bytes.Equal(got, archive) {
+			t.Fatal("returned bytes differ from the served archive")
+		}
+	})
+
+	t.Run("altered archive is refused", func(t *testing.T) {
+		tampered := append([]byte{}, archive...)
+		tampered[len(tampered)-1] ^= 0xff
+		url := serveRelease(t, map[string][]byte{
+			name:            tampered,
+			"checksums.txt": []byte(sha256Hex(archive) + "  " + name + "\n"),
+		})
+		_, err := downloadVerified(url, name)
+		if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+			t.Fatalf("want a checksum mismatch error, got %v", err)
+		}
+	})
+
+	t.Run("no entry for the archive is refused", func(t *testing.T) {
+		url := serveRelease(t, map[string][]byte{name: archive, "checksums.txt": []byte(other)})
+		_, err := downloadVerified(url, name)
+		if err == nil || !strings.Contains(err.Error(), "no entry") {
+			t.Fatalf("want a no-entry error, got %v", err)
+		}
+	})
+
+	t.Run("missing checksums.txt is refused", func(t *testing.T) {
+		url := serveRelease(t, map[string][]byte{name: archive})
+		_, err := downloadVerified(url, name)
+		if err == nil || !strings.Contains(err.Error(), "checksums.txt") {
+			t.Fatalf("want a checksums.txt error, got %v", err)
+		}
+	})
+}
+
+func TestChecksumFor(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	cases := []struct {
+		name, sums string
+		want       string
+		ok         bool
+	}{
+		{"plain", digest + "  a.tar.gz\n", digest, true},
+		{"binary-mode star", digest + " *a.tar.gz\n", digest, true},
+		{"uppercase digest", strings.ToUpper(digest) + "  a.tar.gz\n", digest, true},
+		{"other file only", digest + "  b.tar.gz\n", "", false},
+		{"name is a prefix of another", digest + "  a.tar.gz.sig\n", "", false},
+		{"short digest", "abcd  a.tar.gz\n", "", false},
+		{"not hex", strings.Repeat("zz", 32) + "  a.tar.gz\n", "", false},
+		{"empty", "", "", false},
+	}
+	for _, c := range cases {
+		got, ok := checksumFor(c.sums, "a.tar.gz")
+		if got != c.want || ok != c.ok {
+			t.Errorf("%s: checksumFor = %q, %v; want %q, %v", c.name, got, ok, c.want, c.ok)
+		}
 	}
 }
