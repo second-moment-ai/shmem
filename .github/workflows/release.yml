@@ -239,6 +239,16 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
 
+      # Same step as publish's: fails the rehearsal if the merge stops
+      # writing dist/checksums.txt, which the attest job depends on.
+      - name: Keep this run's checksums
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-checksums
+          path: dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+
   # Merge the per-OS builds and publish. Linux: nothing here compiles.
   publish:
     needs: [ci-passed, e2e, build]
@@ -354,10 +364,10 @@ jobs:
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
 
       # The digests of the archives this run built, kept for the attest job
-      # and for the mirror step's comparison. Uploaded on a dry run too, so
-      # a rehearsal proves the file is where this expects it.
+      # and for the mirror step's comparison. The dry-run job uploads its own
+      # the same way, so a rehearsal proves the file is where this expects it.
       - name: Keep this run's checksums
-        if: (github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false') || inputs.dry_run
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: release-checksums
