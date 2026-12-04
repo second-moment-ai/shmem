@@ -177,7 +177,7 @@ func TestConfigNamesTheServer(t *testing.T) {
 	get := func() map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
-		srv.ServeHTTP(w, httptest.NewRequest("GET", "/api/config", nil))
+		srv.mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/config", nil))
 		var cfg map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
 			t.Fatal(err)
