@@ -269,9 +269,13 @@ jobs:
     # mints a short-lived token from token.actions.githubusercontent.com. No
     # npm token is involved anywhere, so losing this permission breaks the
     # publish with nothing pointing at the cause.
+    #
+    # attestations: write (with id-token) is the build provenance recorded
+    # for the published archives (last step).
     permissions:
       contents: write
       id-token: write
+      attestations: write
     steps:
       # The npm step below is continue-on-error, so a dispatch with nothing
       # to do must fail here, not finish green.
@@ -459,6 +463,19 @@ jobs:
             echo "mirror incomplete: $got of $want assets reached $GITHUB_REPOSITORY" >&2
             exit 1
           fi
+
+      # Record, signed by GitHub, that this workflow run built the published
+      # archives: one attestation covering every file in the release's
+      # checksums.txt, as downloaded back from the tap above. Anyone can
+      # then check a download with
+      #   gh attestation verify <archive> --repo second-moment-ai/shmem
+      # Last, so a failure here is loud but leaves nothing half-published.
+      # Attestations need a public repository on this plan, hence the guard.
+      - name: Attest the published archives
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false' && !github.event.repository.private
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-checksums: /tmp/mirror/checksums.txt
 
   # Now that the artifacts exist, test the paths a user actually takes. This
   # cannot gate the release — it runs after — so a failure here means roll
