@@ -777,6 +777,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 		var lt *LocalityTrace
 		if loc.Tail == LocTailPostOwn {
+			// The order post-own restores is taken here, after Rerank
+			// (and its External scores, when set) and NearDup, so the
+			// restored order is the reranked one.
 			locPreRank = make(map[types.FactID]int, len(recallResult.Facts))
 			for i, f := range recallResult.Facts {
 				locPreRank[f.ID] = i
