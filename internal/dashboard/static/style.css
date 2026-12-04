@@ -878,6 +878,17 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .ship-pretty-page .ship-fact.md-ready:not(.ship-pretty-off) > .ship-rendered { display: block; }
 .ship-fact.md-ready.ship-pretty-on > .ship-raw,
 .ship-pretty-page .ship-fact.md-ready:not(.ship-pretty-off) > .ship-raw { display: none; }
+/* Pretty keeps raw's type: the same size and line height, headings at
+   body size set apart by weight alone, a blank line one line tall, and
+   no extra block margins. Flipping then reflows only where structure
+   changes (lists, tables, code), not every line. */
+.ship-rendered .md-body { line-height: 1.5; }
+.ship-rendered .md-body .md-h1, .ship-rendered .md-body .md-h2, .ship-rendered .md-body .md-h3 { font-size: inherit; font-weight: 600; letter-spacing: 0; margin: 0; }
+.ship-rendered .md-body .md-break { height: 1.5em; }
+.ship-rendered .md-body .md-list { margin: 0 0 0 20px; }
+.ship-rendered .md-body .md-list li { margin: 0; }
+.ship-rendered .md-body .md-quote { margin: 0; }
+.ship-rendered .ship-cmd { padding: 0 6px; }
 
 /* A Pretty switch: a fixed label and a track with a knob. Off, the knob
    sits left and the track reads "off" to its right; on, the knob sits
