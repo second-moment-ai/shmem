@@ -69,7 +69,7 @@ jobs:
       # The dashboard's Markdown renderer escapes untrusted fact text;
       # these tests hold it to that. The runner's own Node runs them.
       - name: Test the dashboard renderer
-        run: node --test internal/dashboard/jstest/
+        run: node --test 'internal/dashboard/jstest/*.test.js'
 
       - name: Save the Go caches
         if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'

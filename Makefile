@@ -27,7 +27,7 @@ test: docs
 
 # The dashboard's Markdown renderer (needs Node)
 test-js:
-	node --test internal/dashboard/jstest/
+	node --test 'internal/dashboard/jstest/*.test.js'
 
 # Run tests with verbose output
 test-v: docs

@@ -1,5 +1,5 @@
 // Tests for the dashboard's Markdown renderer (static/markdown.js).
-// Run with: node --test internal/dashboard/jstest/
+// Run with: node --test 'internal/dashboard/jstest/*.test.js'
 'use strict';
 
 const test = require('node:test');
@@ -85,7 +85,7 @@ test('HTML in the text is escaped everywhere', () => {
     `**${evil}** \`${evil}\``,
   ].join('\n'));
   onlyOurs(html);
-  assert.doesNotMatch(html, /<script|<img|onerror="/);
+  assert.doesNotMatch(html, /<script|<img|onerror="/i);
   assert.match(html, /&lt;script&gt;/);
 });
 
@@ -161,7 +161,7 @@ test('an artifact comment shows as the comment, without the harness text', () =>
   assert.match(html, /could <strong>session_id<\/strong> be added as metadata\?/);
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /anchored to f-1#2\/b3;thread=4/);
-  assert.doesNotMatch(html, /I sent you|Answer this comment|<script/);
+  assert.doesNotMatch(html, /I sent you|Answer this comment|<script/i);
 });
 
 test('a redacted comment without its markers still shows the quote', () => {
@@ -214,7 +214,7 @@ test('an ArtifactComments reply shows its text, even when the call was cut', () 
   assert.match(html, /rest left out/);
   const evil = renderShipFact('[ArtifactComments] {"action":"<b>x</b>","text":"\\u003cscript\\u003e"}', 'tool');
   onlyOurs(evil);
-  assert.doesNotMatch(evil, /<script|<b>/);
+  assert.doesNotMatch(evil, /<script|<b>/i);
 });
 
 test('a pasted block shows as pasted text, closed or not', () => {
