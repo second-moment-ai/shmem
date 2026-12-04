@@ -293,7 +293,7 @@ func ResolveNomination(root, id string, placed Placement, targets ...string) {
 			resolve(it)
 			return
 		}
-		if it.Target != "" && len(targets) > 0 && !slices.Contains(targets, it.Target) {
+		if aim := it.Aim(); aim != "" && len(targets) > 0 && !slices.Contains(targets, aim) {
 			continue
 		}
 		if slices.Contains(it.SourceIDs, id) {
@@ -326,8 +326,9 @@ func logNominationShare(root string, it Item, placed Placement) {
 
 // ResolveNominationID looks up a pending nomination by n- id and
 // returns the fact ids sharing it means — the distilled fact when the
-// scan minted one, else the span — plus the target the matched rule
-// pre-aimed it at ("" = default target).
+// scan minted one, else the span — plus where it is aimed: the target
+// the user chose for it, else the one the matched rule pre-aimed it at
+// ("" = default target).
 func ResolveNominationID(root, id string) (factIDs []string, target string, err error) {
 	ib, err := Open(root)
 	if err != nil {
@@ -341,7 +342,7 @@ func ResolveNominationID(root, id string) (factIDs []string, target string, err 
 	if it.Status != StatusStaged {
 		return nil, "", fmt.Errorf("%s is already %s", id, it.Status)
 	}
-	return it.Shipping(), it.Target, nil
+	return it.Shipping(), it.Aim(), nil
 }
 
 // NominationCollapsesTools reports whether sharing nomination id ships

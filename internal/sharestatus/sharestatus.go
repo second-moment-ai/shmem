@@ -149,6 +149,9 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	for _, items := range [][]staging.Item{pending, autoShared} {
 		for i := range items {
 			items[i].Target = pub.OwnTarget(items[i].Target)
+			if items[i].TargetOverride != "" {
+				items[i].TargetOverride = pub.OwnTarget(items[i].TargetOverride)
+			}
 		}
 	}
 
@@ -240,8 +243,8 @@ func Compute(in Input) Summary {
 		space(g)
 	}
 	for _, it := range in.Pending {
-		if it.Target != "" {
-			space(it.Target)
+		if aim := it.Aim(); aim != "" {
+			space(aim)
 		}
 	}
 	// A space you have shared into is one you share with, rule or not.

@@ -202,6 +202,9 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	ownItems := func(items []Item) []Item {
 		for i := range items {
 			items[i].Target = pub.OwnTarget(items[i].Target)
+			if items[i].TargetOverride != "" {
+				items[i].TargetOverride = pub.OwnTarget(items[i].TargetOverride)
+			}
 		}
 		return items
 	}
@@ -405,7 +408,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 				if pending[i].ID != merged.ID {
 					continue
 				}
-				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && merged.reminted {
+				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Aim(), facts); ok && merged.reminted {
 					var held string
 					pending[i], held, _ = recheck(ib, pub, l, dbPath, cfg, pending[i], nom, checkTarget)
 					merged.Distilled, merged.Redacted, merged.Ships = pending[i].Narrated(), pending[i].Redacted(), len(pending[i].Shipping())

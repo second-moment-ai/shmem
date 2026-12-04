@@ -1667,8 +1667,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 	if includePrivate {
 		if ledger, lerr := shares.Open(p.Root); lerr == nil {
 			for action, event := range map[shares.Action]string{
-				shares.ActionNominationDiscard: "discard",
-				shares.ActionNominationForget:  "forget",
+				shares.ActionNominationDiscard:  "discard",
+				shares.ActionNominationForget:   "forget",
+				shares.ActionNominationRetarget: "retarget",
 			} {
 				entries, eerr := ledger.List(shares.Filter{Action: action})
 				if eerr != nil {

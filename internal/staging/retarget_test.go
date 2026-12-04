@@ -1,0 +1,195 @@
+package staging
+
+import (
+	"database/sql"
+	"strings"
+	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/shares"
+)
+
+// A changed target is stored apart from the nomination's own, is where
+// every share path with no target sends it, and clears when aimed back.
+func TestRetargetStoresAndClearsTheChoice(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{ID: "n-1", Title: "a moment", SourceIDs: []string{"a", "b"}, Target: "eng"})
+	ib.Add(Item{ID: "n-2", Title: "unaimed", SourceIDs: []string{"c"}})
+	ib.Close()
+
+	res, err := Retarget(root, "n-1", "notes", "team", "alice", "")
+	if err != nil || res.From != "eng" || res.To != "notes" || res.Override != "notes" {
+		t.Fatalf("Retarget = %+v, %v; want eng → notes", res, err)
+	}
+	ib, _ = Open(root)
+	it, _ := ib.Get("n-1")
+	ib.Close()
+	if it.Target != "eng" || it.TargetOverride != "notes" || it.Aim() != "notes" {
+		t.Fatalf("item target %q override %q aim %q; want eng, notes, notes", it.Target, it.TargetOverride, it.Aim())
+	}
+	if _, to, err := ResolveNominationID(root, "n-1"); err != nil || to != "notes" {
+		t.Errorf("ResolveNominationID target = %q, %v; want notes", to, err)
+	}
+
+	// Aiming it back at its own target clears the choice.
+	if res, err = Retarget(root, "n-1", "eng", "team", "alice", ""); err != nil || res.Override != "" || res.To != "eng" {
+		t.Fatalf("back to eng = %+v, %v", res, err)
+	}
+	if _, to, _ := ResolveNominationID(root, "n-1"); to != "eng" {
+		t.Errorf("after clearing, target = %q; want eng", to)
+	}
+	// An unaimed nomination aimed at the default target stores nothing.
+	if res, err = Retarget(root, "n-2", "team", "team", "alice", ""); err != nil || !res.Unchanged || res.Override != "" {
+		t.Errorf("unaimed → default = %+v, %v; want unchanged", res, err)
+	}
+	// And from elsewhere back with an empty target.
+	Retarget(root, "n-2", "notes", "team", "alice", "")
+	if res, err = Retarget(root, "n-2", "", "team", "alice", ""); err != nil || res.From != "notes" || res.To != "team" || res.Override != "" {
+		t.Errorf("clear n-2 = %+v, %v; want notes → team, cleared", res, err)
+	}
+
+	// Each change is in the private ledger; an unchanged one is not.
+	ledger, err := shares.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	entries, _ := ledger.List(shares.Filter{Action: shares.ActionNominationRetarget})
+	if len(entries) != 4 {
+		t.Fatalf("ledger has %d retarget entries; want 4", len(entries))
+	}
+	got := map[string]bool{}
+	for _, e := range entries {
+		got[e.Selector+":"+e.Refs["from"]+">"+e.Refs["to"]] = true
+	}
+	for _, want := range []string{"n-1:eng>notes", "n-1:notes>eng", "n-2:team>notes", "n-2:notes>team"} {
+		if !got[want] {
+			t.Errorf("ledger lacks %s; has %v", want, got)
+		}
+	}
+}
+
+// Two nominations of the same facts for one target are refused, naming
+// the one already there; a decided nomination can't be retargeted.
+func TestRetargetRefusesADuplicateAndADecidedNomination(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{ID: "n-eng", Title: "for eng", SourceIDs: []string{"a", "b"}, Target: "eng"})
+	ib.Add(Item{ID: "n-def", Title: "for the default", SourceIDs: []string{"b", "a"}})
+	ib.Add(Item{ID: "n-done", Title: "shared", SourceIDs: []string{"z"}})
+	ib.SetStatus("n-done", StatusShared, "")
+	ib.Close()
+
+	if _, err := Retarget(root, "n-eng", "team", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "already nominated for team as n-def") {
+		t.Errorf("eng → team = %v; want refused naming n-def", err)
+	}
+	if _, err := Retarget(root, "n-def", "eng", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "n-eng") {
+		t.Errorf("default → eng = %v; want refused naming n-eng", err)
+	}
+	// Elsewhere is fine, and then the other may not follow it there.
+	if _, err := Retarget(root, "n-eng", "notes", "team", "alice", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Retarget(root, "n-def", "notes", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "n-eng") {
+		t.Errorf("default → notes = %v; want refused naming n-eng, now aimed there", err)
+	}
+	if _, err := Retarget(root, "n-done", "notes", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "shared") {
+		t.Errorf("retarget a shared nomination = %v; want refused", err)
+	}
+}
+
+// A share to the chosen target settles the nomination; one to its own
+// target no longer does. And a scan's dedup still keys on the own
+// target, so the same span isn't nominated again for it.
+func TestRetargetedNominationSettlesAndDedups(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{ID: "n-1", Title: "a moment", SourceIDs: []string{"a", "b"}, Target: "eng"})
+	ib.Close()
+	if _, err := Retarget(root, "n-1", "notes", "team", "alice", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	ib, _ = Open(root)
+	if added, err := ib.Add(Item{Title: "again", SourceIDs: []string{"b", "a"}, Target: "eng"}); err != nil || added {
+		t.Errorf("re-nominating the span for eng: added=%v, %v; want deduped", added, err)
+	}
+	if ok, _ := ib.shareSpan([]string{"a", "b"}, "eng", "team", "", "a"); ok {
+		t.Error("a share to eng settled a nomination aimed at notes")
+	}
+	if ok, _ := ib.shareSpan([]string{"a", "b"}, "notes", "team", "", "a"); !ok {
+		t.Error("a share to notes didn't settle the nomination aimed there")
+	}
+	ib.Close()
+
+	// ResolveNomination by a span member honours the chosen target too.
+	ib, _ = Open(root)
+	ib.Add(Item{ID: "n-2", Title: "other", SourceIDs: []string{"c"}})
+	ib.Close()
+	Retarget(root, "n-2", "notes", "team", "alice", "")
+	ResolveNomination(root, "c", "c", "team")
+	ib, _ = Open(root)
+	if it, _ := ib.Get("n-2"); it.Status != StatusStaged {
+		t.Errorf("n-2 = %s after a share to team; aimed at notes, it stays staged", it.Status)
+	}
+	ib.Close()
+	ResolveNomination(root, "c", "c", "notes")
+	ib, _ = Open(root)
+	defer ib.Close()
+	if it, _ := ib.Get("n-2"); it.Status != StatusShared {
+		t.Errorf("n-2 = %s after a share to notes; want shared", it.Status)
+	}
+}
+
+// A v3 store gains target_override and is stamped v4.
+func TestStagingTargetOverrideMigrates(t *testing.T) {
+	root := t.TempDir()
+	conn, err := sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(schema, "\n") {
+		if strings.Contains(line, "target_override") {
+			continue
+		}
+		if strings.Contains(line, "narrated_why") {
+			line = "\tnarrated_why TEXT NOT NULL DEFAULT ''"
+		}
+		lines = append(lines, line)
+	}
+	if _, err := conn.Exec(strings.Join(lines, "\n") + "PRAGMA user_version = 3;"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Exec(`INSERT INTO items (id, created, span_hash, source_ids, target) VALUES ('n-old', '2026-01-01T00:00:00Z', 'h', '["a"]', 'eng')`)
+	conn.Close()
+
+	d, err := Open(root)
+	if err != nil {
+		t.Fatalf("open a v3 store: %v", err)
+	}
+	it, err := d.Get("n-old")
+	d.Close()
+	if err != nil || it.Target != "eng" || it.TargetOverride != "" {
+		t.Fatalf("old item = %+v, %v", it, err)
+	}
+	if _, err := Retarget(root, "n-old", "notes", "", "alice", ""); err != nil {
+		t.Fatalf("retarget on a migrated store: %v", err)
+	}
+	conn, _ = sql.Open("sqlite", Path(root))
+	defer conn.Close()
+	var v int
+	conn.QueryRow("PRAGMA user_version").Scan(&v)
+	if v != 4 {
+		t.Errorf("user_version = %d; want 4", v)
+	}
+}

@@ -34,6 +34,7 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging/accept", s.gatedShare(s.handleStagingAccept))
 	s.mux.HandleFunc("/api/staging/unshare", s.gatedShare(s.handleStagingUnshare))
 	s.mux.HandleFunc("/api/staging/targets", s.gatedShare(s.handleStagingTargets))
+	s.mux.HandleFunc("/api/staging/retarget", s.gatedShare(s.handleStagingRetarget))
 	s.mux.HandleFunc("/api/staging/discard", s.gatedShare(s.handleStagingDiscard))
 	s.mux.HandleFunc("/api/staging/forget", s.gatedShare(s.handleStagingForget))
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
@@ -378,6 +379,39 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 		"shared": req.ID, "fact_ids": res.FactIDs, "snippet": res.Snippet,
 		"target": res.Target, "grant_warning": res.GrantWarning,
 	})
+}
+
+// handleStagingRetarget aims a nomination at another target
+// (retarget_nomination), so sharing it from the card, the CLI or an
+// agent sends it there. An empty to, or the nomination's own target,
+// clears the choice. A bare name must be one of the user's projects, as
+// for a share.
+func (s *Server) handleStagingRetarget(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+		To string `json:"to"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") {
+		http.Error(w, "nomination id required", http.StatusBadRequest)
+		return
+	}
+	to := strings.TrimSpace(req.To)
+	if to != "" {
+		if err := checkOwnTarget(r, to); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	var res staging.RetargetResult
+	if err := shareCallResult(r, "retarget_nomination", map[string]any{"nomination_id": req.ID, "to": to}, &res); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, res)
 }
 
 // handleStagingUnshare undoes a share made from the card: it unshares

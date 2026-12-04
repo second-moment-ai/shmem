@@ -85,7 +85,14 @@ type Item struct {
 	// Target pre-aims the nomination at a project (from the matched
 	// rule's target:). "" = the default target at share time.
 	Target string `json:"target,omitempty"`
-	Note   string `json:"note,omitempty"` // e.g. "blocked by rule" on a failed auto-share
+	// TargetOverride is where the user chose to send the nomination
+	// instead of Target (see Retarget); "" = Target. It is kept apart
+	// from Target because a nomination is unique per (span, Target) and
+	// a scan dedups on that: writing the choice over Target would free
+	// the old key, and the next scan would nominate the span again for
+	// the old target.
+	TargetOverride string `json:"target_override,omitempty"`
+	Note           string `json:"note,omitempty"` // e.g. "blocked by rule" on a failed auto-share
 	// PlacedID names the fact a share of the nomination placed, the one
 	// to retract. It differs from the nomination's own fact when the
 	// share was edited or redacted. "" until shared, and for shares
@@ -98,6 +105,16 @@ type Item struct {
 type Sibling struct {
 	Rule   string `json:"rule"`
 	Target string `json:"target"`
+}
+
+// Aim is where sharing the nomination sends it when no target is
+// given: the target the user chose for it, else its own (Target). ""
+// = the default target at share time.
+func (it Item) Aim() string {
+	if it.TargetOverride != "" {
+		return it.TargetOverride
+	}
+	return it.Target
 }
 
 // Narrated reports whether the item ships a narration: a narrated span,
@@ -215,7 +232,11 @@ func Path(root string) string { return filepath.Join(root, "staging.db") }
 // would ignore the column and share the span unredacted, so it must not
 // open the store. hide and siblings are what a merge re-mints the item
 // with.
-const CurrentSchemaVersion = 3
+//
+// v4: target_override, the target the user chose for a nomination. An
+// older binary would ignore it and share the nomination to the target
+// it was nominated for, not the one the user chose.
+const CurrentSchemaVersion = 4
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {
@@ -278,8 +299,9 @@ func Open(root string) (*DB, error) {
 		}
 	}
 
-	// v3: the columns added since v2, each added where it's missing.
-	for _, col := range []string{"ship_ids", "form", "hide", "siblings", "narrated_why"} {
+	// v3 and v4: the columns added since v2, each added where it's
+	// missing.
+	for _, col := range []string{"ship_ids", "form", "hide", "siblings", "narrated_why", "target_override"} {
 		var has int
 		if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = ?`, col).Scan(&has); err != nil {
 			d.Close()
@@ -328,7 +350,8 @@ CREATE TABLE IF NOT EXISTS items (
 	form       TEXT NOT NULL DEFAULT '', -- how a nomination with ship_ids ships (see Item.Form)
 	hide       TEXT NOT NULL DEFAULT '', -- JSON array: what a minted nomination leaves out (see Item.Hide)
 	siblings   TEXT NOT NULL DEFAULT '',  -- JSON array: the other targets' rules for the moment (see Item.Siblings)
-	narrated_why TEXT NOT NULL DEFAULT ''  -- why a narrated nomination is narrated (see Item.NarratedWhy)
+	narrated_why TEXT NOT NULL DEFAULT '', -- why a narrated nomination is narrated (see Item.NarratedWhy)
+	target_override TEXT NOT NULL DEFAULT '' -- the target the user chose instead of target (see Item.TargetOverride)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
@@ -385,10 +408,10 @@ func (d *DB) Add(it Item) (bool, error) {
 	}
 	created := it.Created.UTC().Format(time.RFC3339Nano)
 	_, err = d.db.Exec(
-		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide, siblings, narrated_why)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide, siblings, narrated_why, target_override)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.ID, created, created, it.Title, it.Summary, it.Rule,
-		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), it.NarratedWhy,
+		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), it.NarratedWhy, it.TargetOverride,
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -401,7 +424,7 @@ func (d *DB) Add(it Item) (bool, error) {
 
 // List returns items, newest first. status "" = all.
 func (d *DB) List(status string) ([]Item, error) {
-	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide, siblings, narrated_why FROM items`
+	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide, siblings, narrated_why, target_override FROM items`
 	var args []any
 	if status != "" {
 		q += ` WHERE status = ?`
@@ -417,7 +440,7 @@ func (d *DB) List(status string) ([]Item, error) {
 	for rows.Next() {
 		var it Item
 		var created, modified, src, ship, hide, sibs string
-		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID, &ship, &it.Form, &hide, &sibs, &it.NarratedWhy); err != nil {
+		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID, &ship, &it.Form, &hide, &sibs, &it.NarratedWhy, &it.TargetOverride); err != nil {
 			return nil, err
 		}
 		it.Created, _ = time.Parse(time.RFC3339Nano, created)
@@ -547,10 +570,13 @@ func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
 
 // shareSpan marks shared the staged item for a span aimed at target, or
 // unaimed when target is the default target, recording distilledID and
-// the placed fact, and reports whether there was one.
+// the placed fact, and reports whether there was one. An item's aim is
+// the target the user chose for it when there is one (see Item.Aim).
 func (d *DB) shareSpan(sourceIDs []string, target, defaultTarget, distilledID, placedID string) (bool, error) {
-	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, placed_id = ?, modified = ? WHERE span_hash = ? AND (target = ? OR (target = '' AND ? = ?)) AND status = ?`,
-		StatusShared, distilledID, placedID, nowStamp(), spanHash(sourceIDs), target, target, defaultTarget, StatusStaged)
+	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, placed_id = ?, modified = ? WHERE span_hash = ? AND (
+		(target_override <> '' AND target_override = ?) OR
+		(target_override = '' AND (target = ? OR (target = '' AND ? = ?)))) AND status = ?`,
+		StatusShared, distilledID, placedID, nowStamp(), spanHash(sourceIDs), target, target, target, defaultTarget, StatusStaged)
 	if err != nil {
 		return false, err
 	}
