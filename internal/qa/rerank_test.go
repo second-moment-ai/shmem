@@ -47,7 +47,7 @@ func facts(contents ...string) []types.Fact {
 	return out
 }
 
-func ids(fs []types.Fact) string {
+func idString(fs []types.Fact) string {
 	s := ""
 	for _, f := range fs {
 		s += string(f.ID)
@@ -58,7 +58,7 @@ func ids(fs []types.Fact) string {
 func TestRerankPriorOnlyKeepsOrder(t *testing.T) {
 	fs := facts("one thing", "another thing", "rare zq7x token", "last")
 	r := &Rerank{N: 10, Prior: 1, PriorScale: 50}
-	if got := ids(r.apply(nil, nil, "zq7x", nil, fs)); got != "abcd" {
+	if got := idString(r.apply(nil, nil, "zq7x", nil, fs)); got != "abcd" {
 		t.Fatalf("order %s", got)
 	}
 }
@@ -68,7 +68,7 @@ func TestRerankTrigramPromotesRareMatch(t *testing.T) {
 	r := &Rerank{N: 10, Tri: 1, PriorScale: 50}
 	got := r.apply(nil, nil, "where is zq7x", nil, fs)
 	if got[0].ID != "c" {
-		t.Fatalf("order %s", ids(got))
+		t.Fatalf("order %s", idString(got))
 	}
 }
 
@@ -76,11 +76,11 @@ func TestRerankOnlyTopN(t *testing.T) {
 	fs := facts("x", "y", "z", "zq7x match")
 	r := &Rerank{N: 2, Tri: 1, PriorScale: 50}
 	got := r.apply(nil, nil, "zq7x", nil, fs)
-	if ids(got) != "abcd" && ids(got) != "bacd" {
-		t.Fatalf("below N moved: %s", ids(got))
+	if idString(got) != "abcd" && idString(got) != "bacd" {
+		t.Fatalf("below N moved: %s", idString(got))
 	}
-	if ids(got)[2:] != "cd" {
-		t.Fatalf("tail %s", ids(got))
+	if idString(got)[2:] != "cd" {
+		t.Fatalf("tail %s", idString(got))
 	}
 }
 
@@ -136,7 +136,7 @@ func TestDistinctTrigramsFoldsSpace(t *testing.T) {
 
 func TestRerankExternal(t *testing.T) {
 	r := &Rerank{N: 10, Prior: 1, PriorScale: 50, External: map[types.FactID]float64{"c": 2, "b": 2, "d": 1}}
-	if got := ids(r.apply(nil, nil, "q", nil, facts("w", "x", "y", "z"))); got != "bcda" {
+	if got := idString(r.apply(nil, nil, "q", nil, facts("w", "x", "y", "z"))); got != "bcda" {
 		t.Fatalf("order %s", got)
 	}
 }
@@ -152,6 +152,6 @@ func TestRerankLenPenalty(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 	if got := r.apply(nil, nil, "zq7x", nil, fs); got[0].ID != "b" {
-		t.Fatalf("order %s", ids(got))
+		t.Fatalf("order %s", idString(got))
 	}
 }
