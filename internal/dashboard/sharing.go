@@ -78,6 +78,22 @@ func shareCall(r *http.Request, tool string, args map[string]any, dst any) error
 	return json.Unmarshal([]byte(out), dst)
 }
 
+// shareCallResult calls a sharing tool whose answer is a sentence for
+// people with the result as structured content beside it (share_facts,
+// unshare_facts), decoding that content into dst.
+func shareCallResult(r *http.Request, tool string, args map[string]any, dst any) error {
+	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
+	defer cancel()
+	if _, err := callShareTool(ctx, tool, args, dst); err != nil {
+		msg := err.Error()
+		if i := strings.Index(msg, " returned error: "); i >= 0 {
+			msg = msg[i+len(" returned error: "):]
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
 // shareStatus is share_status' response.
 type shareStatus struct {
 	sharestatus.Summary
@@ -283,7 +299,7 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 		// see it yet; the card shows it with the result.
 		GrantWarning string `json:"grant_warning,omitempty"`
 	}
-	if err := shareCall(r, "share_facts", args, &res); err != nil {
+	if err := shareCallResult(r, "share_facts", args, &res); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -318,7 +334,7 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 		Failed   []string `json:"failed"`
 		Restaged bool     `json:"restaged"`
 	}
-	if err := shareCall(r, "unshare_facts", map[string]any{"fact_id": req.ID, "from": "all", "restage": true}, &res); err != nil {
+	if err := shareCallResult(r, "unshare_facts", map[string]any{"fact_id": req.ID, "from": "all", "restage": true}, &res); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
