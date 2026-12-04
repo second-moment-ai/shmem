@@ -10,7 +10,12 @@ const { renderMarkdown, renderFactText, renderShipFact, toolCall } = require(pat
 // tags lists the element names in html, in order, so a test can say no
 // tag other than the renderer's own got through.
 const tags = html => [...html.matchAll(/<\/?([a-zA-Z][\w-]*)/g)].map(m => m[1].toLowerCase());
-const ours = new Set(['a', 'blockquote', 'div', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'span', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
+const ours = new Set(['a', 'blockquote', 'details', 'summary', 'div', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'span', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
+// visible is html without its closed "Also shared" disclosures: what
+// the card shows before anything is opened.
+const visible = html => html.replace(/<details class="md-also">[\s\S]*?<\/details>/g, '');
+// shared is the text of html's disclosures, unescaped enough to search.
+const shared = html => [...html.matchAll(/<details class="md-also">([\s\S]*?)<\/details>/g)].map(m => m[1]).join('\n');
 const onlyOurs = html => tags(html).forEach(t => assert.ok(ours.has(t), `unexpected <${t}> in ${html}`));
 
 test('a table renders as a table, header first', () => {
@@ -31,10 +36,17 @@ test('a table renders as a table, header first', () => {
   assert.doesNotMatch(html, /\|---/);
 });
 
-test('a table row with too few or too many cells is padded or cut to the header', () => {
+test('a short table row is padded; a long one keeps every cell', () => {
   const html = renderMarkdown('| a | b |\n|---|---|\n| 1 |\n| 1 | 2 | 3 |');
-  assert.match(html, /<tr><td>1<\/td><td><\/td><\/tr>/);
-  assert.match(html, /<tr><td>1<\/td><td>2<\/td><\/tr>/);
+  assert.match(html, /<thead><tr><th>a<\/th><th>b<\/th><th><\/th><\/tr><\/thead>/);
+  assert.match(html, /<tr><td>1<\/td><td><\/td><td><\/td><\/tr>/);
+  assert.match(html, /<tr><td>1<\/td><td>2<\/td><td>3<\/td><\/tr>/);
+});
+
+test('a line with a pipe over a rule of dashes stays text, all of it', () => {
+  const html = renderMarkdown('Options: fast | slow\n---');
+  assert.doesNotMatch(html, /<table/);
+  assert.match(html, /fast \| slow/);
 });
 
 test('an escaped pipe stays inside its cell', () => {
@@ -122,7 +134,8 @@ test('an artifact view state shows as one line', () => {
   onlyOurs(html);
   assert.match(html, /<div class="md-artifact-ctx"[^>]*>Viewing artifact <code class="inline-code">0f0f0f0f…<\/code> · edit mode · rev 10 · 3 edits · 1 selected<\/div>/);
   assert.match(html, /how are we using <strong>metadata<\/strong>\?/);
-  assert.doesNotMatch(html, /live state|artifact-content-authored/);
+  assert.doesNotMatch(visible(html), /live state|artifact-content-authored/);
+  assert.match(shared(html), /Also shared: the page state as sent[\s\S]*live state/);
 });
 
 test('an artifact view state with hostile JSON stays escaped', () => {
@@ -161,14 +174,16 @@ test('an artifact comment shows as the comment, without the harness text', () =>
   assert.match(html, /could <strong>session_id<\/strong> be added as metadata\?/);
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /anchored to f-1#2\/b3;thread=4/);
-  assert.doesNotMatch(html, /I sent you|Answer this comment|<script/i);
+  assert.doesNotMatch(visible(html), /I sent you|Answer this comment/);
+  assert.match(shared(html), /I sent you[\s\S]*Answer this comment/);
+  assert.doesNotMatch(html, /<script/i);
 });
 
 test('a redacted comment without its markers still shows the quote', () => {
   const html = renderFactText('[Artifact comment sent to Claude]\nArtifact: https://claude.ai/code/artifact/0f0f0f0f-1111-2222-3333-444444444444\n[omitted]\n\n> is this **right**?\n> second line\n\n[omitted]');
   assert.match(html, /^<div class="md-comment">/);
   assert.match(html, /is this <strong>right<\/strong>\?<\/div>\n<div class="md-line">second line/);
-  assert.doesNotMatch(html, /\[omitted\]/);
+  assert.doesNotMatch(visible(html), /\[omitted\]/);
 });
 
 test('a comment whose markers do not match is shown as written', () => {
@@ -197,7 +212,8 @@ test('a subagent report shows as the report, without the frame', () => {
   assert.match(html, /<div class="md-h2">Summary<\/div>/);
   assert.match(html, /Step 4a is <strong>done<\/strong>\./);
   assert.match(html, /<td>1<\/td><td>&lt;img src=x&gt;<\/td>/);
-  assert.doesNotMatch(html, /final report|This agent read|agent-message/);
+  assert.doesNotMatch(visible(html), /final report|This agent read|agent-message/);
+  assert.match(shared(html), /the harness frame around the report[\s\S]*This agent read[\s\S]*final report/);
 });
 
 test('a SubagentHandback call shows its message', () => {
@@ -232,7 +248,8 @@ test('a pasted block shows as pasted text, closed or not', () => {
 test('a system reminder shows only its label; a tag mid-line stays as written', () => {
   const html = renderFactText('hi\n<system-reminder>\nlong harness text\n</system-reminder>\nthe `<system-reminder>` tag and <task-notification> here');
   assert.match(html, /<div class="md-others">System reminder<\/div>/);
-  assert.doesNotMatch(html, /long harness text/);
+  assert.doesNotMatch(visible(html), /long harness text/);
+  assert.match(shared(html), /Also shared: the system reminder[\s\S]*long harness text/);
   assert.match(html, /&lt;task-notification&gt; here/);
 });
 
@@ -250,7 +267,8 @@ test('Claude Docs edits and comments show the Markdown they write', () => {
 
   const early = renderShipFact('[mcp__0f0f0f0f-1111-2222-3333-444444444444__update] {"container":{"id":"d1","kind":"project"},"engine":"prose","payload":{"ops":[{"ifHash":"89c1","op":"replace","target":{"ids":["b1"]} …\n[omitted]');
   assert.match(early, /Edited a doc \(the text is past where the kept call was cut\)/);
-  assert.doesNotMatch(early, /ifHash/);
+  assert.doesNotMatch(visible(early), /ifHash/);
+  assert.match(shared(early), /the call as written[\s\S]*ifHash/);
 
   // Another server's update tool, not Claude Docs: shown as a command.
   assert.match(renderShipFact('[mcp__github__update] {"issue":1}', 'tool'), /ship-cmd/);
@@ -260,7 +278,8 @@ test('an Agent launch shows its task and brief, not the status JSON', () => {
   const html = renderShipFact('[Agent] Round 3: size limit\n{"isAsync":true,"status":"async_launched","prompt":"## Idea\\n**fact size limit**"}', 'tool');
   assert.match(html, /Started a subagent: Round 3: size limit/);
   assert.match(html, /<div class="md-h2">Idea<\/div>/);
-  assert.doesNotMatch(html, /async_launched/);
+  assert.doesNotMatch(visible(html), /async_launched/);
+  assert.match(shared(html), /async_launched/);
 });
 
 test('AskUserQuestion shows the question and the answer', () => {
@@ -303,6 +322,43 @@ test('tab-indented lines and a single tabbed line are not tables', () => {
   assert.doesNotMatch(renderMarkdown('\tfirst indented\n\tsecond indented'), /<table/);
   assert.doesNotMatch(renderMarkdown('one\ttwo'), /<table/);
   assert.doesNotMatch(renderMarkdown('```\na\tb\nc\td\n```'), /<table/);
+});
+
+test('the server says what is a call: an imported paragraph is not one', () => {
+  const html = renderShipFact('[notes] Deploys go out on **Tuesdays**.', 'tool', false);
+  assert.doesNotMatch(html, /ship-cmd/);
+  assert.match(html, /<strong>Tuesdays<\/strong>/);
+  assert.match(renderShipFact('[gh] pr view 1', 'tool', true), /<span class="tool-label">gh<\/span>/);
+});
+
+test('a hand-back as a newer server ships it, tidied, is a report', () => {
+  const call = renderShipFact('[SubagentHandback]\n## Done\n**All** passed.', 'tool', true);
+  assert.match(call, /<div class="md-agent-head">Subagent report<\/div><div class="md-agent-body"><div class="md-h2">Done<\/div>/);
+  assert.doesNotMatch(call, /ship-cmd|md-also/, 'nothing is left out, so no disclosure');
+
+  const turn = renderShipFact('[Subagent hand-back]\n## Done\n**All** passed.', 'user', false);
+  assert.match(turn, /<div class="md-agent-head">Subagent report<\/div><div class="md-agent-body"><div class="md-h2">Done<\/div>/);
+});
+
+test('every prose card discloses the call it was read from', () => {
+  for (const [content, src] of [
+    ['[ArtifactComments] {"action":"reply","text":"ok"}\n{"ok":true}', 'tool'],
+    ['[mcp__0f0f0f0f-1111-2222-3333-444444444444__query] {"container":{"id":"d1","kind":"project"},"object":"utterance"}\nThe doc text.', 'tool'],
+    ['[mcp__ccd_turn__update_plan] {"items":[{"content":"Fix","status":"completed"}],"merge":true}', 'tool'],
+  ]) {
+    const html = renderShipFact(content, src);
+    assert.match(shared(html), /Also shared: the call as written/, content);
+    assert.ok(shared(html).includes(content.split('\n').pop().replace(/"/g, '&quot;')), `${content}: its last line is disclosed`);
+  }
+});
+
+test('a link stops at a citation and at set-aside code', () => {
+  const cite = renderMarkdown('Docs are at https://example.com/docs⟦3⟧.');
+  assert.match(cite, /<a class="md-link" href="https:\/\/example\.com\/docs"[^>]*>https:\/\/example\.com\/docs<\/a>⟦3⟧\./);
+  const code = renderMarkdown('see https://example.com/a`x` and https://example.com/b[t](https://example.com/c)');
+  assert.doesNotMatch(code, /\u0000/);
+  assert.match(code, /href="https:\/\/example\.com\/a"[^>]*>https:\/\/example\.com\/a<\/a><code class="inline-code">x<\/code>/);
+  assert.match(code, /href="https:\/\/example\.com\/c"[^>]*>t<\/a>/);
 });
 
 test('plain text renders line by line, as written', () => {

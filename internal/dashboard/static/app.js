@@ -1298,7 +1298,7 @@
           ${f.source ? `<span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>` : ''}
           <button type="button" class="ship-raw-toggle" aria-pressed="false" title="Show the exact text that would be shared">Raw</button>
         </div>
-        <div class="ship-rendered">${renderShipFact(f.content, f.source)}</div>
+        <div class="ship-rendered">${renderShipFact(f.content, f.source, f.call)}</div>
         <div class="fact-content ship-raw" hidden>${esc(f.content)}</div>
       </div>`).join('') : '<p class="muted">Nothing would be shared.</p>';
     box.innerHTML = `<p class="ship-how muted">${how}</p>${blocked}<div class="ship-facts">${body}</div>`;

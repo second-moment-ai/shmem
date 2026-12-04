@@ -4,8 +4,15 @@
 //
 // Fact text is untrusted (captured web pages, tool output), so every
 // piece of it is escaped before any markup is added: the only tags in
-// the output are the ones written here, and no attribute carries text
-// from the input. There are no links and no raw HTML.
+// the output are the ones written here, and there is no raw HTML. The
+// one attribute that carries input is a link's href, and only an
+// escaped http or https address becomes one (see linkHTML), so no
+// javascript: or data: address can.
+//
+// The share preview shows what a share would publish, so rendering
+// never hides shipped text without saying so: whatever a card leaves
+// out of its rendered view (a tool call's arguments, a harness's
+// frame) sits under an "Also shared" disclosure beside it.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -20,9 +27,10 @@
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   }
 
-  // A web address in escaped text: http or https only, up to a space or
-  // a quote, bracket or backtick (escaped or not). &amp; stays part of it.
-  const urlRe = /https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s<>"'`])+/g;
+  // A web address in escaped text: http or https only, up to a space, a
+  // quote, angle bracket or backtick (escaped or not), a citation's ⟦,
+  // or a piece inline() has set aside. &amp; stays part of it.
+  const urlRe = /https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s<>"'`\u0000⟦⟧])+/g;
 
   // trimURL drops punctuation that ends a sentence rather than the
   // address, and a closing paren the address didn't open.
@@ -84,12 +92,14 @@
     });
   }
 
+  // A row with more cells than the header still shows them all: the
+  // preview hides nothing that ships.
   function tableHTML(head, sep, rows) {
     const al = align(sep);
-    const n = al.length;
+    const n = Math.max(al.length, ...rows.map(r => cells(r).length));
     const cell = (tag, c, i) => `<${tag}${al[i] ? ` class="md-al-${al[i]}"` : ''}>${inline(c)}</${tag}>`;
     const row = (tag, cs) => {
-      const padded = cs.slice(0, n);
+      const padded = cs.slice();
       while (padded.length < n) padded.push('');
       return `<tr>${padded.map((c, i) => cell(tag, c, i)).join('')}</tr>`;
     };
@@ -153,9 +163,11 @@
         }
       }
 
-      // Table: a row with a pipe, then a separator row of dashes.
+      // Table: a row with a pipe, then a separator row of dashes with
+      // one column per header cell (the GFM rule), so a line that merely
+      // has a pipe, over a "---" rule, stays text.
       if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('-') && tableSepRe.test(lines[i + 1]) &&
-          (lines[i + 1].includes('|') || cells(line).length > 1)) {
+          cells(line).length === align(lines[i + 1]).length) {
         closeList();
         const rows = [];
         let j = i + 2;
@@ -230,11 +242,13 @@
   const omitted = '[output omitted]';
 
   // toolCall splits a tool fact into its call and what follows it, or
-  // returns null when the text isn't a tool fact. source is the fact's
-  // source when the server sends it; an older server doesn't, and then
-  // the call line alone decides.
-  function toolCall(content, source) {
-    if (source && source !== 'tool') return null;
+  // returns null when the text isn't a tool fact. isCall is the server's
+  // word on it (sharing's own test: an imported file's paragraph is a
+  // tool fact but not a call), and source the fact's source; an older
+  // server sends neither, and then the call line alone decides.
+  function toolCall(content, source, isCall) {
+    if (isCall === false || (source && source !== 'tool')) return null;
+    if (isCall === true) source = 'tool';
     const text = String(content || '');
     const nl = text.indexOf('\n');
     const first = nl < 0 ? text : text.slice(0, nl);
@@ -252,6 +266,14 @@
       rest = trimmed.slice(0, trimmed.length - mark.length);
     }
     return { tool: m[1], call: m[2], body: rest.replace(/^\n+|\s+$/g, ''), omitted: isOmitted };
+  }
+
+  // alsoShared is the disclosure for text a card leaves out of its
+  // rendered view though it ships: closed, labelled, the text as is.
+  function alsoShared(label, text) {
+    const t = String(text || '').replace(/^\n+|\s+$/g, '');
+    if (!t) return '';
+    return `<details class="md-also"><summary>Also shared: ${label}</summary><pre class="ship-tool-body">${esc(t)}</pre></details>`;
   }
 
   // prettyJSON indents a body that is one JSON value, else returns it.
@@ -283,7 +305,8 @@
     if (Number.isFinite(ctx.rev)) bits.push(`rev ${ctx.rev}`);
     if (Number.isFinite(ctx.edits)) bits.push(`${ctx.edits} edit${ctx.edits === 1 ? '' : 's'}`);
     if (Array.isArray(ctx.selected) && ctx.selected.length) bits.push(`${ctx.selected.length} selected`);
-    return `<div class="md-artifact-ctx" title="Sent from a Claude artifact: the viewer's state on the page">Viewing ${bits.join(' · ')}</div>`;
+    return `<div class="md-artifact-ctx" title="Sent from a Claude artifact: the viewer's state on the page">Viewing ${bits.join(' · ')}</div>` +
+      alsoShared('the page state as sent', inner);
   }
 
   // A comment sent to Claude from an artifact's thread.
@@ -317,7 +340,7 @@
       `<div class="md-comment-head">Comment on ${where}${when ? ` · <span class="md-comment-when">${esc(when)}</span>` : ''}</div>` +
       `<div class="md-comment-body">${renderMarkdown(text)}</div>` +
       (anchor ? `<div class="md-comment-anchor">anchored to ${esc(anchor[1].replace(/^Element path: /, '').split('\n')[0])}</div>` : '') +
-      `</div>`;
+      `</div>` + alsoShared('the comment as sent, with the harness text around it', content);
   }
 
   // --- Subagent reports ---
@@ -340,7 +363,13 @@
       `<div class="md-agent-body">${reportHTML}</div></div>`;
   }
 
+  // A report as a newer server ships it, its wrapping tidied away: the
+  // frame's label on a line of its own, then the report.
+  const tidiedFrameRe = /^\[Subagent hand-back\]\n([\s\S]+)$/;
+
   function agentMessageHTML(text) {
+    const tidied = text.match(tidiedFrameRe);
+    if (tidied) return agentCardHTML('Subagent report', false, renderMarkdown(tidied[1].replace(/\s+$/, '')));
     const m = text.match(agentMessageRe);
     if (!m) return null;
     let lines = m[2].split('\n');
@@ -352,7 +381,9 @@
     const others = m[2].includes(othersTag);
     if (frame < 0) lines = lines.filter(l => l.trim() !== othersTag);
     const head = `${frame >= 0 || preface.length ? 'Subagent report' : 'Agent message'} · from <code class="inline-code">${shortID(m[1])}</code>`;
-    return agentCardHTML(head, others, renderMarkdown(dedent(lines).join('\n').replace(/^\n+|\s+$/g, '')));
+    const harness = frame >= 0 ? m[2].split('\n').slice(0, frame + 1).join('\n') : '';
+    return agentCardHTML(head, others, renderMarkdown(dedent(lines).join('\n').replace(/^\n+|\s+$/g, ''))) +
+      alsoShared('the harness frame around the report', harness);
   }
 
   // --- Harness wrappers ---
@@ -360,7 +391,8 @@
   // Blocks a harness puts around a turn, each opening and closing on a
   // line of its own. A redacted copy can lose the close; then the block
   // runs to the end. A tag only mentioned in prose, mid-line, is left as
-  // written. label names the block; hide shows only the label.
+  // written. label names the block; hide shows only the label, with
+  // the block's text under an Also shared disclosure.
   const wrappers = {
     'artifact-view-context': {},
     'pasted_content': { label: 'Pasted' },
@@ -379,7 +411,7 @@
       return viewContextHTML(a ? a[1] : '', body);
     }
     const w = wrappers[name];
-    if (w.hide) return `<div class="md-others">${w.label}</div>`;
+    if (w.hide) return `<div class="md-others">${w.label}</div>` + alsoShared(`the ${w.label.toLowerCase()}`, body);
     return `<div class="md-wrap"><div class="md-wrap-head">${w.label}</div>${renderMarkdown(body.replace(/\s+$/, ''))}</div>`;
   }
 
@@ -432,10 +464,15 @@
 
   // A few tool calls carry prose a person reads, or a choice they made:
   // shown as that, not as the call's JSON. Each returns null when the
-  // call isn't the shape it knows, and the call shows as a command.
+  // call isn't the shape it knows, and the call shows as a command. The
+  // call as written (its other arguments, what it returned) ships too,
+  // so it follows the card under an Also shared disclosure, unless the
+  // handler says it showed all of it ({ html, whole: true }).
   const proseCalls = [
     // A subagent's report, handed back to the session.
+    // A newer server ships it tidied: the label alone, the report below.
     [/^SubagentHandback$/, t => {
+      if (!t.call.trim() && t.body) return { html: agentCardHTML('Subagent report', false, renderMarkdown(t.body)), whole: true };
       const f = jsonField(t.call, 'message');
       return f && agentCardHTML('Subagent report', false, renderMarkdown(f.text) + (f.cut ? leftOut : ''));
     }],
@@ -506,15 +543,17 @@
 
   // renderShipFact renders one fact of a share preview: a tool call as
   // its command, then what it carried in a monospace box, then the
-  // omitted-output marker; any other fact as Markdown.
-  function renderShipFact(content, source) {
-    const t = toolCall(content, source);
+  // omitted-output marker; any other fact as Markdown. isCall is the
+  // server's word on whether it is a tool call (see toolCall).
+  function renderShipFact(content, source, isCall) {
+    const t = toolCall(content, source, isCall);
     if (!t) return `<div class="md-body">${renderFactText(content)}</div>`;
-    // What these calls return is an acknowledgement ("Report delivered"),
-    // left to the Raw view.
     const handler = proseCalls.find(([re]) => re.test(t.tool));
     const prose = handler ? handler[1](t) : null;
-    if (prose) return `<div class="md-body">${prose}</div>`;
+    if (prose) {
+      const whole = typeof prose === 'object';
+      return `<div class="md-body">${whole ? prose.html : prose + alsoShared('the call as written', content)}</div>`;
+    }
     return `<div class="ship-tool">` +
       `<div class="ship-call"><span class="tool-label">${esc(t.tool)}</span><code class="ship-cmd${t.tool === 'Bash' ? ' ship-cmd-shell' : ''}">${esc(t.call)}</code></div>` +
       (t.body ? `<pre class="ship-tool-body">${esc(prettyJSON(t.body))}</pre>` : '') +
@@ -522,5 +561,5 @@
       `</div>`;
   }
 
-  return { esc, inline, renderMarkdown, renderFactText, toolCall, renderShipFact };
+  return { esc, inline, renderMarkdown, renderFactText, toolCall, renderShipFact, alsoShared };
 });

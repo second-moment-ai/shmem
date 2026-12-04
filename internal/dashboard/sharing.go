@@ -123,9 +123,11 @@ type nominationPreview struct {
 type previewFact struct {
 	ID      string `json:"id"`
 	Content string `json:"content"`
-	// Source is user, llm or tool, so the card can show a tool call as
-	// one. An older server sends none.
+	// Source is user, llm or tool, and Call whether the fact is a tool
+	// call as sharing decides it, so the card can show a call as one. An
+	// older server sends neither.
 	Source string `json:"source,omitempty"`
+	Call   *bool  `json:"call,omitempty"`
 }
 
 // handleStagingPreview serves GET /api/staging/preview?id=<n-id>.
