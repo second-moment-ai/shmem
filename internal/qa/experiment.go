@@ -110,6 +110,10 @@ type Experiment struct {
 	// with local features (Rerank). nil is production.
 	Rerank *Rerank `json:"rerank,omitempty"`
 
+	// RoleRank re-sorts the top of the ranking by per-role weights after
+	// the rerank, before the budget cut (RoleRank). nil is production.
+	RoleRank *RoleRank `json:"role_rank,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//

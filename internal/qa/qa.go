@@ -548,6 +548,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 	cutDepth := recallMax
 	recallMax = rr.recallDepth(recallMax)
+	// Experiment.RoleRank: likewise for the N facts it re-sorts.
+	rk := exp.roleRank()
+	recallMax = rk.recallDepth(recallMax)
 
 	// Experiment.QueryExpansion: the rewrites every recall below also
 	// searches.
@@ -738,13 +741,20 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if rr != nil {
 		var ms, buildMs float64
 		recallResult.Facts, ms, buildMs = rr.rerankTimed(p.DB.Store, llm.EmbedderFromEnv(), question, rewrites, recallResult.Facts)
-		if len(recallResult.Facts) > cutDepth {
-			recallResult.Facts = recallResult.Facts[:cutDepth]
-		}
 		retrievalMs += ms
 		if trace != nil {
 			trace.RerankMs, trace.RerankStatsMs = ms, buildMs
 		}
+	}
+	// Experiment.RoleRank: role weights on the fused (and reranked) order,
+	// before the cut.
+	if rk != nil {
+		t := time.Now()
+		recallResult.Facts = rk.apply(p.DB.Store, recallResult.Facts)
+		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
+	}
+	if (rr != nil || rk != nil) && len(recallResult.Facts) > cutDepth {
+		recallResult.Facts = recallResult.Facts[:cutDepth]
 	}
 
 	// Experiment.NearDup: near-duplicates leave the ranking before the

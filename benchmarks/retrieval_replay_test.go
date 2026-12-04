@@ -546,6 +546,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.RerankEnv, os.Getenv(qa.RerankEnv))
 		e.Rerank, set = rr, true
 	}
+	rk, err := qa.ParseRoleRank(os.Getenv(qa.RoleRankEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.RoleRankEnv, err)
+	}
+	if rk != nil {
+		t.Logf("%s=%s", qa.RoleRankEnv, os.Getenv(qa.RoleRankEnv))
+		e.RoleRank, set = rk, true
+	}
 	if !set {
 		return nil, arm
 	}

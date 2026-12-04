@@ -444,6 +444,8 @@ type askedOut struct {
 	Rerank        string  `json:"rerank,omitempty"`
 	RerankMs      float64 `json:"rerank_ms,omitempty"`
 	RerankStatsMs float64 `json:"rerank_stats_ms,omitempty"`
+	// RoleRank is SHMEM_EXP_ROLE_RANK's setting.
+	RoleRank string `json:"role_rank,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
@@ -1896,6 +1898,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.Rerank = rr
 			o.Rerank = os.Getenv(qa.RerankEnv)
+		}
+		if rk, err := qa.ParseRoleRank(os.Getenv(qa.RoleRankEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.RoleRankEnv, err)
+		} else if rk != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.RoleRank = rk
+			o.RoleRank = os.Getenv(qa.RoleRankEnv)
 		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
