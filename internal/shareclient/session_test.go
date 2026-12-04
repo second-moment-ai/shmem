@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -110,6 +111,74 @@ func TestSessionFollowsDefaultRemote(t *testing.T) {
 	call(t, &s, "b")
 	if na, nb := a.sessions.Load(), b.sessions.Load(); na != 1 || nb != 1 {
 		t.Fatalf("sessions a=%d b=%d, want 1 each", na, nb)
+	}
+}
+
+// A server that hangs while a session opens holds no caller past its
+// own deadline, and callers don't queue for a connect each.
+func TestSessionWaitersKeepTheirDeadline(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	release := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); hang.Close() })
+	setDefault(t, "hang", hang.URL)
+
+	var s Session
+	defer s.Close()
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			if _, err := s.Call(ctx, "share_show", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want DeadlineExceeded", err)
+			}
+		})
+	}
+	wg.Wait()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("4 callers with 200ms budgets took %v", d)
+	}
+}
+
+// A call still running when the default remote changes finishes on its
+// session: the swap closes the old session only after its last call.
+func TestSessionSwapWaitsForRunningCalls(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "slow", Version: "test"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "share_show"}, func(context.Context, *mcp.CallToolRequest, map[string]any) (*mcp.CallToolResult, any, error) {
+		close(entered)
+		<-proceed
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow"}}}, nil, nil
+	})
+	slow := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	t.Cleanup(slow.Close)
+	b := newStub(t, "b")
+	setDefault(t, "slow", slow.URL)
+
+	var s Session
+	defer s.Close()
+	got := make(chan error, 1)
+	go func() {
+		out, err := s.Call(context.Background(), "share_show", nil, nil)
+		if err == nil && out != "slow" {
+			err = errors.New("got " + out)
+		}
+		got <- err
+	}()
+	<-entered
+	setDefault(t, "b", b.ts.URL)
+	call(t, &s, "b")
+	close(proceed)
+	if err := <-got; err != nil {
+		t.Fatalf("the call running across the swap: %v", err)
 	}
 }
 

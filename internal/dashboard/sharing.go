@@ -46,6 +46,11 @@ var shareSession shareclient.Session
 // the server.
 var callShareTool = shareSession.Call
 
+// CloseSharing closes the dashboard's session to the server, for a
+// dashboard shutting down: the server keeps an idle session until it
+// is told to drop it.
+func CloseSharing() { _ = shareSession.Close() }
+
 // shareCallBudget bounds one server call behind a sharing view.
 const shareCallBudget = 15 * time.Second
 

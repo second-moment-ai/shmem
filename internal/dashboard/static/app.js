@@ -1147,7 +1147,15 @@
   // --- Utilities ---
 
 
+  // Loaded share previews by nomination id. A re-render after a discard
+  // or forget reuses them; opening the page or Refresh loads them anew,
+  // since rules or filters may have changed what would ship.
+  const shipPreviews = new Map();
+  let keepShipPreviews = false;
+
   async function sharing() {
+    if (!keepShipPreviews) shipPreviews.clear();
+    keepShipPreviews = false;
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
     const [stagingData, memData, sharesData, spaceData] = await Promise.all([
@@ -1262,11 +1270,14 @@
   // filters and path scrubbing. The card shows it as is; nothing here
   // rewrites it.
   async function loadShipPreview(box, id, form) {
-    let p;
-    try {
-      p = await api(`/api/staging/preview?id=${encodeURIComponent(id)}`);
-    } catch (e) {
-      p = { error: e.message };
+    let p = shipPreviews.get(id);
+    if (!p) {
+      try {
+        p = await api(`/api/staging/preview?id=${encodeURIComponent(id)}`);
+      } catch (e) {
+        p = { error: e.message };
+      }
+      if (!p.error) shipPreviews.set(id, p);
     }
     if (p.error) {
       box.innerHTML = `<div class="warning">Couldn't load what would be shared: ${esc(p.error)}</div>`;
@@ -1412,6 +1423,7 @@
         discardBtn.textContent = 'Error: ' + res.error;
         return;
       }
+      keepShipPreviews = true;
       sharing();
     }, { once: false });
   }
