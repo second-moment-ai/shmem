@@ -96,6 +96,11 @@ func TestGuardTokenLinkSetsCookie(t *testing.T) {
 	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode {
 		t.Fatalf("cookie = %+v", cookies)
 	}
+	// Browsers send loopback cookies to every port, so the cookie holds
+	// this run's session, never the token, under this port's own name.
+	if cookies[0].Value == srv.token || cookies[0].Name != "shmem_dashboard_8706" || cookies[0].MaxAge != 0 {
+		t.Fatalf("cookie %s=%s (MaxAge %d): want a per-run session named for the port", cookies[0].Name, cookies[0].Value, cookies[0].MaxAge)
+	}
 	req = httptest.NewRequest(http.MethodGet, "/api/config", nil)
 	req.Host = "127.0.0.1:8706"
 	req.AddCookie(cookies[0])
@@ -151,5 +156,24 @@ func TestLoadOrCreateToken(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(root, tokenFile))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("token file mode %v, %v", fi.Mode().Perm(), err)
+	}
+}
+
+// The token is a Bearer credential, not a cookie value: replaying it as a
+// cookie gets nothing, and another port's cookie name doesn't count.
+func TestGuardCookieIsNotTheToken(t *testing.T) {
+	srv := guardServer(t)
+	for _, c := range []*http.Cookie{
+		{Name: "shmem_dashboard_8706", Value: srv.token},
+		{Name: "shmem_dashboard_8707", Value: srv.session},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		req.Host = "127.0.0.1:8706"
+		req.AddCookie(c)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("cookie %s=<%d chars>: status %d, want 401", c.Name, len(c.Value), rec.Code)
+		}
 	}
 }

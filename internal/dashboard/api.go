@@ -28,6 +28,7 @@ type Server struct {
 	mux            *http.ServeMux
 	handler        http.Handler // mux behind guard (guard.go)
 	token          string       // required to read or change memory (guard.go)
+	session        string       // this run's sign-in cookie value (guard.go)
 	routingLLM     llm.LLM
 	qaLLM          llm.LLM
 	defaultProject string
@@ -53,6 +54,7 @@ func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
 		defaultProject: defaultProject,
 		cache:          newInsightCache(),
 		token:          newToken(),
+		session:        newToken(),
 	}
 	s.handler = s.guard(s.mux)
 

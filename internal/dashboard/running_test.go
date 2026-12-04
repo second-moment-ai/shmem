@@ -40,3 +40,27 @@ func TestFactURL(t *testing.T) {
 		t.Errorf("FactURL = %q", got)
 	}
 }
+
+// The note can outlive its dashboard, and another local user can take
+// the port; the probe must not hand them the token. A real dashboard
+// that isn't signed in answers 401, which counts as running.
+func TestRunningURLSendsNoToken(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	if _, err := LoadOrCreateToken(); err != nil {
+		t.Fatal(err)
+	}
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization") + r.Header.Get("Cookie")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	done := RecordRunning(srv.URL)
+	defer done()
+	if got := RunningURL(); got != srv.URL {
+		t.Errorf("RunningURL = %q, want %q (a 401 is a dashboard not signed in)", got, srv.URL)
+	}
+	if gotAuth != "" {
+		t.Errorf("probe sent credentials: %q", gotAuth)
+	}
+}

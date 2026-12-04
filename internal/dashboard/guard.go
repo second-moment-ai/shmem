@@ -24,10 +24,15 @@ import (
 //
 //   - Host must name the loopback interface, which a rebinding page's
 //     requests never do (they carry the attacker's hostname).
-//   - The data API and the app page need the dashboard token, from a
-//     cookie set when the user opens the link `shmem dashboard` prints,
-//     or an Authorization: Bearer header. Static assets (script, styles,
-//     fonts) hold no data and need neither.
+//   - The data API and the app page need a signed-in browser or the
+//     dashboard token. The link `shmem dashboard` prints carries the
+//     token once; the dashboard answers with a session cookie that is a
+//     separate secret, made fresh each run, so the token itself never
+//     sits in a cookie: browsers send loopback cookies to every port on
+//     127.0.0.1, so a cookie can reach another local service the user
+//     visits, and a run's session is the most it can give away. Scripts
+//     send the token as Authorization: Bearer. Static assets (script,
+//     styles, fonts) hold no data and need neither.
 //   - State-changing requests from another origin are refused
 //     (http.CrossOriginProtection), so a page can't spend LLM calls or
 //     delete facts through a browser that holds the cookie.
@@ -36,16 +41,15 @@ import (
 // script, so markup that slips into rendered fact text can't run.
 
 const (
-	tokenFile   = "dashboard-token"
-	tokenCookie = "shmem_dashboard"
-	tokenParam  = "token"
-	csp         = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	tokenFile    = "dashboard-token"
+	cookiePrefix = "shmem_dashboard_"
+	tokenParam   = "token"
+	csp          = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 
 // LoadOrCreateToken returns the dashboard token for the current shmem
-// root, creating it (0600) the first time. It persists across runs so a
-// browser that opened the dashboard once, and shmem ask's citation
-// links, keep working after a restart.
+// root, creating it (0600) the first time. It persists across runs so
+// scripts that read it keep working after a restart.
 func LoadOrCreateToken() (string, error) {
 	path := filepath.Join(projects.GetShmemRoot(), tokenFile)
 	if b, err := os.ReadFile(path); err == nil {
@@ -113,9 +117,12 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				http.Error(w, "that dashboard link is out of date; open the one `shmem dashboard` prints", http.StatusUnauthorized)
 				return
 			}
+			// No Secure flag: the dashboard is plain http on loopback, and
+			// a Secure cookie would never be sent back. A session cookie
+			// (no MaxAge), whose value is only good for this run.
 			http.SetCookie(w, &http.Cookie{
-				Name: tokenCookie, Value: tok, Path: "/",
-				HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 400 * 24 * 60 * 60,
+				Name: cookieName(r.Host), Value: s.session, Path: "/",
+				HttpOnly: true, SameSite: http.SameSiteLaxMode,
 			})
 			q := r.URL.Query()
 			q.Del(tokenParam)
@@ -149,7 +156,8 @@ func needsToken(path string) bool {
 }
 
 func (s *Server) authed(r *http.Request) bool {
-	if c, err := r.Cookie(tokenCookie); err == nil && s.tokenOK(c.Value) {
+	if c, err := r.Cookie(cookieName(r.Host)); err == nil && s.session != "" &&
+		subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.session)) == 1 {
 		return true
 	}
 	if b, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && s.tokenOK(b) {
@@ -160,6 +168,17 @@ func (s *Server) authed(r *http.Request) bool {
 
 func (s *Server) tokenOK(tok string) bool {
 	return s.token != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) == 1
+}
+
+// cookieName is the session cookie's name for the dashboard at
+// hostport. Cookies ignore ports, so each port's dashboard (one per
+// shmem root) gets its own name rather than signing the others out.
+func cookieName(hostport string) string {
+	_, port, err := net.SplitHostPort(hostport)
+	if err != nil || port == "" {
+		port = "80"
+	}
+	return cookiePrefix + port
 }
 
 // loopbackHost reports whether a request's Host names this machine's

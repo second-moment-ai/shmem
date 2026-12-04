@@ -655,13 +655,6 @@
         content = esc(text.length > 500 ? text.slice(0, 500) + '…' : text);
       }
 
-      if (highlightQuery) {
-        const words = highlightQuery.split(/\s+/).filter(Boolean);
-        words.forEach(w => {
-          const re = new RegExp(`(${escRegex(w)})`, 'gi');
-          content = content.replace(re, '<mark>$1</mark>');
-        });
-      }
       div.innerHTML = `
         <div>
           <div class="fact-meta">
@@ -674,12 +667,15 @@
         <div>
           <button class="delete-btn" data-id="${esc(f.id)}" title="Delete fact">&#x1f5d1;</button>
         </div>`;
+      if (highlightQuery) {
+        markWords(div.querySelector('.fact-content'), highlightQuery.split(/\s+/).filter(Boolean));
+      }
       container.appendChild(div);
     });
 
     // Delete handlers
     container.querySelectorAll('.delete-btn').forEach(btn => {
-      btn.addEventListener('click', function () {
+      btn.addEventListener('click', function onDeleteClick() {
         const id = this.dataset.id;
         const item = this.closest('.fact-item');
         const actionsDiv = this.parentElement;
@@ -701,8 +697,8 @@
         });
         actionsDiv.querySelector('[data-cancel]').addEventListener('click', () => {
           actionsDiv.innerHTML = `<button class="delete-btn" data-id="${esc(id)}" title="Delete fact">&#x1f5d1;</button>`;
-          // Re-attach handler
-          actionsDiv.querySelector('.delete-btn').addEventListener('click', arguments.callee);
+          // Re-attach handler (by name: arguments.callee throws in strict mode)
+          actionsDiv.querySelector('.delete-btn').addEventListener('click', onDeleteClick);
         });
       });
     });
@@ -1670,6 +1666,34 @@
 
   // highlight escapes text, marking the search words: matched on the raw
   // text, so a word never lands inside an entity or an earlier <mark>.
+  // markWords wraps each match of words in el's text in <mark>. It
+  // works on text nodes, so it never matches inside markup or an
+  // escaped entity (&#39;), whatever built el.
+  function markWords(el, words) {
+    if (!el || !words.length) return;
+    const re = new RegExp(words.map(escRegex).join('|'), 'gi');
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const text = node.nodeValue;
+      let at = 0, any = false;
+      const frag = document.createDocumentFragment();
+      for (const m of text.matchAll(re)) {
+        if (!m[0]) continue;
+        any = true;
+        frag.appendChild(document.createTextNode(text.slice(at, m.index)));
+        const mark = document.createElement('mark');
+        mark.textContent = m[0];
+        frag.appendChild(mark);
+        at = m.index + m[0].length;
+      }
+      if (!any) continue;
+      frag.appendChild(document.createTextNode(text.slice(at)));
+      node.parentNode.replaceChild(frag, node);
+    }
+  }
+
   function highlight(text, words) {
     if (!words.length) return esc(text);
     const re = new RegExp(words.map(escRegex).join('|'), 'gi');
