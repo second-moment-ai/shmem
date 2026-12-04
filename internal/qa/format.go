@@ -3,6 +3,7 @@ package qa
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -578,6 +579,7 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 				if maxCharsPerFact > 0 && len(content) > maxCharsPerFact {
 					content = content[:maxCharsPerFact] + "..."
 				}
+				content = sealContent(content)
 				// A person's own words carry their name, not just the group
 				// header: in a long session the header is far from the line,
 				// and a quote read alone is otherwise credited to the asker.
@@ -616,6 +618,35 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 	}
 
 	return strings.Join(parts, "\n"), records
+}
+
+// structureLike matches a line of fact content that could be read as one
+// of formatContext's own lines: a date or group header ("=== … ===",
+// "--- … ---") or the start of an unnumbered record ("[15:04]"). Leading
+// space is allowed, so an indented look-alike is caught too.
+var structureLike = regexp.MustCompile(`^\s*(?:(?:---|===)\s.*(?:---|===)\s*$|\[\d{1,2}:\d{2}\])`)
+
+// sealContent keeps a fact's content from passing as the structure around
+// it. Content is written by whoever stored the fact, which with sharing on
+// includes other people, and it sits in the same text as the headers and
+// record references the model is told to trust. So the reference brackets
+// are replaced with plain ones (no content can carry a citable reference),
+// and a line shaped like a header or a record start is quoted with "> ".
+// Other content is unchanged.
+func sealContent(s string) string {
+	if strings.Contains(s, refOpen) || strings.Contains(s, refClose) {
+		s = strings.NewReplacer(refOpen, "[", refClose, "]").Replace(s)
+	}
+	if !strings.Contains(s, "---") && !strings.Contains(s, "===") && !strings.Contains(s, "[") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if structureLike.MatchString(line) {
+			lines[i] = "> " + line
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // assignSession assigns a fact to an existing session of the same person and

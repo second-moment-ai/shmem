@@ -71,8 +71,10 @@ reporting.
 - **Prompt injection through stored facts.** Fact content is inserted into
   prompts during QA, so whoever can write facts can influence answers. In
   single-player use the writer is you and your agents. With sharing on,
-  teammates' shared facts reach your answers too. Reports of a shared fact
-  passing as your own, or escaping its place in the prompt, are in scope.
+  teammates' shared facts reach your answers too. shmem keeps a fact's text
+  from imitating the prompt's own headers and citation references, but not
+  from carrying instructions. Reports of a shared fact passing as your own,
+  or escaping its place in the prompt, are in scope.
 - **Agents can widen sharing.** The MCP tools let an agent accept an
   invitation, set share rules and share a project without a separate
   confirmation, so an agent steered by injected text can do the same. Run
