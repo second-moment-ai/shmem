@@ -666,13 +666,13 @@
         <div>
           <div class="fact-meta">
             <span>${ts}</span>
-            <span class="badge badge-${f.source}">${f.source}</span>
+            <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
             <span>${esc(f.caller_user || f.caller_agent || '')}</span>
           </div>
           <div class="fact-content">${content}</div>
         </div>
         <div>
-          <button class="delete-btn" data-id="${f.id}" title="Delete fact">&#x1f5d1;</button>
+          <button class="delete-btn" data-id="${esc(f.id)}" title="Delete fact">&#x1f5d1;</button>
         </div>`;
       container.appendChild(div);
     });
@@ -686,11 +686,11 @@
         actionsDiv.innerHTML = `
           <div class="confirm-delete">
             <span>Delete?</span>
-            <button class="btn-danger" data-confirm="${id}">Delete</button>
+            <button class="btn-danger" data-confirm="${esc(id)}">Delete</button>
             <button data-cancel>Cancel</button>
           </div>`;
         actionsDiv.querySelector('[data-confirm]').addEventListener('click', async () => {
-          const data = await api(`/api/facts/${id}`, { method: 'DELETE' });
+          const data = await api(`/api/facts/${encodeURIComponent(id)}`, { method: 'DELETE' });
           // "fact not found" means it is already gone (another tab, the
           // CLI): the row should go too. Any other error keeps the row.
           if (data.error && data.error !== 'fact not found') {
@@ -700,7 +700,7 @@
           item.remove();
         });
         actionsDiv.querySelector('[data-cancel]').addEventListener('click', () => {
-          actionsDiv.innerHTML = `<button class="delete-btn" data-id="${id}" title="Delete fact">&#x1f5d1;</button>`;
+          actionsDiv.innerHTML = `<button class="delete-btn" data-id="${esc(id)}" title="Delete fact">&#x1f5d1;</button>`;
           // Re-attach handler
           actionsDiv.querySelector('.delete-btn').addEventListener('click', arguments.callee);
         });
@@ -1755,11 +1755,11 @@
     return msg;
   }
 
+  // esc makes s safe as HTML text AND inside a quoted attribute value,
+  // so it escapes quotes too (textContent/innerHTML would leave them).
   function esc(s) {
-    if (!s) return '';
-    const div = document.createElement('div');
-    div.textContent = s;
-    return div.innerHTML;
+    if (s === null || s === undefined || s === '') return '';
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   }
 
   function escRegex(s) {

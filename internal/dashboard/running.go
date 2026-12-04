@@ -69,8 +69,15 @@ func RunningURL() string {
 	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") {
 		return ""
 	}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(info.URL, "/")+"/api/config", nil)
+	if err != nil {
+		return ""
+	}
+	if tok, err := os.ReadFile(filepath.Join(projects.GetShmemRoot(), tokenFile)); err == nil {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+	}
 	client := http.Client{Timeout: runningProbeTimeout}
-	resp, err := client.Get(strings.TrimRight(info.URL, "/") + "/api/config")
+	resp, err := client.Do(req)
 	if err != nil {
 		return ""
 	}

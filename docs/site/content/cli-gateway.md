@@ -19,6 +19,8 @@ shmem gateway serve --project acme-api                # force a project tag
 | `--include-system` | Store system-role prompt messages too | off |
 | `--verbose` | Log every stored fact | off |
 
+The gateway accepts OTLP/HTTP protobuf only (`Content-Type: application/x-protobuf`, which OTLP exporters send) and refuses requests from a browser (any request with an `Origin` header), so a web page can't write into your memory through it. A project tag carried in a record's attributes is used only when it is a plain project name. Without `--token`, any program on this machine can still post to it; set a token when other users share the machine.
+
 `GET /healthz` returns running counts of records, facts, duplicates and
 skips.
 

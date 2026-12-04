@@ -105,7 +105,7 @@ func TestHandleAsk_LogsActivity(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/ask", bytes.NewBufferString(`{"question":"what did we work on?"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
+	srv.ServeHTTP(rec, local(srv, req))
 
 	rows := activityRows(t, dbPath)
 	if len(rows) != 1 {
@@ -128,7 +128,7 @@ func TestHandleFacts_WithQuery_LogsRecall(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/facts?q=seed", nil)
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
+	srv.ServeHTTP(rec, local(srv, req))
 
 	rows := activityRows(t, dbPath)
 	if len(rows) != 1 {
@@ -155,7 +155,7 @@ func TestHandleFacts_WithoutQuery_DoesNotLog(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/facts", nil)
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
+	srv.ServeHTTP(rec, local(srv, req))
 
 	rows := activityRows(t, dbPath)
 	if len(rows) != 0 {
@@ -169,7 +169,7 @@ func TestHandleOverview_DoesNotLog(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
+	srv.ServeHTTP(rec, local(srv, req))
 
 	rows := activityRows(t, dbPath)
 	if len(rows) != 0 {

@@ -40,6 +40,11 @@ func newDashboardCmd() *cobra.Command {
 			// every tag. Users can scope to a specific project via the
 			// dropdown, or start scoped via --project.
 			srv := dashboard.NewServer(routingLLM, qaLLM, startProject)
+			tok, err := dashboard.LoadOrCreateToken()
+			if err != nil {
+				return fmt.Errorf("dashboard token: %w", err)
+			}
+			srv.SetToken(tok)
 
 			// Hosted-mode: keep the local DB fresh from the remote so the
 			// dashboard shows hosted data, not a stale local copy. Like
@@ -58,12 +63,16 @@ func newDashboardCmd() *cobra.Command {
 			if label == "" {
 				label = "all"
 			}
-			fmt.Printf("shmem dashboard: %s (project: %s)\n", url, label)
+			// The link carries the dashboard token once; the browser keeps
+			// a cookie after that, so later visits (and shmem ask's
+			// citation links) need only the plain URL.
+			openURL := srv.OpenURL(url)
+			fmt.Printf("shmem dashboard: %s (project: %s)\n", openURL, label)
 			// Recorded so shmem ask can link its citations here.
 			defer dashboard.RecordRunning(url)()
 
 			if openInBrowser {
-				reportBrowserOpen(url)
+				reportBrowserOpen(openURL)
 			}
 
 			return http.ListenAndServe(addr, srv)
