@@ -760,7 +760,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	// Experiment.Locality: the top facts pass score to the facts linked to
-	// them before the cut.
+	// them before the cut. It runs after Rerank, so the facts that pass
+	// score are the reranked top, and the facts it lifts are not rescored
+	// (or cut back to the rerank depth) afterwards.
 	if loc := exp.locality(); loc != nil {
 		t := time.Now()
 		locKeep := keep
