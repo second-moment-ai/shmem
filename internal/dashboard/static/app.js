@@ -1439,7 +1439,9 @@
   function nominationPicker(it, st, defaultTarget) {
     const pk = st.picker;
     const current = st.target || nominationAim(it, defaultTarget);
-    const q = pk.value.trim().toLowerCase();
+    // Filter only once the reader types: the box opens holding the
+    // current target, which would otherwise hide every other choice.
+    const q = pk.typed ? pk.value.trim().toLowerCase() : '';
     const opt = (t, tag) => (q && !t.toLowerCase().includes(q)) ? '' :
       `<button type="button" class="target-opt${t === pk.value ? ' sel' : ''}" data-act="pick" data-val="${esc(t)}"><span>${esc(t)}</span><span class="muted">${esc(tag)}</span></button>`;
     let opts;
@@ -1517,7 +1519,7 @@
       if (!it) return;
       const act = btn.dataset.act;
       if (act === 'change') {
-        st.picker = { value: st.target || nominationAim(it, defaultTarget) };
+        st.picker = { value: st.target || nominationAim(it, defaultTarget), selectAll: true };
         st.notice = st.error = '';
         paintNomination(card, it, defaultTarget, true);
         if (!shareTargets) {
@@ -1558,6 +1560,7 @@
       const [card, it, st] = cardOf(e.target);
       if (!st || !st.picker) return;
       st.picker.value = e.target.value;
+      st.picker.typed = true;
       st.picker.error = '';
       paintNomination(card, it, defaultTarget, true);
     });
@@ -1599,8 +1602,14 @@
     if (st.picker && (focusPicker || caret !== null)) {
       const el = $('.target-picker input', slot);
       el.focus();
-      const at = caret !== null ? caret : el.value.length;
-      el.setSelectionRange(at, at);
+      if (st.picker.selectAll) {
+        // Opened on the current target: selected, so typing replaces it.
+        el.select();
+        st.picker.selectAll = false;
+      } else {
+        const at = caret !== null ? caret : el.value.length;
+        el.setSelectionRange(at, at);
+      }
     }
     $('.staging-notice', card).innerHTML =
       (st.notice ? `<div class="staging-ok">${st.notice}</div>` : '') +
@@ -1677,7 +1686,6 @@
     const n = (res.fact_ids || []).length;
     st.shared = { to: res.target || st.target || nominationAim(it, defaultTarget), count: n };
     if (res.grant_warning) st.notice = `Shared, but: ${esc(res.grant_warning)}`;
-    $('.ship-preview-toggle', card).open = false;
     paintNomination(card, it, defaultTarget);
   }
 
@@ -1704,7 +1712,6 @@
     }
     st.shared = null;
     st.notice = `Unshared ${res.count} fact${res.count === 1 ? '' : 's'} from <strong>${esc(from)}</strong>. Teammates' copies drop on their next sync. It's back in review.`;
-    $('.ship-preview-toggle', card).open = true;
     paintNomination(card, it, defaultTarget);
   }
 
