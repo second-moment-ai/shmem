@@ -413,6 +413,10 @@ type askedOut struct {
 	// facts it folded into a kept one (qa.Experiment.NearDup).
 	NearDup          string                `json:"near_dup,omitempty"`
 	NearDupCollapsed []qa.NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
+	// Locality is SHMEM_EXP_LOCALITY's setting and LocalityTrace what it
+	// lifted into the budget (qa.Experiment.Locality).
+	Locality      string            `json:"locality,omitempty"`
+	LocalityTrace *qa.LocalityTrace `json:"locality_trace,omitempty"`
 	// QueryExpansion is SHMEM_EXP_QUERY_EXPANSION's setting and
 	// QueryRewrites the number of rewrites searched.
 	QueryExpansion string `json:"query_expansion,omitempty"`
@@ -1829,6 +1833,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.NearDup = nd
 			o.NearDup = os.Getenv(qa.NearDupEnv)
 		}
+		if loc, err := qa.ParseLocality(os.Getenv(qa.LocalityEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.LocalityEnv, err)
+		} else if loc != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.Locality = loc
+			o.Locality = os.Getenv(qa.LocalityEnv)
+		}
 		if qe := queryExpansionFromEnv(t); qe != nil {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1893,6 +1906,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	}
 	if o.NearDup != "" {
 		o.NearDupCollapsed = append([]qa.NearDupCollapsed{}, tr.NearDupCollapsed...)
+	}
+	if o.Locality != "" {
+		o.LocalityTrace = tr.Locality
 	}
 	if o.RecencyPrior != "" && tr.Target != nil {
 		on := tr.Target.RecentWork

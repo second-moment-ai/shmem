@@ -89,6 +89,9 @@ type AskTrace struct {
 	// ParentLinkAdmitted lists the facts Experiment.ParentLink promoted
 	// into the budget; nil when the experiment is off.
 	ParentLinkAdmitted []types.FactID `json:"parent_link_admitted,omitempty"`
+	// Locality records what Experiment.Locality lifted into the budget;
+	// nil when the experiment is off.
+	Locality *LocalityTrace `json:"locality,omitempty"`
 	// NearDupCollapsed lists the facts Experiment.NearDup folded into a
 	// similar, kept fact; nil when the experiment is off.
 	NearDupCollapsed []NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
