@@ -2,6 +2,7 @@ package staging
 
 import (
 	"database/sql"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -651,5 +652,69 @@ func TestCoverSettled(t *testing.T) {
 	}
 	if len(shared["public"]) != 0 {
 		t.Errorf("public covers %v, want nothing", shared["public"])
+	}
+}
+
+// Nominations shared before shares were logged with their titles get
+// the entry backfilled from staging, once: an aimed one with its target
+// and what it shipped, an unaimed one with no target. One already
+// logged, or not shared, gets none.
+func TestBackfillShareTitles(t *testing.T) {
+	root := t.TempDir()
+	if n, err := BackfillShareTitles(root); n != 0 || err != nil {
+		t.Fatalf("no staging: %d %v", n, err)
+	}
+	if _, err := os.Stat(Path(root)); err == nil {
+		t.Error("backfill created a staging store where there was none")
+	}
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []Item{
+		{ID: "n-aimed", Title: "Aimed", Rule: "r", SourceIDs: []string{"a1", "a2"}, Target: "team-notes"},
+		{ID: "n-unaimed", Title: "Unaimed", SourceIDs: []string{"u1", "u2"}},
+		{ID: "n-logged", Title: "Logged", SourceIDs: []string{"l1"}, Target: "team-notes"},
+		{ID: "n-pending", Title: "Pending", SourceIDs: []string{"p1"}},
+	} {
+		if ok, err := ib.Add(it); !ok || err != nil {
+			t.Fatalf("add %s: %v %v", it.ID, ok, err)
+		}
+	}
+	ib.SetStatus("n-aimed", StatusShared, "d1")
+	ib.SetPlaced("n-aimed", "d1")
+	ib.SetStatus("n-unaimed", StatusAutoShared, "")
+	ib.Close()
+	ResolveNomination(root, "n-logged", Placement{FactIDs: []string{"l1"}, Target: "team-notes"})
+
+	for range 2 {
+		if _, err := BackfillShareTitles(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger, err := shares.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	entries, _ := ledger.List(shares.Filter{Action: shares.ActionNominationShare})
+	got := map[string]shares.Entry{}
+	for _, e := range entries {
+		if _, dup := got[e.Selector]; dup {
+			t.Errorf("%s logged twice", e.Selector)
+		}
+		got[e.Selector] = e
+	}
+	if len(got) != 3 {
+		t.Fatalf("entries = %+v; want aimed, unaimed and logged", entries)
+	}
+	if e := got["n-aimed"]; e.Refs["title"] != "Aimed" || e.Target != "team-notes" || !slices.Equal(e.SourceIDs, []string{"d1"}) {
+		t.Errorf("aimed = %+v; want its title, target and distilled fact", e)
+	}
+	if e := got["n-unaimed"]; e.Refs["title"] != "Unaimed" || e.Target != "" || !slices.Equal(e.SourceIDs, []string{"u1", "u2"}) {
+		t.Errorf("unaimed = %+v; want its title and span, no target", e)
+	}
+	if e := got["n-logged"]; e.Note != "" {
+		t.Errorf("an already-logged share was backfilled: %+v", e)
 	}
 }

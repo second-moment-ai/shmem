@@ -3,6 +3,7 @@ package staging
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/second-moment-ai/shmem/internal/shares"
@@ -339,4 +340,74 @@ func NominationCollapsesTools(root, id string) bool {
 		return true
 	}
 	return cfg.CollapseTools(it.Rule, it.Project)
+}
+
+// BackfillShareTitles logs, for each nomination shared before shares
+// were logged with their titles, the nomination-share entry a share
+// writes now (see logNominationShare), so your share history titles
+// older shares too. Staging keeps every shared nomination, with its
+// title and what it shipped. A nomination that already has an entry is
+// left alone, so it is safe to run again. One shared unaimed is logged
+// with no target: where it went is not recorded, and readers match it
+// by fact id alone. A share made with edited content placed a fact the
+// nomination does not name, beyond the one recorded as placed; that
+// one keeps its first-line title. Returns how many entries it wrote.
+func BackfillShareTitles(root string) (int, error) {
+	if _, err := os.Stat(Path(root)); err != nil {
+		return 0, nil // no staging: nothing was ever nominated here
+	}
+	ib, err := Open(root)
+	if err != nil {
+		return 0, err
+	}
+	var shared []Item
+	for _, status := range []string{StatusShared, StatusAutoShared} {
+		items, err := ib.List(status)
+		if err != nil {
+			ib.Close()
+			return 0, err
+		}
+		shared = append(shared, items...)
+	}
+	ib.Close()
+	if len(shared) == 0 {
+		return 0, nil
+	}
+	ledger, err := shares.Open(root)
+	if err != nil {
+		return 0, err
+	}
+	defer ledger.Close()
+	logged, err := ledger.List(shares.Filter{Action: shares.ActionNominationShare})
+	if err != nil {
+		return 0, err
+	}
+	have := map[string]bool{}
+	for _, e := range logged {
+		have[e.Selector] = true
+	}
+	n := 0
+	for _, it := range shared {
+		if it.Title == "" || have[it.ID] {
+			continue
+		}
+		placed := slices.Clone(it.Shipping())
+		if it.PlacedID != "" && !slices.Contains(placed, it.PlacedID) {
+			placed = append(placed, it.PlacedID)
+		}
+		if _, err := ledger.Append(shares.Entry{
+			Timestamp: it.Touched(),
+			Action:    shares.ActionNominationShare,
+			Unit:      shares.UnitNomination,
+			Selector:  it.ID,
+			Target:    it.Target,
+			SourceIDs: placed,
+			Refs:      map[string]string{"title": it.Title, "rule": it.Rule},
+			Note:      "backfilled from staging",
+		}); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }

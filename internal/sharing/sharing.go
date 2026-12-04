@@ -1550,6 +1550,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 // nominationTitles maps target and placed fact id to the title of the
 // nomination whose share placed it, from the private ledger's
 // nomination-share entries. Newest wins: the ledger lists newest first.
+// An entry with no target (backfilled from an unaimed nomination, whose
+// destination staging never recorded) is keyed under "" and matches a
+// share of its facts to any target.
 type nominationTitles map[[2]string]string
 
 func (p Publisher) nominationTitles() nominationTitles {
@@ -1568,7 +1571,10 @@ func (p Publisher) nominationTitles() nominationTitles {
 		if title == "" {
 			continue
 		}
-		target := p.OwnTarget(e.Target)
+		target := e.Target
+		if target != "" {
+			target = p.OwnTarget(target)
+		}
 		for _, id := range e.SourceIDs {
 			k := [2]string{target, id}
 			if _, ok := out[k]; !ok {
@@ -1581,9 +1587,11 @@ func (p Publisher) nominationTitles() nominationTitles {
 
 // of returns the title for a share of ids to target, or "".
 func (t nominationTitles) of(target string, ids []string) string {
-	for _, id := range ids {
-		if title, ok := t[[2]string{target, id}]; ok {
-			return title
+	for _, tg := range []string{target, ""} {
+		for _, id := range ids {
+			if title, ok := t[[2]string{tg, id}]; ok {
+				return title
+			}
 		}
 	}
 	return ""
