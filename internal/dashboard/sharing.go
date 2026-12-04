@@ -38,8 +38,13 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/shares/sources", s.handleShareSources)
 }
 
-// callShareTool is shareclient.Call; tests answer for the server.
-var callShareTool = shareclient.Call
+// shareSession is the dashboard's one session to the server, kept open
+// across requests: opening one costs several times a sharing call.
+var shareSession shareclient.Session
+
+// callShareTool calls a sharing tool over shareSession; tests answer for
+// the server.
+var callShareTool = shareSession.Call
 
 // shareCallBudget bounds one server call behind a sharing view.
 const shareCallBudget = 15 * time.Second
