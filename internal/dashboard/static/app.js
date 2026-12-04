@@ -1147,7 +1147,15 @@
   // --- Utilities ---
 
 
+  // Loaded share previews by nomination id. A re-render after a discard
+  // or forget reuses them; opening the page or Refresh loads them anew,
+  // since rules or filters may have changed what would ship.
+  const shipPreviews = new Map();
+  let keepShipPreviews = false;
+
   async function sharing() {
+    if (!keepShipPreviews) shipPreviews.clear();
+    keepShipPreviews = false;
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
     const [stagingData, memData, sharesData, spaceData] = await Promise.all([
@@ -1262,11 +1270,14 @@
   // filters and path scrubbing. The card shows it as is; nothing here
   // rewrites it.
   async function loadShipPreview(box, id, form) {
-    let p;
-    try {
-      p = await api(`/api/staging/preview?id=${encodeURIComponent(id)}`);
-    } catch (e) {
-      p = { error: e.message };
+    let p = shipPreviews.get(id);
+    if (!p) {
+      try {
+        p = await api(`/api/staging/preview?id=${encodeURIComponent(id)}`);
+      } catch (e) {
+        p = { error: e.message };
+      }
+      if (!p.error) shipPreviews.set(id, p);
     }
     if (p.error) {
       box.innerHTML = `<div class="warning">Couldn't load what would be shared: ${esc(p.error)}</div>`;
@@ -1311,34 +1322,50 @@
     }));
   }
 
-  // The preview is open on every card, so each loads when its card nears
-  // the viewport rather than all at once: one server call per nomination.
-  // A <details> inserted open fires toggle on its own, so toggle loads
-  // only a card that has already come into view.
+  // How many previews the background prefetch loads at once. It leaves
+  // room under the browser's six connections per host for a card that's
+  // scrolled to, and for the page's other requests.
+  const PREVIEW_PREFETCH = 3;
+
+  // The preview is open on every card: one server call per nomination.
+  // After the list renders, previews prefetch top-down a few at a time,
+  // so reading down the list stays ahead of them. A card that nears the
+  // viewport first jumps the queue and loads at once. A closed card
+  // waits until it is opened.
   function wireShipPreviews(container) {
-    const load = d => {
-      if (d.dataset.loaded || !d.dataset.seen || !d.open) return;
-      d.dataset.loaded = '1';
-      loadShipPreview($('.ship-preview', d), d.dataset.id, d.dataset.form);
-    };
     const all = $$('details.ship-preview-toggle', container);
-    const seen = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+    let running = 0;
+    let next = 0;
+    // load starts a card's preview, once, and resolves when it is in.
+    const load = d => {
+      if (d.dataset.loaded || !d.open || !d.isConnected) return null;
+      d.dataset.loaded = '1';
+      return loadShipPreview($('.ship-preview', d), d.dataset.id, d.dataset.form);
+    };
+    const pump = () => {
+      while (running < PREVIEW_PREFETCH && next < all.length) {
+        const p = load(all[next++]);
+        if (!p) continue;
+        running++;
+        p.finally(() => { running--; pump(); });
+      }
+    };
+    const near = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
       entries.forEach(en => {
         if (!en.isIntersecting) return;
-        seen.unobserve(en.target);
+        near.unobserve(en.target);
         en.target.dataset.seen = '1';
         load(en.target);
       });
     }, { rootMargin: '400px' }) : null;
     all.forEach(d => {
-      d.addEventListener('toggle', () => load(d));
-      if (seen) {
-        seen.observe(d);
-      } else {
-        d.dataset.seen = '1';
-        load(d);
-      }
+      // A <details> inserted open fires toggle on its own, for every
+      // card at once; so toggle loads only a card already in view, which
+      // is the one a reader opened.
+      d.addEventListener('toggle', () => { if (d.dataset.seen) load(d); });
+      if (near) near.observe(d); else d.dataset.seen = '1';
     });
+    pump();
   }
 
   // Where sharing a nomination would place it: the project its rule aims
@@ -1396,6 +1423,7 @@
         discardBtn.textContent = 'Error: ' + res.error;
         return;
       }
+      keepShipPreviews = true;
       sharing();
     }, { once: false });
   }
