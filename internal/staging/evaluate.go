@@ -151,22 +151,28 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		// index order, and that tag then drives auto-share routing — a
 		// policy bypass. So set Project only when the span is unambiguous;
 		// a mixed span is flagged CrossProject and never auto-shared.
+		// A fact with no project counts too: only global rules cover it,
+		// so a span mixing it with project X's facts must not take X's
+		// rules (and X's mode: share) along with them.
 		projectsSeen := map[string]bool{}
+		noProject := false
 		for _, idx := range n.FactIndices {
 			if idx >= 0 && idx < len(facts) {
 				n.SourceIDs = append(n.SourceIDs, string(facts[idx].ID))
 				if p := facts[idx].Project; p != "" {
 					projectsSeen[p] = true
+				} else {
+					noProject = true
 				}
 			}
 		}
 		if len(n.SourceIDs) == 0 || n.Title == "" {
 			continue // hallucinated indices or empty nomination: drop
 		}
-		switch len(projectsSeen) {
-		case 0:
+		switch {
+		case len(projectsSeen) == 0:
 			n.Project = ""
-		case 1:
+		case len(projectsSeen) == 1 && !noProject:
 			for p := range projectsSeen {
 				n.Project = p
 			}
@@ -177,6 +183,31 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		valid = append(valid, n)
 	}
 	return valid, nil
+}
+
+// maxMoments is how many moments one evaluator window may nominate, as
+// evaluatePromptTemplate tells the model. A moment is one span; a
+// moment aimed at several targets is one nomination per target.
+const maxMoments = 3
+
+// capMoments keeps the nominations of the first max distinct moments
+// (spans), every per-target sibling of each with it, so one answer
+// can't stage or auto-share an unbounded number of moments, each with
+// its own model calls.
+func capMoments(noms []Nomination, max int) []Nomination {
+	kept := map[string]bool{}
+	var out []Nomination
+	for _, n := range noms {
+		key := spanHash(n.SourceIDs)
+		if !kept[key] {
+			if len(kept) == max {
+				continue
+			}
+			kept[key] = true
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // evaluatorBudget caps the facts text in one evaluator prompt.
