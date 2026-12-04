@@ -1010,16 +1010,20 @@ func mintShareable(pub sharing.Publisher, l llm.LLM, dbPath string, ids []string
 // place of the record it reports (facts, in order, are what it was
 // drafted from), under the line's speaker, at the record's time,
 // nudged forward where needed so the lines keep their order, marked
-// narrated (see Publisher.MintNarrated). The first line carries the
-// narration's title (narration_title), the headline a reader sees for
-// the whole record. On a failure the lines already minted are deleted.
+// narrated (see Publisher.MintNarrated). The first line leads with the
+// narration's title as "# <title>" (see sharing.WithHeadline): it is the
+// headline a reader in any account sees for the whole record. The title
+// is also kept in narration_title, which stays with the author. On a
+// failure the lines already minted are deleted.
 func mintNarration(pub sharing.Publisher, facts []types.Fact, title string, lines []distill.Line, span []string) ([]string, error) {
 	var ship []string
 	var prev time.Time
 	for i, ln := range lines {
 		var extra map[string]string
+		text := ln.Text
 		if i == 0 && title != "" {
 			extra = map[string]string{"narration_title": title}
+			text = sharing.WithHeadline(title, text)
 		}
 		src := facts[ln.Record]
 		at := src.Timestamp
@@ -1027,7 +1031,7 @@ func mintNarration(pub sharing.Publisher, facts []types.Fact, title string, line
 			at = prev.Add(time.Millisecond)
 		}
 		prev = at
-		id, err := pub.MintNarrated(src, ln.Speaker, ln.Text, at, span, extra)
+		id, err := pub.MintNarrated(src, ln.Speaker, text, at, span, extra)
 		if err != nil {
 			if len(ship) > 0 {
 				_, _ = pub.Delete(ship)
@@ -1039,11 +1043,25 @@ func mintNarration(pub sharing.Publisher, facts []types.Fact, title string, line
 	return ship, nil
 }
 
+// withoutHeadline is a narration's lines with the headline the first
+// one leads with taken off, for reading them under the title: the check
+// judges the headline once, as the title, not again as record 0.
+func withoutHeadline(lines []types.Fact) []types.Fact {
+	if len(lines) == 0 {
+		return lines
+	}
+	if _, body, ok := sharing.NarrationHeadline(lines[0]); ok {
+		lines = slices.Clone(lines)
+		lines[0].Content = body
+	}
+	return lines
+}
+
 // narrationText is a narrated span's lines as one text, for the share
 // check and the empty-draft test.
 func narrationText(facts []types.Fact) string {
 	lines := make([]string, len(facts))
-	for i, f := range facts {
+	for i, f := range withoutHeadline(facts) {
 		lines[i] = f.Content
 	}
 	return strings.Join(lines, "\n")

@@ -182,6 +182,37 @@ func TestMomentsOfDatesByFacts(t *testing.T) {
 	}
 }
 
+// A teammate's share is titled for its reader too: a narration by the
+// headline its first line leads with, shown once, above the lines; any
+// other share by its first line that isn't a tool call.
+func TestMomentsOfTitlesReadersShares(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	t.Setenv("SHMEM_CALLER_USER", "alice@laptop")
+	day := func(d int) time.Time { return time.Date(2026, 3, d, 9, 0, 0, 0, time.UTC) }
+	narrated := map[string]string{types.MetaNarrated: "true"} // narration_title stays with its author
+	facts := map[string]types.Fact{
+		"n0":   {ID: "n0", Content: "# Importer rows\nBob asked why the importer drops rows.", Source: types.SourceUser, Timestamp: day(5), Metadata: narrated},
+		"n1":   {ID: "n1", Content: "Agent raised the batch size.", Source: types.SourceLLM, Timestamp: day(6), Metadata: narrated},
+		"call": {ID: "call", Content: "[Bash] cd repo\nok", Source: types.SourceTool, Timestamp: day(7)},
+		"said": {ID: "said", Content: "Root cause: the clamp", Source: types.SourceLLM, Timestamp: day(8)},
+	}
+	lookup := func(id string) (types.Fact, bool) { f, ok := facts[id]; return f, ok }
+	log := newestFirst(
+		sharing.LogEntry{When: at(1), Event: "share", FactID: "n0", FactIDs: []string{"n0", "n1"}, Target: "team", Person: "bob@desk"},
+		sharing.LogEntry{When: at(2), Event: "share", FactID: "call", FactIDs: []string{"call", "said"}, Target: "team", Person: "bob@desk"},
+	)
+	got := momentsOf(reconstructMoments(log, "team"), lookup)
+	if len(got) != 2 {
+		t.Fatalf("got %d moments, want 2: %+v", len(got), got)
+	}
+	if n := got[0]; n.Title != "Importer rows" || len(n.Facts) != 2 || n.Facts[0].Content != "Bob asked why the importer drops rows." {
+		t.Errorf("narrated moment = %+v; want the headline as its title, not repeated in its first line", n)
+	}
+	if r := got[1]; r.Title != "Root cause: the clamp" || r.Facts[0].Content != "[Bash] cd repo\nok" {
+		t.Errorf("raw moment = %+v; want the first line that isn't a call as its title", r)
+	}
+}
+
 // historyServer is a dashboard with a remote whose sharing tools answer
 // from log, recording the unshare_facts calls it gets.
 func historyServer(t *testing.T, log func() string) (*Server, string, *[]map[string]any) {

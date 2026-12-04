@@ -165,7 +165,10 @@ one space back at a time: one moment per share, holding only the facts
 still in the space, dated by when those facts were written rather than
 when they were shared. A timeline counts moments per week; below it the
 moments are grouped by week, newest or oldest first, with a search box
-and each moment's full text on expand. Your own moments have an
+and each moment's full text on expand. A moment is titled by its
+headline when it has one (your own nomination shares, and narrated
+shares for every reader), else by its first line that isn't a tool
+call. Your own moments have an
 **Unshare** button, which asks before it retracts and goes through the
 same `unshare_facts` every other surface uses. This is the place to read
 what a history replay run with `--auto-share`

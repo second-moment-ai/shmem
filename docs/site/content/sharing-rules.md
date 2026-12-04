@@ -70,7 +70,10 @@ that works:
    its speaker, at that step's time, in its session. Every line is
    marked `narrated`, so readers know it paraphrases rather than quotes,
    and `ask` shows it as such (`Dan [narrated]: User asked…`). The first
-   line carries the record's title as `narration_title`.
+   line leads with the record's headline (`# Importer rows`), so
+   everyone who reads the space sees the moment by that title. The
+   headline is part of the shipped text: the share filters and the
+   share check read it like any other line.
 
 A moment that matches rules aimed at different targets is nominated
 once per target, and each target gets the parts its rule covers. One

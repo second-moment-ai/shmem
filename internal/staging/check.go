@@ -289,6 +289,7 @@ func checkAutoShare(pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesCo
 			break
 		}
 		sort.SliceStable(drafted, func(i, j int) bool { return drafted[i].Timestamp.Before(drafted[j].Timestamp) })
+		drafted = withoutHeadline(drafted)
 		body, lines = narrationText(drafted), drafted
 		sig = CheckDraft(l, facts, title, contents(lines), it.Rule, to, rules, never)
 	case len(it.ShipIDs) > 0:
