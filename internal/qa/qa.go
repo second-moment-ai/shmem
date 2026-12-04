@@ -543,6 +543,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Experiment.Rerank: the recalls return at least the N facts it
 	// rescores; the list is cut back to recallMax after it.
 	rr := exp.rerank()
+	if rr != nil && exp.sizeLimit() != nil {
+		rr.CostChars = exp.sizeLimit().Chars
+	}
 	cutDepth := recallMax
 	recallMax = rr.recallDepth(recallMax)
 

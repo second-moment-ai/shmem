@@ -140,3 +140,18 @@ func TestRerankExternal(t *testing.T) {
 		t.Fatalf("order %s", got)
 	}
 }
+
+func TestRerankLenPenalty(t *testing.T) {
+	long := ""
+	for range 400 {
+		long += "padding text "
+	}
+	fs := facts(long+" zq7x", "short zq7x", "nothing")
+	r, err := ParseRerank("10:0:0:1:0:50:1")
+	if err != nil || r.Len != 1 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got := r.apply(nil, nil, "zq7x", nil, fs); got[0].ID != "b" {
+		t.Fatalf("order %s", ids(got))
+	}
+}

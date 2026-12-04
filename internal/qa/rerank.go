@@ -49,6 +49,14 @@ type Rerank struct {
 	Emb   float64 `json:"emb"`
 	// PriorScale is the rank at which the prior has halved.
 	PriorScale float64 `json:"prior_scale"`
+	// Len is the weight of a length penalty: the log of a fact's
+	// estimated reader tokens (its length cut to CostChars when that is
+	// set), scaled like the features and subtracted, so a long fact must
+	// earn the budget it takes.
+	Len float64 `json:"len,omitempty"`
+	// CostChars caps the length the penalty counts (the size limit's
+	// characters; 0 counts the whole fact).
+	CostChars int `json:"-"`
 	// Dump, when set, receives every rescored fact's features (replays
 	// use it to fit the weights offline).
 	Dump func(rows []RerankRow) `json:"-"`
@@ -86,11 +94,14 @@ const (
 	rerankFactChars = 64000
 	// rerankEmbedChars caps the text embedded per candidate.
 	rerankEmbedChars = 2000
-	bm25K1           = 1.2
-	bm25B            = 0.75
+	// rerankTokenOverhead is the formatting cost added to each fact's
+	// estimated tokens in the length penalty.
+	rerankTokenOverhead = 30
+	bm25K1              = 1.2
+	bm25B               = 0.75
 )
 
-// ParseRerank reads "n:prior:tri:bm25:emb[:prior_scale]", for example
+// ParseRerank reads "n:prior:tri:bm25:emb[:prior_scale[:len]]", for example
 // "400:1:1:0:0" or "400:1:0.5:0.5:0.2:50". An empty string is off (nil).
 func ParseRerank(v string) (*Rerank, error) {
 	v = strings.TrimSpace(v)
@@ -98,18 +109,18 @@ func ParseRerank(v string) (*Rerank, error) {
 		return nil, nil
 	}
 	parts := strings.Split(v, ":")
-	if len(parts) != 5 && len(parts) != 6 {
-		return nil, fmt.Errorf("rerank %q: want n:prior:tri:bm25:emb[:prior_scale]", v)
+	if len(parts) < 5 || len(parts) > 7 {
+		return nil, fmt.Errorf("rerank %q: want n:prior:tri:bm25:emb[:prior_scale[:len]]", v)
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(parts[0]))
 	if err != nil || n < 2 || n > 5000 {
 		return nil, fmt.Errorf("rerank %q: n must be in [2, 5000]", v)
 	}
-	var w [5]float64
+	var w [6]float64
 	w[4] = defaultRerankPriorScale
 	for i, p := range parts[1:] {
 		x, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
-		if err != nil || x < 0 || (i < 4 && x > 100) || x > 10000 {
+		if err != nil || x < 0 || (i != 4 && x > 100) || x > 10000 {
 			return nil, fmt.Errorf("rerank %q: weights must be in [0, 100] and prior_scale in (0, 10000]", v)
 		}
 		w[i] = x
@@ -120,7 +131,7 @@ func ParseRerank(v string) (*Rerank, error) {
 	if w[0]+w[1]+w[2]+w[3] == 0 {
 		return nil, fmt.Errorf("rerank %q: at least one weight must be positive", v)
 	}
-	return &Rerank{N: n, Prior: w[0], Tri: w[1], BM25: w[2], Emb: w[3], PriorScale: w[4]}, nil
+	return &Rerank{N: n, Prior: w[0], Tri: w[1], BM25: w[2], Emb: w[3], PriorScale: w[4], Len: w[5]}, nil
 }
 
 func (e *Experiment) rerank() *Rerank {
@@ -196,9 +207,24 @@ func (r *Rerank) apply(fs *store.FactStore, emb llm.Embedder, question string, r
 	tri := minMax(rows, func(x RerankRow) float64 { return x.Tri })
 	bm := minMax(rows, func(x RerankRow) float64 { return x.BM25 })
 	em := minMax(rows, func(x RerankRow) float64 { return x.Emb })
+	var ln []float64
+	if r.Len > 0 {
+		cost := make([]float64, n)
+		for i, f := range top {
+			c := len(f.Content)
+			if r.CostChars > 0 {
+				c = min(c, r.CostChars)
+			}
+			cost[i] = math.Log(float64(c)/3.5 + rerankTokenOverhead)
+		}
+		ln = minMaxOf(cost)
+	}
 	for i := range rows {
 		prior := 1 / (1 + float64(rows[i].Rank-1)/r.PriorScale)
 		rows[i].Score = r.Prior*prior + r.Tri*tri[i] + r.BM25*bm[i] + r.Emb*em[i]
+		if ln != nil {
+			rows[i].Score -= r.Len * ln[i]
+		}
 		if r.External != nil {
 			rows[i].Score = r.External[rows[i].ID] + prior
 		}
@@ -219,17 +245,25 @@ func (r *Rerank) apply(fs *store.FactStore, emb llm.Embedder, question string, r
 }
 
 func minMax(rows []RerankRow, get func(RerankRow) float64) []float64 {
-	out := make([]float64, len(rows))
+	vs := make([]float64, len(rows))
+	for i, x := range rows {
+		vs[i] = get(x)
+	}
+	return minMaxOf(vs)
+}
+
+// minMaxOf scales vs to [0, 1]; all zeros when they are equal.
+func minMaxOf(vs []float64) []float64 {
+	out := make([]float64, len(vs))
 	lo, hi := math.Inf(1), math.Inf(-1)
-	for _, x := range rows {
-		v := get(x)
+	for _, v := range vs {
 		lo, hi = math.Min(lo, v), math.Max(hi, v)
 	}
 	if hi <= lo {
 		return out
 	}
-	for i, x := range rows {
-		out[i] = (get(x) - lo) / (hi - lo)
+	for i, v := range vs {
+		out[i] = (v - lo) / (hi - lo)
 	}
 	return out
 }
