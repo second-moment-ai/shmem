@@ -352,13 +352,16 @@ type askedOut struct {
 	ReaderIDs []string `json:"reader_ids"`
 	// ReaderTokens is the estimated tokens of the facts sent, excerpts as
 	// cut; ReaderExcerpted the sent facts cut to an excerpt.
-	ReaderTokens     int              `json:"reader_tokens"`
-	ReaderExcerpted  []string         `json:"reader_excerpted,omitempty"`
-	ReaderDisplayIDs []string         `json:"reader_display_ids"`
-	ContextDropped   int              `json:"context_dropped"`
-	CandidateTotal   int              `json:"candidate_total"`
-	CandidatesPadded int              `json:"candidates_padded"`
-	Candidates       []askedCandidate `json:"candidates"`
+	ReaderTokens     int      `json:"reader_tokens"`
+	ReaderExcerpted  []string `json:"reader_excerpted,omitempty"`
+	ReaderDisplayIDs []string `json:"reader_display_ids"`
+	ContextDropped   int      `json:"context_dropped"`
+	CandidateTotal   int      `json:"candidate_total"`
+	// TrigramIndex describes the trigram candidate index's build for this
+	// record (SHMEM_EXP_TRIGRAM_CAND), nil when it is off.
+	TrigramIndex     *askedTrigramIndex `json:"trigram_index,omitempty"`
+	CandidatesPadded int                `json:"candidates_padded"`
+	Candidates       []askedCandidate   `json:"candidates"`
 
 	Evidence []askedEvidence `json:"evidence"`
 
@@ -405,8 +408,10 @@ type askedOut struct {
 	// RecencyPrior is SHMEM_EXP_RECENCY_PRIOR's setting and
 	// RecencyPriorOn whether its detector took the question as one about
 	// recent work or the latest state (qa.Experiment.RecencyPrior).
-	RecencyPrior   string `json:"recency_prior,omitempty"`
-	Hybrid         string `json:"hybrid,omitempty"`
+	RecencyPrior string `json:"recency_prior,omitempty"`
+	Hybrid       string `json:"hybrid,omitempty"`
+	// TrigramCand is SHMEM_EXP_TRIGRAM_CAND's setting (qa.Experiment.TrigramCand).
+	TrigramCand    string `json:"trigram_cand,omitempty"`
 	RecencyPriorOn *bool  `json:"recency_prior_on,omitempty"`
 	// SizeLimit is SHMEM_EXP_SIZE_LIMIT's setting (qa.Experiment.SizeLimit).
 	SizeLimit string `json:"size_limit,omitempty"`
@@ -1809,6 +1814,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.Hybrid = h
 			o.Hybrid = os.Getenv(qa.HybridEnv)
 		}
+		if tc, err := qa.ParseTrigramCand(os.Getenv(qa.TrigramCandEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.TrigramCandEnv, err)
+		} else if tc != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.TrigramCand = tc
+			o.TrigramCand = os.Getenv(qa.TrigramCandEnv)
+		}
 		if sl, err := qa.ParseSizeLimit(os.Getenv(qa.SizeLimitEnv)); err != nil {
 			t.Fatalf("%s: %v", qa.SizeLimitEnv, err)
 		} else if sl != nil {
@@ -2061,6 +2075,9 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 		}
 	}
 	o.CandidateTotal = len(cands)
+	if facts, postings, trigrams, buildMs := mdb.TrigramIndexStats(); facts > 0 {
+		o.TrigramIndex = &askedTrigramIndex{Facts: facts, Postings: postings, Trigrams: trigrams, BuildMs: buildMs}
+	}
 	candRank := map[string]int{}
 	for i, c := range cands {
 		candRank[c.ID] = i + 1
@@ -2150,6 +2167,14 @@ func dumpExcerpts(t *testing.T, path, record string, ids []types.FactID, excerpt
 	}
 }
 
+// askedTrigramIndex is the trigram index's size and build time.
+type askedTrigramIndex struct {
+	Facts    int     `json:"facts"`
+	Postings int     `json:"postings"`
+	Trigrams int     `json:"trigrams"`
+	BuildMs  float64 `json:"build_ms"`
+}
+
 // dumpCandidates appends one JSON line for a record: every candidate of the
 // served recall in final rank order, with its final score, the score each
 // index gave it (absent when the index did not hold it), the fused score
@@ -2157,7 +2182,7 @@ func dumpExcerpts(t *testing.T, path, record string, ids []types.FactID, excerpt
 // sent; plus the sent ids in reader order. Ids and numbers only.
 func dumpCandidates(t *testing.T, path, record string, rt *db.RecallTrace, cands []askedCandidate, sent []string) {
 	t.Helper()
-	kw, emb, rcy := map[types.FactID]float64{}, map[types.FactID]float64{}, map[types.FactID]float64{}
+	kw, emb, rcy, tri := map[types.FactID]float64{}, map[types.FactID]float64{}, map[types.FactID]float64{}, map[types.FactID]float64{}
 	if rt.Keyword != nil {
 		for _, h := range rt.Keyword.Hits {
 			kw[h.ID] = h.Score
@@ -2166,7 +2191,7 @@ func dumpCandidates(t *testing.T, path, record string, rt *db.RecallTrace, cands
 	for _, x := range []struct {
 		it *db.IndexTrace
 		m  map[types.FactID]float64
-	}{{rt.Embedding, emb}, {rt.Recency, rcy}} {
+	}{{rt.Embedding, emb}, {rt.Recency, rcy}, {rt.Trigram, tri}} {
 		if x.it != nil {
 			for _, s := range x.it.Items {
 				x.m[s.ID] = s.Score
@@ -2200,6 +2225,7 @@ func dumpCandidates(t *testing.T, path, record string, rt *db.RecallTrace, cands
 		Keyword  *float64 `json:"kw,omitempty"`
 		Emb      *float64 `json:"emb,omitempty"`
 		Recency  *float64 `json:"rec,omitempty"`
+		Trigram  *float64 `json:"tri,omitempty"`
 		Before   *float64 `json:"before,omitempty"`
 		Weight   *float64 `json:"w,omitempty"`
 		Padded   bool     `json:"padded,omitempty"`
@@ -2210,7 +2236,7 @@ func dumpCandidates(t *testing.T, path, record string, rt *db.RecallTrace, cands
 	for i, c := range cands {
 		id := types.FactID(c.ID)
 		r := row{ID: c.ID, Rank: i + 1, Score: c.Score, Keyword: opt(kw, id), Emb: opt(emb, id),
-			Recency: opt(rcy, id), Padded: c.Padded, Expanded: c.Expanded, Sent: isSent[c.ID]}
+			Recency: opt(rcy, id), Trigram: opt(tri, id), Padded: c.Padded, Expanded: c.Expanded, Sent: isSent[c.ID]}
 		if d, ok := dw[id]; ok {
 			b, w := d.before, d.weight
 			r.Before, r.Weight = &b, &w
@@ -2223,7 +2249,7 @@ func dumpCandidates(t *testing.T, path, record string, rt *db.RecallTrace, cands
 	}
 	defer f.Close()
 	if err := json.NewEncoder(f).Encode(map[string]any{"record": record, "combination": rt.Combination,
-		"candidates": rows, "sent": sent}); err != nil {
+		"candidates": rows, "sent": sent, "keyword_ms": rt.KeywordMs, "trigram_ms": rt.TrigramMs}); err != nil {
 		t.Fatalf("candidate dump: %v", err)
 	}
 }

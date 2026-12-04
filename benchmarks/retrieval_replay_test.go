@@ -503,6 +503,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.HybridEnv, os.Getenv(qa.HybridEnv))
 		e.Hybrid, set = h, true
 	}
+	tc, err := qa.ParseTrigramCand(os.Getenv(qa.TrigramCandEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.TrigramCandEnv, err)
+	}
+	if tc != nil {
+		t.Logf("%s=%s", qa.TrigramCandEnv, os.Getenv(qa.TrigramCandEnv))
+		e.TrigramCand, set = tc, true
+	}
 	sl, err := qa.ParseSizeLimit(os.Getenv(qa.SizeLimitEnv))
 	if err != nil {
 		t.Fatalf("%s: %v", qa.SizeLimitEnv, err)
