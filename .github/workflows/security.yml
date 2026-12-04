@@ -24,9 +24,12 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
 
+      # Pinned: @latest would run whatever was published last, in a job
+      # that runs on main. Go's checksum database fixes what a version is.
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
 
       - name: Run govulncheck
         run: govulncheck ./...

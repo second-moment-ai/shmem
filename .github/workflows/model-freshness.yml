@@ -48,9 +48,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # No shared cache: this job holds provider keys and a cloud token.
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
 
       - uses: google-github-actions/auth@v3.0.0
         with:
