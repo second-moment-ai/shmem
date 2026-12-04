@@ -213,7 +213,8 @@ jobs:
       - name: Build the target
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
-          version: '~> v2'
+          # Exact, like release.yml's; bump the two together.
+          version: 'v2.20.3'
           args: build --snapshot --clean --skip=before --single-target
 
       - name: Check the binaries are the right kind
