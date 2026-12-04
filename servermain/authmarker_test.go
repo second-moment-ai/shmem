@@ -32,6 +32,16 @@ func TestAuthMarker(t *testing.T) {
 		t.Fatal("marked root, no auth: want an error")
 	}
 
+	// A root that doesn't exist yet still gets the marker on the first
+	// authenticated start.
+	fresh := filepath.Join(t.TempDir(), "not", "yet")
+	if err := checkAuthMarker(fresh, true); err != nil {
+		t.Fatalf("fresh root with auth: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fresh, authMarker)); err != nil {
+		t.Fatalf("marker not written in a new root: %v", err)
+	}
+
 	// Deleting the marker is the deliberate way back to running open.
 	os.Remove(filepath.Join(root, authMarker))
 	if err := checkAuthMarker(root, false); err != nil {

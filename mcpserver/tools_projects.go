@@ -226,9 +226,10 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 				}
 			}
 			// The tag rewrite above takes any from, so a stray tag can be
-			// renamed away; the config dir moves only for a plain project
-			// name, which keeps both ends inside the caller's projects dir.
-			if oldPath, err := projectDir(scope.Root, input.From); err == nil {
+			// renamed away; the config dir moves only for a tag that can
+			// name one, which keeps both ends inside the caller's projects
+			// dir.
+			if oldPath, err := existingProjectDir(scope.Root, input.From); err == nil {
 				if _, err := os.Stat(oldPath); err == nil {
 					newPath := filepath.Join(scope.Root, "projects", input.To)
 					if _, err := os.Stat(newPath); os.IsNotExist(err) {
@@ -271,8 +272,8 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 				return nil, nil, fmt.Errorf("count facts: %w", err)
 			}
 			factCount := counts[input.Name]
-			// A tag that is not a plain project name has no config dir.
-			projectPath, statErr := projectDir(scope.Root, input.Name)
+			// A tag that cannot name a config dir has none.
+			projectPath, statErr := existingProjectDir(scope.Root, input.Name)
 			if statErr == nil {
 				_, statErr = os.Stat(projectPath)
 			} else {

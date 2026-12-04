@@ -219,7 +219,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if projectName == "" {
 				projectName = projects.DefaultProject
 			}
-			projectPath, err := projectDir(scope.Root, projectName)
+			projectPath, err := existingProjectDir(scope.Root, projectName)
 			if err != nil {
 				return nil, nil, err
 			}

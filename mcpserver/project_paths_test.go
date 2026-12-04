@@ -114,3 +114,43 @@ func TestSSERefusedWhenAuthConfigured(t *testing.T) {
 		t.Fatalf("sse with auth: status %d, want %d", rec.Code, http.StatusNotImplemented)
 	}
 }
+
+// Config dirs exist for tags the strict create rule rejects (My_App,
+// made by set_ignore_rules or before the rule); tools that work on an
+// existing dir still reach them.
+func TestExistingTagDirsStillReachable(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "create_project", map[string]any{"name": "team"}) // makes projects/
+	legacy := filepath.Join(aliceRoot, "projects", "My_App")
+	if err := os.Mkdir(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, ".shmemignore"), []byte("redact: ACME-\\d+\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := call(t, alice, "project_info", map[string]any{"name": "My_App"}); !strings.Contains(out, "config dir") {
+		t.Errorf("project_info My_App: no config dir in %s", out)
+	}
+	call(t, alice, "unshare_project", map[string]any{"project": "My_App"})
+	call(t, alice, "rename_project", map[string]any{"from": "My_App", "to": "my-app"})
+	if _, err := os.Stat(filepath.Join(aliceRoot, "projects", "my-app", ".shmemignore")); err != nil {
+		t.Errorf("rename My_App → my-app left the rules behind: %v", err)
+	}
+}
+
+// A shared SHMEM_API_KEY has no accounts to keep apart, so sse stays
+// available to it.
+func TestSSEAllowedWithSharedAPIKey(t *testing.T) {
+	SetServerRoot(t.TempDir())
+	t.Setenv("SHMEM_OAUTH_ISSUER", "")
+	h := NewHTTPHandler(context.Background(), NewServer(llm.NewMockLLM(), "test", true), "sse", "shared-key", "", "test")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/sse", nil)
+	req.Header.Set("Authorization", "Bearer shared-key")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusNotImplemented {
+		t.Fatal("sse refused for a shared API key")
+	}
+}

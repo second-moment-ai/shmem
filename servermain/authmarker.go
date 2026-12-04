@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 )
@@ -21,10 +20,18 @@ const authMarker = ".auth-required"
 func checkAuthMarker(root string, authed bool) error {
 	path := filepath.Join(root, authMarker)
 	if authed {
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-			if err := os.WriteFile(path, []byte("This root is served with authentication; shmem-mcp will not serve it without.\n"), 0600); err != nil {
-				log.Printf("WARNING: could not write %s: %v", path, err)
-			}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			return err // present (nil), or unreadable
+		}
+		// A new deployment's root may not exist yet; the server would
+		// make it later. Make it now so the marker lands on the first
+		// start, and stop if it can't: a marker that silently failed to
+		// write would leave the next start without auth free to run open.
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return fmt.Errorf("create root for %s: %w", authMarker, err)
+		}
+		if err := os.WriteFile(path, []byte("This root is served with authentication; shmem-mcp will not serve it without.\n"), 0600); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
 		}
 		return nil
 	}
