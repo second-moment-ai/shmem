@@ -457,7 +457,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 // have produced it (the globals and its own project's), as ModeFor
 // does: two projects may each have a rule with the same title.
 func ruleOf(cfg RulesConfig, nom Nomination) Rule {
-	for _, r := range cfg.RulesFor(nom.Project) {
+	for _, r := range cfg.routingRules(nom.Project) {
 		if r.Title == nom.Rule {
 			return r
 		}

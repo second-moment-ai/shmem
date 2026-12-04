@@ -181,19 +181,34 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 			n.CrossProject = true
 		}
 		valid = append(valid, n)
-		if len(valid) == maxNominations {
-			// The prompt asks for at most this many; hold the answer to
-			// it, so one window can't stage (or auto-share) an unbounded
-			// number of moments, each with its own model calls.
-			break
-		}
 	}
 	return valid, nil
 }
 
-// maxNominations is how many moments one evaluator window may
-// nominate, as evaluatePromptTemplate tells the model.
-const maxNominations = 3
+// maxMoments is how many moments one evaluator window may nominate, as
+// evaluatePromptTemplate tells the model. A moment is one span; a
+// moment aimed at several targets is one nomination per target.
+const maxMoments = 3
+
+// capMoments keeps the nominations of the first max distinct moments
+// (spans), every per-target sibling of each with it, so one answer
+// can't stage or auto-share an unbounded number of moments, each with
+// its own model calls.
+func capMoments(noms []Nomination, max int) []Nomination {
+	kept := map[string]bool{}
+	var out []Nomination
+	for _, n := range noms {
+		key := spanHash(n.SourceIDs)
+		if !kept[key] {
+			if len(kept) == max {
+				continue
+			}
+			kept[key] = true
+		}
+		out = append(out, n)
+	}
+	return out
+}
 
 // evaluatorBudget caps the facts text in one evaluator prompt.
 const evaluatorBudget = 120000

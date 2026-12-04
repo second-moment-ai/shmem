@@ -317,6 +317,9 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		res.Warnings = appendUnique(res.Warnings, fmt.Sprintf(
 			"dropped a nomination (%q): the scan model named rule %q for it, which isn't one of your rules", n.Title, n.Rule))
 	}
+	// Then held to the prompt's limit, counted in moments, so a name
+	// that was dropped doesn't take a real moment's place.
+	noms = capMoments(noms, maxMoments)
 
 	discarded := discardedSpans(ib)
 	noms = oneMomentPerRequest(noms, facts, discarded)
@@ -1263,7 +1266,7 @@ func unaimedWhy(cfg RulesConfig, nom Nomination) string {
 	if nom.CrossProject {
 		return "no target: the moment spans more than one project, so no one project's rule aims it" + pick
 	}
-	for _, r := range cfg.RulesFor(nom.Project) {
+	for _, r := range cfg.routingRules(nom.Project) {
 		if r.Title == nom.Rule {
 			return fmt.Sprintf("no target: rule %q names none%s, or give the rule one with: shmem share rules --edit", nom.Rule, pick)
 		}

@@ -47,24 +47,74 @@ func TestEvaluateSingleProjectSpanKeepsProject(t *testing.T) {
 	}
 }
 
-// The prompt asks for at most maxNominations moments; an answer with
-// more is held to that, so one window can't stage or auto-share an
-// unbounded number of them.
-func TestEvaluateCapsNominations(t *testing.T) {
-	facts := scanFactsIn(t, "proj", 20)
-	var parts []string
-	for i := range 20 {
-		parts = append(parts, fmt.Sprintf(`{"title":"t%d","summary":"s","rule":"gotchas","fact_indices":[%d],"form":"raw"}`, i, i))
-	}
-	noms, err := Evaluate(scanLLM{nomination: "[" + strings.Join(parts, ",") + "]"}, facts, evalRules(), nil, nil)
+// A moment made only of facts in no project is routed by global rules
+// alone: a project's mode: share rule, which an unscoped scan shows the
+// evaluator, must not carry it to that project's target.
+func TestScanNoProjectSpanNotRoutedByProjectRule(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	private := seedScanFacts(t, dbPath, "", 2)
+	writeRules(t, root, "projects:\n  - project: loose\n    rules:\n      - title: gotchas\n        criteria: c\n        mode: share\n        target: loose-team\n")
+
+	nom := `[{"title":"default only","summary":"s","rule":"gotchas","fact_indices":[0,1],"form":"raw"}]`
+	res, err := Scan(root, dbPath, scanLLM{nomination: nom}, time.Now().Add(-2*time.Hour), "", "alice", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(noms) != maxNominations {
-		t.Fatalf("got %d nominations, want %d", len(noms), maxNominations)
+	if len(res.AutoShared) != 0 {
+		t.Fatalf("no-project facts %v auto-shared under project loose's rule: %+v", private, res.AutoShared)
 	}
-	if !strings.Contains(evaluatePromptTemplate, fmt.Sprintf("at most %d moments", maxNominations)) {
-		t.Errorf("the prompt's limit and maxNominations disagree")
+}
+
+// The prompt asks for at most maxMoments moments. The cap counts
+// moments (spans), not nominations: a moment aimed at two targets is two
+// nominations, and both stay.
+func TestCapMomentsKeepsSiblings(t *testing.T) {
+	nom := func(rule string, ids ...string) Nomination { return Nomination{Rule: rule, SourceIDs: ids} }
+	in := []Nomination{
+		nom("a", "1"), nom("b", "1"), // moment 1, two targets
+		nom("a", "2", "3"), nom("b", "3", "2"), // moment 2, same span in another order
+		nom("a", "4"),
+		nom("a", "5"), // a fourth moment: dropped
+		nom("b", "4"), // moment 3's sibling, after it: kept
+	}
+	got := capMoments(in, 3)
+	var rules []string
+	for _, n := range got {
+		rules = append(rules, n.Rule+":"+strings.Join(n.SourceIDs, ","))
+	}
+	want := "a:1 b:1 a:2,3 b:3,2 a:4 b:4"
+	if strings.Join(rules, " ") != want {
+		t.Fatalf("capMoments = %v, want %s", rules, want)
+	}
+}
+
+// A scan holds the evaluator's answer to maxMoments, and nominations
+// under invented rule names, which are dropped, don't use up the limit.
+func TestScanCapsMomentsAfterDroppingInventedRules(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 20)
+	writeRules(t, root, "projects:\n  - project: proj\n    rules:\n      - title: gotchas\n        criteria: c\n")
+	var parts []string
+	for i := range 3 {
+		parts = append(parts, fmt.Sprintf(`{"title":"bogus %d","summary":"s","rule":"no such rule","fact_indices":[%d],"form":"raw"}`, i, i))
+	}
+	for i := 3; i < 20; i++ {
+		parts = append(parts, fmt.Sprintf(`{"title":"real %d","summary":"s","rule":"gotchas","fact_indices":[%d],"form":"raw"}`, i, i))
+	}
+	res, err := Scan(root, dbPath, scanLLM{nomination: "[" + strings.Join(parts, ",") + "]"}, time.Now().Add(-2*time.Hour), "", "alice", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nominations) != maxMoments {
+		t.Fatalf("staged %d nominations, want %d: %+v", len(res.Nominations), maxMoments, res.Nominations)
+	}
+	for _, n := range res.Nominations {
+		if strings.HasPrefix(n.Title, "bogus") {
+			t.Errorf("invented-rule nomination staged: %+v", n)
+		}
+	}
+	if !strings.Contains(evaluatePromptTemplate, fmt.Sprintf("at most %d moments", maxMoments)) {
+		t.Errorf("the prompt's limit and maxMoments disagree")
 	}
 }
 

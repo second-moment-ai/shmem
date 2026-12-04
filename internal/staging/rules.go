@@ -217,6 +217,19 @@ func (c RulesConfig) RulesFor(project string) []Rule {
 	return out
 }
 
+// routingRules are the rules that can route a nomination from project:
+// the globals plus that project's own. Unlike RulesFor, "" means facts
+// in no project, which only the globals cover. RulesFor("") is every
+// rule, which an unscoped scan shows the evaluator, but a project's
+// rule must never route facts outside it: its mode: share would carry
+// them to its target.
+func (c RulesConfig) routingRules(project string) []Rule {
+	if project == "" {
+		return append([]Rule{}, c.Rules...)
+	}
+	return c.RulesFor(project)
+}
+
 // InertShareProjects names the projects set to mode: share whose setting
 // never applies: every rule that reaches their facts sets its own mode,
 // and only a rule without one inherits the project's.
@@ -282,7 +295,7 @@ func (c RulesConfig) ModeFor(ruleTitle, project string) (mode, target string) {
 	// mode rule auto-share project A's facts just because both named a
 	// rule "benchmarks".
 	ruleTarget := ""
-	for _, r := range c.RulesFor(project) {
+	for _, r := range c.routingRules(project) {
 		if r.Title == ruleTitle {
 			switch r.Mode {
 			case ModeShare:
@@ -396,7 +409,7 @@ func (c RulesConfig) StatusWindow() time.Duration {
 // rule sets tool-output: keep. The rule is matched as ModeFor matches
 // it; a title no rule has (a rule since renamed) collapses.
 func (c RulesConfig) CollapseTools(ruleTitle, project string) bool {
-	for _, r := range c.RulesFor(project) {
+	for _, r := range c.routingRules(project) {
 		if r.Title == ruleTitle {
 			return r.ToolOutput != ToolOutputKeep
 		}
