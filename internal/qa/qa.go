@@ -540,6 +540,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// cut as well; the list is cut back to the budget after the filter.
 	pl := exp.parentLink()
 	recallMax := pl.recallDepth(resolvedMaxFacts)
+	// Experiment.Rerank: the recalls return at least the N facts it
+	// rescores; the list is cut back to recallMax after it.
+	rr := exp.rerank()
+	cutDepth := recallMax
+	recallMax = rr.recallDepth(recallMax)
 
 	// Experiment.QueryExpansion: the rewrites every recall below also
 	// searches.
@@ -720,6 +725,19 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		}
 		if trace != nil && trace.WindowBackfill != nil {
 			trace.WindowBackfill.Returned = len(recallResult.Facts)
+		}
+	}
+
+	// Experiment.Rerank: rescore the top N before the budget cut.
+	if rr != nil {
+		var ms, buildMs float64
+		recallResult.Facts, ms, buildMs = rr.rerankTimed(p.DB.Store, llm.EmbedderFromEnv(), question, rewrites, recallResult.Facts)
+		if len(recallResult.Facts) > cutDepth {
+			recallResult.Facts = recallResult.Facts[:cutDepth]
+		}
+		retrievalMs += ms
+		if trace != nil {
+			trace.RerankMs, trace.RerankStatsMs = ms, buildMs
 		}
 	}
 
