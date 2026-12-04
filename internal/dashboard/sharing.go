@@ -30,6 +30,7 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging", s.gatedShare(s.handleStaging))
 	s.mux.HandleFunc("/api/staging/preview", s.gatedShare(s.handleStagingPreview))
 	s.mux.HandleFunc("/api/staging/accept", s.gatedShare(s.handleStagingAccept))
+	s.mux.HandleFunc("/api/staging/unshare", s.gatedShare(s.handleStagingUnshare))
 	s.mux.HandleFunc("/api/staging/targets", s.gatedShare(s.handleStagingTargets))
 	s.mux.HandleFunc("/api/staging/discard", s.gatedShare(s.handleStagingDiscard))
 	s.mux.HandleFunc("/api/staging/forget", s.gatedShare(s.handleStagingForget))
@@ -292,6 +293,38 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"shared": req.ID, "fact_ids": res.FactIDs, "snippet": res.Snippet,
 		"target": res.Target, "grant_warning": res.GrantWarning,
+	})
+}
+
+// handleStagingUnshare undoes a share made from the card: it unshares
+// what the nomination placed, from every space, and returns the
+// nomination to review (unshare_facts with restage), so the card can be
+// shared again, elsewhere, or discarded.
+func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") {
+		http.Error(w, "nomination id required", http.StatusBadRequest)
+		return
+	}
+	var res struct {
+		Unshared int      `json:"unshared"`
+		From     []string `json:"from"`
+		Failed   []string `json:"failed"`
+		Restaged bool     `json:"restaged"`
+	}
+	if err := shareCall(r, "unshare_facts", map[string]any{"fact_id": req.ID, "from": "all", "restage": true}, &res); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{
+		"unshared": req.ID, "count": res.Unshared, "from": res.From,
+		"failed": res.Failed, "restaged": res.Restaged,
 	})
 }
 

@@ -626,18 +626,24 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"A fact shared as part of a SPAN retracts the whole span by default — pass only_this to retract just the named fact. " +
 				"Use when the user wants to pull back something shared (including auto-shared facts, and — with a write grant — another author's fact in a co-writable space). " +
 				"Re-sharing with changes is unshare_facts followed by share_facts with edited_content.\n\n" +
-				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with",
+				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with\n    restage: with a nomination id, return the nomination to review once nothing it placed is shared anywhere, undoing the share decision so it can be shared again or discarded",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			FactID   string `json:"fact_id"`
 			From     string `json:"from,omitempty"`
 			OnlyThis bool   `json:"only_this,omitempty"`
+			Restage  bool   `json:"restage,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
+			nomID := ""
+			if input.Restage && !strings.HasPrefix(input.FactID, "n-") {
+				return nil, nil, fmt.Errorf("restage applies only to a nomination id (n-…)")
+			}
 			if strings.HasPrefix(input.FactID, "n-") {
+				nomID = input.FactID
 				fact, err := sharedFactOf(ws.Root(), input.FactID)
 				if err != nil {
 					return nil, nil, err
@@ -700,9 +706,22 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if len(failed) > 0 {
 				note += " FAILED to unshare from: " + strings.Join(failed, "; ") + "."
 			}
+			restaged := false
+			if input.Restage && nomID != "" {
+				// Back to review only when the share is wholly undone: a
+				// nomination still visible somewhere stays decided.
+				if left, err := p.SharesOf(input.FactID); err != nil || len(left) > 0 || len(failed) > 0 {
+					note += " The nomination stays shared: what it placed is still in a space."
+				} else if err := staging.Restage(p.Root, nomID); err != nil {
+					note += " Could not return the nomination to review: " + err.Error() + "."
+				} else {
+					restaged = true
+					note += " " + nomID + " is back in review."
+				}
+			}
 			return structured(fmt.Sprintf("Unshared %d fact(s) from %s. Replicas drop them on next sync; the retraction is on the record.%s",
 				total, strings.Join(done, ", "), note),
-				UnshareResult{Unshared: total, From: done, Failed: failed, RemainsIn: remains})
+				UnshareResult{Unshared: total, From: done, Failed: failed, RemainsIn: remains, Restaged: restaged})
 		},
 	)
 }
@@ -825,6 +844,8 @@ type UnshareResult struct {
 	From      []string `json:"from"`
 	Failed    []string `json:"failed,omitempty"`
 	RemainsIn []string `json:"remains_in,omitempty"`
+	// Restaged: the nomination unshared is back in review (restage).
+	Restaged bool `json:"restaged,omitempty"`
 }
 
 // draftNotice appends a notice to an account's memory tool results: with
