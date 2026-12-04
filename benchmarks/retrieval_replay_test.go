@@ -117,6 +117,12 @@ package benchmarks
 //	                         echo-demotion, expansion, floor-pad,
 //	                         type-budgets, recency, time-filter, full-scan).
 //
+//	REPLAY_RERANK_DUMP       a file path: under SHMEM_EXP_RERANK, append each
+//	                         question's rescored candidates (features, and
+//	                         each fact's turn key) as one JSON line.
+//	REPLAY_RERANK_EXTERNAL   a JSON file mapping question ids to fact scores
+//	                         (qa.Rerank.External), for an outside grader.
+//
 // Every record carries the settings in "arm", with SHMEM_QA_MAX_FACTS.
 //	SHMEM_QA_MAX_FACTS, SHMEM_QA_DOWNWEIGHT, SHMEM_BENCH_FUSION,
 //	SHMEM_BENCH_NO_TEMPORAL and SHMEM_EMBED_MODEL pass through as in the
@@ -156,6 +162,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -694,7 +701,7 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 	if err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	opts := replayAskOptions(now, run.traceMode, replayOracleExperiment(run, s, rec))
+	opts := replayAskOptions(now, run.traceMode, replayRerankHooks(t, replayOracleExperiment(run, s, rec), s, rec.QuestionID))
 	rec.Arm = run.arm
 	if run.arm.Recency != "" {
 		rw := qa.DetectRecentWork(rec.Question)
@@ -746,6 +753,65 @@ func replayAsk(t *testing.T, run *replayRun, s *replayStore, rec *replayRecord, 
 		rec.Flags.Excluded = "no_evidence"
 	}
 	rec.Scored = rec.Flags.Excluded == ""
+}
+
+// replayRerankHooks returns exp with a per-question copy of its rerank
+// carrying the REPLAY_RERANK_DUMP and REPLAY_RERANK_EXTERNAL hooks, or exp
+// unchanged when neither is set or there is no rerank.
+func replayRerankHooks(t *testing.T, exp *qa.Experiment, s *replayStore, qid string) *qa.Experiment {
+	dump, ext := os.Getenv("REPLAY_RERANK_DUMP"), os.Getenv("REPLAY_RERANK_EXTERNAL")
+	if exp == nil || exp.Rerank == nil || (dump == "" && ext == "") {
+		return exp
+	}
+	e := *exp
+	rr := *exp.Rerank
+	if dump != "" {
+		rr.Dump = func(rows []qa.RerankRow) {
+			turns := make([]string, len(rows))
+			for i, r := range rows {
+				turns[i] = s.turnOf[string(r.ID)]
+			}
+			replayDumpRerank(t, dump, qid, rows, turns)
+		}
+	}
+	if ext != "" {
+		rr.External = replayRerankExternal(t, ext)[qid]
+	}
+	e.Rerank = &rr
+	return &e
+}
+
+var replayRerankDumpMu sync.Mutex
+
+func replayDumpRerank(t *testing.T, path, qid string, rows []qa.RerankRow, turns []string) {
+	replayRerankDumpMu.Lock()
+	defer replayRerankDumpMu.Unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Errorf("rerank dump: %v", err)
+		return
+	}
+	defer f.Close()
+	line, _ := json.Marshal(map[string]any{"record": qid, "rows": rows, "turns": turns})
+	f.Write(append(line, '\n'))
+}
+
+var (
+	replayRerankExtOnce sync.Once
+	replayRerankExt     map[string]map[types.FactID]float64
+)
+
+func replayRerankExternal(t *testing.T, path string) map[string]map[types.FactID]float64 {
+	replayRerankExtOnce.Do(func() {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(data, &replayRerankExt)
+		}
+		if err != nil {
+			t.Fatalf("REPLAY_RERANK_EXTERNAL: %v", err)
+		}
+	})
+	return replayRerankExt
 }
 
 // replayRun carries one run's question selection, output, and store totals.
