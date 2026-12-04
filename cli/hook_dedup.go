@@ -167,12 +167,16 @@ func hookSettingsLevels(cwd string) []string {
 // shmemHookCommandsForEvent extracts the normalized shmem hook command
 // lines registered for event in the settings file at path. Returns nil on
 // any read/parse problem.
+// maxSettingsBytes bounds an agent settings file read on every hook.
+const maxSettingsBytes = 4 << 20
+
 func shmemHookCommandsForEvent(path, event string) [][]string {
 	sub, ok := hookEventSubcommand[event]
 	if !ok {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	// path may be a repo's own .claude/settings*.json.
+	data, err := readRegularFile(path, maxSettingsBytes)
 	if err != nil {
 		return nil
 	}

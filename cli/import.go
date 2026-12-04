@@ -931,16 +931,30 @@ func runImportFiles(args []string, includeSpec string, targetProject string, dry
 	}
 
 	// Expand inputs into a flat list of file paths.
-	var filePaths []string
+	var filePaths, skipped []string
 	for _, in := range inputs {
-		expanded, err := expandInputPath(in, includeExts)
+		expanded, skips, err := expandInputPath(in, includeExts)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: %s: %v\n", in, err)
 			continue
 		}
 		filePaths = append(filePaths, expanded...)
+		skipped = append(skipped, skips...)
+	}
+	if len(skipped) > 0 {
+		fmt.Fprintf(os.Stderr, "Skipped %d symlinked file(s) that point outside the folder being imported (name the target to import one):\n", len(skipped))
+		for i, s := range skipped {
+			if i == 10 {
+				fmt.Fprintf(os.Stderr, "  ... and %d more\n", len(skipped)-10)
+				break
+			}
+			fmt.Fprintf(os.Stderr, "  %s\n", s)
+		}
 	}
 	if len(filePaths) == 0 {
+		if len(skipped) > 0 {
+			return fmt.Errorf("no files to import: %d matched, but all are symlinks leading outside the folder (see above)", len(skipped))
+		}
 		return fmt.Errorf("no files matched (extensions filter: %s)", strings.Join(includeExts, ","))
 	}
 
@@ -1057,21 +1071,47 @@ func readPathsFromStdin() ([]string, error) {
 	return out, scanner.Err()
 }
 
-// expandInputPath turns a positional input into one or more concrete file
-// paths. If the input is a regular file, it is returned as-is regardless of
-// extension (the user named it explicitly). If it is a directory, walked
-// recursively and filtered by includeExts.
-func expandInputPath(input string, includeExts []string) ([]string, error) {
-	info, err := os.Stat(input)
+// expandInputPath turns an input path into one or more concrete file
+// paths. A regular file is returned as-is regardless of extension (it
+// was named explicitly). A directory is walked recursively and filtered
+// by includeExts. skipped lists symlinked files left out.
+//
+// A directory to import is often someone else's (a cloned repo), and
+// paths arrive from find via stdin or xargs as often as typed, so links
+// are untrusted wherever they come from: git stores them, and one can
+// point at ~/.aws/credentials or /dev/zero. A link inside a walked
+// directory is followed only to a target inside that directory (a stow-
+// or sync-linked notes folder); a symlinked file named directly is
+// skipped, with its target to name instead. A symlinked directory named
+// directly is walked at its target, which then bounds its links.
+func expandInputPath(input string, includeExts []string) (paths, skipped []string, err error) {
+	li, err := os.Lstat(input)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if !info.IsDir() {
-		return []string{input}, nil
+	root := input
+	if li.Mode()&os.ModeSymlink != 0 {
+		target, err := filepath.EvalSymlinks(input)
+		if err != nil {
+			return nil, nil, err
+		}
+		ti, err := os.Stat(target)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ti.IsDir() {
+			return nil, []string{input + " -> " + target}, nil
+		}
+		root = target
+	} else if !li.IsDir() {
+		return []string{input}, nil, nil
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	var out []string
-	err = filepath.Walk(input, func(path string, fi os.FileInfo, walkErr error) error {
+	err = filepath.Walk(root, func(path string, fi os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -1079,16 +1119,46 @@ func expandInputPath(input string, includeExts []string) ([]string, error) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
+		wanted := false
 		for _, want := range includeExts {
 			if ext == want {
-				out = append(out, path)
+				wanted = true
+				break
+			}
+		}
+		if !wanted {
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			target, err := filepath.EvalSymlinks(path)
+			if err != nil || !within(realRoot, target) {
+				skipped = append(skipped, path+" -> "+target)
 				return nil
 			}
+			ti, err := os.Stat(target)
+			if err != nil || !ti.Mode().IsRegular() {
+				skipped = append(skipped, path+" -> "+target)
+				return nil
+			}
+			paths = append(paths, path)
+			return nil
+		}
+		if fi.Mode().IsRegular() {
+			paths = append(paths, path)
 		}
 		return nil
 	})
-	return out, err
+	return paths, skipped, err
 }
+
+// within reports whether path is dir or inside it (both resolved).
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// maxImportFileBytes bounds one file imported as notes.
+const maxImportFileBytes = 64 << 20
 
 // factsFromFile reads a file and converts it into one fact per paragraph.
 // Each fact's content is prefixed with the file title (base name without
@@ -1099,7 +1169,7 @@ func expandInputPath(input string, includeExts []string) ([]string, error) {
 // come from the file's mtime so re-importing the same file dedups
 // correctly (the dedup key is content+timestamp).
 func factsFromFile(path string) ([]types.Fact, error) {
-	data, err := os.ReadFile(path)
+	data, err := readRegularFile(path, maxImportFileBytes)
 	if err != nil {
 		return nil, err
 	}
