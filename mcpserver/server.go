@@ -261,6 +261,13 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 	if !isCrossUser {
 		return permissions.PermRW, nil // own project
 	}
+	// The project half becomes a path under the owner's root and the
+	// filter on every read, so it must be one project's tag: an empty
+	// one would mean "no filter", and a path could leave the owner's
+	// projects dir.
+	if !isProjectTag(projectName) {
+		return "", fmt.Errorf("%w: %q is not an owner/project reference", permissions.ErrPermissionDenied, project)
+	}
 
 	// Resolve cross-user project path. Snapshot once; a reload mid-call
 	// shouldn't tear the read.
@@ -2145,6 +2152,18 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 			DisableLocalhostProtection: authed,
 		}))
 	case "sse":
+		if AccountAuth(keysFile) {
+			// The SSE transport does not hand the verified token to the
+			// tools, so every account would run unscoped against the
+			// server's own store, with no permission checks. Accounts
+			// need streamable-http. (A shared SHMEM_API_KEY has no
+			// accounts to keep apart, so sse stays available to it.)
+			log.Printf("ERROR: %s", ErrSSEWithAuth)
+			handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, ErrSSEWithAuth.Error(), http.StatusNotImplemented)
+			})
+			break
+		}
 		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: authed})
 	default:
 		// Should not happen — caller validates.
@@ -2164,6 +2183,19 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 	}
 
 	return withAuthRoutes(handler, version, routes)
+}
+
+// ErrSSEWithAuth is why a server with accounts refuses the sse
+// transport.
+var ErrSSEWithAuth = errors.New("the sse transport cannot carry account identity; a server with accounts (keys.json or an identity provider) must use --transport streamable-http")
+
+// AccountAuth reports whether the server's auth maps callers to
+// accounts (keys.json, an identity provider, or a wrapper's bearer
+// provider), as opposed to none or the single shared SHMEM_API_KEY,
+// where every caller is the same identity.
+func AccountAuth(keysFile string) bool {
+	_, oidcOn := oidcauth.ConfigFromEnv()
+	return keysFile != "" || oidcOn || bearerProvider != nil
 }
 
 // rejectAll is the verifier of a server whose configured auth failed

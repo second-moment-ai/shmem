@@ -58,6 +58,10 @@ The server stamps facts with the authenticated caller — callers cannot imperso
 
 The keys file is always `keys.json` in the root; `SHMEM_KEYS_FILE` is no longer read. A leftover `SHMEM_KEYS_FILE` naming any other file stops the server at startup, rather than leaving it to run without the keys it was pointed at.
 
+Once a root has been served with authentication (`keys.json`, an identity provider, or `SHMEM_API_KEY`), the server leaves a `.auth-required` file in it, and a later start of that root with no authentication configured stops instead of running open. If `keys.json` goes missing, restore it. To serve the root without authentication on purpose, delete `.auth-required`.
+
+Accounts need `streamable-http`. The `sse` transport can't pass the signed-in account to the server's tools, so a server with accounts (`keys.json` or an identity provider) refuses to start on `sse`. A single-user server, open or behind one shared `SHMEM_API_KEY`, can still use `sse`.
+
 **Migrating off `SHMEM_API_KEY`.** The single shared `SHMEM_API_KEY` is deprecated and will be removed; the end state is `keys.json` alone. The server reads the variable only when no `keys.json` loads, so the two never need to coexist: once `keys.json` loads, the variable is ignored, and the server logs a warning at startup if it is still set. To move over, add the old token to `keys.json` as an entry with the identity it should map to, restart, then unset the variable.
 
 - Uptime and health probes need no token: `GET /health` is served without auth and returns `{"status":"ok","version":...}`.

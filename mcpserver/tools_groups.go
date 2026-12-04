@@ -184,7 +184,10 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if projectName == "" {
 				projectName = projects.DefaultProject
 			}
-			projectPath := filepath.Join(scope.Root, "projects", projectName)
+			projectPath, err := projectDir(scope.Root, projectName)
+			if err != nil {
+				return nil, nil, err
+			}
 			if _, err := os.Stat(projectPath); os.IsNotExist(err) {
 				return nil, nil, fmt.Errorf("project %q not found", projectName)
 			}
@@ -216,7 +219,10 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if projectName == "" {
 				projectName = projects.DefaultProject
 			}
-			projectPath := filepath.Join(scope.Root, "projects", projectName)
+			projectPath, err := existingProjectDir(scope.Root, projectName)
+			if err != nil {
+				return nil, nil, err
+			}
 			if err := permissions.UnshareProject(projectPath, scope.User, scope.User, input.Group); err != nil {
 				return nil, nil, err
 			}
