@@ -191,7 +191,8 @@ jobs:
           name: split-${{ matrix.goos }}
           path: dist/${{ matrix.goos }}
           if-no-files-found: error
-          retention-days: 7
+          # As long as publish can wait for its approval (30 days).
+          retention-days: 30
 
   # The dry run's merge: the same `continue --merge` as publish, on snapshot
   # builds. It is its own job so that a rehearsal from any branch never enters
@@ -252,6 +253,12 @@ jobs:
     # main, and a maintainer approves each run before this job starts. So a
     # workflow edited on a branch cannot reach the token, and pushing a tag
     # is not enough on its own to ship to every user.
+    #
+    # That holds only with the environment set up in the repository's
+    # settings: required reviewers, a deployment policy of `v*` tags and
+    # `main`, HOMEBREW_TAP_TOKEN as an environment secret, and no
+    # repository-level secret of that name left behind, since any job on any
+    # branch can read one of those.
     environment: release
     # contents: write is for the mirrored release on THIS repo (last step).
     # Scoped to this job rather than the workflow, since nothing else here
