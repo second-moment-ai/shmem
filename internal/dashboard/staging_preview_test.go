@@ -38,7 +38,7 @@ func previewServer(t *testing.T, root, dbPath string) {
 		}
 		facts := []map[string]string{}
 		for _, f := range p.Facts {
-			facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content})
+			facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content, "source": string(f.Source)})
 		}
 		out := map[string]any{
 			"kind": "nomination", "id": p.ID, "title": p.Title, "status": p.Status,
@@ -137,6 +137,9 @@ func TestStagingPreviewShowsWhatShips(t *testing.T) {
 	}
 	if len(p.Facts) != 2 || p.Facts[0].ID != ask || p.Facts[1].ID != call {
 		t.Fatalf("n-span facts = %+v, want the ask and the call", p.Facts)
+	}
+	if p.Facts[0].Source != "user" || p.Facts[1].Source != "tool" {
+		t.Errorf("n-span sources = %q, %q; want user, tool", p.Facts[0].Source, p.Facts[1].Source)
 	}
 	if want := "[mcp__docs__update] {\"doc\":\"plan\",\"content\":\"## Goals\"}\n" + sharing.ToolOutputOmitted; p.Facts[1].Content != want {
 		t.Errorf("n-span tool fact = %q, want %q", p.Facts[1].Content, want)

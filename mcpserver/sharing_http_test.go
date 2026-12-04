@@ -209,12 +209,13 @@ func TestShareShowListsANominationsFacts(t *testing.T) {
 		FactIDs []string `json:"fact_ids"`
 		Facts   []struct {
 			Content string `json:"content"`
+			Source  string `json:"source"`
 		} `json:"facts"`
 	}
 	if err := json.Unmarshal([]byte(call(t, alice, "share_show", map[string]any{"fact_id": "n-00000001"})), &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.FactIDs) != 2 || len(v.Facts) != 2 || v.Facts[0].Content != "first part" {
+	if len(v.FactIDs) != 2 || len(v.Facts) != 2 || v.Facts[0].Content != "first part" || v.Facts[0].Source == "" {
 		t.Fatalf("share_show = %+v; want both facts, one by one", v)
 	}
 }

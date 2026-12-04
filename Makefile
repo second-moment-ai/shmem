@@ -1,4 +1,4 @@
-.PHONY: build test test-v clean install snapshot docs tidy dashboard fmt vet
+.PHONY: build test test-js test-v clean install snapshot docs tidy dashboard fmt vet
 
 # Without the tag's leading v, as goreleaser sets it: output adds its own.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' | grep . || echo dev)
@@ -24,6 +24,10 @@ build: docs
 # which is generated and gitignored, so a fresh clone has nothing to embed)
 test: docs
 	go test -tags $(TAGS) ./...
+
+# The dashboard's Markdown renderer (needs Node)
+test-js:
+	node --test internal/dashboard/jstest/
 
 # Run tests with verbose output
 test-v: docs

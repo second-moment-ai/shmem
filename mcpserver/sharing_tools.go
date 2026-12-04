@@ -538,7 +538,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				var facts []map[string]string
 				for _, f := range p.Facts {
 					ids = append(ids, string(f.ID))
-					facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content})
+					facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content, "source": string(f.Source)})
 				}
 				out["fact_ids"] = append(ids, p.Dropped...)
 				out["facts"] = facts

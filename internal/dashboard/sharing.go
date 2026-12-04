@@ -109,17 +109,23 @@ func (s *Server) handleStaging(w http.ResponseWriter, r *http.Request) {
 // redaction, the minted facts rather than their sources), so the card
 // shows a reviewer the share itself, not what it was made from.
 type nominationPreview struct {
-	ID          string `json:"id"`
-	Status      string `json:"status"`
-	Distilled   bool   `json:"distilled"`
-	NarratedWhy string `json:"narrated_why,omitempty"`
-	SourceCount int    `json:"source_count"`
-	Facts       []struct {
-		ID      string `json:"id"`
-		Content string `json:"content"`
-	} `json:"facts"`
+	ID          string        `json:"id"`
+	Status      string        `json:"status"`
+	Distilled   bool          `json:"distilled"`
+	NarratedWhy string        `json:"narrated_why,omitempty"`
+	SourceCount int           `json:"source_count"`
+	Facts       []previewFact `json:"facts"`
 	// Dropped are the facts a drop rule would block from shipping.
 	Dropped []string `json:"dropped"`
+}
+
+// previewFact is one fact a nomination would ship, as it ships.
+type previewFact struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	// Source is user, llm or tool, so the card can show a tool call as
+	// one. An older server sends none.
+	Source string `json:"source,omitempty"`
 }
 
 // handleStagingPreview serves GET /api/staging/preview?id=<n-id>.
@@ -146,10 +152,7 @@ func (s *Server) handleStagingPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	p := shown.nominationPreview
 	if p.Facts == nil {
-		p.Facts = []struct {
-			ID      string `json:"id"`
-			Content string `json:"content"`
-		}{}
+		p.Facts = []previewFact{}
 	}
 	if p.Dropped == nil {
 		p.Dropped = []string{}
