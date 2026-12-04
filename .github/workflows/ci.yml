@@ -383,6 +383,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Materialize the public tree
         run: scripts/public-snapshot.sh "$RUNNER_TEMP/public"
