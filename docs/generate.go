@@ -81,24 +81,21 @@ type SidebarGroup struct {
 	Links []NavItem
 }
 
-// buildNav is the site-wide top navigation.
-//
-// Interim: the website (a separate repo) is not served in production yet, so
-// its paths hit the hosted API (401). Until it is, Home and Blog are left out
-// and Quick Start points at this site's Get Started page. This list also
-// drives the footer. When the website is live, restore the four items it
-// shares:
-//
-//	{Title: "Home", Href: defaultSite + "/", Slug: "home"},
-//	{Title: "Quick Start", Href: defaultSite + "/quick-start/", Slug: "quick-start"},
-//	{Title: "Docs", Href: base, Slug: "docs"},
-//	{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
+// buildNav is the site-wide top navigation, shared with the website: the
+// same five items in the same order as the website's header (nav in its
+// generate.go). Keep the two in step. It also drives the footer.
 func buildNav(base string) []NavItem {
 	return []NavItem{
-		{Title: "Quick Start", Href: base + "get-started/", Slug: "quick-start"},
+		{Title: "Home", Href: defaultSite + "/", Slug: "home"},
+		{Title: "Quick Start", Href: defaultSite + "/quick-start/", Slug: "quick-start"},
 		{Title: "Docs", Href: base, Slug: "docs"},
+		{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
+		{Title: "GitHub", Href: githubURL, Slug: "github"},
 	}
 }
+
+// githubURL is the public repository.
+const githubURL = "https://github.com/second-moment-ai/shmem"
 
 var sidebarLink = regexp.MustCompile(`^\s*-\s*\[(.+?)\]\((.*?)\)\s*$`)
 
