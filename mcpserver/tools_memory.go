@@ -44,6 +44,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			scope.Meta = meta
+			scope.Reader = callerFromRequest(request)
 			if err := checkPermission(&scope, permissions.PermRead); err != nil {
 				return nil, nil, err
 			}
@@ -156,6 +157,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			scope.Meta = meta
+			scope.Reader = callerFromRequest(request)
 			if err := checkPermission(&scope, permissions.PermRead); err != nil {
 				return nil, nil, err
 			}

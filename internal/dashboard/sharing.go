@@ -132,17 +132,25 @@ func (s *Server) handleStaging(w http.ResponseWriter, r *http.Request) {
 // redaction, the minted facts rather than their sources), so the card
 // shows a reviewer the share itself, not what it was made from.
 type nominationPreview struct {
-	ID          string `json:"id"`
-	Status      string `json:"status"`
-	Distilled   bool   `json:"distilled"`
-	NarratedWhy string `json:"narrated_why,omitempty"`
-	SourceCount int    `json:"source_count"`
-	Facts       []struct {
-		ID      string `json:"id"`
-		Content string `json:"content"`
-	} `json:"facts"`
+	ID          string        `json:"id"`
+	Status      string        `json:"status"`
+	Distilled   bool          `json:"distilled"`
+	NarratedWhy string        `json:"narrated_why,omitempty"`
+	SourceCount int           `json:"source_count"`
+	Facts       []previewFact `json:"facts"`
 	// Dropped are the facts a drop rule would block from shipping.
 	Dropped []string `json:"dropped"`
+}
+
+// previewFact is one fact a nomination would ship, as it ships.
+type previewFact struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	// Source is user, llm or tool, and Call whether the fact is a tool
+	// call as sharing decides it, so the card can show a call as one. An
+	// older server sends neither.
+	Source string `json:"source,omitempty"`
+	Call   *bool  `json:"call,omitempty"`
 }
 
 // handleStagingPreview serves GET /api/staging/preview?id=<n-id>.
@@ -179,10 +187,7 @@ func (s *Server) handleStagingPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	p := shown.nominationPreview
 	if p.Facts == nil {
-		p.Facts = []struct {
-			ID      string `json:"id"`
-			Content string `json:"content"`
-		}{}
+		p.Facts = []previewFact{}
 	}
 	if p.Dropped == nil {
 		p.Dropped = []string{}
@@ -237,13 +242,13 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 		Event  string `json:"event"`
 		FactID string `json:"fact_id"`
 		Count  string `json:"count,omitempty"`
-		Title  string `json:"title"` // joined from the live fact; "(retracted)" when gone
+		Title  string `json:"title"` // your nomination's title, else joined from the live fact; "(retracted)" when gone
 	}
 	events := []spaceEvent{}
 	for _, e := range log {
 		events = append(events, spaceEvent{
 			When: e.When.Local().Format("2006-01-02 15:04"), Actor: e.Actor,
-			Event: e.Event, FactID: e.FactID, Count: e.Count, Title: e.Snippet,
+			Event: e.Event, FactID: e.FactID, Count: e.Count, Title: e.Heading(),
 		})
 	}
 	// memories counts standing shares (a span once), facts what they
@@ -541,7 +546,7 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	for _, e := range standing(log) {
 		v := sharedView{
 			ID: e.FactID, Created: e.When.Local().Format("2006-01-02 15:04"),
-			Status: "shared", Targets: e.Target, Title: e.Snippet,
+			Status: "shared", Targets: e.Target, Title: e.Heading(),
 			Body:    body(e.FactID),
 			FactIDs: e.FactIDs, Person: e.Person,
 		}
@@ -586,7 +591,7 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 		entries = append(entries, entry{
 			Timestamp: e.When, ActorUser: e.Actor, Action: action, Unit: "fact",
 			Selector: e.FactID, Target: e.Target, PlacedIDs: e.FactIDs,
-			Refs: map[string]string{"title": e.Snippet},
+			Refs: map[string]string{"title": e.Heading()},
 		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Timestamp.After(entries[j].Timestamp) })

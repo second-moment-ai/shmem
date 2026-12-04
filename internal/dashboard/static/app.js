@@ -2,6 +2,8 @@
   'use strict';
 
   const $ = (sel, ctx) => (ctx || document).querySelector(sel);
+  // esc, renderMarkdown and renderShipFact live in markdown.js.
+  const { esc, renderMarkdown, renderShipFact } = window.shmemMarkdown;
 
   // "5 memories shared here", or "12 memories shared here, in 4 shares"
   // when some shares carry several memories. An older server sends no
@@ -1142,68 +1144,6 @@
     return f;
   }
 
-  // --- Markdown-lite renderer ---
-
-  function renderMarkdown(raw) {
-    // Escape HTML first
-    const lines = esc(raw).split('\n');
-    const out = [];
-    let inList = false;
-
-    for (let i = 0; i < lines.length; i++) {
-      let line = lines[i];
-
-      // Bold: **text** or __text__
-      line = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-      line = line.replace(/__(.+?)__/g, '<strong>$1</strong>');
-
-      // Italic: *text* or _text_ (but not inside words for _)
-      line = line.replace(/(?<!\w)\*(.+?)\*(?!\w)/g, '<em>$1</em>');
-      line = line.replace(/(?<!\w)_(.+?)_(?!\w)/g, '<em>$1</em>');
-
-      // Inline code: `text`
-      line = line.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
-
-      // Headers: ## text
-      const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
-      if (hMatch) {
-        const level = hMatch[1].length;
-        if (inList) { out.push(`</${inList}>`); inList = false; }
-        out.push(`<div class="md-h${level}">${hMatch[2]}</div>`);
-        continue;
-      }
-
-      // Bullet list: - item or * item
-      const bulletMatch = line.match(/^[\s]*[-*]\s+(.+)$/);
-      if (bulletMatch) {
-        if (!inList) { out.push('<ul class="md-list">'); inList = 'ul'; }
-        out.push(`<li>${bulletMatch[1]}</li>`);
-        continue;
-      }
-
-      // Numbered list: 1. item
-      const numMatch = line.match(/^[\s]*\d+[.)]\s+(.+)$/);
-      if (numMatch) {
-        if (!inList) { out.push('<ol class="md-list">'); inList = 'ol'; }
-        out.push(`<li>${numMatch[1]}</li>`);
-        continue;
-      }
-
-      // Empty lines inside a list are just spacing — don't close
-      if (line.trim() === '') {
-        if (!inList) out.push('<div class="md-break"></div>');
-        continue;
-      }
-
-      // Close list on non-empty, non-list line
-      if (inList) { out.push(`</${inList}>`); inList = false; }
-
-      out.push(`<div>${line}</div>`);
-    }
-    if (inList) out.push(`</${inList}>`);
-    return out.join('\n');
-  }
-
   // --- Utilities ---
 
 
@@ -1367,12 +1307,27 @@
     const blocked = dropped.length ? `
       <div class="warning ship-dropped">Blocked by a drop rule, not shared:
         ${dropped.map(d => factLink(d, d.slice(0, 8) + '…')).join(' ')}</div>` : '';
+    // Each fact is rendered (Markdown; a tool call as its command), with
+    // a Raw toggle for the exact text that ships. An older server sends
+    // no source, and then a tool call is told by its call line.
     const body = facts.length ? facts.map((f, i) => `
       <div class="ship-fact">
-        <div class="ship-fact-head">${facts.length > 1 ? `${i + 1}/${facts.length} · ` : ''}${factLink(f.id, (f.id || '').slice(0, 8) + '…')}</div>
-        <div class="fact-content">${esc(f.content)}</div>
+        <div class="ship-fact-head">
+          <span>${facts.length > 1 ? `${i + 1}/${facts.length} · ` : ''}${factLink(f.id, (f.id || '').slice(0, 8) + '…')}</span>
+          ${f.source ? `<span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>` : ''}
+          <button type="button" class="ship-raw-toggle" aria-pressed="false" title="Show the exact text that would be shared">Raw</button>
+        </div>
+        <div class="ship-rendered">${renderShipFact(f.content, f.source, f.call)}</div>
+        <div class="fact-content ship-raw" hidden>${esc(f.content)}</div>
       </div>`).join('') : '<p class="muted">Nothing would be shared.</p>';
     box.innerHTML = `<p class="ship-how muted">${how}</p>${blocked}<div class="ship-facts">${body}</div>`;
+    $$('.ship-raw-toggle', box).forEach(btn => btn.addEventListener('click', () => {
+      const fact = btn.closest('.ship-fact');
+      const raw = btn.getAttribute('aria-pressed') !== 'true';
+      btn.setAttribute('aria-pressed', String(raw));
+      $('.ship-raw', fact).hidden = !raw;
+      $('.ship-rendered', fact).hidden = raw;
+    }));
   }
 
   // The preview is open on every card, so each loads when its card nears
@@ -2114,13 +2069,6 @@
       msg += ` ${data.not_found} already deleted elsewhere.`;
     }
     return msg;
-  }
-
-  // esc makes s safe as HTML text AND inside a quoted attribute value,
-  // so it escapes quotes too (textContent/innerHTML would leave them).
-  function esc(s) {
-    if (s === null || s === undefined || s === '') return '';
-    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   }
 
   function escRegex(s) {

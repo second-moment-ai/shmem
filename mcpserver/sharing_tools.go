@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -317,9 +318,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// path resolves by its id; the explicit fact_ids path resolves
 			// by the ORIGINAL source ids — not the minted id, which no
 			// nomination references — mirroring the CLI.
-			placed := ""
-			if len(res.FactIDs) > 0 {
-				placed = res.FactIDs[0]
+			placed := staging.Placement{
+				FactIDs: res.FactIDs, Target: res.Target,
+				ActorUser: p.ActorUser, ActorAgent: p.ActorAgent,
 			}
 			if input.NominationID != "" {
 				staging.ResolveNomination(p.Root, input.NominationID, placed)
@@ -475,6 +476,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				since = t
 			}
+			backfillShareTitles(ws.Pub.Root)
 			rows, err := ws.Pub.ShareLog(input.Project, since, input.IncludePrivate)
 			if err != nil {
 				return nil, nil, err
@@ -552,10 +554,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				// The facts one by one, for a client building its own
 				// edit buffer, and every id sharing it would place.
 				var ids []string
-				var facts []map[string]string
+				// call says whether the fact is a tool call (a subagent's
+				// report included), as sharing decides it: an imported
+				// file's paragraphs are tool facts too, but not calls.
+				var facts []map[string]any
 				for _, f := range p.Facts {
 					ids = append(ids, string(f.ID))
-					facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content})
+					facts = append(facts, map[string]any{"id": string(f.ID), "content": f.Content, "source": string(f.Source),
+						"call": sharing.IsToolCall(f) || types.IsSubagentReport(f)})
 				}
 				out["fact_ids"] = append(ids, p.Dropped...)
 				out["facts"] = facts
@@ -1214,4 +1220,21 @@ func forgetMessage(res staging.ForgetResult) string {
 		msg += " Warning: " + res.Warning
 	}
 	return msg
+}
+
+// shareTitlesBackfilled holds the roots whose older nomination shares
+// this process has already titled (staging.BackfillShareTitles).
+var shareTitlesBackfilled sync.Map
+
+// backfillShareTitles titles a root's older nomination shares in its
+// private ledger, once per root per process, before its share log is
+// read. Best effort: a failure costs only titles, so it is retried on
+// the next read rather than failing this one.
+func backfillShareTitles(root string) {
+	if _, done := shareTitlesBackfilled.Load(root); done {
+		return
+	}
+	if _, err := staging.BackfillShareTitles(root); err == nil {
+		shareTitlesBackfilled.Store(root, true)
+	}
 }
