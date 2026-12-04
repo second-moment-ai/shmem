@@ -364,54 +364,6 @@ jobs:
           npm ci --no-audit --no-fund
           npm run typecheck
 
-  public-snapshot:
-    # Only meaningful in the service repo, which still CONTAINS the closed
-    # set. In the public repo that set is already absent, so every exclude
-    # entry matches nothing and the script's staleness guard correctly fails
-    # the job — a guard doing its job on a question that no longer applies.
-    if: github.repository == 'second-moment-ai/shmem-service'
-    # Builds the tree with the closed set removed (scripts/public-exclude.txt)
-    # and runs the full suite against it. R2's measurable outcome is that the
-    # public repo builds and tests on its own; this checks that on every push
-    # rather than discovering it at the split. The same script produces the
-    # real snapshot, so what we publish is what this tested.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Materialize the public tree
-        run: scripts/public-snapshot.sh "$RUNNER_TEMP/public"
-
-      - name: Build, vet and test it
-        working-directory: ${{ runner.temp }}/public
-        run: |
-          go run docs/generate.go
-          go build ./...
-          go vet ./...
-          go test ./...
-
-      - name: Assert the closed set is absent
-        working-directory: ${{ runner.temp }}/public
-        run: |
-          status=0
-          while IFS= read -r entry; do
-            entry=${entry%%#*}
-            entry=$(printf '%s' "$entry" | tr -d '[:space:]')
-            [ -z "$entry" ] && continue
-            if [ -e "$entry" ]; then
-              echo "::error::$entry is excluded but present in the public tree"
-              status=1
-            fi
-          done < "$GITHUB_WORKSPACE/scripts/public-exclude.txt"
-          exit $status
-
   release-config:
     runs-on: ubuntu-latest
     steps:
@@ -492,11 +444,11 @@ jobs:
 
   # A red main is an expected occasional event once merges no longer
   # require being up to date with main, so make it loud: post to
-  # #eng-notifs (via the SLACK_WEBHOOK_URL incoming-webhook secret,
+  # the team's CI channel (via the SLACK_WEBHOOK_URL incoming-webhook secret,
   # which determines the channel) whenever CI fails on a push to main.
   notify-failure:
     runs-on: ubuntu-latest
-    needs: [test, test-macos, cross-build, windows-smoke, e2e, plugin-manifest, opencode-plugin, public-snapshot, release-config, licenses, workflows]
+    needs: [test, test-macos, cross-build, windows-smoke, e2e, plugin-manifest, opencode-plugin, release-config, licenses, workflows]
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - name: Post failure to Slack

@@ -294,7 +294,7 @@ warns after an `--edit` (and after a plain show), and `shmem share`
 marks a pending nomination whose aim no longer resolves. Wherever the
 listing offers an unambiguous near-match — the common case being a bare
 username where the server knows the full account identity — the message
-suggests it: `did you mean "dan@secondmoment.ai/shmem-team"?`. The
+suggests it: `did you mean "dan@example.com/shmem-team"?`. The
 client never rewrites a target on its own; the server stays the
 authority, so when no remote is reachable the target is treated as
 unverifiable, not invalid.

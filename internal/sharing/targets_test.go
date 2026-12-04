@@ -24,18 +24,18 @@ func TestTargetResolverOwnNamesNeverTouchTheRemote(t *testing.T) {
 }
 
 func TestTargetResolverKnownAndUnknown(t *testing.T) {
-	r := NewTargetResolverFunc(fixedRefs("dan@secondmoment.ai/shmem-team", "eve/notes"))
-	if chk := r.Check("dan@secondmoment.ai/shmem-team"); chk.Status != TargetKnown {
+	r := NewTargetResolverFunc(fixedRefs("dan@example.com/shmem-team", "eve/notes"))
+	if chk := r.Check("dan@example.com/shmem-team"); chk.Status != TargetKnown {
 		t.Errorf("listed ref: %+v", chk)
 	}
 	chk := r.Check("dan/shmem-team")
 	if chk.Status != TargetUnknown {
 		t.Fatalf("unlisted ref: %+v", chk)
 	}
-	if chk.Suggestion != "dan@secondmoment.ai/shmem-team" {
+	if chk.Suggestion != "dan@example.com/shmem-team" {
 		t.Errorf("bare owner must suggest the qualified spelling, got %q", chk.Suggestion)
 	}
-	if !strings.Contains(chk.Hint(), `did you mean "dan@secondmoment.ai/shmem-team"?`) {
+	if !strings.Contains(chk.Hint(), `did you mean "dan@example.com/shmem-team"?`) {
 		t.Errorf("hint: %q", chk.Hint())
 	}
 }
@@ -63,15 +63,15 @@ func TestTargetResolverFetchesOnce(t *testing.T) {
 
 func TestSuggestRef(t *testing.T) {
 	refs := []string{
-		"dan@secondmoment.ai/shmem-team",
-		"eve@secondmoment.ai/shmem-team",
-		"dan@secondmoment.ai/perf-notes",
+		"dan@example.com/shmem-team",
+		"eve@example.com/shmem-team",
+		"dan@example.com/perf-notes",
 	}
 	cases := []struct {
 		owner, name, want string
 	}{
-		{"dan", "shmem-team", "dan@secondmoment.ai/shmem-team"}, // identity prefix
-		{"dan", "perf-notes", "dan@secondmoment.ai/perf-notes"},
+		{"dan", "shmem-team", "dan@example.com/shmem-team"}, // identity prefix
+		{"dan", "perf-notes", "dan@example.com/perf-notes"},
 		{"bob", "shmem-team", ""},   // wrong owner: never guess an account
 		{"dan", "nonexistent", ""},  // no such project
 		{"danny", "shmem-team", ""}, // "danny" is not a prefix-at-@ of "dan@..."
@@ -90,8 +90,8 @@ func TestSuggestRef(t *testing.T) {
 }
 
 func TestSuggestRefExactOwnerMatch(t *testing.T) {
-	refs := []string{"dan@secondmoment.ai/perf-notes"}
-	if got := suggestRef(refs, "dan@secondmoment.ai", "perf-notes"); got != "dan@secondmoment.ai/perf-notes" {
+	refs := []string{"dan@example.com/perf-notes"}
+	if got := suggestRef(refs, "dan@example.com", "perf-notes"); got != "dan@example.com/perf-notes" {
 		t.Errorf("exact owner: %q", got)
 	}
 }

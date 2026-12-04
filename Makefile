@@ -1,4 +1,4 @@
-.PHONY: build test test-js test-v clean install snapshot docs tidy dashboard fmt vet
+.PHONY: build test test-js test-v clean install snapshot docs tidy fmt vet
 
 # Without the tag's leading v, as goreleaser sets it: output adds its own.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' | grep . || echo dev)
@@ -60,9 +60,3 @@ vet: docs
 tidy:
 	go mod tidy
 
-# Regenerate the usage dashboard from BigQuery and serve it locally.
-# Requires `gcloud auth application-default login` (one-time, see dashboard/README.md).
-# --force is required because Evidence 40.x has a peer-dep gap; see dashboard/README.md.
-dashboard:
-	cd dashboard && [ -d node_modules ] || npm install --force
-	cd dashboard && npm run sources && npm run dev

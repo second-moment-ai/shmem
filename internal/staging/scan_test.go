@@ -326,7 +326,7 @@ func TestScanUnknownTargetNominatesUnaimed(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedScanFacts(t, dbPath, "proj", 3)
 	writeRules(t, root, "rules:\n  - title: perf\n    criteria: c\n    mode: draft\n    target: dan/shmem-team\n")
-	stubResolver(t, []string{"dan@secondmoment.ai/shmem-team"}, true)
+	stubResolver(t, []string{"dan@example.com/shmem-team"}, true)
 
 	l := scanLLM{nomination: `[{"title":"Perf win","summary":"s","rule":"perf","fact_indices":[0],"distill":false}]`}
 	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
@@ -338,7 +338,7 @@ func TestScanUnknownTargetNominatesUnaimed(t *testing.T) {
 	}
 	if len(res.Warnings) != 1 ||
 		!strings.Contains(res.Warnings[0], `"dan/shmem-team"`) ||
-		!strings.Contains(res.Warnings[0], `did you mean "dan@secondmoment.ai/shmem-team"?`) {
+		!strings.Contains(res.Warnings[0], `did you mean "dan@example.com/shmem-team"?`) {
 		t.Errorf("warning must name the bad target and suggest the spelling: %v", res.Warnings)
 	}
 	// The staged item is unaimed too — sharing it won't hit the wall —
@@ -363,7 +363,7 @@ func TestScanUnknownTargetShareRuleFallsBackToDraft(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	seedScanFacts(t, dbPath, "proj", 3)
 	writeRules(t, root, "rules:\n  - title: perf\n    criteria: c\n    mode: share\n    target: dan/shmem-team\n")
-	stubResolver(t, []string{"dan@secondmoment.ai/shmem-team"}, true)
+	stubResolver(t, []string{"dan@example.com/shmem-team"}, true)
 
 	l := scanLLM{nomination: `[{"title":"Perf win","summary":"s","rule":"perf","fact_indices":[0],"distill":false}]`}
 	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
