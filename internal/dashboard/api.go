@@ -26,6 +26,9 @@ import (
 // Server holds the dashboard HTTP server state.
 type Server struct {
 	mux            *http.ServeMux
+	handler        http.Handler // mux behind guard (guard.go)
+	token          string       // required to read or change memory (guard.go)
+	session        string       // this run's sign-in cookie value (guard.go)
 	routingLLM     llm.LLM
 	qaLLM          llm.LLM
 	defaultProject string
@@ -50,7 +53,10 @@ func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
 		qaLLM:          qaLLM,
 		defaultProject: defaultProject,
 		cache:          newInsightCache(),
+		token:          newToken(),
+		session:        newToken(),
 	}
+	s.handler = s.guard(s.mux)
 
 	// Best-effort: build the DB cache up front. A failure here
 	// (missing data root, permissions, etc.) is non-fatal — the
@@ -89,7 +95,7 @@ func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.handler.ServeHTTP(w, r)
 }
 
 // resolveProject returns the project tag to filter by. Empty string means
