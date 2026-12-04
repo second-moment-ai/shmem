@@ -850,6 +850,9 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 
 /* Share provenance: a share's sources, shaped like an answer's */
 .share-item, .staging-item { grid-template-columns: minmax(0, 1fr); }
+/* Auto-shared cards are plain .fact-items with three children; one
+   column keeps meta and sources from collapsing beside the title. */
+#auto-shared .fact-item { grid-template-columns: minmax(0, 1fr); }
 .share-sources-toggle { margin-top: 6px; }
 .share-sources { margin-top: 8px; }
 .sources-how { text-transform: none; letter-spacing: 0; margin-left: 6px; }
