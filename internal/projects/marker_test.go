@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,8 +36,8 @@ func TestReadMarker(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		writeMarker(t, dir, tc.content)
-		got, ok := ReadMarker(dir)
-		if got != tc.want || ok != tc.ok {
+		got, err := ReadMarker(dir)
+		if ok := err == nil; got != tc.want || ok != tc.ok {
 			t.Errorf("ReadMarker(%q) = %q, %v; want %q, %v", tc.content, got, ok, tc.want, tc.ok)
 		}
 	}
@@ -52,8 +53,8 @@ func TestReadMarkerFollowsLinkToRegularFile(t *testing.T) {
 	os.WriteFile(target, []byte("shared-name\n"), 0o644)
 	os.MkdirAll(filepath.Join(dir, ".shmem"), 0o755)
 	os.Symlink(target, filepath.Join(dir, ".shmem", "project"))
-	if got, ok := ReadMarker(dir); !ok || got != "shared-name" {
-		t.Errorf("got %q, %v", got, ok)
+	if got, err := ReadMarker(dir); err != nil || got != "shared-name" {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
 
@@ -68,5 +69,23 @@ func TestFindProjectFromDirSkipsRefusedMarker(t *testing.T) {
 	os.MkdirAll(cwd, 0o755)
 	if got, ok := findProjectFromDir(cwd); !ok || got != "outer" {
 		t.Errorf("findProjectFromDir = %q, %v; want outer", got, ok)
+	}
+}
+
+// No marker and an empty marker both read as ErrNoMarker; a refused
+// one reads as some other error, so callers can tell them apart.
+func TestReadMarkerErrors(t *testing.T) {
+	if _, err := ReadMarker(t.TempDir()); !errors.Is(err, ErrNoMarker) {
+		t.Errorf("no marker: err = %v, want ErrNoMarker", err)
+	}
+	empty := t.TempDir()
+	writeMarker(t, empty, "  \n")
+	if _, err := ReadMarker(empty); !errors.Is(err, ErrNoMarker) {
+		t.Errorf("empty marker: err = %v, want ErrNoMarker", err)
+	}
+	bad := t.TempDir()
+	writeMarker(t, bad, "../x")
+	if _, err := ReadMarker(bad); err == nil || errors.Is(err, ErrNoMarker) {
+		t.Errorf("refused marker: err = %v, want a refusal", err)
 	}
 }

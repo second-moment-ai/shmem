@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,7 +66,11 @@ func runInitProject(name string, install installOpts) error {
 		return err
 	}
 	if name == "" {
-		if existing, ok := projects.ReadMarker(cwd); ok {
+		existing, err := existingMarker(cwd)
+		if err != nil {
+			return err
+		}
+		if existing != "" {
 			fmt.Printf("This directory is already the shmem project %q.\n", existing)
 			return nil
 		}
@@ -105,4 +110,19 @@ func machineWired() bool {
 	}
 	dir := claudeConfigDir()
 	return dir != "" && len(shmemHookCommandsForEvent(filepath.Join(dir, "settings.json"), "UserPromptSubmit")) > 0
+}
+
+// existingMarker is the project cwd's marker names, "" when there is
+// none, or an error when a marker is there (perhaps committed by the
+// team) but isn't one shmem will use: init without a name must not
+// replace it with a guess.
+func existingMarker(cwd string) (string, error) {
+	name, err := projects.ReadMarker(cwd)
+	switch {
+	case err == nil:
+		return name, nil
+	case errors.Is(err, projects.ErrNoMarker):
+		return "", nil
+	}
+	return "", fmt.Errorf("not using this directory's project marker: %v. Fix or remove .shmem/project, or run shmem init <name> to replace it", err)
 }

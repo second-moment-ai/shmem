@@ -171,6 +171,8 @@ One fact per paragraph (paragraphs separated by blank lines). Paragraphs shorter
 
 If no positional args are given, `shmem import --from files` reads newline-separated paths from stdin until EOF — designed for `find ... | xargs ...` and `find ... | shmem import ...` workflows.
 
+Symlinks: a link inside a folder you import is followed only when its target is inside that folder too, so a linked notes vault imports whole while a link out to, say, `~/.aws/credentials` does not. A symlinked file passed directly (including from `find`) is skipped and listed; pass its target to import it. A symlinked folder passed directly is imported from its target.
+
 ## `--from snapshot`
 
 ```bash

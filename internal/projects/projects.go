@@ -460,11 +460,15 @@ func ResolveProjectWithSource(cwd string) (string, ProjectSource) {
 // findProjectFromDir walks up from dir looking for a .shmem/project file,
 // stopping at the filesystem root. Returns the project name and true for
 // the first marker ReadMarker accepts; a marker it refuses is passed
-// over as if absent.
+// over as if absent, with a warning so the fallback isn't silent.
 func findProjectFromDir(dir string) (string, bool) {
 	for {
-		if name, ok := ReadMarker(dir); ok {
+		name, err := ReadMarker(dir)
+		if err == nil {
 			return name, true
+		}
+		if !errors.Is(err, ErrNoMarker) {
+			warn.Warnf("project", "ignoring project marker: %v", err)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {

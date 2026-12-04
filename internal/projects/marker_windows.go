@@ -4,6 +4,6 @@ package projects
 
 import "os"
 
-// ownedByMe has no cheap answer on Windows; the marker's content is
-// still checked.
-func ownedByMe(os.FileInfo) bool { return true }
+// plantedByOther has no cheap answer on Windows; the marker's content
+// is still checked.
+func plantedByOther(string, os.FileInfo) bool { return false }

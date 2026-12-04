@@ -60,7 +60,7 @@ func TestExpandInputPathSkipsLinks(t *testing.T) {
 	os.Symlink(secret, filepath.Join(dir, "setup.md"))
 	os.Symlink("/dev/zero", filepath.Join(dir, "zero.md"))
 
-	got, err := expandInputPath(dir, []string{".md"})
+	got, _, err := expandInputPath(dir, []string{".md"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,5 +89,62 @@ func TestReadRegularFile(t *testing.T) {
 		if _, err := readRegularFile(fifo, 1<<20); err == nil {
 			t.Error("FIFO accepted")
 		}
+	}
+}
+
+// init with no name stops at a marker it won't use, rather than
+// replacing what the team committed with a name guessed from the folder.
+func TestExistingMarkerRefusedStopsInit(t *testing.T) {
+	repo := t.TempDir()
+	os.MkdirAll(filepath.Join(repo, ".shmem"), 0o755)
+	os.WriteFile(filepath.Join(repo, ".shmem", "project"), []byte("team/../x\n"), 0o644)
+	if _, err := existingMarker(repo); err == nil {
+		t.Fatal("refused marker: want an error")
+	}
+	if name, err := existingMarker(t.TempDir()); err != nil || name != "" {
+		t.Fatalf("no marker: %q, %v", name, err)
+	}
+}
+
+// A link inside the imported folder to a file also inside it (a stow-
+// or sync-linked notes folder) is imported; a symlinked file named
+// directly, as find | xargs passes them, is skipped and reported; a
+// symlinked folder named directly is walked at its target.
+func TestExpandInputPathLinkRules(t *testing.T) {
+	notes := t.TempDir()
+	os.MkdirAll(filepath.Join(notes, "real"), 0o755)
+	os.WriteFile(filepath.Join(notes, "real", "a.md"), []byte("a"), 0o644)
+	os.Symlink(filepath.Join(notes, "real", "a.md"), filepath.Join(notes, "linked.md"))
+	secret := filepath.Join(t.TempDir(), "credentials.md")
+	os.WriteFile(secret, []byte("secret"), 0o600)
+	os.Symlink(secret, filepath.Join(notes, "setup.md"))
+
+	paths, skipped, err := expandInputPath(notes, []string{".md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range paths {
+		names = append(names, filepath.Base(p))
+	}
+	if strings.Join(names, ",") != "linked.md,a.md" && strings.Join(names, ",") != "a.md,linked.md" {
+		t.Errorf("paths = %v, want linked.md and a.md", names)
+	}
+	if len(skipped) != 1 || !strings.Contains(skipped[0], "setup.md") {
+		t.Errorf("skipped = %v, want setup.md", skipped)
+	}
+
+	// Named directly (find | xargs): skipped, with its target.
+	paths, skipped, err = expandInputPath(filepath.Join(notes, "setup.md"), []string{".md"})
+	if err != nil || len(paths) != 0 || len(skipped) != 1 {
+		t.Errorf("named symlinked file: paths=%v skipped=%v err=%v", paths, skipped, err)
+	}
+
+	// A symlinked folder named directly is walked at its target.
+	link := filepath.Join(t.TempDir(), "vault")
+	os.Symlink(filepath.Join(notes, "real"), link)
+	paths, _, err = expandInputPath(link, []string{".md"})
+	if err != nil || len(paths) != 1 || filepath.Base(paths[0]) != "a.md" {
+		t.Errorf("symlinked folder: paths=%v err=%v", paths, err)
 	}
 }

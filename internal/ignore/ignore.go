@@ -212,10 +212,11 @@ func LoadForTagsIn(root string, tags ...string) (*Matcher, error) {
 	merged := &Matcher{}
 	seen := map[string]bool{}
 	for _, tag := range tags {
-		// A tag that can't name a rule file (ValidTag: one path
-		// component) has none; skipping it keeps a stray tag from
-		// loading rules from anywhere but root's projects dir.
-		if tag == "" || seen[tag] || root == "" || !ValidTag(tag) {
+		// A tag that isn't one path component can't name a rule file
+		// under root's projects dir; skipping it keeps a stray tag from
+		// loading rules from anywhere else. Any other tag (My App,
+		// .notes) keeps its rules.
+		if tag == "" || seen[tag] || root == "" || !onePathComponent(tag) {
 			continue
 		}
 		seen[tag] = true
@@ -412,4 +413,10 @@ func ReplaceShippedDefault(path string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// onePathComponent reports whether tag joins under a directory as a
+// single entry: not "." or "..", and no separator or NUL.
+func onePathComponent(tag string) bool {
+	return tag != "." && tag != ".." && !strings.ContainsAny(tag, "/\\\x00")
 }
