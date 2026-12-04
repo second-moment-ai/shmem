@@ -1223,6 +1223,55 @@ func (p Publisher) LoadFacts(ids []string) ([]types.Fact, error) {
 // display surfaces.
 func Snippet(f types.Fact) string { return factSnippet(f) }
 
+// PlacedIn reports whether fact is a member of the own project target,
+// whether or not the project is shared with anyone. SharesOf counts only
+// grant-bearing projects; undoing a share needs the membership itself,
+// since a share to a project nobody can read still files the fact there.
+func (p Publisher) PlacedIn(factID, target string) (bool, error) {
+	target = p.OwnTarget(target)
+	var in bool
+	var oerr error
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		ms, err := memDB.Store.MembershipsOf(types.FactID(factID))
+		if err != nil {
+			oerr = err
+			return
+		}
+		for _, m := range ms {
+			in = in || m.Project == target
+		}
+	})
+	return in, oerr
+}
+
+// PlacedSpan is SpanOf by membership rather than by shared space: the
+// facts the share of factID into target placed together, those still in
+// target. A share is refused into a project a fact is already in, so
+// these are exactly what that share added.
+func (p Publisher) PlacedSpan(factID, target string) []string {
+	target = p.OwnTarget(target)
+	ids := []string{factID}
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return ids
+	}
+	entries, err := ledger.List(shares.Filter{Unit: shares.UnitFact, Selector: factID, Target: target, Action: shares.ActionPublish, Limit: 1})
+	ledger.Close()
+	if err != nil || len(entries) == 0 || len(entries[0].SourceIDs) <= 1 {
+		return ids
+	}
+	ids = nil
+	for _, id := range entries[0].SourceIDs {
+		if in, err := p.PlacedIn(id, target); err == nil && in {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return []string{factID}
+	}
+	return ids
+}
+
 // SpanOf resolves the full span a fact was shared with into a target:
 // the ledger's publish entry records its SourceIDs. Only span members
 // still in the target are returned (some may already be individually

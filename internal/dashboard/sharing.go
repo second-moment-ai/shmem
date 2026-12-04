@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -27,6 +32,8 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging", s.gatedShare(s.handleStaging))
 	s.mux.HandleFunc("/api/staging/preview", s.gatedShare(s.handleStagingPreview))
 	s.mux.HandleFunc("/api/staging/accept", s.gatedShare(s.handleStagingAccept))
+	s.mux.HandleFunc("/api/staging/unshare", s.gatedShare(s.handleStagingUnshare))
+	s.mux.HandleFunc("/api/staging/targets", s.gatedShare(s.handleStagingTargets))
 	s.mux.HandleFunc("/api/staging/discard", s.gatedShare(s.handleStagingDiscard))
 	s.mux.HandleFunc("/api/staging/forget", s.gatedShare(s.handleStagingForget))
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
@@ -81,6 +88,22 @@ func shareCall(r *http.Request, tool string, args map[string]any, dst any) error
 		return nil
 	}
 	return json.Unmarshal([]byte(out), dst)
+}
+
+// shareCallResult calls a sharing tool whose answer is a sentence for
+// people with the result as structured content beside it (share_facts,
+// unshare_facts), decoding that content into dst.
+func shareCallResult(r *http.Request, tool string, args map[string]any, dst any) error {
+	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
+	defer cancel()
+	if _, err := callShareTool(ctx, tool, args, dst); err != nil {
+		msg := err.Error()
+		if i := strings.Index(msg, " returned error: "); i >= 0 {
+			msg = msg[i+len(" returned error: "):]
+		}
+		return errors.New(msg)
+	}
+	return nil
 }
 
 // shareStatus is share_status' response.
@@ -154,7 +177,17 @@ func (s *Server) handleStagingPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	// The facts come whole whatever the limit; it only bounds the joined
 	// body share_show also returns, which this view doesn't use.
-	if err := shareCall(r, "share_show", map[string]any{"fact_id": id, "limit": 1}, &shown); err != nil {
+	args := map[string]any{"fact_id": id, "limit": 1}
+	// A target picked on the card: preview it there, under that space's
+	// share filters. An unknown one is refused here, before any share.
+	if to := strings.TrimSpace(r.URL.Query().Get("to")); to != "" {
+		if err := checkTarget(r, to); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		args["to"] = to
+	}
+	if err := shareCall(r, "share_show", args, &shown); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -233,6 +266,78 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"space": space, "memories": held, "facts": placed, "events": events})
 }
 
+// checkTarget refuses a target picked on a card that sharing to would
+// not reach anyone, before anything ships. The picker offers only
+// targets that do (see handleStagingTargets); free text is checked the
+// same way:
+//   - one of the user's own projects (bare, or with their own account
+//     as owner, as the server reads it) must exist and be shared with a
+//     group: a share into a project nobody can read only files the facts
+//     there;
+//   - a space shared with the user must grant them write; a space the
+//     server doesn't list is left to share_show, which refuses it with
+//     the near-match hint.
+func checkTarget(r *http.Request, to string) error {
+	name := sharing.Publisher{}.OwnTarget(to)
+	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
+	defer cancel()
+	if _, _, foreign := permissions.ParseProjectRef(name); foreign {
+		spaces, err := sharedSpaces(ctx)
+		if err != nil {
+			return nil // can't tell: the server decides on share
+		}
+		if perms, listed := spaces[name]; listed && !strings.Contains(perms, "w") {
+			return fmt.Errorf("you can only read %s, not share into it", name)
+		}
+		return nil
+	}
+	shared, err := ownProjectShared(ctx, name)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return fmt.Errorf("you have no project named %q — create it first (shmem admin project create %s)", name, name)
+		}
+		return err
+	}
+	if !shared {
+		return fmt.Errorf("%s isn't shared with anyone, so sharing to it would only file the facts there — share the project with a group first (shmem admin project share %s -g <group>)", name, name)
+	}
+	return nil
+}
+
+// ownProjectShared reports whether one of the user's own projects is
+// shared with a group: project_info lists its grants.
+func ownProjectShared(ctx context.Context, name string) (bool, error) {
+	text, err := callShareTool(ctx, "project_info", map[string]any{"name": name}, nil)
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(text, "\n  shared: group="), nil
+}
+
+// sharedSpaceLine is one grant in list_shared_projects' answer:
+// "  owner/name (group=…, perms=…)".
+var sharedSpaceLine = regexp.MustCompile(`(?m)^\s*(\S+/\S+) \(group=[^,]*, perms=([a-z]*)\)`)
+
+// sharedSpaces maps each space shared with the user to its permissions,
+// merged across the groups that grant it.
+func sharedSpaces(ctx context.Context) (map[string]string, error) {
+	text, err := callShareTool(ctx, "list_shared_projects", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := remotedb.ParseSharedProjects(text); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, m := range sharedSpaceLine.FindAllStringSubmatch(text, -1) {
+		out[m[1]] += m[2]
+	}
+	return out, nil
+}
+
+// handleStagingAccept shares one nomination: share_facts, the call
+// `shmem share <n-id> [--to <target>]` makes, so every surface shares
+// the same way. No to means the nomination's own target.
 func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
@@ -240,15 +345,119 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ID string `json:"id"`
+		To string `json:"to"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
-		http.Error(w, "id required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") {
+		http.Error(w, "nomination id required", http.StatusBadRequest)
 		return
 	}
-	// Drafts model: nominations ARE draft memories now; there is
-	// nothing to accept. Point callers at the share verb.
-	writeError(w, http.StatusGone,
-		"nominations share directly — use: shmem share "+req.ID+" [--to <project>]")
+	args := map[string]any{"nomination_id": req.ID}
+	if to := strings.TrimSpace(req.To); to != "" {
+		if err := checkTarget(r, to); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		args["to"] = to
+	}
+	var res struct {
+		FactIDs []string `json:"fact_ids"`
+		Snippet string   `json:"snippet"`
+		Target  string   `json:"target"`
+		// GrantWarning says the share landed but its readers may not
+		// see it yet; the card shows it with the result.
+		GrantWarning string `json:"grant_warning,omitempty"`
+	}
+	if err := shareCallResult(r, "share_facts", args, &res); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if res.FactIDs == nil {
+		res.FactIDs = []string{}
+	}
+	writeJSON(w, map[string]any{
+		"shared": req.ID, "fact_ids": res.FactIDs, "snippet": res.Snippet,
+		"target": res.Target, "grant_warning": res.GrantWarning,
+	})
+}
+
+// handleStagingUnshare undoes a share made from the card: it unshares
+// what the nomination placed from the space the card shared it to, and
+// only that one (the same facts may be in another space through another
+// share), and returns the nomination to review (unshare_facts with
+// restage), so the card can be shared again, elsewhere, or discarded.
+func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID   string `json:"id"`
+		From string `json:"from"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") || req.From == "" {
+		http.Error(w, "nomination id and the space it was shared to required", http.StatusBadRequest)
+		return
+	}
+	var res struct {
+		Unshared int      `json:"unshared"`
+		From     []string `json:"from"`
+		Failed   []string `json:"failed"`
+		Restaged bool     `json:"restaged"`
+	}
+	if err := shareCallResult(r, "unshare_facts", map[string]any{"fact_id": req.ID, "from": req.From, "restage": true}, &res); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{
+		"unshared": req.ID, "count": res.Unshared, "from": res.From,
+		"failed": res.Failed, "restaged": res.Restaged,
+	})
+}
+
+// handleStagingTargets lists where a nomination can be shared, for the
+// card's target picker: the user's own projects that are shared with a
+// group, and the spaces shared with the user that they can write to.
+// Those are the targets checkTarget accepts; a project nobody else can
+// read is left out, since sharing to it would only file the facts there.
+// Only a project with its own config dir can carry grants, so those are
+// the ones asked about.
+func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
+	defer cancel()
+	own, ownErr := []string{}, ""
+	if text, err := callShareTool(ctx, "list_projects", nil, nil); err != nil {
+		ownErr = err.Error()
+	} else {
+		names := parseProjectList(text)
+		shared := make([]bool, len(names))
+		var wg sync.WaitGroup
+		for i, name := range names {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				shared[i], _ = ownProjectShared(ctx, name)
+			}()
+		}
+		wg.Wait()
+		for i, name := range names {
+			if shared[i] {
+				own = append(own, name)
+			}
+		}
+	}
+	writable, sharedErr := []string{}, ""
+	if spaces, err := sharedSpaces(ctx); err != nil {
+		sharedErr = err.Error()
+	} else {
+		for ref, perms := range spaces {
+			if strings.Contains(perms, "w") {
+				writable = append(writable, ref)
+			}
+		}
+	}
+	sort.Strings(own)
+	sort.Strings(writable)
+	writeJSON(w, map[string]any{"own": own, "shared": writable, "own_error": ownErr, "shared_error": sharedErr})
 }
 
 func (s *Server) handleStagingDiscard(w http.ResponseWriter, r *http.Request) {
@@ -397,4 +606,20 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Timestamp.After(entries[j].Timestamp) })
 	writeJSON(w, map[string]any{"entries": entries})
+}
+
+// projectListLine is one project in list_projects' answer: "  <name>"
+// (a marked current one "  <name> *") from a multi-user server, or
+// "  <name> (<n> facts)…" from a single-user one.
+var projectListLine = regexp.MustCompile(`^  (\S+)(?: \*| \(\d+ facts\).*)?$`)
+
+// parseProjectList reads the project names out of list_projects' answer.
+func parseProjectList(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if m := projectListLine.FindStringSubmatch(line); m != nil {
+			out = append(out, m[1])
+		}
+	}
+	return out
 }
