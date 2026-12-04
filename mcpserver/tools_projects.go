@@ -272,6 +272,11 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 				return nil, nil, fmt.Errorf("count facts: %w", err)
 			}
 			factCount := counts[input.Name]
+			// Facts in no project come back under "", and they are the
+			// default project's, as list_project_counts counts them.
+			if input.Name == projects.DefaultProject {
+				factCount += counts[""]
+			}
 			// A tag that cannot name a config dir has none.
 			projectPath, statErr := existingProjectDir(scope.Root, input.Name)
 			if statErr == nil {

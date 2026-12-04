@@ -416,6 +416,10 @@ func newProjectInfoCmd() *cobra.Command {
 				return fmt.Errorf("count facts: %w", err)
 			}
 			factCount := counts[name]
+			// Facts in no project come back under "": the default project's.
+			if name == projects.DefaultProject {
+				factCount += counts[""]
+			}
 
 			// Registry metadata (description, created_at) and config-dir
 			// path still come from the legacy registry. Tag may exist in
