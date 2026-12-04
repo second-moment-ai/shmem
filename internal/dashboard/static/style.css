@@ -816,6 +816,32 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .staging-actions .btn-accept { border-color: var(--ok); color: var(--ok); }
 .staging-actions .btn-accept:hover { background: color-mix(in oklab, var(--ok) 12%, transparent); }
 .staging-actions .btn-discard:hover { border-color: var(--danger); color: var(--danger); }
+.staging-actions .btn-accept { font-weight: 600; }
+.staging-actions .btn-unshare { border-color: var(--danger); color: var(--danger); font-weight: 600; }
+.staging-actions .btn-unshare:hover:not(:disabled) { background: color-mix(in oklab, var(--danger) 10%, transparent); }
+.staging-item.is-shared { border-left: 3px solid var(--ok); }
+.badge-shared { font-size: 12px; font-weight: 600; color: var(--ok); border: 1px solid var(--ok); border-radius: var(--radius); padding: 0 6px; }
+.target-changed { color: var(--link); }
+.linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--link); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.staging-notice:empty { display: none; }
+.staging-notice > div { margin-top: 8px; padding: 8px 12px; }
+.staging-ok { font-size: 13px; background: color-mix(in oklab, var(--ok) 8%, transparent); border: 1px solid color-mix(in oklab, var(--ok) 40%, transparent); border-left: 3px solid var(--ok); border-radius: var(--radius); }
+.staging-gone { font-size: 13px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: var(--radius); margin: 6px 0; }
+/* The target picker on a nomination card */
+.staging-picker:empty { display: none; }
+.target-picker { margin: 8px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.target-picker label { font-size: 12px; color: var(--muted); }
+.target-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.target-row input { flex: 1 1 220px; min-width: 0; font-family: var(--mono); font-size: 13px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); color: var(--fg); }
+.target-row input.bad { border-color: var(--danger); }
+.target-row button { background: var(--btn-bg); color: var(--btn-fg); border: 0; border-radius: var(--radius); padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.target-row button.ghost { background: none; color: var(--fg); border: 1px solid var(--line); }
+.target-row button:disabled { opacity: 0.5; cursor: default; }
+.target-bad { font-size: 13px; color: var(--danger); }
+.target-opts { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); max-height: 220px; overflow-y: auto; }
+.target-group { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding: 6px 10px 2px; }
+.target-opt { display: flex; justify-content: space-between; gap: 8px; padding: 5px 10px; font-family: var(--mono); font-size: 13px; cursor: pointer; background: none; border: 0; color: var(--fg); text-align: left; width: 100%; }
+.target-opt:hover, .target-opt.sel { background: color-mix(in oklab, var(--accent) 14%, transparent); }
 .staging-actions button:disabled { opacity: 0.5; cursor: default; }
 .shares-table td, .shares-table th { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; }
 .shares-table .row-revoke td { color: var(--danger); }

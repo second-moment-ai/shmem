@@ -1231,7 +1231,7 @@
       <div class="section">
         <h2>Status — share nominations <span class="badge">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button></h2>
         <p class="muted">Detected by your share rules${rules.length ? ` (${rules.length} rule${rules.length > 1 ? 's' : ''})` : ''} + the default prompt.
-        Draft rules nominate; share rules publish loudly. Drafts are ready — share from the CLI or an agent.
+        Draft rules nominate; share rules publish loudly. Drafts are ready — share from a card, the CLI, or an agent.
         Auto-share: ${esc(autoSummary) || 'off'}${autoRules ? ` · ${autoRules} share rule(s)` : ''}.</p>
         <div id="staging-items"></div>
         <div id="auto-shared"></div>
@@ -1321,13 +1321,19 @@
   // the text of each fact that ships, after tool-output collapse, share
   // filters and path scrubbing. The card shows it as is; nothing here
   // rewrites it.
-  async function loadShipPreview(box, id, form) {
-    let p;
+  async function fetchShipPreview(id, to) {
     try {
-      p = await api(`/api/staging/preview?id=${encodeURIComponent(id)}`);
+      return await api(`/api/staging/preview?id=${encodeURIComponent(id)}${to ? `&to=${encodeURIComponent(to)}` : ''}`);
     } catch (e) {
-      p = { error: e.message };
+      return { error: e.message };
     }
+  }
+
+  async function loadShipPreview(box, id, form, to) {
+    showShipPreview(box, await fetchShipPreview(id, to), form);
+  }
+
+  function showShipPreview(box, p, form) {
     if (p.error) {
       box.innerHTML = `<div class="warning">Couldn't load what would be shared: ${esc(p.error)}</div>`;
       return;
@@ -1364,7 +1370,7 @@
     const load = d => {
       if (d.dataset.loaded || !d.dataset.seen || !d.open) return;
       d.dataset.loaded = '1';
-      loadShipPreview($('.ship-preview', d), d.dataset.id, d.dataset.form);
+      loadShipPreview($('.ship-preview', d), d.dataset.id, d.dataset.form, (cardState.get(d.dataset.id) || {}).target);
     };
     const all = $$('details.ship-preview-toggle', container);
     const seen = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
@@ -1386,12 +1392,85 @@
     });
   }
 
-  // Where sharing a nomination would place it: the project its rule aims
-  // it at, else the default target.
-  function nominationTarget(it, defaultTarget) {
-    if (it.target) return `<span class="nomination-target">Shares to <strong>${esc(it.target)}</strong></span>`;
-    if (defaultTarget) return `<span class="nomination-target">Shares to <strong>${esc(defaultTarget)}</strong> <span class="muted">(your default target)</span></span>`;
-    return '<span class="nomination-target">Shares to your default target</span>';
+  // A nomination card's state between server calls. The card is drawn
+  // once; each action repaints only its own head, notice and buttons, so
+  // the previews and source facts keep whatever the reader opened.
+  //   target:   where Share sends it; '' = the nomination's own aim
+  //   shared:   {to, count} once shared from this card, until unshared
+  //   busy:     the action in flight ('share', 'unshare', 'discard', …)
+  const cardState = new Map();
+  let shareTargets = null; // /api/staging/targets, fetched on first Change
+
+  // The nomination's own aim: its rule's target, else the default.
+  function nominationAim(it, defaultTarget) {
+    return it.target || defaultTarget || '';
+  }
+
+  function nominationHead(it, st, defaultTarget) {
+    const aim = nominationAim(it, defaultTarget);
+    if (st.shared) {
+      return `<span class="badge-shared">Shared</span> to <strong>${esc(st.shared.to)}</strong> <span class="muted">just now</span>`;
+    }
+    const change = st.picker || st.busy ? '' : ` <button type="button" class="linkbtn" data-act="change">Change</button>`;
+    if (st.target) {
+      return `Shares to <strong class="target-changed">${esc(st.target)}</strong> <span class="muted">(changed from ${esc(aim || 'your default target')})</span>${change}${st.picker || st.busy ? '' : ' <button type="button" class="linkbtn" data-act="undo">Undo</button>'}`;
+    }
+    if (it.target) return `Shares to <strong>${esc(it.target)}</strong>${change}`;
+    if (defaultTarget) return `Shares to <strong>${esc(defaultTarget)}</strong> <span class="muted">(your default target)</span>${change}`;
+    return `Shares to your default target${change}`;
+  }
+
+  function nominationActions(it, st) {
+    if (st.shared) {
+      return `<button class="btn-unshare" data-act="unshare" ${st.busy ? 'disabled' : ''} title="Unshare it from every space and put it back in review">${st.busy === 'unshare' ? 'Unsharing…' : 'Unshare'}</button>`;
+    }
+    const to = st.target;
+    const cmd = `shmem share ${it.id}${to ? ` --to ${to}` : ''}`;
+    const off = st.busy || st.picker || st.loading ? 'disabled' : '';
+    const label = st.busy === 'share' ? 'Sharing…' : (to ? `Share to ${to}` : 'Share');
+    return `
+      <button class="btn-accept" data-act="share" ${off} title="Same as: ${esc(cmd)}">${esc(label)}</button>
+      <button class="btn-discard" data-act="forget" ${st.busy ? 'disabled' : ''} title="Clear it without deciding: a later scan may nominate it again">${st.busy === 'forget' ? 'Forgetting…' : 'Forget'}</button>
+      <button class="btn-discard" data-act="discard" ${st.busy ? 'disabled' : ''} title="Turn it down for good: these facts are never nominated again">${st.busy === 'discard' ? 'Discarding…' : 'Discard'}</button>`;
+  }
+
+  // The picker: your projects and the spaces shared with you, filtered
+  // by what's typed. Any text is allowed; the server checks it on use.
+  function nominationPicker(it, st, defaultTarget) {
+    const pk = st.picker;
+    const current = st.target || nominationAim(it, defaultTarget);
+    const q = pk.value.trim().toLowerCase();
+    const opt = (t, tag) => (q && !t.toLowerCase().includes(q)) ? '' :
+      `<button type="button" class="target-opt${t === pk.value ? ' sel' : ''}" data-act="pick" data-val="${esc(t)}"><span>${esc(t)}</span><span class="muted">${esc(tag)}</span></button>`;
+    let opts;
+    if (!shareTargets) {
+      opts = '<p class="muted">Loading targets…</p>';
+    } else {
+      const own = (shareTargets.own || []).map(t => opt(t, [t === defaultTarget ? 'default target' : '', t === current ? 'current' : ''].filter(Boolean).join(' · '))).join('');
+      const shared = (shareTargets.shared || []).map(t => opt(t, t === current ? 'current' : '')).join('');
+      opts = (own ? `<div class="target-group">Your projects</div>${own}` : '') +
+        (shared ? `<div class="target-group">Shared with you</div>${shared}` : '') +
+        (shareTargets.shared_error ? `<div class="target-group">Couldn't list shared spaces: ${esc(shareTargets.shared_error)}</div>` : '') +
+        (!own && !shared ? '<div class="target-group">No match — Use this target checks what you typed</div>' : '');
+    }
+    // The server's unknown-target hint names its suggestion in quotes;
+    // offer it as a button that fills it in.
+    let bad = '';
+    if (pk.error) {
+      const m = pk.error.match(/did you mean "([^"]+)"\?/);
+      bad = `<div class="target-bad">${esc(pk.error)}${m ? ` <button type="button" class="linkbtn" data-act="pick" data-val="${esc(m[1])}">Use ${esc(m[1])}</button>` : ''}</div>`;
+    }
+    return `
+      <div class="target-picker">
+        <label for="pick-${esc(it.id)}">Share to</label>
+        <div class="target-row">
+          <input id="pick-${esc(it.id)}" value="${esc(pk.value)}" autocomplete="off" spellcheck="false" ${pk.error ? 'aria-invalid="true" class="bad"' : ''}>
+          <button type="button" data-act="use" ${pk.checking ? 'disabled' : ''}>${pk.checking ? 'Checking…' : 'Use this target'}</button>
+          <button type="button" class="ghost" data-act="cancel">Cancel</button>
+        </div>
+        ${bad}
+        <div class="target-opts" role="listbox" aria-label="Targets you can share to">${opts}</div>
+      </div>`;
   }
 
   function renderStagingItems(container, items, defaultTarget) {
@@ -1399,50 +1478,234 @@
       container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
       return;
     }
+    const byID = new Map(items.map(it => [it.id, it]));
+    items.forEach(it => { if (!cardState.has(it.id)) cardState.set(it.id, {}); });
     container.innerHTML = items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
-          ${nominationTarget(it, defaultTarget)}
+          <span class="nomination-target"></span>
           <span class="muted">rule: ${esc(it.rule || 'default')}</span>
           <span class="fact-source">${esc(it.id)}</span>
           <span>${timeAgo(it.created)}</span>
           <span class="muted">${(it.source_ids || []).length} facts</span>
           ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
         </div>
+        <div class="staging-picker"></div>
         <div class="fact-content"><strong>${esc(it.title)}</strong></div>
         ${it.summary ? `<div class="nomination-why"><span class="nomination-why-label">Why it was nominated</span> ${esc(it.summary)}</div>` : ''}
         <details class="ship-preview-toggle" data-id="${esc(it.id)}" data-form="${esc(nominationForm(it))}" open>
-          <summary>What will be shared</summary>
+          <summary>What will be shared <span class="ship-for muted"></span></summary>
           <div class="ship-preview"><p class="muted">Loading…</p></div>
         </details>
         ${(it.source_ids || []).length ? stagedSourcesDetails(it) : ''}
-        <div class="staging-actions">
-          <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
-          <button class="btn-discard" data-id="${esc(it.id)}" data-act="forget" title="Clear it without deciding: a later scan may nominate it again">Forget</button>
-          <button class="btn-discard" data-id="${esc(it.id)}" title="Turn it down for good: these facts are never nominated again">Discard</button>
-        </div>
+        <div class="staging-notice"></div>
+        <div class="staging-actions"></div>
       </div>`).join('');
     wireSourcesDetails(container);
     wireShipPreviews(container);
+    $$('.staging-item', container).forEach(card => paintNomination(card, byID.get(card.dataset.id), defaultTarget));
+
+    const cardOf = el => {
+      const card = el.closest('.staging-item');
+      return card ? [card, byID.get(card.dataset.id), cardState.get(card.dataset.id)] : [];
+    };
 
     container.addEventListener('click', async e => {
-      const discardBtn = e.target.closest('.btn-discard');
-      if (!discardBtn) return;
-      const id = discardBtn.dataset.id;
-      const forget = discardBtn.dataset.act === 'forget';
-      discardBtn.disabled = true;
-      discardBtn.textContent = forget ? 'Forgetting…' : 'Discarding…';
-      const res = await fetch(forget ? '/api/staging/forget' : '/api/staging/discard', {
+      const btn = e.target.closest('[data-act]');
+      if (!btn || !container.contains(btn)) return;
+      const [card, it, st] = cardOf(btn);
+      if (!it) return;
+      const act = btn.dataset.act;
+      if (act === 'change') {
+        st.picker = { value: st.target || nominationAim(it, defaultTarget) };
+        st.notice = st.error = '';
+        paintNomination(card, it, defaultTarget, true);
+        if (!shareTargets) {
+          shareTargets = await fetch('/api/staging/targets').then(r => r.json()).catch(err => ({ own: [], shared: [], shared_error: err.message }));
+          if (st.picker) paintNomination(card, it, defaultTarget);
+        }
+      } else if (act === 'cancel') {
+        st.picker = null;
+        paintNomination(card, it, defaultTarget);
+      } else if (act === 'pick' || act === 'use') {
+        if (act === 'pick') st.picker.value = btn.dataset.val;
+        await useTarget(card, it, st, defaultTarget);
+      } else if (act === 'undo') {
+        st.target = '';
+        st.notice = st.error = '';
+        reloadPreview(card, it, st, defaultTarget);
+      } else if (act === 'share') {
+        await shareNomination(card, it, st, defaultTarget);
+      } else if (act === 'unshare') {
+        await unshareNomination(card, it, st, defaultTarget);
+      } else if (act === 'forget' || act === 'discard') {
+        st.busy = act;
+        st.error = '';
+        paintNomination(card, it, defaultTarget);
+        const res = await postJSON(act === 'forget' ? '/api/staging/forget' : '/api/staging/discard', { id: it.id });
+        st.busy = '';
+        if (res.error) {
+          st.error = res.error;
+          paintNomination(card, it, defaultTarget);
+          return;
+        }
+        cardState.delete(it.id);
+        card.outerHTML = `<div class="staging-gone muted">${act === 'forget' ? 'Forgot' : 'Discarded'} <code>${esc(it.id)}</code> · “${esc(it.title)}”${act === 'forget' ? '. A later scan may nominate it again.' : '. These facts won’t be nominated again.'}</div>`;
+      }
+    });
+    container.addEventListener('input', e => {
+      if (!e.target.matches('.target-picker input')) return;
+      const [card, it, st] = cardOf(e.target);
+      if (!st || !st.picker) return;
+      st.picker.value = e.target.value;
+      st.picker.error = '';
+      paintNomination(card, it, defaultTarget, true);
+    });
+    container.addEventListener('keydown', e => {
+      if (!e.target.matches('.target-picker input')) return;
+      const [card, it, st] = cardOf(e.target);
+      if (!st || !st.picker) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        useTarget(card, it, st, defaultTarget);
+      } else if (e.key === 'Escape') {
+        st.picker = null;
+        paintNomination(card, it, defaultTarget);
+      }
+    });
+  }
+
+  async function postJSON(path, body) {
+    try {
+      return await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
+        body: JSON.stringify(body),
       }).then(r => r.json());
-      if (res.error) {
-        discardBtn.textContent = 'Error: ' + res.error;
-        return;
-      }
-      sharing();
-    }, { once: false });
+    } catch (e) {
+      return { error: e.message };
+    }
+  }
+
+  // paintNomination redraws one card's head, picker, notice and buttons
+  // from its state. focusPicker keeps the caret in the picker's input.
+  function paintNomination(card, it, defaultTarget, focusPicker) {
+    const st = cardState.get(it.id) || {};
+    $('.nomination-target', card).innerHTML = nominationHead(it, st, defaultTarget);
+    const slot = $('.staging-picker', card);
+    const input = $('.target-picker input', card);
+    const caret = input && document.activeElement === input ? input.selectionStart : null;
+    slot.innerHTML = st.picker ? nominationPicker(it, st, defaultTarget) : '';
+    if (st.picker && (focusPicker || caret !== null)) {
+      const el = $('.target-picker input', slot);
+      el.focus();
+      const at = caret !== null ? caret : el.value.length;
+      el.setSelectionRange(at, at);
+    }
+    $('.staging-notice', card).innerHTML =
+      (st.notice ? `<div class="staging-ok">${st.notice}</div>` : '') +
+      (st.error ? `<div class="warning">${esc(st.error)}</div>` : '');
+    $('.staging-actions', card).innerHTML = nominationActions(it, st);
+    card.classList.toggle('is-shared', !!st.shared);
+    const to = st.shared ? st.shared.to : (st.target || nominationAim(it, defaultTarget));
+    const summary = $('.ship-preview-toggle > summary', card);
+    if (summary) {
+      summary.firstChild.textContent = st.shared ? 'What was shared ' : 'What will be shared ';
+      $('.ship-for', summary).textContent = to ? `to ${to}` : '';
+    }
+  }
+
+  // useTarget checks the typed target by previewing the nomination there:
+  // the server refuses one it doesn't know (with its near-match hint)
+  // and a bare name that isn't one of your projects. Only a target that
+  // previews is taken, and its preview replaces the card's.
+  async function useTarget(card, it, st, defaultTarget) {
+    const val = st.picker.value.trim();
+    if (!val) {
+      st.picker.error = 'Type a project, or pick one from the list.';
+      paintNomination(card, it, defaultTarget, true);
+      return;
+    }
+    const aim = nominationAim(it, defaultTarget);
+    if (val === (st.target || aim)) {
+      st.picker = null;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    st.picker.checking = true;
+    paintNomination(card, it, defaultTarget, true);
+    const p = await fetchShipPreview(it.id, val === aim ? '' : val);
+    if (!st.picker) return; // cancelled meanwhile
+    st.picker.checking = false;
+    if (p.error) {
+      st.picker.error = p.error;
+      paintNomination(card, it, defaultTarget, true);
+      return;
+    }
+    st.picker = null;
+    st.target = val === aim ? '' : val;
+    st.notice = st.error = '';
+    paintNomination(card, it, defaultTarget);
+    const d = $('.ship-preview-toggle', card);
+    d.dataset.loaded = '1';
+    showShipPreview($('.ship-preview', d), p, d.dataset.form);
+  }
+
+  function reloadPreview(card, it, st, defaultTarget) {
+    const d = $('.ship-preview-toggle', card);
+    st.loading = true;
+    paintNomination(card, it, defaultTarget);
+    $('.ship-preview', d).innerHTML = '<p class="muted">Loading…</p>';
+    d.dataset.loaded = '1';
+    loadShipPreview($('.ship-preview', d), it.id, d.dataset.form, st.target).then(() => {
+      st.loading = false;
+      paintNomination(card, it, defaultTarget);
+    });
+  }
+
+  async function shareNomination(card, it, st, defaultTarget) {
+    st.busy = 'share';
+    st.notice = st.error = '';
+    paintNomination(card, it, defaultTarget);
+    const res = await postJSON('/api/staging/accept', { id: it.id, to: st.target });
+    st.busy = '';
+    if (res.error) {
+      st.error = `Couldn't share: ${res.error}`;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    const n = (res.fact_ids || []).length;
+    st.shared = { to: res.target || st.target || nominationAim(it, defaultTarget), count: n };
+    if (res.grant_warning) st.notice = `Shared, but: ${esc(res.grant_warning)}`;
+    $('.ship-preview-toggle', card).open = false;
+    paintNomination(card, it, defaultTarget);
+  }
+
+  // unshareNomination undoes a share made from this card: what it placed
+  // leaves every space first, then the nomination is back in review.
+  async function unshareNomination(card, it, st, defaultTarget) {
+    st.busy = 'unshare';
+    st.error = st.notice = '';
+    paintNomination(card, it, defaultTarget);
+    const res = await postJSON('/api/staging/unshare', { id: it.id });
+    st.busy = '';
+    if (res.error) {
+      st.error = `Couldn't unshare: ${res.error}`;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    const from = st.shared.to;
+    if (!res.restaged) {
+      // Retracted, but something it placed is still in a space, so it
+      // stays decided.
+      st.error = `Unshared from ${(res.from || []).join(', ') || from}, but it is still in a space${(res.failed || []).length ? ` (${res.failed.join('; ')})` : ''}, so it stays shared.`;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    st.shared = null;
+    st.notice = `Unshared ${res.count} fact${res.count === 1 ? '' : 's'} from <strong>${esc(from)}</strong>. Teammates' copies drop on their next sync. It's back in review.`;
+    $('.ship-preview-toggle', card).open = true;
+    paintNomination(card, it, defaultTarget);
   }
 
   function renderMemoryList(container, memories) {
