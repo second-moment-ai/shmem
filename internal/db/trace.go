@@ -68,6 +68,11 @@ type RecallTrace struct {
 	Keyword   *KeywordTrace `json:"keyword,omitempty"`
 	Recency   *IndexTrace   `json:"recency,omitempty"`
 	Embedding *IndexTrace   `json:"embedding,omitempty"`
+	// Trigram is nil unless RecallExperiment.TrigramWeight is set;
+	// TrigramMs is its query time (index build excluded),
+	// left out of the JSON form like KeywordMs.
+	Trigram   *IndexTrace `json:"trigram,omitempty"`
+	TrigramMs float64     `json:"-"`
 	// KeywordMs is the time the keyword index took, in milliseconds
 	// (RecallExperiment.WeightedPool's deeper reads included). It varies
 	// from run to run, so it is left out of the JSON form.

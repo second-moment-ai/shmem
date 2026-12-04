@@ -199,6 +199,31 @@ type RecallExperiment struct {
 	// indexes use. Ignored on the full-scan path, where every index ranks
 	// the whole store. 0 is production.
 	EmbeddingCandidates int `json:"embedding_candidates,omitempty"`
+
+	// TrigramWeight, when > 0, adds a candidate source: an in-memory index
+	// of character trigrams ranks facts by the query's trigrams they hold,
+	// each weighted by its rarity in the store, and the ranking is fused
+	// with the keyword and embedding rankings at this weight (against the
+	// keyword index's 0.4). It catches identifier fragments, partial paths,
+	// and spelling or word-form variants the word-level keyword index
+	// misses. 0 is production (no trigram index is built).
+	TrigramWeight float64 `json:"trigram_weight,omitempty"`
+
+	// TrigramCandidates, when > 0, is the trigram source's candidate limit
+	// on the capped path, in place of the per-index limit.
+	TrigramCandidates int `json:"trigram_candidates,omitempty"`
+}
+
+// trigramOn reports whether x adds the trigram candidate source.
+func (x *RecallExperiment) trigramOn() bool { return x != nil && x.TrigramWeight > 0 }
+
+// trigramLimit returns the trigram source's candidate limit under x:
+// TrigramCandidates on the capped path when set, else def.
+func (x *RecallExperiment) trigramLimit(def int, fullScan bool) int {
+	if x == nil || x.TrigramCandidates <= 0 || fullScan {
+		return def
+	}
+	return x.TrigramCandidates
 }
 
 // embeddingWeight returns the embedding index's rank-fusion weight under x:

@@ -83,6 +83,9 @@ type Experiment struct {
 	// Hybrid tunes the fusion of embedding and keyword candidates when an
 	// embedding index is configured (Hybrid). nil is production.
 	Hybrid *Hybrid `json:"hybrid,omitempty"`
+	// TrigramCand adds a rarity-weighted character trigram candidate
+	// source to every recall (TrigramCand). nil is production.
+	TrigramCand *TrigramCand `json:"trigram_cand,omitempty"`
 
 	// SizeLimit cuts every fact sent to a set size before the context
 	// budget fills, and may scale the fact-count budget (SizeLimit). nil
@@ -651,7 +654,7 @@ func (e *Experiment) recallFor(qt QuestionType, classifier string) *db.RecallExp
 func (e *Experiment) recall() *db.RecallExperiment {
 	if e == nil || (e.CandidateLimit <= 0 && !e.NoRecency && !e.CappedPath && !e.DropTimeWords && e.DropCommonFraction <= 0 &&
 		!e.NoUserBoost && e.UserBoost <= 0 && !e.UserBoostNoToolStore && e.UserBoostProvenance == "" && e.Fusion == "" && e.RegexSet == "" && e.ScopeInIndex == nil && e.FusionWeights == "" &&
-		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool && e.Location == nil && e.Hybrid == nil) {
+		!e.NoTemporalExpansion && !e.NoFloorPad && !e.WeightedPool && e.Location == nil && e.Hybrid == nil && e.TrigramCand == nil) {
 		return nil
 	}
 	rx := &db.RecallExperiment{
@@ -675,6 +678,9 @@ func (e *Experiment) recall() *db.RecallExperiment {
 	}
 	if e.Hybrid != nil {
 		rx.EmbeddingWeight, rx.EmbeddingCandidates = e.Hybrid.Weight, e.Hybrid.Candidates
+	}
+	if e.TrigramCand != nil {
+		rx.TrigramWeight, rx.TrigramCandidates = e.TrigramCand.Weight, e.TrigramCand.Candidates
 	}
 	if e.DropTimeWords {
 		for _, p := range relTimePatterns {

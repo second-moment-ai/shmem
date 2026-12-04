@@ -178,6 +178,8 @@ type MemoryDB struct {
 	Store          *store.FactStore
 	keywordIndex   keywordIndexer
 	embeddingIndex *index.EmbeddingIndex
+	// trigrams backs RecallExperiment.TrigramWeight (built on first use).
+	trigrams trigramIndex
 
 	mu sync.RWMutex
 	// dfCache memoizes keyword document frequencies for
@@ -769,6 +771,33 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		}
 	}
 
+	// RecallExperiment.TrigramWeight adds a rarity-weighted character
+	// trigram ranking as one more candidate source.
+	if rx.trigramOn() {
+		triResults, triMs, err := db.trigramCandidates(query, rx.trigramLimit(perIndexLimit, fullScan), storeLen, window)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+		if len(triResults) > 0 {
+			contrib := make(map[types.FactID]float64, len(triResults))
+			order := make([]types.FactID, 0, len(triResults))
+			for _, sf := range triResults {
+				contrib[sf.FactID] = sf.Score
+				order = append(order, sf.FactID)
+			}
+			indexContributions["trigram"] = contrib
+			indexRankings["trigram"] = order
+			if tr != nil {
+				tr.Trigram = traceRankedIDs(order, contrib, topK)
+			}
+		} else if tr != nil {
+			tr.Trigram = &IndexTrace{}
+		}
+		if tr != nil {
+			tr.TrigramMs = triMs
+		}
+	}
+
 	// Combine scores from different indexes.
 	//
 	// "rrf" fuses RANKS, everything else fuses scores. Rank fusion is the
@@ -804,6 +833,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			if indexName == "embedding" {
 				weight = rx.embeddingWeight(weight)
 			}
+			if indexName == "trigram" {
+				weight = rx.TrigramWeight
+			}
 			for rank, factID := range order {
 				allResults[factID] += weight / float64(rrfK+rank+1)
 			}
@@ -819,7 +851,11 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				case "sum":
 					allResults[factID] += score
 				case "weighted":
-					allResults[factID] += score * db.indexWeight(indexName)
+					w := db.indexWeight(indexName)
+					if indexName == "trigram" {
+						w = rx.TrigramWeight
+					}
+					allResults[factID] += score * w
 				default:
 					// Default to max
 					if existing, ok := allResults[factID]; !ok || score > existing {
