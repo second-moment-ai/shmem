@@ -4,6 +4,15 @@
   const $ = (sel, ctx) => (ctx || document).querySelector(sel);
   // esc, renderMarkdown and renderShipFact live in markdown.js.
   const { esc, renderMarkdown, renderShipFact } = window.shmemMarkdown;
+  // The share preview's Pretty switches (prettyprint.js). The page
+  // setting lives in this controller, so it survives Refresh.
+  const shipPretty = window.shmemPretty.createShipPretty({
+    storage: () => window.localStorage,
+    render: f => renderShipFact(f.content, f.source, f.call),
+    Observer: window.IntersectionObserver || null,
+    idle: cb => (window.requestIdleCallback ? window.requestIdleCallback(cb, { timeout: 500 }) : setTimeout(cb, 16)),
+    now: () => performance.now(),
+  });
 
   // "5 memories shared here", or "12 memories shared here, in 4 shares"
   // when some shares carry several memories. An older server sends no
@@ -1176,8 +1185,12 @@
     const autoRules = rules.filter(r => (r.Mode || r.mode) === 'share').length;
 
     app.innerHTML = `
-      <div class="section">
-        <h2>Status — share nominations <span class="badge">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button></h2>
+      <div class="section" id="sharing-nominations">
+        <h2 class="sharing-head">Status — share nominations <span class="badge">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
+          <button type="button" class="pretty-switch" id="ship-pretty-all" role="switch" aria-checked="false" title="Render every fact's Markdown; off shows the exact text that ships">
+            <span class="pretty-switch-label">Pretty-print all</span>
+            <span class="pretty-switch-track" aria-hidden="true"><span class="pretty-switch-text pretty-switch-on">on</span><span class="pretty-switch-knob"></span><span class="pretty-switch-text pretty-switch-off">off</span></span>
+          </button></h2>
         <p class="muted">Detected by your share rules${rules.length ? ` (${rules.length} rule${rules.length > 1 ? 's' : ''})` : ''} + the default prompt.
         Draft rules nominate; share rules publish loudly. Drafts are ready — share from a card, the CLI, or an agent.
         Auto-share: ${esc(autoSummary) || 'off'}${autoRules ? ` · ${autoRules} share rule(s)` : ''}.</p>
@@ -1201,6 +1214,8 @@
       </div>`;
 
     $('#sharing-refresh').addEventListener('click', sharing);
+    shipPretty.attach($('#sharing-nominations'), $('#ship-pretty-all'));
+    $('#ship-pretty-all').addEventListener('click', () => shipPretty.flipPage());
     renderStagingItems($('#staging-items'), items, stagingData.default_target || '');
     renderAutoShared($('#auto-shared'), autoShared);
     renderMemoryList($('#memory-list'), memories);
@@ -1322,26 +1337,25 @@
     const blocked = dropped.length ? `
       <div class="warning ship-dropped">Blocked by a drop rule, not shared:
         ${dropped.map(d => factLink(d, d.slice(0, 8) + '…')).join(' ')}</div>` : '';
-    // Each fact is rendered (Markdown; a tool call as its command), with
-    // a Raw toggle for the exact text that ships. An older server sends
-    // no source, and then a tool call is told by its call line.
+    // Each fact shows the exact text that ships. Its Pretty switch, or
+    // the page's, shows it rendered instead (Markdown; a tool call as its
+    // command), drawn the first time it is wanted (see prettyprint.js).
+    // An older server sends no source, and then a tool call is told by
+    // its call line.
     const body = facts.length ? facts.map((f, i) => `
       <div class="ship-fact">
         <div class="ship-fact-head">
           <span>${facts.length > 1 ? `${i + 1}/${facts.length} · ` : ''}${factLink(f.id, (f.id || '').slice(0, 8) + '…')}</span>
           ${f.source ? `<span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>` : ''}
-          <button type="button" class="ship-raw-toggle" aria-pressed="false" title="Show the exact text that would be shared">Raw</button>
+          <button type="button" class="pretty-switch ship-pretty" role="switch" aria-checked="false" title="Render this fact's Markdown; off shows the exact text that ships"><span class="pretty-switch-label">Pretty</span><span class="pretty-switch-track" aria-hidden="true"><span class="pretty-switch-knob"></span></span></button>
         </div>
-        <div class="ship-rendered">${renderShipFact(f.content, f.source, f.call)}</div>
-        <div class="fact-content ship-raw" hidden>${esc(f.content)}</div>
+        <div class="ship-rendered"></div>
+        <div class="fact-content ship-raw">${esc(f.content)}</div>
       </div>`).join('') : '<p class="muted">Nothing would be shared.</p>';
     box.innerHTML = `<p class="ship-how muted">${how}</p>${blocked}<div class="ship-facts">${body}</div>`;
-    $$('.ship-raw-toggle', box).forEach(btn => btn.addEventListener('click', () => {
-      const fact = btn.closest('.ship-fact');
-      const raw = btn.getAttribute('aria-pressed') !== 'true';
-      btn.setAttribute('aria-pressed', String(raw));
-      $('.ship-raw', fact).hidden = !raw;
-      $('.ship-rendered', fact).hidden = raw;
+    shipPretty.adopt(box, facts);
+    $$('.ship-pretty', box).forEach(btn => btn.addEventListener('click', () => {
+      shipPretty.toggleFact(btn.closest('.ship-fact'));
     }));
   }
 
