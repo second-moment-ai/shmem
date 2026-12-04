@@ -57,7 +57,16 @@ func ScrubPaths(s string) string {
 		s = strings.ReplaceAll(s, "/Users/Shared", "\x00SHARED\x00")
 	}
 	for _, r := range pathRewrites {
-		s = r.re.ReplaceAllString(s, r.with)
+		// A match takes the separator after it, which the next path in
+		// a list (PATH=a:b, "ls a b") needs before it: go again until
+		// nothing changes. Each pass removes a match, so it ends.
+		for {
+			next := r.re.ReplaceAllString(s, r.with)
+			if next == s {
+				break
+			}
+			s = next
+		}
 	}
 	if shared {
 		s = strings.ReplaceAll(s, "\x00SHARED\x00", "/Users/Shared")

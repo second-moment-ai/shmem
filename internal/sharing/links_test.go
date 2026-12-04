@@ -27,10 +27,8 @@ func TestScrubLinks(t *testing.T) {
 		{"only the link", "https://claude.ai/code/session_01AbC", "[url]"},
 		{"routine", "It runs nightly from https://claude.ai/code/routines/trig_01AbC now.", "It runs nightly from [url] now."},
 		{"routine line", "Scheduled.\n\nhttps://claude.ai/code/routines/trig_01AbC", "Scheduled."},
-		// A placeholder a redaction left on a line of its own.
-		{"lone placeholder", "one\n\n[url]\n\ntwo", "one\n\ntwo"},
-		{"lone placeholder behind a bullet", "Links:\n- [url]\n- https://example.com/a", "Links:\n- https://example.com/a"},
-		{"placeholder in a sentence", "See [url] for the chart", "See [url] for the chart"},
+		// A placeholder already in the text is the author's: left alone.
+		{"a literal placeholder line", "[url]\nbase = \"https://example.com\"", "[url]\nbase = \"https://example.com\""},
 		// Left alone: other pages on the same site, other sites.
 		{"other pages", "Docs at https://claude.ai/login and https://example.com/code/session_1", "Docs at https://claude.ai/login and https://example.com/code/session_1"},
 		{"no links", "nothing to see\n\nhere", "nothing to see\n\nhere"},
@@ -83,4 +81,21 @@ func mustLoad(t *testing.T, p Publisher, ids ...string) []types.Fact {
 		t.Fatalf("loading %v: %v (%d facts)", ids, err, len(facts))
 	}
 	return facts
+}
+
+// A redaction that took a link standing alone leaves a line that is
+// only the placeholder; it goes. A line the source already had stays.
+func TestDropLonePlaceholders(t *testing.T) {
+	for _, tc := range []struct{ name, redacted, source, want string }{
+		{"a redaction's lone placeholder", "one\n\n[url]\n\ntwo", "one\n\nhttps://example.com/private\n\ntwo", "one\n\ntwo"},
+		{"behind a bullet", "Links:\n- [url]\n- https://example.com/a", "Links:\n- https://example.com/b\n- https://example.com/a", "Links:\n- https://example.com/a"},
+		{"in a sentence", "See [url] for the chart", "See https://example.com/c for the chart", "See [url] for the chart"},
+		{"the source's own line", "[url]\nbase = \"[redacted]\"", "[url]\nbase = \"https://example.com\"", "[url]\nbase = \"[redacted]\""},
+		{"nothing else left", "[url]", "https://example.com/private", "[url]"},
+		{"no placeholder", "plain", "plain", "plain"},
+	} {
+		if got := DropLonePlaceholders(tc.redacted, tc.source); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
 }

@@ -34,19 +34,17 @@ const LinkPlaceholder = "[url]"
 // and artifacts. A line that is only a session trailer or only such a
 // link (bare, in a markdown link, behind a bullet or an emoji) is
 // dropped; a link inside a sentence becomes LinkPlaceholder, a markdown
-// link keeping its label. A line that is only LinkPlaceholder already,
-// where a redaction took a link that stood alone, is dropped too: it
-// tells a reader nothing.
+// link keeping its label.
 func ScrubLinks(s string) string {
 	low := strings.ToLower(s)
-	if !strings.Contains(low, "claude.ai/") && !strings.Contains(low, "claude-session") && !strings.Contains(s, LinkPlaceholder) {
+	if !strings.Contains(low, "claude.ai/") && !strings.Contains(low, "claude-session") {
 		return s
 	}
 	lines := strings.Split(s, "\n")
 	out := make([]string, 0, len(lines))
 	changed := false
 	for i, line := range lines {
-		drop := sessionTrailerRe.MatchString(line) || lonePlaceholder(line)
+		drop := sessionTrailerRe.MatchString(line)
 		if !drop && privateLinkRe.MatchString(line) {
 			rest := privateLinkRe.ReplaceAllString(privateMarkdownLinkRe.ReplaceAllString(line, ""), "")
 			drop = !strings.ContainsFunc(rest, isWordRune)
@@ -76,6 +74,39 @@ func ScrubLinks(s string) string {
 		return LinkPlaceholder
 	}
 	return res
+}
+
+// DropLonePlaceholders returns redacted, the text a redaction made of
+// source, without the lines that are only LinkPlaceholder: where the
+// redaction took a link that stood alone, the line tells a reader
+// nothing. A source that already had such a line (a config's [url]
+// section, say) keeps all of them: they can't be told apart.
+func DropLonePlaceholders(redacted, source string) string {
+	if !strings.Contains(redacted, LinkPlaceholder) {
+		return redacted
+	}
+	for _, line := range strings.Split(source, "\n") {
+		if lonePlaceholder(line) {
+			return redacted
+		}
+	}
+	lines := strings.Split(redacted, "\n")
+	out := make([]string, 0, len(lines))
+	for i, line := range lines {
+		if !lonePlaceholder(line) {
+			out = append(out, line)
+			continue
+		}
+		// The blank line that set it apart goes with it, as in ScrubLinks.
+		last := i == len(lines)-1 || strings.TrimSpace(lines[i+1]) == ""
+		if last && len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+			out = out[:len(out)-1]
+		}
+	}
+	if len(out) == len(lines) || strings.TrimSpace(strings.Join(out, "\n")) == "" {
+		return redacted
+	}
+	return strings.Join(out, "\n")
 }
 
 // lonePlaceholder reports whether line holds LinkPlaceholder and
