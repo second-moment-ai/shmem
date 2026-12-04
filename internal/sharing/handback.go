@@ -2,6 +2,7 @@ package sharing
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -14,7 +15,8 @@ import (
 //     a JSON envelope ({"message":"…"}, the report with its newlines and
 //     quotes escaped) followed by the harness's acknowledgement;
 //   - the report as the parent session received it, under a frame line
-//     telling the model how to treat it, each line indented.
+//     telling the model how to treat it, each line indented, the whole
+//     sometimes inside an <agent-message> tag pair.
 //
 // Neither wrapping is anyone's words, and a reader of a shared span
 // gets the report harder to read for it. TidyHandback keeps the label
@@ -39,7 +41,7 @@ func TidyHandback(f types.Fact) (string, bool) {
 		}
 		return f.Content, false
 	}
-	if rest, ok := strings.CutPrefix(c, handbackFrame); ok {
+	if rest, ok := strings.CutPrefix(unwrapAgentMessage(c), handbackFrame); ok {
 		frame, report, _ := strings.Cut(rest, "\n")
 		if !strings.HasSuffix(strings.TrimSpace(frame), frameEnd) || strings.TrimSpace(report) == "" {
 			return f.Content, false
@@ -47,6 +49,19 @@ func TidyHandback(f types.Fact) (string, bool) {
 		return handbackFrame + "\n" + dedent(report), true
 	}
 	return f.Content, false
+}
+
+// agentMessageRe matches the tag pair a harness puts around a message
+// from another agent, the framed report included. The inside is group 1.
+var agentMessageRe = regexp.MustCompile(`(?s)^<agent-message(?:\s[^>]*)?>\n?(.*?)\n?</agent-message>$`)
+
+// unwrapAgentMessage is c without an agent-message tag pair around all
+// of it; c as it is when there is none.
+func unwrapAgentMessage(c string) string {
+	if m := agentMessageRe.FindStringSubmatch(c); m != nil {
+		return strings.TrimLeft(m[1], "\r\n")
+	}
+	return c
 }
 
 // envelopeMessage reads a hand-back call's argument: a JSON object
