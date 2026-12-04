@@ -493,10 +493,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the narrated lines, or every fact of the span as it ships (redacted or as written) — before you decide; `form` words it (\"redacted span of 3 fact(s), ships as 9 (narrated in part)\") and `ships` counts the facts listed, which can differ from `source_count`. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
-				"Args:\n    fact_id: the fact or nomination id to inspect\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
+				"Args:\n    fact_id: the fact or nomination id to inspect\n    to: for a nomination, preview sharing it to this target instead of its own (as share_facts' to would); a target the server doesn't know is refused, with the spelling it most likely meant\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			FactID string `json:"fact_id"`
+			To     string `json:"to,omitempty"`
 			Offset int    `json:"offset,omitempty"`
 			Limit  int    `json:"limit,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
@@ -506,10 +507,25 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			}
 			out := map[string]any{}
 			var body string
+			if input.To != "" && !strings.HasPrefix(input.FactID, "n-") {
+				return nil, nil, fmt.Errorf("to applies only to a nomination id (n-…)")
+			}
 			if strings.HasPrefix(input.FactID, "n-") {
-				p, err := staging.PreviewNominationWith(ws.Pub, input.FactID)
+				to := ""
+				if input.To != "" {
+					// Checked here, before anyone commits to the share,
+					// rather than when share_facts fails at it.
+					to = ws.Pub.OwnTarget(input.To)
+					if chk := ws.Pub.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
+						return nil, nil, fmt.Errorf("target %q is unknown on the server — %s", input.To, chk.Hint())
+					}
+				}
+				p, err := staging.PreviewNominationTo(ws.Pub, input.FactID, to)
 				if err != nil {
 					return nil, nil, err
+				}
+				if to != "" {
+					out["previewed_target"] = to // what to the preview was computed for
 				}
 				out["kind"] = "nomination"
 				out["id"] = p.ID

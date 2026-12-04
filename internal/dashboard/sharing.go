@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharestatus"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -27,6 +30,7 @@ func (s *Server) registerSharingRoutes() {
 	s.mux.HandleFunc("/api/staging", s.gatedShare(s.handleStaging))
 	s.mux.HandleFunc("/api/staging/preview", s.gatedShare(s.handleStagingPreview))
 	s.mux.HandleFunc("/api/staging/accept", s.gatedShare(s.handleStagingAccept))
+	s.mux.HandleFunc("/api/staging/targets", s.gatedShare(s.handleStagingTargets))
 	s.mux.HandleFunc("/api/staging/discard", s.gatedShare(s.handleStagingDiscard))
 	s.mux.HandleFunc("/api/staging/forget", s.gatedShare(s.handleStagingForget))
 	s.mux.HandleFunc("/api/memories", s.gatedShare(s.handleMemories))
@@ -136,7 +140,17 @@ func (s *Server) handleStagingPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	// The facts come whole whatever the limit; it only bounds the joined
 	// body share_show also returns, which this view doesn't use.
-	if err := shareCall(r, "share_show", map[string]any{"fact_id": id, "limit": 1}, &shown); err != nil {
+	args := map[string]any{"fact_id": id, "limit": 1}
+	// A target picked on the card: preview it there, under that space's
+	// share filters. An unknown one is refused here, before any share.
+	if to := strings.TrimSpace(r.URL.Query().Get("to")); to != "" {
+		if err := checkOwnTarget(r, to); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		args["to"] = to
+	}
+	if err := shareCall(r, "share_show", args, &shown); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -218,6 +232,27 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"space": space, "memories": held, "facts": placed, "events": events})
 }
 
+// checkOwnTarget refuses a bare target (one of the user's own projects)
+// that doesn't exist yet, as `shmem share --to` does without --create:
+// an explicit aim at a missing project is likelier a typo than a wish
+// to create one. A foreign ref is left to the server, which checks it
+// against the spaces it lists for the user.
+func checkOwnTarget(r *http.Request, to string) error {
+	if _, _, foreign := permissions.ParseProjectRef(to); foreign {
+		return nil
+	}
+	if err := shareCall(r, "project_info", map[string]any{"name": to}, nil); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return fmt.Errorf("you have no project named %q — create it first (shmem admin project create %s)", to, to)
+		}
+		return err
+	}
+	return nil
+}
+
+// handleStagingAccept shares one nomination: share_facts, the call
+// `shmem share <n-id> [--to <target>]` makes, so every surface shares
+// the same way. No to means the nomination's own target.
 func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
@@ -225,15 +260,69 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ID string `json:"id"`
+		To string `json:"to"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
-		http.Error(w, "id required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") {
+		http.Error(w, "nomination id required", http.StatusBadRequest)
 		return
 	}
-	// Drafts model: nominations ARE draft memories now; there is
-	// nothing to accept. Point callers at the share verb.
-	writeError(w, http.StatusGone,
-		"nominations share directly — use: shmem share "+req.ID+" [--to <project>]")
+	args := map[string]any{"nomination_id": req.ID}
+	if to := strings.TrimSpace(req.To); to != "" {
+		if err := checkOwnTarget(r, to); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		args["to"] = to
+	}
+	var res struct {
+		FactIDs []string `json:"fact_ids"`
+		Snippet string   `json:"snippet"`
+		Target  string   `json:"target"`
+		// GrantWarning says the share landed but its readers may not
+		// see it yet; the card shows it with the result.
+		GrantWarning string `json:"grant_warning,omitempty"`
+	}
+	if err := shareCall(r, "share_facts", args, &res); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if res.FactIDs == nil {
+		res.FactIDs = []string{}
+	}
+	writeJSON(w, map[string]any{
+		"shared": req.ID, "fact_ids": res.FactIDs, "snippet": res.Snippet,
+		"target": res.Target, "grant_warning": res.GrantWarning,
+	})
+}
+
+// handleStagingTargets lists where a nomination can be shared, for the
+// card's target picker: the user's own projects, and the spaces the
+// server lists as shared with them. The picker also takes free text;
+// this list is a convenience, and the server stays the authority.
+func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
+	own := []string{}
+	if st, err := s.openStore(); err == nil {
+		if ps, err := listProjects(st); err == nil {
+			for _, p := range ps {
+				own = append(own, p.Name)
+			}
+		}
+		st.Close()
+	}
+	shared := []string{}
+	sharedErr := ""
+	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
+	defer cancel()
+	if text, err := callShareTool(ctx, "list_shared_projects", nil, nil); err != nil {
+		sharedErr = err.Error()
+	} else if refs, err := remotedb.ParseSharedProjects(text); err != nil {
+		sharedErr = err.Error()
+	} else if refs != nil {
+		shared = refs
+	}
+	sort.Strings(own)
+	sort.Strings(shared)
+	writeJSON(w, map[string]any{"own": own, "shared": shared, "shared_error": sharedErr})
 }
 
 func (s *Server) handleStagingDiscard(w http.ResponseWriter, r *http.Request) {

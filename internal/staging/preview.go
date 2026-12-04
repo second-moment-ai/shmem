@@ -36,6 +36,13 @@ func PreviewNomination(root, dbPath, nomID, actorUser, actorAgent string) (Previ
 
 // PreviewNominationWith is PreviewNomination for the workspace pub names.
 func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error) {
+	return PreviewNominationTo(pub, nomID, "")
+}
+
+// PreviewNominationTo is PreviewNominationWith against target instead of
+// the nomination's own aim: what sharing it there (share_facts' to)
+// would publish, under that target's share filters. "" keeps the aim.
+func PreviewNominationTo(pub sharing.Publisher, nomID, target string) (Preview, error) {
 	root := pub.Root
 	ib, err := Open(root)
 	if err != nil {
@@ -58,7 +65,9 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 	// appear in the preview and a fact a drop rule would block is flagged
 	// rather than shown as shippable. Best-effort: if the filters can't be
 	// loaded we fall back to the raw facts rather than hide the content.
-	target := it.Target
+	if target == "" {
+		target = it.Target
+	}
 	if target == "" {
 		if cfg, cerr := LoadRulesConfigFor(pub); cerr == nil {
 			target = cfg.DefaultTarget()
