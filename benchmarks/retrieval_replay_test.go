@@ -534,6 +534,12 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.SplitGroupEnv, os.Getenv(qa.SplitGroupEnv))
 		e.SplitGroup, set = sg, true
 	}
+	if sg, err := qa.ParseSplitRel(os.Getenv(qa.SplitRelEnv)); err != nil {
+		t.Fatalf("%s: %v", qa.SplitRelEnv, err)
+	} else if sg != nil {
+		t.Logf("%s=%s", qa.SplitRelEnv, os.Getenv(qa.SplitRelEnv))
+		e.SplitGroup, set = sg, true
+	}
 	if !set {
 		return nil, arm
 	}

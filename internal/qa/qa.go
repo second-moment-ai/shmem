@@ -717,7 +717,24 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Experiment.SplitGroup: each split fact keeps its best pieces, and
 	// the budget counts it once.
 	sg := exp.splitGroup()
-	recallResult.Facts = sg.pick(recallResult.Facts)
+	if sg != nil && sg.Relevant {
+		t := time.Now()
+		q := relQuery{question: question, rewrites: rewrites}
+		if qe != nil {
+			q.weight = qe.Weight
+		}
+		pieces := func(parent types.FactID) []types.Fact {
+			fs, err := p.DB.Store.GetMany(p.DB.SplitPieces(parent))
+			if err != nil {
+				return nil
+			}
+			return keepFacts(fs, keep)
+		}
+		recallResult.Facts = sg.pickRelevant(q, recallResult.Facts, pieces)
+		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
+	} else {
+		recallResult.Facts = sg.pick(recallResult.Facts)
+	}
 	if backfillWindow {
 		if n := sg.entries(recallResult.Facts, resolvedMaxFacts); len(recallResult.Facts) > n {
 			recallResult.Facts = recallResult.Facts[:n]

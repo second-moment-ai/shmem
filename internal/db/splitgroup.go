@@ -9,9 +9,10 @@ import (
 // splitParentCache memoizes the piece -> parent map of a split store for
 // RecallExperiment.SplitGroup, rebuilt when the store's size changes.
 type splitParentCache struct {
-	mu      sync.Mutex
-	n       int
-	parents map[types.FactID]types.FactID
+	mu       sync.Mutex
+	n        int
+	parents  map[types.FactID]types.FactID
+	children map[types.FactID][]types.FactID
 }
 
 // splitParentOf returns a function mapping a fact id to the id of the fact
@@ -24,6 +25,10 @@ func (db *MemoryDB) splitParentOf() func(types.FactID) types.FactID {
 	if err == nil && (c.parents == nil || n != c.n) {
 		if m, err := db.Store.MetadataParents(SplitParentKey); err == nil {
 			c.parents, c.n = m, n
+			c.children = make(map[types.FactID][]types.FactID, len(m)/2)
+			for piece, parent := range m {
+				c.children[parent] = append(c.children[parent], piece)
+			}
 		}
 	}
 	m := c.parents
@@ -33,6 +38,16 @@ func (db *MemoryDB) splitParentOf() func(types.FactID) types.FactID {
 		}
 		return id
 	}
+}
+
+// SplitPieces returns the ids of every piece split from parent (in no
+// particular order), or nil when parent is not a split fact.
+func (db *MemoryDB) SplitPieces(parent types.FactID) []types.FactID {
+	db.splitParentOf() // refreshes the cache when the store changed
+	c := &db.splitParents
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]types.FactID(nil), c.children[parent]...)
 }
 
 // groupCut keeps the entries of list, in order, until n distinct parents

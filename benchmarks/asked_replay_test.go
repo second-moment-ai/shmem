@@ -414,8 +414,10 @@ type askedOut struct {
 	NearDup string `json:"near_dup,omitempty"`
 	// SplitPool and SplitGroup are SHMEM_EXP_SPLIT_POOL's and
 	// SHMEM_EXP_SPLIT_GROUP's settings.
-	SplitPool        string                `json:"split_pool,omitempty"`
-	SplitGroup       string                `json:"split_group,omitempty"`
+	SplitPool  string `json:"split_pool,omitempty"`
+	SplitGroup string `json:"split_group,omitempty"`
+	// SplitRel is SHMEM_EXP_SPLIT_REL's setting.
+	SplitRel         string                `json:"split_rel,omitempty"`
 	NearDupCollapsed []qa.NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
 	// QueryExpansion is SHMEM_EXP_QUERY_EXPANSION's setting and
 	// QueryRewrites the number of rewrites searched.
@@ -1857,6 +1859,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.SplitGroup = sg
 			o.SplitGroup = os.Getenv(qa.SplitGroupEnv)
+		}
+		if sg, err := qa.ParseSplitRel(os.Getenv(qa.SplitRelEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.SplitRelEnv, err)
+		} else if sg != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.SplitGroup = sg
+			o.SplitRel = os.Getenv(qa.SplitRelEnv)
 		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {

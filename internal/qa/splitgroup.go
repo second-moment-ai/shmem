@@ -43,6 +43,13 @@ type SplitGroup struct {
 	// Chars is the most characters one split fact's pieces may send
 	// together (> 0).
 	Chars int `json:"chars"`
+	// Relevant, when set, chooses each kept fact's pieces among all of
+	// them by their match to the question (pickRelevant) rather than by
+	// rank (ParseSplitRel). false is SHMEM_EXP_SPLIT_GROUP's behaviour.
+	Relevant bool `json:"relevant,omitempty"`
+	// RankWeight is how much a piece's retrieval rank adds to its
+	// relevance score under Relevant (see pickRelevant).
+	RankWeight float64 `json:"rank_weight,omitempty"`
 }
 
 // ParseSplitGroup reads "chars", for example "4000". An empty string is
