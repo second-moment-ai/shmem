@@ -1452,6 +1452,7 @@
       const shared = (shareTargets.shared || []).map(t => opt(t, t === current ? 'current' : '')).join('');
       opts = (own ? `<div class="target-group">Your projects</div>${own}` : '') +
         (shared ? `<div class="target-group">Shared with you</div>${shared}` : '') +
+        (shareTargets.own_error ? `<div class="target-group">Couldn't list your projects: ${esc(shareTargets.own_error)}</div>` : '') +
         (shareTargets.shared_error ? `<div class="target-group">Couldn't list shared spaces: ${esc(shareTargets.shared_error)}</div>` : '') +
         (!own && !shared ? '<div class="target-group">No match — Use this target checks what you typed</div>' : '');
     }

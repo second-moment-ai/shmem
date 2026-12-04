@@ -252,19 +252,26 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 // checkOwnTarget refuses a bare target (one of the user's own projects)
 // that doesn't exist yet, as `shmem share --to` does without --create:
 // an explicit aim at a missing project is likelier a typo than a wish
-// to create one. A foreign ref is left to the server, which checks it
-// against the spaces it lists for the user.
+// to create one. Existing means holding facts on the account, read from
+// list_project_counts, the same list the picker offers, so every
+// project it shows passes. A foreign ref is left to the server, which
+// checks it against the spaces it lists for the user.
 func checkOwnTarget(r *http.Request, to string) error {
 	if _, _, foreign := permissions.ParseProjectRef(to); foreign {
 		return nil
 	}
-	if err := shareCall(r, "project_info", map[string]any{"name": to}, nil); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return fmt.Errorf("you have no project named %q — create it first (shmem admin project create %s)", to, to)
-		}
+	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
+	defer cancel()
+	var counts struct {
+		Counts map[string]int `json:"counts"`
+	}
+	if _, err := callShareTool(ctx, "list_project_counts", nil, &counts); err != nil {
 		return err
 	}
-	return nil
+	if counts.Counts[to] > 0 {
+		return nil
+	}
+	return fmt.Errorf("you have no project named %q — create it first (shmem admin project create %s)", to, to)
 }
 
 // handleStagingAccept shares one nomination: share_facts, the call
@@ -345,23 +352,31 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStagingTargets lists where a nomination can be shared, for the
-// card's target picker: the user's own projects, and the spaces the
-// server lists as shared with them. The picker also takes free text;
-// this list is a convenience, and the server stays the authority.
+// card's target picker: the projects the server has for the user, and
+// the spaces it lists as shared with them. Both come from the server,
+// which is what checks a target when it is used; the local store's
+// project tags would offer names the server refuses. The picker also
+// takes free text, and the server stays the authority.
 func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
-	own := []string{}
-	if st, err := s.openStore(); err == nil {
-		if ps, err := listProjects(st); err == nil {
-			for _, p := range ps {
-				own = append(own, p.Name)
-			}
-		}
-		st.Close()
-	}
-	shared := []string{}
-	sharedErr := ""
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
+	// Your projects are the ones holding facts on your account: what
+	// project_info, the check a target goes through, counts as existing.
+	// A shared space's own tag is listed below, as a space.
+	own, ownErr := []string{}, ""
+	var counts struct {
+		Counts map[string]int `json:"counts"`
+	}
+	if _, err := callShareTool(ctx, "list_project_counts", nil, &counts); err != nil {
+		ownErr = err.Error()
+	} else {
+		for name, n := range counts.Counts {
+			if _, _, foreign := permissions.ParseProjectRef(name); n > 0 && !foreign {
+				own = append(own, name)
+			}
+		}
+	}
+	shared, sharedErr := []string{}, ""
 	if text, err := callShareTool(ctx, "list_shared_projects", nil, nil); err != nil {
 		sharedErr = err.Error()
 	} else if refs, err := remotedb.ParseSharedProjects(text); err != nil {
@@ -371,7 +386,7 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(own)
 	sort.Strings(shared)
-	writeJSON(w, map[string]any{"own": own, "shared": shared, "shared_error": sharedErr})
+	writeJSON(w, map[string]any{"own": own, "shared": shared, "own_error": ownErr, "shared_error": sharedErr})
 }
 
 func (s *Server) handleStagingDiscard(w http.ResponseWriter, r *http.Request) {
