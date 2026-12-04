@@ -25,15 +25,19 @@ func TestMCPReadsLogTheReaderNotTheFilter(t *testing.T) {
 	cs := localSession(t) // connects as client "agent"
 	ctx := context.Background()
 
-	// A fact written by another agent, so the filtered reads below
-	// return it and write retrievals rows.
+	// A fact written by another user and agent, so the filtered reads
+	// below return it and write retrievals rows. Both filter values
+	// differ from the reader's, so the check catches either half of
+	// the identity being taken from the filter.
+	t.Setenv("SHMEM_CALLER_USER", "writer@host")
 	t.Setenv("SHMEM_CALLER_AGENT", "writer-agent")
 	if _, err := addMemory(newTestLLM(), "The walrus deploy runs on Tuesdays", "user"); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("SHMEM_CALLER_USER", "reader@host")
 	t.Setenv("SHMEM_CALLER_AGENT", "")
 
-	filter := map[string]any{"caller_user": "reader@host", "caller_agent": "writer-agent"}
+	filter := map[string]any{"caller_user": "writer@host", "caller_agent": "writer-agent"}
 	for _, call := range []struct {
 		tool string
 		args map[string]any
