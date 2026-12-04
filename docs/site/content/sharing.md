@@ -46,7 +46,10 @@ A **target** is where a share goes:
   `shmem project share team-memories -g dan/demo-team -p r`. The grant
   IS the standing share — captures and shares into a granted project are
   visible to the group as they land. `r` grants read; `rw` also lets
-  members share into and retract from the project.
+  members share into and retract from the project. The `default` project, where
+  everything captured outside a project lands, can't be granted: share a
+  named project instead. A group's members also see the project's whole
+  history, including what was shared before they joined.
 - An **owner-qualified ref** (`dan/team-wiki`) is a project in another
   user's root that you hold a write grant on — a *co-writable space*.
   Shares into it go over the wire to the owner's root, gated server-side.
