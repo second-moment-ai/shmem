@@ -534,6 +534,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	if loc != nil {
 		t.Logf("%s=%s", qa.LocalityEnv, os.Getenv(qa.LocalityEnv))
 		e.Locality, set = loc, true
+		tail, err := qa.ParseLocTail(os.Getenv(qa.LocTailEnv))
+		if err != nil {
+			t.Fatalf("%s: %v", qa.LocTailEnv, err)
+		}
+		if tail != "" {
+			t.Logf("%s=%s", qa.LocTailEnv, tail)
+			e.Locality.Tail = tail
+		}
 	}
 	if qe := queryExpansionFromEnv(t); qe != nil {
 		e.QueryExpansion, set = qe, true
