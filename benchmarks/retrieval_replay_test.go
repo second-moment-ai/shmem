@@ -519,6 +519,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.NearDupEnv, os.Getenv(qa.NearDupEnv))
 		e.NearDup, set = nd, true
 	}
+	loc, err := qa.ParseLocality(os.Getenv(qa.LocalityEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.LocalityEnv, err)
+	}
+	if loc != nil {
+		t.Logf("%s=%s", qa.LocalityEnv, os.Getenv(qa.LocalityEnv))
+		e.Locality, set = loc, true
+	}
 	if qe := queryExpansionFromEnv(t); qe != nil {
 		e.QueryExpansion, set = qe, true
 	}

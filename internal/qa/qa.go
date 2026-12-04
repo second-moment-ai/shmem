@@ -559,6 +559,8 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// backfillWindow is set when the Experiment's WindowMinFacts asks for
 	// the unfiltered ranking behind a short windowed result.
 	backfillWindow := false
+	// usedWindow is set when the ranking came from the time-windowed recall.
+	usedWindow := false
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
 		windowed := timeFilter
 		var rec *AskRecall
@@ -570,6 +572,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		filtered, err := p.expandedRecall(qe, rewrites, recallQ, recallMax, windowed)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
+			usedWindow = true
 		}
 		if rec != nil {
 			rec.Facts = len(filtered.Facts)
@@ -732,6 +735,25 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
 		if trace != nil {
 			trace.NearDupCollapsed = append([]NearDupCollapsed{}, gone...)
+		}
+	}
+
+	// Experiment.Locality: the top facts pass score to the facts linked to
+	// them before the cut.
+	if loc := exp.locality(); loc != nil {
+		t := time.Now()
+		locKeep := keep
+		if usedWindow {
+			locKeep = func(f types.Fact) bool {
+				return keep(f) && (timeFilter.Since.IsZero() || !f.Timestamp.Before(timeFilter.Since)) &&
+					(timeFilter.Before.IsZero() || f.Timestamp.Before(timeFilter.Before))
+			}
+		}
+		var lt *LocalityTrace
+		recallResult.Facts, lt = loc.propagate(p.DB.Store, recallResult.Facts, resolvedMaxFacts, locKeep)
+		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
+		if trace != nil {
+			trace.Locality = lt
 		}
 	}
 

@@ -93,6 +93,11 @@ type Experiment struct {
 	// budget is filled (NearDup). nil is production.
 	NearDup *NearDup `json:"near_dup,omitempty"`
 
+	// Locality lets score flow from the top facts to the facts linked to
+	// them (same session, shared rare identifier) before the budget cut
+	// (Locality). nil is production.
+	Locality *Locality `json:"locality,omitempty"`
+
 	// QueryExpansion searches a few model-written rewrites of the question
 	// alongside it and fuses the rankings (QueryExpansion). nil is
 	// production.
