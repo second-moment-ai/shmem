@@ -212,7 +212,10 @@ func LoadForTagsIn(root string, tags ...string) (*Matcher, error) {
 	merged := &Matcher{}
 	seen := map[string]bool{}
 	for _, tag := range tags {
-		if tag == "" || seen[tag] || root == "" {
+		// A tag that can't name a rule file (ValidTag: one path
+		// component) has none; skipping it keeps a stray tag from
+		// loading rules from anywhere but root's projects dir.
+		if tag == "" || seen[tag] || root == "" || !ValidTag(tag) {
 			continue
 		}
 		seen[tag] = true

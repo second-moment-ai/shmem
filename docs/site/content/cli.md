@@ -143,7 +143,7 @@ See [Get Started](../get-started/) for the full walkthrough and the "[Agents tha
 
 `shmem hook user-message` / `response` / `tool-use` / `gemini-response` resolve the target project in this order on every invocation:
 
-1. Walk up from the `cwd` field in the hook's JSON payload looking for a `.shmem/project` marker file.
+1. Walk up from the `cwd` field in the hook's JSON payload looking for a `.shmem/project` marker file. A marker counts only when it is a small regular file you own (a symlink to one is fine) holding a single project name, with no `/`, `\\` or `..` path; any other is passed over as if absent, and the walk goes on up.
 2. If none is found, use `SHMEM_DEFAULT_PROJECT` (set in `~/.shmem/.env` or your shell).
 3. Then `SHMEM_PROJECT` (deprecated for the `shmem` CLI; still honored for one release with a one-shot warning. Continues to be the canonical config mechanism for `shmem-mcp`).
 4. Otherwise, fall back to the `default` project.

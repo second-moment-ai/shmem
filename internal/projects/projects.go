@@ -458,15 +458,13 @@ func ResolveProjectWithSource(cwd string) (string, ProjectSource) {
 }
 
 // findProjectFromDir walks up from dir looking for a .shmem/project file,
-// stopping at the filesystem root. Returns the trimmed project name and true
-// if a non-empty file is found.
+// stopping at the filesystem root. Returns the project name and true for
+// the first marker ReadMarker accepts; a marker it refuses is passed
+// over as if absent.
 func findProjectFromDir(dir string) (string, bool) {
 	for {
-		data, err := os.ReadFile(filepath.Join(dir, ".shmem", "project"))
-		if err == nil {
-			if name := strings.TrimSpace(string(data)); name != "" {
-				return name, true
-			}
+		if name, ok := ReadMarker(dir); ok {
+			return name, true
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {

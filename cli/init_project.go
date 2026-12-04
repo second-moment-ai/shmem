@@ -65,7 +65,7 @@ func runInitProject(name string, install installOpts) error {
 		return err
 	}
 	if name == "" {
-		if existing := readProjectMarker(cwd); existing != "" {
+		if existing, ok := projects.ReadMarker(cwd); ok {
 			fmt.Printf("This directory is already the shmem project %q.\n", existing)
 			return nil
 		}

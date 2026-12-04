@@ -1078,6 +1078,13 @@ func expandInputPath(input string, includeExts []string) ([]string, error) {
 		if fi.IsDir() {
 			return nil
 		}
+		// Walk reports links unfollowed. A directory is often a cloned
+		// repo, and a link in it (git keeps them) could point anywhere:
+		// ~/.aws/credentials, /dev/zero. Import only the files that are
+		// really there.
+		if !fi.Mode().IsRegular() {
+			return nil
+		}
 		ext := strings.ToLower(filepath.Ext(path))
 		for _, want := range includeExts {
 			if ext == want {
@@ -1090,6 +1097,9 @@ func expandInputPath(input string, includeExts []string) ([]string, error) {
 	return out, err
 }
 
+// maxImportFileBytes bounds one file imported as notes.
+const maxImportFileBytes = 64 << 20
+
 // factsFromFile reads a file and converts it into one fact per paragraph.
 // Each fact's content is prefixed with the file title (base name without
 // extension) and, for markdown files, the heading path the paragraph sits
@@ -1099,7 +1109,7 @@ func expandInputPath(input string, includeExts []string) ([]string, error) {
 // come from the file's mtime so re-importing the same file dedups
 // correctly (the dedup key is content+timestamp).
 func factsFromFile(path string) ([]types.Fact, error) {
-	data, err := os.ReadFile(path)
+	data, err := readRegularFile(path, maxImportFileBytes)
 	if err != nil {
 		return nil, err
 	}
