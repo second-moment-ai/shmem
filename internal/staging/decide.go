@@ -349,9 +349,9 @@ func NominationCollapsesTools(root, id string) bool {
 // title and what it shipped. A nomination that already has an entry is
 // left alone, so it is safe to run again. One shared unaimed is logged
 // with no target: where it went is not recorded, and readers match it
-// by fact id alone. A share made with edited content placed a fact the
-// nomination does not name, beyond the one recorded as placed; that
-// one keeps its first-line title. Returns how many entries it wrote.
+// by its facts alone. A share whose placed facts differ from what this
+// logs (part of the span left out at share time) keeps its first-line
+// title. Returns how many entries it wrote.
 func BackfillShareTitles(root string) (int, error) {
 	if _, err := os.Stat(Path(root)); err != nil {
 		return 0, nil // no staging: nothing was ever nominated here
@@ -391,9 +391,12 @@ func BackfillShareTitles(root string) (int, error) {
 		if it.Title == "" || have[it.ID] {
 			continue
 		}
-		placed := slices.Clone(it.Shipping())
+		// What the share placed: what the nomination ships, unless the
+		// fact recorded as placed is not among it, in which case the
+		// share was edited and placed that one fact instead.
+		placed := it.Shipping()
 		if it.PlacedID != "" && !slices.Contains(placed, it.PlacedID) {
-			placed = append(placed, it.PlacedID)
+			placed = []string{it.PlacedID}
 		}
 		if _, err := ledger.Append(shares.Entry{
 			Timestamp: it.Touched(),

@@ -112,6 +112,22 @@ func TestShareCheckRedraftsThenShares(t *testing.T) {
 	if len(log) != 1 || log[0].Title != "Fixed it" || log[0].Heading() != "Fixed it" {
 		t.Errorf("share log = %+v; want the share titled %q", log, "Fixed it")
 	}
+	// Deleted, the share keeps no title: it reads as retracted.
+	memDel, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memDel.Store.Delete(types.FactID(log[0].FactID)); err != nil {
+		t.Fatal(err)
+	}
+	memDel.Close()
+	log, err = testPub(root, dbPath).ShareLog("", time.Time{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 1 || log[0].Title != "" || log[0].Heading() != "(retracted)" {
+		t.Errorf("share log after delete = %+v; want it untitled, retracted", log)
+	}
 	// The redraft was told what the check objected to, and what the
 	// team bucket covers.
 	ps := distillPrompts(l)

@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1515,8 +1516,13 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 		out = append(out, LogEntry{
 			When: f.Timestamp, Actor: f.Metadata["actor"], Person: f.Person(), Event: f.Metadata["event"],
 			FactID: head, FactIDs: ids, Count: f.Metadata["count"], Target: f.Project,
-			Snippet: snippet(head), Title: titles.of(p.OwnTarget(f.Project), ids),
+			Snippet: snippet(head),
 		})
+		if out[len(out)-1].Snippet != "(retracted)" {
+			// A retracted share keeps no title either: deleting the
+			// facts leaves nothing of them on screen.
+			out[len(out)-1].Title = titles.of(p.OwnTarget(f.Project), ids)
+		}
 	}
 
 	if includePrivate {
@@ -1547,13 +1553,22 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 	return out, nil
 }
 
-// nominationTitles maps target and placed fact id to the title of the
-// nomination whose share placed it, from the private ledger's
-// nomination-share entries. Newest wins: the ledger lists newest first.
-// An entry with no target (backfilled from an unaimed nomination, whose
-// destination staging never recorded) is keyed under "" and matches a
-// share of its facts to any target.
-type nominationTitles map[[2]string]string
+// nominationTitles holds the titles of your own nomination shares,
+// from the private ledger's nomination-share entries, keyed by the
+// first fact each placed. A share event takes a title only from an
+// entry that placed exactly the facts it names, so a later share of
+// some of the same facts by id, with no nomination, keeps its
+// first-line title. An entry with no target (backfilled from an
+// unaimed nomination, whose destination staging never recorded)
+// matches a share of those facts to any target, after any entry for
+// that target. Newest first, as the ledger lists them.
+type nominationTitles map[string][]nominationTitle
+
+type nominationTitle struct {
+	target string
+	ids    []string // sorted
+	title  string
+}
 
 func (p Publisher) nominationTitles() nominationTitles {
 	out := nominationTitles{}
@@ -1568,29 +1583,32 @@ func (p Publisher) nominationTitles() nominationTitles {
 	}
 	for _, e := range entries {
 		title := e.Refs["title"]
-		if title == "" {
+		if title == "" || len(e.SourceIDs) == 0 {
 			continue
 		}
 		target := e.Target
 		if target != "" {
 			target = p.OwnTarget(target)
 		}
-		for _, id := range e.SourceIDs {
-			k := [2]string{target, id}
-			if _, ok := out[k]; !ok {
-				out[k] = title
-			}
-		}
+		ids := slices.Clone(e.SourceIDs)
+		slices.Sort(ids)
+		out[ids[0]] = append(out[ids[0]], nominationTitle{target: target, ids: ids, title: title})
 	}
 	return out
 }
 
-// of returns the title for a share of ids to target, or "".
+// of returns the title for a share event that placed ids in target,
+// or "".
 func (t nominationTitles) of(target string, ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
 	for _, tg := range []string{target, ""} {
-		for _, id := range ids {
-			if title, ok := t[[2]string{tg, id}]; ok {
-				return title
+		for _, n := range t[sorted[0]] {
+			if n.target == tg && slices.Equal(n.ids, sorted) {
+				return n.title
 			}
 		}
 	}

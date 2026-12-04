@@ -675,6 +675,7 @@ func TestBackfillShareTitles(t *testing.T) {
 		{ID: "n-aimed", Title: "Aimed", Rule: "r", SourceIDs: []string{"a1", "a2"}, Target: "team-notes"},
 		{ID: "n-unaimed", Title: "Unaimed", SourceIDs: []string{"u1", "u2"}},
 		{ID: "n-logged", Title: "Logged", SourceIDs: []string{"l1"}, Target: "team-notes"},
+		{ID: "n-edited", Title: "Edited", SourceIDs: []string{"e1", "e2"}, Target: "team-notes"},
 		{ID: "n-pending", Title: "Pending", SourceIDs: []string{"p1"}},
 	} {
 		if ok, err := ib.Add(it); !ok || err != nil {
@@ -684,6 +685,8 @@ func TestBackfillShareTitles(t *testing.T) {
 	ib.SetStatus("n-aimed", StatusShared, "d1")
 	ib.SetPlaced("n-aimed", "d1")
 	ib.SetStatus("n-unaimed", StatusAutoShared, "")
+	ib.SetStatus("n-edited", StatusShared, "")
+	ib.SetPlaced("n-edited", "m1") // shared with edited content: one minted fact
 	ib.Close()
 	ResolveNomination(root, "n-logged", Placement{FactIDs: []string{"l1"}, Target: "team-notes"})
 
@@ -705,8 +708,11 @@ func TestBackfillShareTitles(t *testing.T) {
 		}
 		got[e.Selector] = e
 	}
-	if len(got) != 3 {
-		t.Fatalf("entries = %+v; want aimed, unaimed and logged", entries)
+	if len(got) != 4 {
+		t.Fatalf("entries = %+v; want aimed, unaimed, edited and logged", entries)
+	}
+	if e := got["n-edited"]; !slices.Equal(e.SourceIDs, []string{"m1"}) {
+		t.Errorf("edited = %+v; want only the minted fact it placed", e)
 	}
 	if e := got["n-aimed"]; e.Refs["title"] != "Aimed" || e.Target != "team-notes" || !slices.Equal(e.SourceIDs, []string{"d1"}) {
 		t.Errorf("aimed = %+v; want its title, target and distilled fact", e)

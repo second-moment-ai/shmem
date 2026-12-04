@@ -2,25 +2,31 @@ package sharing
 
 import "testing"
 
-// A title logged with a target names shares of its facts to that target
-// only; one logged without (a backfilled unaimed nomination) names a
-// share of its facts anywhere, after any target-specific title.
+// A share event takes a nomination's title only from an entry that
+// placed exactly its facts, in any order: a later share of some of them
+// by id keeps its first-line title. An entry for the event's target
+// wins over one logged with no target (a backfilled unaimed
+// nomination), which matches any target.
 func TestNominationTitlesOf(t *testing.T) {
 	titles := nominationTitles{
-		{"team", "f1"}:  "Aimed",
-		{"", "f2"}:      "Unaimed",
-		{"other", "f2"}: "Aimed elsewhere",
+		"a": {{target: "team", ids: []string{"a", "b", "c"}, title: "Span"}},
+		"d": {
+			{target: "", ids: []string{"d"}, title: "Unaimed"},
+			{target: "other", ids: []string{"d"}, title: "Aimed elsewhere"},
+		},
 	}
 	for _, tc := range []struct {
 		target string
 		ids    []string
 		want   string
 	}{
-		{"team", []string{"f1"}, "Aimed"},
-		{"other", []string{"f1"}, ""},
-		{"team", []string{"x", "f2"}, "Unaimed"},
-		{"other", []string{"f2"}, "Aimed elsewhere"},
-		{"team", []string{"x"}, ""},
+		{"team", []string{"c", "a", "b"}, "Span"},
+		{"team", []string{"a"}, ""},
+		{"team", []string{"a", "b", "c", "x"}, ""},
+		{"elsewhere", []string{"a", "b", "c"}, ""},
+		{"team", []string{"d"}, "Unaimed"},
+		{"other", []string{"d"}, "Aimed elsewhere"},
+		{"team", nil, ""},
 	} {
 		if got := titles.of(tc.target, tc.ids); got != tc.want {
 			t.Errorf("of(%q, %v) = %q, want %q", tc.target, tc.ids, got, tc.want)
