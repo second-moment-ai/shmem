@@ -289,6 +289,22 @@ test('a reply marker labels the reply; the quote is a blockquote', () => {
   assert.match(html, /<div class="md-note">a &lt;b&gt;note&lt;\/b&gt;<\/div>$/);
 });
 
+test('tab-separated rows render as a table, header first', () => {
+  const html = renderMarkdown('> Measure\tQuestions\tKeyword strings\n> Covered by **retrieval**\t69.1%\t85.3%\n> Agreed\t24 of 25\n\nAfter.');
+  onlyOurs(html);
+  assert.match(html, /<blockquote class="md-quote"><div class="md-table-wrap"><table class="md-table"><thead><tr><th>Measure<\/th><th>Questions<\/th><th>Keyword strings<\/th><\/tr><\/thead>/);
+  assert.match(html, /<tr><td>Covered by <strong>retrieval<\/strong><\/td><td>69\.1%<\/td><td>85\.3%<\/td><\/tr><tr><td>Agreed<\/td><td>24 of 25<\/td><td><\/td><\/tr>/);
+
+  const corner = renderMarkdown('\tSmall\tLarge\nCandidates\tAll\tCapped');
+  assert.match(corner, /<thead><tr><th><\/th><th>Small<\/th><th>Large<\/th><\/tr><\/thead><tbody><tr><td>Candidates<\/td><td>All<\/td><td>Capped<\/td><\/tr>/);
+});
+
+test('tab-indented lines and a single tabbed line are not tables', () => {
+  assert.doesNotMatch(renderMarkdown('\tfirst indented\n\tsecond indented'), /<table/);
+  assert.doesNotMatch(renderMarkdown('one\ttwo'), /<table/);
+  assert.doesNotMatch(renderMarkdown('```\na\tb\nc\td\n```'), /<table/);
+});
+
 test('plain text renders line by line, as written', () => {
   assert.equal(renderMarkdown('one\n  two'), '<div class="md-line">one</div>\n<div class="md-line">  two</div>');
 });

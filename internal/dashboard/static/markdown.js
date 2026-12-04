@@ -97,8 +97,20 @@
       `<tbody>${rows.map(r => row('td', cells(r))).join('')}</tbody></table></div>`;
   }
 
+  function tsvTableHTML(rows) {
+    const n = Math.max(...rows.map(r => r.length));
+    const row = (tag, r) => {
+      const cs = r.slice();
+      while (cs.length < n) cs.push('');
+      return `<tr>${cs.map(c => `<${tag}>${inline(c)}</${tag}>`).join('')}</tr>`;
+    };
+    return `<div class="md-table-wrap"><table class="md-table"><thead>${row('th', rows[0])}</thead>` +
+      `<tbody>${rows.slice(1).map(r => row('td', r)).join('')}</tbody></table></div>`;
+  }
+
   // renderMarkdown renders raw text as HTML: headings, bullet and
-  // numbered lists, tables, fenced code blocks, blockquotes, links
+  // numbered lists, tables (pipe or tab-separated), fenced code
+  // blocks, blockquotes, links
   // (http and https), bold, italic and inline code, and a comment line
   // as a note. Anything else is a line of text, kept as written.
   function renderMarkdown(raw) {
@@ -123,6 +135,22 @@
         const lang = fence[2].trim().split(/\s+/)[0];
         out.push(`<pre class="md-code">${lang ? `<span class="md-code-lang">${esc(lang)}</span>` : ''}<code>${esc(body.join('\n'))}</code></pre>`);
         continue;
+      }
+
+      // Tab-separated rows, as pasted from a spreadsheet or a page: a
+      // run of two or more lines with tabs, the first the header. A run
+      // where no line has two filled cells is indentation, not a table.
+      const quote = l => /^ {0,3}>/.test(l);
+      if (line.includes('\t') && !quote(line)) {
+        let j = i;
+        while (j < lines.length && lines[j].includes('\t') && !quote(lines[j])) j++;
+        const rows = lines.slice(i, j).map(l => l.replace(/\s+$/, '').split('\t').map(c => c.trim()));
+        if (rows.length >= 2 && rows.some(r => r.filter(Boolean).length >= 2)) {
+          closeList();
+          out.push(tsvTableHTML(rows));
+          i = j - 1;
+          continue;
+        }
       }
 
       // Table: a row with a pipe, then a separator row of dashes.
