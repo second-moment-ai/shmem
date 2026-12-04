@@ -487,6 +487,21 @@ func TestDefaultGlobalRules_SecretShapes(t *testing.T) {
 		{"sk- key after escaped newline", `{"out":"env\nsk-foo-` + alnum(48) + `"}`, "[REDACTED-API-KEY]", alnum(48)},
 		{"slack app-level", "SLACK_APP_TOKEN=xapp-1-A0123456789-" + hex(40), "[REDACTED-SLACK]", hex(40)},
 		{"slack rotation refresh", "xoxe-1-" + alnum(40), "[REDACTED-SLACK]", alnum(40)},
+		{"stripe live secret", "STRIPE_SECRET_KEY=sk_live_" + alnum(48), "[REDACTED-STRIPE]", alnum(48)},
+		{"stripe test restricted", `{"key":"rk_test_` + alnum(32) + `"}`, "[REDACTED-STRIPE]", alnum(32)},
+		{"url password", "DATABASE_URL=postgres://app:Hunter2pass@db.example.com:5432/app", "postgres://app:[REDACTED-PASSWORD]@db.example.com", "Hunter2pass"},
+		{"url password, empty user", "redis://:s3cretPw@cache.example.com:6379", "redis://:[REDACTED-PASSWORD]@cache", "s3cretPw"},
+		{"aws secret in credentials file", "[default]\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n", "aws_secret_access_key = [REDACTED-AWS-SECRET]", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
+		{"aws secret env var", "export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "[REDACTED-AWS-SECRET]", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
+		{"aws secret in sts json", `"SecretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",`, "[REDACTED-AWS-SECRET]", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
+		{"aws secret in escaped json", `{"out":"{\"SecretAccessKey\": \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\"}"}`, "[REDACTED-AWS-SECRET]", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
+		{"bearer header", `curl -H "Authorization: Bearer ` + alnum(40) + `" https://api.example.com`, "Authorization: Bearer [REDACTED-BEARER]", alnum(40)},
+		{"jwt", "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9." + alnum(43), "[REDACTED-JWT]", "eyJzdWIiOiJhbGljZSJ9"},
+		{"json refresh token", `{"refresh_token": "` + alnum(48) + `", "expiry": "2026-01-01"}`, `"refresh_token": "[REDACTED-TOKEN]"`, alnum(48)},
+		{"escaped json access token", `{"out":"{\"access_token\":\"` + alnum(48) + `\"}"}`, "[REDACTED-TOKEN]", alnum(48)},
+		{"hugging face", "HF_TOKEN=hf_" + alnum(34), "[REDACTED-HUGGINGFACE]", alnum(34)},
+		{"npm", "//registry.npmjs.org/:_authToken=npm_" + alnum(36), "[REDACTED-NPM]", alnum(36)},
+		{"gitlab", "GITLAB_TOKEN=glpat-" + alnum(20), "[REDACTED-GITLAB]", alnum(20)},
 	}
 	for _, tc := range redact {
 		t.Run("redacts "+tc.name, func(t *testing.T) {
@@ -514,6 +529,17 @@ func TestDefaultGlobalRules_SecretShapes(t *testing.T) {
 		{"private key rule in docs", "a drop rule like d/BEGIN.*PRIVATE KEY/ rejects the fact"},
 		{"public key block", "-----BEGIN PUBLIC KEY-----\n" + pemBody + "\n-----END PUBLIC KEY-----"},
 		{"openrouter prefix alone", "OpenRouter keys look like sk-or-v1-<64 hex>"},
+		{"bearer in prose", "the bearer of this token is trusted; send a Bearer token in the header"},
+		{"bearer placeholder", `curl -H "Authorization: Bearer $TOKEN" https://api.example.com`},
+		{"refresh_token named", `the "refresh_token" field and access_token are cleared on logout`},
+		{"empty refresh_token", `{"refresh_token": "", "access_token": "short"}`},
+		{"url with a user, no password", "git clone ssh://git@github.com/example/repo.git and https://alice@example.com/x"},
+		{"url with a port", "listening on http://localhost:8080/path and see https://example.com:443/a@b"},
+		{"stripe publishable key", "pk_live_" + alnum(24) + " is public"},
+		{"stripe key named in docs", "secret keys start with sk_live_ or sk_test_"},
+		{"aws secret named in docs", "set aws_secret_access_key = <your secret> in ~/.aws/credentials"},
+		{"snake_case identifier", "call my_hf_" + alnum(34) + " and task_live_" + alnum(24)},
+		{"jwt prefix in docs", "JWTs start with eyJ because the header is base64 JSON"},
 	}
 	// Escaped newlines must keep their prefix when a key follows them.
 	if out, _ := m.Apply(`a\nASIAQ3EXAMPLE7KEYID9`); out != `a\n[REDACTED-AWS-KEY-ID]` {

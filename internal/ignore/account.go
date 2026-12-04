@@ -188,6 +188,7 @@ func Effective(content string) string {
 var shippedDefaults = map[string]bool{
 	"8f82534e1b6782aa400225bb41c1b26716f03b0318a74ab7629f402e57f1b133": true, // first shipped defaults
 	"28c31c1d2c2999fd27d5cd9646bbfe26ca144bdc022a5ae15d6d9ffe1dd323b4": true, // + OpenRouter, GitHub fine-grained, AWS temporary, Slack, private keys
+	"e2ec16a3bb084122455f14cac47dc53efba1fb4c1a6322398ad2344e592b5924": true, // + Stripe, GitLab, Hugging Face, npm, AWS secrets, JWTs, bearer and OAuth tokens, URL passwords
 }
 
 // IsShippedDefault reports whether content is an untouched copy of a
