@@ -862,7 +862,10 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .ship-preview { margin-top: 8px; }
 .ship-how { margin: 0 0 8px; }
 .ship-dropped { margin-bottom: 8px; padding: 8px 12px; }
-.ship-facts { max-height: 420px; overflow-y: auto; }
+/* The gutter keeps text and the Pretty switch clear of the scrollbar:
+   scrollbar-gutter reserves room for a classic one, and the right
+   padding covers an overlay one (macOS), which takes no room. */
+.ship-facts { max-height: 420px; overflow-y: auto; scrollbar-gutter: stable; padding-right: 14px; }
 .ship-fact + .ship-fact { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .ship-fact-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
 .ship-fact-head .badge { font-family: inherit; font-size: 11px; }
