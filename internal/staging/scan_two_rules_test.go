@@ -9,6 +9,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -365,7 +366,7 @@ func TestResolveNominationByFactIsPerTarget(t *testing.T) {
 	}
 	ib.Close()
 
-	ResolveNomination(root, "f1", "", "bug-reports")
+	ResolveNomination(root, "f1", Placement{}, "bug-reports")
 
 	ib, _ = Open(root)
 	defer ib.Close()
@@ -543,12 +544,23 @@ func TestResolveNominationByMintedFact(t *testing.T) {
 	}
 	ib.Close()
 
-	ResolveNomination(root, "s2", "s2", "team-notes")
+	ResolveNomination(root, "s2", Placement{FactIDs: []string{"s2"}, Target: "team-notes"}, "team-notes")
 
 	ib, _ = Open(root)
 	defer ib.Close()
 	if it, _ := ib.Get("n-1"); it.Status != StatusShared || it.PlacedID != "s2" {
 		t.Errorf("nomination is %s (placed %q), want shared, placed s2", it.Status, it.PlacedID)
+	}
+	// The share is on the private ledger with the nomination's title.
+	ledger, err := shares.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	entries, _ := ledger.List(shares.Filter{Action: shares.ActionNominationShare})
+	if len(entries) != 1 || entries[0].Selector != "n-1" || entries[0].Refs["title"] != "t" ||
+		entries[0].Target != "team-notes" || !slices.Equal(entries[0].SourceIDs, []string{"s2"}) {
+		t.Errorf("nomination-share entries = %+v", entries)
 	}
 }
 

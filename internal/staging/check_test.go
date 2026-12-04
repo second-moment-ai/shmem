@@ -103,6 +103,15 @@ func TestShareCheckRedraftsThenShares(t *testing.T) {
 	if res.AutoShared[0].Title != "Fixed it" {
 		t.Errorf("shared the wrong draft: %+v", res.AutoShared[0])
 	}
+	// Your share log titles the share with the nomination's headline,
+	// not the first line of what shipped.
+	log, err := testPub(root, dbPath).ShareLog("", time.Time{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 1 || log[0].Title != "Fixed it" || log[0].Heading() != "Fixed it" {
+		t.Errorf("share log = %+v; want the share titled %q", log, "Fixed it")
+	}
 	// The redraft was told what the check objected to, and what the
 	// team bucket covers.
 	ps := distillPrompts(l)

@@ -173,6 +173,13 @@ func TestMomentsOfDatesByFacts(t *testing.T) {
 	if !absent.DatedByShare || absent.Start != "2026-10-01T03:00:00Z" || absent.Title != "" || absent.Missing != 1 {
 		t.Errorf("moment with no local facts = %+v; want it dated by its share, untitled", absent)
 	}
+
+	// Your own share of a nomination carries its title: that wins over
+	// the first line of the earliest fact.
+	titled := newestFirst(sharing.LogEntry{When: at(1), Event: "share", FactID: "new", FactIDs: []string{"new"}, Target: "team", Person: "alice@laptop", Title: "The headline"})
+	if got := momentsOf(reconstructMoments(titled, "team"), lookup); len(got) != 1 || got[0].Title != "The headline" {
+		t.Errorf("titled moment = %+v; want the nomination's title", got)
+	}
 }
 
 // historyServer is a dashboard with a remote whose sharing tools answer

@@ -316,9 +316,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// path resolves by its id; the explicit fact_ids path resolves
 			// by the ORIGINAL source ids — not the minted id, which no
 			// nomination references — mirroring the CLI.
-			placed := ""
-			if len(res.FactIDs) > 0 {
-				placed = res.FactIDs[0]
+			placed := staging.Placement{
+				FactIDs: res.FactIDs, Target: res.Target,
+				ActorUser: p.ActorUser, ActorAgent: p.ActorAgent,
 			}
 			if input.NominationID != "" {
 				staging.ResolveNomination(p.Root, input.NominationID, placed)

@@ -204,13 +204,13 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 		Event  string `json:"event"`
 		FactID string `json:"fact_id"`
 		Count  string `json:"count,omitempty"`
-		Title  string `json:"title"` // joined from the live fact; "(retracted)" when gone
+		Title  string `json:"title"` // your nomination's title, else joined from the live fact; "(retracted)" when gone
 	}
 	events := []spaceEvent{}
 	for _, e := range log {
 		events = append(events, spaceEvent{
 			When: e.When.Local().Format("2006-01-02 15:04"), Actor: e.Actor,
-			Event: e.Event, FactID: e.FactID, Count: e.Count, Title: e.Snippet,
+			Event: e.Event, FactID: e.FactID, Count: e.Count, Title: e.Heading(),
 		})
 	}
 	// memories counts standing shares (a span once), facts what they
@@ -332,7 +332,7 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	for _, e := range standing(log) {
 		v := sharedView{
 			ID: e.FactID, Created: e.When.Local().Format("2006-01-02 15:04"),
-			Status: "shared", Targets: e.Target, Title: e.Snippet,
+			Status: "shared", Targets: e.Target, Title: e.Heading(),
 			Body:    body(e.FactID),
 			FactIDs: e.FactIDs, Person: e.Person,
 		}
@@ -377,7 +377,7 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 		entries = append(entries, entry{
 			Timestamp: e.When, ActorUser: e.Actor, Action: action, Unit: "fact",
 			Selector: e.FactID, Target: e.Target, PlacedIDs: e.FactIDs,
-			Refs: map[string]string{"title": e.Snippet},
+			Refs: map[string]string{"title": e.Heading()},
 		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Timestamp.After(entries[j].Timestamp) })

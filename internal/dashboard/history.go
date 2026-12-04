@@ -179,6 +179,11 @@ func momentsOf(spans []*historySpan, lookup func(id string) (types.Fact, bool)) 
 		} else {
 			m.DatedByShare = true
 		}
+		if sp.Share.Title != "" {
+			// Your own share of a nomination: its headline, as the
+			// Sharing tab showed it when you approved it.
+			m.Title = sp.Share.Title
+		}
 		if m.Title == "" && sp.Share.Snippet != "(retracted)" {
 			m.Title = sp.Share.Snippet
 		}

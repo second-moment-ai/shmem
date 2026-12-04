@@ -647,6 +647,10 @@ func autoShare(res ScanResult, pub sharing.Publisher, ib *DB, it Item, target st
 	if len(shareRes.FactIDs) > 0 {
 		ib.SetPlaced(it.ID, shareRes.FactIDs[0])
 	}
+	logNominationShare(pub.Root, it, Placement{
+		FactIDs: shareRes.FactIDs, Target: shareRes.Target,
+		ActorUser: pub.ActorUser, ActorAgent: pub.ActorAgent,
+	})
 	ib.SetNote(it.ID, "rule: "+it.Rule)
 	res.AutoShared = append(res.AutoShared, AutoShare{
 		ID: it.ID, Title: it.Title, Target: shareRes.Target,

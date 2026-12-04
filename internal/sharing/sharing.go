@@ -1448,7 +1448,20 @@ type LogEntry struct {
 	Count   string   `json:"count,omitempty"`
 	Target  string   `json:"target"`
 	Snippet string   `json:"snippet"`
-	Private bool     `json:"private,omitempty"` // a private judgment (discard, forget)
+	// Title is the headline of the nomination this share came from,
+	// from the private ledger: set only for your own shares of a
+	// nomination, so it never reaches teammates.
+	Title   string `json:"title,omitempty"`
+	Private bool   `json:"private,omitempty"` // a private judgment (discard, forget)
+}
+
+// Heading is how to name the entry in a list: the nomination's title
+// when it has one, else the snippet.
+func (e LogEntry) Heading() string {
+	if e.Title != "" {
+		return e.Title
+	}
+	return e.Snippet
 }
 
 // ShareLog returns the history of shared facts across every space held
@@ -1480,6 +1493,7 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 		return "(retracted)"
 	}
 
+	titles := p.nominationTitles()
 	var out []LogEntry
 	for _, f := range facts {
 		// A delete or unsync event is bookkeeping for the account's own
@@ -1501,7 +1515,7 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 		out = append(out, LogEntry{
 			When: f.Timestamp, Actor: f.Metadata["actor"], Person: f.Person(), Event: f.Metadata["event"],
 			FactID: head, FactIDs: ids, Count: f.Metadata["count"], Target: f.Project,
-			Snippet: snippet(head),
+			Snippet: snippet(head), Title: titles.of(p.OwnTarget(f.Project), ids),
 		})
 	}
 
@@ -1531,6 +1545,48 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	sort.Slice(out, func(i, j int) bool { return out[i].When.After(out[j].When) })
 	return out, nil
+}
+
+// nominationTitles maps target and placed fact id to the title of the
+// nomination whose share placed it, from the private ledger's
+// nomination-share entries. Newest wins: the ledger lists newest first.
+type nominationTitles map[[2]string]string
+
+func (p Publisher) nominationTitles() nominationTitles {
+	out := nominationTitles{}
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return out
+	}
+	defer ledger.Close()
+	entries, err := ledger.List(shares.Filter{Action: shares.ActionNominationShare})
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		title := e.Refs["title"]
+		if title == "" {
+			continue
+		}
+		target := p.OwnTarget(e.Target)
+		for _, id := range e.SourceIDs {
+			k := [2]string{target, id}
+			if _, ok := out[k]; !ok {
+				out[k] = title
+			}
+		}
+	}
+	return out
+}
+
+// of returns the title for a share of ids to target, or "".
+func (t nominationTitles) of(target string, ids []string) string {
+	for _, id := range ids {
+		if title, ok := t[[2]string{target, id}]; ok {
+			return title
+		}
+	}
+	return ""
 }
 
 // Placement is one audience-bearing membership of a fact: the space it
