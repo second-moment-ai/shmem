@@ -535,10 +535,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				// The facts one by one, for a client building its own
 				// edit buffer, and every id sharing it would place.
 				var ids []string
-				var facts []map[string]string
+				// call says whether the fact is a tool call (a subagent's
+				// report included), as sharing decides it: an imported
+				// file's paragraphs are tool facts too, but not calls.
+				var facts []map[string]any
 				for _, f := range p.Facts {
 					ids = append(ids, string(f.ID))
-					facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content})
+					facts = append(facts, map[string]any{"id": string(f.ID), "content": f.Content, "source": string(f.Source),
+						"call": sharing.IsToolCall(f) || types.IsSubagentReport(f)})
 				}
 				out["fact_ids"] = append(ids, p.Dropped...)
 				out["facts"] = facts

@@ -482,13 +482,13 @@ main {
   margin-bottom: 16px;
   line-height: 1.6;
 }
-.answer-box .md-h1, .insight-content .md-h1 { font-size: 18px; font-weight: 700; margin: 12px 0 6px; letter-spacing: -0.01em; }
-.answer-box .md-h2, .insight-content .md-h2 { font-size: 15px; font-weight: 700; margin: 10px 0 4px; }
-.answer-box .md-h3, .insight-content .md-h3 { font-size: 14px; font-weight: 600; margin: 8px 0 4px; }
-.answer-box .md-list, .insight-content .md-list { margin: 4px 0 4px 20px; padding: 0; }
-.answer-box .md-list li, .insight-content .md-list li { margin: 2px 0; }
-.answer-box .md-break, .insight-content .md-break { height: 8px; }
-.answer-box .inline-code, .insight-content .inline-code {
+.answer-box .md-h1, .insight-content .md-h1, .md-body .md-h1 { font-size: 18px; font-weight: 700; margin: 12px 0 6px; letter-spacing: -0.01em; }
+.answer-box .md-h2, .insight-content .md-h2, .md-body .md-h2 { font-size: 15px; font-weight: 700; margin: 10px 0 4px; }
+.answer-box .md-h3, .insight-content .md-h3, .md-body .md-h3 { font-size: 14px; font-weight: 600; margin: 8px 0 4px; }
+.answer-box .md-list, .insight-content .md-list, .md-body .md-list { margin: 4px 0 4px 20px; padding: 0; }
+.answer-box .md-list li, .insight-content .md-list li, .md-body .md-list li { margin: 2px 0; }
+.answer-box .md-break, .insight-content .md-break, .md-body .md-break { height: 8px; }
+.answer-box .inline-code, .insight-content .inline-code, .md-body .inline-code {
   background: var(--inline-code-bg);
   padding: 1px 5px;
   border-radius: 3px;
@@ -838,7 +838,86 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .ship-dropped { margin-bottom: 8px; padding: 8px 12px; }
 .ship-facts { max-height: 420px; overflow-y: auto; }
 .ship-fact + .ship-fact { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
-.ship-fact-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.ship-fact-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+.ship-fact-head .badge { font-family: inherit; font-size: 11px; }
+.ship-raw-toggle { margin-left: auto; font-family: var(--mono); font-size: 10px; line-height: 1.4; padding: 0 5px; background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
+.ship-raw-toggle:hover { color: var(--fg); }
+.ship-raw-toggle[aria-pressed="true"] { background: var(--inline-code-bg); color: var(--fg); }
+
+/* Rendered fact text (the share preview): prose keeps its line breaks
+   and leading spaces; tables and code blocks are laid out as such. */
+.md-body { font-size: 14px; line-height: 1.55; word-break: break-word; }
+.md-body .md-line { white-space: pre-wrap; }
+.md-body .md-break { height: 10px; }
+.md-table-wrap { overflow-x: auto; margin: 6px 0; }
+.md-table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; }
+.md-table th { background: var(--inline-code-bg); font-weight: 600; }
+.md-table tbody tr:nth-child(even) td { background: color-mix(in oklab, var(--inline-code-bg) 40%, transparent); }
+.md-table .md-al-right { text-align: right; }
+.md-table .md-al-center { text-align: center; }
+.md-code {
+  position: relative;
+  margin: 6px 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow-x: auto;
+}
+.md-code-lang { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 4px; }
+
+/* A tool call in the share preview: the command in a terminal-like box,
+   what the call carried below it, set apart from prose. */
+.ship-tool { border-left: 3px solid var(--series-tool, var(--line)); padding-left: 10px; }
+.ship-call { display: flex; align-items: baseline; gap: 2px; }
+.ship-cmd { font-family: var(--mono); font-size: 12.5px; background: var(--inline-code-bg); padding: 3px 8px; border-radius: 3px; white-space: pre-wrap; word-break: break-all; }
+.ship-cmd-shell::before { content: "$ "; color: var(--muted); }
+.ship-tool-body {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.md-link { word-break: break-all; }
+/* What Claude's harness wraps around a message sent from an artifact */
+.md-artifact-ctx, .md-others { display: inline-block; margin: 2px 0 6px; padding: 1px 8px; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; }
+.md-comment { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: 6px 10px; margin: 2px 0; }
+.md-comment-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.md-comment-anchor { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+.md-agent { border: 1px solid var(--line); border-left: 3px solid var(--series-llm); border-radius: var(--radius); padding: 6px 10px; margin: 2px 0; }
+.md-agent-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.md-agent-brief { max-height: 240px; overflow-y: auto; }
+.md-wrap { border: 1px dashed var(--line); border-radius: var(--radius); padding: 6px 10px; margin: 2px 0 6px; }
+.md-wrap-head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 4px; }
+.md-qa + .md-qa { margin-top: 6px; }
+.md-q { font-weight: 600; }
+.md-a { margin-left: 4px; }
+.md-plan { list-style: none; margin: 2px 0; padding: 0; }
+.md-plan li { margin: 2px 0; }
+.md-plan-mark { display: inline-block; width: 1.4em; color: var(--muted); }
+.md-plan-completed { color: var(--muted); }
+.md-plan-completed .md-plan-mark { color: var(--ok); }
+.md-quote { margin: 4px 0; padding: 2px 0 2px 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.md-note { display: inline-block; margin: 8px 0 2px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.md-reply { text-transform: uppercase; letter-spacing: 0.08em; border: 1px solid var(--line); border-radius: var(--radius); padding: 0 6px; }
+.md-also { margin: 2px 0 6px; font-size: 12px; color: var(--muted); }
+.md-also > summary { cursor: pointer; width: fit-content; }
+.md-also > .ship-tool-body { color: var(--fg); }
+.ship-omitted { margin-top: 4px; font-size: 12px; font-style: italic; color: var(--muted); }
+.ship-omitted::before { content: "⋯ "; font-style: normal; }
 .fact-link { text-decoration: none; }
 .fact-link:hover code { color: var(--link); text-decoration: underline; }
 

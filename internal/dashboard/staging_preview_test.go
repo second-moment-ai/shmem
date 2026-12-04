@@ -36,9 +36,10 @@ func previewServer(t *testing.T, root, dbPath string) {
 		if err != nil {
 			return "", errors.New(`calling "share_show" returned error: ` + err.Error())
 		}
-		facts := []map[string]string{}
+		facts := []map[string]any{}
 		for _, f := range p.Facts {
-			facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content})
+			facts = append(facts, map[string]any{"id": string(f.ID), "content": f.Content, "source": string(f.Source),
+				"call": sharing.IsToolCall(f) || types.IsSubagentReport(f)})
 		}
 		out := map[string]any{
 			"kind": "nomination", "id": p.ID, "title": p.Title, "status": p.Status,
@@ -137,6 +138,12 @@ func TestStagingPreviewShowsWhatShips(t *testing.T) {
 	}
 	if len(p.Facts) != 2 || p.Facts[0].ID != ask || p.Facts[1].ID != call {
 		t.Fatalf("n-span facts = %+v, want the ask and the call", p.Facts)
+	}
+	if p.Facts[0].Source != "user" || p.Facts[1].Source != "tool" {
+		t.Errorf("n-span sources = %q, %q; want user, tool", p.Facts[0].Source, p.Facts[1].Source)
+	}
+	if p.Facts[0].Call == nil || *p.Facts[0].Call || p.Facts[1].Call == nil || !*p.Facts[1].Call {
+		t.Errorf("n-span call flags = %v, %v; want false, true", p.Facts[0].Call, p.Facts[1].Call)
 	}
 	if want := "[mcp__docs__update] {\"doc\":\"plan\",\"content\":\"## Goals\"}\n" + sharing.ToolOutputOmitted; p.Facts[1].Content != want {
 		t.Errorf("n-span tool fact = %q, want %q", p.Facts[1].Content, want)
