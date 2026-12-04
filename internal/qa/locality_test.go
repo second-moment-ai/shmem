@@ -189,3 +189,56 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+func TestLocalityTail(t *testing.T) {
+	for _, v := range []string{"", "pre", "post", "post-own"} {
+		if got, err := ParseLocTail(v); err != nil || got != v {
+			t.Errorf("%q: %q %v", v, got, err)
+		}
+	}
+	if _, err := ParseLocTail("other"); err == nil {
+		t.Error("want an error")
+	}
+
+	st := &fakeLocStore{facts: []types.Fact{
+		locFact("a", "s1", "seed one"),
+		locFact("n1", "s1", "a later step"),
+		locFact("b", "s3", "touches pkg/mod/file.go"),
+		locFact("c", "s4", "filler"),
+		locFact("d", "s4", "filler"),
+		locFact("r", "s5", "also pkg/mod/file.go here"),
+	}}
+	fs, _ := st.GetMany([]types.FactID{"a", "b", "c", "d"})
+	ranked := fs
+	// Pre: the facts that kept their place in rank order, then the lifted.
+	l := &Locality{Seeds: 2, Span: 1, MaxDF: 5, Alpha: 1, Cap: 5, Tail: LocTailPre}
+	got, tr := l.propagate(st, ranked, 4, nil)
+	if len(tr.Entered) != 2 || !reflect.DeepEqual(ids(got[:2]), []string{"a", "b"}) || !contains(ids(got[2:4]), "n1") || !contains(ids(got[2:4]), "r") {
+		t.Fatalf("pre: %v %+v", ids(got), tr)
+	}
+	// Post: the same facts, lifted ones last.
+	sent := []types.Fact{ranked[1], locFact("n1", "s1", ""), ranked[0], locFact("p", "s1", ""), ranked[2]}
+	l.Tail = LocTailPost
+	out := l.tailOrder(sent, []types.FactID{"n1"}, nil, map[types.FactID]bool{"p": true})
+	if !reflect.DeepEqual(ids(out), []string{"b", "a", "p", "c", "n1"}) {
+		t.Fatalf("post: %v", ids(out))
+	}
+	// Post-own: the rest back in their earlier order, p behind a.
+	l.Tail = LocTailPostOwn
+	pre := map[types.FactID]int{"a": 0, "b": 1, "c": 2}
+	out = l.tailOrder(sent, []types.FactID{"n1"}, pre, map[types.FactID]bool{"p": true})
+	if !reflect.DeepEqual(ids(out), []string{"a", "p", "b", "c", "n1"}) {
+		t.Fatalf("post-own: %v", ids(out))
+	}
+	// Without an earlier place for every fact, post-own falls back to post.
+	delete(pre, "c")
+	out = l.tailOrder(sent, []types.FactID{"n1"}, pre, map[types.FactID]bool{"p": true})
+	if !reflect.DeepEqual(ids(out), []string{"b", "a", "p", "c", "n1"}) {
+		t.Fatalf("fallback: %v", ids(out))
+	}
+	// Off: unchanged.
+	l.Tail = ""
+	if out := l.tailOrder(sent, []types.FactID{"n1"}, nil, nil); !reflect.DeepEqual(ids(out), ids(sent)) {
+		t.Fatalf("off: %v", ids(out))
+	}
+}

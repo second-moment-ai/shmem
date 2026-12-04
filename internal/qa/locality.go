@@ -52,6 +52,84 @@ type Locality struct {
 	Cap int `json:"cap"`
 	// InListOnly, when set, links only facts already in the ranking.
 	InListOnly bool `json:"in_list_only,omitempty"`
+	// Tail places the lifted facts after the facts ranked on their own,
+	// in send order, instead of sorting them in (ParseLocTail gives the
+	// modes). Empty sorts them in.
+	Tail string `json:"tail,omitempty"`
+}
+
+// LocTailEnv names the environment variable the replays read to set
+// Locality.Tail (ParseLocTail gives its values). The qa package never
+// reads it itself.
+const LocTailEnv = "SHMEM_EXP_LOC_TAIL"
+
+// Locality.Tail modes.
+const (
+	// LocTailPre orders the budget at the locality step: the facts that
+	// kept their place in rank order, then the lifted facts. Later cuts
+	// (the parent link, the token budget) see that order, so they drop
+	// lifted facts first.
+	LocTailPre = "pre"
+	// LocTailPost leaves every cut as without Tail and, once the token
+	// budget is fitted, moves the lifted facts that were sent to the end:
+	// the same facts are sent, in a different order.
+	LocTailPost = "post"
+	// LocTailPostOwn is LocTailPost with the other sent facts also put
+	// back in their order before the locality step (parent-linked facts
+	// stay behind the fact they follow).
+	LocTailPostOwn = "post-own"
+)
+
+// ParseLocTail checks a Locality.Tail mode; empty is off.
+func ParseLocTail(v string) (string, error) {
+	switch v = strings.TrimSpace(v); v {
+	case "", LocTailPre, LocTailPost, LocTailPostOwn:
+		return v, nil
+	}
+	return "", fmt.Errorf("loc tail %q: want %s, %s or %s", v, LocTailPre, LocTailPost, LocTailPostOwn)
+}
+
+// tailOrder returns sent with the entered facts moved to the end, in their
+// order. For LocTailPostOwn the rest are ordered by preRank, each fact in
+// attached (parent-linked) kept behind the fact before it; when a fact to
+// order has no preRank the order is LocTailPost's.
+func (l *Locality) tailOrder(sent []types.Fact, entered []types.FactID, preRank map[types.FactID]int, attached map[types.FactID]bool) []types.Fact {
+	if l == nil || (l.Tail != LocTailPost && l.Tail != LocTailPostOwn) || len(entered) == 0 {
+		return sent
+	}
+	in := make(map[types.FactID]bool, len(entered))
+	for _, id := range entered {
+		in[id] = true
+	}
+	var tail []types.Fact
+	var blocks [][]types.Fact
+	for _, f := range sent {
+		switch {
+		case in[f.ID]:
+			tail = append(tail, f)
+		case attached[f.ID] && len(blocks) > 0:
+			blocks[len(blocks)-1] = append(blocks[len(blocks)-1], f)
+		default:
+			blocks = append(blocks, []types.Fact{f})
+		}
+	}
+	if l.Tail == LocTailPostOwn {
+		ok := true
+		for _, b := range blocks {
+			if _, has := preRank[b[0].ID]; !has {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			sort.SliceStable(blocks, func(i, j int) bool { return preRank[blocks[i][0].ID] < preRank[blocks[j][0].ID] })
+		}
+	}
+	out := make([]types.Fact, 0, len(sent))
+	for _, b := range blocks {
+		out = append(out, b...)
+	}
+	return append(out, tail...)
 }
 
 // ParseLocality reads "seeds:span:max_df:alpha:cap[:inlist]", for example
@@ -345,6 +423,20 @@ func (l *Locality) propagate(s localityStore, ranked []types.Fact, budget int, k
 	head := final
 	if len(head) > cut {
 		head = head[:cut]
+	}
+	if l.Tail == LocTailPre {
+		// The facts that kept their place, in rank order, then the lifted
+		// facts in the order they scored.
+		var own, lifted []*cand
+		for _, c := range head {
+			if c.rank >= 0 && c.rank < budget {
+				own = append(own, c)
+			} else {
+				lifted = append(lifted, c)
+			}
+		}
+		sort.SliceStable(own, func(i, j int) bool { return own[i].rank < own[j].rank })
+		head = append(own, lifted...)
 	}
 	inHead := make(map[types.FactID]bool, len(head))
 	res := make([]types.Fact, 0, len(ranked)+tr.Outside)

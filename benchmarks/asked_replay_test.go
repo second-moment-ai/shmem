@@ -436,6 +436,7 @@ type askedOut struct {
 	// lifted into the budget (qa.Experiment.Locality).
 	Locality      string            `json:"locality,omitempty"`
 	LocalityTrace *qa.LocalityTrace `json:"locality_trace,omitempty"`
+	LocTail       string            `json:"loc_tail,omitempty"`
 	// QueryExpansion is SHMEM_EXP_QUERY_EXPANSION's setting and
 	// QueryRewrites the number of rewrites searched.
 	QueryExpansion string `json:"query_expansion,omitempty"`
@@ -1873,6 +1874,14 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.Locality = loc
 			o.Locality = os.Getenv(qa.LocalityEnv)
+			if tail, err := qa.ParseLocTail(os.Getenv(qa.LocTailEnv)); err != nil {
+				t.Fatalf("%s: %v", qa.LocTailEnv, err)
+			} else if tail != "" {
+				lc := *loc
+				lc.Tail = tail
+				exp.Locality = &lc
+				o.LocTail = tail
+			}
 		}
 		if qe := queryExpansionFromEnv(t); qe != nil {
 			if exp == nil {

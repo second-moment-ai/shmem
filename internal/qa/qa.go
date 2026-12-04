@@ -763,6 +763,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// them before the cut. It runs after Rerank, so the facts that pass
 	// score are the reranked top, and the facts it lifts are not rescored
 	// (or cut back to the rerank depth) afterwards.
+	var locEntered []types.FactID
+	var locPreRank map[types.FactID]int
+	var plAdmitted []types.FactID
 	if loc := exp.locality(); loc != nil {
 		t := time.Now()
 		locKeep := keep
@@ -773,8 +776,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			}
 		}
 		var lt *LocalityTrace
+		if loc.Tail == LocTailPostOwn {
+			locPreRank = make(map[types.FactID]int, len(recallResult.Facts))
+			for i, f := range recallResult.Facts {
+				locPreRank[f.ID] = i
+			}
+		}
 		recallResult.Facts, lt = loc.propagate(p.DB.Store, recallResult.Facts, resolvedMaxFacts, locKeep)
 		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
+		locEntered = lt.Entered
 		if trace != nil {
 			trace.Locality = lt
 		}
@@ -786,6 +796,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		t := time.Now()
 		var admitted []types.FactID
 		recallResult.Facts, admitted = admitParentLinked(p.DB.Store, recallResult.Facts, resolvedMaxFacts, pl)
+		plAdmitted = admitted
 		retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
 		if trace != nil {
 			trace.ParentLinkAdmitted = append([]types.FactID{}, admitted...)
@@ -869,6 +880,26 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		beforeFit := recallResult.Facts
 		recallResult.Facts, factsExcerpted = fitContextBudget(question, exp.sizeLimit().cutFacts(question, recallResult.Facts), contextTokenBudget, exp.perFactTokens(contextTokenBudget))
 		factsDropped = originalCount - len(recallResult.Facts)
+		if loc := exp.locality(); loc != nil && len(locEntered) > 0 && (loc.Tail == LocTailPost || loc.Tail == LocTailPostOwn) {
+			// Experiment.Locality Tail: the same facts are sent, with the
+			// lifted ones last. beforeFit follows so the trace below
+			// still pairs each kept fact with its own original.
+			attached := make(map[types.FactID]bool, len(plAdmitted))
+			for _, id := range plAdmitted {
+				attached[id] = true
+			}
+			pos := make(map[types.FactID]int, len(recallResult.Facts))
+			for i, f := range recallResult.Facts {
+				pos[f.ID] = i
+			}
+			reordered := loc.tailOrder(recallResult.Facts, locEntered, locPreRank, attached)
+			bf := make([]types.Fact, 0, len(beforeFit))
+			for _, f := range reordered {
+				bf = append(bf, beforeFit[pos[f.ID]])
+			}
+			beforeFit = append(bf, beforeFit[len(recallResult.Facts):]...)
+			recallResult.Facts = reordered
+		}
 		if trace != nil {
 			trace.ContextBudget = contextTokenBudget
 			trace.ContextFacts = recallResult.Facts
