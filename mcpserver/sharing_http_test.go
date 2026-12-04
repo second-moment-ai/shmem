@@ -438,4 +438,48 @@ func TestUnshareRestagesANomination(t *testing.T) {
 	if s := status(); s != staging.StatusShared {
 		t.Fatalf("after a plain unshare: status %q, want it still shared", s)
 	}
+	// Already retracted: restage only returns it to review.
+	var again UnshareResult
+	if _, err := alice.CallToolStructured(ctx, "unshare_facts", map[string]any{"fact_id": "n-00000001", "restage": true}, &again); err != nil || !again.Restaged {
+		t.Fatalf("restage after a plain unshare = %+v, %v; want it back in review", again, err)
+	}
+	if s := status(); s != staging.StatusStaged {
+		t.Fatalf("after restaging a retracted nomination: status %q", s)
+	}
+
+	// The same fact in another space through its own share: undoing the
+	// card's share from team leaves that space alone and still restages.
+	call(t, alice, "create_project", map[string]any{"name": "other"})
+	call(t, alice, "share_project", map[string]any{"project": "other", "group": "alice/crew", "permission": "r"})
+	share()
+	var direct ShareResult
+	if _, err := alice.CallToolStructured(ctx, "share_facts", map[string]any{"fact_ids": []string{a}, "to": "other"}, &direct); err != nil {
+		t.Fatal(err)
+	}
+	var scoped UnshareResult
+	if _, err := alice.CallToolStructured(ctx, "unshare_facts", map[string]any{"fact_id": "n-00000001", "from": "team", "restage": true}, &scoped); err != nil || !scoped.Restaged {
+		t.Fatalf("unshare from team with restage = %+v, %v; want restaged though other still holds the fact", scoped, err)
+	}
+	if out := call(t, alice, "unshare_facts", map[string]any{"fact_id": a, "from": "other"}); !strings.Contains(out, "Unshared") {
+		t.Fatalf("other lost the fact: unshare from other = %q", out)
+	}
+}
+
+// Restage also undoes an auto-share.
+func TestRestageAnAutoShare(t *testing.T) {
+	root := t.TempDir()
+	ib, err := staging.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000002", Title: "auto", SourceIDs: []string{"f1"}, Status: staging.StatusAutoShared})
+	ib.Close()
+	if err := staging.Restage(root, "n-00000002"); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ = staging.Open(root)
+	defer ib.Close()
+	if it, _ := ib.Get("n-00000002"); it.Status != staging.StatusStaged {
+		t.Fatalf("status %q after restaging an auto-share", it.Status)
+	}
 }

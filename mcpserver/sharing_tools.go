@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -626,7 +627,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"A fact shared as part of a SPAN retracts the whole span by default — pass only_this to retract just the named fact. " +
 				"Use when the user wants to pull back something shared (including auto-shared facts, and — with a write grant — another author's fact in a co-writable space). " +
 				"Re-sharing with changes is unshare_facts followed by share_facts with edited_content.\n\n" +
-				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with\n    restage: with a nomination id, return the nomination to review once nothing it placed is shared anywhere, undoing the share decision so it can be shared again or discarded",
+				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with\n    restage: with a nomination id, return the nomination to review once the spaces unshared from no longer hold what it placed, undoing the share decision so it can be shared again or discarded",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			FactID   string `json:"fact_id"`
@@ -659,6 +660,16 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				return nil, nil, err
 			}
 			if len(memberships) == 0 {
+				if input.Restage && nomID != "" {
+					// Already retracted (a plain unshare, or a restage
+					// that failed after its retraction): only the return
+					// to review is left to do.
+					if err := staging.Restage(p.Root, nomID); err != nil {
+						return nil, nil, err
+					}
+					return structured(fmt.Sprintf("Nothing of %s is shared anywhere; it is back in review.", nomID),
+						UnshareResult{Restaged: true})
+				}
 				return nil, nil, fmt.Errorf("%s is not currently shared anywhere", input.FactID)
 			}
 			input.From = p.OwnTarget(input.From)
@@ -708,10 +719,20 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			}
 			restaged := false
 			if input.Restage && nomID != "" {
-				// Back to review only when the share is wholly undone: a
-				// nomination still visible somewhere stays decided.
-				if left, err := p.SharesOf(input.FactID); err != nil || len(left) > 0 || len(failed) > 0 {
-					note += " The nomination stays shared: what it placed is still in a space."
+				// Back to review only when the spaces asked for no longer
+				// hold what it placed. A space the caller left alone may
+				// hold the same fact through another share; that doesn't
+				// keep this nomination decided.
+				stillIn := len(failed) > 0
+				if left, err := p.SharesOf(input.FactID); err != nil {
+					stillIn = true
+				} else {
+					for _, m := range left {
+						stillIn = stillIn || slices.Contains(targets, m.Project)
+					}
+				}
+				if stillIn {
+					note += " The nomination stays shared: what it placed is still in a space it was unshared from."
 				} else if err := staging.Restage(p.Root, nomID); err != nil {
 					note += " Could not return the nomination to review: " + err.Error() + "."
 				} else {

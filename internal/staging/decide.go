@@ -230,8 +230,8 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 	return res, nil
 }
 
-// Restage returns a shared nomination to review after what sharing it
-// placed was unshared: the undo of a share, so the nomination can be
+// Restage returns a shared (or auto-shared) nomination to review after
+// what sharing it placed was unshared: the undo of a share, so the nomination can be
 // shared again (elsewhere, say) or discarded. A nomination that isn't
 // shared is left alone.
 func Restage(root, id string) error {
@@ -244,7 +244,7 @@ func Restage(root, id string) error {
 	if err != nil {
 		return err
 	}
-	if it.Status != StatusShared {
+	if it.Status != StatusShared && it.Status != StatusAutoShared {
 		return fmt.Errorf("%s is %s, not shared", id, it.Status)
 	}
 	if err := ib.SetStatus(id, StatusStaged, it.DistilledID); err != nil {

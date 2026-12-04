@@ -1422,7 +1422,7 @@
 
   function nominationActions(it, st) {
     if (st.shared) {
-      return `<button class="btn-unshare" data-act="unshare" ${st.busy ? 'disabled' : ''} title="Unshare it from every space and put it back in review">${st.busy === 'unshare' ? 'Unsharing…' : 'Unshare'}</button>`;
+      return `<button class="btn-unshare" data-act="unshare" ${st.busy ? 'disabled' : ''} title="Unshare it from ${esc(st.shared.to)} and put it back in review">${st.busy === 'unshare' ? 'Unsharing…' : 'Unshare'}</button>`;
     }
     const to = st.target;
     const cmd = `shmem share ${it.id}${to ? ` --to ${to}` : ''}`;
@@ -1482,7 +1482,11 @@
       return;
     }
     const byID = new Map(items.map(it => [it.id, it]));
-    items.forEach(it => { if (!cardState.has(it.id)) cardState.set(it.id, {}); });
+    // Each render starts from what the server lists: a card listed here
+    // is pending, whatever it showed before (shared from this page and
+    // since put back in review elsewhere, say).
+    cardState.clear();
+    items.forEach(it => cardState.set(it.id, {}));
     container.innerHTML = items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
@@ -1696,7 +1700,7 @@
     st.busy = 'unshare';
     st.error = st.notice = '';
     paintNomination(card, it, defaultTarget);
-    const res = await postJSON('/api/staging/unshare', { id: it.id });
+    const res = await postJSON('/api/staging/unshare', { id: it.id, from: st.shared.to });
     st.busy = '';
     if (res.error) {
       st.error = `Couldn't unshare: ${res.error}`;

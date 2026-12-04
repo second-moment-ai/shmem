@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -249,15 +251,18 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"space": space, "memories": held, "facts": placed, "events": events})
 }
 
-// checkOwnTarget refuses a bare target (one of the user's own projects)
-// that doesn't exist yet, as `shmem share --to` does without --create:
-// an explicit aim at a missing project is likelier a typo than a wish
-// to create one. Existing means holding facts on the account, read from
-// list_project_counts, the same list the picker offers, so every
-// project it shows passes. A foreign ref is left to the server, which
-// checks it against the spaces it lists for the user.
+// checkOwnTarget refuses one of the user's own projects that doesn't
+// exist, as `shmem share --to` does without --create: an explicit aim
+// at a missing project is likelier a typo than a wish to create one.
+// The user's own account written as owner ("alice/notes") is their own
+// project, as the server reads it. A project exists when it holds facts
+// on the account (list_project_counts, which also counts facts in no
+// project as "default") or project_info knows it (a project created
+// but still empty). A foreign ref is left to the server, which checks
+// it against the spaces it lists for the user.
 func checkOwnTarget(r *http.Request, to string) error {
-	if _, _, foreign := permissions.ParseProjectRef(to); foreign {
+	name := sharing.Publisher{}.OwnTarget(to)
+	if _, _, foreign := permissions.ParseProjectRef(name); foreign {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
@@ -265,13 +270,16 @@ func checkOwnTarget(r *http.Request, to string) error {
 	var counts struct {
 		Counts map[string]int `json:"counts"`
 	}
-	if _, err := callShareTool(ctx, "list_project_counts", nil, &counts); err != nil {
-		return err
-	}
-	if counts.Counts[to] > 0 {
+	if _, err := callShareTool(ctx, "list_project_counts", nil, &counts); err == nil && counts.Counts[name] > 0 {
 		return nil
 	}
-	return fmt.Errorf("you have no project named %q — create it first (shmem admin project create %s)", to, to)
+	if _, err := callShareTool(ctx, "project_info", map[string]any{"name": name}, nil); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return fmt.Errorf("you have no project named %q — create it first (shmem admin project create %s)", name, name)
+		}
+		return err
+	}
+	return nil
 }
 
 // handleStagingAccept shares one nomination: share_facts, the call
@@ -320,19 +328,21 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStagingUnshare undoes a share made from the card: it unshares
-// what the nomination placed, from every space, and returns the
-// nomination to review (unshare_facts with restage), so the card can be
-// shared again, elsewhere, or discarded.
+// what the nomination placed from the space the card shared it to, and
+// only that one (the same facts may be in another space through another
+// share), and returns the nomination to review (unshare_facts with
+// restage), so the card can be shared again, elsewhere, or discarded.
 func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		From string `json:"from"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") {
-		http.Error(w, "nomination id required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") || req.From == "" {
+		http.Error(w, "nomination id and the space it was shared to required", http.StatusBadRequest)
 		return
 	}
 	var res struct {
@@ -341,7 +351,7 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 		Failed   []string `json:"failed"`
 		Restaged bool     `json:"restaged"`
 	}
-	if err := shareCallResult(r, "unshare_facts", map[string]any{"fact_id": req.ID, "from": "all", "restage": true}, &res); err != nil {
+	if err := shareCallResult(r, "unshare_facts", map[string]any{"fact_id": req.ID, "from": req.From, "restage": true}, &res); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -360,9 +370,9 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
-	// Your projects are the ones holding facts on your account: what
-	// project_info, the check a target goes through, counts as existing.
-	// A shared space's own tag is listed below, as a space.
+	// Your projects are the ones holding facts on your account, plus
+	// the ones created and still empty: what checkOwnTarget accepts. A
+	// shared space's own tag is listed below, as a space.
 	own, ownErr := []string{}, ""
 	var counts struct {
 		Counts map[string]int `json:"counts"`
@@ -372,6 +382,15 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	} else {
 		for name, n := range counts.Counts {
 			if _, _, foreign := permissions.ParseProjectRef(name); n > 0 && !foreign {
+				own = append(own, name)
+			}
+		}
+	}
+	// Projects created but still empty hold no facts; list_projects
+	// names them (their config dirs).
+	if text, err := callShareTool(ctx, "list_projects", nil, nil); err == nil {
+		for _, name := range parseProjectList(text) {
+			if !slices.Contains(own, name) {
 				own = append(own, name)
 			}
 		}
@@ -535,4 +554,19 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Timestamp.After(entries[j].Timestamp) })
 	writeJSON(w, map[string]any{"entries": entries})
+}
+
+// projectListLine is one project in list_projects' answer:
+// "  <name> (<n> facts)…".
+var projectListLine = regexp.MustCompile(`^  (\S+) \(\d+ facts\)`)
+
+// parseProjectList reads the project names out of list_projects' answer.
+func parseProjectList(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if m := projectListLine.FindStringSubmatch(line); m != nil {
+			out = append(out, m[1])
+		}
+	}
+	return out
 }

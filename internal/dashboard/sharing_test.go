@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -241,6 +242,13 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 			return structured(dst, "3 project(s).", map[string]any{"counts": map[string]int{"shmem": 4, "default": 2, "bob@example.com/notes": 5}})
 		case "list_shared_projects":
 			return "Projects shared with you:\n  bob@example.com/notes (group=bob/crew, perm=rw)", nil
+		case "list_projects":
+			return "Available projects:\n  empty-one (0 facts)\n  shmem (4 facts)", nil
+		case "project_info":
+			if args["name"] == "empty-one" {
+				return "Project: empty-one\n  facts: 0", nil
+			}
+			return "", fmt.Errorf("remotedb: project_info returned error: project %q not found", args["name"])
 		}
 		return "", errors.New("unexpected tool " + tool)
 	}
@@ -273,15 +281,22 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 	if _, called := calls["share_facts"]; called {
 		t.Error("share_facts called for a target that doesn't exist")
 	}
-	// Unshare retracts everywhere and puts the nomination back in review.
-	if code, out = post("/api/staging/unshare", `{"id":"n-1"}`); code != http.StatusOK || out["restaged"] != true || out["count"] != float64(2) {
+	// A project created but still empty is a target.
+	if code, out = post("/api/staging/accept", `{"id":"n-1","to":"empty-one"}`); code != http.StatusOK {
+		t.Fatalf("accept to an empty project = %d %v", code, out)
+	}
+	// Unshare retracts from the space the card shared to, only, and puts
+	// the nomination back in review.
+	if code, out = post("/api/staging/unshare", `{"id":"n-1","from":"team"}`); code != http.StatusOK || out["restaged"] != true || out["count"] != float64(2) {
 		t.Fatalf("unshare = %d %v", code, out)
 	}
-	if a := calls["unshare_facts"]; a["fact_id"] != "n-1" || a["from"] != "all" || a["restage"] != true {
+	if a := calls["unshare_facts"]; a["fact_id"] != "n-1" || a["from"] != "team" || a["restage"] != true {
 		t.Errorf("unshare_facts args = %v", a)
 	}
-	if code, _ = post("/api/staging/unshare", `{"id":"f1"}`); code != http.StatusBadRequest {
-		t.Errorf("unshare of a fact id = %d; want refused", code)
+	for _, body := range []string{`{"id":"f1","from":"team"}`, `{"id":"n-1"}`} {
+		if code, _ = post("/api/staging/unshare", body); code != http.StatusBadRequest {
+			t.Errorf("unshare %s = %d; want refused", body, code)
+		}
 	}
 
 	// The picker: own projects from the account (a space's tag is not
@@ -295,7 +310,7 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &targets); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(targets.Own, ",") != "default,shmem" || strings.Join(targets.Shared, ",") != "bob@example.com/notes" {
-		t.Errorf("targets = %+v; want own default,shmem and shared bob@example.com/notes", targets)
+	if strings.Join(targets.Own, ",") != "default,empty-one,shmem" || strings.Join(targets.Shared, ",") != "bob@example.com/notes" {
+		t.Errorf("targets = %+v; want own default,empty-one,shmem and shared bob@example.com/notes", targets)
 	}
 }
