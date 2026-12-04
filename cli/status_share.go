@@ -687,7 +687,7 @@ func renderShareLog(ctx context.Context, project string, since time.Time, all, a
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "WHEN\tACTOR\tEVENT\tFACT\tN\tTARGET\tSNIPPET")
+	fmt.Fprintln(w, "WHEN\tACTOR\tEVENT\tFACT\tN\tTARGET\tTITLE")
 	spanned := false
 	for _, r := range rows {
 		note := ""
@@ -704,7 +704,7 @@ func renderShareLog(ctx context.Context, project string, since time.Time, all, a
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s%s\t%s\t%s\t%s\t%s\n",
 			r.When.Local().Format("2006-01-02 15:04"), r.Actor, r.Event, note,
-			factCol, r.Count, r.Target, truncateTitle(r.Snippet, 40))
+			factCol, r.Count, r.Target, truncateTitle(r.Heading(), 40))
 	}
 	if err := w.Flush(); err != nil {
 		return err
