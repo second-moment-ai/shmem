@@ -126,6 +126,10 @@ package benchmarks
 //	                     SHMEM_EXP_RERANK the scores replace the features
 //	                     (qa.Rerank.External), for an outside grader's
 //	                     upper bound.
+//	ASKED_AT_SECONDS     1: a record's asked_at may also carry seconds
+//	                     ("2006-01-02 15:04:05", UTC), for records with no
+//	                     ask log entry whose cutoff is asked_at itself;
+//	                     a minute-precision asked_at parses as before.
 //	ASKED_EXCERPT_DUMP   A file path: append each excerpted fact sent
 //	                     ({"record", "id", "excerpt"}, one JSON line each),
 //	                     for offline checks of what a cut kept. It holds
@@ -820,6 +824,9 @@ func loadAskedRecords(t *testing.T, path, source string) []askedRecord {
 			continue
 		}
 		r.askedAt, err = time.Parse("2006-01-02 15:04", r.AskedAt)
+		if err != nil && os.Getenv("ASKED_AT_SECONDS") == "1" {
+			r.askedAt, err = time.Parse("2006-01-02 15:04:05", r.AskedAt)
+		}
 		if err != nil {
 			t.Fatalf("%s: asked_at %q: %v", r.ID, r.AskedAt, err)
 		}
