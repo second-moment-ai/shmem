@@ -146,7 +146,7 @@ To register `shmem-mcp` with an MCP client `shmem install` doesn't wire (Claude 
 
 API keys go in `~/.shmem/.env`, not in `.mcp.json`. Caller identity
 (`SHMEM_CALLER_USER`) also lives in `~/.shmem/.env` — `shmem install` writes it
-there, so the server entry carries no one developer's identity. For HTTP transports (`--transport sse` or `--transport streamable-http`), put bearer tokens in `keys.json` in the server's root, or set `SHMEM_OAUTH_ISSUER` for per-user login. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
+there, so the server entry carries no one developer's identity. For the HTTP transport (`--transport streamable-http`), put bearer tokens in `keys.json` in the server's root, or set `SHMEM_OAUTH_ISSUER` for per-user login. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
 
 ## How it works
 
@@ -209,7 +209,7 @@ there, so the server entry carries no one developer's identity. For HTTP transpo
 | `SHMEM_CALLER_USER` | Caller identity (user) | — |
 | `SHMEM_CALLER_AGENT` | Caller identity (agent); set per tool, not globally | detected agent, or `cli` |
 
-The MCP server supports three transports: `--transport stdio` (default), `--transport sse`, and `--transport streamable-http`. HTTP transports bind to `--host` / `--port` (default `127.0.0.1:8705`). Bearer tokens for HTTP transports live in `<SHMEM_ROOT>/keys.json`.
+The MCP server supports three transports: `--transport stdio` (default), `--transport sse`, and `--transport streamable-http`; authentication needs `streamable-http`. HTTP transports bind to `--host` / `--port` (default `127.0.0.1:8705`). Bearer tokens for HTTP transports live in `<SHMEM_ROOT>/keys.json`.
 
 ## Development
 

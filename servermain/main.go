@@ -165,8 +165,16 @@ func Main(o Options) {
 	// userRegistry, and so OIDC and API keys can place auth.db and new
 	// users' data roots. The keys.json read and userRegistry rebuild
 	// happen inside NewHTTPHandler, so nothing is loaded twice here.
-	if _, oidcOn := oidcauth.ConfigFromEnv(); keysFile != "" || oidcOn || o.BearerProvider != nil {
+	_, oidcOn := oidcauth.ConfigFromEnv()
+	if keysFile != "" || oidcOn || o.BearerProvider != nil {
 		mcpserver.SetServerRoot(root)
+	}
+	authed := keysFile != "" || oidcOn || o.BearerProvider != nil || apiKey != ""
+	if authed && *transport == "sse" {
+		log.Fatal(mcpserver.ErrSSEWithAuth)
+	}
+	if err := checkAuthMarker(root, authed); err != nil {
+		log.Fatal(err)
 	}
 
 	handler := mcpserver.NewHTTPHandler(ctx, server, *transport, apiKey, keysFile, version)
