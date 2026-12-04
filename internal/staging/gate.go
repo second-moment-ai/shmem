@@ -207,8 +207,18 @@ func ScanDue(root, dbPath, selfUser string, flush bool) bool {
 	// would let a handful of filtered rows in the earliest-N window push
 	// the qualifying count below the threshold and suppress the scan even
 	// when plenty of new facts exist just past the cap.
-	facts, _, err := gatherWindow(root, dbPath, scanWindow, "", selfUser)
-	if err != nil || len(facts) == 0 {
+	facts, next, err := gatherWindow(root, dbPath, scanWindow, "", selfUser)
+	if err != nil {
+		return false
+	}
+	// A full window is due whatever it holds: more is waiting past it,
+	// and only a scan moves the cursor. Without this, a window of nothing
+	// but derived rows (a share burst's stand-ins and share events) is
+	// never due, and the account's own facts behind it are never scanned.
+	if next.Backlog {
+		return true
+	}
+	if len(facts) == 0 {
 		return false
 	}
 	return flush || len(facts) >= minFacts

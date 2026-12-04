@@ -224,3 +224,57 @@ func TestBudgetCutAmongReusedRowids(t *testing.T) {
 		t.Fatalf("second drain evaluated %d; want all %d facts on reused rowids", got, n)
 	}
 }
+
+// A window of nothing but derived rows (a share burst's stand-ins and
+// share events) is still due: the scan moves the cursor past it. Probing
+// only the user's own facts left an account whose next scanWindow rows
+// were all derived never due again, with its own work stuck behind them.
+func TestScanDuePastAWindowOfDerivedRows(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour)
+	for i := 0; i < scanWindow; i++ {
+		meta := map[string]string{"redacted_by": "share"}
+		if i%100 == 0 {
+			meta = map[string]string{"kind": "share-event"}
+		}
+		if _, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: fmt.Sprintf("stand-in %d", i),
+			Source: types.SourceLLM, Timestamp: at, Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Save()
+	memDB.Close()
+	const own = 20
+	for i := 0; i < own; i++ {
+		insertAt(t, dbPath, fmt.Sprintf("session work %d", i), at)
+	}
+
+	if !ScanDue(root, dbPath, "dan", false) {
+		t.Fatal("a full window of derived rows must be due, or the cursor never moves")
+	}
+	total := 0
+	for pass := 0; ; pass++ {
+		if pass > 5 {
+			t.Fatal("scans never drained the backlog")
+		}
+		res, err := Scan(root, dbPath, scanLLM{nomination: `[]`}, time.Time{}, "", "dan", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += res.Evaluated
+		if !res.More {
+			break
+		}
+		if !ScanDue(root, dbPath, "dan", false) {
+			t.Fatal("a backlog must stay due")
+		}
+	}
+	if total != own {
+		t.Errorf("evaluated %d facts, want the %d behind the derived rows", total, own)
+	}
+}
