@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
@@ -163,7 +163,7 @@ func (s *Server) handleStagingPreview(w http.ResponseWriter, r *http.Request) {
 	// A target picked on the card: preview it there, under that space's
 	// share filters. An unknown one is refused here, before any share.
 	if to := strings.TrimSpace(r.URL.Query().Get("to")); to != "" {
-		if err := checkOwnTarget(r, to); err != nil {
+		if err := checkTarget(r, to); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -251,35 +251,73 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"space": space, "memories": held, "facts": placed, "events": events})
 }
 
-// checkOwnTarget refuses one of the user's own projects that doesn't
-// exist, as `shmem share --to` does without --create: an explicit aim
-// at a missing project is likelier a typo than a wish to create one.
-// The user's own account written as owner ("alice/notes") is their own
-// project, as the server reads it. A project exists when it holds facts
-// on the account (list_project_counts, which also counts facts in no
-// project as "default") or project_info knows it (a project created
-// but still empty). A foreign ref is left to the server, which checks
-// it against the spaces it lists for the user.
-func checkOwnTarget(r *http.Request, to string) error {
+// checkTarget refuses a target picked on a card that sharing to would
+// not reach anyone, before anything ships. The picker offers only
+// targets that do (see handleStagingTargets); free text is checked the
+// same way:
+//   - one of the user's own projects (bare, or with their own account
+//     as owner, as the server reads it) must exist and be shared with a
+//     group: a share into a project nobody can read only files the facts
+//     there;
+//   - a space shared with the user must grant them write; a space the
+//     server doesn't list is left to share_show, which refuses it with
+//     the near-match hint.
+func checkTarget(r *http.Request, to string) error {
 	name := sharing.Publisher{}.OwnTarget(to)
-	if _, _, foreign := permissions.ParseProjectRef(name); foreign {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
-	var counts struct {
-		Counts map[string]int `json:"counts"`
-	}
-	if _, err := callShareTool(ctx, "list_project_counts", nil, &counts); err == nil && counts.Counts[name] > 0 {
+	if _, _, foreign := permissions.ParseProjectRef(name); foreign {
+		spaces, err := sharedSpaces(ctx)
+		if err != nil {
+			return nil // can't tell: the server decides on share
+		}
+		if perms, listed := spaces[name]; listed && !strings.Contains(perms, "w") {
+			return fmt.Errorf("you can only read %s, not share into it", name)
+		}
 		return nil
 	}
-	if _, err := callShareTool(ctx, "project_info", map[string]any{"name": name}, nil); err != nil {
+	shared, err := ownProjectShared(ctx, name)
+	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			return fmt.Errorf("you have no project named %q — create it first (shmem admin project create %s)", name, name)
 		}
 		return err
 	}
+	if !shared {
+		return fmt.Errorf("%s isn't shared with anyone, so sharing to it would only file the facts there — share the project with a group first (shmem admin project share %s -g <group>)", name, name)
+	}
 	return nil
+}
+
+// ownProjectShared reports whether one of the user's own projects is
+// shared with a group: project_info lists its grants.
+func ownProjectShared(ctx context.Context, name string) (bool, error) {
+	text, err := callShareTool(ctx, "project_info", map[string]any{"name": name}, nil)
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(text, "\n  shared: group="), nil
+}
+
+// sharedSpaceLine is one grant in list_shared_projects' answer:
+// "  owner/name (group=…, perms=…)".
+var sharedSpaceLine = regexp.MustCompile(`(?m)^\s*(\S+/\S+) \(group=[^,]*, perms=([a-z]*)\)`)
+
+// sharedSpaces maps each space shared with the user to its permissions,
+// merged across the groups that grant it.
+func sharedSpaces(ctx context.Context) (map[string]string, error) {
+	text, err := callShareTool(ctx, "list_shared_projects", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := remotedb.ParseSharedProjects(text); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, m := range sharedSpaceLine.FindAllStringSubmatch(text, -1) {
+		out[m[1]] += m[2]
+	}
+	return out, nil
 }
 
 // handleStagingAccept shares one nomination: share_facts, the call
@@ -300,7 +338,7 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 	}
 	args := map[string]any{"nomination_id": req.ID}
 	if to := strings.TrimSpace(req.To); to != "" {
-		if err := checkOwnTarget(r, to); err != nil {
+		if err := checkTarget(r, to); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -362,50 +400,49 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStagingTargets lists where a nomination can be shared, for the
-// card's target picker: the projects the server has for the user, and
-// the spaces it lists as shared with them. Both come from the server,
-// which is what checks a target when it is used; the local store's
-// project tags would offer names the server refuses. The picker also
-// takes free text, and the server stays the authority.
+// card's target picker: the user's own projects that are shared with a
+// group, and the spaces shared with the user that they can write to.
+// Those are the targets checkTarget accepts; a project nobody else can
+// read is left out, since sharing to it would only file the facts there.
+// Only a project with its own config dir can carry grants, so those are
+// the ones asked about.
 func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
-	// Your projects are the ones holding facts on your account, plus
-	// the ones created and still empty: what checkOwnTarget accepts. A
-	// shared space's own tag is listed below, as a space.
 	own, ownErr := []string{}, ""
-	var counts struct {
-		Counts map[string]int `json:"counts"`
-	}
-	if _, err := callShareTool(ctx, "list_project_counts", nil, &counts); err != nil {
+	if text, err := callShareTool(ctx, "list_projects", nil, nil); err != nil {
 		ownErr = err.Error()
 	} else {
-		for name, n := range counts.Counts {
-			if _, _, foreign := permissions.ParseProjectRef(name); n > 0 && !foreign {
+		names := parseProjectList(text)
+		shared := make([]bool, len(names))
+		var wg sync.WaitGroup
+		for i, name := range names {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				shared[i], _ = ownProjectShared(ctx, name)
+			}()
+		}
+		wg.Wait()
+		for i, name := range names {
+			if shared[i] {
 				own = append(own, name)
 			}
 		}
 	}
-	// Projects created but still empty hold no facts; list_projects
-	// names them (their config dirs).
-	if text, err := callShareTool(ctx, "list_projects", nil, nil); err == nil {
-		for _, name := range parseProjectList(text) {
-			if !slices.Contains(own, name) {
-				own = append(own, name)
+	writable, sharedErr := []string{}, ""
+	if spaces, err := sharedSpaces(ctx); err != nil {
+		sharedErr = err.Error()
+	} else {
+		for ref, perms := range spaces {
+			if strings.Contains(perms, "w") {
+				writable = append(writable, ref)
 			}
 		}
-	}
-	shared, sharedErr := []string{}, ""
-	if text, err := callShareTool(ctx, "list_shared_projects", nil, nil); err != nil {
-		sharedErr = err.Error()
-	} else if refs, err := remotedb.ParseSharedProjects(text); err != nil {
-		sharedErr = err.Error()
-	} else if refs != nil {
-		shared = refs
 	}
 	sort.Strings(own)
-	sort.Strings(shared)
-	writeJSON(w, map[string]any{"own": own, "shared": shared, "own_error": ownErr, "shared_error": sharedErr})
+	sort.Strings(writable)
+	writeJSON(w, map[string]any{"own": own, "shared": writable, "own_error": ownErr, "shared_error": sharedErr})
 }
 
 func (s *Server) handleStagingDiscard(w http.ResponseWriter, r *http.Request) {
@@ -556,9 +593,10 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"entries": entries})
 }
 
-// projectListLine is one project in list_projects' answer:
-// "  <name> (<n> facts)…".
-var projectListLine = regexp.MustCompile(`^  (\S+) \(\d+ facts\)`)
+// projectListLine is one project in list_projects' answer: "  <name>"
+// (a marked current one "  <name> *") from a multi-user server, or
+// "  <name> (<n> facts)…" from a single-user one.
+var projectListLine = regexp.MustCompile(`^  (\S+)(?: \*| \(\d+ facts\).*)?$`)
 
 // parseProjectList reads the project names out of list_projects' answer.
 func parseProjectList(text string) []string {

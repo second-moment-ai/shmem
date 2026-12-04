@@ -238,15 +238,18 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 			return structured(dst, "Shared 2 fact(s) → team.", map[string]any{"fact_ids": []string{"f1", "f2"}, "target": "team"})
 		case "unshare_facts":
 			return structured(dst, "Unshared 2 fact(s) from team.", map[string]any{"unshared": 2, "from": []string{"team"}, "restaged": true})
-		case "list_project_counts":
-			return structured(dst, "3 project(s).", map[string]any{"counts": map[string]int{"shmem": 4, "default": 2, "bob@example.com/notes": 5}})
 		case "list_shared_projects":
-			return "Projects shared with you:\n  bob@example.com/notes (group=bob/crew, perm=rw)", nil
+			// notes reached through two groups; wiki read-only.
+			return "Projects shared with you:\n  bob@example.com/notes (group=bob/crew, perms=r)\n  bob@example.com/notes (group=bob/writers, perms=rw)\n  bob@example.com/wiki (group=bob/crew, perms=r)", nil
 		case "list_projects":
-			return "Available projects:\n  empty-one (0 facts)\n  shmem (4 facts)", nil
+			// A multi-user server's scoped listing: config-dir projects.
+			return "Available projects:\n  team *\n  drafts\n\n* = current project", nil
 		case "project_info":
-			if args["name"] == "empty-one" {
-				return "Project: empty-one\n  facts: 0", nil
+			switch args["name"] {
+			case "team":
+				return "Project: team\n  facts: 3\n  config dir: /srv/alice/projects/team\n  shared: group=alice/crew perms=r", nil
+			case "drafts", "shmem":
+				return "Project: " + args["name"].(string) + "\n  facts: 4", nil
 			}
 			return "", fmt.Errorf("remotedb: project_info returned error: project %q not found", args["name"])
 		}
@@ -269,21 +272,27 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 	if _, has := calls["share_facts"]["to"]; has || calls["share_facts"]["nomination_id"] != "n-1" {
 		t.Errorf("share_facts args = %v; want the nomination and no to", calls["share_facts"])
 	}
-	// Share to a project the account holds.
-	if code, out = post("/api/staging/accept", `{"id":"n-1","to":"shmem"}`); code != http.StatusOK || calls["share_facts"]["to"] != "shmem" {
-		t.Fatalf("accept to shmem = %d %v (args %v)", code, out, calls["share_facts"])
+	// Share to an own project shared with a group, and to a space the
+	// user can write.
+	for _, to := range []string{"team", "bob@example.com/notes"} {
+		if code, out = post("/api/staging/accept", `{"id":"n-1","to":"`+to+`"}`); code != http.StatusOK || calls["share_facts"]["to"] != to {
+			t.Fatalf("accept to %s = %d %v (args %v)", to, code, out, calls["share_facts"])
+		}
 	}
-	// A project the account doesn't hold is refused before any share.
-	delete(calls, "share_facts")
-	if code, out = post("/api/staging/accept", `{"id":"n-1","to":"nope"}`); code != http.StatusBadRequest || !strings.Contains(out["error"].(string), `no project named "nope"`) {
-		t.Fatalf("accept to nope = %d %v", code, out)
-	}
-	if _, called := calls["share_facts"]; called {
-		t.Error("share_facts called for a target that doesn't exist")
-	}
-	// A project created but still empty is a target.
-	if code, out = post("/api/staging/accept", `{"id":"n-1","to":"empty-one"}`); code != http.StatusOK {
-		t.Fatalf("accept to an empty project = %d %v", code, out)
+	// Refused before any share: a project that doesn't exist, one
+	// nobody else can read, and a space the user can only read.
+	for to, want := range map[string]string{
+		"nope":                 `no project named "nope"`,
+		"shmem":                "isn't shared with anyone",
+		"bob@example.com/wiki": "only read",
+	} {
+		delete(calls, "share_facts")
+		if code, out = post("/api/staging/accept", `{"id":"n-1","to":"`+to+`"}`); code != http.StatusBadRequest || !strings.Contains(out["error"].(string), want) {
+			t.Errorf("accept to %s = %d %v; want refused with %q", to, code, out, want)
+		}
+		if _, called := calls["share_facts"]; called {
+			t.Errorf("share_facts called for %s", to)
+		}
 	}
 	// Unshare retracts from the space the card shared to, only, and puts
 	// the nomination back in review.
@@ -299,8 +308,8 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 		}
 	}
 
-	// The picker: own projects from the account (a space's tag is not
-	// one), shared spaces from the server's listing.
+	// The picker: own projects shared with a group, and spaces the user
+	// can write, each once.
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil))
 	var targets struct {
@@ -310,7 +319,7 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &targets); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(targets.Own, ",") != "default,empty-one,shmem" || strings.Join(targets.Shared, ",") != "bob@example.com/notes" {
-		t.Errorf("targets = %+v; want own default,empty-one,shmem and shared bob@example.com/notes", targets)
+	if strings.Join(targets.Own, ",") != "team" || strings.Join(targets.Shared, ",") != "bob@example.com/notes" {
+		t.Errorf("targets = %+v; want own team and shared bob@example.com/notes", targets)
 	}
 }

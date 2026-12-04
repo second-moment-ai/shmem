@@ -483,3 +483,52 @@ func TestRestageAnAutoShare(t *testing.T) {
 		t.Fatalf("status %q after restaging an auto-share", it.Status)
 	}
 }
+
+// Undoing a share into a project nobody can read (the nomination's own
+// target, say, before it was shared with a group) takes the facts back
+// out of it: the store is as it was before the share.
+func TestUnshareRestageUndoesFilingIntoAnUnsharedProject(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	ctx := context.Background()
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	call(t, alice, "create_project", map[string]any{"name": "notes"})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "first part"}))
+	b := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "second part"}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "two parts", SourceIDs: []string{a, b}})
+	ib.Close()
+	var res ShareResult
+	if _, err := alice.CallToolStructured(ctx, "share_facts", map[string]any{"nomination_id": "n-00000001", "to": "notes"}, &res); err != nil || len(res.FactIDs) != 2 {
+		t.Fatalf("share_facts = %+v, %v", res, err)
+	}
+	inNotes := func() int {
+		memDB, err := db.Open(filepath.Join(aliceRoot, "db"), llm.NewMockLLM(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer memDB.Close()
+		n := 0
+		for _, id := range []string{a, b} {
+			ms, _ := memDB.Store.MembershipsOf(types.FactID(id))
+			for _, m := range ms {
+				if m.Project == "notes" {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := inNotes(); n != 2 {
+		t.Fatalf("after share: %d facts in notes, want 2", n)
+	}
+	var un UnshareResult
+	if _, err := alice.CallToolStructured(ctx, "unshare_facts", map[string]any{"fact_id": "n-00000001", "from": "notes", "restage": true}, &un); err != nil || !un.Restaged || un.Unshared != 2 {
+		t.Fatalf("unshare from notes with restage = %+v, %v; want both facts out and restaged", un, err)
+	}
+	if n := inNotes(); n != 0 {
+		t.Fatalf("after undo: %d facts still in notes, want 0", n)
+	}
+}

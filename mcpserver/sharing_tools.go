@@ -659,6 +659,22 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err != nil {
 				return nil, nil, err
 			}
+			// Undoing a nomination's share from one named space: the
+			// share filed its facts there even when that project is
+			// shared with no one (SharesOf leaves such projects out), and
+			// the undo takes them out again, so the store is as it was.
+			filed := false
+			if input.Restage && nomID != "" && input.From != "" && input.From != "all" {
+				from := p.OwnTarget(input.From)
+				if _, _, foreign := permissions.ParseProjectRef(from); !foreign && !slices.ContainsFunc(memberships, func(m store.Membership) bool { return m.Project == from }) {
+					if in, err := p.PlacedIn(input.FactID, from); err != nil {
+						return nil, nil, err
+					} else if in {
+						filed = true
+						memberships = append(memberships, store.Membership{FactID: types.FactID(input.FactID), Project: from})
+					}
+				}
+			}
 			if len(memberships) == 0 {
 				if input.Restage && nomID != "" {
 					// Already retracted (a plain unshare, or a restage
@@ -688,7 +704,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			for _, target := range targets {
 				ids := []string{input.FactID}
 				if !input.OnlyThis {
-					ids = p.SpanOf(input.FactID, target)
+					if filed && target == p.OwnTarget(input.From) {
+						ids = p.PlacedSpan(input.FactID, target)
+					} else {
+						ids = p.SpanOf(input.FactID, target)
+					}
 				}
 				res, err := p.Unshare(ids, target)
 				if err != nil {
@@ -729,6 +749,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				} else {
 					for _, m := range left {
 						stillIn = stillIn || slices.Contains(targets, m.Project)
+					}
+				}
+				if filed {
+					if in, err := p.PlacedIn(input.FactID, input.From); err != nil || in {
+						stillIn = true
 					}
 				}
 				if stillIn {

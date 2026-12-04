@@ -1333,6 +1333,19 @@
     showShipPreview(box, await fetchShipPreview(id, to), form);
   }
 
+  // previewCard loads a card's preview at to and shows it, unless a
+  // newer load for the same card started meanwhile: answers can arrive
+  // out of order, and the card must show the target it names.
+  async function previewCard(card, st, to) {
+    const seq = st.previewSeq = (st.previewSeq || 0) + 1;
+    const d = $('.ship-preview-toggle', card);
+    d.dataset.loaded = '1';
+    const p = await fetchShipPreview(card.dataset.id, to);
+    if (seq !== st.previewSeq) return null;
+    showShipPreview($('.ship-preview', d), p, d.dataset.form);
+    return p;
+  }
+
   function showShipPreview(box, p, form) {
     if (p.error) {
       box.innerHTML = `<div class="warning">Couldn't load what would be shared: ${esc(p.error)}</div>`;
@@ -1370,7 +1383,8 @@
     const load = d => {
       if (d.dataset.loaded || !d.dataset.seen || !d.open) return;
       d.dataset.loaded = '1';
-      loadShipPreview($('.ship-preview', d), d.dataset.id, d.dataset.form, (cardState.get(d.dataset.id) || {}).target);
+      const st = cardState.get(d.dataset.id) || {};
+      previewCard(d.closest('.staging-item'), st, st.target);
     };
     const all = $$('details.ship-preview-toggle', container);
     const seen = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
@@ -1444,16 +1458,17 @@
     const q = pk.typed ? pk.value.trim().toLowerCase() : '';
     const opt = (t, tag) => (q && !t.toLowerCase().includes(q)) ? '' :
       `<button type="button" class="target-opt${t === pk.value ? ' sel' : ''}" data-act="pick" data-val="${esc(t)}"><span>${esc(t)}</span><span class="muted">${esc(tag)}</span></button>`;
+    const targets = shareTargets || pk.targets;
     let opts;
-    if (!shareTargets) {
+    if (!targets) {
       opts = '<p class="muted">Loading targets…</p>';
     } else {
-      const own = (shareTargets.own || []).map(t => opt(t, [t === defaultTarget ? 'default target' : '', t === current ? 'current' : ''].filter(Boolean).join(' · '))).join('');
-      const shared = (shareTargets.shared || []).map(t => opt(t, t === current ? 'current' : '')).join('');
+      const own = (targets.own || []).map(t => opt(t, [t === defaultTarget ? 'default target' : '', t === current ? 'current' : ''].filter(Boolean).join(' · '))).join('');
+      const shared = (targets.shared || []).map(t => opt(t, t === current ? 'current' : '')).join('');
       opts = (own ? `<div class="target-group">Your projects</div>${own}` : '') +
         (shared ? `<div class="target-group">Shared with you</div>${shared}` : '') +
-        (shareTargets.own_error ? `<div class="target-group">Couldn't list your projects: ${esc(shareTargets.own_error)}</div>` : '') +
-        (shareTargets.shared_error ? `<div class="target-group">Couldn't list shared spaces: ${esc(shareTargets.shared_error)}</div>` : '') +
+        (targets.own_error ? `<div class="target-group">Couldn't list your projects: ${esc(targets.own_error)}</div>` : '') +
+        (targets.shared_error ? `<div class="target-group">Couldn't list shared spaces: ${esc(targets.shared_error)}</div>` : '') +
         (!own && !shared ? '<div class="target-group">No match — Use this target checks what you typed</div>' : '');
     }
     // The server's unknown-target hint names its suggestion in quotes;
@@ -1487,6 +1502,7 @@
     // since put back in review elsewhere, say).
     cardState.clear();
     items.forEach(it => cardState.set(it.id, {}));
+    shareTargets = null; // projects and grants may have changed
     container.innerHTML = items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
@@ -1527,10 +1543,7 @@
         st.picker = { value: st.target || nominationAim(it, defaultTarget), selectAll: true };
         st.notice = st.error = '';
         paintNomination(card, it, defaultTarget, true);
-        if (!shareTargets) {
-          shareTargets = await fetch('/api/staging/targets').then(r => r.json()).catch(err => ({ own: [], shared: [], shared_error: err.message }));
-          if (st.picker) paintNomination(card, it, defaultTarget);
-        }
+        if (!shareTargets) loadShareTargets(container, byID, defaultTarget);
       } else if (act === 'cancel') {
         st.picker = null;
         paintNomination(card, it, defaultTarget);
@@ -1575,12 +1588,36 @@
       if (!st || !st.picker) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        useTarget(card, it, st, defaultTarget);
+        if (!st.picker.checking) useTarget(card, it, st, defaultTarget);
       } else if (e.key === 'Escape') {
         st.picker = null;
         paintNomination(card, it, defaultTarget);
       }
     });
+  }
+
+  // loadShareTargets fetches the picker's targets once per render and
+  // repaints every card whose picker is open. A failure isn't kept: the
+  // next Change asks again.
+  let shareTargetsLoading = null;
+  function loadShareTargets(container, byID, defaultTarget) {
+    if (shareTargetsLoading) return;
+    shareTargetsLoading = fetch('/api/staging/targets').then(r => r.json())
+      .catch(err => ({ error: err.message }))
+      .then(t => {
+        shareTargetsLoading = null;
+        if (t.error) {
+          t = { own: [], shared: [], own_error: t.error };
+        } else {
+          shareTargets = t;
+        }
+        $$('.staging-item', container).forEach(card => {
+          const st = cardState.get(card.dataset.id);
+          if (!st || !st.picker) return;
+          st.picker.targets = t;
+          paintNomination(card, byID.get(card.dataset.id), defaultTarget);
+        });
+      });
   }
 
   async function postJSON(path, body) {
@@ -1646,19 +1683,26 @@
       paintNomination(card, it, defaultTarget);
       return;
     }
-    st.picker.checking = true;
+    const pk = st.picker;
+    if (pk.checking) return;
+    pk.checking = true;
     paintNomination(card, it, defaultTarget, true);
-    const p = await fetchShipPreview(it.id, val === aim ? '' : val);
-    if (!st.picker) return; // cancelled meanwhile
-    st.picker.checking = false;
+    const to = val === aim ? '' : val;
+    const p = await fetchShipPreview(it.id, to);
+    // Cancelled, or closed and opened again, while this check ran: the
+    // answer belongs to a picker that's gone.
+    if (st.picker !== pk) return;
+    pk.checking = false;
     if (p.error) {
-      st.picker.error = p.error;
+      pk.error = p.error;
       paintNomination(card, it, defaultTarget, true);
       return;
     }
     st.picker = null;
-    st.target = val === aim ? '' : val;
+    st.target = to;
     st.notice = st.error = '';
+    st.loading = false;
+    st.previewSeq = (st.previewSeq || 0) + 1; // older loads must not land on this one
     paintNomination(card, it, defaultTarget);
     const d = $('.ship-preview-toggle', card);
     d.dataset.loaded = '1';
@@ -1666,12 +1710,11 @@
   }
 
   function reloadPreview(card, it, st, defaultTarget) {
-    const d = $('.ship-preview-toggle', card);
     st.loading = true;
     paintNomination(card, it, defaultTarget);
-    $('.ship-preview', d).innerHTML = '<p class="muted">Loading…</p>';
-    d.dataset.loaded = '1';
-    loadShipPreview($('.ship-preview', d), it.id, d.dataset.form, st.target).then(() => {
+    $('.ship-preview', card).innerHTML = '<p class="muted">Loading…</p>';
+    previewCard(card, st, st.target).then(p => {
+      if (!p) return; // a newer load took over
       st.loading = false;
       paintNomination(card, it, defaultTarget);
     });
@@ -1709,9 +1752,12 @@
     }
     const from = st.shared.to;
     if (!res.restaged) {
-      // Retracted, but something it placed is still in a space, so it
-      // stays decided.
-      st.error = `Unshared from ${(res.from || []).join(', ') || from}, but it is still in a space${(res.failed || []).length ? ` (${res.failed.join('; ')})` : ''}, so it stays shared.`;
+      // It stays decided: either the unshare didn't reach the space, or
+      // it did and returning the nomination to review failed. Unshare
+      // again finishes either one.
+      st.error = (res.failed || []).length
+        ? `Couldn't unshare from ${from}: ${res.failed.join('; ')}. It stays shared; try Unshare again.`
+        : `Unshared from ${from}, but couldn't put it back in review. Click Unshare again to finish.`;
       paintNomination(card, it, defaultTarget);
       return;
     }
