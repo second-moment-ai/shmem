@@ -110,7 +110,9 @@ reporting.
 
 **Accounts and isolation (HTTP server)**
 
-- **Auth.** Bearer tokens from `keys.json` are compared in constant time; OIDC
+- **Auth.** Bearer tokens from `keys.json` (or the deprecated single shared
+  `SHMEM_API_KEY`, which gives every caller the same identity and so no
+  per-account isolation) are compared in constant time; OIDC
   access tokens are checked for signature, issuer, audience, expiry, and a
   verified email. Configured auth that fails to load refuses every request
   rather than running open.
@@ -135,8 +137,11 @@ reporting.
   security policy allows only the dashboard's own script.
 - **Log gateway.** `shmem gateway serve` refuses requests from a browser and
   accepts only OTLP protobuf. Set `--token` when other users share the machine.
-- **Local MCP server.** HTTP transports bind to `127.0.0.1` by default and,
-  without auth, keep the MCP SDK's DNS-rebinding check.
+- **Local MCP server.** The default transport is stdio, which no other
+  process can reach. HTTP transports bind to `127.0.0.1` by default and,
+  without auth, keep the MCP SDK's DNS-rebinding check, which stops web pages
+  but not other users on the machine: on a shared machine, use stdio or give
+  an HTTP server `keys.json`.
 - **Files a repo controls.** A `.shmem/project` marker counts only as a small
   regular file naming one project; one planted by another user in a shared
   directory such as `/tmp` is refused. `shmem init` won't write through a
@@ -182,9 +187,9 @@ covers the steps themselves.
 - **Terminate TLS in front of it.** Bind shmem to `127.0.0.1` behind a reverse
   proxy that serves HTTPS, or keep it on a private network behind a firewall.
   Bearer tokens and memory cross this connection.
-- **Never run a reachable server without auth.** With no `keys.json` and no
-  identity provider, every request is served unscoped. shmem only warns about
-  this.
+- **Never run a reachable server without auth.** With no `keys.json`, no
+  identity provider and no `SHMEM_API_KEY`, every request is served unscoped.
+  shmem only warns about this.
 - **Prefer an identity provider.** With `SHMEM_OAUTH_ISSUER`, people sign in
   with short-lived tokens, and `SHMEM_OAUTH_ALLOWED_DOMAINS` limits who can
   create an account. With `keys.json`, give each person their own token and
