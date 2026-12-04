@@ -391,7 +391,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 	// Tool calls lose their output here when every sibling's rule
 	// collapses it, as each copy would at share time anyway.
 	// Paths are scrubbed at share time, after the share filters read them.
-	collapse := sharing.Publisher{CollapseTools: true}
+	collapse := sharing.Publisher{CollapseTools: true, TidyHandbacks: true}
 	for _, nom := range group {
 		collapse.CollapseTools = collapse.CollapseTools && cfg.CollapseTools(nom.Rule, nom.Project)
 	}

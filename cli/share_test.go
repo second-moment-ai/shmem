@@ -322,7 +322,7 @@ func TestNominationPreviewHeaderMatchesWhatShips(t *testing.T) {
 		dropped         []string
 		want, mustNotBe string
 	}{
-		{"redacted, more ship", true, 3, 9, nil, "· redacted span of 3 fact(s), ships as 9 ·", ""},
+		{"redacted, more ship", true, 3, 9, nil, "· redacted span of 3 fact(s), ships as 9 (narrated in part) ·", ""},
 		{"redacted, same count", true, 3, 3, nil, "· redacted span of 3 fact(s) ·", "ships as"},
 		{"span, some dropped", false, 6, 4, []string{"a", "b"}, "· span of 6 fact(s), 4 ship ·", ""},
 		{"span, all ship", false, 6, 6, nil, "· span of 6 fact(s) ·", "ship ·"},

@@ -166,3 +166,35 @@ func TestSharingViewsShowStandingShares(t *testing.T) {
 		t.Errorf("/api/spacelog?space=notes = %s; want the space's standing shares and facts", body)
 	}
 }
+
+// The page's config names the server the dashboard reads, so two
+// dashboards open at once can be told apart; with no remote it names
+// none.
+func TestConfigNamesTheServer(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	get := func() map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest("GET", "/api/config", nil))
+		var cfg map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if cfg := get(); cfg["server"] != nil || cfg["account"] != nil {
+		t.Errorf("no remote: config = %v, want no server or account", cfg)
+	}
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := get(); cfg["server"] != "memory.example.com" {
+		t.Errorf("config = %v, want server memory.example.com", cfg)
+	}
+}

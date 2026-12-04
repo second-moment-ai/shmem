@@ -91,6 +91,11 @@ type Publisher struct {
 	// through the same stand-in. Set for every nominated span, whatever
 	// its form; a fact shared by id ships as written.
 	ScrubPaths bool
+	// TidyHandbacks ships a subagent's hand-back as its label and the
+	// report, without the harness's wrapping (see TidyHandback). It is
+	// implied by CollapseTools and ScrubPaths, so every nominated span
+	// has it; set it for a span read with neither.
+	TidyHandbacks bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has
@@ -1011,9 +1016,11 @@ const shareRedaction = "share-redaction"
 
 // MintStandIn writes a stand-in for src holding content (see standIn),
 // with src as its provenance (distilled_from), in src's project. A
-// redacted nomination ships these in place of the facts it changed.
+// redacted nomination ships these in place of the facts it changed. A
+// line the redaction left holding only a link's placeholder is dropped
+// (see DropLonePlaceholders).
 func (p Publisher) MintStandIn(src types.Fact, content string) (types.FactID, error) {
-	s := p.standIn(src, content, shareRedaction)
+	s := p.standIn(src, DropLonePlaceholders(content, src.Content), shareRedaction)
 	s.Metadata["distilled_from"] = string(src.ID)
 	s.OwnerUser = p.Account
 	s.Project = src.Project

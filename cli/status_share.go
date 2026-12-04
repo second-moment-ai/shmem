@@ -122,8 +122,8 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 				// As scan and share show count it.
 				count = narratedKind(len(it.SourceIDs), len(it.Shipping()))
 			}
-			if n := len(it.Shipping()); it.Redacted() && n != len(it.SourceIDs) {
-				count += fmt.Sprintf(", ships as %d", n)
+			if it.Redacted() {
+				count += staging.RedactedShips(len(it.SourceIDs), len(it.Shipping()))
 			}
 			detail := fmt.Sprintf("(%s · %s", it.ID, count)
 			if it.Rule != "" {

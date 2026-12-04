@@ -23,6 +23,7 @@ Requirements:
 - Under 10 words, specific, in the note's own terms.
 - State only what the TEXT below says. Where it reads [output omitted] or [omitted], or shows a placeholder such as [client] or [url], something was left out on purpose: never name it, guess at it, or describe what it found.
 - A tool call with its output left out shows what was run, not what it found.
+- A line that ends in " …" was cut short: what came after the cut is not in the TEXT.
 %s
 TEXT:
 %s

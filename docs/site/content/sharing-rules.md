@@ -91,12 +91,14 @@ is labeled again and the target still gets only its own parts.
 
 In every form, paths leave your machine's details behind: a home
 directory ships as `~`, and an agent's scratch or temp directory as
-`<tmp>`. So do links to your own agent sessions and artifacts
-(`claude.ai/code/session_…`, `claude.ai/artifact/…`): a
-`Claude-Session:` trailer on a commit message, or a line that is only
-such a link, is left out, and a link inside a sentence ships as `[url]`.
-Your own copy of the fact keeps them. A fact you share by id ships as
-written.
+`<tmp>`. So do links to your own agent sessions, routines and
+artifacts (`claude.ai/code/session_…`, `claude.ai/code/routines/…`,
+`claude.ai/artifact/…`): a `Claude-Session:` trailer on a commit
+message, or a line that is only such a link, is left out, and a link
+inside a sentence ships as `[url]`.
+Your own copy of the fact keeps them. A subagent's hand-back ships as
+its label and the report it carried, without the wrapping an agent
+harness puts around it. A fact you share by id ships as written.
 
 A nomination is titled for what ships. The scan writes a headline from
 the span as it read it; when the shipped text says less (a redaction cut

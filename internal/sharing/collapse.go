@@ -74,6 +74,35 @@ var heredocRe = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 // python or sh) is code, and stays collapsed.
 var writesProseRe = regexp.MustCompile(`\bgit\s+commit\b|\bgh\s+(pr|issue|release)\s+\w+|\bgh\s+api\b.*\bbody\b|\b(cat|tee)\b.*?(>{1,2}|\btee\s+(-a\s+)?)\s*\S+\.(md|markdown|txt|rst|adoc)\b`)
 
+// openMessageRe matches a call line that ends inside a double-quoted
+// message: git commit -m "Subject, gh pr create --body "First line. The
+// text the line holds after the quote is in group 1.
+var openMessageRe = regexp.MustCompile(`\s(?:-[a-zA-Z]*[mb]|--message|--body|--notes)[= ]"((?:[^"\\]|\\.)*)$`)
+
+// closeQuoteRe finds the first double quote a backslash doesn't escape.
+var closeQuoteRe = regexp.MustCompile(`^((?:[^"\\]|\\.)*)"`)
+
+// quotedMessage is authored for a prose call whose message is a quoted
+// string running over several lines rather than a heredoc: the lines up
+// to the closing quote are the message (after its first line, which the
+// call line already shows), and what follows that line is the rest.
+// Without a closing quote the message can't be told from the output.
+func quotedMessage(call, after string) (text, rest string) {
+	if !openMessageRe.MatchString(call) {
+		return "", after
+	}
+	lines := strings.Split(after, "\n")
+	for i, l := range lines {
+		m := closeQuoteRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		body := append(append([]string{}, lines[:i]...), m[1])
+		return strings.TrimSpace(strings.Join(body, "\n")), strings.Join(lines[i+1:], "\n")
+	}
+	return "", after
+}
+
 // proseExt are the file kinds whose written text is prose a reader
 // wants; code and data stay collapsed.
 var proseExt = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".rst": true, ".adoc": true}
@@ -81,14 +110,18 @@ var proseExt = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".r
 // authored splits what follows a call line into the text the agent wrote
 // for the call and the rest (output, or the command after a heredoc).
 // It finds the body of a heredoc that sends prose (writesProseRe), up to
-// its terminator line, and a prose file written with Write (whose text follows the call line, or sits in
+// its terminator line, a quoted message that runs past the call line
+// (quotedMessage), and a prose file written with Write (whose text follows the call line, or sits in
 // a JSON object's "content" in older captures). Anything else has no
 // authored text: all of it is rest.
 func authored(call, after string) (text, rest string) {
 	if strings.HasPrefix(call, "[Bash]") {
-		m := heredocRe.FindStringSubmatch(call)
-		if m == nil || !writesProseRe.MatchString(call) {
+		if !writesProseRe.MatchString(call) {
 			return "", after
+		}
+		m := heredocRe.FindStringSubmatch(call)
+		if m == nil {
+			return quotedMessage(call, after)
 		}
 		lines := strings.Split(after, "\n")
 		for i, l := range lines {
@@ -156,7 +189,8 @@ func IsToolCall(f types.Fact) bool {
 // ShipContent is f's content as a share by p would ship it, before the
 // share filters run: a tool call collapsed when p.CollapseTools is set,
 // and paths and private links scrubbed when p.ScrubPaths is (see
-// ScrubPaths, ScrubLinks); otherwise the content as stored.
+// ScrubPaths, ScrubLinks). Either also unwraps a subagent's hand-back
+// (see TidyHandback). Otherwise the content as stored.
 func (p Publisher) ShipContent(f types.Fact) string {
 	return p.scrub(p.collapsed(f))
 }
@@ -174,15 +208,26 @@ func (p Publisher) collapsed(f types.Fact) string {
 	if p.CollapseTools && IsToolCall(f) {
 		return CollapseTool(f.Content)
 	}
+	return p.tidied(f)
+}
+
+// tidied is f's content without a subagent hand-back's wrapping when p
+// ships a nominated span (see TidyHandback); otherwise as stored.
+func (p Publisher) tidied(f types.Fact) string {
+	if p.CollapseTools || p.ScrubPaths || p.TidyHandbacks {
+		c, _ := TidyHandback(f)
+		return c
+	}
 	return f.Content
 }
 
 // LeavesOut reports whether p ships f without part of what it holds:
 // a tool call's output left out, or its call or authored text clipped.
 // The path and link scrub doesn't count: it rewrites, and what it
-// drops says nothing about the work.
+// drops says nothing about the work, and neither does unwrapping a
+// subagent's hand-back.
 func (p Publisher) LeavesOut(f types.Fact) bool {
-	return strings.TrimSpace(p.collapsed(f)) != strings.TrimSpace(f.Content)
+	return strings.TrimSpace(p.collapsed(f)) != strings.TrimSpace(p.tidied(f))
 }
 
 // scrub is s with its paths and its private links scrubbed when p
@@ -199,6 +244,7 @@ func (p Publisher) scrub(s string) string {
 // paths and links until they are shared, where the share filters read
 // them first.
 func (p Publisher) Unscrubbed() Publisher {
+	p.TidyHandbacks = p.TidyHandbacks || p.ScrubPaths
 	p.ScrubPaths = false
 	return p
 }
