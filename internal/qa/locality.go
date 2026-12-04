@@ -300,7 +300,21 @@ func (l *Locality) propagate(s localityStore, ranked []types.Fact, budget int, k
 		out = append(out, c)
 	}
 	score := func(c *cand) float64 { return c.base + c.sess + c.ids }
-	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
+	// Ties go to the ranking's order, then (outside facts) to the id, so
+	// the result does not depend on the order links were found in.
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if sa, sb := score(a), score(b); sa != sb {
+			return sa > sb
+		}
+		if (a.rank < 0) != (b.rank < 0) {
+			return a.rank >= 0
+		}
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		return a.fact.ID < b.fact.ID
+	})
 
 	// Cap the entrants: keep the first Cap from below the cut, send the
 	// rest back to their own places.
