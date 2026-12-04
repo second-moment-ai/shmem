@@ -14,9 +14,9 @@ import (
 func TestDefaultMigrateSources_OnlyCurrentStamp(t *testing.T) {
 	counts := map[string]int{
 		"dan@example.com": 8,    // target — untouched
-		"alice@laptop":        6000, // this machine's stamp
-		"bob":                 9000, // teammate's pre-via replicas
-		"":                    300,  // unattributed legacy facts
+		"alice@laptop":    6000, // this machine's stamp
+		"bob":             9000, // teammate's pre-via replicas
+		"":                300,  // unattributed legacy facts
 	}
 	sources, skipped := defaultMigrateSources(counts, "dan@example.com", "alice@laptop")
 	if !reflect.DeepEqual(sources, []string{"alice@laptop"}) {

@@ -20,8 +20,8 @@ func stubTargetResolver(t *testing.T, refs []string, ok bool) {
 func TestTargetWarningsFlagsUnknownAimsAndRuleTargets(t *testing.T) {
 	stubTargetResolver(t, []string{"dan@example.com/shmem-team"}, true)
 	pending := []staging.Item{
-		{ID: "n-11111111", Target: "dan/shmem-team"},                 // unknown, suggestible
-		{ID: "n-22222222", Target: "team-memories"},                  // own: fine
+		{ID: "n-11111111", Target: "dan/shmem-team"},             // unknown, suggestible
+		{ID: "n-22222222", Target: "team-memories"},              // own: fine
 		{ID: "n-33333333", Target: "dan@example.com/shmem-team"}, // known: fine
 		{ID: "n-44444444"}, // unaimed: fine
 	}
