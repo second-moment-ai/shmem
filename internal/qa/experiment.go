@@ -103,6 +103,10 @@ type Experiment struct {
 	// production.
 	QueryExpansion *QueryExpansion `json:"query_expansion,omitempty"`
 
+	// Rerank rescores the top of the fused ranking before the budget cut
+	// with local features (Rerank). nil is production.
+	Rerank *Rerank `json:"rerank,omitempty"`
+
 	// The fields below pass through to every Recall Ask makes, as a
 	// db.RecallExperiment (see there for the exact semantics).
 	//

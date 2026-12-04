@@ -117,6 +117,15 @@ package benchmarks
 //	                     budget (qa.Experiment.FactTokenCap); it applies to
 //	                     a broadened retry too. Records then carry
 //	                     fact_token_cap.
+//	ASKED_RERANK_DUMP    A file path: under SHMEM_EXP_RERANK, append each
+//	                     question's rescored facts and their features
+//	                     ({"record", "rows"}, one JSON line each), to fit
+//	                     the weights offline. Ids and numbers only.
+//	ASKED_RERANK_EXTERNAL A JSON file mapping record ids to fact scores
+//	                     ({"<record id>": {"<fact id>": score}}): under
+//	                     SHMEM_EXP_RERANK the scores replace the features
+//	                     (qa.Rerank.External), for an outside grader's
+//	                     upper bound.
 //	ASKED_AT_SECONDS     1: a record's asked_at may also carry seconds
 //	                     ("2006-01-02 15:04:05", UTC), for records with no
 //	                     ask log entry whose cutoff is asked_at itself;
@@ -421,6 +430,10 @@ type askedOut struct {
 	// QueryRewrites the number of rewrites searched.
 	QueryExpansion string `json:"query_expansion,omitempty"`
 	QueryRewrites  int    `json:"query_rewrites,omitempty"`
+	// Rerank is SHMEM_EXP_RERANK's setting and RerankMs the time it took.
+	Rerank        string  `json:"rerank,omitempty"`
+	RerankMs      float64 `json:"rerank_ms,omitempty"`
+	RerankStatsMs float64 `json:"rerank_stats_ms,omitempty"`
 
 	// ASKED_ORACLE_FRONT and ASKED_CONTEXT_LIST (see the file comment).
 	OracleFront       *int              `json:"oracle_front,omitempty"`
@@ -1849,6 +1862,22 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.QueryExpansion = qe
 			o.QueryExpansion = os.Getenv(qa.QueryExpansionEnv)
 		}
+		if rr, err := qa.ParseRerank(os.Getenv(qa.RerankEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.RerankEnv, err)
+		} else if rr != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			if path := os.Getenv("ASKED_RERANK_DUMP"); path != "" {
+				id := rec.ID
+				rr.Dump = func(rows []qa.RerankRow) { dumpRerank(t, path, id, rows) }
+			}
+			if path := os.Getenv("ASKED_RERANK_EXTERNAL"); path != "" {
+				rr.External = rerankExternal(t, path)[rec.ID]
+			}
+			exp.Rerank = rr
+			o.Rerank = os.Getenv(qa.RerankEnv)
+		}
 		if o.ToolFactor > 0 || o.FactTokenCap > 0 || o.ContextBudget > 0 {
 			if exp == nil {
 				exp = &qa.Experiment{}
@@ -1898,6 +1927,7 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 	o.RegexType = string(res.QuestionType)
 	o.Budget, o.BudgetSource = tr.ResolvedBudget, tr.BudgetSource
 	o.QueryRewrites = tr.QueryRewrites
+	o.RerankMs, o.RerankStatsMs = tr.RerankMs, tr.RerankStatsMs
 	if o.ParentLink != "" {
 		o.ParentLinkAdmitted = []string{}
 		for _, id := range tr.ParentLinkAdmitted {
@@ -2320,4 +2350,39 @@ func displayOrder(t *testing.T, mdb *db.MemoryDB, ids []string, asker []string) 
 		t.Fatalf("display order: read back %d of %d facts", len(out), len(facts))
 	}
 	return out
+}
+
+var rerankDumpMu sync.Mutex
+
+// dumpRerank appends one question's rerank features to path.
+func dumpRerank(t *testing.T, path, record string, rows []qa.RerankRow) {
+	rerankDumpMu.Lock()
+	defer rerankDumpMu.Unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Errorf("rerank dump: %v", err)
+		return
+	}
+	defer f.Close()
+	line, _ := json.Marshal(map[string]any{"record": record, "rows": rows})
+	f.Write(append(line, '\n'))
+}
+
+var (
+	rerankExtOnce sync.Once
+	rerankExt     map[string]map[types.FactID]float64
+)
+
+// rerankExternal reads ASKED_RERANK_EXTERNAL once.
+func rerankExternal(t *testing.T, path string) map[string]map[types.FactID]float64 {
+	rerankExtOnce.Do(func() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ASKED_RERANK_EXTERNAL: %v", err)
+		}
+		if err := json.Unmarshal(data, &rerankExt); err != nil {
+			t.Fatalf("ASKED_RERANK_EXTERNAL: %v", err)
+		}
+	})
+	return rerankExt
 }

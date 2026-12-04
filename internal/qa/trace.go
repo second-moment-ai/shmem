@@ -99,6 +99,12 @@ type AskTrace struct {
 	// QueryRewrites is the number of rewrites Experiment.QueryExpansion
 	// searched alongside the question.
 	QueryRewrites int `json:"query_rewrites,omitempty"`
+
+	// RerankMs is the time Experiment.Rerank took for this question.
+	RerankMs float64 `json:"rerank_ms,omitempty"`
+	// RerankStatsMs is the part of RerankMs spent building the store's
+	// statistics (0 when they were cached).
+	RerankStatsMs float64 `json:"rerank_stats_ms,omitempty"`
 }
 
 // WindowBackfillTrace records a WindowMinFacts backfill: how many facts the

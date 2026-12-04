@@ -530,6 +530,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 	if qe := queryExpansionFromEnv(t); qe != nil {
 		e.QueryExpansion, set = qe, true
 	}
+	rr, err := qa.ParseRerank(os.Getenv(qa.RerankEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.RerankEnv, err)
+	}
+	if rr != nil {
+		t.Logf("%s=%s", qa.RerankEnv, os.Getenv(qa.RerankEnv))
+		e.Rerank, set = rr, true
+	}
 	if !set {
 		return nil, arm
 	}
