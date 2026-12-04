@@ -105,7 +105,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		// metadata provenance. The server deliberately does NOT try to
 		// reconcile the two itself: an account id may contain "@" (an
 		// email), so "strip after @" would resolve
-		// "dan@secondmoment.ai" to "dan" and hand one account another
+		// "dan@example.com" to "dan" and hand one account another
 		// account's voice.
 		if payload != nil && scope.CrossUser {
 			if payload.CallerUser == "" {

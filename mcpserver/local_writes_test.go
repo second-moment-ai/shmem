@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	testAccount = "dan@secondmoment.ai"
+	testAccount = "dan@example.com"
 	testStamp   = "dan@laptop"
 )
 

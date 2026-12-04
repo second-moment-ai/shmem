@@ -16,7 +16,7 @@ import (
 // Target validation (issue #439). A rule or nomination can aim at a
 // foreign ref ("owner/name") the server has never heard of — a typo, or
 // a bare username where the server knows the full account identity
-// ("dan/shmem-team" for "dan@secondmoment.ai/shmem-team"). Nothing used
+// ("dan/shmem-team" for "dan@example.com/shmem-team"). Nothing used
 // to check that before share time, the one moment the user is committed
 // to the act. The resolver classifies a target against the remote's
 // shared-project listing so every earlier surface (scan, rules, status)
@@ -184,7 +184,7 @@ func (r *TargetResolver) Check(target string) TargetCheck {
 // suggestRef proposes the reachable ref an unknown owner/name most
 // plausibly meant: same project name, and the written owner either
 // matches the listed owner or is its identity prefix ("dan" for
-// "dan@secondmoment.ai"). Exactly one candidate suggests; any ambiguity
+// "dan@example.com"). Exactly one candidate suggests; any ambiguity
 // suggests nothing — the client never guesses which account the user
 // meant, it only points at a spelling the user can confirm.
 func suggestRef(refs []string, owner, name string) string {

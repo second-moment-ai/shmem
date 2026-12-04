@@ -1,14 +1,7 @@
-# Release — the PUBLIC half of the old "Release & Deploy" workflow.
-#
-# This file is installed into the public repo by cutover/seed-public-repo.sh.
-# It is NOT active in the private repo; the private repo keeps deploy.yml
-# until the cutover, at which point deploy.yml loses everything above the
-# "Configure AWS credentials" step and keeps only the hosted deploy.
-#
-# The split point is exactly that step. Everything before it — build, test,
-# publish to the tap, publish npm, build docs — needs no credentials of ours
-# beyond the tap token, and belongs with the source. Everything after it
-# touches our AWS account and stays private.
+# Release: build, test, and publish a tagged version — binaries to the tap,
+# the npm package, and the docs bundle. It needs no credentials beyond the
+# publishing ones in the release environment. Deploying the hosted service
+# is not part of it.
 #
 # Note releases publish to second-moment-ai/homebrew-tap, not to this repo.
 # That is deliberate and predates the split: install.sh and `shmem upgrade`

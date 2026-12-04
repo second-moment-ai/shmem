@@ -33,7 +33,7 @@ func TestUnpushedQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const account, stamp = "dan@secondmoment.ai", "dan@laptop"
+	const account, stamp = "dan@example.com", "dan@laptop"
 	s, err := New(Config{Local: local, Queue: queue, State: state, Account: account})
 	if err != nil {
 		t.Fatal(err)
@@ -54,8 +54,8 @@ func TestUnpushedQueue(t *testing.T) {
 	stranded := insert("stranded by the local MCP", stamp, map[string]string{"kind": "note"})
 	strandedAcct := insert("stranded, owner already canonical", account, nil)
 	insert("pulled from my other machine", account, map[string]string{store.ViaKey: store.ViaPull})
-	insert("a teammate's shared fact", "bob@secondmoment.ai", map[string]string{store.ViaKey: store.ViaSweep})
-	insert("a teammate's replica from before the via marker", "bob@secondmoment.ai", nil)
+	insert("a teammate's shared fact", "bob@example.com", map[string]string{store.ViaKey: store.ViaSweep})
+	insert("a teammate's replica from before the via marker", "bob@example.com", nil)
 	if _, err := s.InsertFact(types.Fact{Content: "already queued", CallerUser: stamp, Timestamp: ts}); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestUnpushedSkipsKeyedTwin(t *testing.T) {
 }
 
 func TestOwnFact(t *testing.T) {
-	const account, stamp = "dan@secondmoment.ai", "dan@laptop"
+	const account, stamp = "dan@example.com", "dan@laptop"
 	cases := []struct {
 		name  string
 		f     types.Fact
