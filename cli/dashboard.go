@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -75,7 +78,25 @@ func newDashboardCmd() *cobra.Command {
 				reportBrowserOpen(openURL)
 			}
 
-			return http.ListenAndServe(addr, srv)
+			// Serve until interrupted, then shut down in order so the
+			// deferred cleanup runs and the server is told to drop the
+			// dashboard's sharing session, which it never expires.
+			hs := &http.Server{Addr: addr, Handler: srv}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			served := make(chan error, 1)
+			go func() { served <- hs.ListenAndServe() }()
+			select {
+			case err := <-served:
+				dashboard.CloseSharing()
+				return err
+			case <-ctx.Done():
+			}
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = hs.Shutdown(sctx)
+			dashboard.CloseSharing()
+			return nil
 		},
 	}
 
