@@ -37,6 +37,11 @@ func TestShareTitle(t *testing.T) {
 		{"narration headline", []types.Fact{call(0, "[Bash] ls"),
 			{Content: WithHeadline("Importer rows", "User asked why."), Source: types.SourceUser, Timestamp: at(1),
 				Metadata: map[string]string{types.MetaNarrated: "true"}}}, "Importer rows"},
+		{"subagent report as stored", []types.Fact{call(0, "[Bash] ls"),
+			call(1, `[SubagentHandback] {"message":"I reviewed the plan. It holds up.\n\nDetails follow."}`)}, "I reviewed the plan. It holds up."},
+		{"subagent report as shipped", []types.Fact{call(0, "[SubagentHandback]\nBoth arms pass the keep rule.")}, "Both arms pass the keep rule."},
+		{"hand-back relayed by the user", []types.Fact{said(0, "[Subagent hand-back]\n\nThe review found two bugs.")}, "The review found two bugs."},
+		{"a tag with text after it stays", []types.Fact{said(0, "[WIP] parser rewrite")}, "[WIP] parser rewrite"},
 		{"none", nil, ""},
 	} {
 		if got := ShareTitle(tc.facts); got != tc.want {

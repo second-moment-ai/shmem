@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1474,9 +1475,11 @@ func WithHeadline(title, line string) string {
 // ShareTitle is the title of a share of facts, for readers with no
 // headline of their own: the first line of the earliest fact that is
 // not a captured tool call (see IsToolCall), since "[Bash] cd …" says
-// nothing about the moment. When every fact is a call it is the
-// earliest fact's first line. "" when facts is empty: the caller says
-// what a share with nothing left to read looks like.
+// nothing about the moment. A subagent's report is titled by its own
+// first line, not the tag it is wrapped in (see titleLine). When every
+// fact is a call it is the earliest fact's first line. "" when facts is
+// empty: the caller says what a share with nothing left to read looks
+// like.
 func ShareTitle(facts []types.Fact) string {
 	if len(facts) == 0 {
 		return ""
@@ -1485,12 +1488,36 @@ func ShareTitle(facts []types.Fact) string {
 	slices.SortStableFunc(ordered, func(a, b types.Fact) int { return a.Timestamp.Compare(b.Timestamp) })
 	for _, f := range ordered {
 		if !IsToolCall(f) {
-			if t := factSnippet(f); t != "" {
+			if t := titleLine(f); t != "" {
 				return t
 			}
 		}
 	}
 	return factSnippet(ordered[0])
+}
+
+// bareTagRe matches a line that is only a bracketed tag, such as the
+// "[SubagentHandback]" or "[Subagent hand-back]" a report ships under
+// once its wrapping is tidied away (see TidyHandback).
+var bareTagRe = regexp.MustCompile(`^\[[^\]\n]+\]$`)
+
+// titleLine is f's first line as a title: a subagent's report read
+// without its wrapping, and a first line that is only a tag skipped for
+// the next line that says something.
+func titleLine(f types.Fact) string {
+	content := f.Content
+	if tidied, ok := TidyHandback(f); ok {
+		content = tidied
+	}
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	for i, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || (i == 0 && bareTagRe.MatchString(ln)) {
+			continue
+		}
+		return factSnippet(types.Fact{Content: ln})
+	}
+	return factSnippet(f)
 }
 
 // factSnippet renders a short one-line handle for a fact: its first
