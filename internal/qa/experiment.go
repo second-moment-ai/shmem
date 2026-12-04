@@ -89,6 +89,11 @@ type Experiment struct {
 	// is production.
 	SizeLimit *SizeLimit `json:"size_limit,omitempty"`
 
+	// CutRelevance changes how SizeLimit's relevant cut scores passages:
+	// rarity-weighted grams and the query-expansion rewrites' grams
+	// (CutRelevance). nil is production.
+	CutRelevance *CutRelevance `json:"cut_relevance,omitempty"`
+
 	// NearDup collapses near-duplicate facts in the ranking before the
 	// budget is filled (NearDup). nil is production.
 	NearDup *NearDup `json:"near_dup,omitempty"`

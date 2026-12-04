@@ -49,6 +49,19 @@ type span struct{ start, end int }
 // content with no subtoken overlap falls back to the head (some context beats
 // none).
 func SelectRelevantSlice(question, content string, maxTokens int) string {
+	grams := ngrams(question)
+	weights := make(map[string]float64, len(grams))
+	for g := range grams {
+		weights[g] = 1
+	}
+	return selectWeightedSlice(weights, content, maxTokens)
+}
+
+// selectWeightedSlice is SelectRelevantSlice with a weight per gram: a
+// window scores the summed weights of the distinct grams it contains.
+// Grams with weight <= 0 are ignored. With every weight 1 it is exactly
+// SelectRelevantSlice.
+func selectWeightedSlice(grams map[string]float64, content string, maxTokens int) string {
 	if maxTokens <= 0 {
 		return ""
 	}
@@ -57,7 +70,6 @@ func SelectRelevantSlice(question, content string, maxTokens int) string {
 	}
 	maxChars := int(float64(maxTokens) * 3.5) // inverse of EstimateTokens (chars/3.5)
 
-	grams := ngrams(question)
 	if len(grams) == 0 {
 		return headSlice(content, maxChars)
 	}
@@ -75,7 +87,10 @@ func SelectRelevantSlice(question, content string, maxTokens int) string {
 	// Per-gram sorted match positions in lc, so each window can be scored by
 	// binary search instead of a substring scan.
 	gramPos := make(map[string][]int, len(grams))
-	for g := range grams {
+	for g, w := range grams {
+		if w <= 0 {
+			continue
+		}
 		var pos []int
 		for i := 0; ; {
 			j := strings.Index(lc[i:], g)
@@ -93,8 +108,18 @@ func SelectRelevantSlice(question, content string, maxTokens int) string {
 		return headSlice(content, maxChars)
 	}
 
-	// Score every window position by distinct-gram coverage.
-	type win struct{ start, end, score int }
+	// Sum in a fixed gram order so float weights score the same every run.
+	order := make([]string, 0, len(gramPos))
+	for g := range gramPos {
+		order = append(order, g)
+	}
+	sort.Strings(order)
+
+	// Score every window position by weighted distinct-gram coverage.
+	type win struct {
+		start, end int
+		score      float64
+	}
 	var wins []win
 	n := len(lc)
 	for start := 0; start < n; start += windowStride {
@@ -102,11 +127,12 @@ func SelectRelevantSlice(question, content string, maxTokens int) string {
 		if end > n {
 			end = n
 		}
-		score := 0
-		for _, pos := range gramPos {
+		score := 0.0
+		for _, g := range order {
+			pos := gramPos[g]
 			k := sort.SearchInts(pos, start)
 			if k < len(pos) && pos[k] < end {
-				score++
+				score += grams[g]
 			}
 		}
 		wins = append(wins, win{start, end, score})

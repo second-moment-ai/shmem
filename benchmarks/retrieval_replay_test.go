@@ -511,6 +511,14 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.SizeLimitEnv, os.Getenv(qa.SizeLimitEnv))
 		e.SizeLimit, set = sl, true
 	}
+	cr, err := qa.ParseCutRelevance(os.Getenv(qa.CutRelevanceEnv))
+	if err != nil {
+		t.Fatalf("%s: %v", qa.CutRelevanceEnv, err)
+	}
+	if cr != nil {
+		t.Logf("%s=%s", qa.CutRelevanceEnv, os.Getenv(qa.CutRelevanceEnv))
+		e.CutRelevance, set = cr, true
+	}
 	nd, err := qa.ParseNearDup(os.Getenv(qa.NearDupEnv))
 	if err != nil {
 		t.Fatalf("%s: %v", qa.NearDupEnv, err)

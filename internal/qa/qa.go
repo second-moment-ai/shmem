@@ -822,7 +822,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		recallResult.Facts = exp.frontFirst(recallResult.Facts)
 		originalCount := len(recallResult.Facts)
 		beforeFit := recallResult.Facts
-		recallResult.Facts, factsExcerpted = fitContextBudget(question, exp.sizeLimit().cutFacts(question, recallResult.Facts), contextTokenBudget, exp.perFactTokens(contextTokenBudget))
+		recallResult.Facts, factsExcerpted = fitContextBudget(question, exp.sizeLimit().cutFactsWith(exp.cutRelevance(), question, rewrites, recallResult.Facts), contextTokenBudget, exp.perFactTokens(contextTokenBudget))
 		factsDropped = originalCount - len(recallResult.Facts)
 		if trace != nil {
 			trace.ContextBudget = contextTokenBudget

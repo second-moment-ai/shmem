@@ -409,6 +409,8 @@ type askedOut struct {
 	RecencyPriorOn *bool  `json:"recency_prior_on,omitempty"`
 	// SizeLimit is SHMEM_EXP_SIZE_LIMIT's setting (qa.Experiment.SizeLimit).
 	SizeLimit string `json:"size_limit,omitempty"`
+	// CutRelevance is SHMEM_EXP_CUT_REL's setting (qa.Experiment.CutRelevance).
+	CutRelevance string `json:"cut_relevance,omitempty"`
 	// NearDup is SHMEM_EXP_NEAR_DUP's setting and NearDupCollapsed the
 	// facts it folded into a kept one (qa.Experiment.NearDup).
 	NearDup          string                `json:"near_dup,omitempty"`
@@ -1819,6 +1821,15 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.SizeLimit = sl
 			o.SizeLimit = os.Getenv(qa.SizeLimitEnv)
+		}
+		if cr, err := qa.ParseCutRelevance(os.Getenv(qa.CutRelevanceEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.CutRelevanceEnv, err)
+		} else if cr != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.CutRelevance = cr
+			o.CutRelevance = os.Getenv(qa.CutRelevanceEnv)
 		}
 		if nd, err := qa.ParseNearDup(os.Getenv(qa.NearDupEnv)); err != nil {
 			t.Fatalf("%s: %v", qa.NearDupEnv, err)
