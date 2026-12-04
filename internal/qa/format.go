@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -526,7 +527,7 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 	var skip map[string]bool
 	var parts []string
 	if peoplePreamble != "" {
-		parts = append(parts, peoplePreamble, "")
+		parts = append(parts, sealContent(peoplePreamble), "")
 	}
 	if machines {
 		parts = append(parts, `(These memories come from more than one machine. A group labeled "on <machine>" was written on that machine; an unlabeled group doesn't say where it was written.)`, "")
@@ -535,7 +536,7 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 		var preamble []string
 		skip, preamble = constantMeta(facts)
 		if len(preamble) > 0 {
-			parts = append(parts, "(all records below: "+strings.Join(preamble, ", ")+")", "")
+			parts = append(parts, "(all records below: "+oneLine(strings.Join(preamble, ", "))+")", "")
 		}
 	}
 
@@ -565,11 +566,11 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 			if agent != "" {
 				tags = append(tags, agent)
 			}
-			if sess.machine != "" {
+			if plainMachine(sess.machine) {
 				tags = append(tags, "on "+sess.machine)
 			}
 			if len(tags) > 0 {
-				parts = append(parts, fmt.Sprintf("--- %s %s (%s) ---", groupLabel, startTime, strings.Join(tags, ", ")))
+				parts = append(parts, fmt.Sprintf("--- %s %s (%s) ---", groupLabel, startTime, oneLine(strings.Join(tags, ", "))))
 			} else {
 				parts = append(parts, fmt.Sprintf("--- %s %s ---", groupLabel, startTime))
 			}
@@ -579,7 +580,6 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 				if maxCharsPerFact > 0 && len(content) > maxCharsPerFact {
 					content = content[:maxCharsPerFact] + "..."
 				}
-				content = sealContent(content)
 				// A person's own words carry their name, not just the group
 				// header: in a long session the header is far from the line,
 				// and a quote read alone is otherwise credited to the asker.
@@ -602,6 +602,9 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 				if attr := factAttribution(fact, skip); attr != "" {
 					content = attr + " " + content
 				}
+				// Sealed last, so the metadata and the name in front of
+				// the content are covered along with it.
+				content = sealContent(content)
 				line := ""
 				if !own.foreign(fact) {
 					line = stampLine(fact)
@@ -620,33 +623,82 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 	return strings.Join(parts, "\n"), records
 }
 
-// structureLike matches a line of fact content that could be read as one
-// of formatContext's own lines: a date or group header ("=== … ===",
-// "--- … ---") or the start of an unnumbered record ("[15:04]"). Leading
-// space is allowed, so an indented look-alike is caught too.
-var structureLike = regexp.MustCompile(`^\s*(?:(?:---|===)\s.*(?:---|===)\s*$|\[\d{1,2}:\d{2}\])`)
+// structureLike matches a line that could be read as one of
+// formatContext's own lines: a date or group header ("=== … ===",
+// "--- … ---"), or the start of a record ("[15:04]", or "[3] 15:04", which
+// is what a forged reference looks like once sealContent has made its
+// brackets plain). It matches the shape, not one spelling: any run of three
+// or more dashes or equals signs (any Unicode dash) around some text, with
+// any Unicode spacing before it.
+var structureLike = regexp.MustCompile(`^[\s\p{Z}]*(?:[\p{Pd}=]{3,}.*[^\p{Pd}=\s\p{Z}].*[\p{Pd}=]{3,}[\s\p{Z}]*$|\[\d{1,2}:\d{2}\]|\[\d+\][\s\p{Z}]*\d{1,2}:\d{2})`)
 
-// sealContent keeps a fact's content from passing as the structure around
-// it. Content is written by whoever stored the fact, which with sharing on
-// includes other people, and it sits in the same text as the headers and
-// record references the model is told to trust. So the reference brackets
-// are replaced with plain ones (no content can carry a citable reference),
-// and a line shaped like a header or a record start is quoted with "> ".
-// Other content is unchanged.
-func sealContent(s string) string {
+// isLineBreak reports whether r starts a new line for a reader: "\n" and
+// the other characters text can use for one.
+func isLineBreak(r rune) bool {
+	switch r {
+	case '\n', '\r', '\v', '\f', 0x85, 0x2028, 0x2029:
+		return true
+	}
+	return false
+}
+
+// plainRefs replaces the record-reference brackets with plain ones, so
+// nothing a writer supplied can carry a citable reference.
+func plainRefs(s string) string {
 	if strings.Contains(s, refOpen) || strings.Contains(s, refClose) {
-		s = strings.NewReplacer(refOpen, "[", refClose, "]").Replace(s)
+		return strings.NewReplacer(refOpen, "[", refClose, "]").Replace(s)
 	}
-	if !strings.Contains(s, "---") && !strings.Contains(s, "===") && !strings.Contains(s, "[") {
-		return s
+	return s
+}
+
+// sealContent keeps text a fact's writer supplied (its content, and the
+// metadata and name shown with it) from passing as the structure around it.
+// With sharing on the writer may be someone else, and their text sits in the
+// same block as the headers and record references the model is told to
+// trust. So the reference brackets become plain ones, and a line shaped
+// like a header or a record start is quoted with "> ". Other text is
+// unchanged.
+func sealContent(s string) string {
+	s = plainRefs(s)
+	var b strings.Builder
+	start := 0
+	flush := func(end int) {
+		if line := s[start:end]; structureLike.MatchString(line) {
+			b.WriteString("> ")
+		}
+		b.WriteString(s[start:end])
 	}
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if structureLike.MatchString(line) {
-			lines[i] = "> " + line
+	for i, r := range s {
+		if isLineBreak(r) {
+			flush(i)
+			b.WriteRune(r)
+			start = i + utf8.RuneLen(r)
 		}
 	}
-	return strings.Join(lines, "\n")
+	flush(len(s))
+	return b.String()
+}
+
+// machineName is what a machine label may look like: a host or computer
+// name. The label comes from a fact's author stamp, which its writer sets.
+var machineName = regexp.MustCompile(`^[\p{L}\p{N}._' -]{1,64}$`)
+
+// plainMachine reports whether m is worth showing in a group header: set,
+// and nothing but a name. Anything else is left out, not cleaned up.
+func plainMachine(m string) bool {
+	return machineName.MatchString(m) && !strings.Contains(m, "--")
+}
+
+// oneLine is for writer-supplied text that goes inside one of the
+// context's own lines (a group header's labels, the shared-metadata
+// preamble): it can't end the line it is in, or carry a reference.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isLineBreak(r) {
+			return ' '
+		}
+		return r
+	}, plainRefs(s))
 }
 
 // assignSession assigns a fact to an existing session of the same person and
