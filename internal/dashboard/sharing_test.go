@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -196,5 +197,105 @@ func TestConfigNamesTheServer(t *testing.T) {
 	}
 	if cfg := get(); cfg["server"] != "memory.example.com" {
 		t.Errorf("config = %v, want server memory.example.com", cfg)
+	}
+}
+
+// The card's actions: Share and Unshare go through the server's own
+// share_facts and unshare_facts, whose results arrive as structured
+// content beside a sentence for people; a target picked on the card is
+// checked before anything ships; and the picker offers the projects the
+// account holds plus the spaces shared with it.
+func TestStagingShareUnshareAndTargets(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	// structured answers as the server does: a sentence as text, the
+	// result as structured content decoded into dst.
+	structured := func(dst any, text string, v any) (string, error) {
+		if dst != nil {
+			b, _ := json.Marshal(v)
+			if err := json.Unmarshal(b, dst); err != nil {
+				return "", err
+			}
+		}
+		return text, nil
+	}
+	calls := map[string]map[string]any{}
+	callShareTool = func(_ context.Context, tool string, args map[string]any, dst any) (string, error) {
+		calls[tool] = args
+		switch tool {
+		case "share_facts":
+			return structured(dst, "Shared 2 fact(s) → team.", map[string]any{"fact_ids": []string{"f1", "f2"}, "target": "team"})
+		case "unshare_facts":
+			return structured(dst, "Unshared 2 fact(s) from team.", map[string]any{"unshared": 2, "from": []string{"team"}, "restaged": true})
+		case "list_project_counts":
+			return structured(dst, "3 project(s).", map[string]any{"counts": map[string]int{"shmem": 4, "default": 2, "bob@example.com/notes": 5}})
+		case "list_shared_projects":
+			return "Projects shared with you:\n  bob@example.com/notes (group=bob/crew, perm=rw)", nil
+		}
+		return "", errors.New("unexpected tool " + tool)
+	}
+	post := func(path, body string) (int, map[string]any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	// Share with the nomination's own target: no to goes to the server.
+	code, out := post("/api/staging/accept", `{"id":"n-1"}`)
+	if code != http.StatusOK || out["target"] != "team" || len(out["fact_ids"].([]any)) != 2 {
+		t.Fatalf("accept = %d %v", code, out)
+	}
+	if _, has := calls["share_facts"]["to"]; has || calls["share_facts"]["nomination_id"] != "n-1" {
+		t.Errorf("share_facts args = %v; want the nomination and no to", calls["share_facts"])
+	}
+	// Share to a project the account holds.
+	if code, out = post("/api/staging/accept", `{"id":"n-1","to":"shmem"}`); code != http.StatusOK || calls["share_facts"]["to"] != "shmem" {
+		t.Fatalf("accept to shmem = %d %v (args %v)", code, out, calls["share_facts"])
+	}
+	// A project the account doesn't hold is refused before any share.
+	delete(calls, "share_facts")
+	if code, out = post("/api/staging/accept", `{"id":"n-1","to":"nope"}`); code != http.StatusBadRequest || !strings.Contains(out["error"].(string), `no project named "nope"`) {
+		t.Fatalf("accept to nope = %d %v", code, out)
+	}
+	if _, called := calls["share_facts"]; called {
+		t.Error("share_facts called for a target that doesn't exist")
+	}
+	// Unshare retracts everywhere and puts the nomination back in review.
+	if code, out = post("/api/staging/unshare", `{"id":"n-1"}`); code != http.StatusOK || out["restaged"] != true || out["count"] != float64(2) {
+		t.Fatalf("unshare = %d %v", code, out)
+	}
+	if a := calls["unshare_facts"]; a["fact_id"] != "n-1" || a["from"] != "all" || a["restage"] != true {
+		t.Errorf("unshare_facts args = %v", a)
+	}
+	if code, _ = post("/api/staging/unshare", `{"id":"f1"}`); code != http.StatusBadRequest {
+		t.Errorf("unshare of a fact id = %d; want refused", code)
+	}
+
+	// The picker: own projects from the account (a space's tag is not
+	// one), shared spaces from the server's listing.
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil))
+	var targets struct {
+		Own    []string `json:"own"`
+		Shared []string `json:"shared"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &targets); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(targets.Own, ",") != "default,shmem" || strings.Join(targets.Shared, ",") != "bob@example.com/notes" {
+		t.Errorf("targets = %+v; want own default,shmem and shared bob@example.com/notes", targets)
 	}
 }

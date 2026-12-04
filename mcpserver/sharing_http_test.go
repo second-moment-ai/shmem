@@ -336,3 +336,106 @@ func TestForgetNominationOverHTTP(t *testing.T) {
 		t.Errorf("share_log with private judgments = %s; want the four forgets", out)
 	}
 }
+
+// share_show with to previews a nomination at a target other than its
+// own, and refuses a foreign target the server doesn't list before
+// anything is shared.
+func TestShareShowPreviewsANominationAtAnotherTarget(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a decision"}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "one fact", SourceIDs: []string{a}, Target: "notes"})
+	ib.Close()
+
+	var v struct {
+		Target          string `json:"target"`
+		PreviewedTarget string `json:"previewed_target"`
+		Facts           []struct {
+			Content string `json:"content"`
+		} `json:"facts"`
+	}
+	if err := json.Unmarshal([]byte(call(t, alice, "share_show", map[string]any{"fact_id": "n-00000001", "to": "team"})), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Target != "notes" || v.PreviewedTarget != "team" || len(v.Facts) != 1 || v.Facts[0].Content != "a decision" {
+		t.Fatalf("share_show to team = %+v; want the fact previewed at team, the nomination still aimed at notes", v)
+	}
+
+	ctx := context.Background()
+	if _, err := alice.CallTool(ctx, "share_show", map[string]any{"fact_id": "n-00000001", "to": "carol/nowhere"}); err == nil || !strings.Contains(err.Error(), "unknown on the server") {
+		t.Fatalf("share_show to an unknown space: err = %v; want it refused as unknown", err)
+	}
+	if _, err := alice.CallTool(ctx, "share_show", map[string]any{"fact_id": a, "to": "team"}); err == nil || !strings.Contains(err.Error(), "only to a nomination") {
+		t.Fatalf("share_show to with a fact id: err = %v; want it refused", err)
+	}
+}
+
+// unshare_facts with restage undoes sharing a nomination: what it placed
+// leaves the space, and the nomination is back in review, so it can be
+// shared again.
+func TestUnshareRestagesANomination(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	ctx := context.Background()
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a decision"}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "one fact", SourceIDs: []string{a}})
+	ib.Close()
+	status := func() string {
+		ib, err := staging.Open(aliceRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ib.Close()
+		it, err := ib.Get("n-00000001")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it.Status
+	}
+
+	share := func() {
+		t.Helper()
+		var res ShareResult
+		if _, err := alice.CallToolStructured(ctx, "share_facts", map[string]any{"nomination_id": "n-00000001", "to": "team"}, &res); err != nil || len(res.FactIDs) != 1 {
+			t.Fatalf("share_facts = %+v, %v", res, err)
+		}
+	}
+	share()
+	if s := status(); s != staging.StatusShared {
+		t.Fatalf("after share: status %q", s)
+	}
+	var un UnshareResult
+	if _, err := alice.CallToolStructured(ctx, "unshare_facts", map[string]any{"fact_id": "n-00000001", "restage": true}, &un); err != nil {
+		t.Fatal(err)
+	}
+	if !un.Restaged || un.Unshared != 1 {
+		t.Fatalf("unshare_facts restage = %+v; want 1 unshared and the nomination restaged", un)
+	}
+	if s := status(); s != staging.StatusStaged {
+		t.Fatalf("after unshare with restage: status %q, want %q", s, staging.StatusStaged)
+	}
+	share() // back in review, so it shares again
+
+	if _, err := alice.CallTool(ctx, "unshare_facts", map[string]any{"fact_id": a, "restage": true}); err == nil || !strings.Contains(err.Error(), "only to a nomination") {
+		t.Fatalf("restage with a fact id: err = %v; want it refused", err)
+	}
+	// Without restage, unsharing leaves the nomination decided.
+	var plain UnshareResult
+	if _, err := alice.CallToolStructured(ctx, "unshare_facts", map[string]any{"fact_id": "n-00000001"}, &plain); err != nil || plain.Restaged {
+		t.Fatalf("unshare without restage = %+v, %v", plain, err)
+	}
+	if s := status(); s != staging.StatusShared {
+		t.Fatalf("after a plain unshare: status %q, want it still shared", s)
+	}
+}
