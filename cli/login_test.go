@@ -38,15 +38,15 @@ func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.En
 	t.Setenv("SHMEM_OAUTH_ISSUER", "")
 	// The "browser" follows the sign-in URL: the test issuer approves it
 	// as whoever approveWhenAsked named and redirects to the CLI.
-	loginOpenBrowser = func(u string) error {
+	loginOpenBrowser = func(u string) (func(), error) {
 		go func() {
 			if resp, err := http.Get(u); err == nil {
 				resp.Body.Close()
 			}
 		}()
-		return nil
+		return func() {}, nil
 	}
-	t.Cleanup(func() { loginOpenBrowser = loginflow.OpenBrowser })
+	t.Cleanup(func() { loginOpenBrowser = loginflow.OpenBrowserPage })
 	// Tests run over SSH and on headless CI too; sign-in there is a
 	// test's choice.
 	loginBrowserless = func() (bool, string) { return false, "" }
@@ -391,7 +391,7 @@ func TestLogin_EndsTheOldSessionAsRotated(t *testing.T) {
 	// A hook renews the old session while the person is still at the
 	// browser; only then does the sign-in complete.
 	browser := loginOpenBrowser
-	loginOpenBrowser = func(u string) error {
+	loginOpenBrowser = func(u string) (func(), error) {
 		r, _ := remotes.Load()
 		old, _ := r.DefaultRemote()
 		if _, err := old.Bearer()(context.Background()); err != nil {

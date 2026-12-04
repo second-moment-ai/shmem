@@ -26,9 +26,9 @@ import (
 // loginPullTimeout bounds the catch-up pull after signing in.
 const loginPullTimeout = 10 * time.Minute
 
-// loginOpenBrowser opens the sign-in page; a var so tests don't launch
-// a browser.
-var loginOpenBrowser = loginflow.OpenBrowser
+// loginOpenBrowser opens the sign-in page and returns what removes it;
+// a var so tests don't launch a browser.
+var loginOpenBrowser = loginflow.OpenBrowserPage
 
 // loginConfirm asks a yes/no question login can't answer itself:
 // switching servers or accounts. A var so tests can answer. Without a
@@ -262,7 +262,10 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 		fmt.Printf("\nOpening your browser to sign in to %s.\nIf it didn't open: %s\n", plan.Host(), a.URL)
 		note()
 		fmt.Println("\nWaiting for you to finish in the browser…")
-		_ = loginOpenBrowser(a.URL) // best effort; the link is printed
+		// Best effort; the link is printed. The page the browser opens
+		// is removed once the sign-in is over, by when it has loaded.
+		remove, _ := loginOpenBrowser(a.URL)
+		defer remove()
 	} else {
 		fmt.Println()
 		if why != "" {
