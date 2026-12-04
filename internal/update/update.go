@@ -8,11 +8,11 @@
 // cache; the refresh result is surfaced on the next invocation, not
 // this one. Network I/O therefore never blocks command latency.
 //
-// Source of truth: the GitHub Releases API for the public homebrew-tap
-// repo (second-moment-ai/homebrew-tap). We use this repo because the
-// main shmem repo is private; the tap is public and goreleaser publishes
-// every release there. The API is unauthenticated and the once-per-20h
-// cadence keeps us well under GitHub's 60 req/hour anonymous limit.
+// Source of truth: the latest release of the public homebrew-tap repo
+// (second-moment-ai/homebrew-tap), where goreleaser publishes every
+// release. It is read from github.com's releases/latest redirect, which
+// draws on no API quota, and from the unauthenticated Releases API only
+// if that fails; see releasesLatestURL.
 //
 // This check is on by default, and deliberately so: it sends no
 // identifier of any kind, and a user running a binary with a known bug
@@ -62,12 +62,20 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
-// releasesAPIURL is the GitHub API endpoint for the latest release in
-// the public homebrew-tap repo. Returns JSON with a "tag_name" field
-// (e.g. "v0.2.25"). Unauthenticated; 60 req/hour limit is fine for
-// a once-per-20h background check. A var so tests can point it at an
+// releasesLatestURL is the tap's releases/latest page on github.com,
+// which redirects to .../releases/tag/vX.Y.Z. It is the preferred source,
+// as in scripts/install.sh: the REST API's unauthenticated quota is 60
+// requests per hour per IP, shared by everyone behind the address, so an
+// office or CI pool can exhaust it between them and `shmem upgrade` then
+// fails for a reason none of them caused. The redirect draws on no quota.
+//
+// releasesAPIURL is the fallback, in case the redirect's shape changes.
+// Both are vars so tests can point them at local servers or an
 // unroutable address and stay hermetic.
-var releasesAPIURL = "https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest"
+var (
+	releasesLatestURL = "https://github.com/second-moment-ai/homebrew-tap/releases/latest"
+	releasesAPIURL    = "https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest"
+)
 
 const (
 	// tapReleasesURL is the public download surface for users who want
@@ -298,7 +306,7 @@ func refreshLatest() {
 	state.LastCheck = time.Now().UTC()
 	_ = writeState(state)
 
-	tag, err := fetchLatestFromAPI()
+	tag, err := fetchLatest()
 	if err != nil {
 		return
 	}
@@ -307,9 +315,72 @@ func refreshLatest() {
 	_ = writeState(state)
 }
 
+// fetchLatest returns the latest released tag (e.g. "v0.2.25"): from the
+// releases/latest redirect, or from the REST API when that fails. The
+// error names both failures.
+func fetchLatest() (string, error) {
+	tag, rerr := fetchLatestFromRedirect()
+	if rerr == nil {
+		return tag, nil
+	}
+	tag, aerr := fetchLatestFromAPI()
+	if aerr == nil {
+		return tag, nil
+	}
+	return "", fmt.Errorf("%v; %v", rerr, aerr)
+}
+
+// fetchLatestFromRedirect asks github.com for the tap's releases/latest
+// page without following the redirect, and reads the tag from where it
+// points (.../releases/tag/vX.Y.Z).
+func fetchLatestFromRedirect() (string, error) {
+	client := &http.Client{
+		Timeout: httpTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequest("HEAD", releasesLatestURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "shmem-update-check")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch releases/latest: %w", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 300 || resp.StatusCode > 399 {
+		return "", fmt.Errorf("fetch releases/latest: HTTP %d, expected a redirect", resp.StatusCode)
+	}
+	return parseLatestRedirect(resp.Header.Get("Location"))
+}
+
+// parseLatestRedirect extracts the tag from a releases/latest redirect
+// target such as https://github.com/o/r/releases/tag/v0.2.25. Returns a
+// v-prefixed tag.
+func parseLatestRedirect(location string) (string, error) {
+	const marker = "/releases/tag/"
+	i := strings.LastIndex(location, marker)
+	if i < 0 {
+		return "", fmt.Errorf("releases/latest redirected to %q, not a release tag", location)
+	}
+	tag := location[i+len(marker):]
+	if j := strings.IndexAny(tag, "?#/"); j >= 0 {
+		tag = tag[:j]
+	}
+	if tag == "" || strings.ContainsAny(tag, " \t") {
+		return "", fmt.Errorf("releases/latest redirected to %q, not a release tag", location)
+	}
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	return tag, nil
+}
+
 // fetchLatestFromAPI calls the GitHub Releases API and returns the
 // latest tag_name (e.g. "v0.2.25"). The tap repo is public so no auth
-// is required.
+// is required. It is the fallback; see releasesLatestURL.
 func fetchLatestFromAPI() (string, error) {
 	client := &http.Client{Timeout: httpTimeout}
 	req, err := http.NewRequest("GET", releasesAPIURL, nil)
@@ -394,12 +465,12 @@ func CachedStatus(currentVersion string) (latest string, behind bool) {
 	return state.LatestVersion, compareVersions(currentVersion, state.LatestVersion) < 0
 }
 
-// FetchLatestVersion performs a fresh HTTP GET against the GitHub
-// Releases API and returns the latest released version as a "vX.Y.Z"
-// string. Bypasses the once-per-day cache used by MaybeNotify — callers
-// (e.g. `shmem upgrade`) want the current truth.
+// FetchLatestVersion looks up the latest released version on GitHub
+// (see fetchLatest) and returns it as a "vX.Y.Z" string. Bypasses the
+// once-per-day cache used by MaybeNotify — callers (e.g. `shmem
+// upgrade`) want the current truth.
 func FetchLatestVersion() (string, error) {
-	return fetchLatestFromAPI()
+	return fetchLatest()
 }
 
 // installedViaBrew returns true if the running executable lives under a

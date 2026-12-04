@@ -133,7 +133,7 @@ Once on, two kinds of event are sent:
 
 shmem checks at most once per ~20 hours whether a newer release exists, and prints a small notice on stderr when the running binary is behind. **The check sends no identifier of any kind** — no machine ID, no auth, no statistics — which is why it is on by default while the heartbeat above is not. It runs in a background goroutine after the command finishes, so it never adds latency.
 
-By default it reads the public GitHub Releases API for the [tap repository](https://github.com/second-moment-ai/homebrew-tap/releases). If you have opted in to usage reporting, the heartbeat response carries the same answer, so an opted-in machine makes one network call a day rather than two.
+By default it asks GitHub for the latest release of the [tap repository](https://github.com/second-moment-ai/homebrew-tap/releases), reading the `releases/latest` redirect on github.com and falling back to the public Releases API only if that fails. The redirect draws on none of the API's 60-requests-an-hour allowance, which is per IP address and shared by everyone behind it. `shmem upgrade` looks it up the same way. If you have opted in to usage reporting, the heartbeat response carries the same answer, so an opted-in machine makes one network call a day rather than two.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
