@@ -43,6 +43,7 @@ shmem login                                       # the server this machine sync
 shmem login --remote https://shmem.example.com    # another server
 shmem login --no-browser                          # print a link to open anywhere, then paste the code it shows
 shmem login --remote https://shmem.example.com/mcp --token sk-...   # operator-issued token, no browser
+shmem login --remote https://shmem.example.com/mcp --token - < token.txt   # same, token from stdin
 shmem logout
 ```
 
@@ -52,7 +53,7 @@ shmem logout
 | `--no-browser` | Don't open a browser: print a link to open on any computer, then read the sign-in code its page shows. Automatic over SSH (`SSH_CONNECTION` set) and on Linux with no display. |
 | `--switch-account` | Sign in as a different account than this machine's, without asking. |
 | `--switch-server` | Move this machine to a different server than the one it syncs with, without asking. |
-| `--token <token>` | Use a token from the server's operator (its `keys.json`) instead of signing in. |
+| `--token <token>` | Use a token from the server's operator (its `keys.json`) instead of signing in. `--token -` reads it from stdin, which keeps it out of shell history and the process list. The server must be https (plain http only on a loopback host). |
 | `--verbose` | Show the sync statistics behind the result lines. |
 
 `shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. The output is a few result lines: who you're signed in as, how many memories uploaded from this machine (on the first sign-in to an account), what arrived from your other machines, and where else to use the account.
@@ -80,7 +81,7 @@ Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over
 
 ## `shmem remote add | list | remove | show | set-default | set-token`
 
-Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). To connect a machine to a server, use `shmem login`; these commands are for inspecting remotes and for advanced setups with more than one. The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`.
+Manage remote shmem servers configured in `~/.shmem/remotes.json` (file mode 0600). To connect a machine to a server, use `shmem login`; these commands are for inspecting remotes and for advanced setups with more than one. The first remote added becomes the default; the sync layer uses it unless an explicit `<remote>` argument overrides on `push` / `pull`. Each remote receives its token, so its URL must be https; plain http is accepted only on a loopback host (`localhost`, `127.0.0.1`, `::1`).
 
 ```bash
 shmem remote add origin https://shmem.example.com/mcp --token sk-...

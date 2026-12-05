@@ -112,7 +112,9 @@ With no flags, signs in to the server this machine already syncs with,
 or to $` + account.LoginServerEnv + ` when set, else the hosted server
 (` + login.DefaultServer + `). --remote picks
 another server, e.g. a self-hosted one. --token skips the browser and
-uses a token the server's operator gave you.
+uses a token the server's operator gave you; --token - reads it from
+stdin, keeping it out of shell history and the process list. A token is
+sent only over https (plain http only to localhost, 127.0.0.1 or ::1).
 
 The first time this machine syncs with an account, shmem lists its
 projects (memory saved outside a project is "default", and past agent
@@ -144,11 +146,21 @@ page shows.`,
 			if err := checkSyncFlags(o); err != nil {
 				return err
 			}
+			if o.Token == "-" {
+				t, err := readToken(cmd)
+				if err != nil {
+					return err
+				}
+				if t == "" {
+					return errors.New("--token -: no token on stdin")
+				}
+				o.Token = t
+			}
 			return runLogin(ctx, o)
 		},
 	}
 	cmd.Flags().StringVar(&o.Server, "remote", "", "Server MCP URL (default: this machine's server, else $"+account.LoginServerEnv+", else "+login.DefaultServer+")")
-	cmd.Flags().StringVar(&o.Token, "token", "", "Use a token from the server's operator instead of signing in")
+	cmd.Flags().StringVar(&o.Token, "token", "", "Use a token from the server's operator instead of signing in (- reads it from stdin)")
 	cmd.Flags().BoolVar(&o.SwitchAccount, "switch-account", false, "Sign in again, and switch this machine to the account you sign in as without asking")
 	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
 	cmd.Flags().BoolVar(&o.NoBrowser, "no-browser", false, "Don't open a browser: print the link, and paste back the code it shows")
