@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -151,6 +152,16 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), agentCLITimeout)
 	defer cancel()
 
+	// Each call runs in a fresh private directory, removed afterward.
+	// These are agents: they read instructions (AGENTS.md, CLAUDE.md)
+	// from their working directory, and in a shared one such as /tmp
+	// any local user could plant them.
+	workDir, err := os.MkdirTemp("", "shmem-agent-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(workDir)
+
 	var cmd *exec.Cmd
 	var outFile string
 	switch l.Provider {
@@ -172,13 +183,7 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 		}
 		cmd = exec.CommandContext(ctx, "claude", args...)
 	case ProviderCodexCLI:
-		f, err := os.CreateTemp("", "shmem-codex-*.txt")
-		if err != nil {
-			return "", err
-		}
-		outFile = f.Name()
-		f.Close()
-		defer os.Remove(outFile)
+		outFile = filepath.Join(workDir, "reply.txt")
 		args := []string{"exec",
 			"--skip-git-repo-check",
 			"--sandbox", "read-only",
@@ -196,12 +201,11 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 		}
 		args = append(args, "-")
 		cmd = exec.CommandContext(ctx, "codex", args...)
-		// Codex is an agent with a workspace; give it an empty one.
-		cmd.Dir = os.TempDir()
 	default:
 		return "", fmt.Errorf("unknown agent CLI provider %q", l.Provider)
 	}
 
+	cmd.Dir = workDir
 	cmd.Env = append(os.Environ(), incognitoEnv+"=1")
 	cmd.Stdin = strings.NewReader(prompt)
 	var stdout, stderr bytes.Buffer

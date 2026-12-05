@@ -260,3 +260,46 @@ func TestNoQAProviderError(t *testing.T) {
 		t.Errorf("note should name the env file and the fix; got:\n%s", err)
 	}
 }
+
+// Agent CLIs read instructions from their working directory, so each
+// call gets a fresh private one, never a shared directory like /tmp
+// where another local user could plant an AGENTS.md, and it is removed
+// afterward.
+func TestAgentCLI_RunsInAPrivateDir(t *testing.T) {
+	for _, provider := range []string{ProviderClaudeCLI, ProviderCodexCLI} {
+		t.Run(provider, func(t *testing.T) {
+			rec := t.TempDir()
+			fakeAgentCLI(t, AgentCLIBinary(provider), `
+cat > /dev/null
+pwd > "`+rec+`/cwd"
+ls -ld . | cut -c1-10 > "`+rec+`/mode"
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; fi
+  shift
+done
+if [ -n "$out" ]; then echo ok > "$out"; else echo ok; fi`)
+			l, err := NewAgentCLILLM(provider, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := l.Generate("prompt"); err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			cwd, _ := os.ReadFile(filepath.Join(rec, "cwd"))
+			wd := strings.TrimSpace(string(cwd))
+			if wd == "" || filepath.Clean(wd) == filepath.Clean(os.TempDir()) {
+				t.Fatalf("ran in %q, want a fresh directory", wd)
+			}
+			if !strings.Contains(filepath.Base(wd), "shmem-agent-") {
+				t.Errorf("ran in %q, want a shmem-agent- temp dir", wd)
+			}
+			if mode, _ := os.ReadFile(filepath.Join(rec, "mode")); strings.TrimSpace(string(mode)) != "drwx------" {
+				t.Errorf("working dir mode %q, want drwx------", mode)
+			}
+			if _, err := os.Stat(wd); !os.IsNotExist(err) {
+				t.Errorf("working dir %s left behind: %v", wd, err)
+			}
+		})
+	}
+}
