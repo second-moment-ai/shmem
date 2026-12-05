@@ -49,6 +49,16 @@ func TestResolveEmbedConfig(t *testing.T) {
 			want: EmbedConfig{Provider: "openai", Model: "text-embedding-3-small"},
 		},
 		{
+			name: "a POTION model name implies the potion provider",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "potion-retrieval-32M", "SHMEM_QA_PROVIDER": "anthropic"},
+			want: EmbedConfig{Provider: "potion", Model: "potion-retrieval-32M"},
+		},
+		{
+			name: "an explicit provider still wins over the inference",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "potion-base-8m", "SHMEM_EMBED_PROVIDER": "ollama"},
+			want: EmbedConfig{Provider: "ollama", Model: "potion-base-8m"},
+		},
+		{
 			name: "SHMEM_EMBED_MODEL=off turns it off",
 			env:  map[string]string{"SHMEM_EMBED_MODEL": "off"},
 			want: EmbedConfig{Off: true, Reason: "SHMEM_EMBED_MODEL=off"},
@@ -261,5 +271,35 @@ func TestRemoveStaleDownloads(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Error("recent temp file (a download in progress) removed")
+	}
+}
+
+// A model placed in the cache by hand (the offline route) loads, and is
+// aligned then, unless a background fetch is under way and owns the files.
+func TestPotionLoadableHandPlacedModel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GO_POTION_HOME", home)
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "")
+	dir := filepath.Join(home, "RETRIEVAL32M")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tokenizer.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSafetensors(t, filepath.Join(dir, "model.safetensors"), 0)
+	now := time.Now()
+	if !potionLoadable("RETRIEVAL32M", now) {
+		t.Fatal("hand-placed unaligned model with no fetch under way should load")
+	}
+	if !claimFetch("RETRIEVAL32M", now) {
+		t.Fatal("claim refused")
+	}
+	if potionLoadable("RETRIEVAL32M", now) {
+		t.Fatal("files of a fetch under way should be left to it")
+	}
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "off")
+	if !potionLoadable("RETRIEVAL32M", now) {
+		t.Fatal("with downloads off no fetch can own the files; they should load")
 	}
 }

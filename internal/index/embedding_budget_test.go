@@ -3,6 +3,7 @@ package index
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,5 +249,82 @@ func TestEmbeddingIndex_BudgetHoldsInPerItemRetry(t *testing.T) {
 	}
 	if got := len(vs.data["counting"]); got != budgetBatchSize {
 		t.Errorf("store holds %d vectors after refreshes, want %d", got, budgetBatchSize)
+	}
+}
+
+// slowFailingBatchEmbedder rejects batches slowly and embeds single facts,
+// as an API that times out on a large request would.
+type slowFailingBatchEmbedder struct {
+	countingEmbedder
+	delay time.Duration
+}
+
+func (s *slowFailingBatchEmbedder) Embed(texts []string) ([][]float32, error) {
+	if len(texts) > 1 {
+		time.Sleep(s.delay)
+		return nil, fmt.Errorf("request timed out")
+	}
+	return s.countingEmbedder.Embed(texts)
+}
+
+// A failing batch that alone outlasts the budget still lets one per-fact
+// retry run, so each pass embeds something instead of repeating forever.
+func TestEmbeddingIndex_SlowFailingBatchStillProgresses(t *testing.T) {
+	vs := newFakeVectorStore(manyFacts(3)...)
+	emb := &slowFailingBatchEmbedder{delay: 20 * time.Millisecond}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(time.Millisecond)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10 && e.NeedsRefresh(); i++ {
+		e.Refresh()
+	}
+	if got := len(vs.data["counting"]); got != 3 {
+		t.Errorf("store holds %d vectors, want 3", got)
+	}
+}
+
+// A fact the embedder can't take, while it takes the others, is left out
+// of later passes in this process instead of stalling every one.
+func TestEmbeddingIndex_BadFactDoesNotStallPasses(t *testing.T) {
+	facts := manyFacts(3)
+	facts[0].Content = strings.Repeat("x", 50)
+	vs := newFakeVectorStore(facts...)
+	emb := &countingEmbedder{maxLen: 20}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(time.Second)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := e.missingIDs(vs, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(missing) != 0 {
+		t.Errorf("missing after a pass = %v, want the bad fact left out", missing)
+	}
+	if got := len(vs.data["counting"]); got != 2 {
+		t.Errorf("store holds %d vectors, want the 2 good facts", got)
+	}
+}
+
+// One failed save on a writable store keeps those vectors in memory only
+// until the next pass saves them.
+func TestEmbeddingIndex_TransientSaveFailureIsSavedLater(t *testing.T) {
+	vs := newFakeVectorStore(manyFacts(5)...)
+	vs.saveFails = 1
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
+	e.SetPassBudget(time.Second)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	e.stale.Store(true)
+	e.Refresh()
+	if got := len(vs.data["counting"]); got != 5 {
+		t.Errorf("store holds %d vectors after the next pass, want 5", got)
+	}
+	if got := len(e.mem.ids); got != 0 {
+		t.Errorf("%d vectors still held only in memory", got)
 	}
 }

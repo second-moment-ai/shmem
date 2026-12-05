@@ -111,7 +111,7 @@ func (p *PotionEmbedder) load() (*potion.Potion, error) {
 	if time.Now().Before(p.missingUntil) {
 		return nil, fmt.Errorf("%w: potion %s", ErrModelNotReady, p.model)
 	}
-	if !PotionModelCached(string(p.model)) {
+	if !potionLoadable(string(p.model), time.Now()) {
 		p.missingUntil = time.Now().Add(missingRecheck)
 		if time.Since(p.asked) > fetchRetry {
 			p.asked = time.Now()
@@ -119,7 +119,9 @@ func (p *PotionEmbedder) load() (*potion.Potion, error) {
 		}
 		return nil, fmt.Errorf("%w: potion %s", ErrModelNotReady, p.model)
 	}
-	// Both files are on disk, so New reads them and makes no request.
+	// Both files are on disk, so New reads them and makes no request. A
+	// model placed in the cache by hand is aligned here, once (see
+	// potionLoadable).
 	enc, err := potion.New(context.Background(), p.model)
 	if err != nil {
 		p.loadErr = fmt.Errorf("load potion model %s: %w", p.model, err)
