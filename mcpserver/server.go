@@ -1862,80 +1862,104 @@ func ListSources(l llm.LLM, scope RequestScope) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// ListAllProjects lists all available memory projects.
+// ListAllProjects lists the projects in scope's store: the tags on its
+// facts, counted as every listing counts them (projects.FoldCounts, so
+// facts in no project are "default"), plus the projects that exist only
+// in the registry or as a config dir, at 0, so a project created but
+// still empty appears too.
 func ListAllProjects(scope RequestScope) (string, error) {
-	if scope.Root != "" {
-		return listProjectsScoped(scope)
-	}
-	projectList, err := projects.ListProjects()
+	memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
 	if err != nil {
-		return "", fmt.Errorf("failed to list projects: %w — check that ~/.shmem/projects/ exists and is readable", err)
+		return "", fmt.Errorf("failed to list projects: %w", err)
+	}
+	defer release()
+	counts, err := memDB.Store.FactCountsByProject()
+	if err != nil {
+		return "", fmt.Errorf("failed to list projects: %w", err)
 	}
 
-	current := projects.GetCurrentProject()
-
-	if len(projectList) == 0 {
+	type entry struct {
+		count       int
+		description string
+	}
+	entries := map[string]*entry{}
+	for name, n := range projects.FoldCounts(counts) {
+		entries[name] = &entry{count: n}
+	}
+	registered, err := registeredProjects(scope)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range registered {
+		e, ok := entries[p.Name]
+		if !ok {
+			e = &entry{}
+			entries[p.Name] = e
+		}
+		e.description = p.Description
+	}
+	if len(entries) == 0 {
 		return "No projects found.", nil
 	}
 
+	current := projects.DisplayName(scope.Project)
+	if scope.Root == "" {
+		current = projects.GetCurrentProject()
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
 	lines := []string{"Available projects:"}
-	for _, p := range projectList {
+	for _, name := range names {
+		e := entries[name]
 		marker := ""
-		if p.Name == current {
+		if name == current {
 			marker = " *"
 		}
 		desc := ""
-		if p.Description != "" {
-			desc = " - " + p.Description
+		if e.description != "" {
+			desc = " - " + e.description
 		}
+		// The local-only list is this machine's; a scoped root has none.
 		localOnly := ""
-		if projects.IsLocalOnly(p.Name) {
+		if scope.Root == "" && projects.IsLocalOnly(name) {
 			localOnly = " (local-only: stays on this machine, doesn't sync)"
 		}
-		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s%s", p.Name, p.FactCount, desc, localOnly, marker))
+		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s%s", name, e.count, desc, localOnly, marker))
 	}
 	lines = append(lines, "\n* = current project")
 	return strings.Join(lines, "\n"), nil
 }
 
-// listProjectsScoped lists projects within a user's scoped root.
-func listProjectsScoped(scope RequestScope) (string, error) {
-	projectsRoot := filepath.Join(scope.Root, "projects")
-	entries, err := os.ReadDir(projectsRoot)
+// registeredProjects returns the projects known outside the store: the
+// registry and project dirs on this machine, or a scoped root's config
+// dirs. A missing projects dir is no projects; any other read failure is
+// an error, not a shortened listing.
+func registeredProjects(scope RequestScope) ([]projects.ProjectInfo, error) {
+	if scope.Root == "" {
+		list, err := projects.ListProjects()
+		if err != nil {
+			return nil, fmt.Errorf("failed to list projects: %w — check that ~/.shmem/projects/ exists and is readable", err)
+		}
+		return list, nil
+	}
+	dirents, err := os.ReadDir(filepath.Join(scope.Root, "projects"))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "No projects found.", nil
+			return nil, nil
 		}
-		return "", fmt.Errorf("read projects dir: %w", err)
+		return nil, fmt.Errorf("read projects dir: %w", err)
 	}
-
-	current := scope.Project
-	if current == "" {
-		current = projects.DefaultProject
-	}
-
-	var lines []string
-	lines = append(lines, "Available projects:")
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	var out []projects.ProjectInfo
+	for _, d := range dirents {
+		if d.IsDir() && projects.ValidateProjectName(d.Name()) == nil {
+			out = append(out, projects.ProjectInfo{Name: d.Name()})
 		}
-		name := entry.Name()
-		if projects.ValidateProjectName(name) != nil {
-			continue
-		}
-		marker := ""
-		if name == current {
-			marker = " *"
-		}
-		lines = append(lines, fmt.Sprintf("  %s%s", name, marker))
 	}
-
-	if len(lines) == 1 {
-		return "No projects found.", nil
-	}
-	lines = append(lines, "\n* = current project")
-	return strings.Join(lines, "\n"), nil
+	return out, nil
 }
 
 // CurrentProjectScoped returns info about the currently active project.
