@@ -2,10 +2,12 @@ package qa
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -22,8 +24,9 @@ func TestParseSizeLimit(t *testing.T) {
 		{"  ", &def, false},
 		{"off", nil, false},
 		{"OFF", nil, false},
-		{"2000", &SizeLimit{Chars: 2000, Mode: SizeLimitRelevant, BudgetPct: 100}, false},
-		{"1000:head", &SizeLimit{Chars: 1000, Mode: SizeLimitHead, BudgetPct: 100}, false},
+		{"2000", &SizeLimit{Chars: 2000, Mode: SizeLimitRelevant, BudgetPct: 200}, false},
+		{"1000:head", &SizeLimit{Chars: 1000, Mode: SizeLimitHead, BudgetPct: 200}, false},
+		{"4000:rel:100", &SizeLimit{Chars: 4000, Mode: SizeLimitRelevant, BudgetPct: 100}, false},
 		{"4000:headrel:150", &SizeLimit{Chars: 4000, Mode: SizeLimitHeadRelevant, BudgetPct: 150}, false},
 		{"4000:rel:200", &SizeLimit{Chars: 4000, Mode: SizeLimitRelevant, BudgetPct: 200}, false},
 		{"0", nil, true},
@@ -101,8 +104,8 @@ func TestSizeLimitCut(t *testing.T) {
 	for _, mode := range []string{SizeLimitRelevant, SizeLimitHead, SizeLimitHeadRelevant} {
 		sl := &SizeLimit{Chars: 1000, Mode: mode, BudgetPct: 100}
 		got := sl.cut(q, content)
-		if len(got) > 1000+16 {
-			t.Errorf("%s: kept %d chars, want about 1000", mode, len(got))
+		if len(got) > 1000 {
+			t.Errorf("%s: kept %d bytes, want at most 1000", mode, len(got))
 		}
 		if mode != SizeLimitRelevant && !strings.HasPrefix(got, "HEADLINE") {
 			t.Errorf("%s: head not kept", mode)
@@ -125,7 +128,7 @@ func TestSizeLimitCutFacts(t *testing.T) {
 	facts := []types.Fact{{ID: "a", Content: long}, {ID: "b", Content: "short"}}
 	sl := &SizeLimit{Chars: 1000, Mode: SizeLimitHead, BudgetPct: 100}
 	out := sl.cutFacts("q", facts)
-	if len(out[0].Content) > 1016 || out[1].Content != "short" {
+	if len(out[0].Content) > 1000 || out[1].Content != "short" {
 		t.Errorf("cut lengths %d, %q", len(out[0].Content), out[1].Content)
 	}
 	if facts[0].Content != long {
@@ -216,5 +219,111 @@ func TestAsk_SizeLimitCutsLongFacts(t *testing.T) {
 	}
 	if !strings.Contains(capture.lastPrompt, long) {
 		t.Error("with the size limit off the fact should reach the reader whole")
+	}
+}
+
+// Text without spaces (Chinese, Japanese) must never be cut mid-character:
+// every mode returns valid UTF-8 within the limit.
+func TestSizeLimitCutCJKStaysValidUTF8(t *testing.T) {
+	content := strings.Repeat("记忆系统把每条事实保存下来以便以后检索", 120) + "部署失败的原因是缺少密钥" + strings.Repeat("这是一段没有空格的中文文本用于测试", 120)
+	q := "部署为什么失败"
+	for _, chars := range []int{4000, 1000, 301, 50} {
+		for _, mode := range []string{SizeLimitRelevant, SizeLimitHead, SizeLimitHeadRelevant} {
+			got := (&SizeLimit{Chars: chars, Mode: mode, BudgetPct: 100}).cut(q, content)
+			if !utf8.ValidString(got) {
+				t.Errorf("%d:%s: cut produced invalid UTF-8", chars, mode)
+			}
+			if len(got) > chars {
+				t.Errorf("%d:%s: kept %d bytes", chars, mode, len(got))
+			}
+		}
+	}
+	if got := headSlice("日本語のテキスト", 10); !utf8.ValidString(got) {
+		t.Errorf("headSlice split a character: %q", got)
+	}
+}
+
+// The limit is a hard cap: a small size is honoured in every mode, even
+// though the relevant-passage search keeps its best ~700-byte window whole.
+func TestSizeLimitCutHonoursSmallLimit(t *testing.T) {
+	words := strings.Fields("alpha beta gamma delta epsilon zeta eta theta iota kappa")
+	var b strings.Builder
+	for i := 0; b.Len() < 20000; i++ {
+		fmt.Fprintf(&b, "%s zebracorn deploy %d ", words[i%len(words)], i)
+	}
+	q := "zebracorn deploy alpha beta gamma delta"
+	for _, mode := range []string{SizeLimitRelevant, SizeLimitHead, SizeLimitHeadRelevant} {
+		got := (&SizeLimit{Chars: 200, Mode: mode, BudgetPct: 100}).cut(q, b.String())
+		if len(got) > 200 {
+			t.Errorf("%s: kept %d bytes, want at most 200", mode, len(got))
+		}
+		if !strings.HasSuffix(got, elision) {
+			t.Errorf("%s: a capped cut should end with the elision marker: %q", mode, got)
+		}
+	}
+}
+
+// headrel picks its tail from what follows the head's cut, even when the
+// fact starts with whitespace that trimming removes from the head.
+func TestSizeLimitHeadRelevantLeadingWhitespace(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("\n\n\n\n\n\n\n\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&b, "w%04d ", i)
+	}
+	// No question gram occurs in the fact, so the tail is the head of
+	// what follows the cut: its first token must come after the head's last.
+	got := (&SizeLimit{Chars: 1200, Mode: SizeLimitHeadRelevant, BudgetPct: 100}).cut("qqq", b.String())
+	head, tail, ok := strings.Cut(got, elision)
+	if !ok {
+		t.Fatalf("no elision marker in %q", got)
+	}
+	hf, tf := strings.Fields(head), strings.Fields(tail)
+	if len(hf) == 0 || len(tf) == 0 {
+		t.Fatalf("head %q, tail %q", head, tail)
+	}
+	if last, first := hf[len(hf)-1], tf[0]; first <= last {
+		t.Errorf("tail starts at %q, inside the head (which ends at %q)", first, last)
+	}
+}
+
+// A passage is sent in its original case, even when the fact holds runes
+// whose lowercase form has another byte length, or invalid UTF-8.
+func TestSelectRelevantSliceKeepsCase(t *testing.T) {
+	filler := strings.Repeat("lorem ipsum dolor sit amet ", 300)
+	for name, odd := range map[string]string{
+		"dotted capital I": "İstanbul",
+		"kelvin sign":      "20 \u212A",
+		"invalid utf-8":    "bad \xff byte",
+	} {
+		content := odd + " " + filler + " Deploy FAILED: MISSING_KEY in /Etc/Config.YAML " + filler
+		got := SelectRelevantSlice("why did the deploy fail missing_key", content, 100)
+		if !strings.Contains(got, "Deploy FAILED: MISSING_KEY in /Etc/Config.YAML") {
+			t.Errorf("%s: original case lost: %q", name, got)
+		}
+	}
+	if got, s := lowerSameLen("İ\u212AÄb\xffC"), "İ\u212AÄb\xffC"; len(got) != len(s) || got != "İ\u212Aäb\xffc" {
+		t.Errorf("lowerSameLen = %q", got)
+	}
+}
+
+// Citations are titled from the stored fact, not from the excerpt sent to
+// the reader, whose first line is a fragment from mid-fact.
+func TestAsk_CitationTitleFromUncutFact(t *testing.T) {
+	t.Setenv(SizeLimitEnv, "")
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	filler := strings.Repeat("lorem ipsum dolor sit amet\n", 600)
+	content := "Release checklist: billing service\n" + filler + "zebracorn: a missing key\n" + filler
+	facts := []types.Fact{{ID: "1", Content: content, Source: types.SourceLLM, Timestamp: ts, Metadata: map[string]string{}}}
+	p, capture := newTestPipeline(t, facts, "A missing key ⟦1⟧.")
+	res, err := p.Ask("zebracorn?", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(capture.lastPrompt, "Release checklist") {
+		t.Fatal("the test needs the excerpt to leave out the fact's first line")
+	}
+	if len(res.Citations) != 1 || res.Citations[0].Title != "Release checklist: billing service" {
+		t.Errorf("citations = %+v, want the stored fact's first line as title", res.Citations)
 	}
 }

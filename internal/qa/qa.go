@@ -68,7 +68,7 @@ const (
 //
 // These are the base budgets. Ask scales them by the fact size limit's
 // budget percentage, 200% by default (see SizeLimit and routeMaxFacts):
-// once each fact is cut to 4,000 characters, twice as many fit the same
+// once each fact is cut to 4,000 bytes, twice as many fit the same
 // token budget.
 const (
 	maxFactsSynthesis = 120 // aggregative / preference / default — token budget binds
@@ -530,11 +530,18 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// rejects input plus max_tokens over the context window.
 	contextTokenBudget := 150000 - max(0, llm.QAMaxTokens()-2048)
 	var factsDropped, factsExcerpted int
+	// storedContent keeps each fact's content from before the cuts, so
+	// citations are titled from the fact itself, not from an excerpt.
+	var storedContent map[types.FactID]string
 	if len(recallResult.Facts) > 0 {
 		originalCount := len(recallResult.Facts)
 		// The size limit's cut is routine, not a sign the budget ran
 		// out, so it is not counted in factsExcerpted (and adds no
 		// TrimNote); fitContextBudget counts only its own further cuts.
+		storedContent = make(map[types.FactID]string, len(recallResult.Facts))
+		for _, f := range recallResult.Facts {
+			storedContent[f.ID] = f.Content
+		}
 		recallResult.Facts = sizeLimit.cutFacts(question, recallResult.Facts)
 		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget)
 		factsDropped = originalCount - len(recallResult.Facts)
@@ -604,7 +611,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		QuestionType:   questionType,
 		FactsConsulted: len(recallResult.Facts),
 		FactIDs:        factIDs,
-		Citations:      buildCitations(cited, own, names),
+		Citations:      buildCitations(withStoredContent(cited, storedContent), own, names),
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
 		FactsDropped:   factsDropped,
@@ -648,6 +655,24 @@ func fitContextBudget(question string, facts []types.Fact, budget int) (kept []t
 		budgetUsed += cost
 	}
 	return kept, excerpted
+}
+
+// withStoredContent returns facts with each one's content put back to
+// what it was before the size limit and the context budget cut it, from
+// content (keyed by ID). Only the content changes: metadata keeps any
+// fencing applied for the reader. facts itself is not modified.
+func withStoredContent(facts []types.Fact, content map[types.FactID]string) []types.Fact {
+	if len(content) == 0 {
+		return facts
+	}
+	out := make([]types.Fact, len(facts))
+	for i, f := range facts {
+		if c, ok := content[f.ID]; ok {
+			f.Content = c
+		}
+		out[i] = f
+	}
+	return out
 }
 
 // keepFacts returns the facts for which keep is true, in order.

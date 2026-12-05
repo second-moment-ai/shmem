@@ -14,22 +14,23 @@ import (
 // the fact size limit Ask applies (ParseSizeLimit gives its syntax).
 const SizeLimitEnv = "SHMEM_QA_SIZE_LIMIT"
 
-// SizeLimit cuts every fact sent to the reader to at most Chars
-// characters before the context budget fills, so the same token budget
+// SizeLimit cuts every fact sent to the reader to at most Chars bytes
+// (characters, for ASCII text) before the context budget fills, so the same token budget
 // holds more facts: in a hook-captured store a few long facts (tool
 // output, file dumps) would otherwise use up the budget. Because the cut
 // only pays off where the token budget binds, BudgetPct also scales the
 // shape-derived fact-count budget of every question type, so more facts
 // are retrieved to fill the room the cut frees.
 type SizeLimit struct {
-	// Chars is the most characters one fact keeps (> 0). Lengths are
-	// counted in bytes, so for non-ASCII text the cut keeps fewer
-	// characters than Chars.
+	// Chars is the most bytes one fact keeps (> 0), elision markers
+	// included. For ASCII text that is characters; for other text the
+	// cut keeps fewer characters than Chars, and always ends on a whole
+	// character.
 	Chars int `json:"chars"`
 	// Mode is how a longer fact is cut: SizeLimitRelevant keeps the
 	// passages that best match the question (SelectRelevantSlice),
-	// SizeLimitHead keeps the head, SizeLimitHeadRelevant keeps a quarter
-	// of Chars from the head and fills the rest with the best-matching
+	// SizeLimitHead keeps the head, SizeLimitHeadRelevant keeps about a
+	// quarter of Chars from the head and fills the rest with the best-matching
 	// passages of what follows.
 	Mode string `json:"mode"`
 	// BudgetPct scales the shape-derived fact-count budget (100 is
@@ -46,7 +47,7 @@ const (
 )
 
 // defaultSizeLimit is what Ask applies when SHMEM_QA_SIZE_LIMIT is unset:
-// each fact cut to its most question-relevant 4,000 characters and the
+// each fact cut to its most question-relevant 4,000 bytes and the
 // fact-count budget doubled. In a retrieval study on labelled questions
 // over real coding-agent stores, removing this setting from the best
 // configuration lowered essential-fact recall by 13.8 points; it cost a
@@ -59,8 +60,8 @@ var defaultSizeLimit = SizeLimit{Chars: 4000, Mode: SizeLimitRelevant, BudgetPct
 const sizeLimitOff = "off"
 
 // ParseSizeLimit reads "chars[:mode[:budget_pct]]", for example "2000",
-// "2000:head" or "4000:rel:150". The mode defaults to "rel" and the budget
-// percentage to 100, so "4000" cuts facts without scaling the budget.
+// "2000:head" or "4000:rel:150". Omitted parts take the default's values
+// (mode "rel", budget percentage 200), so "2000" changes only the size.
 // "off" turns the limit off (nil); an empty string is defaultSizeLimit.
 func ParseSizeLimit(v string) (*SizeLimit, error) {
 	v = strings.TrimSpace(v)
@@ -79,7 +80,7 @@ func ParseSizeLimit(v string) (*SizeLimit, error) {
 	if err != nil || n <= 0 {
 		return nil, fmt.Errorf("size limit %q: chars must be a positive integer", v)
 	}
-	sl := &SizeLimit{Chars: n, Mode: SizeLimitRelevant, BudgetPct: 100}
+	sl := &SizeLimit{Chars: n, Mode: defaultSizeLimit.Mode, BudgetPct: defaultSizeLimit.BudgetPct}
 	if len(parts) > 1 {
 		switch m := strings.TrimSpace(parts[1]); m {
 		case SizeLimitRelevant, SizeLimitHead, SizeLimitHeadRelevant:
@@ -128,30 +129,51 @@ func (sl *SizeLimit) scaleBudget(n int) int {
 	return max(1, n*sl.BudgetPct/100)
 }
 
-// cut returns content cut to the setting's size for question.
+// elision marks a cut in the text sent to the reader.
+const elision = "\n[…]"
+
+// cut returns content cut to the setting's size for question: at most
+// sl.Chars bytes, ending on a whole character.
 func (sl *SizeLimit) cut(question, content string) string {
 	if sl == nil || sl.Chars <= 0 || len(content) <= sl.Chars {
 		return content
 	}
 	toTokens := func(chars int) int { return max(1, int(float64(chars)/3.5)) } // inverse of EstimateTokens
+	var out string
 	switch sl.Mode {
 	case SizeLimitHead:
-		return headSlice(content, sl.Chars)
+		out = headSlice(content, sl.Chars-len(elision))
 	case SizeLimitHeadRelevant:
-		head := strings.TrimSpace(content[:snapEnd(content, sl.Chars/4)])
-		rest := content[len(head):]
-		tail := SelectRelevantSlice(question, rest, toTokens(sl.Chars-len(head)))
+		end := snapEnd(content, sl.Chars/4)
+		head := strings.TrimSpace(content[:end])
+		tail := SelectRelevantSlice(question, content[end:], toTokens(sl.Chars-len(head)-len(elision)-1))
 		if tail == "" {
-			return head + "\n[…]"
+			out = head + elision
+		} else {
+			out = head + elision + "\n" + tail
 		}
-		return head + "\n[…]\n" + tail
 	default:
-		return SelectRelevantSlice(question, content, toTokens(sl.Chars))
+		out = SelectRelevantSlice(question, content, toTokens(sl.Chars))
 	}
+	return capBytes(out, sl.Chars)
+}
+
+// capBytes cuts s to at most n bytes on a character boundary, marking
+// the cut. SelectRelevantSlice always keeps its best passage whole and
+// snaps edges to whitespace, so for a small n its output can run over.
+func capBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	if n <= len(elision) {
+		return s[:runeFloor(s, n)]
+	}
+	return strings.TrimRight(s[:runeFloor(s, n-len(elision))], " \t\r\n") + elision
 }
 
 // snapEnd moves a cut at i back to the nearest whitespace within
-// snapScan bytes, so the head does not end mid-token.
+// snapScan bytes, so the head does not end mid-token, and in any case
+// onto a character boundary.
 func snapEnd(s string, i int) int {
 	if i >= len(s) {
 		return len(s)
@@ -161,7 +183,7 @@ func snapEnd(s string, i int) int {
 			return j
 		}
 	}
-	return i
+	return runeFloor(s, i)
 }
 
 // cutFacts applies the size limit to every fact, returning a copy with
