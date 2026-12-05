@@ -83,6 +83,10 @@ type FactStore struct {
 	// page by timestamp.
 	noArrivals bool
 
+	// noFactSession records that fact_session is missing, for the same
+	// reason. Neighbour lookups then use time across the store.
+	noFactSession bool
+
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
 	vecMu      sync.Mutex
@@ -416,13 +420,14 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		var hasTimes, hasArrivals int
+		var hasTimes, hasArrivals, hasSession int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_session'`).Scan(&hasSession)
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession == 0}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -505,6 +510,9 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateFactArrivals(db); err != nil {
+		return err
+	}
+	if err := migrateFactSession(db); err != nil {
 		return err
 	}
 	if err := migrateEmbeddings(db); err != nil {
@@ -704,9 +712,12 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 	return scanIDs(rows)
 }
 
-// Neighbors returns the facts around id in time order: up to window before
-// it, the fact itself, and up to window after, oldest first. Nil when id has
-// no timestamp row.
+// Neighbors returns the facts around id: up to window before it, the fact
+// itself, and up to window after, oldest first. When id belongs to a session
+// (see migrateFactSession) they are its neighbours within that session, in
+// capture order; otherwise they are its neighbours in time across the whole
+// store, which mixes in whatever else was captured at the same moment. Nil
+// when id has no timestamp row.
 func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, error) {
 	if s.noFactTimes {
 		all, err := s.legacyTimes()
@@ -736,6 +747,9 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 	}
 	if err != nil {
 		return nil, fmt.Errorf("neighbors: %w", err)
+	}
+	if ids, ok, err := s.sessionNeighbors(rid, window); err != nil || ok {
+		return ids, err
 	}
 	rows, err := s.db.Query(`
 		SELECT f.id FROM (
