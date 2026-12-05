@@ -213,11 +213,21 @@ func TestAddMembershipCrossUserRequiresPossession(t *testing.T) {
 	}); err == nil {
 		t.Fatal("attach with mismatched content must be refused")
 	}
-	// Matching bytes (the caller genuinely holds the fact) pass.
+	// Matching bytes aren't enough for the owner's fact: a reader who
+	// saw it could put back what the owner retracted, or carry it to a
+	// wider audience. Where the owner's facts go is the owner's call.
 	if _, err := AddMembershipSrv(l, writer, string(private), "team-memories", &MembershipFactPayload{
 		Content: "dan's private capture", Source: "user", CallerUser: "taylor",
+	}); err == nil || !strings.Contains(err.Error(), "isn't yours") {
+		t.Fatalf("attaching the owner's fact must be refused, got %v", err)
+	}
+	// The caller's own fact, already in the owner's root (shared into
+	// one project), can be attached to another with its bytes.
+	mine := addTestFact(t, owner, "taylor's shared note", "taylor")
+	if _, err := AddMembershipSrv(l, writer, string(mine), "team-memories", &MembershipFactPayload{
+		Content: "taylor's shared note", Source: "user", CallerUser: "taylor",
 	}); err != nil {
-		t.Fatalf("proof-of-possession attach should pass: %v", err)
+		t.Fatalf("attaching the caller's own fact should pass: %v", err)
 	}
 	// The root owner still attaches bare ids freely.
 	own2 := addTestFact(t, owner, "another dan fact", "dan")

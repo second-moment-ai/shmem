@@ -283,6 +283,19 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 		return "", fmt.Errorf("%w: %q is not an owner/project reference", permissions.ErrPermissionDenied, project)
 	}
 
+	// Another account's reference gets one answer for every refusal:
+	// telling "no such account" from "no such project" from "not shared
+	// with you" would let any account list who and what exists.
+	foreign := owner != scope.User
+	noAccess := fmt.Errorf("%w: no access to %q (it doesn't exist, or isn't shared with you)", permissions.ErrPermissionDenied, project)
+
+	// The default project holds everything captured outside a project,
+	// so it is never shared (share_project refuses it); a grant left on
+	// it from before is not honored.
+	if foreign && projectName == projects.DefaultProject {
+		return "", noAccess
+	}
+
 	// Resolve cross-user project path. Snapshot once; a reload mid-call
 	// shouldn't tear the read.
 	reg := userRegistry.Load()
@@ -291,11 +304,17 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 	}
 	ownerRoot := reg.LookupRoot(owner)
 	if ownerRoot == "" {
+		if foreign {
+			return "", noAccess
+		}
 		return "", fmt.Errorf("%w: unknown user %q", permissions.ErrPermissionDenied, owner)
 	}
 
 	projectPath := filepath.Join(ownerRoot, "projects", projectName)
 	if _, err := os.Stat(projectPath); os.IsNotExist(err) {
+		if foreign {
+			return "", noAccess
+		}
 		return "", fmt.Errorf("%w: project %q not found", permissions.ErrPermissionDenied, project)
 	}
 
@@ -307,7 +326,7 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 			return "", err
 		}
 		if granted == "" {
-			return "", fmt.Errorf("%w: not a member of any group with access to %q", permissions.ErrPermissionDenied, project)
+			return "", noAccess
 		}
 	}
 
@@ -698,6 +717,20 @@ func AddMemory(l llm.LLM, scope RequestScope, content string, source string, ide
 // no idempotency check.
 //
 // When dedupKey is non-empty AND a fact with that key already exists,
+// writerDedupKey is the dedup key a write is stored and matched under.
+// Dedup keys are unique across the store, and gateway keys hash the
+// speaker and text, so another account writing into a shared project
+// could otherwise test whether the owner holds a given fact anywhere:
+// a hit answers "already stored", a collision fails. Namespacing a
+// cross-user writer's key by their account keeps their retries
+// idempotent while the owner's keys stay out of reach.
+func writerDedupKey(scope RequestScope, key string) string {
+	if key == "" || !scope.CrossUser {
+		return key
+	}
+	return "xu:" + scope.User + ":" + key
+}
+
 // AddMemoryFull is a no-op write: it returns a "Memory already stored"
 // message containing the existing fact's ID. Callers retrying queued
 // writes get a stable success either way.
@@ -747,6 +780,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 	}
 
 	projectTag := ResolveProjectTagScoped(scope)
+	dedupKey = writerDedupKey(scope, dedupKey)
 
 	// Apply the writing account's .shmemignore rules plus the built-in
 	// credential rules.
@@ -788,6 +822,11 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		id := types.FactID(factID)
 		if id != "" {
 			if existing, qErr := memDB.Store.Get(id); qErr == nil && existing != nil {
+				// Another account's write is a replay only of its own
+				// fact; the owner's facts aren't its to confirm.
+				if scope.CrossUser && existing.OwnerUser != scope.User {
+					return fmt.Errorf("%w: fact id %s can't be written here", permissions.ErrPermissionDenied, id)
+				}
 				result = fmt.Sprintf("Memory already stored (id=%s).", existing.ID)
 				return nil
 			}
@@ -929,6 +968,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 
 			// Idempotency: existing dedup_key wins. The whole point
 			// of the migration retry story rides on this branch.
+			in.DedupKey = writerDedupKey(scope, in.DedupKey)
 			if in.DedupKey != "" {
 				if existing, qErr := memDB.Store.FindByDedupKey(in.DedupKey); qErr == nil && existing != nil {
 					out.Deduped++
@@ -1149,21 +1189,22 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		}
 		allow := func(string) bool { return true } // the owner writes every own project
 		if scope.CrossUser {
-			// Refuse the whole request up front when any id is outside
-			// the granted project, so no retraction is published for a
-			// delete that then fails.
+			// A grant reaches one project. An id outside it is a no-op,
+			// whether the fact exists elsewhere or nowhere: the answer
+			// can't tell a caller which of the owner's facts exist, a
+			// retried delete of a fact already gone still succeeds, and
+			// nothing is left to fail after a retraction goes out.
 			inProject, err := memDB.Store.FactIDsInProjects([]string{scope.Project})
 			if err != nil {
 				return err
 			}
+			kept := ids[:0]
 			for _, id := range ids {
 				if inProject[id] {
-					continue
-				}
-				if existing, gerr := memDB.Store.Get(id); gerr == nil && existing != nil {
-					return fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, id, scope.Project)
+					kept = append(kept, id)
 				}
 			}
+			ids = kept
 			allow = func(p string) bool { return p == scope.Project }
 		}
 		plan, err := planRetractions(memDB, scope, ids, allow)
@@ -1693,8 +1734,16 @@ func legacyMigrationNotice(factCount int) string {
 		"cannot read that layout. Start fresh, or open an issue to recover them."
 }
 
+// errWholeStoreStats is why get_stats and list_sources refuse a
+// project shared from another account: they count the owner's whole
+// store, not the project the caller was granted.
+var errWholeStoreStats = fmt.Errorf("%w: statistics cover the owner's whole store, so they aren't available for a project shared with you", permissions.ErrPermissionDenied)
+
 // GetStats returns memory statistics.
 func GetStats(l llm.LLM, scope RequestScope) (string, error) {
+	if scope.CrossUser {
+		return "", errWholeStoreStats
+	}
 	memDB, path, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
@@ -1716,8 +1765,13 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 		thisWeekAsks = latest.AskMemory
 	}
 
-	lines := []string{
-		fmt.Sprintf("Path: %s", path),
+	var lines []string
+	// Where the store lives on disk is this machine's business: a
+	// signed-in (remote) caller doesn't need the server's paths.
+	if scope.User == "" {
+		lines = append(lines, fmt.Sprintf("Path: %s", path))
+	}
+	lines = append(lines,
 		fmt.Sprintf("Facts: %d", stats.FactCount),
 		fmt.Sprintf("Indexes: keyword=%d, temporal=%s, embedding=%s",
 			stats.KeywordIndexSize,
@@ -1728,7 +1782,7 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 		fmt.Sprintf("Recalls: %d", stats.Recalls),
 		fmt.Sprintf("Active weeks (last 4): %d/4", activeWeeks),
 		fmt.Sprintf("This week: %d recalls, %d asks", thisWeekRecalls, thisWeekAsks),
-	}
+	)
 	if hint := legacyMigrationNotice(stats.FactCount); hint != "" {
 		lines = append(lines, "", hint)
 	}
@@ -1762,6 +1816,9 @@ func updateNotice(version string) string {
 
 // ListSources counts memories by source type.
 func ListSources(l llm.LLM, scope RequestScope) (string, error) {
+	if scope.CrossUser {
+		return "", errWholeStoreStats
+	}
 	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err

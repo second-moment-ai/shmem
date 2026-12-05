@@ -136,6 +136,25 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			if payload == nil || payload.Content != fact.Content {
 				return fmt.Errorf("%w: cannot attach fact %s without its content — share the fact you hold, not an id", permissions.ErrPermissionDenied, factID)
 			}
+			// Holding the bytes isn't enough when the fact is the
+			// owner's: a reader who saw it could put back a fact the
+			// owner retracted, or carry it into a space with a wider
+			// audience. Only the fact's owner decides where it goes; a
+			// caller attaches existing facts of their own.
+			if fact.OwnerUser != scope.User {
+				// Already placed here: answer with the usual conflict, so
+				// a client retrying a half-finished share still reads it
+				// as done (facts pushed before owner_user was stamped
+				// can carry another spelling of the caller).
+				if ms, merr := memDB.Store.MembershipsOf(fact.ID); merr == nil {
+					for _, m := range ms {
+						if m.Project == project {
+							return fmt.Errorf("conflict: fact %s is already in project %q (someone shared it first — pull and re-check)", factID, project)
+						}
+					}
+				}
+				return fmt.Errorf("%w: fact %s isn't yours to share here", permissions.ErrPermissionDenied, factID)
+			}
 		}
 		if fact == nil {
 			if payload == nil {
