@@ -505,7 +505,7 @@ type projectJSON struct {
 // Facts in no project come back from the store under "". They are the
 // default project — selecting or pruning "default" acts on exactly them
 // (see projectCondition) — so they are listed under that name rather than
-// as a nameless project.
+// as a nameless project (projects.FoldCounts).
 func listProjects(st *store.FactStore) ([]projectJSON, error) {
 	counts, err := st.FactCountsByProject()
 	if err != nil {
@@ -521,13 +521,9 @@ func listProjects(st *store.FactStore) ([]projectJSON, error) {
 		createdByName[p.Name] = p.CreatedAt
 	}
 
-	if n, ok := counts[""]; ok {
-		counts[projects.DefaultProject] += n
-		delete(counts, "")
-	}
 	seen := make(map[string]bool)
 	result := []projectJSON{}
-	for tag, n := range counts {
+	for tag, n := range projects.FoldCounts(counts) {
 		seen[tag] = true
 		result = append(result, projectJSON{
 			Name:        tag,

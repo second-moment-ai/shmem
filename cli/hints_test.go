@@ -140,3 +140,26 @@ func TestPrintOtherProjectsHint_QuietWhenNoCandidates(t *testing.T) {
 		t.Errorf("expected no output when no other projects have facts, got:\n%s", buf.String())
 	}
 }
+
+// The store reports facts in no project under "". The post-import hint
+// names them "default", as every listing does, and never suggests a
+// blank project name.
+func TestPrintPostImportOrientation_NoProjectFactsAreDefault(t *testing.T) {
+	counts := map[string]int{"": 7, "alpha": 0}
+	var buf bytes.Buffer
+	printPostImportOrientation(&buf, counts, nil, "alpha")
+	out := buf.String()
+	if strings.Contains(out, "SHMEM_DEFAULT_PROJECT= ") {
+		t.Errorf("hint suggests a blank project name\nOUTPUT:\n%s", out)
+	}
+	if !strings.Contains(out, "SHMEM_DEFAULT_PROJECT=default shmem ask") || !strings.Contains(out, "(7 facts)") {
+		t.Errorf("expected facts in no project suggested as default (7 facts)\nOUTPUT:\n%s", out)
+	}
+
+	// From the default project itself, its own count is the folded one.
+	buf.Reset()
+	printPostImportOrientation(&buf, counts, nil, "default")
+	if !strings.Contains(buf.String(), "resolves to project: default (7 facts)") {
+		t.Errorf("expected default's own count to include facts in no project\nOUTPUT:\n%s", buf.String())
+	}
+}

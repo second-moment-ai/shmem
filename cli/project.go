@@ -91,8 +91,10 @@ func newProjectListCmd() *cobra.Command {
 
 			// 2. Union with the registry so registered-but-empty tags show up.
 			//    Also annotate which tags still have a legacy directory present.
+			//    Facts in no project are listed as "default", not as a
+			//    nameless project.
 			entries := make(map[string]*projectListEntry)
-			for tag, c := range counts {
+			for tag, c := range projects.FoldCounts(counts) {
 				entries[tag] = &projectListEntry{Name: tag, FactCount: c}
 			}
 			registered, _ := projects.ListProjects() // legacy listing (registry + dirs)
@@ -401,7 +403,8 @@ func newProjectInfoCmd() *cobra.Command {
 				return nil
 			}
 
-			name := args[0]
+			// "" and "default" both name the facts in no project.
+			name := projects.DisplayName(args[0])
 
 			// Fact count comes from the unified DB (DISTINCT project,
 			// COUNT(*)). The legacy GetProjectInfo's FactCount is from the
@@ -417,7 +420,9 @@ func newProjectInfoCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("count facts: %w", err)
 			}
-			factCount := counts[name]
+			// Facts in no project are counted under "default", as every
+			// listing counts them.
+			factCount := projects.FoldCounts(counts)[name]
 
 			// Registry metadata (description, created_at) and config-dir
 			// path still come from the legacy registry. Tag may exist in
