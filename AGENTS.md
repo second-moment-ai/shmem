@@ -37,7 +37,7 @@ shmem is an external memory system for LLMs with multi-index retrieval. Single-b
 - **MemoryDB**: Multi-index database coordinating FactStore and multiple indexes for intelligent retrieval.
 - **KeywordIndex**: Keyword retrieval over a persisted SQLite FTS5 index (BM25 ranking, porter stemming), maintained at write time by triggers — no rebuild-from-scan on load.
 - **TemporalIndex**: Time-sorted index for recency queries and context expansion (grep -C style).
-- **EmbeddingIndex** *(opt-in)*: Dense-vector similarity via a pluggable embedder (`SHMEM_EMBED_MODEL`). Vectors are persisted in SQLite and embedded incrementally (no re-embed on reload). Off by default.
+- **EmbeddingIndex**: Dense-vector similarity via a pluggable embedder, on by default with in-process POTION `potion-retrieval-32M` (`SHMEM_EMBED_MODEL` overrides; `off` disables; off under `go test` unless a test sets it). Vectors are persisted in SQLite and embedded incrementally (no re-embed on reload), at most `db.RecallEmbedBudget` per recall; `shmem admin embed` backfills. A missing model is fetched out of band and never blocks a read or write.
 - **QAPipeline**: Grounded QA over MemoryDB — classifies questions, retrieves facts, formats context, generates answers via LLM.
 
 ## Development Workflow
@@ -204,7 +204,7 @@ docs/site/content/       # The published docs, also embedded in the binary (`shm
 ## Key Design Decisions
 
 - **SQLite for facts** via `mattn/go-sqlite3` (the C library, cgo; built with `-tags sqlite_fts5`). Registered as the `sqlite` driver by `internal/sqlitedrv`, which also runs `_pragma=` DSN parameters on each connection
-- **Keyword index persisted in SQLite (FTS5)**, maintained at write time; the temporal index is in-memory and built lazily on first recall; the opt-in embedding index persists vectors in SQLite
+- **Keyword index persisted in SQLite (FTS5)**, maintained at write time; the temporal index is in-memory and built lazily on first recall; the embedding index persists vectors in SQLite
 - **Disk is ground truth**: MCP server reloads from disk on every operation
 - **Full-scan for small datasets**: Below 10K facts, direct scoring achieves optimal accuracy
 - **SHMEM_QA_PROVIDER**: Separate LLM provider for QA synthesis vs routing

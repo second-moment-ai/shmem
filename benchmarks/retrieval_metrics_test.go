@@ -1,6 +1,7 @@
 package benchmarks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -363,6 +364,13 @@ func requireWorkingEmbedder(t *testing.T) {
 		t.Fatalf("SHMEM_EMBED_MODEL=%q but no embedder was constructed (provider %q) — "+
 			"this arm would silently run keyword-only; see the stderr line above for the reason",
 			model, llm.EmbedProviderFromEnv())
+	}
+
+	// Embed never waits for a model download; a benchmark has to.
+	fetchCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	if err := llm.FetchEmbedder(fetchCtx, embedder); err != nil {
+		t.Fatalf("embedder %s could not fetch its model: %v", embedder.ModelID(), err)
 	}
 
 	probeStart := time.Now()

@@ -14,9 +14,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
@@ -125,6 +129,10 @@ func Main(o Options) {
 	log.Printf("Starting shmem MCP server v%s (transport=%s)", version, *transport)
 
 	if *transport == "stdio" {
+		// A local install fetches a missing embedding model out of band,
+		// like the CLI. HTTP servers: see configureHTTPEmbedModel.
+		llm.SetModelFetcher(fetchEmbedModel(ctx))
+
 		// STDIO is a local install serving the user's own database:
 		// when a hosted remote is configured, keep that replica current
 		// (pre-read pulls plus a background ticker). The HTTP branch
@@ -153,6 +161,7 @@ func Main(o Options) {
 	}
 
 	// HTTP transports (sse or streamable-http)
+	configureHTTPEmbedModel(ctx)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -218,4 +227,65 @@ func keysFilePath(root string) (string, error) {
 		return "", nil
 	}
 	return path, nil
+}
+
+// fetchEmbedModel is the stdio server's model fetcher: the detached
+// `shmem admin embed --background` the CLI uses, which also embeds the
+// backlog. When there is no shmem CLI beside this binary, or the one found
+// is too old to have that command (it exits non-zero; the command itself
+// exits 0 even when the download fails), it downloads in this long-lived
+// process instead.
+func fetchEmbedModel(ctx context.Context) func(model string) {
+	return func(model string) {
+		c, err := loginflow.StartShmem("admin", "embed", "--background")
+		if err != nil {
+			go downloadEmbedModel(ctx, model)
+			return
+		}
+		go func() {
+			if err := c.Wait(); err != nil {
+				log.Printf("shmem admin embed failed (%v); downloading the embedding model in this process", err)
+				downloadEmbedModel(ctx, model)
+			}
+		}()
+	}
+}
+
+// downloadEmbedModel downloads the embedding model in this process. Recall
+// embeds the backlog a budget at a time once it is there.
+func downloadEmbedModel(ctx context.Context, model string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if err := llm.FetchPotionModel(ctx, model); err != nil {
+		log.Printf("embedding model download failed (recall stays keyword-only; retried in 30 minutes): %v", err)
+		return
+	}
+	log.Printf("embedding model %s downloaded", model)
+}
+
+// configureHTTPEmbedModel decides what an HTTP server does about a missing
+// potion model. A model someone configured (SHMEM_EMBED_MODEL) downloads
+// in this process in the background, as configured servers always got it
+// on first use. The built-in default does not: a server shouldn't start
+// fetching 125 MB because the default changed, so it logs once how to get
+// the model or turn embeddings off, and recall runs keyword-only.
+func configureHTTPEmbedModel(ctx context.Context) {
+	cfg := llm.EmbedConfigFromEnv()
+	if cfg.Off || !strings.EqualFold(cfg.Provider, "potion") {
+		return
+	}
+	e := llm.EmbedderFromEnv()
+	if e == nil || llm.EmbedderReady(e) {
+		return
+	}
+	if !cfg.Default {
+		if !llm.AutoFetchAllowed() {
+			log.Printf("embedding model %s is not downloaded and SHMEM_EMBED_DOWNLOAD is off, so recall is keyword-only. Run `shmem admin embed` with this server's environment, or put the model under GO_POTION_HOME", cfg.Label())
+			return
+		}
+		log.Printf("embedding model %s is not downloaded; downloading it in the background on first recall (recall is keyword-only until then)", cfg.Label())
+		llm.SetModelFetcher(func(model string) { go downloadEmbedModel(ctx, model) })
+		return
+	}
+	log.Printf("embedding model %s (the default) is not downloaded, so recall is keyword-only. Run `shmem admin embed` with this server's environment to download it and embed the store, or set SHMEM_EMBED_MODEL=potion-retrieval-32M to have this server download it, or SHMEM_EMBED_MODEL=off to turn embeddings off", cfg.Label())
 }
