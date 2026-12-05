@@ -245,6 +245,13 @@ func (r *askedPromptReader) Generate(p string) (string, error) {
 }
 
 func (r *askedPromptReader) Complete(p string) (llm.Completion, error) {
+	return r.CompleteWithLimit(p, 0)
+}
+
+// CompleteWithLimit passes a per-call output limit through to the model
+// client (0 keeps the client's own), so a multi-call reader's later call
+// runs under the limit it asked for.
+func (r *askedPromptReader) CompleteWithLimit(p string, maxTokens int) (llm.Completion, error) {
 	// A template rewrites Ask's own answering prompt, which is the first
 	// call; a later call of a multi-call reader goes out as built.
 	if r.tmpl != "" && len(r.calls) == 0 {
@@ -256,6 +263,9 @@ func (r *askedPromptReader) Complete(p string) (llm.Completion, error) {
 	}
 	r.prompt = p
 	r.calls = append(r.calls, p)
+	if maxTokens > 0 {
+		return llm.CompleteWithLimit(r.LLM, p, maxTokens)
+	}
 	return llm.CompleteOrGenerate(r.LLM, p)
 }
 

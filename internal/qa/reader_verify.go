@@ -64,6 +64,21 @@ Revised answer:`, verifyInstructions, dateLine, guidance, context, question, str
 	return exp.stripAntiRefusal(p)
 }
 
+// verifyMaxTokensCap bounds the second call's output limit: the smallest
+// output maximum among the Claude models the reader runs on.
+const verifyMaxTokensCap = 64000
+
+// verifyMaxTokens is the second call's output limit: twice the first
+// call's, capped at verifyMaxTokensCap. The revision restates the draft and
+// adds to it, so it needs more room than the draft had. 0 (the first
+// call's limit is unknown) keeps the client's own limit.
+func verifyMaxTokens(first int) int {
+	if first <= 0 {
+		return 0
+	}
+	return min(2*first, verifyMaxTokensCap)
+}
+
 // verifyDraft runs the second call on draft, the first call's completion,
 // and returns its completion. A draft cut off at the output limit or
 // empty, a failed second call and an empty revision all keep the draft.
@@ -71,7 +86,7 @@ func (p *Pipeline) verifyDraft(draft llm.Completion, question, context, today st
 	if draft.Truncated || strings.TrimSpace(draft.Text) == "" {
 		return draft
 	}
-	rev, err := llm.CompleteOrGenerate(p.LLM, verifyPrompt(question, context, draft.Text, today, exp))
+	rev, err := llm.CompleteWithLimit(p.LLM, verifyPrompt(question, context, draft.Text, today, exp), verifyMaxTokens(draft.MaxTokens))
 	if err != nil || strings.TrimSpace(rev.Text) == "" {
 		return draft
 	}

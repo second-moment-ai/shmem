@@ -57,6 +57,21 @@ func CompleteOrGenerate(l LLM, prompt string) (Completion, error) {
 	return Completion{Text: text}, err
 }
 
+// LimitCompleter is a Completer that can run one call under a different
+// output-token limit than its own.
+type LimitCompleter interface {
+	CompleteWithLimit(prompt string, maxTokens int) (Completion, error)
+}
+
+// CompleteWithLimit generates with l under an output limit of maxTokens
+// when l is a LimitCompleter, and under l's own limit otherwise.
+func CompleteWithLimit(l LLM, prompt string, maxTokens int) (Completion, error) {
+	if c, ok := l.(LimitCompleter); ok {
+		return c.CompleteWithLimit(prompt, maxTokens)
+	}
+	return CompleteOrGenerate(l, prompt)
+}
+
 // TruncationNote is appended to an answer that stopped at its output
 // limit, or "" when c was not truncated. Without it a cut-off answer reads
 // as a finished one.
