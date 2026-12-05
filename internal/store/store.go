@@ -83,6 +83,11 @@ type FactStore struct {
 	// page by timestamp.
 	noArrivals bool
 
+	// noRankIndex records that the ranking index (see ranking.go) is
+	// missing, for the same reason: ranking then reads no stored
+	// identifiers or word statistics.
+	noRankIndex bool
+
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
 	vecMu      sync.Mutex
@@ -419,10 +424,14 @@ func Open(dir string) (*FactStore, error) {
 		var hasTimes, hasArrivals int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
+		noRank, err := rankIndexMissing(ro)
+		if err != nil {
+			noRank = true
+		}
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noRankIndex: noRank}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -505,6 +514,9 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateFactArrivals(db); err != nil {
+		return err
+	}
+	if err := migrateRankIndex(db); err != nil {
 		return err
 	}
 	if err := migrateEmbeddings(db); err != nil {
@@ -1400,6 +1412,7 @@ func (s *FactStore) Add(fact types.Fact) error {
 			return fmt.Errorf("insert membership: %w", err)
 		}
 	}
+	s.indexRankingAfterWrite()
 	return nil
 }
 
@@ -1490,6 +1503,7 @@ func (s *FactStore) AddBatch(facts []types.Fact) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
+	s.indexRankingAfterWrite()
 	return nil
 }
 
