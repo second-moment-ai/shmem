@@ -953,7 +953,16 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	t1 := time.Now()
-	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
+	var completion llm.Completion
+	var err error
+	if ex := exp.readerExtract(); ex != nil {
+		// Experiment.ReaderExtract: the answering call sees only the
+		// records the first call listed, so citations resolve against
+		// them.
+		completion, records, err = p.extractThenAnswer(ex, prompt, question, context, records, today, target.PromptType, exp, asker, names, own)
+	} else {
+		completion, err = llm.CompleteOrGenerate(p.LLM, prompt)
+	}
 	rawResponse := completion.Text
 	synthesisMs := float64(time.Since(t1).Microseconds()) / 1000.0
 

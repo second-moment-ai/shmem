@@ -1936,6 +1936,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			exp.OnlyIDs, exp.ConcisePrompt = only, concise
 		}
+		if ex := readerExtractFromEnv(t); ex != nil {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.ReaderExtract = ex
+		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
 		res, err := p.Ask(rec.Question, 150, filter, qa.AskOptions{

@@ -200,6 +200,12 @@ type Experiment struct {
 	// the production prompt.
 	PromptWriter string `json:"prompt_writer,omitempty"`
 
+	// ReaderExtract splits the reader into two calls: the first lists, for
+	// each part of the question, the records that answer it, and the
+	// second answers from those records alone (reader_extract.go). nil is
+	// production.
+	ReaderExtract *ReaderExtract `json:"reader_extract,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`
