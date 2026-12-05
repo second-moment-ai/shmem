@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	potion "github.com/trengrj/go-potion"
 )
@@ -20,20 +22,23 @@ import (
 // costs retrieval accuracy is an empirical question; see
 // benchmarks/retrieval_metrics_test.go for the harness that answers it.
 //
-// Model files are fetched from HuggingFace once and cached under
-// os.UserCacheDir()/go-potion (or GO_POTION_HOME), so only the first use of a
-// given model needs network access.
+// Model files are fetched from Hugging Face once and cached under
+// os.UserCacheDir()/go-potion (or GO_POTION_HOME). Embed never downloads:
+// when the model is not on disk it returns ErrModelNotReady at once and
+// asks the registered ModelFetcher (see SetModelFetcher) to fetch it out of
+// band, so no read or write waits on a ~125 MB download. FetchPotionModel
+// downloads in the foreground.
 type PotionEmbedder struct {
 	model potion.Model
-	dims  int
 
-	// The underlying encoder is immutable and safe for concurrent use, but
-	// loading it costs a model read, so it is built once on first Embed
-	// rather than in the constructor — a store that never recalls should not
-	// pay to load a model.
-	once    sync.Once
-	encoder *potion.Potion
-	loadErr error
+	// The encoder is immutable and safe for concurrent use. It is loaded
+	// on first Embed rather than in the constructor (a store that never
+	// recalls should not pay to load a model), and only once its files
+	// are on disk.
+	encoder atomic.Pointer[potion.Potion]
+	mu      sync.Mutex
+	loadErr error // files on disk but unreadable: permanent for the process
+	asked   time.Time
 }
 
 // potionModels maps the names we accept in SHMEM_EMBED_MODEL onto the
@@ -80,28 +85,52 @@ func NewPotionEmbedder(model string) (*PotionEmbedder, error) {
 	return &PotionEmbedder{model: m}, nil
 }
 
-func (p *PotionEmbedder) load() error {
-	p.once.Do(func() {
-		enc, err := potion.New(context.Background(), p.model)
-		if err != nil {
-			p.loadErr = fmt.Errorf("load potion model %s: %w", p.model, err)
-			return
+// fetchRetry is how long a process waits before asking for a fetch of
+// the same missing model again, and how long a fetch claim (see
+// claimFetch) holds off other processes.
+const fetchRetry = 30 * time.Minute
+
+func (p *PotionEmbedder) load() (*potion.Potion, error) {
+	if enc := p.encoder.Load(); enc != nil {
+		return enc, nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if enc := p.encoder.Load(); enc != nil {
+		return enc, nil
+	}
+	if p.loadErr != nil {
+		return nil, p.loadErr
+	}
+	if !PotionModelCached(string(p.model)) {
+		if time.Since(p.asked) > fetchRetry {
+			p.asked = time.Now()
+			requestFetch(string(p.model))
 		}
-		p.encoder = enc
-		p.dims = enc.Dimensions()
-	})
-	return p.loadErr
+		return nil, fmt.Errorf("%w: potion %s", ErrModelNotReady, p.model)
+	}
+	// Both files are on disk, so New reads them and makes no request.
+	enc, err := potion.New(context.Background(), p.model)
+	if err != nil {
+		p.loadErr = fmt.Errorf("load potion model %s: %w", p.model, err)
+		return nil, p.loadErr
+	}
+	p.encoder.Store(enc)
+	return enc, nil
 }
 
-// Embed returns one embedding per input text, in the same order.
+// Embed returns one embedding per input text, in the same order. It
+// returns an error wrapping ErrModelNotReady when the model is not
+// downloaded yet.
 func (p *PotionEmbedder) Embed(texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
-	if err := p.load(); err != nil {
+	enc, err := p.load()
+	if err != nil {
 		return nil, err
 	}
-	embs, err := p.encoder.EncodeMany(texts)
+	embs, err := enc.EncodeMany(texts)
 	if err != nil {
 		return nil, fmt.Errorf("potion encode: %w", err)
 	}
@@ -109,6 +138,12 @@ func (p *PotionEmbedder) Embed(texts []string) ([][]float32, error) {
 		return nil, fmt.Errorf("potion returned %d embeddings for %d texts", len(embs), len(texts))
 	}
 	return embs, nil
+}
+
+// Fetch downloads the model if it is not on disk yet, blocking until it
+// is or ctx ends. Embed is usable once it returns nil.
+func (p *PotionEmbedder) Fetch(ctx context.Context) error {
+	return FetchPotionModel(ctx, string(p.model))
 }
 
 // ModelID keys persisted vectors, so it has to change whenever the vector
@@ -121,8 +156,9 @@ func (p *PotionEmbedder) ModelID() string {
 // Close releases the loaded model. Safe to call when the model was never
 // loaded.
 func (p *PotionEmbedder) Close() error {
-	if p.encoder == nil {
+	enc := p.encoder.Swap(nil)
+	if enc == nil {
 		return nil
 	}
-	return p.encoder.Close()
+	return enc.Close()
 }

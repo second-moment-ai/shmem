@@ -1,0 +1,199 @@
+package llm
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func envOf(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestResolveEmbedConfig(t *testing.T) {
+	cases := []struct {
+		name      string
+		env       map[string]string
+		underTest bool
+		want      EmbedConfig
+	}{
+		{
+			name: "default is local potion",
+			env:  map[string]string{},
+			want: EmbedConfig{Provider: "potion", Model: DefaultPotionModel, Default: true},
+		},
+		{
+			name: "default ignores the QA provider, which may have no embeddings API",
+			env:  map[string]string{"SHMEM_QA_PROVIDER": "anthropic", "SHMEM_LLM_PROVIDER": "anthropic"},
+			want: EmbedConfig{Provider: "potion", Model: DefaultPotionModel, Default: true},
+		},
+		{
+			name: "potion provider without a model takes the default model",
+			env:  map[string]string{"SHMEM_EMBED_PROVIDER": "potion"},
+			want: EmbedConfig{Provider: "potion", Model: DefaultPotionModel, Default: true},
+		},
+		{
+			name: "a configured model is kept, with the provider chain as before",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "nomic-embed-text", "SHMEM_QA_PROVIDER": "ollama"},
+			want: EmbedConfig{Provider: "ollama", Model: "nomic-embed-text"},
+		},
+		{
+			name: "a configured model and provider override the default",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "text-embedding-3-small", "SHMEM_EMBED_PROVIDER": "openai"},
+			want: EmbedConfig{Provider: "openai", Model: "text-embedding-3-small"},
+		},
+		{
+			name: "SHMEM_EMBED_MODEL=off turns it off",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "off"},
+			want: EmbedConfig{Off: true, Reason: "SHMEM_EMBED_MODEL=off"},
+		},
+		{
+			name: "off is case-insensitive and has synonyms",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "None"},
+			want: EmbedConfig{Off: true, Reason: "SHMEM_EMBED_MODEL=None"},
+		},
+		{
+			name: "SHMEM_EMBED_PROVIDER=off turns it off too",
+			env:  map[string]string{"SHMEM_EMBED_PROVIDER": "off"},
+			want: EmbedConfig{Off: true, Reason: "SHMEM_EMBED_PROVIDER=off"},
+		},
+		{
+			name: "another provider has no default model",
+			env:  map[string]string{"SHMEM_EMBED_PROVIDER": "ollama"},
+			want: EmbedConfig{Off: true, Reason: "SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL"},
+		},
+		{
+			name:      "off under go test unless asked for",
+			env:       map[string]string{},
+			underTest: true,
+			want:      EmbedConfig{Off: true, Reason: "off under go test unless SHMEM_EMBED_MODEL is set"},
+		},
+		{
+			name:      "a test that sets a model gets it",
+			env:       map[string]string{"SHMEM_EMBED_MODEL": "potion-base-8m", "SHMEM_EMBED_PROVIDER": "potion"},
+			underTest: true,
+			want:      EmbedConfig{Provider: "potion", Model: "potion-base-8m"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveEmbedConfig(envOf(tc.env), tc.underTest); got != tc.want {
+				t.Errorf("resolveEmbedConfig() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Tests must never download a model: with nothing configured, go test
+// resolves to off.
+func TestEmbedderFromEnvOffUnderTest(t *testing.T) {
+	resetEmbedderCache(t)
+	t.Setenv("SHMEM_EMBED_MODEL", "")
+	t.Setenv("SHMEM_EMBED_PROVIDER", "")
+	if e := EmbedderFromEnv(); e != nil {
+		t.Fatalf("EmbedderFromEnv() = %v under go test with nothing set, want nil", e)
+	}
+}
+
+// A missing model must never make a read or write wait: Embed returns
+// ErrModelNotReady at once and asks the fetcher, once per retry interval
+// across processes.
+func TestPotionEmbedderMissingModelDoesNotBlock(t *testing.T) {
+	t.Setenv("GO_POTION_HOME", t.TempDir())
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "")
+	var asked []string
+	SetModelFetcher(func(m string) { asked = append(asked, m) })
+	t.Cleanup(func() { SetModelFetcher(nil) })
+
+	e, err := NewPotionEmbedder("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Ready() {
+		t.Fatal("Ready() = true with an empty model cache")
+	}
+	start := time.Now()
+	_, err = e.Embed([]string{"hello"})
+	if !errors.Is(err, ErrModelNotReady) {
+		t.Fatalf("Embed() error = %v, want ErrModelNotReady", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Embed() took %v with no model; it must not wait on a download", d)
+	}
+	if len(asked) != 1 || asked[0] != "RETRIEVAL32M" {
+		t.Fatalf("fetcher asked for %v, want [RETRIEVAL32M]", asked)
+	}
+
+	// Another embedder (another process, in effect) within the retry
+	// interval does not start a second download.
+	e2, _ := NewPotionEmbedder("")
+	if _, err := e2.Embed([]string{"hello"}); !errors.Is(err, ErrModelNotReady) {
+		t.Fatalf("Embed() error = %v, want ErrModelNotReady", err)
+	}
+	if len(asked) != 1 {
+		t.Fatalf("fetcher asked %d times, want 1 within the retry interval", len(asked))
+	}
+}
+
+func TestPotionFetchOffByEnv(t *testing.T) {
+	t.Setenv("GO_POTION_HOME", t.TempDir())
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "off")
+	called := false
+	SetModelFetcher(func(string) { called = true })
+	t.Cleanup(func() { SetModelFetcher(nil) })
+
+	e, _ := NewPotionEmbedder("")
+	if _, err := e.Embed([]string{"x"}); !errors.Is(err, ErrModelNotReady) {
+		t.Fatalf("Embed() error = %v, want ErrModelNotReady", err)
+	}
+	if called {
+		t.Fatal("SHMEM_EMBED_DOWNLOAD=off still started a download")
+	}
+}
+
+func TestClaimFetchExpires(t *testing.T) {
+	t.Setenv("GO_POTION_HOME", t.TempDir())
+	now := time.Now()
+	if !claimFetch("M", now) {
+		t.Fatal("first claim refused")
+	}
+	if claimFetch("M", now.Add(time.Minute)) {
+		t.Fatal("second claim within the retry interval granted")
+	}
+	if !claimFetch("M", now.Add(fetchRetry+time.Minute)) {
+		t.Fatal("claim after the retry interval refused")
+	}
+}
+
+func TestPotionModelCached(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GO_POTION_HOME", home)
+	if PotionModelCached("RETRIEVAL32M") {
+		t.Fatal("empty cache reported as cached")
+	}
+	dir := filepath.Join(home, "RETRIEVAL32M")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"model.safetensors", "tokenizer.json"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !PotionModelCached("RETRIEVAL32M") {
+		t.Fatal("cache with both files reported as missing")
+	}
+}
+
+func TestFetchEmbedderNoopWithoutLocalModel(t *testing.T) {
+	e := NewOllamaEmbedder("m", "http://127.0.0.1:1")
+	if err := FetchEmbedder(context.Background(), e); err != nil {
+		t.Fatalf("FetchEmbedder() = %v for an embedder without a local model", err)
+	}
+	if !EmbedderReady(e) {
+		t.Fatal("EmbedderReady() = false for an embedder without a local model")
+	}
+}

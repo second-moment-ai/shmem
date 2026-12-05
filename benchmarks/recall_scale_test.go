@@ -26,6 +26,7 @@
 package benchmarks
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -124,11 +125,14 @@ func TestRecallScaleSeed(t *testing.T) {
 	}
 	t.Logf("seeded %d facts (%d new) in %v", n, n-have, time.Since(start).Round(time.Second))
 
-	// With an embedder set, the first recall embeds every fact and persists
-	// the vectors, so measured runs start with a fully embedded store.
-	if llm.EmbedderFromEnv() != nil {
+	// With an embedder set, embed every fact and persist the vectors, so
+	// measured runs start with a fully embedded store.
+	if e := llm.EmbedderFromEnv(); e != nil {
+		if err := llm.FetchEmbedder(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
 		start = time.Now()
-		if _, err := mdb.Recall("warm", 1, 0); err != nil {
+		if _, err := mdb.BackfillEmbeddings(nil); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("embedded in %v", time.Since(start).Round(time.Second))

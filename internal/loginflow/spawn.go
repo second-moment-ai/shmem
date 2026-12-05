@@ -45,16 +45,23 @@ func shmemBinary() (string, error) {
 // ends first: a first sync with first, uploading with upload. A
 // variable so tests can observe it.
 var SpawnSync = func(first, upload bool) error {
-	bin, err := shmemBinary()
-	if err != nil {
-		return err
-	}
 	args := append([]string{}, SyncCommand...)
 	if first {
 		args = append(args, FirstSyncFlag)
 	}
 	if upload {
 		args = append(args, UploadFlag)
+	}
+	return SpawnShmem(args...)
+}
+
+// SpawnShmem starts the shmem CLI with args, detached from this process
+// and its session and with no stdio, so it outlives the process that
+// started it.
+func SpawnShmem(args ...string) error {
+	bin, err := shmemBinary()
+	if err != nil {
+		return err
 	}
 	c := exec.Command(bin, args...)
 	c.Stdin, c.Stdout, c.Stderr = nil, nil, nil
@@ -63,7 +70,7 @@ var SpawnSync = func(first, upload bool) error {
 		return err
 	}
 	// Reap it when it exits, so a long-lived MCP server doesn't collect
-	// finished syncs as zombies.
+	// finished children as zombies.
 	go func() { _ = c.Wait() }()
 	return nil
 }

@@ -26,7 +26,7 @@ page is the source, not this README.
 
 ## Key properties
 
-- **LLM-native**: Uses LLM calls for semantic operations (summarization, QA). No vector database or embedding service required — default retrieval is keyword (FTS5/BM25) + temporal recency. A dense-embedding index exists as an optional extra, off by default.
+- **LLM-native**: Uses LLM calls for semantic operations (summarization, QA). No vector database or embedding service required — retrieval fuses keyword (FTS5/BM25), temporal recency, and a local in-process embedding index (POTION, no API key) that is on by default.
 - **Single binary**: Go, zero runtime dependencies, cross-platform.
 - **CLI-first, MCP-capable**: `shmem ask` and `shmem query` are first-class for clients with shell access (Claude Code, Codex, Antigravity). An MCP server with 41 tools covers clients without shell access (Claude Desktop, Cursor) and remote/hosted deployments.
 - **Fast**: SQLite-backed storage. Sub-millisecond recall on 6K facts. Batch insert 1K facts in 17ms.
@@ -165,7 +165,7 @@ there, so the server entry carries no one developer's identity. For a shared ser
        │            │            │
 ┌──────▼──────┐ ┌───▼───┐ ┌─────▼───────┐
 │KeywordIndex │ │Tempor.│ │EmbeddingIdx │
-│(FTS5, BM25) │ │ Index │ │ (opt-in)    │
+│(FTS5, BM25) │ │ Index │ │ (POTION)    │
 │             │ │       │ │             │
 └─────────────┘ └───────┘ └─────────────┘
                     │
@@ -175,9 +175,9 @@ there, so the server entry carries no one developer's identity. For a shared ser
 └────────────────────────────────────────────────┘
 ```
 
-**Retrieval**: For databases under 10K facts, all facts are scored directly (sub-millisecond). For larger databases, retrieval uses the persisted keyword (FTS5/BM25) and temporal indexes, plus the optional dense-embedding index when enabled.
+**Retrieval**: For databases under 10K facts, all facts are scored directly (sub-millisecond). For larger databases, retrieval uses the persisted keyword (FTS5/BM25) and temporal indexes, plus the dense-embedding index.
 
-**Embeddings are optional and off by default.** A fresh install runs keyword + temporal retrieval only — that's the intended zero-config setup, not a broken one. Enable the embedding index by setting `SHMEM_EMBED_MODEL` (and `SHMEM_EMBED_PROVIDER` if your QA/LLM provider has no embeddings API, e.g. `anthropic`). The recommended setup is `SHMEM_EMBED_PROVIDER=potion` with `SHMEM_EMBED_MODEL=potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~123 MB resident) are downloaded from Hugging Face on first use and cached under the user cache directory (override with `GO_POTION_HOME`). With the index on, keyword and embedding results are fused by rank (RRF) rather than by raw score. `shmem admin status` reports the index's state on its `Embeds:` line.
+**Embeddings are on by default.** With nothing configured, shmem uses POTION `potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~125 MB) are downloaded once from Hugging Face, in the background, the first time a recall needs them, and cached under the user cache directory (override with `GO_POTION_HOME`). Until the model is there, recall runs keyword + temporal only; no read or write waits on the download. Existing facts are embedded a batch per recall (at most half a second each), or all at once with `shmem admin embed`. Keyword and embedding results are fused by rank (RRF), with the embedding ranking weighted 0.2 against keyword's 0.4 (`SHMEM_EMBED_WEIGHT` overrides). `shmem admin status` reports the index's state and coverage on its `Embeds:` line. Set `SHMEM_EMBED_MODEL=off` to turn embeddings off, `SHMEM_EMBED_DOWNLOAD=off` to stop the background download, or `SHMEM_EMBED_MODEL` (with `SHMEM_EMBED_PROVIDER`) to use another model.
 
 **QA pipeline** (`ask_memory`): Classifies the question type (temporal, knowledge-update, multi-session, etc.), retrieves relevant facts, cuts each to its most question-relevant 4,000 bytes, about 4,000 characters of ASCII text (`SHMEM_QA_SIZE_LIMIT`), formats them with timestamps and session structure, then generates a grounded answer using a type-specific prompt.
 
@@ -192,8 +192,10 @@ there, so the server entry carries no one developer's identity. For a shared ser
 | `SHMEM_LLM_MODEL` | Model for routing/summarization | `qwen2.5:1.5b` (ollama), `claude-haiku-5-5` (anthropic), `gpt-5.6-luna` (openai), `gemini-3.8-flash` (gemini) |
 | `SHMEM_QA_PROVIDER` | Override provider for QA synthesis | same as `SHMEM_LLM_PROVIDER` |
 | `SHMEM_QA_MODEL` | Override model for QA synthesis | same as `SHMEM_LLM_MODEL` |
-| `SHMEM_EMBED_MODEL` | Enable the **opt-in** dense-embedding index by naming an embedding model (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Unset = embeddings off (the default). | — (off) |
-| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `potion` (local, in-process; recommended), `ollama`, or `openai`. Required when the QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …). | falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
+| `SHMEM_EMBED_MODEL` | Embedding model for the dense-embedding index (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). `off` turns embeddings off. | `potion-retrieval-32M` (POTION, local) |
+| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `potion` (local, in-process), `ollama`, or `openai`. Needed with `SHMEM_EMBED_MODEL` when the QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …). | `potion` when `SHMEM_EMBED_MODEL` is unset; otherwise falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
+| `SHMEM_EMBED_WEIGHT` | Rank-fusion weight of the embedding ranking (keyword is 0.4). | `0.2` |
+| `SHMEM_EMBED_DOWNLOAD` | `off` stops the background download of a missing POTION model; recall stays keyword-only until `shmem admin embed` fetches it or it is placed under `GO_POTION_HOME`. | on |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
 | `SHMEM_OPENAI_BASE_URL` | Base URL for OpenAI-compatible APIs (Together AI, Groq, etc.) | `https://api.openai.com/v1` |
 | `SHMEM_NO_MODEL_PROBE` | Disable the live provider model-list lookup used for model verification and replacement suggestions | unset (probing on) |
