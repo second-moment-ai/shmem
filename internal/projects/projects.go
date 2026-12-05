@@ -39,6 +39,55 @@ const (
 	MaxNameLength = 64
 )
 
+// The default project is the bucket of facts in no project. The store
+// keeps no membership row for them, so it reports them under the empty
+// tag "", while every command, tool, and page names them "default". The
+// helpers below are the one rule for moving between the two names; use
+// them rather than comparing against "" or "default" by hand.
+//
+// They apply where a name identifies a bucket: a write target, a
+// placement, a share target, a count key, the current project. They do
+// not apply to a read filter, where "" means "all projects" and only
+// "default" selects the facts in no project (store.FactFilter.Project).
+
+// IsDefault reports whether name identifies the default project: true
+// for "" and for "default".
+func IsDefault(name string) bool {
+	return name == "" || name == DefaultProject
+}
+
+// DisplayName is the name to show for a project tag: "default" for the
+// store's "", any other tag as given.
+func DisplayName(tag string) string {
+	if tag == "" {
+		return DefaultProject
+	}
+	return tag
+}
+
+// StorageTag is the tag the store keeps for a project name: "" for
+// "default", any other name as given.
+func StorageTag(name string) string {
+	if name == DefaultProject {
+		return ""
+	}
+	return name
+}
+
+// FoldCounts turns a store's tag → fact-count map (as from
+// store.FactCountsByProject) into the counts every listing reports: the
+// "" key is merged into "default", and projects with no facts are
+// dropped. The input is left unchanged.
+func FoldCounts(counts map[string]int) map[string]int {
+	out := make(map[string]int, len(counts))
+	for tag, n := range counts {
+		if n > 0 {
+			out[DisplayName(tag)] += n
+		}
+	}
+	return out
+}
+
 // projectNameRe validates project names: lowercase alphanumeric + hyphens,
 // cannot start or end with hyphen.
 var projectNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
