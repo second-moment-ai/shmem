@@ -1884,6 +1884,11 @@ func ListAllProjects(scope RequestScope) (string, error) {
 	}
 	entries := map[string]*entry{}
 	for name, n := range projects.FoldCounts(counts) {
+		// owner/name is another account's shared space, readable
+		// here but not a project this caller can switch to.
+		if strings.Contains(name, "/") {
+			continue
+		}
 		entries[name] = &entry{count: n}
 	}
 	registered, err := registeredProjects(scope)

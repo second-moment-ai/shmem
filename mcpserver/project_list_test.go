@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // addScoped writes one fact into scope's store under the given project
@@ -163,5 +165,40 @@ func TestListAllProjectsUnscopedListsStoreTags(t *testing.T) {
 		if !strings.Contains(result, want) {
 			t.Errorf("expected %q, got: %s", want, result)
 		}
+	}
+}
+
+// A fact shared in from another account's space carries an owner/name
+// membership. That space is readable here but is not a project the
+// caller can switch to, so list_projects leaves it out.
+func TestListAllProjectsScopedSkipsForeignSpaces(t *testing.T) {
+	const sharedID = "0193a5c4-7e2b-7c3d-9f10-2a4b6c8d0e1f"
+	listScopedEnv(t)
+	scope := RequestScope{Root: t.TempDir(), User: "alice", Owner: "alice"}
+	l := newTestLLM()
+	addScoped(t, l, scope, "alpha", "the staging bucket lives in us-east-1")
+	s := scope
+	s.Project = "alpha"
+	if _, err := AddMemoryFull(l, s, "the team rota is on the wiki", "user", GetCallerIdentity(), nil, sharedID, "", time.Time{}); err != nil {
+		t.Fatalf("AddMemoryFull: %v", err)
+	}
+	memDB, _, release, err := cachedDB(l, scope)
+	if err != nil {
+		t.Fatalf("cachedDB: %v", err)
+	}
+	if _, err := memDB.Store.AddMembership(types.FactID(sharedID), "bob@example.com/team", "bob@example.com", time.Time{}); err != nil {
+		t.Fatalf("AddMembership: %v", err)
+	}
+	release()
+
+	result, err := ListAllProjects(scope)
+	if err != nil {
+		t.Fatalf("ListAllProjects: %v", err)
+	}
+	if strings.Contains(result, "bob@example.com/team") {
+		t.Errorf("foreign space listed as a project: %s", result)
+	}
+	if !strings.Contains(result, "alpha (2 facts)") {
+		t.Errorf("expected alpha with 2 facts, got: %s", result)
 	}
 }
