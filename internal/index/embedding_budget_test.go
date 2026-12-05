@@ -285,9 +285,26 @@ func TestEmbeddingIndex_SlowFailingBatchStillProgresses(t *testing.T) {
 	}
 }
 
+// backdateFails moves every recorded failure past the hold-off window.
+func backdateFails(e *EmbeddingIndex) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id, f := range e.fails {
+		f.last = time.Now().Add(-factFailHoldoff - time.Minute)
+		e.fails[id] = f
+	}
+}
+
+// pass runs one pass the way a reopened store triggers it.
+func runPass(e *EmbeddingIndex, vs VectorStore) {
+	e.Rebind(vs)
+	e.Refresh()
+}
+
 // A fact the embedder can't take is left out after failing factFailLimit
-// passes, and tried again once factFailHoldoff has passed.
-func TestEmbeddingIndex_BadFactHeldOffAfterRepeatedFailures(t *testing.T) {
+// passes, and a pass once the hold-off has passed embeds it if the
+// embedder now can.
+func TestEmbeddingIndex_BadFactHeldOffThenRetried(t *testing.T) {
 	facts := manyFacts(3)
 	facts[0].Content = strings.Repeat("x", 50)
 	vs := newFakeVectorStore(facts...)
@@ -297,28 +314,79 @@ func TestEmbeddingIndex_BadFactHeldOffAfterRepeatedFailures(t *testing.T) {
 	if err := e.BuildFrom(nil); err != nil {
 		t.Fatal(err)
 	}
-	for pass := 2; pass <= factFailLimit; pass++ {
-		missing, _ := e.missingIDs(vs, 0)
-		if len(missing) != 1 {
-			t.Fatalf("before pass %d, missing = %v, want the bad fact still tried", pass, missing)
-		}
-		e.stale.Store(true)
-		e.Refresh()
+	for range factFailLimit - 1 {
+		runPass(e, vs)
 	}
-	if missing, _ := e.missingIDs(vs, 0); len(missing) != 0 {
-		t.Errorf("after %d failed passes, missing = %v, want the bad fact held off", factFailLimit, missing)
+	if got := e.fails[facts[0].ID].n; got != factFailLimit {
+		t.Fatalf("bad fact failed %d passes, want %d", got, factFailLimit)
+	}
+	before := emb.embedded
+	runPass(e, vs) // held off: nothing to embed
+	if emb.embedded != before {
+		t.Errorf("a held-off fact was embedded again")
 	}
 	if got := len(vs.data["counting"]); got != 2 {
 		t.Errorf("store holds %d vectors, want the 2 good facts", got)
 	}
-	// Once the holdoff has passed, the fact is tried again.
-	e.mu.Lock()
-	f := e.fails[facts[0].ID]
-	f.last = time.Now().Add(-factFailHoldoff - time.Minute)
-	e.fails[facts[0].ID] = f
-	e.mu.Unlock()
-	if missing, _ := e.missingIDs(vs, 0); len(missing) != 1 {
-		t.Errorf("after the holdoff, missing = %v, want the fact tried again", missing)
+
+	emb.maxLen = 0 // the embedder can take it now
+	backdateFails(e)
+	runPass(e, vs)
+	if got := len(vs.data["counting"]); got != 3 {
+		t.Errorf("after the hold-off, store holds %d vectors, want 3", got)
+	}
+	if _, ok := e.fails[facts[0].ID]; ok {
+		t.Error("an embedded fact kept its failure count")
+	}
+}
+
+// downEmbedder answers the dimension probe and fails everything else
+// while down.
+type downEmbedder struct {
+	countingEmbedder
+	down bool
+}
+
+func (o *downEmbedder) Embed(texts []string) ([][]float32, error) {
+	if o.down && !(len(texts) == 1 && texts[0] == dimensionProbe) {
+		return nil, fmt.Errorf("429 too many requests")
+	}
+	return o.countingEmbedder.Embed(texts)
+}
+
+// An outage long enough to hold every fact off must not drop the backlog:
+// once the embedder recovers and the hold-off passes, every fact embeds.
+func TestEmbeddingIndex_OutageDoesNotDropBacklog(t *testing.T) {
+	vs := newFakeVectorStore(manyFacts(5)...)
+	emb := &downEmbedder{down: true}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(time.Second)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	for range factFailLimit + 1 {
+		runPass(e, vs)
+	}
+	emb.down = false
+	backdateFails(e)
+	for range 3 {
+		runPass(e, vs)
+	}
+	if got := len(vs.data["counting"]); got != 5 {
+		t.Errorf("after the outage, store holds %d of 5 vectors", got)
+	}
+}
+
+// Failures further apart than the hold-off don't add up.
+func TestEmbeddingIndex_OldFailuresReset(t *testing.T) {
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{}, newFakeVectorStore())
+	id := types.FactID("f")
+	now := time.Now()
+	for k := range factFailLimit {
+		e.noteResults(nil, []types.FactID{id}, now.Add(time.Duration(k)*2*factFailHoldoff))
+	}
+	if got := e.fails[id].n; got != 1 {
+		t.Errorf("failure count = %d after failures far apart, want 1", got)
 	}
 }
 
