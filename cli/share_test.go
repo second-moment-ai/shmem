@@ -427,3 +427,15 @@ func TestShareStatusReplayLineForAnOlderServer(t *testing.T) {
 		}
 	}
 }
+
+// --to default is refused before any server call: the default project
+// is the absence of a membership, so there is nothing to share into.
+func TestShareRefusesDefaultTarget(t *testing.T) {
+	for _, to := range []string{"default"} {
+		f := &shareFlags{to: []string{to}}
+		_, err := f.resolveTargets(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "no project to share them into") {
+			t.Errorf("--to %q: want the default-target refusal, got: %v", to, err)
+		}
+	}
+}

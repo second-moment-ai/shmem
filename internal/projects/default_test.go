@@ -42,3 +42,16 @@ func TestFoldCounts(t *testing.T) {
 		t.Errorf("FoldCounts(nil) = %v, want empty", got)
 	}
 }
+
+func TestShareTargetError(t *testing.T) {
+	for _, name := range []string{"", "default"} {
+		if err := ShareTargetError(name); err == nil {
+			t.Errorf("ShareTargetError(%q) = nil, want a refusal", name)
+		}
+	}
+	for _, name := range []string{"alpha", "dan/team", "defaults"} {
+		if err := ShareTargetError(name); err != nil {
+			t.Errorf("ShareTargetError(%q) = %v, want nil", name, err)
+		}
+	}
+}

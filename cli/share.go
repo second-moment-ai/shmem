@@ -116,6 +116,14 @@ func (f *shareFlags) resolveTargets(ctx context.Context) ([]string, error) {
 		return []string{""}, nil
 	}
 	for _, t := range f.to {
+		// An empty --to is the configured default target, which the
+		// server resolves; only a target naming the default project is
+		// refused here.
+		if t != "" {
+			if err := projects.ShareTargetError(t); err != nil {
+				return nil, err
+			}
+		}
 		if _, _, isForeign := permissions.ParseProjectRef(t); isForeign || f.create {
 			continue // foreign refs are checked by the server against your grant
 		}

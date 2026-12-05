@@ -74,6 +74,19 @@ func StorageTag(name string) string {
 	return name
 }
 
+// ShareTargetError refuses the default project as a share target, and
+// is nil for any other name. A share adds a membership, and the default
+// project is the absence of one, so there is nothing to share into.
+// What sharing facts in no project should mean is not decided yet;
+// until it is, the CLI and the share_facts tool both refuse here, before
+// any server call, rather than fail later at the membership write.
+func ShareTargetError(name string) error {
+	if !IsDefault(name) {
+		return nil
+	}
+	return fmt.Errorf("cannot share to %q: it holds the facts that are in no project, so there is no project to share them into; share to a named project instead (create one with: shmem admin project create NAME)", DefaultProject)
+}
+
 // FoldCounts turns a store's tag → fact-count map (as from
 // store.FactCountsByProject) into the counts every listing reports: the
 // "" key is merged into "default", and projects with no facts are
