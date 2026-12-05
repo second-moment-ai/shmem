@@ -42,7 +42,7 @@ func routeFixtureFacts() []types.Fact {
 const fixtureCorpusSize = 60
 
 func wantBudget(question string) int {
-	b := budgetForQuestionType(ClassifyQuestion(question))
+	b := sizeLimitFromEnv().scaleBudget(budgetForQuestionType(ClassifyQuestion(question)))
 	if b > fixtureCorpusSize {
 		return fixtureCorpusSize
 	}
@@ -63,7 +63,7 @@ func TestRouteMaxFacts_BudgetsByQuestionShape(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.question, func(t *testing.T) {
 			qt := ClassifyQuestion(c.question)
-			if got := p.routeMaxFacts(qt, 150, false); got != c.want {
+			if got := p.routeMaxFacts(qt, 150, false, nil); got != c.want {
 				t.Errorf("routeMaxFacts(%v) = %d, want %d", qt, got, c.want)
 			}
 		})
@@ -74,7 +74,7 @@ func TestRouteMaxFacts_BudgetsByQuestionShape(t *testing.T) {
 func TestRouteMaxFacts_OverrideWins(t *testing.T) {
 	t.Setenv(envMaxFactsOverride, "7")
 	p := &Pipeline{}
-	if got := p.routeMaxFacts(QuestionDefault, 150, false); got != 7 {
+	if got := p.routeMaxFacts(QuestionDefault, 150, false, nil); got != 7 {
 		t.Errorf("SHMEM_QA_MAX_FACTS should win, got %d", got)
 	}
 }
@@ -85,7 +85,7 @@ func TestRouteMaxFacts_InvalidOverrideIgnored(t *testing.T) {
 		t.Run(bad, func(t *testing.T) {
 			t.Setenv(envMaxFactsOverride, bad)
 			p := &Pipeline{}
-			if got := p.routeMaxFacts(QuestionDefault, 150, false); got != maxFactsSynthesis {
+			if got := p.routeMaxFacts(QuestionDefault, 150, false, nil); got != maxFactsSynthesis {
 				t.Errorf("invalid override %q should fall back to the shape budget, got %d", bad, got)
 			}
 		})
