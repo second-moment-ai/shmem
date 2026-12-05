@@ -1607,7 +1607,8 @@ func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 
 	// Index-only totals, then the share events among them (from their
 	// partial index) taken off. A project whose rows are all share events
-	// stays listed, with 0.
+	// comes back with 0; callers that list projects drop it
+	// (projects.FoldCounts).
 	out := make(map[string]int)
 	add := func(q string, sign int) error {
 		rows, err := s.db.Query(q)

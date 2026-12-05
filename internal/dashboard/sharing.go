@@ -679,9 +679,9 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"entries": entries})
 }
 
-// projectListLine is one project in list_projects' answer: "  <name>"
-// (a marked current one "  <name> *") from a multi-user server, or
-// "  <name> (<n> facts)…" from a single-user one.
+// projectListLine is one project in list_projects' answer:
+// "  <name> (<n> facts)…", optionally marked current with " *". Older
+// multi-user servers answer with the bare "  <name>" (or "  <name> *").
 var projectListLine = regexp.MustCompile(`^  (\S+)(?: \*| \(\d+ facts\).*)?$`)
 
 // parseProjectList reads the project names out of list_projects' answer.
