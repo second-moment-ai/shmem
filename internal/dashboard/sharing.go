@@ -63,6 +63,10 @@ func CloseSharing() { _ = shareSession.Close() }
 // shareCallBudget bounds one server call behind a sharing view.
 const shareCallBudget = 15 * time.Second
 
+// projectInfoFanout caps the project_info calls the share-target picker
+// has in flight at once.
+const projectInfoFanout = 8
+
 // gatedShare refuses a sharing route with no server to share through.
 func (s *Server) gatedShare(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -485,13 +489,23 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	if text, err := callShareTool(ctx, "list_projects", nil, nil); err != nil {
 		ownErr = err.Error()
 	} else {
+		// list_projects names every project in the store, so an account
+		// with many tags would otherwise send that many project_info
+		// calls at once, all inside one budget.
 		names := parseProjectList(text)
 		shared := make([]bool, len(names))
+		sem := make(chan struct{}, projectInfoFanout)
 		var wg sync.WaitGroup
 		for i, name := range names {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				defer func() { <-sem }()
 				shared[i], _ = ownProjectShared(ctx, name)
 			}()
 		}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -415,5 +416,62 @@ func TestStagingRetarget(t *testing.T) {
 	}
 	if code, _ := post(`{"id":"f1","to":"shmem"}`); code != http.StatusBadRequest {
 		t.Errorf("retarget of a fact id = %d; want refused", code)
+	}
+}
+
+// list_projects names every project in the store, so the target picker
+// caps how many project_info calls it has in flight, and still finds
+// the shared ones among many.
+func TestStagingTargetsBoundsProjectInfoFanout(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const n = 5 * projectInfoFanout
+	var list strings.Builder
+	list.WriteString("Available projects:\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&list, "  p%02d (1 facts)\n", i)
+	}
+	var mu sync.Mutex
+	inFlight, peak := 0, 0
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "list_projects":
+			return list.String(), nil
+		case "list_shared_projects":
+			return "No shared projects.", nil
+		case "project_info":
+			mu.Lock()
+			inFlight++
+			peak = max(peak, inFlight)
+			mu.Unlock()
+			time.Sleep(5 * time.Millisecond)
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			if args["name"] == "p07" {
+				return "Project: p07\n  shared: group=team perms=rw\n", nil
+			}
+			return "Project: x\n", nil
+		}
+		return "", nil
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"own":["p07"]`) {
+		t.Fatalf("targets: %d %s", rec.Code, rec.Body.String())
+	}
+	if peak > projectInfoFanout {
+		t.Errorf("%d project_info calls in flight, want at most %d", peak, projectInfoFanout)
 	}
 }
