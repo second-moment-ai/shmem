@@ -215,6 +215,7 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			return Completion{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)
 		}
 
+		RecordUsage(model, msg.Usage.InputTokens, msg.Usage.OutputTokens)
 		return Completion{
 			Text: strings.TrimSpace(FirstTextBlock(msg.Content)),
 			// model_context_window_exceeded: input plus output reached
