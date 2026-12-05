@@ -154,15 +154,24 @@ func TestDeleteMemory_CrossUserRetractsOnlyFromGrantedProject(t *testing.T) {
 
 // A cross-user delete naming a fact outside the grant fails before any
 // retraction is published.
-func TestDeleteMemory_CrossUserRefusalPublishesNothing(t *testing.T) {
+// A grantee's delete reaches only the granted project: an id outside it
+// is left alone, as an id that doesn't exist is, and the rest proceeds.
+func TestDeleteMemory_CrossUserOutsideIDsAreNoOps(t *testing.T) {
 	w := newRetractWorld(t, "team")
 	outside := addTestFact(t, w.owner, "dan's private note", "dan")
 	grantee := RequestScope{Root: w.owner.Root, User: "taylor", Owner: "dan", CrossUser: true, Project: "team"}
 
-	if _, err := DeleteMemory(newTestLLM(), grantee, []string{string(w.fact), string(outside)}); err == nil {
-		t.Fatal("deleting a fact outside the grant should be refused")
+	if _, err := DeleteMemory(newTestLLM(), grantee, []string{string(w.fact), string(outside)}); err != nil {
+		t.Fatalf("delete within the grant: %v", err)
 	}
-	w.assertRetracted(t, "team", false)
+	w.assertRetracted(t, "team", true)
+	if got, err := GetFactsSrv(newTestLLM(), w.owner, []string{string(outside)}); err != nil || len(got.Facts) != 1 {
+		t.Fatalf("the fact outside the grant was touched: %+v, %v", got, err)
+	}
+	// A retry of the same delete succeeds.
+	if _, err := DeleteMemory(newTestLLM(), grantee, []string{string(w.fact)}); err != nil {
+		t.Fatalf("retried delete: %v", err)
+	}
 }
 
 func TestDeleteProject_RetractsFromOtherSharedProjects(t *testing.T) {

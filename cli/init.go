@@ -145,14 +145,38 @@ func hasExistingShmemConfig() bool {
 // writeShmemProjectFile writes cwd/.shmem/project containing the project name.
 // This lets shmem CLI calls from anywhere inside the repo resolve to the right
 // project without setting SHMEM_PROJECT in the environment.
+//
+// The repo may be someone else's, so neither path is trusted: a .shmem
+// that is a symlink is refused (the write would land wherever it
+// points), and the file is replaced by rename, which swaps out a
+// symlinked .shmem/project rather than writing through it.
 func writeShmemProjectFile(cwd, projectName string) error {
 	dir := filepath.Join(cwd, ".shmem")
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; not writing the project marker through it", dir)
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
 	path := filepath.Join(dir, "project")
-	if err := os.WriteFile(path, []byte(projectName+"\n"), 0644); err != nil {
+	tmp, err := os.CreateTemp(dir, ".project-*")
+	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
+	}
+	_, werr := tmp.WriteString(projectName + "\n")
+	cerr := tmp.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), 0644) // committed to the repo, like any file
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), path)
+	}
+	if werr != nil {
+		os.Remove(tmp.Name())
+		return fmt.Errorf("write %s: %w", path, werr)
 	}
 	fmt.Printf("  wrote .shmem/project (project=%s)\n", projectName)
 	return nil

@@ -106,10 +106,14 @@ func TestRead_RemoteRefusesToken_Warns(t *testing.T) {
 		t.Errorf("query should still answer from local data:\n%s", stdout)
 	}
 	url := defaultRemoteURL()
-	if want := remotes.SignedOutLine(url, true); !strings.Contains(stderr, want) {
+	want := remotes.SignedOutLine(url, true)
+	if !strings.Contains(stderr, want) {
 		t.Errorf("query should say this machine is signed out (%q):\n%s", want, stderr)
 	}
-	if strings.Contains(stderr, "401") || strings.Contains(stderr, "sync pull failed") {
+	// The signed-out line names the test server, whose port can itself
+	// hold "401" (127.0.0.1:40145): look for the status outside it.
+	rest := strings.ReplaceAll(stderr, want, "")
+	if strings.Contains(rest, "401") || strings.Contains(stderr, "sync pull failed") {
 		t.Errorf("query should not print the raw refusal:\n%s", stderr)
 	}
 }

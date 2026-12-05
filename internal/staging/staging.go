@@ -1,11 +1,13 @@
 // Package staging is the staging area for sharing: a scan proposes
 // NOMINATIONS — share-worthy moments surfaced by the user's
 // natural-language rules — which are
-// STAGED here until they are shared or discarded. A nomination is either
+// STAGED here until they are shared, discarded or forgotten. A nomination is either
 // a SPAN of existing facts (shared as-is) or points at a DISTILLED fact
 // the scan minted (a new fact with distilled_from provenance). Rules
 // nominate; only rules the user explicitly set to share mode publish —
-// loudly. Discards are recorded and the same span never re-nominates.
+// loudly. Discards are recorded and the same span never re-nominates;
+// a forgotten nomination leaves no row, so a later scan may propose its
+// facts again.
 package staging
 
 import (
@@ -21,7 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // Item statuses.
@@ -102,17 +104,26 @@ type Sibling struct {
 // or an older nomination's one distilled fact.
 func (it Item) Narrated() bool { return it.DistilledID != "" || it.Form == FormNarrate }
 
+// Redacted reports whether the item ships its span redacted: minted
+// stand-ins among its facts, and not a narration.
+func (it Item) Redacted() bool { return !it.Narrated() && len(it.ShipIDs) > 0 }
+
 // Kind says what the item ships, worded as every list of nominations
 // words it (see KindOf).
 func (it Item) Kind() string {
-	narrated := it.Narrated()
-	return KindOf(len(it.SourceIDs), narrated, !narrated && len(it.ShipIDs) > 0, len(it.Shipping()))
+	return KindOf(len(it.SourceIDs), it.Narrated(), it.Redacted(), len(it.Shipping()))
 }
 
 // KindOf words what a nomination of sources facts ships: the span as
-// is, redacted, or narrated (as ships facts, when known and more than
-// one). Status, scan output, share show, and the agents' update notices
-// all use it, so a nomination reads the same everywhere.
+// is, redacted, or narrated. ships is how many facts sharing it places,
+// 0 when that isn't known; it is said when it differs from sources (a
+// narration: when more than one), so a count in a header matches the
+// facts listed under it: a redaction can ship a fact as several
+// narrated lines, which the header says so that a reader expecting the
+// span's own words knows some are rewritten, and a drop rule can hold
+// some back. Status, scan
+// output, share show, and the agents' update notices all use it, so a
+// nomination reads the same everywhere.
 func KindOf(sources int, narrated, redacted bool, ships int) string {
 	switch {
 	case narrated:
@@ -122,9 +133,27 @@ func KindOf(sources int, narrated, redacted bool, ships int) string {
 		}
 		return k
 	case redacted:
-		return fmt.Sprintf("redacted span of %d fact(s)", sources)
+		return fmt.Sprintf("redacted span of %d fact(s)", sources) + RedactedShips(sources, ships)
 	}
-	return fmt.Sprintf("span of %d fact(s)", sources)
+	k := fmt.Sprintf("span of %d fact(s)", sources)
+	if ships > 0 && ships != sources {
+		k += fmt.Sprintf(", %d ship", ships)
+	}
+	return k
+}
+
+// RedactedShips is what a redacted span's wording adds when the facts
+// it ships aren't as many as the span holds: more, when some of it
+// ships as narrated lines, several to a fact; fewer, when a drop rule
+// holds some back. Empty when the counts match or ships isn't known.
+func RedactedShips(sources, ships int) string {
+	switch {
+	case ships > sources:
+		return fmt.Sprintf(", ships as %d (narrated in part)", ships)
+	case ships > 0 && ships < sources:
+		return fmt.Sprintf(", %d ship", ships)
+	}
+	return ""
 }
 
 // shipForm is how the item ships: FormNarrate for a narration (an older
@@ -208,6 +237,9 @@ func Open(root string) (*DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("read staging schema version: %w", err)
 	}
+	// The first query opened the database in WAL mode, creating its
+	// files under the umask; it holds memory content, so keep it private.
+	sqlitedrv.RestrictFileModes(Path(root))
 	if onDisk > CurrentSchemaVersion {
 		d.Close()
 		return nil, fmt.Errorf(
@@ -526,6 +558,28 @@ func (d *DB) shareSpan(sourceIDs []string, target, defaultTarget, distilledID, p
 	return n > 0, nil
 }
 
+// Remove deletes the items with these ids, all or none. Nothing of them
+// stays for a later scan to dedup against (see Forget). Only an item
+// awaiting review or discarded goes: one shared since the caller looked
+// fails the call, so a shared nomination's row is never lost.
+func (d *DB) Remove(ids []string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		res, err := tx.Exec(`DELETE FROM items WHERE id = ? AND status IN (?, ?)`, id, StatusStaged, StatusDiscarded)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("nomination %s was shared or removed meanwhile; nothing was forgotten, so try again", id)
+		}
+	}
+	return tx.Commit()
+}
+
 // StagedCount is a cheap badge count for surfaces (dashboard, nudges).
 func (d *DB) StagedCount() (int, error) {
 	var n int
@@ -551,6 +605,11 @@ type refreshState struct {
 	// ReReadAfter resumes rows read for their receipt time past this
 	// rowid, when the last window was cut among them.
 	ReReadAfter int64 `json:"reread_after,omitempty"`
+	// Floor is the earliest fact time the backlog's windows read, held
+	// from the window that started it until it clears: each window
+	// records LastEval as now, and a floor recomputed from that would
+	// step past facts of a backlog older than lateGrace.
+	Floor time.Time `json:"floor,omitzero"`
 	// Unreadable counts facts a scan skipped because the model's answer
 	// for their window could not be read; UnreadableAt is the latest.
 	// Every save keeps them (see saveScanState).

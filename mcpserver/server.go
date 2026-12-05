@@ -149,6 +149,20 @@ type RequestScope struct {
 	// Meta is the per-request metadata filter (from the tool's metadata
 	// param): reads see only facts whose metadata matches it.
 	Meta types.MetaFilter
+	// Reader is who made the request (callerFromRequest), recorded in
+	// the read logs. It is distinct from the caller_user / caller_agent
+	// tool arguments, which only filter which facts a read sees.
+	Reader types.CallerIdentity
+}
+
+// readerIdentity is the identity a read is logged under: the request's
+// Reader when the tool handler set one, else this process's identity
+// (env vars), for direct callers that build a RequestScope themselves.
+func readerIdentity(scope RequestScope) types.CallerIdentity {
+	if scope.Reader != (types.CallerIdentity{}) {
+		return scope.Reader
+	}
+	return GetCallerIdentity()
 }
 
 // scopeFromRequest builds a RequestScope from an MCP request's auth token.
@@ -261,6 +275,26 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 	if !isCrossUser {
 		return permissions.PermRW, nil // own project
 	}
+	// The project half becomes a path under the owner's root and the
+	// filter on every read, so it must be one project's tag: an empty
+	// one would mean "no filter", and a path could leave the owner's
+	// projects dir.
+	if !isProjectTag(projectName) {
+		return "", fmt.Errorf("%w: %q is not an owner/project reference", permissions.ErrPermissionDenied, project)
+	}
+
+	// Another account's reference gets one answer for every refusal:
+	// telling "no such account" from "no such project" from "not shared
+	// with you" would let any account list who and what exists.
+	foreign := owner != scope.User
+	noAccess := fmt.Errorf("%w: no access to %q (it doesn't exist, or isn't shared with you)", permissions.ErrPermissionDenied, project)
+
+	// The default project holds everything captured outside a project,
+	// so it is never shared (share_project refuses it); a grant left on
+	// it from before is not honored.
+	if foreign && projectName == projects.DefaultProject {
+		return "", noAccess
+	}
 
 	// Resolve cross-user project path. Snapshot once; a reload mid-call
 	// shouldn't tear the read.
@@ -270,11 +304,17 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 	}
 	ownerRoot := reg.LookupRoot(owner)
 	if ownerRoot == "" {
+		if foreign {
+			return "", noAccess
+		}
 		return "", fmt.Errorf("%w: unknown user %q", permissions.ErrPermissionDenied, owner)
 	}
 
 	projectPath := filepath.Join(ownerRoot, "projects", projectName)
 	if _, err := os.Stat(projectPath); os.IsNotExist(err) {
+		if foreign {
+			return "", noAccess
+		}
 		return "", fmt.Errorf("%w: project %q not found", permissions.ErrPermissionDenied, project)
 	}
 
@@ -286,7 +326,7 @@ func callerPermsOn(scope *RequestScope) (string, error) {
 			return "", err
 		}
 		if granted == "" {
-			return "", fmt.Errorf("%w: not a member of any group with access to %q", permissions.ErrPermissionDenied, project)
+			return "", noAccess
 		}
 	}
 
@@ -494,9 +534,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	// logged, regardless of outcome. Mirrors the CLI fix —
 	// pre-instrumentation, ~73% of real reaches went unrecorded
 	// because LogActivity sat after the success-only return.
+	// Logged under the reader, not the caller filter arguments.
+	reader := readerIdentity(scope)
 	status := "attempted"
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("recall", status, callerUser, callerAgent)
+		_ = memDB.Store.LogActivityWithStatus("recall", status, reader.User, reader.Agent)
 		if status == "succeeded" {
 			telemetry.Activation(telemetry.MilestoneFirstRead)
 		}
@@ -586,7 +628,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		for _, f := range result.Facts {
 			ids = append(ids, string(f.ID))
 		}
-		_ = memDB.Store.LogRetrievals("recall", ids, query, callerUser, callerAgent)
+		_ = memDB.Store.LogRetrievals("recall", ids, query, reader.User, reader.Agent)
 	}
 
 	// Build header
@@ -675,6 +717,20 @@ func AddMemory(l llm.LLM, scope RequestScope, content string, source string, ide
 // no idempotency check.
 //
 // When dedupKey is non-empty AND a fact with that key already exists,
+// writerDedupKey is the dedup key a write is stored and matched under.
+// Dedup keys are unique across the store, and gateway keys hash the
+// speaker and text, so another account writing into a shared project
+// could otherwise test whether the owner holds a given fact anywhere:
+// a hit answers "already stored", a collision fails. Namespacing a
+// cross-user writer's key by their account keeps their retries
+// idempotent while the owner's keys stay out of reach.
+func writerDedupKey(scope RequestScope, key string) string {
+	if key == "" || !scope.CrossUser {
+		return key
+	}
+	return "xu:" + scope.User + ":" + key
+}
+
 // AddMemoryFull is a no-op write: it returns a "Memory already stored"
 // message containing the existing fact's ID. Callers retrying queued
 // writes get a stable success either way.
@@ -724,6 +780,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 	}
 
 	projectTag := ResolveProjectTagScoped(scope)
+	dedupKey = writerDedupKey(scope, dedupKey)
 
 	// Apply the writing account's .shmemignore rules plus the built-in
 	// credential rules.
@@ -765,6 +822,11 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		id := types.FactID(factID)
 		if id != "" {
 			if existing, qErr := memDB.Store.Get(id); qErr == nil && existing != nil {
+				// Another account's write is a replay only of its own
+				// fact; the owner's facts aren't its to confirm.
+				if scope.CrossUser && existing.OwnerUser != scope.User {
+					return fmt.Errorf("%w: fact id %s can't be written here", permissions.ErrPermissionDenied, id)
+				}
 				result = fmt.Sprintf("Memory already stored (id=%s).", existing.ID)
 				return nil
 			}
@@ -906,6 +968,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 
 			// Idempotency: existing dedup_key wins. The whole point
 			// of the migration retry story rides on this branch.
+			in.DedupKey = writerDedupKey(scope, in.DedupKey)
 			if in.DedupKey != "" {
 				if existing, qErr := memDB.Store.FindByDedupKey(in.DedupKey); qErr == nil && existing != nil {
 					out.Deduped++
@@ -1126,21 +1189,22 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		}
 		allow := func(string) bool { return true } // the owner writes every own project
 		if scope.CrossUser {
-			// Refuse the whole request up front when any id is outside
-			// the granted project, so no retraction is published for a
-			// delete that then fails.
+			// A grant reaches one project. An id outside it is a no-op,
+			// whether the fact exists elsewhere or nowhere: the answer
+			// can't tell a caller which of the owner's facts exist, a
+			// retried delete of a fact already gone still succeeds, and
+			// nothing is left to fail after a retraction goes out.
 			inProject, err := memDB.Store.FactIDsInProjects([]string{scope.Project})
 			if err != nil {
 				return err
 			}
+			kept := ids[:0]
 			for _, id := range ids {
 				if inProject[id] {
-					continue
-				}
-				if existing, gerr := memDB.Store.Get(id); gerr == nil && existing != nil {
-					return fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, id, scope.Project)
+					kept = append(kept, id)
 				}
 			}
+			ids = kept
 			allow = func(p string) bool { return p == scope.Project }
 		}
 		plan, err := planRetractions(memDB, scope, ids, allow)
@@ -1346,9 +1410,11 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 
 	// Activity logging via defer: every ask_memory call gets recorded,
 	// regardless of outcome. Mirrors the CLI fix.
+	// Logged under the reader, not the caller filter arguments.
+	reader := readerIdentity(scope)
 	status := "attempted"
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("ask", status, callerUser, callerAgent)
+		_ = memDB.Store.LogActivityWithStatus("ask", status, reader.User, reader.Agent)
 		if status == "succeeded" {
 			telemetry.Activation(telemetry.MilestoneFirstRead)
 		}
@@ -1468,7 +1534,7 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// Per-fact retrieval telemetry. One row per fact the pipeline
 	// actually fed to the LLM. Best-effort — telemetry failure must
 	// not break the user's read.
-	_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
+	_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, reader.User, reader.Agent)
 
 	// Format response. Use the raw LLM response, not result.Answer —
 	// Answer goes through ExtractAnswer which is tuned for the
@@ -1668,8 +1734,16 @@ func legacyMigrationNotice(factCount int) string {
 		"cannot read that layout. Start fresh, or open an issue to recover them."
 }
 
+// errWholeStoreStats is why get_stats and list_sources refuse a
+// project shared from another account: they count the owner's whole
+// store, not the project the caller was granted.
+var errWholeStoreStats = fmt.Errorf("%w: statistics cover the owner's whole store, so they aren't available for a project shared with you", permissions.ErrPermissionDenied)
+
 // GetStats returns memory statistics.
 func GetStats(l llm.LLM, scope RequestScope) (string, error) {
+	if scope.CrossUser {
+		return "", errWholeStoreStats
+	}
 	memDB, path, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
@@ -1691,8 +1765,13 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 		thisWeekAsks = latest.AskMemory
 	}
 
-	lines := []string{
-		fmt.Sprintf("Path: %s", path),
+	var lines []string
+	// Where the store lives on disk is this machine's business: a
+	// signed-in (remote) caller doesn't need the server's paths.
+	if scope.User == "" {
+		lines = append(lines, fmt.Sprintf("Path: %s", path))
+	}
+	lines = append(lines,
 		fmt.Sprintf("Facts: %d", stats.FactCount),
 		fmt.Sprintf("Indexes: keyword=%d, temporal=%s, embedding=%s",
 			stats.KeywordIndexSize,
@@ -1703,7 +1782,7 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 		fmt.Sprintf("Recalls: %d", stats.Recalls),
 		fmt.Sprintf("Active weeks (last 4): %d/4", activeWeeks),
 		fmt.Sprintf("This week: %d recalls, %d asks", thisWeekRecalls, thisWeekAsks),
-	}
+	)
 	if hint := legacyMigrationNotice(stats.FactCount); hint != "" {
 		lines = append(lines, "", hint)
 	}
@@ -1737,6 +1816,9 @@ func updateNotice(version string) string {
 
 // ListSources counts memories by source type.
 func ListSources(l llm.LLM, scope RequestScope) (string, error) {
+	if scope.CrossUser {
+		return "", errWholeStoreStats
+	}
 	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", err
@@ -2068,7 +2150,8 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 	addMembershipTools(server, l)
 
 	// Agent sharing tools (scan_shares, distill_facts, share_facts,
-	// share_status, discard_nomination, unshare_facts, set_sharing), on
+	// share_status, discard_nomination, forget_nomination, unshare_facts,
+	// set_sharing), on
 	// the caller's sharing workspace: the local root, or the account's
 	// root for an authenticated caller.
 	registerSharingTools(server, l)
@@ -2144,6 +2227,18 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 			DisableLocalhostProtection: authed,
 		}))
 	case "sse":
+		if AccountAuth(keysFile) {
+			// The SSE transport does not hand the verified token to the
+			// tools, so every account would run unscoped against the
+			// server's own store, with no permission checks. Accounts
+			// need streamable-http. (A shared SHMEM_API_KEY has no
+			// accounts to keep apart, so sse stays available to it.)
+			log.Printf("ERROR: %s", ErrSSEWithAuth)
+			handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, ErrSSEWithAuth.Error(), http.StatusNotImplemented)
+			})
+			break
+		}
 		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: authed})
 	default:
 		// Should not happen — caller validates.
@@ -2163,6 +2258,19 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 	}
 
 	return withAuthRoutes(handler, version, routes)
+}
+
+// ErrSSEWithAuth is why a server with accounts refuses the sse
+// transport.
+var ErrSSEWithAuth = errors.New("the sse transport cannot carry account identity; a server with accounts (keys.json or an identity provider) must use --transport streamable-http")
+
+// AccountAuth reports whether the server's auth maps callers to
+// accounts (keys.json, an identity provider, or a wrapper's bearer
+// provider), as opposed to none or the single shared SHMEM_API_KEY,
+// where every caller is the same identity.
+func AccountAuth(keysFile string) bool {
+	_, oidcOn := oidcauth.ConfigFromEnv()
+	return keysFile != "" || oidcOn || bearerProvider != nil
 }
 
 // rejectAll is the verifier of a server whose configured auth failed

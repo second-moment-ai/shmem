@@ -70,7 +70,10 @@ that works:
    its speaker, at that step's time, in its session. Every line is
    marked `narrated`, so readers know it paraphrases rather than quotes,
    and `ask` shows it as such (`Dan [narrated]: User asked…`). The first
-   line carries the record's title as `narration_title`.
+   line leads with the record's headline (`# Importer rows`), so
+   everyone who reads the space sees the moment by that title. The
+   headline is part of the shipped text: the share filters and the
+   share check read it like any other line.
 
 A moment that matches rules aimed at different targets is nominated
 once per target, and each target gets the parts its rule covers. One
@@ -91,12 +94,38 @@ is labeled again and the target still gets only its own parts.
 
 In every form, paths leave your machine's details behind: a home
 directory ships as `~`, and an agent's scratch or temp directory as
-`<tmp>`. A fact you share by id ships as written.
+`<tmp>`. So do links to your own agent sessions, routines and
+artifacts (`claude.ai/code/session_…`, `claude.ai/code/routines/…`,
+`claude.ai/artifact/…`): a `Claude-Session:` trailer on a commit
+message, or a line that is only such a link, is left out, and a link
+inside a sentence ships as `[url]`.
+Your own copy of the fact keeps them. A subagent's hand-back ships as
+its label and the report it carried, without the wrapping an agent
+harness puts around it. A fact you share by id ships as written.
+
+A nomination is titled for what ships. The scan writes a headline from
+the span as it read it; when the shipped text says less (a redaction cut
+parts, or a raw span's tool output is left out), the headline is written
+again from the shipped text, so it never states a finding the note
+doesn't hold. A span that ships as the scan read it keeps the scan's
+headline, at no extra model call.
+
+A nomination whose rule name is not one of your rules (a model
+sometimes answers with something else, such as another nomination's
+headline, or with nothing) is staged under no rule and with no target,
+never shared without review, whatever a project's `mode` says. Its note
+and a scan warning give the name the model answered; pick a target when
+you approve it. It is kept apart from nominations your rules aim: it
+never merges with one, and it is the first to go when an answer names
+more moments than the scan takes.
 
 Nominations share nothing — they wait
 in `shmem share` for a decision. Only rules you explicitly set to
 `mode: share` share without review, and those are loud: a receipt in the
-scan output, a line in status, an entry in the log.
+scan output, a line in status, an entry in the log. A history replay
+(`shmem share scan --since …`) is the exception: it only nominates, so
+what a `mode: share` rule matches in older memory is staged for your
+review unless you start the replay with `--auto-share`.
 
 Before a `mode: share` rule ships anything, a second model call checks
 what would ship against the target's `never` rules. If it finds a
@@ -133,7 +162,8 @@ tool call's line it had dropped (a call line is kept so a reader can
 follow what was done). If the check flags it, the draft gets one
 redraft, and if that is flagged too it is held with a note saying why.
 
-Deduplication is built in: a span you discarded never re-nominates;
+Deduplication is built in: a span you discarded never re-nominates
+(unless you [forget](/docs/sharing#clearing-nominations) the discard);
 overlapping nominations for the same target merge, and a merged
 nomination ships in the stricter of the two forms (raw, then redacted,
 then narrated), leaving out what either had to; already-shared content
@@ -201,7 +231,7 @@ projects:                        # per-project configuration
 |---|---|
 | `title` | Unique name. Nominations and log entries cite it. |
 | `criteria` | Natural language: what the rule matches. The evaluator reads this verbatim. |
-| `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
+| `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably (a history replay stages its matches for review instead, unless started with `--auto-share`). A project's rules route only that project's facts: a moment of facts in no project is routed by global rules alone, and a moment whose facts come from more than one project (counting facts in no project) is always staged as a draft for you to aim. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
 | `target` | Where the rule's matches go. On a `share` rule: where it shares. On a `draft` rule: pre-aims the nomination — approving it shares there without `--to`. |
 | `tool-output` | What a nomination keeps of each tool call. `collapse` (default): the call line alone (`[Bash] go test ./...`), with `[output omitted]` where its output was. `keep`: the output too, for a rule whose shares are about what a tool printed, such as bug reports quoting a command's exact output. Facts you share by id always ship as written. |
 
@@ -267,10 +297,16 @@ warns after an `--edit` (and after a plain show), and `shmem share`
 marks a pending nomination whose aim no longer resolves. Wherever the
 listing offers an unambiguous near-match — the common case being a bare
 username where the server knows the full account identity — the message
-suggests it: `did you mean "dan@secondmoment.ai/shmem-team"?`. The
+suggests it: `did you mean "dan@example.com/shmem-team"?`. The
 client never rewrites a target on its own; the server stays the
 authority, so when no remote is reachable the target is treated as
 unverifiable, not invalid.
+
+A target whose owner is your own account is not foreign: `you@example.com/team-memories`,
+or `you/team-memories` by the part before the `@`, is the same target as
+the bare `team-memories`, in rules, in `--to`, and when unsharing. It is
+read as the bare name everywhere, so one moment is never nominated or
+shared twice under two spellings.
 
 Note that a nomination keeps the target aimed at scan time: fixing a
 rule does **not** re-aim already-staged nominations — share those with
@@ -298,7 +334,9 @@ missing a nomination.
 ```console
 $ shmem share rules          # print the active file (--edit to open it)
 $ shmem share scan            # run the pipeline over what arrived since the last scan
-$ shmem share scan --since all  # replay older memory under the current rules
+$ shmem share scan --since all  # replay older memory under the current rules: nominates only
+$ shmem share scan --since all --auto-share   # ...and let mode: share rules share what it finds
+$ shmem share forget --all    # after changing rules: clear what awaits review, then replay
 $ shmem share                # nominations waiting; footer shows
                              # "Rules: N draft · N share · N never."
 ```

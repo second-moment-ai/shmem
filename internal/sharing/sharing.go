@@ -46,6 +46,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,9 +88,16 @@ type Publisher struct {
 	// doesn't keep tool output; a fact shared by id ships as written.
 	CollapseTools bool
 	// ScrubPaths ships home directories as ~ and agent scratch and temp
-	// directories as <tmp> (see ScrubPaths), through the same stand-in.
-	// Set for every nominated span; a fact shared by id ships as written.
+	// directories as <tmp> (see ScrubPaths), and leaves out links to
+	// the author's agent sessions and artifacts (see ScrubLinks),
+	// through the same stand-in. Set for every nominated span, whatever
+	// its form; a fact shared by id ships as written.
 	ScrubPaths bool
+	// TidyHandbacks ships a subagent's hand-back as its label and the
+	// report, without the harness's wrapping (see TidyHandback). It is
+	// implied by CollapseTools and ScrubPaths, so every nominated span
+	// has it; set it for a span read with neither.
+	TidyHandbacks bool
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has
@@ -165,6 +174,10 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 	if len(factIDs) == 0 {
 		return Result{}, fmt.Errorf("nothing to share: no fact ids given")
 	}
+	// The caller's own account as owner is their own project (see
+	// OwnTarget): placed, checked for conflicts and recorded under the
+	// bare name, like any share to it.
+	target = p.OwnTarget(target)
 	_, projectName, isForeign := permissions.ParseProjectRef(target)
 
 	srcFacts, err := p.getFacts(factIDs)
@@ -204,7 +217,7 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 	for i, f := range outgoing {
 		ids[i] = string(f.ID)
 	}
-	snippet := factSnippet(outgoing[0])
+	snippet := ShareTitle(outgoing)
 	eventFact := p.buildEventFact("share", ids)
 
 	grantWarning := ""
@@ -287,6 +300,7 @@ func (p Publisher) Unshare(factIDs []string, target string) (Result, error) {
 	if len(factIDs) == 0 {
 		return Result{}, fmt.Errorf("nothing to unshare: no fact ids given")
 	}
+	target = p.OwnTarget(target)
 	_, projectName, isForeign := permissions.ParseProjectRef(target)
 
 	// Snippets for the private ledger, captured before any deletion.
@@ -445,6 +459,7 @@ func (p Publisher) foreignPlacements(factIDs []string, out map[string][]store.Me
 // space: a foreign ref (owner/name), or an own project with at least
 // one group grant.
 func (p Publisher) isSharedSpace(name string) bool {
+	name = p.OwnTarget(name)
 	if _, _, isForeign := permissions.ParseProjectRef(name); isForeign {
 		return true
 	}
@@ -849,6 +864,7 @@ func (p Publisher) unshareRemote(target string, ids []string, eventFact types.Fa
 // first drop), it collects every drop so the reviewer sees the full
 // picture.
 func (p Publisher) PreviewShip(facts []types.Fact, target string) (shipped []types.Fact, dropped []string, err error) {
+	target = p.OwnTarget(target)
 	_, projectName, _ := permissions.ParseProjectRef(target)
 	filters := p.shareFilterSet(projectName)
 	for _, f := range facts {
@@ -1002,9 +1018,11 @@ const shareRedaction = "share-redaction"
 
 // MintStandIn writes a stand-in for src holding content (see standIn),
 // with src as its provenance (distilled_from), in src's project. A
-// redacted nomination ships these in place of the facts it changed.
+// redacted nomination ships these in place of the facts it changed. A
+// line the redaction left holding only a link's placeholder is dropped
+// (see DropLonePlaceholders).
 func (p Publisher) MintStandIn(src types.Fact, content string) (types.FactID, error) {
-	s := p.standIn(src, content, shareRedaction)
+	s := p.standIn(src, DropLonePlaceholders(content, src.Content), shareRedaction)
 	s.Metadata["distilled_from"] = string(src.ID)
 	s.OwnerUser = p.Account
 	s.Project = src.Project
@@ -1074,7 +1092,9 @@ func (p Publisher) checkRedactedConflict(srcFacts []types.Fact, target string) e
 		return err
 	}
 	for _, e := range active {
-		if e.Unit != shares.UnitFact || e.Target != target {
+		// An entry from before own-qualified targets were read as bare
+		// names may carry the owner; it is the same project.
+		if e.Unit != shares.UnitFact || p.OwnTarget(e.Target) != target {
 			continue
 		}
 		if src := e.Refs["redacted_source"]; src != "" && sources[src] {
@@ -1204,12 +1224,62 @@ func (p Publisher) LoadFacts(ids []string) ([]types.Fact, error) {
 // display surfaces.
 func Snippet(f types.Fact) string { return factSnippet(f) }
 
+// PlacedIn reports whether fact is a member of the own project target,
+// whether or not the project is shared with anyone. SharesOf counts only
+// grant-bearing projects; undoing a share needs the membership itself,
+// since a share to a project nobody can read still files the fact there.
+func (p Publisher) PlacedIn(factID, target string) (bool, error) {
+	target = p.OwnTarget(target)
+	var in bool
+	var oerr error
+	p.withLocalDB(func(memDB *db.MemoryDB) {
+		ms, err := memDB.Store.MembershipsOf(types.FactID(factID))
+		if err != nil {
+			oerr = err
+			return
+		}
+		for _, m := range ms {
+			in = in || m.Project == target
+		}
+	})
+	return in, oerr
+}
+
+// PlacedSpan is SpanOf by membership rather than by shared space: the
+// facts the share of factID into target placed together, those still in
+// target. A share is refused into a project a fact is already in, so
+// these are exactly what that share added.
+func (p Publisher) PlacedSpan(factID, target string) []string {
+	target = p.OwnTarget(target)
+	ids := []string{factID}
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return ids
+	}
+	entries, err := ledger.List(shares.Filter{Unit: shares.UnitFact, Selector: factID, Target: target, Action: shares.ActionPublish, Limit: 1})
+	ledger.Close()
+	if err != nil || len(entries) == 0 || len(entries[0].SourceIDs) <= 1 {
+		return ids
+	}
+	ids = nil
+	for _, id := range entries[0].SourceIDs {
+		if in, err := p.PlacedIn(id, target); err == nil && in {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return []string{factID}
+	}
+	return ids
+}
+
 // SpanOf resolves the full span a fact was shared with into a target:
 // the ledger's publish entry records its SourceIDs. Only span members
 // still in the target are returned (some may already be individually
 // unshared). Falls back to just the fact itself — half a story is
 // worse than none, so retraction surfaces default to the whole span.
 func (p Publisher) SpanOf(factID, target string) []string {
+	target = p.OwnTarget(target)
 	ledger, err := shares.Open(p.Root)
 	if err != nil {
 		return []string{factID}
@@ -1370,6 +1440,86 @@ func (p Publisher) grantWarningFor(projectName string) string {
 // FactSnippet is factSnippet, for a view built outside a Publisher.
 func FactSnippet(f types.Fact) string { return factSnippet(f) }
 
+// NarrationHeadline splits a narration's first line into the headline
+// it leads with ("# <title>") and the line itself. Only a fact marked
+// narrated is split: elsewhere a leading "# " is the speaker's own text.
+// ok is false when f carries no headline; then body is its content.
+func NarrationHeadline(f types.Fact) (title, body string, ok bool) {
+	if !types.IsNarrated(f) {
+		return "", f.Content, false
+	}
+	rest, found := strings.CutPrefix(f.Content, "# ")
+	if !found {
+		return "", f.Content, false
+	}
+	t, b, found := strings.Cut(rest, "\n")
+	if !found {
+		return "", f.Content, false
+	}
+	return strings.TrimSpace(t), b, true
+}
+
+// WithHeadline is a narration's first line led by its headline, the
+// form NarrationHeadline splits. A reader's title for the share is its
+// earliest fact's first line, so this is how the headline reaches
+// readers in other accounts: as content the share filters and the share
+// check read, not as metadata that would skip them.
+func WithHeadline(title, line string) string {
+	title = strings.Join(strings.Fields(title), " ")
+	if title == "" {
+		return line
+	}
+	return "# " + title + "\n" + line
+}
+
+// ShareTitle is the title of a share of facts, for readers with no
+// headline of their own: the first line of the earliest fact that is
+// not a captured tool call (see IsToolCall), since "[Bash] cd …" says
+// nothing about the moment. A subagent's report is titled by its own
+// first line, not the tag it is wrapped in (see titleLine). When every
+// fact is a call it is the earliest fact's first line. "" when facts is
+// empty: the caller says what a share with nothing left to read looks
+// like.
+func ShareTitle(facts []types.Fact) string {
+	if len(facts) == 0 {
+		return ""
+	}
+	ordered := slices.Clone(facts)
+	slices.SortStableFunc(ordered, func(a, b types.Fact) int { return a.Timestamp.Compare(b.Timestamp) })
+	for _, f := range ordered {
+		if !IsToolCall(f) {
+			if t := titleLine(f); t != "" {
+				return t
+			}
+		}
+	}
+	return factSnippet(ordered[0])
+}
+
+// bareTagRe matches a line that is only a bracketed tag, such as the
+// "[SubagentHandback]" or "[Subagent hand-back]" a report ships under
+// once its wrapping is tidied away (see TidyHandback).
+var bareTagRe = regexp.MustCompile(`^\[[^\]\n]+\]$`)
+
+// titleLine is f's first line as a title: a subagent's report read
+// without its wrapping, and a first line that is only a tag skipped for
+// the next line that says something.
+func titleLine(f types.Fact) string {
+	content := f.Content
+	if tidied, ok := TidyHandback(f); ok {
+		content = tidied
+	}
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	for i, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || (i == 0 && bareTagRe.MatchString(ln)) {
+			continue
+		}
+		return factSnippet(types.Fact{Content: ln})
+	}
+	return factSnippet(f)
+}
+
 // factSnippet renders a short one-line handle for a fact: its first
 // line, truncated.
 func factSnippet(f types.Fact) string {
@@ -1429,16 +1579,30 @@ type LogEntry struct {
 	Count   string   `json:"count,omitempty"`
 	Target  string   `json:"target"`
 	Snippet string   `json:"snippet"`
-	Private bool     `json:"private,omitempty"` // a local-only judgment (discard)
+	// Title is the headline of the nomination this share came from,
+	// from the private ledger: set only for your own shares of a
+	// nomination, so it never reaches teammates.
+	Title   string `json:"title,omitempty"`
+	Private bool   `json:"private,omitempty"` // a private judgment (discard, forget)
+}
+
+// Heading is how to name the entry in a list: the nomination's title
+// when it has one, else the snippet.
+func (e LogEntry) Heading() string {
+	if e.Title != "" {
+		return e.Title
+	}
+	return e.Snippet
 }
 
 // ShareLog returns the history of shared facts across every space held
 // locally (own and swept), newest first. project filters to one space;
 // a non-zero since drops entries older than it; includePrivate folds in
-// the private ledger's discard judgments (which never leave this
-// machine). Events carry ids only — snippets are joined from the live
+// the private ledger's discard and forget judgments (which never leave
+// this machine). Events carry ids only — snippets are joined from the live
 // fact here, so retraction leaves no residue.
 func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool) ([]LogEntry, error) {
+	project = p.OwnTarget(project)
 	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		return nil, err
@@ -1453,13 +1617,23 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 	for _, f := range facts {
 		live[string(f.ID)] = f
 	}
-	snippet := func(id string) string {
-		if f, ok := live[id]; ok {
-			return factSnippet(f)
+	// A share is titled from the facts of it this machine holds: a
+	// reader still syncing may hold some and not others. Only a share
+	// with none of its facts left reads as retracted.
+	snippet := func(ids []string) string {
+		var held []types.Fact
+		for _, id := range ids {
+			if f, ok := live[id]; ok {
+				held = append(held, f)
+			}
 		}
-		return "(retracted)"
+		if len(held) == 0 {
+			return "(retracted)"
+		}
+		return ShareTitle(held)
 	}
 
+	titles := p.nominationTitles()
 	var out []LogEntry
 	for _, f := range facts {
 		// A delete or unsync event is bookkeeping for the account's own
@@ -1481,19 +1655,31 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 		out = append(out, LogEntry{
 			When: f.Timestamp, Actor: f.Metadata["actor"], Person: f.Person(), Event: f.Metadata["event"],
 			FactID: head, FactIDs: ids, Count: f.Metadata["count"], Target: f.Project,
-			Snippet: snippet(head),
+			Snippet: snippet(ids),
 		})
+		if out[len(out)-1].Snippet != "(retracted)" {
+			// A retracted share keeps no title either: deleting the
+			// facts leaves nothing of them on screen.
+			out[len(out)-1].Title = titles.of(p.OwnTarget(f.Project), ids)
+		}
 	}
 
 	if includePrivate {
 		if ledger, lerr := shares.Open(p.Root); lerr == nil {
-			if entries, eerr := ledger.List(shares.Filter{Action: shares.ActionNominationDiscard}); eerr == nil {
+			for action, event := range map[shares.Action]string{
+				shares.ActionNominationDiscard: "discard",
+				shares.ActionNominationForget:  "forget",
+			} {
+				entries, eerr := ledger.List(shares.Filter{Action: action})
+				if eerr != nil {
+					continue
+				}
 				for _, e := range entries {
 					if e.Timestamp.Before(since) {
 						continue
 					}
 					out = append(out, LogEntry{
-						When: e.Timestamp, Actor: e.ActorUser, Event: "discard",
+						When: e.Timestamp, Actor: e.ActorUser, Event: event,
 						FactID: e.Selector, Snippet: e.Refs["title"], Private: true,
 					})
 				}
@@ -1504,6 +1690,68 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 
 	sort.Slice(out, func(i, j int) bool { return out[i].When.After(out[j].When) })
 	return out, nil
+}
+
+// nominationTitles holds the titles of your own nomination shares,
+// from the private ledger's nomination-share entries, keyed by the
+// first fact each placed. A share event takes a title only from an
+// entry that placed exactly the facts it names, so a later share of
+// some of the same facts by id, with no nomination, keeps its
+// first-line title. An entry with no target (backfilled from an
+// unaimed nomination, whose destination staging never recorded)
+// matches a share of those facts to any target, after any entry for
+// that target. Newest first, as the ledger lists them.
+type nominationTitles map[string][]nominationTitle
+
+type nominationTitle struct {
+	target string
+	ids    []string // sorted
+	title  string
+}
+
+func (p Publisher) nominationTitles() nominationTitles {
+	out := nominationTitles{}
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return out
+	}
+	defer ledger.Close()
+	entries, err := ledger.List(shares.Filter{Action: shares.ActionNominationShare})
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		title := e.Refs["title"]
+		if title == "" || len(e.SourceIDs) == 0 {
+			continue
+		}
+		target := e.Target
+		if target != "" {
+			target = p.OwnTarget(target)
+		}
+		ids := slices.Clone(e.SourceIDs)
+		slices.Sort(ids)
+		out[ids[0]] = append(out[ids[0]], nominationTitle{target: target, ids: ids, title: title})
+	}
+	return out
+}
+
+// of returns the title for a share event that placed ids in target,
+// or "".
+func (t nominationTitles) of(target string, ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	for _, tg := range []string{target, ""} {
+		for _, n := range t[sorted[0]] {
+			if n.target == tg && slices.Equal(n.ids, sorted) {
+				return n.title
+			}
+		}
+	}
+	return ""
 }
 
 // Placement is one audience-bearing membership of a fact: the space it
@@ -1558,6 +1806,7 @@ func AudienceOf(project string) []string {
 // AudienceOf is the package-level AudienceOf for a project of the
 // Publisher's root.
 func (p Publisher) AudienceOf(project string) []string {
+	project = p.OwnTarget(project)
 	if _, _, isForeign := permissions.ParseProjectRef(project); isForeign {
 		return nil
 	}

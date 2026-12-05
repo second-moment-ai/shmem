@@ -391,7 +391,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 	// Tool calls lose their output here when every sibling's rule
 	// collapses it, as each copy would at share time anyway.
 	// Paths are scrubbed at share time, after the share filters read them.
-	collapse := sharing.Publisher{CollapseTools: true}
+	collapse := sharing.Publisher{CollapseTools: true, TidyHandbacks: true}
 	for _, nom := range group {
 		collapse.CollapseTools = collapse.CollapseTools && cfg.CollapseTools(nom.Rule, nom.Project)
 	}
@@ -457,7 +457,7 @@ func partitionSiblings(l llm.LLM, dbPath string, cfg RulesConfig, group []Nomina
 // have produced it (the globals and its own project's), as ModeFor
 // does: two projects may each have a rule with the same title.
 func ruleOf(cfg RulesConfig, nom Nomination) Rule {
-	for _, r := range cfg.RulesFor(nom.Project) {
+	for _, r := range cfg.routingRules(nom.Project) {
 		if r.Title == nom.Rule {
 			return r
 		}
@@ -501,11 +501,14 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 		// out too.
 		narrate := append(append([]string{}, hide...), nom.omit...)
 		mark := func(s string) string { return strings.ReplaceAll(s, omittedMark, distill.Omitted) }
-		ship, rerr := redactSpan(pub, l, c.facts, records, c.sources, mark, hide, narrate, nom.Summary, nom.SourceIDs)
+		ship, title, rerr := redactSpan(pub, l, c.facts, records, c.sources, mark, hide, narrate, nom.Summary, nom.SourceIDs)
 		if rerr != nil {
 			return minted{}, rerr
 		}
-		return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
+		if title == "" {
+			title = shippedTitle(pub, l, pub.DBPath, ship, nom.Title, nom.Title)
+		}
+		return minted{ShipIDs: ship, Title: title, Form: FormRedact}, nil
 	}
 	for i := range records {
 		records[i] = strings.ReplaceAll(records[i], omittedMark, distill.Omitted)
@@ -514,7 +517,8 @@ func mintCopy(pub sharing.Publisher, l llm.LLM, nom Nomination, cfg RulesConfig,
 	if err != nil {
 		return minted{}, err
 	}
-	return minted{ShipIDs: ship, Title: nom.Title, Form: FormRedact}, nil
+	// A copy that left parts out for other targets is named for its own.
+	return minted{ShipIDs: ship, Title: shippedTitle(pub, l, pub.DBPath, ship, nom.Title, nom.Title), Form: FormRedact}, nil
 }
 
 // siblingGroups finds the nominations that share a span but aim at
@@ -532,7 +536,8 @@ func newSiblingGroups(cfg RulesConfig, noms []Nomination) *siblingGroups {
 	g := &siblingGroups{groups: map[string][]Nomination{}, copies: map[string]map[string]targetCopy{}, failed: map[string]bool{}}
 	byTarget := map[string]map[string]bool{}
 	for _, nom := range noms {
-		if nom.CrossProject {
+		if nom.CrossProject || nom.unmatched {
+			// Staged unaimed: no target's copy is split against it.
 			continue
 		}
 		_, target := cfg.ModeFor(nom.Rule, nom.Project)

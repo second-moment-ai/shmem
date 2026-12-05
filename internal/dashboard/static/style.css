@@ -143,6 +143,11 @@ nav {
 .nav-link.active { color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
 
 #project-select { margin-left: auto; }
+/* The account and server this dashboard reads, when it has one. */
+.whoami { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.whoami:not([hidden]) + #project-select { margin-left: 12px; }
+.refresh { margin-left: 8px; font-size: 12px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--muted); cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.refresh:hover { color: var(--fg); }
 
 main {
   max-width: var(--wide);
@@ -343,7 +348,9 @@ main {
 .fact-list { display: flex; flex-direction: column; }
 .fact-item {
   display: grid;
-  grid-template-columns: 1fr auto;
+  /* minmax(0, …), not 1fr: a bare 1fr track grows to its widest
+     child's min-content (a code block, a long token) and spills out */
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   padding: 12px;
   border-bottom: 1px solid var(--line);
@@ -477,13 +484,13 @@ main {
   margin-bottom: 16px;
   line-height: 1.6;
 }
-.answer-box .md-h1, .insight-content .md-h1 { font-size: 18px; font-weight: 700; margin: 12px 0 6px; letter-spacing: -0.01em; }
-.answer-box .md-h2, .insight-content .md-h2 { font-size: 15px; font-weight: 700; margin: 10px 0 4px; }
-.answer-box .md-h3, .insight-content .md-h3 { font-size: 14px; font-weight: 600; margin: 8px 0 4px; }
-.answer-box .md-list, .insight-content .md-list { margin: 4px 0 4px 20px; padding: 0; }
-.answer-box .md-list li, .insight-content .md-list li { margin: 2px 0; }
-.answer-box .md-break, .insight-content .md-break { height: 8px; }
-.answer-box .inline-code, .insight-content .inline-code {
+.answer-box .md-h1, .insight-content .md-h1, .md-body .md-h1 { font-size: 18px; font-weight: 700; margin: 12px 0 6px; letter-spacing: -0.01em; }
+.answer-box .md-h2, .insight-content .md-h2, .md-body .md-h2 { font-size: 15px; font-weight: 700; margin: 10px 0 4px; }
+.answer-box .md-h3, .insight-content .md-h3, .md-body .md-h3 { font-size: 14px; font-weight: 600; margin: 8px 0 4px; }
+.answer-box .md-list, .insight-content .md-list, .md-body .md-list { margin: 4px 0 4px 20px; padding: 0; }
+.answer-box .md-list li, .insight-content .md-list li, .md-body .md-list li { margin: 2px 0; }
+.answer-box .md-break, .insight-content .md-break, .md-body .md-break { height: 8px; }
+.answer-box .inline-code, .insight-content .inline-code, .md-body .inline-code {
   background: var(--inline-code-bg);
   padding: 1px 5px;
   border-radius: 3px;
@@ -811,15 +818,190 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .staging-actions .btn-accept { border-color: var(--ok); color: var(--ok); }
 .staging-actions .btn-accept:hover { background: color-mix(in oklab, var(--ok) 12%, transparent); }
 .staging-actions .btn-discard:hover { border-color: var(--danger); color: var(--danger); }
+.staging-actions .btn-accept { font-weight: 600; }
+.staging-actions .btn-unshare { border-color: var(--danger); color: var(--danger); font-weight: 600; }
+.staging-actions .btn-unshare:hover:not(:disabled) { background: color-mix(in oklab, var(--danger) 10%, transparent); }
+.staging-item.is-shared { border-left: 3px solid var(--ok); }
+.badge-shared { font-size: 12px; font-weight: 600; color: var(--ok); border: 1px solid var(--ok); border-radius: var(--radius); padding: 0 6px; }
+.target-changed { color: var(--link); }
+.linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--link); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.staging-notice:empty { display: none; }
+.staging-notice > div { margin-top: 8px; padding: 8px 12px; }
+.staging-ok { font-size: 13px; background: color-mix(in oklab, var(--ok) 8%, transparent); border: 1px solid color-mix(in oklab, var(--ok) 40%, transparent); border-left: 3px solid var(--ok); border-radius: var(--radius); }
+.staging-gone { font-size: 13px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: var(--radius); margin: 6px 0; }
+/* The target picker on a nomination card */
+.staging-picker:empty { display: none; }
+.target-picker { margin: 8px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.target-picker label { font-size: 12px; color: var(--muted); }
+.target-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.target-row input { flex: 1 1 220px; min-width: 0; font-family: var(--mono); font-size: 13px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); color: var(--fg); }
+.target-row input.bad { border-color: var(--danger); }
+.target-row button { background: var(--btn-bg); color: var(--btn-fg); border: 0; border-radius: var(--radius); padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.target-row button.ghost { background: none; color: var(--fg); border: 1px solid var(--line); }
+.target-row button:disabled { opacity: 0.5; cursor: default; }
+.target-bad { font-size: 13px; color: var(--danger); }
+.target-opts { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); max-height: 220px; overflow-y: auto; }
+.target-group { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding: 6px 10px 2px; }
+.target-opt { display: flex; justify-content: space-between; gap: 8px; padding: 5px 10px; font-family: var(--mono); font-size: 13px; cursor: pointer; background: none; border: 0; color: var(--fg); text-align: left; width: 100%; }
+.target-opt:hover, .target-opt.sel { background: color-mix(in oklab, var(--accent) 14%, transparent); }
 .staging-actions button:disabled { opacity: 0.5; cursor: default; }
 .shares-table td, .shares-table th { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; }
 .shares-table .row-revoke td { color: var(--danger); }
 
 /* Share provenance: a share's sources, shaped like an answer's */
-.share-item, .staging-item { grid-template-columns: 1fr; }
+.share-item, .staging-item { grid-template-columns: minmax(0, 1fr); }
+/* Auto-shared cards are plain .fact-items with three children; one
+   column keeps meta and sources from collapsing beside the title. */
+#auto-shared .fact-item { grid-template-columns: minmax(0, 1fr); }
 .share-sources-toggle { margin-top: 6px; }
 .share-sources { margin-top: 8px; }
 .sources-how { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+/* A nomination's card: what would be shared first, set apart from the
+   evaluator's reason and the private sources */
+.staging-item .fact-meta { font-size: 13px; gap: 4px 12px; overflow-wrap: anywhere; }
+.nomination-target { font-size: 14px; color: var(--fg); }
+.nomination-why { margin-top: 4px; font-size: 13px; color: var(--muted); font-style: italic; overflow-wrap: anywhere; }
+.nomination-why-label { font-family: var(--mono); font-size: 11px; font-style: normal; text-transform: uppercase; letter-spacing: 0.08em; border: 1px solid var(--line); border-radius: var(--radius); padding: 1px 6px; margin-right: 6px; }
+.ship-preview-toggle { margin-top: 10px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: 8px 12px; }
+.ship-preview-toggle > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.ship-preview { margin-top: 8px; }
+.ship-how { margin: 0 0 8px; }
+.ship-dropped { margin-bottom: 8px; padding: 8px 12px; }
+/* The gutter keeps text and the Pretty switch clear of the scrollbar:
+   scrollbar-gutter reserves room for a classic one, and the right
+   padding covers an overlay one (macOS), which takes no room. */
+.ship-facts { max-height: 420px; overflow-y: auto; scrollbar-gutter: stable; padding-right: 14px; }
+.ship-fact + .ship-fact { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.ship-fact-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+.ship-fact-head .badge { font-family: inherit; font-size: 11px; }
+
+/* Raw or pretty (prettyprint.js). A fact shows its raw text until it is
+   pretty, by its own override or the page's class, and its Markdown has
+   been rendered (.md-ready). */
+.ship-rendered { display: none; }
+/* Facts off screen skip layout and paint, so a page-wide flip lays out
+   only the facts in view. */
+.ship-fact { content-visibility: auto; contain-intrinsic-size: auto 160px; }
+.ship-fact.md-ready.ship-pretty-on > .ship-rendered,
+.ship-pretty-page .ship-fact.md-ready:not(.ship-pretty-off) > .ship-rendered { display: block; }
+.ship-fact.md-ready.ship-pretty-on > .ship-raw,
+.ship-pretty-page .ship-fact.md-ready:not(.ship-pretty-off) > .ship-raw { display: none; }
+/* Pretty keeps raw's type: the same size and line height, headings at
+   body size set apart by weight alone, a blank line one line tall, and
+   no extra block margins. Flipping then reflows only where structure
+   changes (lists, tables, code), not every line. */
+.ship-rendered .md-body { line-height: 1.5; }
+.ship-rendered .md-body .md-h1, .ship-rendered .md-body .md-h2, .ship-rendered .md-body .md-h3 { font-size: inherit; font-weight: 600; letter-spacing: 0; margin: 0; }
+.ship-rendered .md-body .md-break { height: 1.5em; }
+.ship-rendered .md-body .md-list { margin: 0 0 0 20px; }
+.ship-rendered .md-body .md-list li { margin: 0; }
+.ship-rendered .md-body .md-quote { margin: 0; }
+.ship-rendered .ship-cmd { padding: 0 6px; }
+
+/* A Pretty switch: a fixed label and a track with a knob. Off, the knob
+   sits left and the track reads "off" to its right; on, the knob sits
+   right with "on" to its left, and label and track take the accent. The
+   page switch goes by its aria-checked; a fact's by the classes above,
+   so a page flip restyles every fact's switch without touching it. */
+.pretty-switch { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; background: none; border: 0; border-radius: var(--radius); color: var(--muted); font-family: var(--sans); font-size: 12px; font-weight: 400; text-transform: none; letter-spacing: 0; cursor: pointer; }
+.pretty-switch:hover { color: var(--fg); }
+.pretty-switch-track { display: inline-flex; align-items: center; justify-content: flex-start; gap: 2px; width: 44px; height: 18px; padding: 1px; background: var(--inline-code-bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); font-family: var(--mono); font-size: 10px; line-height: 1; }
+.pretty-switch-knob { flex: none; width: 14px; height: 14px; background: var(--muted); border-radius: 2px; }
+.pretty-switch-text { flex: 1; text-align: center; }
+.pretty-switch-on { display: none; }
+.sharing-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.sharing-head .refresh { margin-left: 0; }
+#ship-pretty-all { margin-left: auto; }
+.ship-pretty { margin-left: auto; padding: 0 2px; font-family: var(--mono); font-size: 10px; gap: 4px; }
+.ship-pretty .pretty-switch-track { width: 24px; height: 12px; }
+.ship-pretty .pretty-switch-knob { width: 8px; height: 8px; }
+
+#ship-pretty-all[aria-checked="true"],
+.ship-fact.ship-pretty-on .ship-pretty,
+.ship-pretty-page .ship-fact:not(.ship-pretty-off) .ship-pretty { color: var(--link); }
+#ship-pretty-all[aria-checked="true"] .pretty-switch-track,
+.ship-fact.ship-pretty-on .ship-pretty .pretty-switch-track,
+.ship-pretty-page .ship-fact:not(.ship-pretty-off) .ship-pretty .pretty-switch-track { justify-content: flex-end; background: var(--accent); border-color: var(--accent); color: var(--ink); }
+#ship-pretty-all[aria-checked="true"] .pretty-switch-knob,
+.ship-fact.ship-pretty-on .ship-pretty .pretty-switch-knob,
+.ship-pretty-page .ship-fact:not(.ship-pretty-off) .ship-pretty .pretty-switch-knob { background: var(--bg-raised); }
+#ship-pretty-all[aria-checked="true"] .pretty-switch-on { display: inline; }
+#ship-pretty-all[aria-checked="true"] .pretty-switch-off { display: none; }
+
+/* Rendered fact text (the share preview): prose keeps its line breaks
+   and leading spaces; tables and code blocks are laid out as such. */
+.md-body { font-size: 14px; line-height: 1.55; word-break: break-word; }
+.md-body .md-line { white-space: pre-wrap; }
+.md-body .md-break { height: 10px; }
+.md-table-wrap { overflow-x: auto; margin: 6px 0; }
+.md-table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; }
+.md-table th { background: var(--inline-code-bg); font-weight: 600; }
+.md-table tbody tr:nth-child(even) td { background: color-mix(in oklab, var(--inline-code-bg) 40%, transparent); }
+.md-table .md-al-right { text-align: right; }
+.md-table .md-al-center { text-align: center; }
+.md-code {
+  position: relative;
+  margin: 6px 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow-x: auto;
+}
+.md-code-lang { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 4px; }
+
+/* A tool call in the share preview: the command in a terminal-like box,
+   what the call carried below it, set apart from prose. */
+.ship-tool { border-left: 3px solid var(--series-tool, var(--line)); padding-left: 10px; }
+.ship-call { display: flex; align-items: baseline; gap: 2px; }
+.ship-cmd { font-family: var(--mono); font-size: 12.5px; background: var(--inline-code-bg); padding: 3px 8px; border-radius: 3px; white-space: pre-wrap; word-break: break-all; }
+.ship-cmd-shell::before { content: "$ "; color: var(--muted); }
+.ship-tool-body {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.md-link { word-break: break-all; }
+/* What Claude's harness wraps around a message sent from an artifact */
+.md-artifact-ctx, .md-others { display: inline-block; margin: 2px 0 6px; padding: 1px 8px; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; }
+.md-comment { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: 6px 10px; margin: 2px 0; }
+.md-comment-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.md-comment-anchor { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+.md-agent { border: 1px solid var(--line); border-left: 3px solid var(--series-llm); border-radius: var(--radius); padding: 6px 10px; margin: 2px 0; }
+.md-agent-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.md-agent-brief { max-height: 240px; overflow-y: auto; }
+.md-wrap { border: 1px dashed var(--line); border-radius: var(--radius); padding: 6px 10px; margin: 2px 0 6px; }
+.md-wrap-head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 4px; }
+.md-qa + .md-qa { margin-top: 6px; }
+.md-q { font-weight: 600; }
+.md-a { margin-left: 4px; }
+.md-plan { list-style: none; margin: 2px 0; padding: 0; }
+.md-plan li { margin: 2px 0; }
+.md-plan-mark { display: inline-block; width: 1.4em; color: var(--muted); }
+.md-plan-completed { color: var(--muted); }
+.md-plan-completed .md-plan-mark { color: var(--ok); }
+.md-quote { margin: 4px 0; padding: 2px 0 2px 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.md-note { display: inline-block; margin: 8px 0 2px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.md-reply { text-transform: uppercase; letter-spacing: 0.08em; border: 1px solid var(--line); border-radius: var(--radius); padding: 0 6px; }
+.md-also { margin: 2px 0 6px; font-size: 12px; color: var(--muted); }
+.md-also > summary { cursor: pointer; width: fit-content; }
+.md-also > .ship-tool-body { color: var(--fg); }
+.ship-omitted { margin-top: 4px; font-size: 12px; font-style: italic; color: var(--muted); }
+.ship-omitted::before { content: "⋯ "; font-style: normal; }
 .fact-link { text-decoration: none; }
 .fact-link:hover code { color: var(--link); text-decoration: underline; }
 

@@ -31,7 +31,8 @@ err() { printf '%s\n' "shmem installer: $*" >&2; }
 note() { printf '%s\n' "$*" >&2; }
 
 # --- Required tools ---
-# tar is needed to extract; one of curl/wget is needed to fetch. Anything
+# tar is needed to extract; one of curl/wget is needed to fetch; one of
+# sha256sum/shasum/openssl is needed to verify the download. Anything
 # else (sed, uname, mkdir, install, mv, rm) is core POSIX, present even on
 # stripped containers.
 need_tar() {
@@ -209,6 +210,51 @@ TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/shmem-install.XXXXXX") || {
 trap 'rm -rf "$TMPDIR"' EXIT
 
 fetch_to "$URL" "$TMPDIR/$TARBALL"
+
+# --- Verify the download ---
+# Every release publishes checksums.txt next to its archives. Nothing is
+# unpacked unless the tarball's SHA-256 matches its entry there. That catches
+# a truncated, corrupted, or swapped tarball; the checksums come from the
+# same release, so it does not defend against a rewritten release.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 -r "$1" | awk '{print $1}'
+  else
+    return 1
+  fi
+}
+
+SUMS_URL="${URL%/*}/checksums.txt"
+VERIFY=1
+if [ -n "${SHMEM_DOWNLOAD_BASE:-}" ]; then
+  # A test build's directory may not carry checksums.txt; verify when it does.
+  if ! (fetch_to "$SUMS_URL" "$TMPDIR/checksums.txt") 2>/dev/null; then
+    note "No checksums.txt at ${SHMEM_DOWNLOAD_BASE%/}; installing the test build unverified."
+    VERIFY=0
+  fi
+else
+  fetch_to "$SUMS_URL" "$TMPDIR/checksums.txt"
+fi
+if [ "$VERIFY" -eq 1 ]; then
+  WANT=$(awk -v f="$TARBALL" '$2 == f || $2 == "*" f { print tolower($1); exit }' "$TMPDIR/checksums.txt")
+  if [ -z "$WANT" ]; then
+    err "checksums.txt has no entry for $TARBALL; not installing a download that can't be verified."
+    exit 1
+  fi
+  GOT=$(sha256_of "$TMPDIR/$TARBALL") || {
+    err "need one of sha256sum, shasum, or openssl to verify the download. Install one and re-run."
+    exit 1
+  }
+  if [ "$GOT" != "$WANT" ]; then
+    err "checksum mismatch for $TARBALL: got $GOT, the release says $WANT. Nothing was installed."
+    exit 1
+  fi
+fi
+
 tar -xzf "$TMPDIR/$TARBALL" -C "$TMPDIR" || {
   err "extracting $TARBALL failed"
   exit 1

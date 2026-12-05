@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	stdsync "sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -51,6 +53,13 @@ type batchRecording struct {
 	lastCall *atomic.Pointer[batchInput]
 	mu       stdsync.Mutex
 	allFacts []batchFact
+	batches  []int // facts per stored batch, in arrival order
+}
+
+func (r *batchRecording) batchSizes() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.batches)
 }
 
 func (r *batchRecording) record(in batchInput) {
@@ -479,5 +488,186 @@ func TestPushAll_ShareEventsAloneCountNoMemories(t *testing.T) {
 	if len(rec.snapshot()) != 1 || st.StoredMemories+st.DedupedMemories != 0 {
 		t.Errorf("uploaded %d, counted %d stored + %d deduped memories; want the share event uploaded and no memories counted",
 			len(rec.snapshot()), st.StoredMemories, st.DedupedMemories)
+	}
+}
+
+// stubBatchServerFunc is stubBatchServer with a say in each call: fail,
+// given the call's 1-based number, returns the tool error to answer
+// with, or "" to store the batch. The handler keeps the SDK's default
+// request-body limit, as the real server does.
+func stubBatchServerFunc(t *testing.T, fail func(call int32) string) (*batchRecording, string) {
+	t.Helper()
+	rec := &batchRecording{
+		calls:    &atomic.Int32{},
+		lastCall: &atomic.Pointer[batchInput]{},
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "stub", Version: "test"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "add_memory_batch"}, func(_ context.Context, _ *mcp.CallToolRequest, in batchInput) (*mcp.CallToolResult, any, error) {
+		n := rec.calls.Add(1)
+		if msg := fail(n); msg != "" {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, nil, nil
+		}
+		rec.mu.Lock()
+		rec.batches = append(rec.batches, len(in.Facts))
+		rec.mu.Unlock()
+		rec.record(in)
+		return &mcp.CallToolResult{
+			StructuredContent: map[string]any{"stored": len(in.Facts), "deduped": 0, "skipped": 0, "failed": 0},
+			Content:           []mcp.Content{&mcp.TextContent{Text: "ok"}},
+		}, nil, nil
+	})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	t.Cleanup(ts.Close)
+	return rec, ts.URL
+}
+
+// seedLarge seeds n own facts of size bytes each.
+func seedLarge(t *testing.T, n, size int) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("SHMEM_TREE_PATH", dir)
+	t.Setenv("SHMEM_CALLER_USER", "alice")
+	memDB, err := db.Open(dir, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = memDB.Close() })
+	base := time.Now().Add(-1 * time.Hour)
+	for i := 0; i < n; i++ {
+		content := string(rune('a'+i)) + strings.Repeat("x", size-1)
+		if _, err := memDB.Insert(content, types.SourceUser, base.Add(-time.Duration(i)*time.Minute),
+			map[string]string{"caller_user": "alice"}); err != nil {
+			t.Fatalf("seed %d: %v", i, err)
+		}
+	}
+}
+
+// The byte budget has to sit under the limit the server's handler
+// enforces, or batches cut to it are refused.
+func TestPushBatchBudgetUnderServerLimit(t *testing.T) {
+	if remotedb.MaxBatchBytes >= mcp.DefaultMaxRequestBodyBytes {
+		t.Fatalf("MaxBatchBytes %d is not under the server's body limit %d", remotedb.MaxBatchBytes, mcp.DefaultMaxRequestBodyBytes)
+	}
+}
+
+func TestCutBatches(t *testing.T) {
+	fact := func(n int) types.Fact { return types.Fact{Content: strings.Repeat("x", n), Source: types.SourceUser} }
+	sizes := func(bs [][]types.Fact) []int {
+		out := make([]int, len(bs))
+		for i, b := range bs {
+			out[i] = len(b)
+		}
+		return out
+	}
+	small := []types.Fact{fact(10), fact(10), fact(10), fact(10), fact(10)}
+	if got := sizes(cutBatches(small, 2, 1<<20)); !slices.Equal(got, []int{2, 2, 1}) {
+		t.Errorf("count-bound batches = %v, want [2 2 1]", got)
+	}
+	// 400-byte facts under a 1000-byte budget: two fit, three don't.
+	mid := []types.Fact{fact(400), fact(400), fact(400), fact(400), fact(400)}
+	if got := sizes(cutBatches(mid, 100, 1000)); !slices.Equal(got, []int{2, 2, 1}) {
+		t.Errorf("byte-bound batches = %v, want [2 2 1]", got)
+	}
+	// A fact over the budget travels alone rather than being dropped.
+	mixed := []types.Fact{fact(10), fact(5000), fact(10), fact(10)}
+	if got := sizes(cutBatches(mixed, 100, 1000)); !slices.Equal(got, []int{1, 1, 2}) {
+		t.Errorf("oversized-fact batches = %v, want [1 1 2]", got)
+	}
+	if got := cutBatches(nil, 100, 1000); len(got) != 0 {
+		t.Errorf("no facts gave %d batches", len(got))
+	}
+}
+
+// Five facts of 900 KB fit --batch 100 by count but not one request
+// body: they go as two requests, and all of them land.
+func TestPushAll_SplitsBatchesByBytes(t *testing.T) {
+	rec, url := stubBatchServerFunc(t, func(int32) string { return "" })
+	configureRemote(t, url)
+	seedLarge(t, 5, 900<<10)
+
+	st, err := pushAll("", 100, 1, pushAllOutput{})
+	if err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	if st.Stored != 5 || st.Failed != 0 {
+		t.Errorf("stored=%d failed=%d, want 5 and 0", st.Stored, st.Failed)
+	}
+	if got := rec.batchSizes(); !slices.Equal(got, []int{3, 2}) {
+		t.Errorf("batches sent = %v, want [3 2]", got)
+	}
+}
+
+// With the byte budget out of the way the five facts go as one request,
+// which the server refuses as too large and which closes the session.
+// The batch is halved and resent on a new session, and the batch after
+// it goes through as well.
+func TestPushAll_TooLargeBatchIsSplitAndRetried(t *testing.T) {
+	old := pushBatchBytes
+	pushBatchBytes = 1 << 30
+	t.Cleanup(func() { pushBatchBytes = old })
+
+	rec, url := stubBatchServerFunc(t, func(int32) string { return "" })
+	configureRemote(t, url)
+	seedLarge(t, 7, 900<<10)
+
+	// Batches of 5 and 2: the first is ~4.5 MB, over the handler's 4 MiB.
+	st, err := pushAll("", 5, 1, pushAllOutput{})
+	if err != nil {
+		t.Fatalf("push --all: %v", err)
+	}
+	if st.Stored != 7 || st.Failed != 0 {
+		t.Errorf("stored=%d failed=%d, want 7 and 0", st.Stored, st.Failed)
+	}
+	if got := rec.batchSizes(); !slices.Equal(got, []int{2, 3, 2}) {
+		t.Errorf("batches stored = %v, want [2 3 2]", got)
+	}
+	if got := len(rec.snapshot()); got != 7 {
+		t.Errorf("server holds %d facts, want 7", got)
+	}
+}
+
+// A batch that fails after the first five have succeeded is still
+// printed, and the run's error says why it failed.
+func TestPushAll_ReportsFailureAfterFifthBatch(t *testing.T) {
+	_, url := stubBatchServerFunc(t, func(call int32) string {
+		if call == 8 {
+			return "disk full on the stub"
+		}
+		return ""
+	})
+	configureRemote(t, url)
+	_ = seedLocal(t, 10)
+
+	var st pushAllStats
+	var err error
+	stderr := captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			st, err = pushAll("", 1, 1, pushAllOutput{verbose: true})
+		})
+	})
+	if st.Stored != 9 || st.Failed != 1 {
+		t.Errorf("stored=%d failed=%d, want 9 and 1", st.Stored, st.Failed)
+	}
+	if err == nil || !strings.Contains(err.Error(), "disk full on the stub") {
+		t.Errorf("error does not carry the cause: %v", err)
+	}
+	if !strings.Contains(stderr, "batch 7 failed (1 facts)") || !strings.Contains(stderr, "disk full on the stub") {
+		t.Errorf("failed batch not printed; stderr:\n%s", stderr)
+	}
+}
+
+// The same failure on every batch is printed once, not once per batch.
+func TestPushAll_PrintsRepeatedErrorOnce(t *testing.T) {
+	_, url := stubBatchServerFunc(t, func(int32) string { return "always failing" })
+	configureRemote(t, url)
+	_ = seedLocal(t, 6)
+
+	stderr := captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			_, _ = pushAll("", 1, 1, pushAllOutput{verbose: true})
+		})
+	})
+	if got := strings.Count(stderr, "always failing"); got != 1 {
+		t.Errorf("error printed %d times, want 1; stderr:\n%s", got, stderr)
 	}
 }

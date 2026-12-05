@@ -30,6 +30,9 @@ var pathRewrites = []struct {
 	// Session scratch and temp directories, with whatever they're under.
 	{regexp.MustCompile(pathStart + `(?:/private)?/tmp/claude-\d+/[^/\s"'` + "`" + `]+/[0-9a-fA-F-]{36}/`), "${1}<tmp>/"},
 	{regexp.MustCompile(pathStart + `(?:/private)?/var/folders/[^/\s]+/[^/\s]+/T/`), "${1}<tmp>/"},
+	// An agent's temp directory outside a session's scratch: files and
+	// checkouts it made under /tmp/claude-<uid>, which names the uid.
+	{regexp.MustCompile(pathStart + `(?:/private)?/tmp/claude-\d+` + pathEnd), "${1}<tmp>${2}"},
 	// Windows first (its C: would otherwise read as a path start), with any separator an agent prints: C:\Users\x, C:/Users/x,
 	// or JSON's escaped C:\\Users\\x.
 	{regexp.MustCompile(`(?i)` + pathStart + `[A-Z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s"']+`), "${1}~"},
@@ -54,7 +57,16 @@ func ScrubPaths(s string) string {
 		s = strings.ReplaceAll(s, "/Users/Shared", "\x00SHARED\x00")
 	}
 	for _, r := range pathRewrites {
-		s = r.re.ReplaceAllString(s, r.with)
+		// A match takes the separator after it, which the next path in
+		// a list (PATH=a:b, "ls a b") needs before it: go again until
+		// nothing changes. Each pass removes a match, so it ends.
+		for {
+			next := r.re.ReplaceAllString(s, r.with)
+			if next == s {
+				break
+			}
+			s = next
+		}
 	}
 	if shared {
 		s = strings.ReplaceAll(s, "\x00SHARED\x00", "/Users/Shared")

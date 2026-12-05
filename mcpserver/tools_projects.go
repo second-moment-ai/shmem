@@ -225,11 +225,16 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 					return nil, nil, fmt.Errorf("save db: %w", err)
 				}
 			}
-			oldPath := filepath.Join(scope.Root, "projects", input.From)
-			if _, err := os.Stat(oldPath); err == nil {
-				newPath := filepath.Join(scope.Root, "projects", input.To)
-				if _, err := os.Stat(newPath); os.IsNotExist(err) {
-					_ = os.Rename(oldPath, newPath)
+			// The tag rewrite above takes any from, so a stray tag can be
+			// renamed away; the config dir moves only for a tag that can
+			// name one, which keeps both ends inside the caller's projects
+			// dir.
+			if oldPath, err := existingProjectDir(scope.Root, input.From); err == nil {
+				if _, err := os.Stat(oldPath); err == nil {
+					newPath := filepath.Join(scope.Root, "projects", input.To)
+					if _, err := os.Stat(newPath); os.IsNotExist(err) {
+						_ = os.Rename(oldPath, newPath)
+					}
 				}
 			}
 			return &mcp.CallToolResult{
@@ -267,8 +272,13 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 				return nil, nil, fmt.Errorf("count facts: %w", err)
 			}
 			factCount := counts[input.Name]
-			projectPath := filepath.Join(scope.Root, "projects", input.Name)
-			_, statErr := os.Stat(projectPath)
+			// A tag that cannot name a config dir has none.
+			projectPath, statErr := existingProjectDir(scope.Root, input.Name)
+			if statErr == nil {
+				_, statErr = os.Stat(projectPath)
+			} else {
+				statErr = os.ErrNotExist
+			}
 			if factCount == 0 && os.IsNotExist(statErr) {
 				return nil, nil, fmt.Errorf("project %q not found", input.Name)
 			}

@@ -67,6 +67,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_CALLER_USER` | Caller user identity (stamped on facts) | — |
 | `SHMEM_CALLER_AGENT` | Caller agent label. Set it per tool (an MCP server's `env` block, a hook's `--caller-agent`), not in `~/.shmem/.env`. When unset, the CLI uses the agent running it or `cli`, and the MCP server uses the client's name from the MCP handshake. | detected |
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports, every caller getting `SHMEM_CALLER_USER`'s identity. Use a one-entry `keys.json` | — |
+| `SHMEM_ALLOW_HTTP_REMOTE` | Set to `1` to let a token go to a plain-http remote that isn't on this machine, such as a server on a private network without TLS. The token, and the memory synced with it, then crosses that network unencrypted | off (https required except on loopback) |
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
 | `SHMEM_INSTALL_URL` | Where the server's empty-account answer tells people to install shmem | `https://shmem.secondmoment.ai/docs/latest/install/` |
@@ -133,7 +134,7 @@ Once on, two kinds of event are sent:
 
 shmem checks at most once per ~20 hours whether a newer release exists, and prints a small notice on stderr when the running binary is behind. **The check sends no identifier of any kind** — no machine ID, no auth, no statistics — which is why it is on by default while the heartbeat above is not. It runs in a background goroutine after the command finishes, so it never adds latency.
 
-By default it reads the public GitHub Releases API for the [tap repository](https://github.com/second-moment-ai/homebrew-tap/releases). If you have opted in to usage reporting, the heartbeat response carries the same answer, so an opted-in machine makes one network call a day rather than two.
+By default it asks GitHub for the latest release of the [tap repository](https://github.com/second-moment-ai/homebrew-tap/releases), reading the `releases/latest` redirect on github.com and falling back to the public Releases API only if that fails. The redirect draws on none of the API's 60-requests-an-hour allowance, which is per IP address and shared by everyone behind it. `shmem upgrade` looks it up the same way. If you have opted in to usage reporting, the heartbeat response carries the same answer, so an opted-in machine makes one network call a day rather than two.
 
 | Variable | Description | Default |
 |----------|-------------|---------|

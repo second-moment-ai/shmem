@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -93,17 +95,23 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).\n\n" +
 				"Args:\n    since: replay older memory instead — an RFC3339 time (or a YYYY-MM-DD date, read as UTC) to start from, or \"all\" for all of it. " +
 				"Use when the user turns sharing on or changes their rules and asks for their history to be shared under them. " +
-				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress.",
+				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress. " +
+				"A replay only NOMINATES: what a share-mode rule matches is staged for the user to review, not shared, because a history is read far faster than anyone can check what it places.\n" +
+				"    auto_share: with since, let share-mode rules share what the replay finds without review, as they do for new facts. Set it ONLY when the user asks for exactly that; say first that it can place many shares in minutes.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Since string `json:"since,omitempty"`
+			Since     string `json:"since,omitempty"`
+			AutoShare bool   `json:"auto_share,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			ws, err := sharingWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
 			if input.Since != "" {
-				return startReplay(request, ws, input.Since)
+				return startReplay(request, ws, input.Since, input.AutoShare)
+			}
+			if input.AutoShare {
+				return nil, nil, fmt.Errorf("auto_share applies to a replay: pass it with since. A scan of new facts already shares what share-mode rules match")
 			}
 			if last := staging.LastEval(ws.Root()); time.Since(last) < manualScanInterval {
 				return text(fmt.Sprintf("A share scan ran at %s; scans run at most once a minute. Its results are in share_status.", last.Local().Format("15:04:05")))
@@ -171,7 +179,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// target-scoped never-rule must not be bypassed just because
 			// the target wasn't known at distill time.
 			var omissions []string
-			if cfg, cerr := staging.LoadRulesConfig(ws.Root()); cerr == nil {
+			if cfg, cerr := staging.LoadRulesConfigFor(ws.Pub); cerr == nil {
 				var targets []string
 				if input.To != "" {
 					targets = []string{input.To}
@@ -286,12 +294,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				target = preAimed
 			}
 			if target == "" {
-				if cfg, cerr := staging.LoadRulesConfig(p.Root); cerr == nil {
+				if cfg, cerr := staging.LoadRulesConfigFor(p); cerr == nil {
 					target = cfg.DefaultTarget()
 				} else {
 					target = sharing.DefaultSpace
 				}
 			}
+			// The account's own name as owner is its own project.
+			target = p.OwnTarget(target)
 			res, err := p.Share(ids, target)
 			if err != nil {
 				// A failed share must leave no residue: delete the fact we
@@ -308,9 +318,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// path resolves by its id; the explicit fact_ids path resolves
 			// by the ORIGINAL source ids — not the minted id, which no
 			// nomination references — mirroring the CLI.
-			placed := ""
-			if len(res.FactIDs) > 0 {
-				placed = res.FactIDs[0]
+			placed := staging.Placement{
+				FactIDs: res.FactIDs, Target: res.Target,
+				ActorUser: p.ActorUser, ActorAgent: p.ActorAgent,
 			}
 			if input.NominationID != "" {
 				staging.ResolveNomination(p.Root, input.NominationID, placed)
@@ -348,7 +358,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err != nil {
 				return nil, nil, err
 			}
-			cfg, _ := staging.LoadRulesConfig(ws.Root())
+			cfg, _ := staging.LoadRulesConfigFor(ws.Pub)
 			status := map[string]any{
 				"spaces":         sum.Spaces,
 				"nominations":    sum.Nominations,
@@ -390,7 +400,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	addSharingTool(server,
 		&mcp.Tool{
 			Name: "discard_nomination",
-			Description: "Discard a pending nomination the user does not want to share. Recorded privately; the same facts are never re-nominated.\n\n" +
+			Description: "Discard a pending nomination the user does not want to share. Recorded privately; the same facts are never re-nominated. To clear a nomination without that lasting no (say, to have it proposed afresh under changed rules), use forget_nomination.\n\n" +
 				"Args:\n    nomination_id: the nomination (n-…)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
@@ -404,6 +414,39 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				return nil, nil, err
 			}
 			return text("Discarded " + input.NominationID)
+		},
+	)
+
+	// forget_nomination
+	addSharingTool(server,
+		&mcp.Tool{
+			Name:        "forget_nomination",
+			Annotations: annDestructive,
+			Description: "Remove nominations from the user's review list without recording a decision, so a later scan may nominate the same facts again. " +
+				"Use when the user wants to clear nominations rather than turn them down: after changing their share rules, or to undo a discard. " +
+				"discard_nomination is the lasting no; this is the clean slate. Shares and unshares nothing; a nomination already shared can't be forgotten. " +
+				"The source facts stay in memory; the redacted or narrated facts a scan wrote for a forgotten nomination are deleted with it, unless something shared still holds them. " +
+				"Forgotten nominations come back only when their facts are scanned again: scan_shares with since replays history under the current rules. " +
+				"Before all, tell the user how many would go (dry_run) and get their yes.\n\n" +
+				"Args:\n    nomination_ids: the nominations to forget (n-…), awaiting review or discarded\n    all: forget every nomination awaiting review, instead of naming them\n    include_discarded: with all, also forget discarded nominations, so those facts can be nominated again\n    dry_run: report what would be forgotten and change nothing",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			NominationIDs    []string `json:"nomination_ids,omitempty"`
+			All              bool     `json:"all,omitempty"`
+			IncludeDiscarded bool     `json:"include_discarded,omitempty"`
+			DryRun           bool     `json:"dry_run,omitempty"`
+		}) (*mcp.CallToolResult, any, error) {
+			ws, err := ownWorkspaceFor(request)
+			if err != nil {
+				return nil, nil, err
+			}
+			res, err := staging.Forget(ws.Pub, staging.ForgetRequest{
+				IDs: input.NominationIDs, All: input.All, Discarded: input.IncludeDiscarded, DryRun: input.DryRun,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			return structured(forgetMessage(res), res)
 		},
 	)
 
@@ -433,6 +476,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				}
 				since = t
 			}
+			backfillShareTitles(ws.Pub.Root)
 			rows, err := ws.Pub.ShareLog(input.Project, since, input.IncludePrivate)
 			if err != nil {
 				return nil, nil, err
@@ -449,13 +493,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
 				"Pass a fact id to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
 				"For your own fact, `derived` says what it was made from (kind distilled or redacted, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
-				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the distilled body, or every fact in the verbatim span — before you decide. This is how you show the user a nomination's content without touching the database. " +
+				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the narrated lines, or every fact of the span as it ships (redacted or as written) — before you decide; `form` words it (\"redacted span of 3 fact(s), ships as 9 (narrated in part)\") and `ships` counts the facts listed, which can differ from `source_count`. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
-				"Args:\n    fact_id: the fact or nomination id to inspect\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
+				"Args:\n    fact_id: the fact or nomination id to inspect\n    to: for a nomination, preview sharing it to this target instead of its own (as share_facts' to would); a target the server doesn't know is refused, with the spelling it most likely meant\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			FactID string `json:"fact_id"`
+			To     string `json:"to,omitempty"`
 			Offset int    `json:"offset,omitempty"`
 			Limit  int    `json:"limit,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
@@ -465,10 +510,25 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			}
 			out := map[string]any{}
 			var body string
+			if input.To != "" && !strings.HasPrefix(input.FactID, "n-") {
+				return nil, nil, fmt.Errorf("to applies only to a nomination id (n-…)")
+			}
 			if strings.HasPrefix(input.FactID, "n-") {
-				p, err := staging.PreviewNominationWith(ws.Pub, input.FactID)
+				to := ""
+				if input.To != "" {
+					// Checked here, before anyone commits to the share,
+					// rather than when share_facts fails at it.
+					to = ws.Pub.OwnTarget(input.To)
+					if chk := ws.Pub.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
+						return nil, nil, fmt.Errorf("target %q is unknown on the server — %s", input.To, chk.Hint())
+					}
+				}
+				p, err := staging.PreviewNominationTo(ws.Pub, input.FactID, to)
 				if err != nil {
 					return nil, nil, err
+				}
+				if to != "" {
+					out["previewed_target"] = to // what to the preview was computed for
 				}
 				out["kind"] = "nomination"
 				out["id"] = p.ID
@@ -481,7 +541,12 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				if p.NarratedWhy != "" {
 					out["narrated_why"] = p.NarratedWhy // why it ships narrated, not raw or redacted
 				}
+				out["redacted"] = p.Redacted
 				out["source_count"] = p.SourceCount
+				// What ships, in the words every list uses, counting the
+				// facts below rather than the span they came from.
+				out["ships"] = len(p.Facts)
+				out["form"] = p.Kind()
 				if len(p.Dropped) > 0 {
 					out["dropped"] = p.Dropped // fact ids a drop rule would block from shipping
 				}
@@ -489,10 +554,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				// The facts one by one, for a client building its own
 				// edit buffer, and every id sharing it would place.
 				var ids []string
-				var facts []map[string]string
+				// call says whether the fact is a tool call (a subagent's
+				// report included), as sharing decides it: an imported
+				// file's paragraphs are tool facts too, but not calls.
+				var facts []map[string]any
 				for _, f := range p.Facts {
 					ids = append(ids, string(f.ID))
-					facts = append(facts, map[string]string{"id": string(f.ID), "content": f.Content})
+					facts = append(facts, map[string]any{"id": string(f.ID), "content": f.Content, "source": string(f.Source),
+						"call": sharing.IsToolCall(f) || types.IsSubagentReport(f)})
 				}
 				out["fact_ids"] = append(ids, p.Dropped...)
 				out["facts"] = facts
@@ -564,18 +633,24 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"A fact shared as part of a SPAN retracts the whole span by default — pass only_this to retract just the named fact. " +
 				"Use when the user wants to pull back something shared (including auto-shared facts, and — with a write grant — another author's fact in a co-writable space). " +
 				"Re-sharing with changes is unshare_facts followed by share_facts with edited_content.\n\n" +
-				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with",
+				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with\n    restage: with a nomination id, return the nomination to review once the spaces unshared from no longer hold what it placed, undoing the share decision so it can be shared again or discarded",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			FactID   string `json:"fact_id"`
 			From     string `json:"from,omitempty"`
 			OnlyThis bool   `json:"only_this,omitempty"`
+			Restage  bool   `json:"restage,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			ws, err := ownWorkspaceFor(request)
 			if err != nil {
 				return nil, nil, err
 			}
+			nomID := ""
+			if input.Restage && !strings.HasPrefix(input.FactID, "n-") {
+				return nil, nil, fmt.Errorf("restage applies only to a nomination id (n-…)")
+			}
 			if strings.HasPrefix(input.FactID, "n-") {
+				nomID = input.FactID
 				fact, err := sharedFactOf(ws.Root(), input.FactID)
 				if err != nil {
 					return nil, nil, err
@@ -590,9 +665,36 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err != nil {
 				return nil, nil, err
 			}
+			// Undoing a nomination's share from one named space: the
+			// share filed its facts there even when that project is
+			// shared with no one (SharesOf leaves such projects out), and
+			// the undo takes them out again, so the store is as it was.
+			filed := false
+			if input.Restage && nomID != "" && input.From != "" && input.From != "all" {
+				from := p.OwnTarget(input.From)
+				if _, _, foreign := permissions.ParseProjectRef(from); !foreign && !slices.ContainsFunc(memberships, func(m store.Membership) bool { return m.Project == from }) {
+					if in, err := p.PlacedIn(input.FactID, from); err != nil {
+						return nil, nil, err
+					} else if in {
+						filed = true
+						memberships = append(memberships, store.Membership{FactID: types.FactID(input.FactID), Project: from})
+					}
+				}
+			}
 			if len(memberships) == 0 {
+				if input.Restage && nomID != "" {
+					// Already retracted (a plain unshare, or a restage
+					// that failed after its retraction): only the return
+					// to review is left to do.
+					if err := staging.Restage(p.Root, nomID); err != nil {
+						return nil, nil, err
+					}
+					return structured(fmt.Sprintf("Nothing of %s is shared anywhere; it is back in review.", nomID),
+						UnshareResult{Restaged: true})
+				}
 				return nil, nil, fmt.Errorf("%s is not currently shared anywhere", input.FactID)
 			}
+			input.From = p.OwnTarget(input.From)
 			var targets []string
 			for _, m := range memberships {
 				if input.From == "" || input.From == "all" || input.From == m.Project {
@@ -608,7 +710,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			for _, target := range targets {
 				ids := []string{input.FactID}
 				if !input.OnlyThis {
-					ids = p.SpanOf(input.FactID, target)
+					if filed && target == p.OwnTarget(input.From) {
+						ids = p.PlacedSpan(input.FactID, target)
+					} else {
+						ids = p.SpanOf(input.FactID, target)
+					}
 				}
 				res, err := p.Unshare(ids, target)
 				if err != nil {
@@ -637,9 +743,37 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if len(failed) > 0 {
 				note += " FAILED to unshare from: " + strings.Join(failed, "; ") + "."
 			}
+			restaged := false
+			if input.Restage && nomID != "" {
+				// Back to review only when the spaces asked for no longer
+				// hold what it placed. A space the caller left alone may
+				// hold the same fact through another share; that doesn't
+				// keep this nomination decided.
+				stillIn := len(failed) > 0
+				if left, err := p.SharesOf(input.FactID); err != nil {
+					stillIn = true
+				} else {
+					for _, m := range left {
+						stillIn = stillIn || slices.Contains(targets, m.Project)
+					}
+				}
+				if filed {
+					if in, err := p.PlacedIn(input.FactID, input.From); err != nil || in {
+						stillIn = true
+					}
+				}
+				if stillIn {
+					note += " The nomination stays shared: what it placed is still in a space it was unshared from."
+				} else if err := staging.Restage(p.Root, nomID); err != nil {
+					note += " Could not return the nomination to review: " + err.Error() + "."
+				} else {
+					restaged = true
+					note += " " + nomID + " is back in review."
+				}
+			}
 			return structured(fmt.Sprintf("Unshared %d fact(s) from %s. Replicas drop them on next sync; the retraction is on the record.%s",
 				total, strings.Join(done, ", "), note),
-				UnshareResult{Unshared: total, From: done, Failed: failed, RemainsIn: remains})
+				UnshareResult{Unshared: total, From: done, Failed: failed, RemainsIn: remains, Restaged: restaged})
 		},
 	)
 }
@@ -762,6 +896,8 @@ type UnshareResult struct {
 	From      []string `json:"from"`
 	Failed    []string `json:"failed,omitempty"`
 	RemainsIn []string `json:"remains_in,omitempty"`
+	// Restaged: the nomination unshared is back in review (restage).
+	Restaged bool `json:"restaged,omitempty"`
 }
 
 // draftNotice appends a notice to an account's memory tool results: with
@@ -828,6 +964,9 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 	if pub.Host != nil {
 		resolver = pub.TargetResolver()
 	}
+	// A target naming the account itself as owner is its own project,
+	// which needs no listing to be known.
+	cfg = cfg.OwnTargets(pub.OwnTarget)
 	var out []string
 	seen := map[string]bool{}
 	add := func(msg string) {
@@ -840,7 +979,7 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 		if it.Target == "" {
 			continue
 		}
-		if chk := resolver.Check(it.Target); chk.Status == sharing.TargetUnknown {
+		if chk := resolver.Check(pub.OwnTarget(it.Target)); chk.Status == sharing.TargetUnknown {
 			add(fmt.Sprintf("nomination %s aims at %q, which the remote doesn't know (%s) — share it with an explicit 'to'",
 				it.ID, it.Target, chk.Hint()))
 		}
@@ -859,8 +998,9 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 // reaches the remote, which scans it there.
 // startReplay is scan_shares with since: it records the replay and
 // starts its workers (see replayRunner), since a history takes far
-// longer than one tool call.
-func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string) (*mcp.CallToolResult, any, error) {
+// longer than one tool call. The replay only nominates unless autoShare
+// is set (see staging.ReplayState).
+func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string, autoShare bool) (*mcp.CallToolResult, any, error) {
 	if sweepsOff() {
 		return nil, nil, fmt.Errorf("this server runs no background share scans (SHMEM_SCAN=off), so it can't replay history")
 	}
@@ -877,7 +1017,7 @@ func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string
 		}
 		from = t
 	}
-	r, err := staging.StartReplay(ws.Root(), ws.DBPath(), from, replayWorkers()*replaySegmentsPerWorker)
+	r, err := staging.StartReplay(ws.Root(), ws.DBPath(), from, replayWorkers()*replaySegmentsPerWorker, autoShare)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -886,9 +1026,14 @@ func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string
 	if !from.IsZero() {
 		start = from.UTC().Format(time.RFC3339)
 	}
+	mode := "It only nominates: what a share-mode rule matches is staged for review, not shared (pass auto_share to share it without review). " +
+		"Nominations land as each window finishes"
+	if r.AutoShare {
+		mode = "It auto-shares: what a share-mode rule matches is shared without review. Nominations and auto-shares land as each window finishes"
+	}
 	msg := fmt.Sprintf("Replaying memory from %s up to %s under the current share rules, in the background, a window at a time. "+
-		"Nominations and auto-shares land as each window finishes; share_status shows how far it has got.",
-		start, r.Until.UTC().Format(time.RFC3339))
+		"%s; share_status shows how far it has got.",
+		start, r.Until.UTC().Format(time.RFC3339), mode)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}, StructuredContent: r}, nil, nil
 }
 
@@ -1045,4 +1190,51 @@ func editProvenance(facts []types.Fact) []string {
 		add(string(f.ID))
 	}
 	return out
+}
+
+// forgetMessage words forget_nomination's result.
+func forgetMessage(res staging.ForgetResult) string {
+	n := len(res.Forgotten)
+	if n == 0 {
+		return "No nominations to forget."
+	}
+	verb := "Forgot"
+	if res.DryRun {
+		verb = "Would forget"
+	}
+	msg := fmt.Sprintf("%s %d nomination(s)", verb, n)
+	if n == 1 {
+		msg = fmt.Sprintf("%s %s", verb, res.Forgotten[0].ID)
+	}
+	if res.MintedDeleted > 0 {
+		msg += fmt.Sprintf(", with %d fact(s) written for sharing them", res.MintedDeleted)
+	}
+	msg += "."
+	if res.MintedKept > 0 {
+		msg += fmt.Sprintf(" %d such fact(s) stay: something shared or another nomination still uses them.", res.MintedKept)
+	}
+	if !res.DryRun {
+		msg += " Nothing was shared or unshared. A scan may nominate these facts again when it reads them: scan_shares with since replays history."
+	}
+	if res.Warning != "" {
+		msg += " Warning: " + res.Warning
+	}
+	return msg
+}
+
+// shareTitlesBackfilled holds the roots whose older nomination shares
+// this process has already titled (staging.BackfillShareTitles).
+var shareTitlesBackfilled sync.Map
+
+// backfillShareTitles titles a root's older nomination shares in its
+// private ledger, once per root per process, before its share log is
+// read. Best effort: a failure costs only titles, so it is retried on
+// the next read rather than failing this one.
+func backfillShareTitles(root string) {
+	if _, done := shareTitlesBackfilled.Load(root); done {
+		return
+	}
+	if _, err := staging.BackfillShareTitles(root); err == nil {
+		shareTitlesBackfilled.Store(root, true)
+	}
 }

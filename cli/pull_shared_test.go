@@ -229,7 +229,7 @@ func TestIsForeignRef(t *testing.T) {
 	}{
 		{"sparks/shmem", "dan", true},
 		{"dan/shmem", "dan", false},
-		{"dan@secondmoment.ai/shmem", "dan@secondmoment.ai", false},
+		{"dan@example.com/shmem", "dan@example.com", false},
 		{"shmem", "dan", false},
 		{"sparks/shmem", "", true}, // account unknown: an explicit owner is taken as foreign
 		{"/shmem", "dan", false},

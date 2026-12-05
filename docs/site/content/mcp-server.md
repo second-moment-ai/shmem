@@ -155,7 +155,7 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `list_groups` | List groups you own, belong to, and pending invitations |
 | `members_of_group` | List members of a group you own or belong to; `names: true` returns JSON with display names |
 | `people` | Display names of you and the people in your groups (JSON) |
-| `share_project` | Grant a group `r` or `rw` access to one of your projects |
+| `share_project` | Grant a group `r` or `rw` access to one of your named projects (not `default`) |
 | `unshare_project` | Revoke group access from a project; its readers drop their copies on their next sync |
 | `list_shared_projects` | List projects others have shared with you |
 | `create_project` | Register a project tag in your data root (config dir for per-tag `.shmemignore`), e.g. before sharing it |
@@ -167,7 +167,9 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | `get_ignore_rules` | Read your account's `.shmemignore` files (global and per project), each with a version. Hosted servers, for accounts with their own data root |
 | `set_ignore_rules` | Replace one of your account's `.shmemignore` files; refused if it changed since the version you read. Hosted servers, for accounts with their own data root |
 | `share_updates` | What your share scans produced since you last checked: auto-shares to announce and new nominations to offer. Each is returned once |
-| `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `scan_shares` and the rest) work on your account's sharing workspace on the server; with it off, `share_status`, `share_log`, `share_show`, `discard_nomination` and `unshare_facts` still do, so what was shared can be reviewed and pulled back. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
+| `discard_nomination` | Turn a nomination down for good: recorded privately, and the same facts are never nominated again |
+| `forget_nomination` | Clear nominations without deciding on them (`nomination_ids`, or `all`, with `include_discarded` to clear discards too; `dry_run` to count first). Nothing is shared or unshared, and a later scan that reads those facts may nominate them again. See [Clearing nominations](../sharing/#clearing-nominations) |
+| `set_sharing` | Turn sharing on or off for your account, when the server's operator offers it (`SHMEM_SHARING=on` on the server). With it on, the agent sharing tools (`share_facts`, `scan_shares` and the rest) work on your account's sharing workspace on the server; with it off, `share_status`, `share_log`, `share_show`, `discard_nomination`, `forget_nomination` and `unshare_facts` still do, so what was shared can be reviewed and pulled back. With `if_unset`, it sets nothing if the account already has a setting; the CLI uses this to carry over the setting from a machine where sharing was on |
 | `set_telemetry` | Local server only. Record your answer to whether shmem may send anonymous usage statistics from this machine; your agent asks you once, after an `ask_memory` answer, and calls it only with your explicit answer. See [Telemetry](../environment/#telemetry) |
 
 Read access allows `recall_memory`, `ask_memory`, `get_stats`, `list_sources`. Read-write additionally allows `add_memory` and `delete_memory`.

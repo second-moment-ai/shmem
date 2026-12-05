@@ -175,17 +175,27 @@ func momentsOf(spans []*historySpan, lookup func(id string) (types.Fact, bool)) 
 		start, end := sp.Share.When, sp.Share.When
 		if len(facts) > 0 {
 			start, end = facts[0].Timestamp, facts[len(facts)-1].Timestamp
-			m.Title = sharing.FactSnippet(facts[0])
+			m.Title = sharing.ShareTitle(facts)
 		} else {
 			m.DatedByShare = true
+		}
+		if sp.Share.Title != "" {
+			// Your own share of a nomination: its headline, as the
+			// Sharing tab showed it when you approved it.
+			m.Title = sp.Share.Title
 		}
 		if m.Title == "" && sp.Share.Snippet != "(retracted)" {
 			m.Title = sp.Share.Snippet
 		}
 		m.Start, m.End = start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339)
-		for _, f := range facts {
+		for i, f := range facts {
+			content := f.Content
+			if _, body, ok := sharing.NarrationHeadline(f); ok && i == 0 {
+				// The headline is the moment's title, shown above.
+				content = body
+			}
 			m.Facts = append(m.Facts, historyFact{
-				ID: string(f.ID), Content: f.Content, Source: string(f.Source),
+				ID: string(f.ID), Content: content, Source: string(f.Source),
 				Timestamp: f.Timestamp.UTC().Format(time.RFC3339),
 			})
 		}

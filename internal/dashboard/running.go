@@ -69,13 +69,17 @@ func RunningURL() string {
 	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") {
 		return ""
 	}
+	// Probe without the token: the note can outlive the dashboard (a
+	// Ctrl-C skips its cleanup), and whoever holds the port now must not
+	// be handed a secret. A dashboard answers the API with 401 when not
+	// signed in; anything else isn't one.
 	client := http.Client{Timeout: runningProbeTimeout}
 	resp, err := client.Get(strings.TrimRight(info.URL, "/") + "/api/config")
 	if err != nil {
 		return ""
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusOK {
 		return ""
 	}
 	return info.URL

@@ -39,6 +39,10 @@ func (r *RemoteMemoryDB) ListSharedProjectsComplete(ctx context.Context) (refs [
 	return refs, !strings.Contains(text, "Listing incomplete:"), nil
 }
 
+// ParseSharedProjects reads a list_shared_projects answer fetched by
+// another route (the dashboard's, through shareclient): the refs it lists.
+func ParseSharedProjects(text string) ([]string, error) { return parseSharedProjects(text) }
+
 // parseSharedProjects reads the list_shared_projects text. An empty
 // result must be the server's affirmative "nothing shared" answer: the
 // sweep drops local copies of every space missing from this list, so a

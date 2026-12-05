@@ -169,7 +169,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        "share_project",
 			Annotations: annAdditive,
-			Description: "Use on multi-user servers to grant a group read or read-write access to one of your projects.\n\nArgs:\n    project: Project name\n    group: Group name (owner/name, or the bare name of a group you own)\n    permission: Access level — \"r\" (read) or \"rw\" (read-write)",
+			Description: "Use on multi-user servers to grant a group read or read-write access to one of your named projects. The default project (everything captured outside a project) can't be shared.\n\nArgs:\n    project: Project name (required)\n    group: Group name (owner/name, or the bare name of a group you own)\n    permission: Access level — \"r\" (read) or \"rw\" (read-write)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			Project    string `json:"project" jsonschema:"Project name"`
@@ -180,11 +180,17 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("sharing requires authenticated access")
 			}
-			projectName := input.Project
-			if projectName == "" {
-				projectName = projects.DefaultProject
+			// The default project holds everything captured outside a
+			// project, so a single call would open the whole capture
+			// stream to a group. Only named projects are shared.
+			if input.Project == "" || input.Project == projects.DefaultProject {
+				return nil, nil, fmt.Errorf("the default project can't be shared: it holds everything captured outside a project. Create a project for what you want to share (create_project), then share that")
 			}
-			projectPath := filepath.Join(scope.Root, "projects", projectName)
+			projectName := input.Project
+			projectPath, err := projectDir(scope.Root, projectName)
+			if err != nil {
+				return nil, nil, err
+			}
 			if _, err := os.Stat(projectPath); os.IsNotExist(err) {
 				return nil, nil, fmt.Errorf("project %q not found", projectName)
 			}
@@ -216,7 +222,10 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if projectName == "" {
 				projectName = projects.DefaultProject
 			}
-			projectPath := filepath.Join(scope.Root, "projects", projectName)
+			projectPath, err := existingProjectDir(scope.Root, projectName)
+			if err != nil {
+				return nil, nil, err
+			}
 			if err := permissions.UnshareProject(projectPath, scope.User, scope.User, input.Group); err != nil {
 				return nil, nil, err
 			}
@@ -354,7 +363,10 @@ func sharedProjectGrants(reg *permissions.UserRegistry, self string, groups []st
 			continue
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			// A grant on the default project isn't honored (see
+			// callerPermsOn), so it isn't listed either: a space missing
+			// from the listing is one readers' clients drop.
+			if !entry.IsDir() || entry.Name() == projects.DefaultProject {
 				continue
 			}
 			pp, err := permissions.LoadProjectPermissions(filepath.Join(projectsDir, entry.Name()))

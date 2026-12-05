@@ -68,6 +68,11 @@ type Nomination struct {
 	// the parts of a moment nominated for several targets that only
 	// concern the others. Set by the scan, never by the evaluator.
 	omit []string
+	// unmatched is set when the evaluator's rule is no rule's title,
+	// an empty or missing one included; Rule is then empty and named
+	// is what it answered. Set by ruleless.
+	unmatched bool
+	named     string
 	// Resolved by Evaluate from FactIndices:
 	SourceIDs []string `json:"-"`
 	Project   string   `json:"-"`
@@ -151,22 +156,28 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		// index order, and that tag then drives auto-share routing — a
 		// policy bypass. So set Project only when the span is unambiguous;
 		// a mixed span is flagged CrossProject and never auto-shared.
+		// A fact with no project counts too: only global rules cover it,
+		// so a span mixing it with project X's facts must not take X's
+		// rules (and X's mode: share) along with them.
 		projectsSeen := map[string]bool{}
+		noProject := false
 		for _, idx := range n.FactIndices {
 			if idx >= 0 && idx < len(facts) {
 				n.SourceIDs = append(n.SourceIDs, string(facts[idx].ID))
 				if p := facts[idx].Project; p != "" {
 					projectsSeen[p] = true
+				} else {
+					noProject = true
 				}
 			}
 		}
 		if len(n.SourceIDs) == 0 || n.Title == "" {
 			continue // hallucinated indices or empty nomination: drop
 		}
-		switch len(projectsSeen) {
-		case 0:
+		switch {
+		case len(projectsSeen) == 0:
 			n.Project = ""
-		case 1:
+		case len(projectsSeen) == 1 && !noProject:
 			for p := range projectsSeen {
 				n.Project = p
 			}
@@ -177,6 +188,31 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		valid = append(valid, n)
 	}
 	return valid, nil
+}
+
+// maxMoments is how many moments one evaluator window may nominate, as
+// evaluatePromptTemplate tells the model. A moment is one span; a
+// moment aimed at several targets is one nomination per target.
+const maxMoments = 3
+
+// capMoments keeps the nominations of the first max distinct moments
+// (spans), every per-target sibling of each with it, so one answer
+// can't stage or auto-share an unbounded number of moments, each with
+// its own model calls.
+func capMoments(noms []Nomination, max int) []Nomination {
+	kept := map[string]bool{}
+	var out []Nomination
+	for _, n := range noms {
+		key := spanHash(n.SourceIDs)
+		if !kept[key] {
+			if len(kept) == max {
+				continue
+			}
+			kept[key] = true
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // evaluatorBudget caps the facts text in one evaluator prompt.
@@ -317,14 +353,19 @@ func (h *hideList) UnmarshalJSON(b []byte) error {
 // fixes (target: team)") or keep the quotes the list puts around the
 // title; an unknown name would lose the rule's mode and target, so such
 // an answer is read as the title it starts with (the longest, when one
-// title begins another). Anything else is kept as given.
+// title begins another), and a title in another case as the title.
+// Anything else is kept as given: a name that is no rule's, which the
+// scan stages under no rule (see ruleless).
 func ruleTitle(got string, rules []Rule) string {
 	name := strings.TrimSpace(got)
-	best := ""
+	best, folded := "", ""
 	for _, r := range rules {
 		t := r.Title
 		if name == t {
 			return t
+		}
+		if folded == "" && strings.EqualFold(strings.Trim(name, `"`), t) {
+			folded = t
 		}
 		rest, ok := strings.CutPrefix(strings.TrimPrefix(name, `"`), t)
 		if !ok || len(t) <= len(best) {
@@ -337,5 +378,34 @@ func ruleTitle(got string, rules []Rule) string {
 	if best != "" {
 		return best
 	}
+	if folded != "" {
+		return folded
+	}
 	return got
+}
+
+// ruleless marks unmatched each nomination whose rule is none of
+// rules, the ones the evaluator was given, clearing the rule and
+// keeping what it answered in named. A model sometimes answers "rule"
+// with something that is no rule's title (another nomination's
+// headline, a phrase of its own, nothing at all). The moment is still
+// one the model judged worth sharing, so the scan keeps it, but under
+// no rule: nothing aims it or shares it without review, and it isn't
+// listed under the invented name. They are returned after the matched
+// ones, each group in the order given.
+func ruleless(noms []Nomination, rules []Rule) []Nomination {
+	titles := map[string]bool{}
+	for _, r := range rules {
+		titles[r.Title] = true
+	}
+	var matched, unmatched []Nomination
+	for _, n := range noms {
+		if n.Rule != "" && titles[n.Rule] {
+			matched = append(matched, n)
+			continue
+		}
+		n.unmatched, n.named, n.Rule = true, n.Rule, ""
+		unmatched = append(unmatched, n)
+	}
+	return append(matched, unmatched...)
 }

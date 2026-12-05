@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -26,6 +28,9 @@ import (
 // Server holds the dashboard HTTP server state.
 type Server struct {
 	mux            *http.ServeMux
+	handler        http.Handler // mux behind guard (guard.go)
+	token          string       // required to read or change memory (guard.go)
+	session        string       // this run's sign-in cookie value (guard.go)
 	routingLLM     llm.LLM
 	qaLLM          llm.LLM
 	defaultProject string
@@ -50,7 +55,10 @@ func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
 		qaLLM:          qaLLM,
 		defaultProject: defaultProject,
 		cache:          newInsightCache(),
+		token:          newToken(),
+		session:        newToken(),
 	}
+	s.handler = s.guard(s.mux)
 
 	// Best-effort: build the DB cache up front. A failure here
 	// (missing data root, permissions, etc.) is non-fatal — the
@@ -89,7 +97,7 @@ func NewServer(routingLLM, qaLLM llm.LLM, defaultProject string) *Server {
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.handler.ServeHTTP(w, r)
 }
 
 // resolveProject returns the project tag to filter by. Empty string means
@@ -168,9 +176,21 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{
+	cfg := map[string]any{
 		"default_project": s.defaultProject,
-	})
+	}
+	// Which account and server this dashboard reads, for the page to
+	// show: two dashboards open at once (a test instance beside the
+	// real one) otherwise differ only by port.
+	if r, ok := shareclient.Remote(); ok {
+		if u, err := url.Parse(r.URL); err == nil && u.Host != "" {
+			cfg["server"] = u.Host
+		}
+		if acct := sync.CachedAccount(r.Name); acct != "" {
+			cfg["account"] = acct
+		}
+	}
+	writeJSON(w, cfg)
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
