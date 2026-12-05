@@ -954,6 +954,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	t1 := time.Now()
 	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
+	if err == nil && exp.readerVerify() {
+		completion = p.verifyDraft(completion, question, context, today, exp)
+	}
 	rawResponse := completion.Text
 	synthesisMs := float64(time.Since(t1).Microseconds()) / 1000.0
 
