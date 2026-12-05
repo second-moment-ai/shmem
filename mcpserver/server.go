@@ -40,6 +40,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/update"
+	"github.com/second-moment-ai/shmem/internal/view"
 	"github.com/second-moment-ai/shmem/serverauth"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
@@ -2171,6 +2172,9 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 
 	addMemoryTools(server, l, version, hosted)
 	addProjectTools(server, l)
+	if view.Enabled() && !hosted {
+		registerReadView(server, l)
+	}
 
 	// --- Group & sharing tools ---
 	addGroupTools(server, l)

@@ -16,6 +16,8 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
 | `SHMEM_EMBED_MODEL` | Enable the opt-in dense-embedding index by naming an embedding model (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. Off by default — keyword + temporal indexes are the zero-config default. | — |
 | `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `potion` (in-process, no API key, model downloaded once on first use; recommended), `ollama`, or `openai`. Set this when your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …) — without it the embedder falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` and embeddings stay disabled on those providers. `shmem admin status` reports the embedding index state on its `Embeds:` line. | falls back to `SHMEM_QA_PROVIDER`, then `SHMEM_LLM_PROVIDER`, then `ollama` |
+| `SHMEM_VIEW` | **Experimental.** Set to `1` to turn on the view index: keyed summaries and verbatim rules over your facts, maintained in the background after each captured turn (`shmem view`, MCP `read_view`). Off by default. | — |
+| `SHMEM_VIEW_PROVIDER` / `SHMEM_VIEW_MODEL` | Provider and model that maintain the view index. A small, cheap model is enough. | the scan provider and model |
 
 **Project resolution order** (used by all CLI commands and hooks):
 

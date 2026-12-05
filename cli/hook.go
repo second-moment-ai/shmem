@@ -201,6 +201,9 @@ func newHookResponseCmd() *cobra.Command {
 			// this session has accumulated a share-worthy outcome. The
 			// gate is cheap; real work happens in a detached scan.
 			maybeSpawnScan(payload.Cwd)
+			if err == nil {
+				maybeSpawnViewUpdate(projects.GetActiveDBPath())
+			}
 
 			return err
 		},

@@ -108,6 +108,16 @@ When enabled, it's a dense-vector similarity index that bridges the vocabulary g
 - Queries are ranked by brute-force cosine similarity against the stored vectors; an approximate-nearest-neighbor index (e.g. `sqlite-vec`) is the next step if that becomes a bottleneck at scale
 - Its ranking is fused with the keyword index's by rank (reciprocal rank fusion), since BM25 and cosine scores aren't on one scale
 
+### View index (experimental, opt-in)
+
+**Off by default**; `SHMEM_VIEW=1` turns it on. The other indexes find facts for a query. The view index is a different kind of index: a small materialized view over all your facts that an agent reads before a task, then falls back to normal retrieval.
+
+- **Keyed rows.** A key names what a row is about: `project:<name>`, `person:<name>` (the user is `person:user`), `task:<family>`, or `scope:<where a rule applies>`. Each row has a **summary**, merged and generalized, and **exceptions**: rules, preferences and decisions copied verbatim from what the user said and never folded into the summary. A preference stated once stays as written.
+- **Provenance.** Each row keeps the facts it came from. Deleting a fact removes its exceptions and marks the rows it fed stale.
+- **Maintained incrementally, never inside `add`.** After a captured turn, the hook starts `shmem view update --background` (at most every few minutes). It reads facts past its cursor, batches them by session, and routes each batch to keys and pulls out its exceptions with one small-model call. Each exception is checked against its source fact, and one the model paraphrased is marked so. The rest becomes notes, which are merged into the summary once enough are pending.
+- **Compaction.** A chain of incremental merges depends on order and drifts. `shmem view compact` rebuilds summaries from all of a row's notes at once.
+- **Reading.** `shmem view read "<task>"` or the MCP tool `read_view` returns the rows most relevant to a task, exceptions first by relevance.
+
 **Full-scan mode**: Below 10K facts, shmem scores all facts directly rather than using the capped index lookup. This is faster and more accurate for small datasets.
 
 ### Multi-index fusion

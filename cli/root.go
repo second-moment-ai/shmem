@@ -75,6 +75,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newLoginCmd(),
 		newSyncCmd(),
 		newLogoutCmd(),
+		newViewCmd(),
 	)
 
 	// Hidden aliases for backward compatibility (shmem status, shmem project, etc.)
