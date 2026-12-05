@@ -45,17 +45,17 @@ func TestShapeBudget_ExplicitWins(t *testing.T) {
 func TestRouteMaxFacts_HonorsExplicit(t *testing.T) {
 	p := &Pipeline{}
 
-	if got := p.routeMaxFacts(QuestionDefault, 150, true); got != 150 {
+	if got := p.routeMaxFacts(QuestionDefault, 150, true, nil); got != 150 {
 		t.Errorf("explicit 150 became %d", got)
 	}
-	if got := p.routeMaxFacts(QuestionDefault, 150, false); got != maxFactsSynthesis {
+	if got := p.routeMaxFacts(QuestionDefault, 150, false, nil); got != maxFactsSynthesis {
 		t.Errorf("default should use the shape budget, got %d", got)
 	}
 
 	// SHMEM_QA_MAX_FACTS is an operator knob and still outranks the user's
 	// flag — an operator pinning a cap wants it to hold.
 	t.Setenv(envMaxFactsOverride, "9")
-	if got := p.routeMaxFacts(QuestionDefault, 150, true); got != 9 {
+	if got := p.routeMaxFacts(QuestionDefault, 150, true, nil); got != 9 {
 		t.Errorf("operator override should outrank an explicit flag, got %d", got)
 	}
 }

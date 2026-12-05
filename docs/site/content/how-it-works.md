@@ -16,6 +16,7 @@ Agent (Claude Code, Cursor, etc.)
   └── ask_memory ──→ Question-Answering Pipeline
                        ├── Classify question type
                        ├── Retrieve facts (multi-index)
+                       ├── Cut each fact to its relevant ~4,000 bytes
                        ├── Format context (timestamps, sessions)
                        ├── Build type-specific prompt
                        ├── Generate answer (LLM)

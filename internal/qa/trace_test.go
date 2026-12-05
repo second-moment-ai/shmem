@@ -252,7 +252,7 @@ func checkAskTrace(t *testing.T, p *Pipeline, q string, maxFacts int, explicit b
 	case explicit && maxFacts > 0:
 		wantSource = "caller"
 	}
-	if tr.BudgetSource != wantSource || tr.ResolvedBudget != p.routeMaxFacts(res.QuestionType, maxFacts, explicit) {
+	if tr.BudgetSource != wantSource || tr.ResolvedBudget != p.routeMaxFacts(res.QuestionType, maxFacts, explicit, sizeLimitFromEnv()) {
 		t.Errorf("%q: budget %d from %q, want %q", q, tr.ResolvedBudget, tr.BudgetSource, wantSource)
 	}
 

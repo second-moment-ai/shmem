@@ -459,7 +459,7 @@ func TestAskEmbedRouter(t *testing.T) {
 	if got.QuestionType != QuestionAggregative || got.Classifier != classifierEmbed || got.EmbedClassify == nil || last(got) != "" {
 		t.Fatalf("router: type %s classifier %q hint %q", got.QuestionType, got.Classifier, last(got))
 	}
-	if got.ResolvedBudget != budgetForQuestionType(QuestionAggregative) {
+	if got.ResolvedBudget != sizeLimitFromEnv().scaleBudget(budgetForQuestionType(QuestionAggregative)) {
 		t.Fatalf("router budget %d", got.ResolvedBudget)
 	}
 	// No regex temporal cue, but the router says temporal.

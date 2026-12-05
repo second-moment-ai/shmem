@@ -65,6 +65,11 @@ const (
 // current ones), which is why raising it only to 25 took that type from
 // 83.3% to 95.8% on the calibration set while the arm that sent the entire
 // transcript scored worst of all on it.
+//
+// These are the base budgets. Ask scales them by the fact size limit's
+// budget percentage, 200% by default (see SizeLimit and routeMaxFacts):
+// once each fact is cut to 4,000 bytes, twice as many fit the same
+// token budget.
 const (
 	maxFactsSynthesis = 120 // aggregative / preference / default — token budget binds
 	maxFactsTemporal  = 85  // temporal — measured 81 for 95% evidence coverage
@@ -221,7 +226,13 @@ func resolveMaxFacts(in int) int {
 // Order of precedence:
 //  1. SHMEM_QA_MAX_FACTS — operator override; wins over everything.
 //  2. An explicitly-supplied caller value — the user named a number.
-//  3. The question's answer shape (budgetForQuestionType).
+//  3. The question's answer shape (budgetForQuestionType), scaled by the
+//     size limit's budget percentage (sl.BudgetPct; nil leaves it as is).
+//
+// Only the shape-derived budget is scaled. The override and an explicit
+// caller value are numbers someone chose, so they are used exactly as
+// given: `--max-facts 50` retrieves 50 facts, not 100. The size limit's
+// per-fact cut still applies to them.
 //
 // No LLM call, no network, no failure mode. This used to front every ask
 // with a "would memory help?" classification whose only remaining effect
@@ -235,7 +246,7 @@ func resolveMaxFacts(in int) int {
 // and a knowledge-update question got 12, with no indication the argument
 // had been discarded. After #320 removed the gate, callerMaxFacts was
 // accepted and then ignored outright.
-func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, explicit bool) int {
+func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, explicit bool, sl *SizeLimit) int {
 	if v := os.Getenv(envMaxFactsOverride); v != "" {
 		mf, err := strconv.Atoi(v)
 		if err != nil || mf <= 0 {
@@ -244,7 +255,10 @@ func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, 
 			return mf
 		}
 	}
-	return shapeBudget(questionType, callerMaxFacts, explicit)
+	if explicit && callerMaxFacts > 0 {
+		return shapeBudget(questionType, callerMaxFacts, explicit)
+	}
+	return sl.scaleBudget(shapeBudget(questionType, callerMaxFacts, explicit))
 }
 
 // extractTimeFilter extracts relative time references from a question and
@@ -433,14 +447,15 @@ type AskOptions struct {
 //     classifier, no LLM; the Experiment can select another Router).
 //     Every later step that depends on the kind of question reads the
 //     target.
-//  2. Class-aware retrieval routing — pick the fact-budget (8 for
-//     memory-needed / 50 for memory-helpful / skip for memory-irrelevant)
-//     or fall through to the caller arg. See routeMaxFacts.
+//  2. Pick the fact budget: the operator override, the caller's explicit
+//     value, or the question type's budget scaled by the fact size
+//     limit. See routeMaxFacts.
 //  3. Extract time filters from question (e.g., "in the last hour")
 //  4. Retrieve relevant facts via db.Recall() with time constraints
 //  5. Apply optional fact filter (e.g., caller identity); for a
 //     self-question, put a sample of the asker's own facts first
-//  6. Format facts as structured context
+//  6. Cut each fact to the size limit, then fit the context budget, and
+//     format facts as structured context
 //  7. Build type-specific prompt
 //  8. Call LLM for synthesis
 //  9. Extract answer from LLM response
@@ -499,12 +514,21 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		trace.Target = &t
 	}
 
+	// The fact size limit: on by default, SHMEM_QA_SIZE_LIMIT changes or
+	// turns it off. It scales the shape-derived budget here and cuts each
+	// fact before the context budget fills, below.
+	sizeLimit := sizeLimitFromEnv()
+
 	// Retrieval budget: an operator override, an explicitly-supplied
 	// caller value, or the question's answer shape. Local and
 	// deterministic.
-	resolvedMaxFacts := exp.sizeLimit().scaleBudget(p.routeMaxFacts(exp.budgetType(target.RetrievalType), maxFacts, explicitMaxFacts))
+	if es := exp.sizeLimit(); es != nil {
+		// An experiment setting replaces the default for this ask.
+		sizeLimit = es
+	}
+	resolvedMaxFacts := p.routeMaxFacts(exp.budgetType(target.RetrievalType), maxFacts, explicitMaxFacts, sizeLimit)
 	if os.Getenv(envVerbose) != "" {
-		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d\n", questionType, resolvedMaxFacts)
+		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d size_limit=%s\n", questionType, resolvedMaxFacts, sizeLimit)
 	}
 
 	// Extract time filters from question and try filtered recall first.
@@ -818,11 +842,24 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// rejects input plus max_tokens over the context window.
 	contextTokenBudget := exp.contextBudget(150000 - max(0, llm.QAMaxTokens()-2048))
 	var factsDropped, factsExcerpted int
+	// storedContent keeps each fact's content from before the cuts, so
+	// citations are titled from the fact itself, not from an excerpt.
+	var storedContent map[types.FactID]string
 	if len(recallResult.Facts) > 0 {
 		recallResult.Facts = exp.frontFirst(recallResult.Facts)
 		originalCount := len(recallResult.Facts)
+		// The size limit's cut is routine, not a sign the budget ran
+		// out, so it is not counted in factsExcerpted (and adds no
+		// TrimNote); fitContextBudget counts only its own further cuts.
+		storedContent = make(map[types.FactID]string, len(recallResult.Facts))
+		for _, f := range recallResult.Facts {
+			storedContent[f.ID] = f.Content
+		}
+		recallResult.Facts = sizeLimit.cutFacts(question, recallResult.Facts)
+		// The trace reports fitContextBudget's own drops and excerpts, as
+		// Result does; the size limit's routine cut is not one.
 		beforeFit := recallResult.Facts
-		recallResult.Facts, factsExcerpted = fitContextBudget(question, exp.sizeLimit().cutFacts(question, recallResult.Facts), contextTokenBudget, exp.perFactTokens(contextTokenBudget))
+		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget, exp.perFactTokens(contextTokenBudget))
 		factsDropped = originalCount - len(recallResult.Facts)
 		if trace != nil {
 			trace.ContextBudget = contextTokenBudget
@@ -920,7 +957,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		Target:         target,
 		FactsConsulted: len(recallResult.Facts),
 		FactIDs:        factIDs,
-		Citations:      buildCitations(cited, own, names),
+		Citations:      buildCitations(withStoredContent(cited, storedContent), own, names),
 		RetrievalMs:    retrievalMs,
 		SynthesisMs:    synthesisMs,
 		FactsDropped:   factsDropped,
@@ -1034,6 +1071,24 @@ func firstKept(facts []types.Fact, n int, keep func(types.Fact) bool) []types.Fa
 		}
 	}
 	return facts
+}
+
+// withStoredContent returns facts with each one's content put back to
+// what it was before the size limit and the context budget cut it, from
+// content (keyed by ID). Only the content changes: metadata keeps any
+// fencing applied for the reader. facts itself is not modified.
+func withStoredContent(facts []types.Fact, content map[types.FactID]string) []types.Fact {
+	if len(content) == 0 {
+		return facts
+	}
+	out := make([]types.Fact, len(facts))
+	for i, f := range facts {
+		if c, ok := content[f.ID]; ok {
+			f.Content = c
+		}
+		out[i] = f
+	}
+	return out
 }
 
 // keepFacts returns the facts for which keep is true, in order.

@@ -230,7 +230,7 @@ func TestDefaultRouterParity(t *testing.T) {
 				max      int
 				explicit bool
 			}{{50, false}, {0, false}, {7, true}, {200, true}} {
-				if got, want := p.routeMaxFacts(tg.RetrievalType, c.max, c.explicit), p.routeMaxFacts(old, c.max, c.explicit); got != want {
+				if got, want := p.routeMaxFacts(tg.RetrievalType, c.max, c.explicit, nil), p.routeMaxFacts(old, c.max, c.explicit, nil); got != want {
 					t.Fatalf("%q: budget %d, want %d", q, got, want)
 				}
 			}

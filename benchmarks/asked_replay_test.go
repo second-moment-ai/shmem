@@ -1804,14 +1804,14 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			exp.Hybrid = h
 			o.Hybrid = os.Getenv(qa.HybridEnv)
 		}
-		if sl, err := qa.ParseSizeLimit(os.Getenv(qa.SizeLimitEnv)); err != nil {
-			t.Fatalf("%s: %v", qa.SizeLimitEnv, err)
+		if sl, err := qa.ParseExpSizeLimit(os.Getenv(qa.ExpSizeLimitEnv)); err != nil {
+			t.Fatalf("%s: %v", qa.ExpSizeLimitEnv, err)
 		} else if sl != nil {
 			if exp == nil {
 				exp = &qa.Experiment{}
 			}
 			exp.SizeLimit = sl
-			o.SizeLimit = os.Getenv(qa.SizeLimitEnv)
+			o.SizeLimit = os.Getenv(qa.ExpSizeLimitEnv)
 		}
 		if nd, err := qa.ParseNearDup(os.Getenv(qa.NearDupEnv)); err != nil {
 			t.Fatalf("%s: %v", qa.NearDupEnv, err)
