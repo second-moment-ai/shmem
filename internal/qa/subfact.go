@@ -3,6 +3,8 @@ package qa
 import (
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -62,15 +64,10 @@ func SelectRelevantSlice(question, content string, maxTokens int) string {
 		return headSlice(content, maxChars)
 	}
 
-	// lc is a lowercased copy for case-insensitive matching. For ASCII/BMP
-	// text ToLower preserves byte length, so lc indices map 1:1 to content.
-	// If a rune's lowercase form changes length (rare), we emit from lc
-	// instead of content to keep indices valid.
-	lc := strings.ToLower(content)
-	src := content
-	if len(lc) != len(content) {
-		src = lc
-	}
+	// lc is a lowercased copy for case-insensitive matching, the same
+	// length as content (lowerSameLen), so its indices map 1:1 to content
+	// and passages are always emitted from content in its original case.
+	lc := lowerSameLen(content)
 
 	// Per-gram sorted match positions in lc, so each window can be scored by
 	// binary search instead of a substring scan.
@@ -158,7 +155,7 @@ func SelectRelevantSlice(question, content string, maxTokens int) string {
 	var b strings.Builder
 	prevEnd := -1
 	for _, s := range chosen {
-		st, en := snapBounds(src, s.start, s.end)
+		st, en := snapBounds(content, s.start, s.end)
 		if st < prevEnd { // margins made spans touch/overlap — keep it contiguous
 			st = prevEnd
 		}
@@ -170,7 +167,7 @@ func SelectRelevantSlice(question, content string, maxTokens int) string {
 		} else if b.Len() > 0 {
 			b.WriteString("\n")
 		}
-		b.WriteString(strings.TrimSpace(src[st:en]))
+		b.WriteString(strings.TrimSpace(content[st:en]))
 		prevEnd = en
 	}
 	return strings.TrimSpace(b.String())
@@ -236,7 +233,9 @@ func overlapsAny(start, end int, spans []span) bool {
 }
 
 // snapBounds nudges [start,end) outward to nearby whitespace (within snapScan)
-// so passages don't begin or end mid-token.
+// so passages don't begin or end mid-token, and always onto UTF-8 rune
+// boundaries, so text without spaces (Chinese, Japanese) is never split
+// mid-character.
 func snapBounds(s string, start, end int) (int, int) {
 	for i := 0; i < snapScan && start > 0 && !isSpace(s[start-1]); i++ {
 		start--
@@ -244,7 +243,48 @@ func snapBounds(s string, start, end int) (int, int) {
 	for i := 0; i < snapScan && end < len(s) && !isSpace(s[end-1]); i++ {
 		end++
 	}
+	for start > 0 && start < len(s) && !utf8.RuneStart(s[start]) {
+		start--
+	}
+	for end < len(s) && !utf8.RuneStart(s[end]) {
+		end++
+	}
 	return start, end
+}
+
+// runeFloor moves byte offset i in s back to the start of the rune it
+// falls in, so s[:i] is never cut mid-character.
+func runeFloor(s string, i int) int {
+	if i >= len(s) {
+		return len(s)
+	}
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return i
+}
+
+// lowerSameLen lowercases s rune by rune, keeping any rune whose
+// lowercase form has a different UTF-8 length (U+0130, the Kelvin sign)
+// and any invalid byte as they are, so the result has exactly s's byte
+// length and offsets into it are offsets into s.
+func lowerSameLen(s string) string {
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size <= 1 {
+			b = append(b, s[i])
+			i++
+			continue
+		}
+		if lr := unicode.ToLower(r); lr != r && utf8.RuneLen(lr) == size {
+			b = utf8.AppendRune(b, lr)
+		} else {
+			b = append(b, s[i:i+size]...)
+		}
+		i += size
+	}
+	return string(b)
 }
 
 func isSpace(b byte) bool { return b == ' ' || b == '\n' || b == '\t' || b == '\r' }
@@ -254,5 +294,5 @@ func headSlice(content string, maxChars int) string {
 	if len(content) <= maxChars {
 		return content
 	}
-	return strings.TrimSpace(content[:maxChars]) + "\n[…]"
+	return strings.TrimSpace(content[:runeFloor(content, maxChars)]) + "\n[…]"
 }
