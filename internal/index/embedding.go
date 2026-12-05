@@ -69,11 +69,9 @@ type EmbeddingIndex struct {
 	// vector; it moves only past a pass that embedded everything it found.
 	scanRid int64
 	mem     memVectors
-	// bad holds facts the embedder failed on while it embedded others (see
-	// embedFacts). Passes in this process leave them out, so one fact the
-	// embedder can't take doesn't stall every pass on it; a new process
-	// tries them again.
-	bad map[types.FactID]bool
+	// fails counts, per fact, the passes in which the embedder failed on
+	// the fact by itself (see factFailLimit).
+	fails map[types.FactID]factFailures
 	// prepared is the store handle prepare last readied; dim is the
 	// embedder's vector size, learned once.
 	prepared VectorStore
@@ -301,6 +299,9 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, prog
 	if err != nil {
 		return false, err
 	}
+	// Vectors a writable store refused earlier are saved first. If it
+	// still refuses, this pass keeps new vectors in memory too.
+	saveFailed := vs.ReadOnly() || !e.flushMemory(vs)
 	missing, err := e.missingIDs(vs, after)
 	if err != nil {
 		return false, err
@@ -341,7 +342,6 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, prog
 			}
 		}
 	}
-	saveFailed := vs.ReadOnly()
 	done := 0
 	for i := 0; i < len(missing); i += batchSize {
 		// The first batch always runs, so a slow start can't leave a
@@ -353,17 +353,8 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, prog
 		if facts, err = vs.GetMany(missing[i:min(i+batchSize, len(missing))]); err != nil {
 			return false, err
 		}
-		fresh, outOfTime, bad := e.embedFacts(facts, deadline)
-		if len(bad) > 0 {
-			e.mu.Lock()
-			if e.bad == nil {
-				e.bad = map[types.FactID]bool{}
-			}
-			for _, id := range bad {
-				e.bad[id] = true
-			}
-			e.mu.Unlock()
-		}
+		fresh, outOfTime, failed := e.embedFacts(facts, deadline)
+		e.noteFailures(failed, time.Now())
 		if outOfTime {
 			more = true
 		} else if len(fresh) < len(facts) {
@@ -398,46 +389,75 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, prog
 	return more, nil
 }
 
-// missingIDs lists the facts above after with no stored vector, less the
-// ones this process gave up on (bad) and, on a store that can't be
-// written, those whose vector is held in memory: without that, every pass
-// over such a store would embed the same facts again and never reach the
-// rest. On a writable store, vectors held in memory after a failed save
-// are saved again first (flushMemory) and stay listed until they are.
-func (e *EmbeddingIndex) missingIDs(vs VectorStore, after int64) ([]types.FactID, error) {
-	if !vs.ReadOnly() {
-		e.flushMemory(vs)
+// factFailLimit is how many passes may fail to embed one fact on its own
+// before passes leave it out, for factFailHoldoff. A fact the embedder
+// can't take (too long for its context window) then stops costing every
+// pass a retry, while one that failed on a passing error (a rate limit, a
+// timeout) is tried again later.
+const (
+	factFailLimit   = 3
+	factFailHoldoff = time.Hour
+)
+
+// factFailures is one fact's count of failed passes, and when the last
+// one was.
+type factFailures struct {
+	n    int
+	last time.Time
+}
+
+// noteFailures counts a failed pass for each fact in failed.
+func (e *EmbeddingIndex) noteFailures(failed []types.FactID, now time.Time) {
+	if len(failed) == 0 {
+		return
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.fails == nil {
+		e.fails = map[types.FactID]factFailures{}
+	}
+	for _, id := range failed {
+		f := e.fails[id]
+		e.fails[id] = factFailures{n: f.n + 1, last: now}
+	}
+}
+
+// missingIDs lists the facts above after with no stored vector, less those
+// with a vector held in memory (the store would not take it; flushMemory
+// keeps trying) and those held off after failing factFailLimit passes.
+// Leaving both out is what lets each pass reach facts it hasn't tried.
+func (e *EmbeddingIndex) missingIDs(vs VectorStore, after int64) ([]types.FactID, error) {
 	ids, err := vs.MissingVectorIDs(e.model, after)
 	if err != nil {
 		return nil, err
 	}
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	readOnly := vs.ReadOnly()
-	if len(e.bad) == 0 && (!readOnly || len(e.mem.pos) == 0) {
-		return ids, nil
-	}
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	kept := ids[:0]
 	for _, id := range ids {
-		if e.bad[id] {
+		if _, inMem := e.mem.pos[id]; inMem {
 			continue
 		}
-		if _, inMem := e.mem.pos[id]; readOnly && inMem {
-			continue
+		if f, ok := e.fails[id]; ok && f.n >= factFailLimit {
+			if now.Sub(f.last) < factFailHoldoff {
+				continue
+			}
+			delete(e.fails, id) // held off long enough: try it again
 		}
 		kept = append(kept, id)
 	}
 	return kept, nil
 }
 
-// flushMemory saves the vectors held in memory to a writable store, which
-// refused them earlier, and drops them from memory once saved.
-func (e *EmbeddingIndex) flushMemory(vs VectorStore) {
+// flushMemory saves the vectors held in memory to the store, which refused
+// them earlier, and drops them from memory once saved. It reports whether
+// the store took them (true when there was nothing to save).
+func (e *EmbeddingIndex) flushMemory(vs VectorStore) bool {
 	e.mu.RLock()
 	if len(e.mem.ids) == 0 {
 		e.mu.RUnlock()
-		return
+		return true
 	}
 	vecs := make(map[types.FactID][]float32, len(e.mem.ids))
 	for i, id := range e.mem.ids {
@@ -445,13 +465,14 @@ func (e *EmbeddingIndex) flushMemory(vs VectorStore) {
 	}
 	e.mu.RUnlock()
 	if err := vs.SaveVectors(e.model, vecs); err != nil {
-		return
+		return false
 	}
 	e.mu.Lock()
 	for id := range vecs {
 		e.mem.remove(id)
 	}
 	e.mu.Unlock()
+	return true
 }
 
 // Rebind points a built index at a reopened handle on the same store and
@@ -490,27 +511,26 @@ func (e *EmbeddingIndex) Refresh() {
 // embedFacts embeds facts in batches, truncating each input to
 // MaxEmbedContentBytes. A batch that fails (e.g. one fact still exceeds the
 // model's context window) is retried per-item so a single bad fact can't abort
-// the whole build; items that still fail are skipped and counted. Returns the
-// vectors it successfully produced, and in bad the facts that failed alone
-// while others in their batch embedded, which are the facts the embedder
-// can't take (not an outage, where every one fails).
+// the whole build; items that still fail are skipped, counted, and returned
+// in failed. Returns the vectors it successfully produced.
 //
 // With a non-zero deadline it stops starting embed calls once the deadline
 // has passed, and outOfTime reports that facts were left for a later pass.
-// The first batch and the first per-fact retry always run, so a slow,
-// failing embedder still makes progress each pass.
-func (e *EmbeddingIndex) embedFacts(facts []types.Fact, deadline time.Time) (out map[types.FactID][]float32, outOfTime bool, bad []types.FactID) {
+// The first batch and the first per-fact retry always run, so each pass
+// either embeds a fact or counts a failure against one, and a fact that
+// keeps failing is eventually left out (see factFailLimit).
+func (e *EmbeddingIndex) embedFacts(facts []types.Fact, deadline time.Time) (out map[types.FactID][]float32, outOfTime bool, failed []types.FactID) {
 	out = make(map[types.FactID][]float32, len(facts))
 	late := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
-	skipped, retries := 0, 0
+	retries := 0
 	defer func() {
-		if skipped > 0 {
-			warn.Warnf("embedding", "%d fact(s) skipped (content exceeds embedder context window even after truncation); still keyword-searchable", skipped)
+		if len(failed) > 0 {
+			warn.Warnf("embedding", "%d fact(s) could not be embedded (too long for the embedder, or it failed); still keyword-searchable", len(failed))
 		}
 	}()
 	for i := 0; i < len(facts); i += embedBatchSize {
 		if i > 0 && late() {
-			return out, true, bad
+			return out, true, failed
 		}
 		batch := facts[i:min(i+embedBatchSize, len(facts))]
 		texts := make([]string, len(batch))
@@ -525,15 +545,10 @@ func (e *EmbeddingIndex) embedFacts(facts []types.Fact, deadline time.Time) (out
 			continue
 		}
 		// Batch failed — fall back to per-item so one bad fact doesn't lose
-		// the whole batch. Skip items that still fail (over-context outliers).
-		var failed []types.FactID
-		ok := 0
+		// the whole batch.
 		for _, f := range batch {
 			if retries > 0 && late() {
-				if ok > 0 {
-					bad = append(bad, failed...)
-				}
-				return out, true, bad
+				return out, true, failed
 			}
 			retries++
 			one, oerr := e.embedder.Embed([]string{truncateForEmbed(f.Content)})
@@ -541,15 +556,10 @@ func (e *EmbeddingIndex) embedFacts(facts []types.Fact, deadline time.Time) (out
 				failed = append(failed, f.ID)
 				continue
 			}
-			ok++
 			out[f.ID] = one[0]
 		}
-		skipped += len(failed)
-		if ok > 0 {
-			bad = append(bad, failed...)
-		}
 	}
-	return out, false, bad
+	return out, false, failed
 }
 
 // truncateForEmbed caps embed input at MaxEmbedContentBytes (see const).

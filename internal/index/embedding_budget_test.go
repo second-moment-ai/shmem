@@ -285,9 +285,9 @@ func TestEmbeddingIndex_SlowFailingBatchStillProgresses(t *testing.T) {
 	}
 }
 
-// A fact the embedder can't take, while it takes the others, is left out
-// of later passes in this process instead of stalling every one.
-func TestEmbeddingIndex_BadFactDoesNotStallPasses(t *testing.T) {
+// A fact the embedder can't take is left out after failing factFailLimit
+// passes, and tried again once factFailHoldoff has passed.
+func TestEmbeddingIndex_BadFactHeldOffAfterRepeatedFailures(t *testing.T) {
 	facts := manyFacts(3)
 	facts[0].Content = strings.Repeat("x", 50)
 	vs := newFakeVectorStore(facts...)
@@ -297,15 +297,109 @@ func TestEmbeddingIndex_BadFactDoesNotStallPasses(t *testing.T) {
 	if err := e.BuildFrom(nil); err != nil {
 		t.Fatal(err)
 	}
-	missing, err := e.missingIDs(vs, 0)
-	if err != nil {
-		t.Fatal(err)
+	for pass := 2; pass <= factFailLimit; pass++ {
+		missing, _ := e.missingIDs(vs, 0)
+		if len(missing) != 1 {
+			t.Fatalf("before pass %d, missing = %v, want the bad fact still tried", pass, missing)
+		}
+		e.stale.Store(true)
+		e.Refresh()
 	}
-	if len(missing) != 0 {
-		t.Errorf("missing after a pass = %v, want the bad fact left out", missing)
+	if missing, _ := e.missingIDs(vs, 0); len(missing) != 0 {
+		t.Errorf("after %d failed passes, missing = %v, want the bad fact held off", factFailLimit, missing)
 	}
 	if got := len(vs.data["counting"]); got != 2 {
 		t.Errorf("store holds %d vectors, want the 2 good facts", got)
+	}
+	// Once the holdoff has passed, the fact is tried again.
+	e.mu.Lock()
+	f := e.fails[facts[0].ID]
+	f.last = time.Now().Add(-factFailHoldoff - time.Minute)
+	e.fails[facts[0].ID] = f
+	e.mu.Unlock()
+	if missing, _ := e.missingIDs(vs, 0); len(missing) != 1 {
+		t.Errorf("after the holdoff, missing = %v, want the fact tried again", missing)
+	}
+}
+
+// A passing error on single facts (a rate limit) counts once per pass, so
+// the fact is embedded by a later pass rather than given up on.
+func TestEmbeddingIndex_TransientFailureIsRetried(t *testing.T) {
+	vs := newFakeVectorStore(manyFacts(3)...)
+	emb := &flakyEmbedder{failFirst: 1}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(time.Second)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	e.stale.Store(true)
+	e.Refresh()
+	if got := len(vs.data["counting"]); got != 3 {
+		t.Errorf("store holds %d vectors, want 3 after the next pass", got)
+	}
+}
+
+// flakyEmbedder rejects batches, and the first failFirst single-fact calls.
+type flakyEmbedder struct {
+	countingEmbedder
+	failFirst int
+}
+
+func (f *flakyEmbedder) Embed(texts []string) ([][]float32, error) {
+	if len(texts) == 1 && texts[0] != dimensionProbe && f.failFirst > 0 {
+		f.failFirst--
+		return nil, fmt.Errorf("429 too many requests")
+	}
+	if len(texts) > 1 {
+		return nil, fmt.Errorf("batch rejected")
+	}
+	return f.countingEmbedder.Embed(texts)
+}
+
+// The first fact of a slow, failing batch is the one the embedder rejects:
+// passes still move on, once it has failed factFailLimit times.
+func TestEmbeddingIndex_SlowBatchWithBadFirstFactProgresses(t *testing.T) {
+	facts := manyFacts(3)
+	facts[0].Content = strings.Repeat("x", 50)
+	vs := newFakeVectorStore(facts...)
+	emb := &slowFailingBatchEmbedder{delay: 20 * time.Millisecond}
+	emb.maxLen = 20
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(time.Millisecond)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20 && e.NeedsRefresh(); i++ {
+		e.Refresh()
+	}
+	if got := len(vs.data["counting"]); got != 2 {
+		t.Errorf("store holds %d vectors, want the 2 good facts", got)
+	}
+	if e.NeedsRefresh() {
+		t.Error("index still stale after the good facts were embedded")
+	}
+}
+
+// A writable store whose saves keep failing (a full disk) holds vectors in
+// memory, and each pass moves on to facts it hasn't embedded.
+func TestEmbeddingIndex_PersistentSaveFailureStillProgresses(t *testing.T) {
+	n := 100
+	vs := newFakeVectorStore(manyFacts(n)...)
+	vs.saveFails = 1 << 30
+	emb := &slowEmbedder{delay: 5 * time.Millisecond}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(time.Millisecond)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20 && e.NeedsRefresh(); i++ {
+		e.Refresh()
+	}
+	if got := e.Len(); got != n {
+		t.Errorf("index holds %d vectors, want all %d", got, n)
+	}
+	if emb.embedded != n {
+		t.Errorf("embedded %d texts for %d facts; facts were embedded again", emb.embedded, n)
 	}
 }
 
