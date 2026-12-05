@@ -400,8 +400,8 @@ type AskOptions struct {
 //     lift facts that share a rare identifier with the top ones, and cut
 //     to the budget; for a self-question, put a sample of the asker's own
 //     facts first
-//  7. Cut each fact to the size limit, then fit the context budget, send
-//     the linked facts last, and format facts as structured context
+//  7. Cut each fact to the size limit, then fit the context budget, and
+//     format facts as structured context
 //  8. Build type-specific prompt
 //  9. Call LLM for synthesis
 //  10. Extract answer from LLM response
@@ -539,25 +539,28 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		if sizeLimit != nil {
 			costChars = sizeLimit.Chars
 		}
-		recallResult.Facts = ranking.Rerank.apply(p.DB.Store, question, recallResult.Facts, recallResult.Unmatched, costChars)
+		// When the recency prior fires it lifts newer facts in recall, so
+		// they reach the reranker, and again after it, so the rescoring
+		// does not undo the lift.
+		var lift func(types.Fact) float64
+		if timeFilter.RecencyHalfLife > 0 {
+			lift = func(f types.Fact) float64 {
+				return db.RecencyLift(timeFilter.RecencyNow.Sub(f.Timestamp), timeFilter.RecencyHalfLife)
+			}
+		}
+		recallResult.Facts = ranking.Rerank.apply(p.DB.Store, question, recallResult.Facts, recallResult.Unmatched, costChars, lift)
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, poolDepth)
 	if ranking.FoldRepeats {
 		recallResult.Facts = foldRepeats(recallResult.Facts)
 	}
-	var linked []types.FactID
-	var preRank map[types.FactID]int
 	if ranking.IdentLinks != nil {
-		preRank = make(map[types.FactID]int, len(recallResult.Facts))
-		for i, f := range recallResult.Facts {
-			preRank[f.ID] = i
-		}
 		var win store.TimeWindow
 		if usedWindow {
 			win = store.TimeWindow{Since: timeFilter.Since, Before: timeFilter.Before}
 		}
 		linkKeep := outsideKeep(keep, win, recallResult.Facts, ranking.FoldRepeats)
-		recallResult.Facts, linked = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, resolvedMaxFacts, linkKeep)
+		recallResult.Facts, _ = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, recallResult.Unmatched, resolvedMaxFacts, linkKeep)
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, resolvedMaxFacts)
 	retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
@@ -612,12 +615,6 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		recallResult.Facts = sizeLimit.cutFacts(question, recallResult.Facts)
 		recallResult.Facts, factsExcerpted = fitContextBudget(question, recallResult.Facts, contextTokenBudget)
 		factsDropped = originalCount - len(recallResult.Facts)
-		// The facts the links lifted compete for the budget at the place
-		// they scored, then go to the reader after the others, which keep
-		// the order they had before the links ran.
-		if ranking.LinkedLast {
-			recallResult.Facts = linkedLast(recallResult.Facts, linked, preRank)
-		}
 		// The answer carries a note about the trim (Result.TrimNote); this
 		// warning adds advice for whoever reads the process's stderr.
 		if factsDropped > 0 && !skipTrimWarning {

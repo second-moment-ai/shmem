@@ -17,7 +17,7 @@ import (
 
 func clearRankingEnv(t *testing.T) {
 	t.Helper()
-	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, FoldRepeatsEnv, LinkedLastEnv} {
+	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "")
 	}
 }
@@ -25,15 +25,15 @@ func clearRankingEnv(t *testing.T) {
 func TestRankingDefaultsOnAndOff(t *testing.T) {
 	clearRankingEnv(t)
 	r := rankingFromEnv()
-	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 fold_repeats=on linked_last=on"
+	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 fold_repeats=on"
 	if got := r.String(); got != want {
 		t.Errorf("defaults = %q, want %q", got, want)
 	}
-	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, FoldRepeatsEnv, LinkedLastEnv} {
+	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "off")
 	}
 	r = rankingFromEnv()
-	want = "recency_prior=off rerank=off ident_links=off fold_repeats=off linked_last=off"
+	want = "recency_prior=off rerank=off ident_links=off fold_repeats=off"
 	if got := r.String(); got != want {
 		t.Errorf("all off = %q, want %q", got, want)
 	}
@@ -71,7 +71,7 @@ func TestRankingInvalidEnvWarns(t *testing.T) {
 		t.Setenv(c.env, c.val)
 		if got := rankingFromEnv(); got.String() != (Ranking{
 			RecencyHalfLife: defaultRecencyHalfLife, Rerank: &defaultRerank, IdentLinks: &defaultIdentLinks,
-			FoldRepeats: true, LinkedLast: true,
+			FoldRepeats: true,
 		}).String() {
 			t.Errorf("%s=%q: got %s, want the defaults", c.env, c.val, got)
 		}
@@ -107,21 +107,44 @@ func ids(facts []types.Fact) []string {
 }
 
 func TestFoldRepeats(t *testing.T) {
+	t0 := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	at := func(id, content string, d time.Duration) types.Fact {
+		f := fact(id, content)
+		f.Timestamp = t0.Add(d)
+		return f
+	}
+	day := 24 * time.Hour
 	in := []types.Fact{
-		fact("a", "ran go test ./... — ok 1.2s"),
-		fact("b", "the parser rejects empty input"),
-		fact("c", "Ran go test ./... - OK 1.2s"),
-		fact("d", "the parser accepts empty input"),
-		fact("e", "ran go test ./... ok 1.2s"),
-		// Differs only in a number: a count or a latest value, so kept.
-		fact("f", "ran go test ./... ok 0.9s"),
-		fact("g", "the size limit is 48000 characters"),
-		fact("h", "the size limit is 64000 characters"),
+		// Captured twice minutes apart, differing in case and spacing:
+		// one fact, the newer copy kept in the older one's higher place.
+		at("cap-old", "Ran go test ./...   ok", 0),
+		at("eq", "if err == nil { return }", 0),
+		at("neq", "if err != nil { return }", 0),
+		at("neg", "balance is -100", 0),
+		at("pos", "balance is 100", 0),
+		at("gt", "x > y", 0),
+		at("lt", "x < y", 0),
+		at("ab", "alpha then beta", 0),
+		at("ba", "beta then alpha", 0),
+		at("cap-new", "ran go test ./... OK", 5*time.Minute),
+		// The same text on four days: four events, all kept.
+		at("d1", "deploy failed", 0),
+		at("d2", "deploy failed", day),
+		at("d3", "deploy failed", 2*day),
+		at("d4", "deploy failed", 3*day),
+		// A third copy of the first fact, a day later: its own event.
+		at("cap-later", "ran go test ./... ok", day),
 	}
-	if got := ids(foldRepeats(in)); !slices.Equal(got, []string{"a", "b", "d", "f", "g", "h"}) {
-		t.Errorf("foldRepeats = %v, want [a b d f g h]: repeats fold into the highest-ranked, facts that differ in a word or a number stay", got)
+	want := []string{"cap-new", "eq", "neq", "neg", "pos", "gt", "lt", "ab", "ba", "d1", "d2", "d3", "d4", "cap-later"}
+	if got := ids(foldRepeats(in)); !slices.Equal(got, want) {
+		t.Errorf("foldRepeats = %v\nwant %v", got, want)
 	}
-	if got := ids(foldRepeats(in[:1])); !slices.Equal(got, []string{"a"}) {
+	// Of copies with no order in time, the highest-ranked stays.
+	same := []types.Fact{at("first", "same note", 0), at("second", "same note", 0)}
+	if got := ids(foldRepeats(same)); !slices.Equal(got, []string{"first"}) {
+		t.Errorf("same-time copies = %v, want [first]", got)
+	}
+	if got := ids(foldRepeats(in[:1])); !slices.Equal(got, []string{"cap-old"}) {
 		t.Errorf("one fact = %v", got)
 	}
 }
@@ -141,7 +164,7 @@ func TestRerankApply(t *testing.T) {
 	if bm25(st, []string{"zebracorn", "deploy"}, facts[2].Content) <= bm25(st, []string{"zebracorn", "deploy"}, facts[0].Content) {
 		t.Fatal("a rare word should outweigh a common one repeated")
 	}
-	got := ids(r.applyWith(st, "zebracorn deploy", facts, nil, 0))
+	got := ids(r.applyWith(st, "zebracorn deploy", facts, nil, 0, nil))
 	if !slices.Equal(got, []string{"zebra", "deploy-1", "deploy-2", "tail"}) {
 		t.Errorf("rerank = %v, want the rare match first and the tail unchanged", got)
 	}
@@ -154,10 +177,10 @@ func TestRerankApply(t *testing.T) {
 		fact("zebra", "the zebracorn handler failed"),
 	}
 	pr := &Rerank{N: 3, BM25: 0.5, PriorScale: 150, Len: 0.25}
-	if got := ids(pr.applyWith(st, "zebracorn deploy", padded, map[types.FactID]bool{"pad": true}, 0)); !slices.Equal(got, []string{"zebra", "pad", "deploy-1"}) {
+	if got := ids(pr.applyWith(st, "zebracorn deploy", padded, map[types.FactID]bool{"pad": true}, 0, nil)); !slices.Equal(got, []string{"zebra", "pad", "deploy-1"}) {
 		t.Errorf("rerank with padding = %v, want the matches rescored around the padded fact", got)
 	}
-	if got := ids(pr.applyWith(st, "zebracorn deploy", padded, map[types.FactID]bool{"pad": true, "zebra": true}, 0)); !slices.Equal(got, ids(padded)) {
+	if got := ids(pr.applyWith(st, "zebracorn deploy", padded, map[types.FactID]bool{"pad": true, "zebra": true}, 0, nil)); !slices.Equal(got, ids(padded)) {
 		t.Errorf("one match = %v, want the order kept", got)
 	}
 
@@ -166,12 +189,12 @@ func TestRerankApply(t *testing.T) {
 		fact("short", "short note"),
 	}
 	lr := &Rerank{N: 2, Len: 0.25, PriorScale: 150}
-	if got := ids(lr.applyWith(st, "anything", long, nil, 0)); !slices.Equal(got, []string{"short", "long"}) {
+	if got := ids(lr.applyWith(st, "anything", long, nil, 0, nil)); !slices.Equal(got, []string{"short", "long"}) {
 		t.Errorf("length penalty = %v, want the short fact first", got)
 	}
 	// Cut to the size limit, the two cost much the same and the prior
 	// keeps its order.
-	if got := ids(lr.applyWith(st, "anything", long, nil, 10)); !slices.Equal(got, []string{"long", "short"}) {
+	if got := ids(lr.applyWith(st, "anything", long, nil, 10, nil)); !slices.Equal(got, []string{"long", "short"}) {
 		t.Errorf("length penalty under a size limit = %v, want the order kept", got)
 	}
 }
@@ -234,7 +257,7 @@ func TestIdentLinksPropagate(t *testing.T) {
 	// Budget 6: "below" (rank 6) gains a link and enters; the outside
 	// fact gains the same link but has no rank score of its own.
 	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.25, Cap: 5}
-	got, entered := l.propagate(s, ranked, 6, keep)
+	got, entered := l.propagate(s, ranked, nil, 6, keep)
 	if len(got) != 6 {
 		t.Fatalf("propagate kept %d facts, want the budget of 6", len(got))
 	}
@@ -254,30 +277,19 @@ func TestIdentLinksPropagate(t *testing.T) {
 	// With a strong enough link the outside fact enters too, but never a
 	// filtered or bookkeeping one, and never more than Cap.
 	strong := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5}
-	got, entered = strong.propagate(s, ranked, 6, keep)
+	got, entered = strong.propagate(s, ranked, nil, 6, keep)
 	if !slices.Contains(ids(got), "outside") || slices.Contains(ids(got), "hidden") || slices.Contains(ids(got), "event") {
 		t.Errorf("strong links = %v, want outside in, hidden and event out", ids(got))
 	}
 	capped := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 1}
-	if _, entered = capped.propagate(s, ranked, 6, keep); len(entered) != 1 {
+	if _, entered = capped.propagate(s, ranked, nil, 6, keep); len(entered) != 1 {
 		t.Errorf("Cap 1 let %d facts in", len(entered))
 	}
-}
 
-func TestLinkedLast(t *testing.T) {
-	sent := []types.Fact{fact("a", ""), fact("lifted", ""), fact("c", ""), fact("b", "")}
-	pre := map[types.FactID]int{"a": 0, "b": 1, "c": 2}
-	if got := ids(linkedLast(sent, []types.FactID{"lifted"}, pre)); !slices.Equal(got, []string{"a", "b", "c", "lifted"}) {
-		t.Errorf("linkedLast = %v, want [a b c lifted]", got)
-	}
-	// A fact with no earlier place (the asker's own sample) keeps the
-	// order as sent.
-	sent = append([]types.Fact{fact("mine", "")}, sent...)
-	if got := ids(linkedLast(sent, []types.FactID{"lifted"}, pre)); !slices.Equal(got, []string{"mine", "a", "c", "b", "lifted"}) {
-		t.Errorf("linkedLast with a sample = %v", got)
-	}
-	if got := ids(linkedLast(sent, nil, pre)); !slices.Equal(got, ids(sent)) {
-		t.Errorf("nothing linked changed the order: %v", got)
+	// A seed that full-scan recall padded in matched nothing in the
+	// question, so it passes no score along its identifiers.
+	if got, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep); len(entered) != 0 {
+		t.Errorf("a padded seed linked %v in: %v", entered, ids(got))
 	}
 }
 
@@ -303,9 +315,9 @@ func promptOrder(prompt string, markers ...string) []string {
 }
 
 // End to end through the store's identifier index: a fact that shares a
-// rare identifier with the top fact is lifted into the budget and sent
-// last; with links off it stays out.
-func TestAsk_IdentLinksLiftAndSendLast(t *testing.T) {
+// rare identifier with the top fact is lifted into the budget; with links
+// off it stays out.
+func TestAsk_IdentLinksLift(t *testing.T) {
 	clearRankingEnv(t)
 	t.Setenv(RerankEnv, "off") // keep recall's order, so the test pins only the links
 	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
@@ -322,7 +334,8 @@ func TestAsk_IdentLinksLiftAndSendLast(t *testing.T) {
 		mk("x3", "X3FACT zebracorn deploy dashboards", 3),
 		mk("x4", "X4FACT zebracorn deploy owners list", 4),
 		mk("x5", "X5FACT zebracorn deploy calendar for the quarter ahead", 5),
-		mk("linked", "LINKEDFACT raised retry_backoff_ms after the incident", 6),
+		// The oldest: the reader gets facts by date, so it comes first.
+		mk("linked", "LINKEDFACT raised retry_backoff_ms after the incident", -1),
 	}
 	p, capture := newTestPipeline(t, facts, "a retry loop")
 	q := "why did the zebracorn deploy fail?"
@@ -342,16 +355,16 @@ func TestAsk_IdentLinksLiftAndSendLast(t *testing.T) {
 		t.Fatal(err)
 	}
 	with := promptOrder(capture.lastPrompt, markers...)
-	if want := append(slices.Clone(without[:5]), "LINKEDFACT"); !slices.Equal(with, want) {
-		t.Errorf("links on sent %v, want %v: the linked fact in place of the sixth, last", with, want)
+	want := append(slices.Clone(without[:5]), "LINKEDFACT")
+	if !slices.Equal(slices.Sorted(slices.Values(with)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("links on sent %v, want %v: the linked fact in place of the sixth", with, want)
 	}
 }
 
 // A question about recent work lifts newer facts; with the prior off the
 // tie goes back to the older one.
 func TestAsk_RecencyPriorForRecentWork(t *testing.T) {
-	clearRankingEnv(t)
-	t.Setenv(RerankEnv, "off") // two facts: the reranker's scaling would decide alone
+	clearRankingEnv(t) // every stage at its default
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	facts := []types.Fact{
 		{ID: "a-old", Content: "OLDFACT parquet writer flush fix alpha", Source: types.SourceLLM, Timestamp: now.Add(-30 * 24 * time.Hour), Metadata: map[string]string{}},
@@ -389,7 +402,8 @@ func TestOutsideKeep(t *testing.T) {
 		return types.Fact{ID: types.FactID(id), Content: content, Timestamp: at}
 	}
 	pool := []types.Fact{mk("p", "raised retry_backoff_ms to 400", ts)}
-	copyOfPool := mk("c", "Raised retry_backoff_ms to 400.", ts)
+	copyOfPool := mk("c", "Raised  retry_backoff_ms to 400", ts.Add(time.Minute))
+	laterCopy := mk("c2", "raised retry_backoff_ms to 400", ts.Add(-30*time.Minute))
 	fresh := mk("f", "lowered retry_backoff_ms to 100", ts)
 	freshCopy := mk("g", "lowered retry_backoff_ms to 100", ts)
 	late := mk("l", "set retry_backoff_ms in the config", ts.Add(48*time.Hour))
@@ -401,7 +415,7 @@ func TestOutsideKeep(t *testing.T) {
 	for _, c := range []struct {
 		f    types.Fact
 		want bool
-	}{{copyOfPool, false}, {fresh, true}, {freshCopy, false}, {late, false}, {hidden, false}} {
+	}{{copyOfPool, false}, {laterCopy, true}, {fresh, true}, {freshCopy, false}, {late, false}, {hidden, false}} {
 		if got := k(c.f); got != c.want {
 			t.Errorf("fold on: keep(%s) = %v, want %v", c.f.ID, got, c.want)
 		}
@@ -426,5 +440,20 @@ func TestBM25LengthScale(t *testing.T) {
 	q := []string{"zebracorn"}
 	if a, b := bm25(st, q, mid), bm25(st, q, long); a != b {
 		t.Errorf("bm25 = %v for a fact past the scanned bytes, %v for a longer one; want equal", a, b)
+	}
+}
+
+// Occurrences are counted over the same bytes as the length and the
+// stored frequencies: a word only past them does not score.
+func TestBM25CountsOverScannedBytes(t *testing.T) {
+	st := store.TermStats{Docs: 1000, AvgWords: 1000, DF: map[string]int64{"zebracorn": 2}}
+	q := []string{"zebracorn"}
+	past := strings.Repeat("filler ", 2*rankterms.ScanChars/7) + "zebracorn"
+	if got := bm25(st, q, past); got != 0 {
+		t.Errorf("bm25 = %v for a word only past the scanned bytes, want 0", got)
+	}
+	within := "zebracorn " + strings.Repeat("filler ", 2*rankterms.ScanChars/7)
+	if got := bm25(st, q, within); got <= 0 {
+		t.Errorf("bm25 = %v for a word within them, want > 0", got)
 	}
 }

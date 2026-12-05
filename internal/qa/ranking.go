@@ -18,8 +18,7 @@ import (
 // real coding-agent stores, measured with the others on, they added
 // essential-fact recall as follows: identifier links +2.5 points, the
 // recency prior +1.6 (on questions about recent work), the reranker +0.9
-// (on one store), repeat folding +0.2. Sending linked facts last changes
-// only the order the reader sees them in.
+// (on one store), repeat folding +0.2.
 const (
 	// RecencyPriorEnv: a half-life ("6h"), or off.
 	RecencyPriorEnv = "SHMEM_QA_RECENCY_PRIOR"
@@ -29,8 +28,6 @@ const (
 	IdentLinksEnv = "SHMEM_QA_IDENT_LINKS"
 	// FoldRepeatsEnv: on or off.
 	FoldRepeatsEnv = "SHMEM_QA_FOLD_REPEATS"
-	// LinkedLastEnv: on or off.
-	LinkedLastEnv = "SHMEM_QA_LINKED_LAST"
 )
 
 // settingOff is the value that turns a ranking stage off.
@@ -53,12 +50,9 @@ type Ranking struct {
 	RecencyHalfLife time.Duration
 	Rerank          *Rerank
 	IdentLinks      *IdentLinks
-	// FoldRepeats folds facts that repeat an earlier-ranked fact (see
-	// foldRepeats) before the budget fills.
+	// FoldRepeats folds exact repeats captured within minutes of each
+	// other (see foldRepeats) before the budget fills.
 	FoldRepeats bool
-	// LinkedLast sends the facts identifier links lifted into the budget
-	// after the facts ranked there on their own (see linkedLast).
-	LinkedLast bool
 }
 
 // rankingFromEnv reads the ranking stages from the environment. An
@@ -67,7 +61,6 @@ func rankingFromEnv() Ranking {
 	r := Ranking{
 		RecencyHalfLife: defaultRecencyHalfLife,
 		FoldRepeats:     true,
-		LinkedLast:      true,
 	}
 	if v := strings.TrimSpace(os.Getenv(RecencyPriorEnv)); v != "" {
 		if strings.EqualFold(v, settingOff) {
@@ -93,7 +86,6 @@ func rankingFromEnv() Ranking {
 	}
 	r.IdentLinks = il
 	r.FoldRepeats = onOffFromEnv(FoldRepeatsEnv)
-	r.LinkedLast = onOffFromEnv(LinkedLastEnv)
 	return r
 }
 
@@ -123,8 +115,8 @@ func (r Ranking) String() string {
 		}
 		return settingOff
 	}
-	return fmt.Sprintf("recency_prior=%s rerank=%s ident_links=%s fold_repeats=%s linked_last=%s",
-		recency, r.Rerank, r.IdentLinks, onOff(r.FoldRepeats), onOff(r.LinkedLast))
+	return fmt.Sprintf("recency_prior=%s rerank=%s ident_links=%s fold_repeats=%s",
+		recency, r.Rerank, r.IdentLinks, onOff(r.FoldRepeats))
 }
 
 // recentWorkCue is the phrase DetectRecentWork looks for: a question that

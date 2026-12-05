@@ -140,6 +140,11 @@ func TestRankIndex_BackfillOlderStore(t *testing.T) {
 	if err != nil || !more {
 		t.Fatalf("budgeted pass = %v, %v; want more left", more, err)
 	}
+	// A spent budget stops the call after the smallest batch, not a
+	// full one: the write lock is held a batch at a time.
+	if n := backlog(t, s); n != old-rankIndexMinBatch {
+		t.Errorf("backlog after a budgeted pass = %d, want %d: one smallest batch", n, old-rankIndexMinBatch)
+	}
 	if got := identIDs(t, s, fmt.Sprintf("file %03d", old-1)); len(got) != 1 {
 		t.Errorf("newest old fact not backfilled first: %v", got)
 	}

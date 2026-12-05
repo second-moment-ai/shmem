@@ -160,11 +160,16 @@ call:
    fact, and the fact's length as the reader will get it, so a long fact
    must earn the budget it takes. Facts that matched nothing, which a
    small store's full scan adds below the matches, keep their places.
-2. **Repeat folding.** A fact that repeats a higher-ranked one (the same
-   words and numbers, ignoring case and punctuation) is dropped, so
-   re-runs of one command don't spend several places. Facts that differ
-   only in a number, such as a count or a limit, are both kept.
-3. **Identifier links.** The top 20 facts pass part of their score to the
+   For a question about recent work, the recency lift is applied again to
+   the rescored order, so the rescoring does not undo it.
+2. **Repeat folding.** Exact repeats captured within 10 minutes of each
+   other fold into one: the same text after case-folding and collapsing
+   whitespace, so punctuation, signs, operators, numbers and word order
+   all count (`err == nil` and `err != nil` stay apart). The newest copy
+   is kept, in the place of the highest-ranked one. The same text further
+   apart in time is an event that happened again, and every copy is kept.
+3. **Identifier links.** The top 20 facts (not counting any that matched
+   nothing in the question) pass part of their score to the
    facts that share a rare identifier with them: a file path, a commit
    hash, a pull request number like `#392`, a `snake_case` or `camelCase`
    name found in at most 20 facts of the store. Facts that answer a
@@ -174,16 +179,12 @@ call:
    already ranked, and the budget does not grow.
 4. The list is cut to the fact budget.
 
-After the size limit and the context budget, the facts the links brought
-in are sent after the others, which keep their order from before the
-links.
-
 In a retrieval study on labelled questions over real coding-agent stores,
 measured with the others on, the identifier links added 2.5 points of
 essential-fact recall, the recency prior 1.6, the reranker 0.9 on one
 store, and repeat folding 0.2. Each stage has its own setting
 (`SHMEM_QA_RECENCY_PRIOR`, `SHMEM_QA_RERANK`, `SHMEM_QA_IDENT_LINKS`,
-`SHMEM_QA_FOLD_REPEATS`, `SHMEM_QA_LINKED_LAST`; see
+`SHMEM_QA_FOLD_REPEATS`; see
 [Environment](environment.md)), and `off` turns it off.
 
 The reranker and the links read a **ranking index** kept in side tables of

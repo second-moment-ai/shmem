@@ -103,7 +103,7 @@ type identStore interface {
 // facts that entered the budget from below the cut or from outside the
 // ranking. keep is the caller's filter for facts from outside it. A
 // lookup that fails links nothing.
-func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, budget int, keep func(types.Fact) bool) ([]types.Fact, []types.FactID) {
+func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool) ([]types.Fact, []types.FactID) {
 	if l == nil || s == nil || len(ranked) == 0 || budget <= 0 {
 		return cutTo(ranked, budget), nil
 	}
@@ -124,6 +124,11 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, budget int, ke
 	hitsFor := map[string][]types.FactID{}
 	for i := 0; i < min(l.Seeds, len(ranked)); i++ {
 		seed := ranked[i]
+		if unmatched[seed.ID] {
+			// Full-scan padding matched nothing in the question: its
+			// identifiers say nothing about what the question is after.
+			continue
+		}
 		give := l.Alpha / (linkRankK + float64(i))
 		linked := map[types.FactID]bool{seed.ID: true}
 		for _, ident := range rankterms.Identifiers(seed.Content) {
@@ -241,51 +246,18 @@ func cutTo(facts []types.Fact, n int) []types.Fact {
 	return facts
 }
 
-// linkedLast returns sent with the facts the links lifted (entered) moved
-// to the end, in their order, and the rest put back in the order they
-// had before the links ran (preRank). When a fact to order has no place
-// in preRank (a self-question's sample of the asker's facts), the rest
-// keep their order. The same facts are sent; only their order changes.
-func linkedLast(sent []types.Fact, entered []types.FactID, preRank map[types.FactID]int) []types.Fact {
-	if len(entered) == 0 {
-		return sent
-	}
-	lifted := make(map[types.FactID]bool, len(entered))
-	for _, id := range entered {
-		lifted[id] = true
-	}
-	var own, tail []types.Fact
-	for _, f := range sent {
-		if lifted[f.ID] {
-			tail = append(tail, f)
-		} else {
-			own = append(own, f)
-		}
-	}
-	ranked := true
-	for _, f := range own {
-		if _, ok := preRank[f.ID]; !ok {
-			ranked = false
-			break
-		}
-	}
-	if ranked {
-		sort.SliceStable(own, func(i, j int) bool { return preRank[own[i].ID] < preRank[own[j].ID] })
-	}
-	return append(own, tail...)
-}
-
 // outsideKeep returns the check a linked fact from outside the ranking
 // must pass: the caller's filter, the question's time window (zero when
 // recall used none), and, when fold is set, not repeating a fact already
-// in pool or linked before it; folding dropped such repeats from the
-// ranking, and links must not bring them back.
+// in pool or linked before it, as foldRepeats reads a repeat; folding
+// dropped such repeats from the ranking, and links must not bring them
+// back.
 func outsideKeep(keep func(types.Fact) bool, win store.TimeWindow, pool []types.Fact, fold bool) func(types.Fact) bool {
-	var seen map[uint64]bool
+	var seen repeatSet
 	if fold {
-		seen = make(map[uint64]bool, len(pool))
+		seen = make(repeatSet, len(pool))
 		for _, f := range pool {
-			seen[shingleKey(f.Content)] = true
+			seen.add(f)
 		}
 	}
 	return func(f types.Fact) bool {
@@ -293,11 +265,10 @@ func outsideKeep(keep func(types.Fact) bool, win store.TimeWindow, pool []types.
 			return false
 		}
 		if seen != nil {
-			k := shingleKey(f.Content)
-			if seen[k] {
+			if seen.repeats(f) {
 				return false
 			}
-			seen[k] = true
+			seen.add(f)
 		}
 		return true
 	}

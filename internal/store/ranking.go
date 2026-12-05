@@ -59,9 +59,15 @@ var (
 	RankIndexReadBudget  = 250 * time.Millisecond
 )
 
-// rankIndexBatch is how many facts one indexing transaction reads. It
-// holds the store's write lock, so it stays short.
-const rankIndexBatch = 500
+// One indexing transaction reads between rankIndexMinBatch and
+// rankIndexBatch facts. It holds the store's write lock, so under a budget
+// a call starts with the smallest batch and sizes each next one from the
+// time the last took per fact, to fit what is left of the budget; with no
+// budget every batch is the largest.
+const (
+	rankIndexMinBatch = 16
+	rankIndexBatch    = 500
+)
 
 // IdentRowCap is the most facts an identifier keeps rows for: one in more
 // facts is common (ident_common) and links nothing. Link settings may not
@@ -138,8 +144,10 @@ func rankIndexMissing(db *sql.DB) (bool, error) {
 
 // IndexRanking indexes facts for ranking that are not indexed yet: new
 // arrivals first, then the backlog of facts stored before the index
-// existed, newest first. It stops once budget has passed (checked between
-// batches; 0 is no bound) and reports whether facts are left. A read-only
+// existed, newest first. Under a budget (0 is no bound) it runs small
+// batches and stops before one that is not expected to fit what is left,
+// so a call overruns its budget by at most one batch of the smallest
+// size; it reports whether facts are left. A read-only
 // store, or one without the index, has nothing to do.
 func (s *FactStore) IndexRanking(budget time.Duration) (more bool, err error) {
 	s.mu.Lock()
@@ -164,24 +172,37 @@ func (s *FactStore) indexRankingLocked(budget time.Duration) (bool, error) {
 		return false, nil
 	}
 	var deadline time.Time
+	size := rankIndexBatch
 	if budget > 0 {
 		deadline = time.Now().Add(budget)
+		size = rankIndexMinBatch
 	}
 	progressed := false
 	for _, newer := range []bool{true, false} {
 		for {
-			// Batches run until one has indexed facts, so a slow start
-			// can't leave a call making no progress at all.
-			if progressed && !deadline.IsZero() && time.Now().After(deadline) {
+			// The first batch that indexes facts always runs, so a call
+			// makes progress however small its budget; after it, a batch
+			// runs only if one of the smallest size is expected to fit.
+			if progressed && (size < rankIndexMinBatch || (!deadline.IsZero() && time.Now().After(deadline))) {
 				return true, nil
 			}
-			n, err := s.indexRankBatch(newer)
+			size = max(size, rankIndexMinBatch)
+			start := time.Now()
+			n, err := s.indexRankBatch(newer, size)
 			if err != nil {
 				return false, err
 			}
 			progressed = progressed || n > 0
-			if n < rankIndexBatch {
+			if n < size {
 				break
+			}
+			if !deadline.IsZero() {
+				perFact := time.Since(start) / time.Duration(n)
+				left := time.Until(deadline)
+				size = 0
+				if left > 0 {
+					size = min(rankIndexBatch, int(left/max(perFact, time.Microsecond)))
+				}
 			}
 		}
 	}
@@ -200,7 +221,7 @@ func (s *FactStore) indexRankingAfterWrite() {
 // indexRankBatch indexes the next batch of facts above the "high" cursor
 // (newer) or at and below the "low" one, moves the cursor past them, and
 // returns how many facts it read.
-func (s *FactStore) indexRankBatch(newer bool) (int, error) {
+func (s *FactStore) indexRankBatch(newer bool, limit int) (int, error) {
 	var read int
 	err := withImmediateTx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()
@@ -227,7 +248,7 @@ func (s *FactStore) indexRankBatch(newer bool) (int, error) {
 			seq, rid      int64
 			content, kind string
 		}
-		rows, err := c.QueryContext(ctx, q, at, rankIndexBatch)
+		rows, err := c.QueryContext(ctx, q, at, limit)
 		if err != nil {
 			return err
 		}
@@ -321,7 +342,7 @@ func (s *FactStore) indexRankBatch(newer bool) (int, error) {
 		switch {
 		case newer:
 			next = batch[len(batch)-1].seq
-		case len(batch) == rankIndexBatch:
+		case len(batch) == limit:
 			next = batch[len(batch)-1].seq - 1
 		}
 		_, err = c.ExecContext(ctx, `UPDATE rank_index SET value = CASE name

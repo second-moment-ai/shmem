@@ -41,8 +41,6 @@ type Rerank struct {
 }
 
 const (
-	// rerankFactChars caps how much of a fact BM25 reads.
-	rerankFactChars = 64000
 	// rerankTokenOverhead is the formatting cost added to each fact's
 	// estimated tokens in the length penalty.
 	rerankTokenOverhead = 30
@@ -95,7 +93,7 @@ func (r *Rerank) depth(d int) int {
 // order. costChars caps the length the penalty counts (the size limit's
 // cut; 0 counts the whole fact). Stored statistics that can't be read
 // leave every word the same weight.
-func (r *Rerank) apply(fs *store.FactStore, question string, facts []types.Fact, unmatched map[types.FactID]bool, costChars int) []types.Fact {
+func (r *Rerank) apply(fs *store.FactStore, question string, facts []types.Fact, unmatched map[types.FactID]bool, costChars int, lift func(types.Fact) float64) []types.Fact {
 	if r == nil || len(facts) < 2 {
 		return facts
 	}
@@ -103,12 +101,12 @@ func (r *Rerank) apply(fs *store.FactStore, question string, facts []types.Fact,
 	if fs != nil && r.BM25 > 0 {
 		st, _ = fs.TermStats(rankterms.DistinctWords(question, len(question)))
 	}
-	return r.applyWith(st, question, facts, unmatched, costChars)
+	return r.applyWith(st, question, facts, unmatched, costChars, lift)
 }
 
 // applyWith is apply with the store's statistics for the question's words
 // already read.
-func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fact, unmatched map[types.FactID]bool, costChars int) []types.Fact {
+func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fact, unmatched map[types.FactID]bool, costChars int, lift func(types.Fact) float64) []types.Fact {
 	if r == nil || len(facts) < 2 {
 		return facts
 	}
@@ -164,6 +162,17 @@ func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fa
 		order[i] = i
 	}
 	sort.SliceStable(order, func(a, b int) bool { return score[order[a]] > score[order[b]] })
+	if lift != nil {
+		// The recency prior, applied to the rescored order: each fact's
+		// place prior there, times its lift. Applied before rescoring,
+		// in recall, it would be undone by the min-max scaled terms,
+		// whose full weight a small difference between few facts swings.
+		lifted := make([]float64, n)
+		for j, i := range order {
+			lifted[i] = lift(top[i]) / (1 + float64(places[j])/r.PriorScale)
+		}
+		sort.SliceStable(order, func(a, b int) bool { return lifted[order[a]] > lifted[order[b]] })
+	}
 	out := slices.Clone(facts)
 	for j, i := range order {
 		out[places[j]] = top[i]
@@ -175,7 +184,8 @@ func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fa
 // store's statistics. With none stored, every word weighs the same and a
 // fact's length is measured against itself.
 func bm25(st store.TermStats, qWords []string, content string) float64 {
-	ws := rankterms.Words(content, rerankFactChars)
+	// Over the bytes the stored frequencies and average length cover.
+	ws := rankterms.Words(content, rankterms.ScanChars)
 	if len(ws) == 0 || len(qWords) == 0 {
 		return 0
 	}
@@ -188,12 +198,7 @@ func bm25(st store.TermStats, qWords []string, content string) float64 {
 			tf[w]++
 		}
 	}
-	// The length is measured as the stored average is: over the first
-	// rankterms.ScanChars bytes.
 	length := float64(len(ws))
-	if len(content) > rankterms.ScanChars {
-		length = float64(len(rankterms.Words(content, rankterms.ScanChars)))
-	}
 	avg := st.AvgWords
 	if avg <= 0 {
 		avg = length
