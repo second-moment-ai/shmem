@@ -110,12 +110,16 @@ func TestFoldRepeats(t *testing.T) {
 	in := []types.Fact{
 		fact("a", "ran go test ./... — ok 1.2s"),
 		fact("b", "the parser rejects empty input"),
-		fact("c", "Ran go test ./... - OK 3.4s"),
+		fact("c", "Ran go test ./... - OK 1.2s"),
 		fact("d", "the parser accepts empty input"),
-		fact("e", "ran go test ./... ok 0.9s"),
+		fact("e", "ran go test ./... ok 1.2s"),
+		// Differs only in a number: a count or a latest value, so kept.
+		fact("f", "ran go test ./... ok 0.9s"),
+		fact("g", "the size limit is 48000 characters"),
+		fact("h", "the size limit is 64000 characters"),
 	}
-	if got := ids(foldRepeats(in)); !slices.Equal(got, []string{"a", "b", "d"}) {
-		t.Errorf("foldRepeats = %v, want [a b d]: repeats fold into the highest-ranked, distinct facts stay", got)
+	if got := ids(foldRepeats(in)); !slices.Equal(got, []string{"a", "b", "d", "f", "g", "h"}) {
+		t.Errorf("foldRepeats = %v, want [a b d f g h]: repeats fold into the highest-ranked, facts that differ in a word or a number stay", got)
 	}
 	if got := ids(foldRepeats(in[:1])); !slices.Equal(got, []string{"a"}) {
 		t.Errorf("one fact = %v", got)
@@ -137,9 +141,24 @@ func TestRerankApply(t *testing.T) {
 	if bm25(st, []string{"zebracorn", "deploy"}, facts[2].Content) <= bm25(st, []string{"zebracorn", "deploy"}, facts[0].Content) {
 		t.Fatal("a rare word should outweigh a common one repeated")
 	}
-	got := ids(r.applyWith(st, "zebracorn deploy", facts, 0))
+	got := ids(r.applyWith(st, "zebracorn deploy", facts, nil, 0))
 	if !slices.Equal(got, []string{"zebra", "deploy-1", "deploy-2", "tail"}) {
 		t.Errorf("rerank = %v, want the rare match first and the tail unchanged", got)
+	}
+
+	// Facts no index matched (full-scan padding) keep their places and
+	// are not scored: the short padded fact must not climb over a match.
+	padded := []types.Fact{
+		fact("deploy-1", "deploy deploy deploy notes"),
+		fact("pad", "lunch"),
+		fact("zebra", "the zebracorn handler failed"),
+	}
+	pr := &Rerank{N: 3, BM25: 0.5, PriorScale: 150, Len: 0.25}
+	if got := ids(pr.applyWith(st, "zebracorn deploy", padded, map[types.FactID]bool{"pad": true}, 0)); !slices.Equal(got, []string{"zebra", "pad", "deploy-1"}) {
+		t.Errorf("rerank with padding = %v, want the matches rescored around the padded fact", got)
+	}
+	if got := ids(pr.applyWith(st, "zebracorn deploy", padded, map[types.FactID]bool{"pad": true, "zebra": true}, 0)); !slices.Equal(got, ids(padded)) {
+		t.Errorf("one match = %v, want the order kept", got)
 	}
 
 	long := []types.Fact{
@@ -147,12 +166,12 @@ func TestRerankApply(t *testing.T) {
 		fact("short", "short note"),
 	}
 	lr := &Rerank{N: 2, Len: 0.25, PriorScale: 150}
-	if got := ids(lr.applyWith(st, "anything", long, 0)); !slices.Equal(got, []string{"short", "long"}) {
+	if got := ids(lr.applyWith(st, "anything", long, nil, 0)); !slices.Equal(got, []string{"short", "long"}) {
 		t.Errorf("length penalty = %v, want the short fact first", got)
 	}
 	// Cut to the size limit, the two cost much the same and the prior
 	// keeps its order.
-	if got := ids(lr.applyWith(st, "anything", long, 10)); !slices.Equal(got, []string{"long", "short"}) {
+	if got := ids(lr.applyWith(st, "anything", long, nil, 10)); !slices.Equal(got, []string{"long", "short"}) {
 		t.Errorf("length penalty under a size limit = %v, want the order kept", got)
 	}
 }
@@ -359,5 +378,53 @@ func TestAsk_RecencyPriorForRecentWork(t *testing.T) {
 	}
 	if !slices.Equal(off, []string{"OLDFACT"}) {
 		t.Errorf("prior off sent %v, want the older, better-matching fact", off)
+	}
+}
+
+// A linked fact from outside the ranking must pass the filter and the
+// window, and must not repeat a fact in the pool or one linked before it.
+func TestOutsideKeep(t *testing.T) {
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	mk := func(id, content string, at time.Time) types.Fact {
+		return types.Fact{ID: types.FactID(id), Content: content, Timestamp: at}
+	}
+	pool := []types.Fact{mk("p", "raised retry_backoff_ms to 400", ts)}
+	copyOfPool := mk("c", "Raised retry_backoff_ms to 400.", ts)
+	fresh := mk("f", "lowered retry_backoff_ms to 100", ts)
+	freshCopy := mk("g", "lowered retry_backoff_ms to 100", ts)
+	late := mk("l", "set retry_backoff_ms in the config", ts.Add(48*time.Hour))
+	hidden := mk("h", "hidden note on retry_backoff_ms", ts)
+
+	keep := func(f types.Fact) bool { return f.ID != "h" }
+	win := store.TimeWindow{Before: ts.Add(time.Hour)}
+	k := outsideKeep(keep, win, pool, true)
+	for _, c := range []struct {
+		f    types.Fact
+		want bool
+	}{{copyOfPool, false}, {fresh, true}, {freshCopy, false}, {late, false}, {hidden, false}} {
+		if got := k(c.f); got != c.want {
+			t.Errorf("fold on: keep(%s) = %v, want %v", c.f.ID, got, c.want)
+		}
+	}
+	k = outsideKeep(keep, store.TimeWindow{}, pool, false)
+	for _, c := range []struct {
+		f    types.Fact
+		want bool
+	}{{copyOfPool, true}, {fresh, true}, {freshCopy, true}, {late, true}, {hidden, false}} {
+		if got := k(c.f); got != c.want {
+			t.Errorf("fold off, no window: keep(%s) = %v, want %v", c.f.ID, got, c.want)
+		}
+	}
+}
+
+// A fact's length is measured over the bytes the stored average covers,
+// so a fact past them is not scored as far longer than average.
+func TestBM25LengthScale(t *testing.T) {
+	st := store.TermStats{Docs: 1000, AvgWords: 1000, DF: map[string]int64{"zebracorn": 2}}
+	mid := "zebracorn " + strings.Repeat("filler ", 1500)
+	long := mid + strings.Repeat("filler ", 6000)
+	q := []string{"zebracorn"}
+	if a, b := bm25(st, q, mid), bm25(st, q, long); a != b {
+		t.Errorf("bm25 = %v for a fact past the scanned bytes, %v for a longer one; want equal", a, b)
 	}
 }

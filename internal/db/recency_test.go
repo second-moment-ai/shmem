@@ -65,6 +65,15 @@ func TestRecallRecencyLift(t *testing.T) {
 	if base := ids(RecallOptions{}); !slices.Equal(base, []types.FactID{"a-old", "b-new", "c-pad"}) {
 		t.Fatalf("baseline order %v", base)
 	}
+	// Recall reports which facts the floor padded in, so a reranker can
+	// leave them below the matches.
+	res, err := memDB.Recall("parquet flush", 10, 0, RecallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Unmatched) != 1 || !res.Unmatched["c-pad"] {
+		t.Errorf("Unmatched = %v, want only c-pad", res.Unmatched)
+	}
 	lifted := ids(RecallOptions{RecencyHalfLife: 6 * time.Hour, RecencyNow: now})
 	if !slices.Equal(lifted, []types.FactID{"b-new", "a-old", "c-pad"}) {
 		t.Fatalf("lifted order %v", lifted)

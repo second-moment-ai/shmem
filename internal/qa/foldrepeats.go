@@ -10,14 +10,13 @@ import (
 )
 
 // foldRepeats drops each fact that repeats a higher-ranked one, keeping
-// rank order, so repeats (re-runs of one command, repeated status lines,
+// rank order, so repeats (re-runs of one command with the same output,
 // copies of one message) do not spend places and tokens that distinct
 // facts could use. Two facts repeat each other when their sets of word
-// 3-shingles are equal after lowercasing, dropping punctuation, and
-// reading every run of digits as "0", so counters, times and ids do not
-// split a repeat. It also folds facts that differ only in their numbers
-// (two status lines naming different pull requests): the setting the
-// retrieval study measured.
+// 3-shingles are equal after lowercasing and dropping punctuation.
+// Numbers count: facts that differ in one (a count, a limit, a pull
+// request number) are distinct, so a counting or latest-value question
+// still sees each of them.
 func foldRepeats(facts []types.Fact) []types.Fact {
 	if len(facts) < 2 {
 		return facts
@@ -37,30 +36,20 @@ func foldRepeats(facts []types.Fact) []types.Fact {
 
 // shingleKey is a hash of the set of content's word 3-shingles (of all
 // its words when there are fewer than three), so two facts with the same
-// set share a key. Words are runs of letters, digits and "_", lowercased,
-// with every digit run read as "0".
+// set share a key. Words are runs of letters, digits and "_", lowercased.
 func shingleKey(content string) uint64 {
 	var words []string
 	var b strings.Builder
-	inDigits := false
 	flush := func() {
 		if b.Len() > 0 {
 			words = append(words, b.String())
 			b.Reset()
 		}
-		inDigits = false
 	}
 	for _, r := range content {
-		switch {
-		case unicode.IsDigit(r):
-			if !inDigits {
-				b.WriteByte('0')
-				inDigits = true
-			}
-		case unicode.IsLetter(r) || r == '_':
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
 			b.WriteRune(unicode.ToLower(r))
-			inDigits = false
-		default:
+		} else {
 			flush()
 		}
 	}

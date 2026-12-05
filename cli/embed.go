@@ -73,8 +73,11 @@ SHMEM_EMBED_MODEL=off turns embeddings off.`,
 // if needed, then embeds every fact in the store at dbPath that has no
 // vector.
 func runEmbed(w io.Writer, dbPath string) error {
+	// Best effort, as on every write and ask: a ranking-index failure
+	// must not keep the model from downloading or the store from being
+	// embedded.
 	if err := runRankIndex(w, dbPath); err != nil {
-		return err
+		fmt.Fprintf(w, "Indexing facts for ranking failed (each write and ask retries it): %v\n", err)
 	}
 	cfg := llm.EmbedConfigFromEnv()
 	if cfg.Off {

@@ -274,3 +274,31 @@ func linkedLast(sent []types.Fact, entered []types.FactID, preRank map[types.Fac
 	}
 	return append(own, tail...)
 }
+
+// outsideKeep returns the check a linked fact from outside the ranking
+// must pass: the caller's filter, the question's time window (zero when
+// recall used none), and, when fold is set, not repeating a fact already
+// in pool or linked before it; folding dropped such repeats from the
+// ranking, and links must not bring them back.
+func outsideKeep(keep func(types.Fact) bool, win store.TimeWindow, pool []types.Fact, fold bool) func(types.Fact) bool {
+	var seen map[uint64]bool
+	if fold {
+		seen = make(map[uint64]bool, len(pool))
+		for _, f := range pool {
+			seen[shingleKey(f.Content)] = true
+		}
+	}
+	return func(f types.Fact) bool {
+		if (keep != nil && !keep(f)) || !win.Contains(f.Timestamp) {
+			return false
+		}
+		if seen != nil {
+			k := shingleKey(f.Content)
+			if seen[k] {
+				return false
+			}
+			seen[k] = true
+		}
+		return true
+	}
+}

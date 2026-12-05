@@ -949,6 +949,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// it to keep the result full.
 	var facts []types.Fact
 	var tokensUsed int
+	// unmatched marks the facts the full-scan floor added (or that the
+	// read-time weights pushed down to it).
+	var unmatched map[types.FactID]bool
 
 	if tokenBudget > 0 {
 		// Token-budgeted selection using greedy packing.
@@ -993,12 +996,19 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		tokensUsed = used
 	} else {
 		// Traditional max_facts selection
-		facts, _, err = db.memoryFacts(rankedList, maxFacts)
+		var scores []float64
+		facts, scores, err = db.memoryFacts(rankedList, maxFacts)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
-		for _, f := range facts {
+		for i, f := range facts {
 			tokensUsed += f.TokenCount()
+			if padFloor > 0 && scores[i] <= padFloor {
+				if unmatched == nil {
+					unmatched = map[types.FactID]bool{}
+				}
+				unmatched[f.ID] = true
+			}
 		}
 	}
 
@@ -1008,6 +1018,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		LLMCalls:    0,
 		TokenBudget: tokenBudget,
 		TokensUsed:  tokensUsed,
+		Unmatched:   unmatched,
 	}, nil
 }
 

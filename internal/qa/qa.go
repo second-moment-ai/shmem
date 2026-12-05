@@ -539,7 +539,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		if sizeLimit != nil {
 			costChars = sizeLimit.Chars
 		}
-		recallResult.Facts = ranking.Rerank.apply(p.DB.Store, question, recallResult.Facts, costChars)
+		recallResult.Facts = ranking.Rerank.apply(p.DB.Store, question, recallResult.Facts, recallResult.Unmatched, costChars)
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, poolDepth)
 	if ranking.FoldRepeats {
@@ -552,13 +552,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		for i, f := range recallResult.Facts {
 			preRank[f.ID] = i
 		}
-		linkKeep := keep
+		var win store.TimeWindow
 		if usedWindow {
-			// A linked fact from outside the ranking must also be in the
-			// question's time window.
-			win := store.TimeWindow{Since: timeFilter.Since, Before: timeFilter.Before}
-			linkKeep = func(f types.Fact) bool { return keep(f) && win.Contains(f.Timestamp) }
+			win = store.TimeWindow{Since: timeFilter.Since, Before: timeFilter.Before}
 		}
+		linkKeep := outsideKeep(keep, win, recallResult.Facts, ranking.FoldRepeats)
 		recallResult.Facts, linked = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, resolvedMaxFacts, linkKeep)
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, resolvedMaxFacts)

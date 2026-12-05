@@ -158,17 +158,20 @@ call:
 1. **Light reranker.** The top 300 are rescored from three things: their
    place in the fused ranking, BM25 of the question's words against the
    fact, and the fact's length as the reader will get it, so a long fact
-   must earn the budget it takes.
+   must earn the budget it takes. Facts that matched nothing, which a
+   small store's full scan adds below the matches, keep their places.
 2. **Repeat folding.** A fact that repeats a higher-ranked one (the same
-   words, ignoring case, punctuation and the numbers in it) is dropped, so
-   re-runs of one command don't spend several places.
+   words and numbers, ignoring case and punctuation) is dropped, so
+   re-runs of one command don't spend several places. Facts that differ
+   only in a number, such as a count or a limit, are both kept.
 3. **Identifier links.** The top 20 facts pass part of their score to the
    facts that share a rare identifier with them: a file path, a commit
    hash, a pull request number like `#392`, a `snake_case` or `camelCase`
    name found in at most 20 facts of the store. Facts that answer a
    question together, such as a change and the review that names the same
    file, can then enter the budget even when each matches the question
-   weakly. At most 20 facts enter this way, and the budget does not grow.
+   weakly. At most 20 facts enter this way, none that repeats a fact
+   already ranked, and the budget does not grow.
 4. The list is cut to the fact budget.
 
 After the size limit and the context budget, the facts the links brought

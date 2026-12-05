@@ -3,6 +3,7 @@ package qa
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,7 +25,9 @@ import (
 // as the reader will get them (cut to the size limit), so a long fact must
 // earn the budget it takes. bm25 and length are scaled to [0, 1] within
 // the list. Facts below the top N keep their order behind the rescored
-// ones.
+// ones, and so do facts no index matched (full-scan padding), which keep
+// their places: a short fact that shares no word with the question must
+// not outscore a long one that does.
 type Rerank struct {
 	// N is how many of the top facts are rescored; recall returns at
 	// least N.
@@ -92,7 +95,7 @@ func (r *Rerank) depth(d int) int {
 // order. costChars caps the length the penalty counts (the size limit's
 // cut; 0 counts the whole fact). Stored statistics that can't be read
 // leave every word the same weight.
-func (r *Rerank) apply(fs *store.FactStore, question string, facts []types.Fact, costChars int) []types.Fact {
+func (r *Rerank) apply(fs *store.FactStore, question string, facts []types.Fact, unmatched map[types.FactID]bool, costChars int) []types.Fact {
 	if r == nil || len(facts) < 2 {
 		return facts
 	}
@@ -100,17 +103,30 @@ func (r *Rerank) apply(fs *store.FactStore, question string, facts []types.Fact,
 	if fs != nil && r.BM25 > 0 {
 		st, _ = fs.TermStats(rankterms.DistinctWords(question, len(question)))
 	}
-	return r.applyWith(st, question, facts, costChars)
+	return r.applyWith(st, question, facts, unmatched, costChars)
 }
 
 // applyWith is apply with the store's statistics for the question's words
 // already read.
-func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fact, costChars int) []types.Fact {
+func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fact, unmatched map[types.FactID]bool, costChars int) []types.Fact {
 	if r == nil || len(facts) < 2 {
 		return facts
 	}
-	n := min(r.N, len(facts))
-	top := facts[:n]
+	// The places of the matched facts among the top N, and their rank.
+	var places []int
+	for i := 0; i < min(r.N, len(facts)); i++ {
+		if !unmatched[facts[i].ID] {
+			places = append(places, i)
+		}
+	}
+	n := len(places)
+	if n < 2 {
+		return facts
+	}
+	top := make([]types.Fact, n)
+	for j, i := range places {
+		top[j] = facts[i]
+	}
 
 	var bm []float64
 	if r.BM25 > 0 {
@@ -135,7 +151,7 @@ func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fa
 	}
 	score := make([]float64, n)
 	for i := range top {
-		score[i] = 1 / (1 + float64(i)/r.PriorScale)
+		score[i] = 1 / (1 + float64(places[i])/r.PriorScale)
 		if bm != nil {
 			score[i] += r.BM25 * bm[i]
 		}
@@ -148,11 +164,11 @@ func (r *Rerank) applyWith(st store.TermStats, question string, facts []types.Fa
 		order[i] = i
 	}
 	sort.SliceStable(order, func(a, b int) bool { return score[order[a]] > score[order[b]] })
-	out := make([]types.Fact, 0, len(facts))
-	for _, i := range order {
-		out = append(out, top[i])
+	out := slices.Clone(facts)
+	for j, i := range order {
+		out[places[j]] = top[i]
 	}
-	return append(out, facts[n:]...)
+	return out
 }
 
 // bm25 scores content against the question's distinct words with the
@@ -172,11 +188,17 @@ func bm25(st store.TermStats, qWords []string, content string) float64 {
 			tf[w]++
 		}
 	}
+	// The length is measured as the stored average is: over the first
+	// rankterms.ScanChars bytes.
+	length := float64(len(ws))
+	if len(content) > rankterms.ScanChars {
+		length = float64(len(rankterms.Words(content, rankterms.ScanChars)))
+	}
 	avg := st.AvgWords
 	if avg <= 0 {
-		avg = float64(len(ws))
+		avg = length
 	}
-	norm := bm25K1 * (1 - bm25B + bm25B*float64(len(ws))/avg)
+	norm := bm25K1 * (1 - bm25B + bm25B*length/avg)
 	docs := float64(st.Docs)
 	var s float64
 	for w, c := range tf {
