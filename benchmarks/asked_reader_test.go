@@ -48,7 +48,9 @@ package benchmarks
 // With a reader, records also carry: question, reader, reply (the whole reply, as
 // `shmem ask` prints it: Result.RawResponse with its notes), answer (the
 // one-line cut, Result.Answer), truncated, prompt_tokens and prompt_bytes
-// (types.EstimateTokens of the prompt sent, and its length), prompt_template
+// (types.EstimateTokens of the prompt sent, and its length), call_tokens
+// (each call's estimate, when the reader made more than one), cited_ids
+// (the fact each citation marker names, in marker order), prompt_template
 // and evidence_facts (each evidence fact's text in the as-of store, or its
 // first twin's when the fact itself is gone), for a judge.
 
@@ -232,6 +234,9 @@ type askedPromptReader struct {
 	llm.LLM
 	tmpl, question, today string
 	prompt                string
+	// calls holds every prompt sent, in order; a reader variant may make
+	// more than one call per answer.
+	calls []string
 }
 
 func (r *askedPromptReader) Generate(p string) (string, error) {
@@ -240,7 +245,9 @@ func (r *askedPromptReader) Generate(p string) (string, error) {
 }
 
 func (r *askedPromptReader) Complete(p string) (llm.Completion, error) {
-	if r.tmpl != "" {
+	// A template rewrites Ask's own answering prompt, which is the first
+	// call; a later call of a multi-call reader goes out as built.
+	if r.tmpl != "" && len(r.calls) == 0 {
 		np, err := applyPromptTemplate(r.tmpl, p, r.question, r.today)
 		if err != nil {
 			return llm.Completion{}, err
@@ -248,6 +255,7 @@ func (r *askedPromptReader) Complete(p string) (llm.Completion, error) {
 		p = np
 	}
 	r.prompt = p
+	r.calls = append(r.calls, p)
 	return llm.CompleteOrGenerate(r.LLM, p)
 }
 
@@ -281,12 +289,31 @@ func (s *askedReaderSetup) fillAskedReply(t *testing.T, mdb *db.MemoryDB, rec as
 	o.Reader, o.Reply, o.Answer, o.Truncated = s.name, res.RawResponse, res.Answer, res.Truncated
 	o.PromptTemplate = label
 	o.PromptTokens, o.PromptBytes = types.EstimateTokens(r.prompt), len(r.prompt)
+	if len(r.calls) > 1 {
+		for _, c := range r.calls {
+			o.CallTokens = append(o.CallTokens, types.EstimateTokens(c))
+		}
+	}
+	o.CitedIDs = []string{}
+	for _, c := range res.Citations {
+		o.CitedIDs = append(o.CitedIDs, c.FactID)
+	}
 	if s.promptDir != "" && r.prompt != "" {
 		path := filepath.Join(s.promptDir, rec.ID+"-"+o.Arm+".txt")
 		if err := os.WriteFile(path, []byte(r.prompt), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		o.PromptFile = path
+		if len(r.calls) > 1 {
+			// Every call of a multi-call reader, numbered from 1; the
+			// last is also prompt_file.
+			for i, c := range r.calls {
+				cp := filepath.Join(s.promptDir, fmt.Sprintf("%s-%s-call%d.txt", rec.ID, o.Arm, i+1))
+				if err := os.WriteFile(cp, []byte(c), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
 	o.EvidenceFacts = []askedFactText{}
 	for _, id := range rec.Label.Evidence {
@@ -365,5 +392,33 @@ func TestApplyPromptTemplate(t *testing.T) {
 	rec.Label.Templates = []string{"other"}
 	if r, label := s.forRecord(rec); label != "" || r.tmpl != "" {
 		t.Errorf("unmapped record got template %q", label)
+	}
+}
+
+func TestAskedPromptReaderCalls(t *testing.T) {
+	q := "What is the plan?"
+	prod := qa.BuildPrompt(q, "[2026-01-01] a fact", qa.QuestionDefault, "2026/01/02", false)
+	tmpl := "Custom.\n{{anti_refusal}}\n\nContext:\n{{context}}\n\nQuestion: {{question}}\nAnswer:"
+	r := &askedPromptReader{LLM: newStubLLM("reader", "stub"), tmpl: tmpl, question: q, today: "2026/01/02"}
+	if _, err := r.Complete(prod); err != nil {
+		t.Fatal(err)
+	}
+	// A second call is not a production prompt; the template must not
+	// be applied to it.
+	if _, err := r.Complete("second call"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 2 || !strings.HasPrefix(r.calls[0], "Custom.") || r.calls[1] != "second call" || r.prompt != "second call" {
+		t.Fatalf("calls = %q, prompt = %q", r.calls, r.prompt)
+	}
+}
+
+func TestStubReaderReplyOverride(t *testing.T) {
+	t.Setenv("SHMEM_TEST_STUB_READER_REPLY", "⟦2⟧")
+	if got, _ := newStubLLM("reader", "stub").Generate("p"); got != "⟦2⟧" {
+		t.Fatalf("reader reply %q", got)
+	}
+	if got, _ := newStubLLM("judge", "stub").Generate("p"); got != stubJudgeReply {
+		t.Fatalf("judge reply %q", got)
 	}
 }
