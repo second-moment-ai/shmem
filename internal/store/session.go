@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -24,8 +25,19 @@ import (
 // needs no schema-version bump. A fact with no session_id, or with a
 // timestamp SQLite can't parse, gets no row. Facts are immutable, but the
 // update trigger keeps the row right if a timestamp or metadata is ever
-// rewritten. Idempotent; the backfill runs only when the table is first
-// created.
+// rewritten.
+//
+// Unlike fact_times, the backfill of facts already in the store cannot read
+// an index: session_id lives in the metadata column, so it reads every row
+// in full, and on a store of a million facts that takes seconds. Every other
+// process waits for the write lock only busy_timeout, so one long backfill
+// transaction would make concurrent hooks fail and lose their captures. So
+// the table, its triggers and a resume point commit first, in one short
+// transaction, and the backfill then runs in rowid batches (see
+// backfillFactSession), each its own short transaction. From the first
+// commit on, new writes are indexed by the triggers; until the backfill
+// finishes, which may take several opens on a large store, Neighbors uses
+// time for every fact, since a session's older facts may have no row yet.
 func migrateFactSession(db *sql.DB) error {
 	// Probe before taking any lock, so every open after the first only
 	// reads here.
@@ -33,9 +45,7 @@ func migrateFactSession(db *sql.DB) error {
 	if err != nil || !need {
 		return err
 	}
-	// One transaction, so the table never commits without its backfill
-	// (see migrateFactTimes).
-	return withImmediateTx(db, func(c *sql.Conn) error {
+	if err := withImmediateTx(db, func(c *sql.Conn) error {
 		ctx := context.Background()
 		var existed int
 		if err := c.QueryRowContext(ctx,
@@ -43,14 +53,6 @@ func migrateFactSession(db *sql.DB) error {
 		).Scan(&existed); err != nil {
 			return fmt.Errorf("migrate fact_session: probe: %w", err)
 		}
-		// The CASE keeps json_extract off metadata that is not valid JSON,
-		// where it would raise an error and abort the write that fired the
-		// trigger; AND does not promise to short-circuit.
-		const (
-			sid  = `(CASE WHEN json_valid(%[1]s.metadata) THEN json_extract(%[1]s.metadata, '$.session_id') END)`
-			when = sid + ` <> '' AND unixepoch(%[1]s.timestamp) IS NOT NULL`
-			row  = `%[1]s.rowid, ` + sid + `, CAST(round(unixepoch(%[1]s.timestamp, 'subsec') * 1000) AS INTEGER)`
-		)
 		stmts := []string{
 			`CREATE TABLE IF NOT EXISTS fact_session (
 				rid     INTEGER PRIMARY KEY,
@@ -58,24 +60,32 @@ func migrateFactSession(db *sql.DB) error {
 				ts_ms   INTEGER NOT NULL
 			)`,
 			`CREATE INDEX IF NOT EXISTS idx_fact_session_order ON fact_session(session, ts_ms, rid)`,
-			`CREATE TRIGGER IF NOT EXISTS fact_session_ai AFTER INSERT ON facts
-				WHEN ` + fmt.Sprintf(when, "new") + ` BEGIN
-				INSERT OR REPLACE INTO fact_session(rid, session, ts_ms) VALUES (` + fmt.Sprintf(row, "new") + `);
+			// Unconditional, unlike fact_times_ai: a REPLACE conflict on
+			// facts frees a rowid without firing the delete trigger, and the
+			// fact that reuses it may have no session, so any row left for
+			// that rowid is cleared first.
+			`CREATE TRIGGER IF NOT EXISTS fact_session_ai AFTER INSERT ON facts BEGIN
+				DELETE FROM fact_session WHERE rid = new.rowid;
+				INSERT INTO fact_session(rid, session, ts_ms) SELECT ` + fmt.Sprintf(sessionRow, "new") + `
+					WHERE ` + fmt.Sprintf(sessionWhen, "new") + `;
 			END`,
 			`CREATE TRIGGER IF NOT EXISTS fact_session_ad AFTER DELETE ON facts BEGIN
 				DELETE FROM fact_session WHERE rid = old.rowid;
 			END`,
 			`CREATE TRIGGER IF NOT EXISTS fact_session_au AFTER UPDATE OF timestamp, metadata ON facts BEGIN
 				DELETE FROM fact_session WHERE rid = old.rowid;
-				INSERT INTO fact_session(rid, session, ts_ms) SELECT ` + fmt.Sprintf(row, "new") + `
-					WHERE ` + fmt.Sprintf(when, "new") + `;
+				INSERT INTO fact_session(rid, session, ts_ms) SELECT ` + fmt.Sprintf(sessionRow, "new") + `
+					WHERE ` + fmt.Sprintf(sessionWhen, "new") + `;
 			END`,
+			// The backfill's resume point: the highest rowid it has
+			// covered. A row here means the backfill is unfinished.
+			`CREATE TABLE IF NOT EXISTS fact_session_backfill (done_rid INTEGER NOT NULL)`,
 		}
 		// Another process may have created the table while this one waited
-		// for the lock; the backfill runs only with the table it creates.
+		// for the lock; only the process that creates it schedules the
+		// backfill, so it is scheduled exactly once.
 		if existed == 0 {
-			stmts = append(stmts, `INSERT OR REPLACE INTO fact_session(rid, session, ts_ms)
-				SELECT `+fmt.Sprintf(row, "f")+` FROM facts f WHERE `+fmt.Sprintf(when, "f"))
+			stmts = append(stmts, `INSERT INTO fact_session_backfill(done_rid) VALUES (0)`)
 		}
 		for _, stmt := range stmts {
 			if _, err := c.ExecContext(ctx, stmt); err != nil {
@@ -83,21 +93,127 @@ func migrateFactSession(db *sql.DB) error {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return backfillFactSession(db)
+}
+
+// The outer CASE keeps json_type and json_extract off metadata that is not
+// valid JSON, where they would raise an error and abort the write that fired
+// the trigger; AND does not promise to short-circuit. Only a string
+// session_id counts, so a numeric 5 and the string "5" are not one session.
+// %[1]s is the row's alias (new, or f).
+const (
+	sessionID = `(CASE WHEN json_valid(%[1]s.metadata) THEN
+		CASE WHEN json_type(%[1]s.metadata, '$.session_id') = 'text'
+			THEN json_extract(%[1]s.metadata, '$.session_id') END END)`
+	sessionWhen = sessionID + ` <> '' AND unixepoch(%[1]s.timestamp) IS NOT NULL`
+	sessionRow  = `%[1]s.rowid, ` + sessionID + `, CAST(round(unixepoch(%[1]s.timestamp, 'subsec') * 1000) AS INTEGER)`
+)
+
+// Backfill pacing. A batch of factSessionBatch rowids reads about 50 MB at
+// shmem's typical fact size and holds the write lock for tens of
+// milliseconds. Between batches the backfill sleeps factSessionYield, longer
+// than SQLite's busy handler sleeps between retries (at most 100 ms), so a
+// process waiting for the lock gets it: batches run back to back would
+// leave a gap of microseconds that a waiter almost never wakes into, and
+// it would wait out the whole backfill and fail at busy_timeout. One open
+// spends at most factSessionBudget backfilling and leaves the rest to the
+// next, so no single command, a hook included, stalls for long on a large
+// store. Variables so tests can change them.
+var (
+	factSessionBatch  int64 = 20_000
+	factSessionYield        = 150 * time.Millisecond
+	factSessionBudget       = 400 * time.Millisecond
+)
+
+// factSessionBatchHook, when set, runs inside each backfill batch's
+// transaction. Tests use it to make a batch hold the lock longer.
+var factSessionBatchHook func()
+
+// backfillFactSession indexes the facts that were in the store before
+// fact_session existed, batch by batch from the resume point in
+// fact_session_backfill, for at most factSessionBudget, and deletes the
+// resume point when it passes the last fact. Each batch reads and advances the resume point inside its own
+// transaction, so a process that stops partway leaves a point the next open
+// resumes from, and two processes opening the store at once take turns
+// rather than repeat work. Rows the triggers already wrote are kept (INSERT
+// OR IGNORE): they come from the same fact, and a fact deleted meanwhile
+// has no row to backfill. A no-op when no backfill is pending.
+func backfillFactSession(db *sql.DB) error {
+	start := time.Now()
+	for first := true; ; first = false {
+		if !first {
+			if time.Since(start) >= factSessionBudget {
+				return nil
+			}
+			time.Sleep(factSessionYield)
+		}
+		done := false
+		if err := withImmediateTx(db, func(c *sql.Conn) error {
+			ctx := context.Background()
+			var from int64
+			err := c.QueryRowContext(ctx, `SELECT done_rid FROM fact_session_backfill`).Scan(&from)
+			if err == sql.ErrNoRows {
+				done = true
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("backfill fact_session: %w", err)
+			}
+			to := from + factSessionBatch
+			if factSessionBatchHook != nil {
+				factSessionBatchHook()
+			}
+			if _, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO fact_session(rid, session, ts_ms)
+				SELECT `+fmt.Sprintf(sessionRow, "f")+` FROM facts f
+				WHERE f.rowid > ? AND f.rowid <= ? AND `+fmt.Sprintf(sessionWhen, "f"), from, to); err != nil {
+				return fmt.Errorf("backfill fact_session: %w", err)
+			}
+			var more int
+			if err := c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM facts WHERE rowid > ?)`, to).Scan(&more); err != nil {
+				return fmt.Errorf("backfill fact_session: %w", err)
+			}
+			if more == 0 {
+				done = true
+				_, err = c.ExecContext(ctx, `DELETE FROM fact_session_backfill`)
+			} else {
+				_, err = c.ExecContext(ctx, `UPDATE fact_session_backfill SET done_rid = ?`, to)
+			}
+			if err != nil {
+				return fmt.Errorf("backfill fact_session: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+	}
 }
 
 // factSessionMissing reports whether the store lacks fact_session, its
-// index, or any of its triggers, reading only.
+// index, any of its triggers, or its resume table, or has a backfill still
+// to finish, reading only.
 func factSessionMissing(db *sql.DB) (bool, error) {
 	var n int
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
-		(type='table' AND name='fact_session') OR
+		(type='table' AND name IN ('fact_session', 'fact_session_backfill')) OR
 		(type='index' AND name='idx_fact_session_order') OR
 		(type='trigger' AND name IN ('fact_session_ai', 'fact_session_ad', 'fact_session_au'))`,
 	).Scan(&n); err != nil {
 		return false, fmt.Errorf("migrate fact_session: probe: %w", err)
 	}
-	return n < 5, nil
+	if n < 6 {
+		return true, nil
+	}
+	var pending int
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM fact_session_backfill)`).Scan(&pending); err != nil {
+		return false, fmt.Errorf("migrate fact_session: probe backfill: %w", err)
+	}
+	return pending == 1, nil
 }
 
 // sessionNeighbors returns the facts around the fact at rid within its own
@@ -106,6 +222,15 @@ func factSessionMissing(db *sql.DB) (bool, error) {
 // caller falls back to time across the store. The caller holds s.mu.
 func (s *FactStore) sessionNeighbors(rid int64, window int) (ids []types.FactID, ok bool, err error) {
 	if s.noFactSession {
+		return nil, false, nil
+	}
+	// Until the backfill finishes, a session's older facts may have no row,
+	// and a same-session answer would silently leave them out.
+	var pending int
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM fact_session_backfill)`).Scan(&pending); err != nil {
+		return nil, false, fmt.Errorf("session neighbors: %w", err)
+	}
+	if pending == 1 {
 		return nil, false, nil
 	}
 	var session string

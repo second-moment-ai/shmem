@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -143,14 +145,7 @@ func TestFactSession_BackfillWithoutVersionBump(t *testing.T) {
 	addSessionFact(t, s, "a1", "A", 0)
 	addSessionFact(t, s, "b1", "B", 1)
 	addSessionFact(t, s, "a2", "A", 2)
-	for _, q := range []string{
-		`DROP TRIGGER fact_session_ai`, `DROP TRIGGER fact_session_ad`,
-		`DROP TRIGGER fact_session_au`, `DROP TABLE fact_session`,
-	} {
-		if _, err := s.db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dropFactSession(t, s)
 	s.Close()
 
 	s, err = Open(dir)
@@ -179,14 +174,7 @@ func TestFactSession_ReadOnlyLegacyStore(t *testing.T) {
 	dir := makeReadOnlyStore(t, func(st *FactStore) {
 		addSessionFact(t, st, "a1", "A", 0)
 		addSessionFact(t, st, "b1", "B", 1)
-		for _, q := range []string{
-			`DROP TRIGGER fact_session_ai`, `DROP TRIGGER fact_session_ad`,
-			`DROP TRIGGER fact_session_au`, `DROP TABLE fact_session`,
-		} {
-			if _, err := st.db.Exec(q); err != nil {
-				t.Fatal(err)
-			}
-		}
+		dropFactSession(t, st)
 	})
 	st, err := Open(dir)
 	if err != nil {
@@ -198,5 +186,254 @@ func TestFactSession_ReadOnlyLegacyStore(t *testing.T) {
 	}
 	if got, want := neighborIDs(t, st, "a1", 5), []string{"a1", "b1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("neighbours on a legacy read-only store = %v, want %v", got, want)
+	}
+}
+
+// dropFactSession removes fact_session and everything that goes with it,
+// leaving s as a store from before it existed.
+func dropFactSession(t *testing.T, s *FactStore) {
+	t.Helper()
+	for _, q := range []string{
+		`DROP TRIGGER fact_session_ai`, `DROP TRIGGER fact_session_ad`,
+		`DROP TRIGGER fact_session_au`, `DROP TABLE fact_session`,
+		`DROP TABLE fact_session_backfill`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// sessionRows returns the ids of the facts that have a fact_session row.
+func sessionRows(t *testing.T, s *FactStore) []string {
+	t.Helper()
+	r, err := s.db.Query(`SELECT f.id FROM fact_session x JOIN facts f ON f.rowid = x.rid ORDER BY x.rid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := scanIDs(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
+	return out
+}
+
+// The backfill runs in batches, each its own short transaction, so it
+// never holds the write lock long, and it finishes by clearing its resume
+// point.
+func TestFactSession_BackfillInBatches(t *testing.T) {
+	pace(t, 2, 0, time.Minute)
+
+	dir := filepath.Join(t.TempDir(), "facts")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"f1", "f2", "f3", "f4", "f5", "f6", "f7"}
+	for i, id := range ids {
+		addSessionFact(t, s, id, "A", i)
+	}
+	addSessionFact(t, s, "loose", "", 10)
+	dropFactSession(t, s)
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := sessionRows(t, s); !reflect.DeepEqual(got, ids) {
+		t.Errorf("rows after batched backfill = %v, want %v", got, ids)
+	}
+	var pending int
+	if err := s.db.QueryRow(`SELECT count(*) FROM fact_session_backfill`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Errorf("resume point still set after the backfill finished")
+	}
+	if need, err := factSessionMissing(s.db); err != nil || need {
+		t.Errorf("factSessionMissing after backfill = %v, %v; want false", need, err)
+	}
+}
+
+// A backfill that stopped partway resumes from its saved point on the next
+// open: rowids it already covered are not read again.
+func TestFactSession_BackfillResumes(t *testing.T) {
+	pace(t, 2, 0, time.Minute)
+
+	dir := filepath.Join(t.TempDir(), "facts")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"f1", "f2", "f3", "f4", "f5"} {
+		addSessionFact(t, s, id, "A", i)
+	}
+	// As if a process had covered rowids 1 to 3 and then stopped. The rows
+	// for those facts are removed, so a backfill that started over would
+	// put them back.
+	for _, q := range []string{
+		`DELETE FROM fact_session`,
+		`INSERT INTO fact_session_backfill(done_rid) VALUES (3)`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, want := sessionRows(t, s), []string{"f4", "f5"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("rows after resume = %v, want %v", got, want)
+	}
+}
+
+// pace sets the backfill's pacing for one test.
+func pace(t *testing.T, batch int64, yield, budget time.Duration) {
+	t.Helper()
+	b, y, g := factSessionBatch, factSessionYield, factSessionBudget
+	t.Cleanup(func() { factSessionBatch, factSessionYield, factSessionBudget = b, y, g })
+	factSessionBatch, factSessionYield, factSessionBudget = batch, yield, budget
+}
+
+// storeWithPendingBackfill returns the directory of a closed store holding
+// ids in session A, with fact_session dropped so the next open backfills.
+func storeWithPendingBackfill(t *testing.T, ids []string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "facts")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range ids {
+		addSessionFact(t, s, id, "A", i)
+	}
+	dropFactSession(t, s)
+	s.Close()
+	return dir
+}
+
+// One open spends at most its budget backfilling and leaves the rest to
+// later opens. Until the backfill finishes, neighbours come from time, so
+// a session's not-yet-indexed facts are never silently left out.
+func TestFactSession_BackfillBudgetPerOpen(t *testing.T) {
+	pace(t, 1, 0, 0) // one batch of one rowid per open
+	dir := storeWithPendingBackfill(t, []string{"f1", "f2", "f3"})
+	open := func() *FactStore {
+		t.Helper()
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	s := open()
+	if got, want := sessionRows(t, s), []string{"f1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("rows after one budgeted open = %v, want %v", got, want)
+	}
+	// The anchor has a row, but its session's later facts don't yet.
+	if got, want := neighborIDs(t, s, "f1", 5), []string{"f1", "f2", "f3"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("neighbours during backfill = %v, want time-based %v", got, want)
+	}
+	s.Close()
+
+	for range 3 {
+		open().Close()
+	}
+	s = open()
+	defer s.Close()
+	if got, want := sessionRows(t, s), []string{"f1", "f2", "f3"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("rows after later opens = %v, want %v", got, want)
+	}
+	if need, err := factSessionMissing(s.db); err != nil || need {
+		t.Errorf("backfill still pending after later opens: %v, %v", need, err)
+	}
+}
+
+// Another process can write while a backfill runs, even one longer than the
+// writer's busy timeout. Batches run back to back would hold the lock with
+// gaps too short for SQLite's busy handler to catch, and the writer would
+// fail at its busy timeout (with factSessionYield at 0 this test fails);
+// the yield between batches lets it in.
+func TestFactSession_BackfillLetsWritersIn(t *testing.T) {
+	ids := make([]string, 12)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("f%02d", i)
+	}
+	dir := storeWithPendingBackfill(t, ids)
+	pace(t, 1, 150*time.Millisecond, time.Minute)
+	// Each batch holds the lock 80 ms, as a batch over large facts does.
+	factSessionBatchHook = func() { time.Sleep(80 * time.Millisecond) }
+	t.Cleanup(func() { factSessionBatchHook = nil })
+
+	other, err := sql.Open("sqlite", filepath.Join(dir, "shmem.db")+"?_busy_timeout=500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	opened := make(chan error, 1)
+	go func() {
+		s, err := Open(dir)
+		if err == nil {
+			s.Close()
+		}
+		opened <- err
+	}()
+	time.Sleep(300 * time.Millisecond) // inside the backfill
+	if _, err := other.Exec(`INSERT INTO facts(id, content, source, timestamp, metadata) VALUES
+		('late', 'late', 'user', '2026-03-01T10:00:00Z', '{"session_id":"A"}')`); err != nil {
+		t.Errorf("a write during the backfill failed: %v", err)
+	}
+	if err := <-opened; err != nil {
+		t.Fatalf("open: %v", err)
+	}
+}
+
+// A REPLACE conflict frees a rowid without the delete trigger; the fact
+// that reuses it must not inherit the old fact's session.
+func TestFactSession_RowidReuseClearsOldRow(t *testing.T) {
+	s := newTestStore(t)
+	for _, q := range []string{
+		`INSERT INTO facts(rowid, id, content, source, timestamp, metadata) VALUES
+			(1, 'a', 'a', 'user', '2026-03-01T09:00:00Z', '{"session_id":"S"}')`,
+		`INSERT OR REPLACE INTO facts(rowid, id, content, source, timestamp, metadata) VALUES
+			(1, 'b', 'b', 'user', '2026-03-01T09:01:00Z', '{}')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sessionRows(t, s); len(got) != 0 {
+		t.Errorf("rows after rowid reuse = %v, want none", got)
+	}
+}
+
+// Only a string session_id counts: a number is not the same session as its
+// digits.
+func TestFactSession_NonStringSessionIgnored(t *testing.T) {
+	s := newTestStore(t)
+	for _, q := range []string{
+		`INSERT INTO facts(id, content, source, timestamp, metadata) VALUES
+			('num', 'num', 'user', '2026-03-01T09:00:00Z', '{"session_id":5}')`,
+		`INSERT INTO facts(id, content, source, timestamp, metadata) VALUES
+			('str', 'str', 'user', '2026-03-01T09:01:00Z', '{"session_id":"5"}')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := sessionRows(t, s), []string{"str"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("rows = %v, want %v", got, want)
 	}
 }

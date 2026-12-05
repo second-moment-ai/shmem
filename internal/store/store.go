@@ -83,8 +83,8 @@ type FactStore struct {
 	// page by timestamp.
 	noArrivals bool
 
-	// noFactSession records that fact_session is missing, for the same
-	// reason. Neighbour lookups then use time across the store.
+	// noFactSession records that fact_session or its backfill table is
+	// missing, for the same reason. Neighbour lookups then use time across the store.
 	noFactSession bool
 
 	// vecTables caches each model's vec table (see vectors.go); vecMu
@@ -423,11 +423,11 @@ func Open(dir string) (*FactStore, error) {
 		var hasTimes, hasArrivals, hasSession int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
-		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_session'`).Scan(&hasSession)
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('fact_session', 'fact_session_backfill')`).Scan(&hasSession)
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession < 2}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
