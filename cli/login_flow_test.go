@@ -199,7 +199,7 @@ func TestLogin_AlreadySignedIn(t *testing.T) {
 	}
 	opened := 0
 	browser := loginOpenBrowser
-	loginOpenBrowser = func(u string) (func(), error) { opened++; return browser(u) }
+	loginOpenBrowser = func(u string) error { opened++; return browser(u) }
 
 	out := captureStdout(t, func() {
 		if err := runLogin(context.Background(), loginOptions{}); err != nil {
@@ -309,10 +309,7 @@ func TestLogin_Browserless_CallbackPage(t *testing.T) {
 	iss := oidctest.New(t)
 	base := loginServer(t, iss, nil)
 	loginBrowserless = func() (bool, string) { return true, "SSH session detected" }
-	loginOpenBrowser = func(string) (func(), error) {
-		t.Error("a browser was opened over SSH")
-		return func() {}, nil
-	}
+	loginOpenBrowser = func(string) error { t.Error("a browser was opened over SSH"); return nil }
 	pasteBack(t, func(final *url.URL) string {
 		if final.Path != oidcauth.CallbackPath {
 			t.Errorf("browser ended on %s, want the callback page", final)
