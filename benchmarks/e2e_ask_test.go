@@ -416,7 +416,8 @@ type usageTotals struct {
 }
 
 // usageMeter wraps http.DefaultTransport and adds up the usage block of
-// every successful Messages API response, by the model that answered.
+// every successful Messages API response, and of every OpenAI-compatible
+// chat completion (chatUsage), by the model that answered.
 type usageMeter struct {
 	base  http.RoundTripper
 	label string
@@ -469,7 +470,8 @@ func (m *usageMeter) logCall(c usageCall) {
 func (m *usageMeter) RoundTrip(req *http.Request) (*http.Response, error) {
 	start := time.Now()
 	resp, err := m.base.RoundTrip(req)
-	if req.URL.Path != "/v1/messages" {
+	chat := strings.HasSuffix(req.URL.Path, "/chat/completions")
+	if req.URL.Path != "/v1/messages" && !chat {
 		return resp, err
 	}
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK {
@@ -496,7 +498,11 @@ func (m *usageMeter) RoundTrip(req *http.Request) (*http.Response, error) {
 		StopReason string     `json:"stop_reason"`
 		Usage      usageBlock `json:"usage"`
 	}
-	if json.Unmarshal(body, &msg) == nil && msg.Model != "" {
+	ok := json.Unmarshal(body, &msg) == nil && msg.Model != ""
+	if chat {
+		msg.Model, msg.StopReason, msg.Usage, ok = chatUsage(body)
+	}
+	if ok {
 		m.logCall(usageCall{Label: m.label, Model: msg.Model, Status: resp.StatusCode, StopReason: msg.StopReason,
 			Millis: time.Since(start).Milliseconds(), usageBlock: msg.Usage})
 		m.mu.Lock()
@@ -513,6 +519,39 @@ func (m *usageMeter) RoundTrip(req *http.Request) (*http.Response, error) {
 		m.mu.Unlock()
 	}
 	return resp, nil
+}
+
+// chatUsage reads the model, the stop reason and the usage block of an
+// OpenAI-compatible chat completion (OpenRouter and the like) in the
+// Messages API's terms: prompt tokens are input (cached ones counted as
+// cache reads, the rest as input), completion tokens are output, and a
+// "length" finish is a max_tokens stop.
+func chatUsage(body []byte) (model, stop string, u usageBlock, ok bool) {
+	var r struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens        int64 `json:"prompt_tokens"`
+			CompletionTokens    int64 `json:"completion_tokens"`
+			PromptTokensDetails struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(body, &r) != nil || r.Model == "" {
+		return "", "", usageBlock{}, false
+	}
+	if len(r.Choices) > 0 {
+		stop = r.Choices[0].FinishReason
+		if stop == "length" {
+			stop = "max_tokens"
+		}
+	}
+	cached := min(r.Usage.PromptTokensDetails.CachedTokens, r.Usage.PromptTokens)
+	u = usageBlock{InputTokens: r.Usage.PromptTokens - cached, CacheReadTokens: cached, OutputTokens: r.Usage.CompletionTokens}
+	return r.Model, stop, u, true
 }
 
 // installUsageMeter meters the run when SHMEM_TEST_USAGE_OUT is set. Call
