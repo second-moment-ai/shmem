@@ -363,7 +363,10 @@ func sharedProjectGrants(reg *permissions.UserRegistry, self string, groups []st
 			continue
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			// A grant on the default project isn't honored (see
+			// callerPermsOn), so it isn't listed either: a space missing
+			// from the listing is one readers' clients drop.
+			if !entry.IsDir() || entry.Name() == projects.DefaultProject {
 				continue
 			}
 			pp, err := permissions.LoadProjectPermissions(filepath.Join(projectsDir, entry.Name()))

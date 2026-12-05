@@ -2,9 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 )
 
@@ -97,16 +100,15 @@ func TestSharedWriterGetsNoExistenceOracle(t *testing.T) {
 		t.Fatalf("alice's private fact disturbed:\n%s", got)
 	}
 
-	// delete_memory answers the same for a fact outside the grant as
-	// for one that doesn't exist.
-	_, errPrivate := bob.CallTool(ctx, "delete_memory", map[string]any{"fact_ids": []string{privateID}, "project": "alice/team"})
-	_, errMissing := bob.CallTool(ctx, "delete_memory", map[string]any{"fact_ids": []string{"00000000-0000-4000-8000-000000000000"}, "project": "alice/team"})
-	if errPrivate == nil || errMissing == nil {
-		t.Fatalf("out-of-grant deletes should be refused: %v / %v", errPrivate, errMissing)
+	// delete_memory treats a fact outside the grant like one that
+	// doesn't exist: a no-op either way, and the owner's fact survives.
+	outPrivate, errPrivate := bob.CallTool(ctx, "delete_memory", map[string]any{"fact_ids": []string{privateID}, "project": "alice/team"})
+	outMissing, errMissing := bob.CallTool(ctx, "delete_memory", map[string]any{"fact_ids": []string{"00000000-0000-4000-8000-000000000000"}, "project": "alice/team"})
+	if (errPrivate == nil) != (errMissing == nil) || outPrivate != outMissing {
+		t.Errorf("delete answers differ:\n  exists elsewhere: %q %v\n  doesn't exist:    %q %v", outPrivate, errPrivate, outMissing, errMissing)
 	}
-	strip := func(err error, id string) string { return strings.ReplaceAll(err.Error(), id, "ID") }
-	if a, b := strip(errPrivate, privateID), strip(errMissing, "00000000-0000-4000-8000-000000000000"); a != b {
-		t.Errorf("delete refusals differ:\n  exists elsewhere: %s\n  doesn't exist:    %s", a, b)
+	if got := call(t, alice, "recall_memory", map[string]any{"query": "acquisition price"}); !strings.Contains(got, "42 million") {
+		t.Fatalf("bob's delete reached alice's private fact:\n%s", got)
 	}
 }
 
@@ -149,5 +151,29 @@ func TestDefaultProjectIsNeverShared(t *testing.T) {
 	call(t, alice, "add_memory", map[string]any{"content": "alice's everyday capture about zebras"})
 	if out, err := bob.CallTool(ctx, "recall_memory", map[string]any{"query": "zebras", "project": "alice/default"}); err == nil {
 		t.Fatalf("alice/default should be refused, got:\n%s", out)
+	}
+}
+
+// A grant left on the default project from before it was refused isn't
+// listed as shared either, so readers' clients drop what they hold.
+func TestLegacyDefaultGrantIsNotListed(t *testing.T) {
+	alice, bob, aliceRoot := accountClients(t)
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
+	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+	dir := filepath.Join(aliceRoot, "projects", "default")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := permissions.SaveProjectPermissions(dir, &permissions.ProjectPermissions{
+		Owner: "alice", Grants: []permissions.Grant{{Group: "alice/crew", Perms: permissions.PermRead}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := call(t, bob, "list_shared_projects", nil)
+	if strings.Contains(out, "alice/default") || !strings.Contains(out, "alice/team") {
+		t.Fatalf("list_shared_projects = %q, want alice/team and not alice/default", out)
 	}
 }

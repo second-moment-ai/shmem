@@ -1189,20 +1189,22 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 		}
 		allow := func(string) bool { return true } // the owner writes every own project
 		if scope.CrossUser {
-			// Refuse the whole request up front when any id is outside
-			// the granted project, so no retraction is published for a
-			// delete that then fails. Whether the fact exists elsewhere
-			// doesn't change the answer, so it can't tell a caller which
-			// of the owner's other facts exist.
+			// A grant reaches one project. An id outside it is a no-op,
+			// whether the fact exists elsewhere or nowhere: the answer
+			// can't tell a caller which of the owner's facts exist, a
+			// retried delete of a fact already gone still succeeds, and
+			// nothing is left to fail after a retraction goes out.
 			inProject, err := memDB.Store.FactIDsInProjects([]string{scope.Project})
 			if err != nil {
 				return err
 			}
+			kept := ids[:0]
 			for _, id := range ids {
-				if !inProject[id] {
-					return fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, id, scope.Project)
+				if inProject[id] {
+					kept = append(kept, id)
 				}
 			}
+			ids = kept
 			allow = func(p string) bool { return p == scope.Project }
 		}
 		plan, err := planRetractions(memDB, scope, ids, allow)
