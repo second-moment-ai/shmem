@@ -42,9 +42,11 @@ func EmbedConfigFromEnv() EmbedConfig {
 //
 //   - SHMEM_EMBED_MODEL or SHMEM_EMBED_PROVIDER set to off (or none,
 //     disabled, false, 0) turns the index off.
-//   - SHMEM_EMBED_MODEL set names the model; the provider comes from
-//     EmbedProviderFromEnv, as it always has, so configured setups keep
-//     what they have.
+//   - SHMEM_EMBED_MODEL set to a POTION model name, with
+//     SHMEM_EMBED_PROVIDER unset, uses the potion provider.
+//   - SHMEM_EMBED_MODEL set otherwise names the model; the provider comes
+//     from EmbedProviderFromEnv, as it always has, so configured setups
+//     keep what they have.
 //   - Unset, under `go test` the index is off, so no test loads or
 //     downloads a model unless it asks for one.
 //   - Unset, with SHMEM_EMBED_PROVIDER unset or potion, the default is
@@ -59,6 +61,11 @@ func resolveEmbedConfig(get func(string) string, underTest bool) EmbedConfig {
 		return EmbedConfig{Off: true, Reason: "SHMEM_EMBED_MODEL=" + model}
 	case IsEmbedOff(provider):
 		return EmbedConfig{Off: true, Reason: "SHMEM_EMBED_PROVIDER=" + provider}
+	case model != "" && provider == "" && IsPotionModel(model):
+		// A POTION model name only makes sense with the potion provider;
+		// falling back to the QA/LLM provider would ask Ollama or OpenAI
+		// for a model they don't have.
+		return EmbedConfig{Provider: DefaultEmbedProvider, Model: model}
 	case model != "":
 		return EmbedConfig{Provider: embedProvider(get), Model: model}
 	case underTest:
@@ -68,6 +75,13 @@ func resolveEmbedConfig(get func(string) string, underTest bool) EmbedConfig {
 	default:
 		return EmbedConfig{Off: true, Reason: fmt.Sprintf("SHMEM_EMBED_PROVIDER=%s has no default model; set SHMEM_EMBED_MODEL", provider)}
 	}
+}
+
+// IsPotionModel reports whether name is a POTION model name that
+// SHMEM_EMBED_MODEL accepts.
+func IsPotionModel(name string) bool {
+	_, ok := potionModels[strings.ToLower(strings.TrimSpace(name))]
+	return ok
 }
 
 // Label is provider/model, for status output.

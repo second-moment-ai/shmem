@@ -279,6 +279,10 @@ func configureHTTPEmbedModel(ctx context.Context) {
 		return
 	}
 	if !cfg.Default {
+		if !llm.AutoFetchAllowed() {
+			log.Printf("embedding model %s is not downloaded and SHMEM_EMBED_DOWNLOAD is off, so recall is keyword-only. Run `shmem admin embed` with this server's environment, or put the model under GO_POTION_HOME", cfg.Label())
+			return
+		}
 		log.Printf("embedding model %s is not downloaded; downloading it in the background on first recall (recall is keyword-only until then)", cfg.Label())
 		llm.SetModelFetcher(func(model string) { go downloadEmbedModel(ctx, model) })
 		return

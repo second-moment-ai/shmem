@@ -53,7 +53,39 @@ func EmbedderReady(e Embedder) bool {
 
 // Ready reports whether the model is loaded or on disk.
 func (p *PotionEmbedder) Ready() bool {
-	return p.encoder.Load() != nil || PotionModelCached(string(p.model))
+	return p.encoder.Load() != nil || potionLoadable(string(p.model), time.Now())
+}
+
+// potionLoadable reports whether Embed should load the model now: it is
+// complete and aligned (PotionModelCached), or both files are present and
+// no background fetch is under way, which is a model placed in the cache by
+// hand. Loading that one aligns it, a one-time rewrite. Files present
+// during a recent fetch are that fetch's, still being aligned, and are left
+// to it.
+func potionLoadable(model string, now time.Time) bool {
+	if PotionModelCached(model) {
+		return true
+	}
+	if !potionFilesPresent(model) {
+		return false
+	}
+	at, retry := LastFetchAttempt(model)
+	return !AutoFetchAllowed() || at.IsZero() || now.Sub(at) >= retry
+}
+
+// potionFilesPresent reports whether both files of the model are in the
+// cache, aligned or not.
+func potionFilesPresent(model string) bool {
+	dir, err := potionCacheDir()
+	if err != nil {
+		return false
+	}
+	for _, f := range []string{"model.safetensors", "tokenizer.json"} {
+		if fi, err := os.Stat(filepath.Join(dir, model, f)); err != nil || fi.Size() == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Model is the go-potion model name, as FetchPotionModel and
@@ -164,13 +196,8 @@ func potionModel(name string) (potion.Model, error) {
 // aligned, so there present files are enough.
 func PotionModelCached(model string) bool {
 	dir, err := potionCacheDir()
-	if err != nil {
+	if err != nil || !potionFilesPresent(model) {
 		return false
-	}
-	for _, f := range []string{"model.safetensors", "tokenizer.json"} {
-		if fi, err := os.Stat(filepath.Join(dir, model, f)); err != nil || fi.Size() == 0 {
-			return false
-		}
 	}
 	weights := filepath.Join(dir, model, "model.safetensors")
 	return safetensorsAligned(weights) || !dirWritable(filepath.Join(dir, model))

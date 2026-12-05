@@ -193,7 +193,7 @@ there, so the server entry carries no one developer's identity. For a shared ser
 | `SHMEM_QA_PROVIDER` | Override provider for QA synthesis | same as `SHMEM_LLM_PROVIDER` |
 | `SHMEM_QA_MODEL` | Override model for QA synthesis | same as `SHMEM_LLM_MODEL` |
 | `SHMEM_EMBED_MODEL` | Embedding model for the dense-embedding index (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). `off` turns embeddings off. | `potion-retrieval-32M` (POTION, local) |
-| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `potion` (local, in-process), `ollama`, or `openai`. Needed with `SHMEM_EMBED_MODEL` when the QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …). | `potion` when `SHMEM_EMBED_MODEL` is unset; otherwise falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
+| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `potion` (local, in-process), `ollama`, or `openai`. Needed with `SHMEM_EMBED_MODEL` when the QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …). | `potion` when `SHMEM_EMBED_MODEL` is unset or names a POTION model; otherwise falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
 | `SHMEM_EMBED_WEIGHT` | Rank-fusion weight of the embedding ranking (keyword is 0.4). | `0.2` for POTION, `0.4` for Ollama and OpenAI |
 | `SHMEM_EMBED_DOWNLOAD` | `off` stops the background download of a missing POTION model; recall stays keyword-only until `shmem admin embed` fetches it or it is placed under `GO_POTION_HOME`. | on |
 | `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |

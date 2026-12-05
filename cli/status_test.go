@@ -246,6 +246,8 @@ func TestProbeEmbedderTimesOut(t *testing.T) {
 // probing (which would wait on the download) and without claiming "on" works.
 func TestEmbedStatusLineDefaultModelNotDownloaded(t *testing.T) {
 	t.Setenv("GO_POTION_HOME", t.TempDir())
+	// CI sets SHMEM_EMBED_DOWNLOAD=off for every job; this test covers both.
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "")
 	cfg := llm.EmbedConfig{Provider: llm.DefaultEmbedProvider, Model: llm.DefaultPotionModel, Default: true}
 
 	// Under go test the default is off, so set what the default resolves
@@ -269,7 +271,7 @@ func TestEmbedStatusLineDefaultModelNotDownloaded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("GO_POTION_HOME"), "RETRIEVAL32M.fetch-attempt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := embedStatusLineFor(cfg, fakeVectors(0), 10, true); !strings.Contains(got, "hasn't finished") {
+	if got := embedStatusLineFor(cfg, fakeVectors(0), 10, true); !strings.Contains(got, "hasn't finished") || !strings.Contains(got, "30 minutes") {
 		t.Errorf("after a recent attempt, status should say it hasn't finished, got %q", got)
 	}
 

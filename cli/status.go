@@ -711,14 +711,14 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 func modelFetchState(e llm.Embedder, now time.Time) string {
 	switch {
 	case !llm.AutoFetchAllowed():
-		return "background download is off (SHMEM_EMBED_DOWNLOAD); run `shmem admin embed`, or put the model under GO_POTION_HOME"
+		return "background download is off (SHMEM_EMBED_DOWNLOAD); run `shmem admin embed`, or put the model files under GO_POTION_HOME and the next recall loads them"
 	case !llm.PotionCacheWritable():
 		return "the model cache is not writable, so it can't download; set GO_POTION_HOME to a writable directory, then run `shmem admin embed`"
 	}
 	if p, ok := e.(interface{ Model() string }); ok {
 		if at, retry := llm.LastFetchAttempt(p.Model()); !at.IsZero() && now.Sub(at) < retry {
-			return fmt.Sprintf("a background download started %s ago and hasn't finished — it may still be running, or it failed (offline?); it is retried %s after it started, or run `shmem admin embed` to see why",
-				now.Sub(at).Round(time.Second), retry)
+			return fmt.Sprintf("a background download started %s ago and hasn't finished — it may still be running, or it failed (offline?); it is retried %d minutes after it started, or run `shmem admin embed` to see why",
+				now.Sub(at).Round(time.Second), int(retry.Minutes()))
 		}
 	}
 	return "it downloads in the background on the next recall, or run `shmem admin embed`"
