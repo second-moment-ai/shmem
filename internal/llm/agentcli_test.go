@@ -263,15 +263,20 @@ func TestNoQAProviderError(t *testing.T) {
 
 // Agent CLIs read instructions from their working directory, so each
 // call gets a fresh private one, never a shared directory like /tmp
-// where another local user could plant an AGENTS.md, and it is removed
+// where another local user could plant an AGENTS.md (in it or above
+// it), and it is removed
 // afterward.
 func TestAgentCLI_RunsInAPrivateDir(t *testing.T) {
 	for _, provider := range []string{ProviderClaudeCLI, ProviderCodexCLI} {
 		t.Run(provider, func(t *testing.T) {
 			rec := t.TempDir()
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 			fakeAgentCLI(t, AgentCLIBinary(provider), `
 cat > /dev/null
 pwd > "`+rec+`/cwd"
+[ -d .git ] && echo yes > "`+rec+`/git"
 ls -ld . | cut -c1-10 > "`+rec+`/mode"
 out=""
 while [ $# -gt 0 ]; do
@@ -291,8 +296,14 @@ if [ -n "$out" ]; then echo ok > "$out"; else echo ok; fi`)
 			if wd == "" || filepath.Clean(wd) == filepath.Clean(os.TempDir()) {
 				t.Fatalf("ran in %q, want a fresh directory", wd)
 			}
-			if !strings.Contains(filepath.Base(wd), "shmem-agent-") {
-				t.Errorf("ran in %q, want a shmem-agent- temp dir", wd)
+			// An agent reads AGENTS.md from every directory up to the
+			// nearest repo: the work dir must sit in the user's own cache,
+			// not the shared temp dir, and be a repo root itself.
+			if filepath.Clean(filepath.Dir(wd)) == filepath.Clean(os.TempDir()) || !strings.Contains(wd, filepath.Join("shmem", "agent")) {
+				t.Errorf("ran in %q, want a dir under the user's cache", wd)
+			}
+			if g, _ := os.ReadFile(filepath.Join(rec, "git")); strings.TrimSpace(string(g)) != "yes" {
+				t.Errorf("work dir has no .git to stop the instruction-file walk")
 			}
 			if mode, _ := os.ReadFile(filepath.Join(rec, "mode")); strings.TrimSpace(string(mode)) != "drwx------" {
 				t.Errorf("working dir mode %q, want drwx------", mode)

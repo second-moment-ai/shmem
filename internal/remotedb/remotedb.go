@@ -18,6 +18,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -104,6 +105,13 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 		}
 		tok := cfg.Token
 		bearer = func(context.Context) (string, error) { return tok, nil }
+	}
+	// Every connection carries a credential, so the https rule is
+	// enforced here, where it goes out: it then covers a remote saved
+	// before the rule, one written into remotes.json by hand, and a
+	// token checked against a server before it is saved.
+	if err := remotes.CheckURL(cfg.URL); err != nil {
+		return nil, fmt.Errorf("remotedb: %w", err)
 	}
 
 	httpClient := cfg.HTTPClient
