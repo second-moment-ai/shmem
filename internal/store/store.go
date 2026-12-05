@@ -19,7 +19,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
 
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // factColumns is the canonical column list for fact reads/writes. Keep
@@ -326,7 +326,7 @@ func Open(dir string) (*FactStore, error) {
 	// (some network and container mounts) should still work, so this warns
 	// rather than refusing to open.
 	if !readOnly {
-		restrictDBFileModes(dbPath)
+		sqlitedrv.RestrictFileModes(dbPath)
 	}
 
 	// Create tables.
@@ -2732,24 +2732,6 @@ func (s *FactStore) FactsBySourceSince(days int, source types.Source, project st
 	}
 	defer rows.Close()
 	return scanFacts(rows)
-}
-
-// restrictDBFileModes chmods the SQLite database and its WAL/SHM siblings to
-// 0600. Best-effort: a filesystem without chmod support warns and continues.
-func restrictDBFileModes(dbPath string) {
-	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		info, err := os.Stat(p)
-		if err != nil {
-			continue // -wal/-shm may not exist yet; nothing to tighten
-		}
-		if info.Mode().Perm() == 0600 {
-			continue
-		}
-		if err := os.Chmod(p, 0600); err != nil {
-			warn.Warnf("store", "could not restrict %s to 0600 (currently %#o): %v",
-				filepath.Base(p), info.Mode().Perm(), err)
-		}
-	}
 }
 
 // Close closes the underlying database.

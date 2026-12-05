@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // Item statuses.
@@ -237,6 +237,9 @@ func Open(root string) (*DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("read staging schema version: %w", err)
 	}
+	// The first query opened the database in WAL mode, creating its
+	// files under the umask; it holds memory content, so keep it private.
+	sqlitedrv.RestrictFileModes(Path(root))
 	if onDisk > CurrentSchemaVersion {
 		d.Close()
 		return nil, fmt.Errorf(

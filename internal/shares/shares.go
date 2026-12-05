@@ -24,7 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // Action is what happened.
@@ -138,6 +138,9 @@ func Open(root string) (*Ledger, error) {
 		db.Close()
 		return nil, fmt.Errorf("read shares ledger schema version: %w", err)
 	}
+	// The first query opened the database in WAL mode, creating its
+	// files under the umask; it holds memory content, so keep it private.
+	sqlitedrv.RestrictFileModes(Path(root))
 	if onDisk > CurrentSchemaVersion {
 		db.Close()
 		return nil, fmt.Errorf(
