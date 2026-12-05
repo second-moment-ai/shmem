@@ -3,6 +3,7 @@
 package flock
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,13 +36,27 @@ func Lock(path string) (func(), error) {
 // release func, or nil when someone else holds the lock (or the lock
 // file cannot be opened).
 func TryLock(path string) func() {
+	release, _ := Try(path)
+	return release
+}
+
+// ErrHeld is Try's error when another holder has the lock.
+var ErrHeld = errors.New("lock held")
+
+// Try is TryLock for callers that must tell a held lock (ErrHeld) from
+// one that cannot be taken at all, such as a lock file in a directory this
+// process can't write.
+func Try(path string) (func(), error) {
 	f, err := open(path)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("open lock %s: %w", path, err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrHeld
+		}
+		return nil, fmt.Errorf("acquire lock %s: %w", path, err)
 	}
-	return func() { f.Close() }
+	return func() { f.Close() }, nil
 }

@@ -12,6 +12,8 @@ import (
 
 func TestDefaultSemanticWeight(t *testing.T) {
 	t.Setenv("SHMEM_EMBED_WEIGHT", "")
+	t.Setenv("SHMEM_EMBED_MODEL", "")
+	t.Setenv("SHMEM_EMBED_PROVIDER", "")
 	cfg := DefaultMemoryConfig()
 	if cfg.SemanticWeight != 0.2 {
 		t.Errorf("default SemanticWeight = %v, want 0.2", cfg.SemanticWeight)
@@ -29,7 +31,36 @@ func TestDefaultSemanticWeight(t *testing.T) {
 	}
 }
 
+// The 0.2 weight was measured with potion; an embedder someone configured
+// before potion became the default keeps the 0.4 it had.
+func TestSemanticWeightByProvider(t *testing.T) {
+	t.Setenv("SHMEM_EMBED_WEIGHT", "")
+	for _, tc := range []struct {
+		model, provider string
+		want            float64
+	}{
+		{"potion-retrieval-32M", "potion", DefaultSemanticWeight},
+		{"nomic-embed-text", "ollama", ConfiguredSemanticWeight},
+		{"text-embedding-3-small", "openai", ConfiguredSemanticWeight},
+		{"off", "", DefaultSemanticWeight},
+	} {
+		t.Setenv("SHMEM_EMBED_MODEL", tc.model)
+		t.Setenv("SHMEM_EMBED_PROVIDER", tc.provider)
+		if got := DefaultMemoryConfig().SemanticWeight; got != tc.want {
+			t.Errorf("%s/%s: SemanticWeight = %v, want %v", tc.provider, tc.model, got, tc.want)
+		}
+	}
+	t.Setenv("SHMEM_EMBED_MODEL", "nomic-embed-text")
+	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
+	t.Setenv("SHMEM_EMBED_WEIGHT", "0.25")
+	if got := DefaultMemoryConfig().SemanticWeight; got != 0.25 {
+		t.Errorf("SHMEM_EMBED_WEIGHT should override a configured embedder's weight, got %v", got)
+	}
+}
+
 func TestSemanticWeightFromEnv(t *testing.T) {
+	t.Setenv("SHMEM_EMBED_MODEL", "")
+	t.Setenv("SHMEM_EMBED_PROVIDER", "")
 	for v, want := range map[string]float64{
 		"0.4":  0.4,
 		" 0.3": 0.3,
@@ -86,6 +117,8 @@ func TestRecallKeywordOnlyUntilModelArrives(t *testing.T) {
 	}
 
 	emb.ready = true
+	// A missing model holds off retries for a minute; skip the wait.
+	memDB.embeddingIndex.Refresh()
 	if _, err := memDB.Recall("plantains", 5, 0); err != nil {
 		t.Fatal(err)
 	}

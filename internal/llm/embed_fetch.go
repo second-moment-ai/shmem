@@ -2,8 +2,11 @@ package llm
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -52,6 +55,10 @@ func EmbedderReady(e Embedder) bool {
 func (p *PotionEmbedder) Ready() bool {
 	return p.encoder.Load() != nil || PotionModelCached(string(p.model))
 }
+
+// Model is the go-potion model name, as FetchPotionModel and
+// LastFetchAttempt take it.
+func (p *PotionEmbedder) Model() string { return string(p.model) }
 
 var (
 	fetcherMu sync.Mutex
@@ -124,6 +131,7 @@ func FetchPotionModel(ctx context.Context, model string) error {
 	if PotionModelCached(string(m)) {
 		return nil
 	}
+	removeStaleDownloads(string(m))
 	enc, err := potion.New(ctx, m)
 	if err != nil {
 		return fmt.Errorf("download potion model %s: %w", m, err)
@@ -146,9 +154,14 @@ func potionModel(name string) (potion.Model, error) {
 	return e.model, nil
 }
 
-// PotionModelCached reports whether both files of the named go-potion model
-// are in the model cache. go-potion writes each by temp file and rename, so
-// a present file is a complete one.
+// PotionModelCached reports whether the named go-potion model is in the
+// model cache, complete and ready to load without writing: both files
+// present, and the weights already aligned (see safetensorsAligned).
+// go-potion writes each file by temp file and rename, but it renames the
+// tokenizer into place before it aligns the weights, a rewrite of the whole
+// ~125 MB file; until that is done the model is not ready, so no read does
+// the rewrite under its lock. A cache this process can't write never gets
+// aligned, so there present files are enough.
 func PotionModelCached(model string) bool {
 	dir, err := potionCacheDir()
 	if err != nil {
@@ -159,7 +172,98 @@ func PotionModelCached(model string) bool {
 			return false
 		}
 	}
+	weights := filepath.Join(dir, model, "model.safetensors")
+	return safetensorsAligned(weights) || !dirWritable(filepath.Join(dir, model))
+}
+
+// safetensorsAligned reports whether the embeddings tensor in a safetensors
+// file starts on go-potion's 4096-byte alignment boundary, which go-potion
+// pads the header to after downloading. It mirrors the library's own check
+// (alignSafetensors), which is not exported. A header it can't read counts
+// as aligned: loading will report the real problem.
+func safetensorsAligned(path string) bool {
+	const alignment = 4096
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var size [8]byte
+	if _, err := io.ReadFull(f, size[:]); err != nil {
+		return true
+	}
+	n := binary.LittleEndian.Uint64(size[:])
+	if n > 100<<20 {
+		return true
+	}
+	header := make([]byte, n)
+	if _, err := io.ReadFull(f, header); err != nil {
+		return true
+	}
+	var tensors map[string]json.RawMessage
+	if err := json.Unmarshal(header, &tensors); err != nil {
+		return true
+	}
+	var emb struct {
+		DataOffsets []uint64 `json:"data_offsets"`
+	}
+	if raw, ok := tensors["embeddings"]; !ok || json.Unmarshal(raw, &emb) != nil || len(emb.DataOffsets) != 2 {
+		return true
+	}
+	return (8+n+emb.DataOffsets[0])%alignment == 0
+}
+
+// dirWritable reports whether a file can be created in dir (creating dir if
+// needed).
+func dirWritable(dir string) bool {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".shmem-write-check-*")
+	if err != nil {
+		return false
+	}
+	f.Close()
+	os.Remove(f.Name())
 	return true
+}
+
+// PotionCacheWritable reports whether the model cache can be written, which
+// a download needs.
+func PotionCacheWritable() bool {
+	dir, err := potionCacheDir()
+	return err == nil && dirWritable(dir)
+}
+
+// LastFetchAttempt returns when a background fetch of the named go-potion
+// model was last started on this machine (zero if never), and the retry
+// interval before the next one.
+func LastFetchAttempt(model string) (time.Time, time.Duration) {
+	dir, err := potionCacheDir()
+	if err != nil {
+		return time.Time{}, fetchRetry
+	}
+	fi, err := os.Stat(filepath.Join(dir, model+".fetch-attempt"))
+	if err != nil {
+		return time.Time{}, fetchRetry
+	}
+	return fi.ModTime(), fetchRetry
+}
+
+// removeStaleDownloads deletes temp files an interrupted download or align
+// left in the model's cache directory. Only files older than an hour go, so
+// a download running in another process keeps its temp file.
+func removeStaleDownloads(model string) {
+	dir, err := potionCacheDir()
+	if err != nil {
+		return
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, model, "*.tmp-*"))
+	for _, m := range matches {
+		if fi, err := os.Stat(m); err == nil && time.Since(fi.ModTime()) > time.Hour {
+			os.Remove(m)
+		}
+	}
 }
 
 // potionCacheDir is where go-potion caches models: GO_POTION_HOME, else

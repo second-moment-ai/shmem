@@ -14,10 +14,11 @@ func lockBuild(string) (func(), error) {
 	return buildMu.Unlock, nil
 }
 
-// tryLockBuild takes the build lock without waiting; nil when it is held.
-func tryLockBuild(string) func() {
+// tryLockBuild takes the build lock without waiting; held reports that
+// another holder has it.
+func tryLockBuild(string) (release func(), held bool) {
 	if !buildMu.TryLock() {
-		return nil
+		return nil, true
 	}
-	return buildMu.Unlock
+	return buildMu.Unlock, false
 }

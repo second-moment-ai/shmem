@@ -685,16 +685,12 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 		coverage = fmt.Sprintf("%d/%d facts embedded", n, factCount)
 		if factCount > 0 && n < factCount {
 			coverage += fmt.Sprintf(" (%d%%)", n*100/factCount)
-			backlog = ". The rest are embedded a batch per recall; `shmem admin embed` does it now"
+			backlog = ". Each recall embeds more of the rest (up to half a second's worth); `shmem admin embed` does it all now"
 		}
 	}
 
 	if !llm.EmbedderReady(e) {
-		how := "it downloads in the background on the next recall, or run `shmem admin embed`"
-		if !llm.AutoFetchAllowed() {
-			how = "background download is off (SHMEM_EMBED_DOWNLOAD); run `shmem admin embed`, or put the model under GO_POTION_HOME"
-		}
-		return fmt.Sprintf("on (%s) — model not downloaded yet (~125 MB from huggingface.co; %s); recall is keyword-only until then; %s", label, how, coverage)
+		return fmt.Sprintf("on (%s) — model not downloaded yet (~125 MB from huggingface.co; %s); recall is keyword-only until then; %s", label, modelFetchState(e, time.Now()), coverage)
 	}
 	if !probe {
 		return fmt.Sprintf("on (%s) — %s; embedder not checked (--no-probe)%s", label, coverage, backlog)
@@ -709,6 +705,23 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 		return fmt.Sprintf("broken (%s) — %v; recall is keyword-only%s", label, err, embedFailureHint(cfg.Provider))
 	}
 	return fmt.Sprintf("on (%s) — %s%s", label, coverage, backlog)
+}
+
+// modelFetchState says how a missing model will arrive, or why it won't.
+func modelFetchState(e llm.Embedder, now time.Time) string {
+	switch {
+	case !llm.AutoFetchAllowed():
+		return "background download is off (SHMEM_EMBED_DOWNLOAD); run `shmem admin embed`, or put the model under GO_POTION_HOME"
+	case !llm.PotionCacheWritable():
+		return "the model cache is not writable, so it can't download; set GO_POTION_HOME to a writable directory, then run `shmem admin embed`"
+	}
+	if p, ok := e.(interface{ Model() string }); ok {
+		if at, retry := llm.LastFetchAttempt(p.Model()); !at.IsZero() && now.Sub(at) < retry {
+			return fmt.Sprintf("a background download started %s ago and hasn't finished — it may still be running, or it failed (offline?); it is retried %s after it started, or run `shmem admin embed` to see why",
+				now.Sub(at).Round(time.Second), retry)
+		}
+	}
+	return "it downloads in the background on the next recall, or run `shmem admin embed`"
 }
 
 // probeEmbedder embeds one string, giving up after timeout so a stalled

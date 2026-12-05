@@ -59,18 +59,28 @@ var SpawnSync = func(first, upload bool) error {
 // and its session and with no stdio, so it outlives the process that
 // started it.
 func SpawnShmem(args ...string) error {
-	bin, err := shmemBinary()
+	c, err := StartShmem(args...)
 	if err != nil {
-		return err
-	}
-	c := exec.Command(bin, args...)
-	c.Stdin, c.Stdout, c.Stderr = nil, nil, nil
-	detach(c)
-	if err := c.Start(); err != nil {
 		return err
 	}
 	// Reap it when it exits, so a long-lived MCP server doesn't collect
 	// finished children as zombies.
 	go func() { _ = c.Wait() }()
 	return nil
+}
+
+// StartShmem is SpawnShmem for a caller that waits on the child itself,
+// to learn how it exited. The caller must Wait.
+func StartShmem(args ...string) (*exec.Cmd, error) {
+	bin, err := shmemBinary()
+	if err != nil {
+		return nil, err
+	}
+	c := exec.Command(bin, args...)
+	c.Stdin, c.Stdout, c.Stderr = nil, nil, nil
+	detach(c)
+	if err := c.Start(); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
