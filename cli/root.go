@@ -110,6 +110,10 @@ func Execute(version, commit string) {
 	}
 	root := NewRootCmd(versionStr)
 
+	// A recall that finds the embedding model missing starts a detached
+	// download rather than waiting on it (see SpawnEmbedFetch).
+	llm.SetModelFetcher(SpawnEmbedFetch)
+
 	// Connect any agent installed since setup, so a new Claude Code or
 	// Codex captures without the user rerunning install. Before the
 	// command runs, so what it reports (status, say) includes the agent.

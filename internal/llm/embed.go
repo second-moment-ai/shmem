@@ -25,8 +25,15 @@ type Embedder interface {
 // have no embeddings API at all (anthropic, bedrock, gemini) — without a
 // dedicated override, those users could never enable the embedding index.
 func EmbedProviderFromEnv() string {
+	return embedProvider(getenv)
+}
+
+// getenv is os.Getenv, named so resolution logic can take a lookup func.
+func getenv(key string) string { return os.Getenv(key) }
+
+func embedProvider(get func(string) string) string {
 	for _, key := range []string{"SHMEM_EMBED_PROVIDER", "SHMEM_QA_PROVIDER", "SHMEM_LLM_PROVIDER"} {
-		if p := os.Getenv(key); p != "" {
+		if p := get(key); p != "" {
 			return p
 		}
 	}
@@ -65,22 +72,19 @@ var (
 	embedderCache = map[string]Embedder{}
 )
 
-// EmbedderFromEnv returns the Embedder configured by environment variables.
-// Returns nil (disabled, no error) when SHMEM_EMBED_MODEL is not set.
-// Returns nil with a warning logged when the configured provider doesn't
-// support embeddings.
-//
-// The embedding provider comes from EmbedProviderFromEnv; the embedding
-// model is read from SHMEM_EMBED_MODEL.
+// EmbedderFromEnv returns the Embedder configured by environment variables
+// (see EmbedConfigFromEnv): potion with DefaultPotionModel when nothing is
+// set, nil when embeddings are turned off. Returns nil with a warning logged
+// when the configured provider doesn't support embeddings.
 //
 // The returned Embedder is SHARED and owned by this package. Callers must not
 // close it — see embedderCache.
 func EmbedderFromEnv() Embedder {
-	model := os.Getenv("SHMEM_EMBED_MODEL")
-	if model == "" {
+	cfg := EmbedConfigFromEnv()
+	if cfg.Off {
 		return nil
 	}
-	provider := EmbedProviderFromEnv()
+	provider, model := cfg.Provider, cfg.Model
 
 	key := strings.ToLower(provider) + "\x00" + model
 

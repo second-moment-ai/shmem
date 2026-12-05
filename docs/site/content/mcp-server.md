@@ -21,7 +21,7 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 
 **Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely. Any project scope, explicit or resolved, also includes your account-wide memory: your own memories with no project, such as what the Claude app saves (see [Projects](../projects/)). Reading another user's project never includes theirs.
 
-Uses multi-index retrieval (keyword BM25 + temporal recency, plus an opt-in dense-embedding index).
+Uses multi-index retrieval: keyword BM25, temporal recency, and a local dense-embedding index.
 
 ## ask_memory
 

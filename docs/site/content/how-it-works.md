@@ -9,7 +9,7 @@ Agent (Claude Code, Cursor, etc.)
   │                      │
   │                      ├──→ KeywordIndex (SQLite FTS5, BM25 + porter)
   │                      ├──→ TemporalIndex (time-sorted, recency)
-  │                      └──→ EmbeddingIndex (dense vectors, opt-in)
+  │                      └──→ EmbeddingIndex (dense vectors)
   │
   ├── recall_memory ──→ Multi-index retrieval ──→ Ranked facts
   │
@@ -81,7 +81,7 @@ Switch projects via a `.shmem/project` file at your repo root (written by `shmem
 
 ## Retrieval
 
-shmem uses a keyword index and a temporal index by default (plus an opt-in embedding index). Each captures a different signal:
+shmem uses a keyword index, a temporal index, and an embedding index by default. Each captures a different signal:
 
 ### Keyword index
 
@@ -99,13 +99,17 @@ Time-sorted index for recency queries and context expansion.
 - Supports range queries (facts between two timestamps)
 - Context expansion: given an anchor fact, retrieves surrounding facts within a time window (like `grep -C`)
 
-### Embedding index (opt-in)
+### Embedding index
 
-**Off by default.** A fresh install runs keyword + temporal retrieval only — that's the intended zero-config setup (no embedding service, no per-fact embedding cost), not a broken one. This index is an optional extra.
+**On by default.** A dense-vector similarity index that bridges the vocabulary gap keyword search can't — matching facts by meaning even when they share no words with the query. With nothing configured it uses POTION `potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~125 MB) are downloaded once from Hugging Face and cached under the user cache directory (override with `GO_POTION_HOME`).
 
-When enabled, it's a dense-vector similarity index that bridges the vocabulary gap keyword search can't — matching facts by meaning even when they share no words with the query. Backed by a pluggable embedder (in-process POTION, local Ollama, or a hosted API), enabled by setting `SHMEM_EMBED_MODEL`. If your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …), also set `SHMEM_EMBED_PROVIDER` to route the embedder elsewhere. The recommended setup is `SHMEM_EMBED_PROVIDER=potion` with `SHMEM_EMBED_MODEL=potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~123 MB resident) are downloaded from Hugging Face on first use and cached under the user cache directory (override with `GO_POTION_HOME`). `shmem admin status` reports the index's state on its `Embeds:` line.
+The download never holds up a read or a write. The first recall that needs the model finds it missing, starts a detached `shmem admin embed` to fetch it, and runs keyword + temporal only; a failed or offline attempt is retried after 30 minutes. Hooks don't recall, so capture never touches the model. `SHMEM_EMBED_DOWNLOAD=off` stops the background download. An HTTP server (`shmem-mcp --transport streamable-http`) does not download the default model: it logs at startup that recall is keyword-only, and `shmem admin embed`, run with the server's environment, fetches the model and embeds the store. A server whose `SHMEM_EMBED_MODEL` names a POTION model explicitly downloads it in the background on first recall, as it did before POTION became the default.
+
+Set `SHMEM_EMBED_MODEL` to use another embedder (local Ollama or a hosted API); if your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …), also set `SHMEM_EMBED_PROVIDER`. `SHMEM_EMBED_MODEL=off` turns the index off. `shmem admin status` reports the index's state and how much of the store is embedded on its `Embeds:` line.
 
 - Facts are embedded once; vectors are persisted in SQLite and only new facts are embedded on later runs (no re-embedding the whole corpus)
+- A recall spends at most half a second embedding facts that have no vector yet, so a store with a large backlog (an upgrade, a big import) is embedded over several recalls; `shmem admin embed` embeds it all at once
+- Keyword and embedding rankings are fused by rank (RRF), the POTION ranking weighted 0.2 against keyword's 0.4 (`SHMEM_EMBED_WEIGHT` overrides). The weight was the best of those tried with POTION in a retrieval study over coding-agent stores, where 0.4 scored lower; Ollama and OpenAI embedders, which the study did not measure, keep 0.4
 - Queries are ranked by brute-force cosine similarity against the stored vectors; an approximate-nearest-neighbor index (e.g. `sqlite-vec`) is the next step if that becomes a bottleneck at scale
 - Its ranking is fused with the keyword index's by rank (reciprocal rank fusion), since BM25 and cosine scores aren't on one scale
 
@@ -117,7 +121,7 @@ When you query `recall_memory`, shmem runs the enabled indexes and merges result
 
 1. Keyword index returns BM25-ranked matches
 2. Temporal index returns recency-scored facts
-3. Embedding index (if enabled) returns similarity-ranked facts
+3. Embedding index returns similarity-ranked facts (none while the model is downloading, or with embeddings off)
 4. Results are deduplicated and ranked by combined score
 5. Token budget packing selects the highest-scoring facts that fit within the budget
 

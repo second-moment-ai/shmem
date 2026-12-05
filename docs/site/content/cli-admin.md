@@ -62,6 +62,25 @@ Setup: OK — capturing from Claude Code (hooks and MCP server)
 | `--no-probe` | Skip the live model verification (no network calls) |
 | `--json` | Machine-readable probe; adds `qa_model` and `qa_model_status` (`ok` / `expiring` / `dead` / `unverified` / `skipped`) |
 
+## shmem admin embed
+
+Fills the embedding index now: downloads the embedding model if it isn't on
+disk (POTION `potion-retrieval-32M`, ~125 MB, once), then embeds every fact
+that has no vector.
+
+```
+$ shmem admin embed
+Downloading the potion/potion-retrieval-32M model (once; ~125 MB)...
+Embedded 25712 facts in 1.9s; 25712/25712 facts have vectors (potion/potion-retrieval-32M).
+```
+
+You don't need to run it: the model downloads in the background the first
+time a recall needs it, and each recall embeds part of the backlog. Run it
+after a large import, on a server, or on a machine with
+`SHMEM_EMBED_DOWNLOAD=off`. The `Embeds:` line of `shmem admin status` shows
+how much of the store is embedded. `SHMEM_EMBED_MODEL=off` turns embeddings
+off.
+
 ## shmem admin models
 
 Lists the models a provider serves right now, marking the one shmem is
