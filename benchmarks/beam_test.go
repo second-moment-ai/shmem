@@ -769,6 +769,13 @@ func TestBEAM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("judge LLM: %v", err)
 	}
+	// BEAM_DRY_RUN=1: QA and judge are a local stub that answers "none", so a
+	// run measures prompt sizes (for a cost estimate) with no API call. Its
+	// scores mean nothing.
+	if os.Getenv("BEAM_DRY_RUN") == "1" {
+		qaLLM, judgeLLM = stubLLM{llm.NewMockLLM()}, stubLLM{llm.NewMockLLM()}
+		t.Logf("  DRY RUN: stub QA and judge, scores are meaningless")
+	}
 
 	var stats beamJudgeStats
 	started := time.Now()
