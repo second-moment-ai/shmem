@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,5 +184,41 @@ func TestQAMaxTokens(t *testing.T) {
 		if got := QAMaxTokens(); got != tc.want {
 			t.Errorf("SHMEM_QA_MAX_TOKENS=%q: got %d, want %d", tc.env, got, tc.want)
 		}
+	}
+}
+
+// CompleteWithLimit sends its own max_tokens for that call only and
+// reports it; Complete keeps the client's.
+func TestAnthropicLLM_CompleteWithLimit(t *testing.T) {
+	var sent []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = append(sent, body.MaxTokens)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"m",
+			"content":[{"type":"text","text":"ok"}],
+			"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("SHMEM_ANTHROPIC_KEY", "sk-ant-test")
+
+	a, _ := NewAnthropicLLM("m", 100)
+	c, err := CompleteWithLimit(a, "q", 200)
+	if err != nil || c.MaxTokens != 200 {
+		t.Fatalf("CompleteWithLimit = %+v, %v; want MaxTokens 200", c, err)
+	}
+	if c, err := a.Complete("q"); err != nil || c.MaxTokens != 100 {
+		t.Fatalf("Complete after = %+v, %v; want MaxTokens 100", c, err)
+	}
+	if len(sent) != 2 || sent[0] != 200 || sent[1] != 100 {
+		t.Fatalf("max_tokens sent %v, want [200 100]", sent)
+	}
+	// A client without per-call limits takes its ordinary path.
+	if _, err := CompleteWithLimit(NewMockLLM(), "q", 200); err != ErrNotSupported {
+		t.Fatalf("mock: %v, want ErrNotSupported", err)
 	}
 }

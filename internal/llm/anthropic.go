@@ -163,13 +163,26 @@ func (a *AnthropicLLM) call(prompt string, _ bool) (string, error) {
 
 // Complete is Generate plus whether the answer stopped at MaxTokens.
 func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
+	return a.complete(prompt, a.MaxTokens)
+}
+
+// CompleteWithLimit is Complete under an output limit of maxTokens in
+// place of MaxTokens, for this call only.
+func (a *AnthropicLLM) CompleteWithLimit(prompt string, maxTokens int) (Completion, error) {
+	if maxTokens <= 0 {
+		maxTokens = a.MaxTokens
+	}
+	return a.complete(prompt, maxTokens)
+}
+
+func (a *AnthropicLLM) complete(prompt string, maxTokens int) (Completion, error) {
 	var lastErr error
 	for attempt := range a.MaxRetries {
 		model := a.model()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		msg, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
 			Model:     anthropic.Model(model),
-			MaxTokens: int64(a.MaxTokens),
+			MaxTokens: int64(maxTokens),
 			// Some Anthropic models (opus-4-7 and presumably future
 			// extended-thinking models) reject explicit temperature with
 			// a 400. anthropicTemperature returns the SDK's zero-value
@@ -202,7 +215,7 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			// deterministic 4xx). Returning pe rather than the bare error
 			// means the caller gets the remediation attached.
 			if a.fallBack(model, pe) {
-				return a.Complete(prompt)
+				return a.complete(prompt, maxTokens)
 			}
 			if pe.Kind.Terminal() || !anthropicRetryable(err) {
 				return Completion{}, pe
@@ -221,7 +234,7 @@ func (a *AnthropicLLM) Complete(prompt string) (Completion, error) {
 			// the context window before max_tokens did. Still a cut.
 			Truncated: msg.StopReason == anthropic.StopReasonMaxTokens ||
 				msg.StopReason == anthropic.StopReasonModelContextWindowExceeded,
-			MaxTokens: a.MaxTokens,
+			MaxTokens: maxTokens,
 		}, nil
 	}
 	return Completion{}, fmt.Errorf("%s API call failed after %d attempts: %w", a.identity().provider, a.MaxRetries, lastErr)

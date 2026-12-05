@@ -21,6 +21,14 @@ func TestParseReaderVerify(t *testing.T) {
 	}
 }
 
+func TestVerifyMaxTokens(t *testing.T) {
+	for first, want := range map[int]int{0: 0, 8192: 16384, 40000: verifyMaxTokensCap} {
+		if got := verifyMaxTokens(first); got != want {
+			t.Errorf("verifyMaxTokens(%d) = %d, want %d", first, got, want)
+		}
+	}
+}
+
 func TestVerifyPrompt(t *testing.T) {
 	ctx := "=== 2026/01/01 ===\n⟦1⟧ 10:00 a fact\n⟦2⟧ 10:05 another"
 	p := verifyPrompt("Q?", ctx, "  draft ⟦2⟧\n", "2026/01/02", nil)
@@ -39,12 +47,27 @@ func TestVerifyPrompt(t *testing.T) {
 }
 
 // scriptLLM answers its calls in turn from replies and records the
-// prompts; an empty reply with failAt set to its call is an error.
+// prompts and each call's output limit (0: the client's own); an empty
+// reply with failAt set to its call is an error.
 type scriptLLM struct {
 	*llm.MockLLM
 	replies []string
 	prompts []string
+	limits  []int
 	failAt  int // 1-based call that errors; 0 for none
+}
+
+func (s *scriptLLM) Complete(p string) (llm.Completion, error) {
+	return s.CompleteWithLimit(p, 0)
+}
+
+func (s *scriptLLM) CompleteWithLimit(p string, maxTokens int) (llm.Completion, error) {
+	s.limits = append(s.limits, maxTokens)
+	text, err := s.Generate(p)
+	if maxTokens == 0 {
+		maxTokens = 1000
+	}
+	return llm.Completion{Text: text, MaxTokens: maxTokens}, err
 }
 
 func (s *scriptLLM) CanGenerate() bool { return true }
@@ -81,6 +104,10 @@ func TestReaderVerifyAsk(t *testing.T) {
 	}
 	if len(s.prompts) != 2 || !strings.Contains(s.prompts[1], "Draft answer:\nTuesdays ⟦1⟧ and Fridays ⟦2⟧") {
 		t.Fatalf("calls %d; second prompt:\n%s", len(s.prompts), s.prompts[len(s.prompts)-1])
+	}
+	// The second call runs under twice the first call's output limit.
+	if len(s.limits) != 2 || s.limits[0] != 0 || s.limits[1] != 2000 {
+		t.Fatalf("output limits %v, want [0 2000]", s.limits)
 	}
 	// The second call sees the same context as the first.
 	ctx1, _, _ := strings.Cut(strings.SplitN(s.prompts[0], "\n\nContext:\n", 2)[1], "\n\nQuestion: ")
