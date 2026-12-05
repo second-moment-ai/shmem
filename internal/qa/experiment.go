@@ -204,6 +204,12 @@ type Experiment struct {
 	// the production prompt.
 	PromptWriter string `json:"prompt_writer,omitempty"`
 
+	// ReaderVerify adds a second reader call after the answer: it checks
+	// each claim against the records the draft cites, drops what they do
+	// not support, and adds parts of the question the records answer but
+	// the draft missed (reader_verify.go). false is production.
+	ReaderVerify bool `json:"reader_verify,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`

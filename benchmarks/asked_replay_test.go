@@ -1942,6 +1942,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			applyExtractBullets(t, exp)
 		}
+		if readerVerifyFromEnv(t) {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			exp.ReaderVerify = true
+		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
 		res, err := p.Ask(rec.Question, 150, filter, qa.AskOptions{
