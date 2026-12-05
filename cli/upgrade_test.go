@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -105,21 +106,62 @@ func TestExtractShmemBinaries_OnlyOne(t *testing.T) {
 	assertFileMissing(t, filepath.Join(dir, "shmem-mcp"))
 }
 
-func TestCopyExecutable_PreservesExecBit(t *testing.T) {
+func TestInstallExecutable_ReplacesWithExecBit(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "src")
 	if err := os.WriteFile(src, []byte("payload"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	dst := filepath.Join(t.TempDir(), "dst")
-	if err := copyExecutable(src, dst); err != nil {
-		t.Fatalf("copyExecutable: %v", err)
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "shmem")
+	if err := os.WriteFile(dst, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
 	}
+	if err := installExecutable(src, dst); err != nil {
+		t.Fatalf("installExecutable: %v", err)
+	}
+	assertFileExists(t, dst, "payload")
 	info, err := os.Stat(dst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0100 == 0 {
-		t.Errorf("dst not user-executable: mode=%v", info.Mode())
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0755 {
+		t.Errorf("dst mode=%v, want 0755", info.Mode().Perm())
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("leftover files beside the binary: %v", entries)
+	}
+}
+
+// A symlink planted where the new binary used to be written (the binary
+// plus ".new", in a directory others may write to) must not be written
+// through, and a stale file there must not lend the binary its mode.
+func TestInstallExecutable_IgnoresPlantedNewPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	src := filepath.Join(t.TempDir(), "src")
+	if err := os.WriteFile(src, []byte("payload"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "shmem")
+	if err := os.WriteFile(dst, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, dst+".new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := installExecutable(src, dst); err != nil {
+		t.Fatalf("installExecutable: %v", err)
+	}
+	assertFileExists(t, victim, "untouched")
+	assertFileExists(t, dst, "payload")
+	if fi, err := os.Lstat(dst); err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm() != 0755 {
+		t.Errorf("dst should be a regular 0755 file: %v %v", fi.Mode(), err)
 	}
 }
 
