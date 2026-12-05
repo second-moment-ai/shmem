@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -15,6 +16,9 @@ func TestPotionEmbedderSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
+	if err := e.Fetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	start := time.Now()
 	v, err := e.Embed([]string{"What kind of coffee do I prefer in the morning?"})

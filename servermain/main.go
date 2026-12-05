@@ -15,8 +15,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
@@ -125,6 +128,11 @@ func Main(o Options) {
 	log.Printf("Starting shmem MCP server v%s (transport=%s)", version, *transport)
 
 	if *transport == "stdio" {
+		// A local install fetches a missing embedding model out of band,
+		// like the CLI. HTTP servers don't: their operator runs
+		// `shmem admin embed` or turns embeddings off.
+		llm.SetModelFetcher(fetchEmbedModel(ctx))
+
 		// STDIO is a local install serving the user's own database:
 		// when a hosted remote is configured, keep that replica current
 		// (pre-read pulls plus a background ticker). The HTTP branch
@@ -218,4 +226,23 @@ func keysFilePath(root string) (string, error) {
 		return "", nil
 	}
 	return path, nil
+}
+
+// fetchEmbedModel is the stdio server's model fetcher: the detached
+// `shmem admin embed --background` the CLI uses, which also embeds the
+// backlog; else, with no shmem CLI beside this binary, a download in this
+// long-lived process.
+func fetchEmbedModel(ctx context.Context) func(model string) {
+	return func(model string) {
+		if loginflow.SpawnShmem("admin", "embed", "--background") == nil {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+			defer cancel()
+			if err := llm.FetchPotionModel(ctx, model); err != nil {
+				log.Printf("embedding model download failed (recall stays keyword-only): %v", err)
+			}
+		}()
+	}
 }

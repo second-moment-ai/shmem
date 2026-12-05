@@ -36,6 +36,8 @@ func TestEmbedderFromEnvDedicatedProviderOpenAI(t *testing.T) {
 	}
 }
 
+// A non-potion provider has no default model, so naming one without a
+// model leaves the index off rather than guessing.
 func TestEmbedderFromEnvUnsetModelDisabled(t *testing.T) {
 	t.Setenv("SHMEM_EMBED_MODEL", "")
 	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")

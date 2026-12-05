@@ -190,12 +190,13 @@ func runStatus(version string, probe bool) error {
 		fmt.Println(health.Advice)
 	}
 
-	// Embedding index — opt-in, so "off" is normal, but it must never be
-	// silent: users have read the missing third index as a broken install,
-	// and a provider without an embeddings API makes the opt-in
-	// unreachable without SHMEM_EMBED_PROVIDER (#374). Nor may "on" be a
-	// guess: an embedder that fails to load is swallowed at recall time,
-	// which then runs keyword-only, so status is the one place it shows.
+	// Embedding index — on by default, so it must never be silent: users
+	// have read a missing index as a broken install, and a provider without
+	// an embeddings API makes a configured model unreachable without
+	// SHMEM_EMBED_PROVIDER (#374). Nor may "on" be a guess: an embedder
+	// that fails to load, or a model still downloading, is swallowed at
+	// recall time, which then runs keyword-only, so status is the one place
+	// it shows, along with how much of the store is embedded.
 	fmt.Printf("Embeds:  %s\n", embedStatusLine(memDB.Store, stats.FactCount, probe))
 
 	// Where this machine stands with an account, from local state.
@@ -654,47 +655,60 @@ type vectorCounter interface {
 }
 
 // embedStatusLine summarizes the embedding index's state for status output.
-// With probe on, it embeds one string, which for potion loads (and on first
-// use downloads) the model: that is the failure this line exists to show.
+// With probe on, it embeds one string, which loads the model (a potion model
+// that is not downloaded yet is reported as such, not probed): that is the
+// failure this line exists to show.
 func embedStatusLine(vs vectorCounter, factCount int, probe bool) string {
-	model := os.Getenv("SHMEM_EMBED_MODEL")
-	provider := llm.EmbedProviderFromEnv()
+	return embedStatusLineFor(llm.EmbedConfigFromEnv(), vs, factCount, probe)
+}
+
+func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, probe bool) string {
 	switch {
-	case model == "":
-		return "off (opt-in — set SHMEM_EMBED_MODEL to enable the dense-vector index)"
-	case !llm.EmbedProviderSupported(provider):
-		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai", provider)
+	case cfg.Off:
+		return fmt.Sprintf("off (%s)", cfg.Reason)
+	case !llm.EmbedProviderSupported(cfg.Provider):
+		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai", cfg.Provider)
 	}
 
-	label := provider + "/" + model
+	label := cfg.Label()
+	if cfg.Default {
+		label += ", default"
+	}
 	e := llm.EmbedderFromEnv()
 	if e == nil {
 		// newEmbedder has already printed why (unknown model, missing key).
 		return fmt.Sprintf("broken (%s) — embedder could not be created; recall is keyword-only", label)
 	}
 
-	coverage := "vector count unavailable"
+	coverage, backlog := "vector count unavailable", ""
 	if n, err := vs.CountVectors(e.ModelID()); err == nil {
 		coverage = fmt.Sprintf("%d/%d facts embedded", n, factCount)
-		if n == 0 && factCount > 0 {
-			coverage += ", builds on first recall"
+		if factCount > 0 && n < factCount {
+			coverage += fmt.Sprintf(" (%d%%)", n*100/factCount)
+			backlog = ". The rest are embedded a batch per recall; `shmem admin embed` does it now"
 		}
 	}
 
+	if !llm.EmbedderReady(e) {
+		how := "it downloads in the background on the next recall, or run `shmem admin embed`"
+		if !llm.AutoFetchAllowed() {
+			how = "background download is off (SHMEM_EMBED_DOWNLOAD); run `shmem admin embed`, or put the model under GO_POTION_HOME"
+		}
+		return fmt.Sprintf("on (%s) — model not downloaded yet (~125 MB from huggingface.co; %s); recall is keyword-only until then; %s", label, how, coverage)
+	}
 	if !probe {
-		return fmt.Sprintf("on (%s) — %s; embedder not checked (--no-probe)", label, coverage)
+		return fmt.Sprintf("on (%s) — %s; embedder not checked (--no-probe)%s", label, coverage, backlog)
 	}
 	probed, err := probeEmbedder(e, modelProbeTimeout)
 	switch {
 	case !probed:
-		// No answer is not a failure: a slow link or potion's first download
-		// can outlast the probe. Like modelHealth, unverified must never
-		// render as broken.
-		return fmt.Sprintf("on (%s) — %s; embedder not verified (no answer within %s%s)", label, coverage, modelProbeTimeout, embedSlowHint(provider))
+		// No answer is not a failure: a slow link can outlast the probe.
+		// Like modelHealth, unverified must never render as broken.
+		return fmt.Sprintf("on (%s) — %s; embedder not verified (no answer within %s)%s", label, coverage, modelProbeTimeout, backlog)
 	case err != nil:
-		return fmt.Sprintf("broken (%s) — %v; recall is keyword-only%s", label, err, embedFailureHint(provider))
+		return fmt.Sprintf("broken (%s) — %v; recall is keyword-only%s", label, err, embedFailureHint(cfg.Provider))
 	}
-	return fmt.Sprintf("on (%s) — %s", label, coverage)
+	return fmt.Sprintf("on (%s) — %s%s", label, coverage, backlog)
 }
 
 // probeEmbedder embeds one string, giving up after timeout so a stalled
@@ -713,14 +727,6 @@ func probeEmbedder(e llm.Embedder, timeout time.Duration) (probed bool, err erro
 	case <-time.After(timeout):
 		return false, nil
 	}
-}
-
-// embedSlowHint explains the likeliest cause of a probe timeout.
-func embedSlowHint(provider string) string {
-	if strings.EqualFold(provider, "potion") {
-		return "; potion's first use downloads ~125 MB, and a recall will retry it"
-	}
-	return ""
 }
 
 // embedFailureHint says where a failing embedder most likely went wrong.
