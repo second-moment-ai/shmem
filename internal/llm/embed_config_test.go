@@ -1,10 +1,13 @@
 package llm
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -195,5 +198,68 @@ func TestFetchEmbedderNoopWithoutLocalModel(t *testing.T) {
 	}
 	if !EmbedderReady(e) {
 		t.Fatal("EmbedderReady() = false for an embedder without a local model")
+	}
+}
+
+// writeSafetensors writes a minimal safetensors file whose header is padded
+// with pad spaces.
+func writeSafetensors(t *testing.T, path string, pad int) {
+	t.Helper()
+	header := `{"embeddings":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}` + strings.Repeat(" ", pad)
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.LittleEndian, uint64(len(header)))
+	buf.WriteString(header)
+	buf.Write([]byte{0, 0, 0, 0})
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// go-potion renames the tokenizer into place before it aligns the weights,
+// a rewrite of the whole file. Until the weights are aligned the model is
+// not ready, so no read does that rewrite under its lock.
+func TestPotionModelCachedWaitsForAlignment(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GO_POTION_HOME", home)
+	dir := filepath.Join(home, "RETRIEVAL32M")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tokenizer.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	weights := filepath.Join(dir, "model.safetensors")
+	writeSafetensors(t, weights, 0)
+	if PotionModelCached("RETRIEVAL32M") {
+		t.Fatal("unaligned weights reported as ready")
+	}
+	base := len(`{"embeddings":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}`)
+	writeSafetensors(t, weights, 4096-(8+base)%4096)
+	if !PotionModelCached("RETRIEVAL32M") {
+		t.Fatal("aligned weights reported as missing")
+	}
+}
+
+func TestRemoveStaleDownloads(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GO_POTION_HOME", home)
+	dir := filepath.Join(home, "M")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old, fresh := filepath.Join(dir, "model.safetensors.tmp-1"), filepath.Join(dir, "model.safetensors.tmp-2")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(old, past, past)
+	removeStaleDownloads("M")
+	if _, err := os.Stat(old); err == nil {
+		t.Error("stale temp file kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("recent temp file (a download in progress) removed")
 	}
 }

@@ -149,24 +149,34 @@ func DefaultMemoryConfig() MemoryConfig {
 	}
 }
 
-// DefaultSemanticWeight is the embedding index's rank-fusion weight, against
-// the keyword index's 0.4. In a retrieval study over labelled questions on
-// coding-agent stores, with local potion-retrieval-32M embeddings, 0.2 gave
-// the best essential-fact recall and 0.4 scored 2.9 points lower. The
-// weight was tuned on one store; SHMEM_EMBED_WEIGHT overrides it, so a
-// replay can check it on others.
+// DefaultSemanticWeight is the embedding index's rank-fusion weight for
+// local potion embeddings (the default embedder), against the keyword
+// index's 0.4. In a retrieval study over labelled questions on coding-agent
+// stores, with potion-retrieval-32M, 0.2 gave the best essential-fact
+// recall and 0.4 scored 2.9 points lower. The weight was tuned on one
+// store; SHMEM_EMBED_WEIGHT overrides it, so a replay can check it on
+// others.
 const DefaultSemanticWeight = 0.2
 
+// ConfiguredSemanticWeight is the weight for an embedder other than potion
+// (ollama, openai). The study measured potion only, so those keep the
+// weight they had before potion became the default.
+const ConfiguredSemanticWeight = 0.4
+
 // semanticWeightFromEnv returns SHMEM_EMBED_WEIGHT when it is a positive
-// number, else DefaultSemanticWeight.
+// number, else the default for the configured embedder.
 func semanticWeightFromEnv() float64 {
+	def := DefaultSemanticWeight
+	if cfg := llm.EmbedConfigFromEnv(); !cfg.Off && !strings.EqualFold(cfg.Provider, llm.DefaultEmbedProvider) {
+		def = ConfiguredSemanticWeight
+	}
 	if v := strings.TrimSpace(os.Getenv("SHMEM_EMBED_WEIGHT")); v != "" {
 		if w, err := strconv.ParseFloat(v, 64); err == nil && w > 0 && !math.IsInf(w, 0) {
 			return w
 		}
-		warn.Warnf("config", "SHMEM_EMBED_WEIGHT=%q is not a positive number; using %g", v, DefaultSemanticWeight)
+		warn.Warnf("config", "SHMEM_EMBED_WEIGHT=%q is not a positive number; using %g", v, def)
 	}
-	return DefaultSemanticWeight
+	return def
 }
 
 // RecallEmbedBudget bounds how long one recall spends embedding facts that

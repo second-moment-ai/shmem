@@ -36,6 +36,9 @@ permissions:
 
 env:
   GOFLAGS: -tags=sqlite_fts5
+  # Embeddings are on by default, and a recall that finds the model missing
+  # starts a ~125 MB download in the background. CI must not download it.
+  SHMEM_EMBED_DOWNLOAD: "off"
 
 jobs:
   check:

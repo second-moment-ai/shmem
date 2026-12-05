@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -129,8 +130,7 @@ func Main(o Options) {
 
 	if *transport == "stdio" {
 		// A local install fetches a missing embedding model out of band,
-		// like the CLI. HTTP servers don't: their operator runs
-		// `shmem admin embed` or turns embeddings off.
+		// like the CLI. HTTP servers: see configureHTTPEmbedModel.
 		llm.SetModelFetcher(fetchEmbedModel(ctx))
 
 		// STDIO is a local install serving the user's own database:
@@ -161,6 +161,7 @@ func Main(o Options) {
 	}
 
 	// HTTP transports (sse or streamable-http)
+	configureHTTPEmbedModel(ctx)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -230,19 +231,57 @@ func keysFilePath(root string) (string, error) {
 
 // fetchEmbedModel is the stdio server's model fetcher: the detached
 // `shmem admin embed --background` the CLI uses, which also embeds the
-// backlog; else, with no shmem CLI beside this binary, a download in this
-// long-lived process.
+// backlog. When there is no shmem CLI beside this binary, or the one found
+// is too old to have that command (it exits non-zero; the command itself
+// exits 0 even when the download fails), it downloads in this long-lived
+// process instead.
 func fetchEmbedModel(ctx context.Context) func(model string) {
 	return func(model string) {
-		if loginflow.SpawnShmem("admin", "embed", "--background") == nil {
+		c, err := loginflow.StartShmem("admin", "embed", "--background")
+		if err != nil {
+			go downloadEmbedModel(ctx, model)
 			return
 		}
 		go func() {
-			ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-			defer cancel()
-			if err := llm.FetchPotionModel(ctx, model); err != nil {
-				log.Printf("embedding model download failed (recall stays keyword-only): %v", err)
+			if err := c.Wait(); err != nil {
+				log.Printf("shmem admin embed failed (%v); downloading the embedding model in this process", err)
+				downloadEmbedModel(ctx, model)
 			}
 		}()
 	}
+}
+
+// downloadEmbedModel downloads the embedding model in this process. Recall
+// embeds the backlog a budget at a time once it is there.
+func downloadEmbedModel(ctx context.Context, model string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if err := llm.FetchPotionModel(ctx, model); err != nil {
+		log.Printf("embedding model download failed (recall stays keyword-only; retried in 30 minutes): %v", err)
+		return
+	}
+	log.Printf("embedding model %s downloaded", model)
+}
+
+// configureHTTPEmbedModel decides what an HTTP server does about a missing
+// potion model. A model someone configured (SHMEM_EMBED_MODEL) downloads
+// in this process in the background, as configured servers always got it
+// on first use. The built-in default does not: a server shouldn't start
+// fetching 125 MB because the default changed, so it logs once how to get
+// the model or turn embeddings off, and recall runs keyword-only.
+func configureHTTPEmbedModel(ctx context.Context) {
+	cfg := llm.EmbedConfigFromEnv()
+	if cfg.Off || !strings.EqualFold(cfg.Provider, "potion") {
+		return
+	}
+	e := llm.EmbedderFromEnv()
+	if e == nil || llm.EmbedderReady(e) {
+		return
+	}
+	if !cfg.Default {
+		log.Printf("embedding model %s is not downloaded; downloading it in the background on first recall (recall is keyword-only until then)", cfg.Label())
+		llm.SetModelFetcher(func(model string) { go downloadEmbedModel(ctx, model) })
+		return
+	}
+	log.Printf("embedding model %s (the default) is not downloaded, so recall is keyword-only. Run `shmem admin embed` with this server's environment to download it and embed the store, or set SHMEM_EMBED_MODEL=potion-retrieval-32M to have this server download it, or SHMEM_EMBED_MODEL=off to turn embeddings off", cfg.Label())
 }

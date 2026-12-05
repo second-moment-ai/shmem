@@ -150,7 +150,12 @@ echo ""
 echo "--- Status ---"
 assert_output_matches "status shows >= 3 facts" "Facts:[[:space:]]+[3-9]" "$SHMEM" admin status
 assert_output_contains "status shows project name" "e2e-test" "$SHMEM" admin status
-assert_output_contains "status says recall is keyword-only until the model arrives" "model not downloaded yet" "$SHMEM" admin status
+# The weekly canary runs this script against the last published binary,
+# which may predate embeddings being on by default: check the status line
+# only on a binary that has `shmem admin embed`.
+if "$SHMEM" admin embed --help 2>/dev/null | grep -q "shmem admin embed"; then
+  assert_output_contains "status says recall is keyword-only until the model arrives" "model not downloaded yet" "$SHMEM" admin status
+fi
 
 echo ""
 echo "--- Hook simulation ---"

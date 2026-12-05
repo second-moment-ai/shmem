@@ -54,13 +54,13 @@ func TestEmbeddingIndex_BudgetSpreadsBacklogOverPasses(t *testing.T) {
 	if !e.IsBuilt() {
 		t.Fatal("a budgeted build must still mark the index built, so recall can search what is stored")
 	}
-	if got := len(vs.data["counting"]); got != embedBatchSize {
-		t.Fatalf("first pass stored %d vectors, want one batch (%d)", got, embedBatchSize)
+	if got := len(vs.data["counting"]); got != budgetBatchSize {
+		t.Fatalf("first pass stored %d vectors, want one budgeted batch (%d)", got, budgetBatchSize)
 	}
 	if !e.NeedsRefresh() {
 		t.Fatal("an unfinished pass must leave the index stale so the next read continues")
 	}
-	for i := 0; i < 10 && e.NeedsRefresh(); i++ {
+	for i := 0; i < 100 && e.NeedsRefresh(); i++ {
 		e.Refresh()
 	}
 	if got := len(vs.data["counting"]); got != 5*embedBatchSize {
@@ -85,8 +85,11 @@ func TestEmbeddingIndex_ModelNotReadyCatchesUpLater(t *testing.T) {
 	if got := e.Query("note", 5); got != nil {
 		t.Fatalf("Query() = %v with no model, want nil (keyword-only)", got)
 	}
-	if !e.NeedsRefresh() {
+	if !e.stale.Load() {
 		t.Fatal("index must retry once the model arrives")
+	}
+	if e.NeedsRefresh() {
+		t.Fatal("a missing model must hold off the next pass, not cost every read a retry")
 	}
 
 	emb.ready = true
@@ -105,7 +108,7 @@ func TestEmbeddingIndex_BudgetedPassSkipsWhenLockHeld(t *testing.T) {
 	lock := filepath.Join(t.TempDir(), "embed.lock")
 	holder := NewPersistentEmbeddingIndex(&countingEmbedder{}, vs)
 	holder.SetBuildLock(lock)
-	release := tryLockBuild(holder.lockPath)
+	release, _ := tryLockBuild(holder.lockPath)
 	if release == nil {
 		t.Fatal("could not take the build lock")
 	}
@@ -166,5 +169,84 @@ func TestEmbeddingIndex_BackfillEmbedsEverything(t *testing.T) {
 	}
 	if missing, _ := e.Missing(); missing != 0 {
 		t.Errorf("Missing() = %d after backfill, want 0", missing)
+	}
+}
+
+// A store whose lock file can't be created (a read-only store directory)
+// still gets embedded by a budgeted pass, without coordination.
+func TestEmbeddingIndex_BudgetedPassEmbedsWhenLockUnavailable(t *testing.T) {
+	vs := newFakeVectorStore(manyFacts(10)...)
+	emb := &countingEmbedder{}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetBuildLock(filepath.Join(t.TempDir(), "no-such-dir", "\x00bad", "embed.lock"))
+	e.SetPassBudget(time.Second)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	if emb.embedded != 10 {
+		t.Errorf("embedded %d facts with the lock unavailable, want 10", emb.embedded)
+	}
+}
+
+// When the store won't save vectors, they are kept in memory, and later
+// budgeted passes move on to the facts not embedded yet instead of
+// embedding the same first ones again.
+func TestEmbeddingIndex_MemoryOnlyVectorsAreNotReembedded(t *testing.T) {
+	n := 5 * budgetBatchSize
+	vs := newFakeVectorStore(manyFacts(n)...)
+	vs.readOnly = true
+	emb := &slowEmbedder{delay: 20 * time.Millisecond}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(time.Millisecond)
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20 && e.NeedsRefresh(); i++ {
+		e.Refresh()
+	}
+	if got := e.Len(); got != n {
+		t.Errorf("index holds %d vectors, want all %d", got, n)
+	}
+	if emb.embedded != n {
+		t.Errorf("embedded %d texts for %d facts; memory-held facts were embedded again", emb.embedded, n)
+	}
+}
+
+// slowPerItemEmbedder rejects every batch call, so embedFacts falls back to one
+// call per fact, each slow.
+type slowPerItemEmbedder struct {
+	countingEmbedder
+	delay time.Duration
+}
+
+func (s *slowPerItemEmbedder) Embed(texts []string) ([][]float32, error) {
+	if len(texts) > 1 {
+		return nil, fmt.Errorf("batch rejected")
+	}
+	time.Sleep(s.delay)
+	return s.countingEmbedder.Embed(texts)
+}
+
+// The per-fact retries after a failed batch respect the budget too.
+func TestEmbeddingIndex_BudgetHoldsInPerItemRetry(t *testing.T) {
+	vs := newFakeVectorStore(manyFacts(budgetBatchSize)...)
+	emb := &slowPerItemEmbedder{delay: 10 * time.Millisecond}
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	e.SetPassBudget(30 * time.Millisecond)
+	start := time.Now()
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 150*time.Millisecond {
+		t.Errorf("budgeted pass took %v with a 30ms budget", d)
+	}
+	if !e.NeedsRefresh() {
+		t.Error("a pass cut short in its retries must leave the index stale")
+	}
+	for i := 0; i < 50 && e.NeedsRefresh(); i++ {
+		e.Refresh()
+	}
+	if got := len(vs.data["counting"]); got != budgetBatchSize {
+		t.Errorf("store holds %d vectors after refreshes, want %d", got, budgetBatchSize)
 	}
 }

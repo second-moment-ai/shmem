@@ -39,8 +39,8 @@ model if it is not on disk yet (potion-retrieval-32M, ~125 MB from
 huggingface.co, once), then embeds every fact that has no vector.
 
 You don't need to run this. Without it, the model downloads in the
-background the first time a recall needs it, and recall embeds the backlog
-a batch at a time, running keyword-only until the model is there. Run it to
+background the first time a recall needs it, and each recall spends up to
+half a second on the backlog, running keyword-only until the model is there. Run it to
 fill the index now, after importing a large history, or on a machine that
 can't download in the background (SHMEM_EMBED_DOWNLOAD=off).
 
@@ -48,11 +48,16 @@ can't download in the background (SHMEM_EMBED_DOWNLOAD=off).
 SHMEM_EMBED_MODEL=off turns embeddings off.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			w := cmd.OutOrStdout()
 			if background {
-				w = io.Discard
+				// The detached fetch has no one to report to, and the
+				// process that started it reads a failing exit as "this
+				// binary has no such command" and downloads itself, so a
+				// failed download (offline, say) exits 0. It is retried
+				// later; `shmem admin status` says it hasn't finished.
+				_ = runEmbed(io.Discard, projects.GetActiveDBPath())
+				return nil
 			}
-			return runEmbed(w, projects.GetActiveDBPath())
+			return runEmbed(cmd.OutOrStdout(), projects.GetActiveDBPath())
 		},
 	}
 	cmd.Flags().BoolVar(&background, "background", false, "Run quietly, as the detached fetch a recall starts")

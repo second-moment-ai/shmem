@@ -39,7 +39,13 @@ type PotionEmbedder struct {
 	mu      sync.Mutex
 	loadErr error // files on disk but unreadable: permanent for the process
 	asked   time.Time
+	// missingUntil caches "not on disk" briefly, so a read that embeds
+	// several times doesn't check the cache each time.
+	missingUntil time.Time
 }
+
+// missingRecheck is how long a missing model is assumed still missing.
+const missingRecheck = 5 * time.Second
 
 // potionModels maps the names we accept in SHMEM_EMBED_MODEL onto the
 // library's model constants. Both the bare size ("32M") and the full HuggingFace
@@ -102,7 +108,11 @@ func (p *PotionEmbedder) load() (*potion.Potion, error) {
 	if p.loadErr != nil {
 		return nil, p.loadErr
 	}
+	if time.Now().Before(p.missingUntil) {
+		return nil, fmt.Errorf("%w: potion %s", ErrModelNotReady, p.model)
+	}
 	if !PotionModelCached(string(p.model)) {
+		p.missingUntil = time.Now().Add(missingRecheck)
 		if time.Since(p.asked) > fetchRetry {
 			p.asked = time.Now()
 			requestFetch(string(p.model))

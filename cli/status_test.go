@@ -171,7 +171,7 @@ func TestEmbedStatusLine(t *testing.T) {
 		{
 			name:  "nothing embedded yet",
 			model: "status-cold", embedProv: "ollama", vectors: 0, facts: 50, probe: true,
-			want: "on (ollama/status-cold) — 0/50 facts embedded (0%). The rest are embedded a batch per recall; `shmem admin embed` does it now",
+			want: "on (ollama/status-cold) — 0/50 facts embedded (0%). Each recall embeds more of the rest",
 		},
 		{
 			name:  "failing embedder is broken, not on",
@@ -258,6 +258,19 @@ func TestEmbedStatusLineDefaultModelNotDownloaded(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("embedStatusLineFor() = %q, want it to contain %q", got, want)
 		}
+	}
+
+	if !strings.Contains(got, "downloads in the background on the next recall") {
+		t.Errorf("before any attempt, status should say the download starts on the next recall, got %q", got)
+	}
+
+	// A recent attempt that hasn't produced a model is not "downloads on the
+	// next recall": say it may still be running or have failed.
+	if err := os.WriteFile(filepath.Join(os.Getenv("GO_POTION_HOME"), "RETRIEVAL32M.fetch-attempt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := embedStatusLineFor(cfg, fakeVectors(0), 10, true); !strings.Contains(got, "hasn't finished") {
+		t.Errorf("after a recent attempt, status should say it hasn't finished, got %q", got)
 	}
 
 	t.Setenv("SHMEM_EMBED_DOWNLOAD", "off")
