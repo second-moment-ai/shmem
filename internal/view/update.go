@@ -396,7 +396,7 @@ func updatesFromReply(b batch, reply routeReply) []store.ViewUpdate {
 				kind = "rule"
 			}
 			u.Exceptions = append(u.Exceptions, store.ViewException{
-				FactID: f.ID, Kind: kind, Text: text,
+				FactID: f.ID, Kind: kind, Who: strings.TrimSpace(e.Who), Text: text,
 				Verbatim: verbatimIn(text, f.Content), Timestamp: f.Timestamp,
 			})
 		}

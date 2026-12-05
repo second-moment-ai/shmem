@@ -21,7 +21,7 @@ KEYS name what a row is about, as kind:name in lowercase with hyphens:
 - scope:<where a rule applies>     scope:commit-messages, scope:python-tests, scope:frontend-styling, scope:global
 Reuse an existing key whenever one fits. Create a new key only for a subject no existing key covers, and keep keys broad: a row should gather many records over time, not one.
 
-EXCEPTIONS are rules, preferences and decisions a future agent must follow exactly: something the user asked for, forbade, preferred, corrected, or decided, even if said only once or in passing. Copy each one VERBATIM from its record: the user's exact words, one sentence or clause, no paraphrase, no added context. Route it to the narrowest key it applies to (a scope: key for a rule about one kind of work). Ordinary activity (what was run, read, found or fixed) is not an exception, nor is the agent's own plan.
+EXCEPTIONS are rules, preferences and decisions a future agent must follow exactly: something the user or another person asked for, forbade, preferred, corrected, or decided, even if said only once or in passing, including one a record reports someone stated. Copy each one VERBATIM from its record: the exact words, one sentence or clause, no paraphrase. In "who", name whom it applies to or who stated it when the record says (a person, their team or organization, a client), else "". Route it to the narrowest key it applies to (a scope: key for a rule about one kind of work, or the person: key of whoever stated it). Ordinary activity (what was run, read, found or fixed) is not an exception, nor is the agent's own plan.
 
 NOTES are everything else worth remembering, per key: a terse digest of what the records add (what things are, how they are done, decisions' context, state reached). Generalize; skip routine noise (file listings, test runs that passed, retries). Keep names, paths, commands and versions exactly. Write "" when a key gets exceptions but nothing else.
 
@@ -32,7 +32,7 @@ RECORDS (each: [index] (speaker) time, session; content):
 %s
 
 Reply with JSON only, no prose, in this shape:
-{"rows":[{"key":"scope:commit-messages","facts":[0,3],"notes":"...","exceptions":[{"fact":3,"kind":"preference","text":"<exact words from record 3>"}]}]}
+{"rows":[{"key":"scope:commit-messages","facts":[0,3],"notes":"...","exceptions":[{"fact":3,"kind":"preference","who":"","text":"<exact words from record 3>"}]}]}
 "facts" lists every record routed to the row. "kind" is preference, rule, or decision. Records with nothing worth keeping go in no row. Reply {"rows":[]} if none.`
 
 // mergePrompt folds pending notes into a row's summary.
@@ -123,6 +123,7 @@ type routeReply struct {
 		Exceptions []struct {
 			Fact int    `json:"fact"`
 			Kind string `json:"kind"`
+			Who  string `json:"who"`
 			Text string `json:"text"`
 		} `json:"exceptions"`
 	} `json:"rows"`

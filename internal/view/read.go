@@ -72,7 +72,7 @@ func Read(st *store.FactStore, query string, opt ReadOptions) ([]Hit, error) {
 		ex := hits[i].Row.Exceptions
 		scores := make([]float64, len(ex))
 		for j, e := range ex {
-			scores[j] = llm.ScoreRelevanceSimple(query, e.Text)
+			scores[j] = llm.ScoreRelevanceSimple(query, e.Who+" "+e.Text)
 		}
 		idx := make([]int, len(ex))
 		for j := range idx {
@@ -105,8 +105,8 @@ func rowScore(query string, r store.ViewRow) float64 {
 	}
 	best := 0.0
 	for _, e := range r.Exceptions {
-		b.WriteString("\n" + e.Text)
-		if s := llm.ScoreRelevanceSimple(query, e.Text); s > best {
+		b.WriteString("\n" + e.Who + " " + e.Text)
+		if s := llm.ScoreRelevanceSimple(query, e.Who+" "+e.Text); s > best {
 			best = s
 		}
 	}
@@ -154,7 +154,11 @@ func Format(hits []Hit) string {
 				if !e.Verbatim {
 					mark = ", paraphrased"
 				}
-				fmt.Fprintf(&b, "- %q (%s, %s%s, fact %s)\n", e.Text, e.Kind, e.Timestamp.UTC().Format("2006-01-02"), mark, e.FactID)
+				who := ""
+				if e.Who != "" {
+					who = e.Who + "; "
+				}
+				fmt.Fprintf(&b, "- %q (%s%s, %s%s, fact %s)\n", e.Text, who, e.Kind, e.Timestamp.UTC().Format("2006-01-02"), mark, e.FactID)
 			}
 			if h.Omitted > 0 {
 				fmt.Fprintf(&b, "- … %d more exceptions on this row\n", h.Omitted)

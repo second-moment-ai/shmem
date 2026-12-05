@@ -47,6 +47,9 @@ type ViewException struct {
 	FactID types.FactID
 	Kind   string // preference, rule, decision
 	Text   string
+	// Who is whom the exception applies to or who stated it, when the
+	// record says ("Priya at Acme"); "" for the user themself.
+	Who string
 	// Verbatim reports that Text was found in the source fact as written.
 	Verbatim  bool
 	Timestamp time.Time
@@ -100,6 +103,7 @@ func migrateView(db *sql.DB) error {
 			key      TEXT NOT NULL,
 			fact_id  TEXT NOT NULL,
 			kind     TEXT NOT NULL DEFAULT '',
+			who      TEXT NOT NULL DEFAULT '',
 			text     TEXT NOT NULL,
 			verbatim INTEGER NOT NULL DEFAULT 0,
 			ts       TEXT NOT NULL,
@@ -212,9 +216,9 @@ func (s *FactStore) ApplyView(updates []ViewUpdate, state map[string]string) err
 			if ts.IsZero() {
 				ts = time.Now()
 			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO view_exceptions(project, key, fact_id, kind, text, verbatim, ts)
-				SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM facts WHERE id = ?)`,
-				u.Project, u.Key, string(e.FactID), e.Kind, e.Text, e.Verbatim, ts.UTC().Format(time.RFC3339Nano), string(e.FactID)); err != nil {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO view_exceptions(project, key, fact_id, kind, who, text, verbatim, ts)
+				SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM facts WHERE id = ?)`,
+				u.Project, u.Key, string(e.FactID), e.Kind, e.Who, e.Text, e.Verbatim, ts.UTC().Format(time.RFC3339Nano), string(e.FactID)); err != nil {
 				return fmt.Errorf("view exception %s: %w", u.Key, err)
 			}
 		}
@@ -331,7 +335,7 @@ func (s *FactStore) ViewRows(project string) ([]ViewRow, error) {
 		return nil, err
 	}
 
-	q = `SELECT project, key, fact_id, kind, text, verbatim, ts FROM view_exceptions`
+	q = `SELECT project, key, fact_id, kind, who, text, verbatim, ts FROM view_exceptions`
 	if project != "" {
 		q += ` WHERE project = ?`
 	}
@@ -344,7 +348,7 @@ func (s *FactStore) ViewRows(project string) ([]ViewRow, error) {
 	for erows.Next() {
 		var p, k, id, ts string
 		var e ViewException
-		if err := erows.Scan(&p, &k, &id, &e.Kind, &e.Text, &e.Verbatim, &ts); err != nil {
+		if err := erows.Scan(&p, &k, &id, &e.Kind, &e.Who, &e.Text, &e.Verbatim, &ts); err != nil {
 			return nil, err
 		}
 		e.FactID = types.FactID(id)

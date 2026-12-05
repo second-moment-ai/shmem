@@ -121,7 +121,7 @@ func TestUpdateHeuristicWithMock(t *testing.T) {
 
 const routeJSON = "```json\n" + `{"rows":[
  {"key":"Scope: Git Merges","facts":[0,1],"notes":"Branches are merged with merge commits.",
-  "exceptions":[{"fact":0,"kind":"preference","text":"never squash commits when merging"}]},
+  "exceptions":[{"fact":0,"kind":"preference","who":"Alice (Example Corp)","text":"never squash commits when merging"}]},
  {"key":"project:webapp","facts":[2],"notes":"Builds with make build; serves on 8080.","exceptions":[]},
  {"key":"scope:makefiles","facts":[3],"notes":"",
   "exceptions":[{"fact":3,"kind":"rule","text":"Makefiles must use tab indentation"}]}
@@ -157,7 +157,7 @@ func TestUpdateRoutesMergesAndChecksVerbatim(t *testing.T) {
 	if !ok {
 		t.Fatalf("keys = %v, want the model's key normalized to scope:git-merges", keysOf(rows))
 	}
-	if len(git.Exceptions) != 1 || !git.Exceptions[0].Verbatim || git.Exceptions[0].FactID != "f1" {
+	if len(git.Exceptions) != 1 || !git.Exceptions[0].Verbatim || git.Exceptions[0].FactID != "f1" || git.Exceptions[0].Who != "Alice (Example Corp)" {
 		t.Errorf("git exceptions = %+v, want one verbatim from f1", git.Exceptions)
 	}
 	if git.Summary != "SUMMARY vI" || git.Sources != 2 {
