@@ -171,8 +171,12 @@ type CallerIdentity struct {
 
 // RecallResult holds the result of a recall query.
 type RecallResult struct {
-	Query       string
-	Facts       []Fact
+	Query string
+	Facts []Fact
+	// Scores is aligned 1:1 with Facts: the fused index score that put
+	// Facts[i] at its rank. Nil when the producing path did not rank.
+	// Read by benchmark traces only.
+	Scores      []float64
 	LLMCalls    int
 	TokenBudget int // 0 means no budget
 	TokensUsed  int

@@ -327,6 +327,19 @@ func evaluateRetrievalRanking(t *testing.T, item longMemEvalItem, dir string, re
 	}
 }
 
+// embedderRunID runs the embedder preflight and returns the embedder's id for
+// a run's settings, or "" when the embedding index is off. LoCoMo and BEAM
+// call it at the start of a run so an arm that names an embedder cannot
+// silently score as the keyword arm.
+func embedderRunID(t *testing.T) string {
+	t.Helper()
+	requireWorkingEmbedder(t)
+	if os.Getenv("SHMEM_EMBED_MODEL") == "" {
+		return ""
+	}
+	return llm.EmbedderFromEnv().ModelID()
+}
+
 // requireWorkingEmbedder fails the run when SHMEM_EMBED_MODEL asks for a
 // hybrid arm but the embedder cannot actually embed.
 //
@@ -407,37 +420,26 @@ func storeAlreadyBuilt(dir string) bool {
 // stratifiedSampleForRetrieval keeps the type mix of a subsample honest. The
 // corpus is grouped by question type, so a head slice is a single-category
 // sample rather than a small version of the benchmark.
+// stratifiedSampleForRetrieval delegates to the study sampler.
+//
+// It used to be a second copy of the same algorithm, and the copies drifted:
+// the study one was corrected to largest-remainder allocation so it returns
+// exactly n, while this one kept rounding each type independently with a
+// floor of 1 -- so RETRIEVAL_METRICS_LIMIT=20 quietly measured 19 questions.
+// One implementation, so the next correction cannot reach only half the
+// callers.
 func stratifiedSampleForRetrieval(items []longMemEvalItem, n int) []longMemEvalItem {
-	groups := make(map[string][]longMemEvalItem)
-	var order []string
-	for _, it := range items {
-		if _, seen := groups[it.QuestionType]; !seen {
-			order = append(order, it.QuestionType)
-		}
-		groups[it.QuestionType] = append(groups[it.QuestionType], it)
-	}
-	sort.Strings(order)
-
-	var out []longMemEvalItem
-	for _, qtype := range order {
-		g := groups[qtype]
-		take := int(math.Round(float64(n) * float64(len(g)) / float64(len(items))))
-		if take < 1 {
-			take = 1
-		}
-		if take > len(g) {
-			take = len(g)
-		}
-		stride := float64(len(g)) / float64(take)
-		for i := 0; i < take; i++ {
-			out = append(out, g[int(float64(i)*stride)])
-		}
-	}
-	return out
+	return stratifiedSample(items, n)
 }
 
 type retrievalReport struct {
-	Corpus       string                        `json:"corpus"`
+	// Corpus is the full corpusInfo, not just a base name: the study results
+	// carry a digest and these did not, so two retrieval reports could not be
+	// told apart when the corpus moved under them.
+	Corpus corpusInfo `json:"corpus"`
+	// Subset is set when RETRIEVAL_METRICS_LIMIT narrowed the run, so a
+	// partial report can never be mistaken for the full-500 baseline.
+	Subset       bool                          `json:"subset,omitempty"`
 	NumQuestions int                           `json:"num_questions"`
 	ElapsedS     float64                       `json:"elapsed_s"`
 	Overall      map[string]float64            `json:"overall"`
@@ -588,18 +590,26 @@ func reportRetrievalMetrics(t *testing.T, qs []questionMetrics, elapsed time.Dur
 		t.Logf("WARN: cannot create %s: %v", outDir, err)
 		return
 	}
+	limited := os.Getenv("RETRIEVAL_METRICS_LIMIT") != ""
 	report := retrievalReport{
-		// Base name only. These reports are committed to a public repo, and
-		// LONGMEMEVAL_PATH is routinely absolute, so the full path would
-		// publish the operator's home directory and user name.
-		Corpus:       filepath.Base(os.Getenv("LONGMEMEVAL_PATH")),
+		Corpus:       loadedCorpus,
+		Subset:       limited,
 		NumQuestions: len(qs),
 		ElapsedS:     elapsed.Seconds(),
 		Overall:      overall,
 		ByType:       byType,
 		PerQuestion:  qs,
 	}
-	path := filepath.Join(outDir, "baseline.json")
+
+	// A limited run is not the baseline and must not be filed as one. The
+	// output path was fixed at baseline.json regardless of RETRIEVAL_METRICS_
+	// LIMIT, so a 20-question smoke silently replaced the committed full-500
+	// report -- with a file that looks exactly like it, only wrong.
+	name := "baseline.json"
+	if limited {
+		name = fmt.Sprintf("subset-%d.json", len(qs))
+	}
+	path := filepath.Join(outDir, name)
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		t.Logf("WARN: marshal report: %v", err)

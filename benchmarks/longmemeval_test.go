@@ -72,6 +72,11 @@ type lmeResult struct {
 	LatencyMs           float64
 	BuildMs             float64
 	NumFacts            int
+	// Budget is the retrieval budget this question actually ran with, after
+	// budgetForItem resolved any per-type table. Recorded because a flat run
+	// and a per-type run are otherwise indistinguishable in the result file,
+	// which is how the committed per-type numbers became unreproducible.
+	Budget int
 	// QA fields
 	GeneratedAnswer string
 	GroundTruth     string
@@ -120,6 +125,15 @@ func benchMemoryConfig() db.MemoryConfig {
 	return config
 }
 
+// scoreCombinationLabel renders a ScoreCombination for a log line, where ""
+// would read as unset rather than as the library default.
+func scoreCombinationLabel(mode string) string {
+	if mode == "" {
+		return `"" (default: rrf when the embedding index contributes, max otherwise)`
+	}
+	return mode
+}
+
 func buildDBForItem(t *testing.T, item longMemEvalItem, tmpDir string) (*db.MemoryDB, int, time.Duration) {
 	config := benchMemoryConfig()
 
@@ -164,12 +178,13 @@ func buildDBForItem(t *testing.T, item longMemEvalItem, tmpDir string) (*db.Memo
 // typeBudgets is the per-question-type retrieval budget, calibrated as the
 // smallest k at which 95% of that type's questions have ALL their gold
 // evidence inside the budget (measured over the full 500 on the long-haystack
-// corpus), with a small margin. It is the table behind the 94.2% Claude Opus 5
-// run on longmemeval_s_cleaned (2026-10-16).
+// corpus; see benchmarks/results/retrieval_500/).
 //
-// A flat budget is wrong in both directions at once: single-session-user
-// reaches full coverage at 8 facts, while multi-session needs 107 and at 50
-// is missing evidence on one question in seven before the reader sees it.
+// A flat budget is wrong in both directions at once. single-session-user
+// reaches full coverage at 8 facts, so 50 is six times what it needs, while
+// multi-session needs 107 and at 50 is missing evidence on one question in
+// seven before the reader ever sees it. Values carry a small margin over the
+// measured requirement.
 var typeBudgets = map[string]int{
 	"single-session-user":       15,
 	"knowledge-update":          25,
@@ -179,46 +194,96 @@ var typeBudgets = map[string]int{
 	"multi-session":             110,
 }
 
-// budgetForItem picks the retrieval budget. SHMEM_BENCH_TYPE_BUDGETS=1 selects
-// typeBudgets; otherwise the caller's flat budget stands.
+// leanTypeBudgets trades evidence coverage for context size on purpose.
 //
-// It keys off the benchmark's own question-type label rather than shmem's
-// classifier on purpose, so the budget is measured apart from whether the
-// classifier assigns the right shape.
+// typeBudgets maximises accuracy and costs ~5x fewer tokens than the whole
+// transcript. The token multiple is the product claim, so the question this
+// table answers is whether an ASYMMETRIC cut beats a flat one at equal cost:
+// the four cheap types stay at their measured coverage floor, while the two
+// expensive ones (temporal-reasoning and multi-session, 53% of the corpus
+// between them) are cut well below theirs. If accuracy holds up better here
+// than at a flat budget of comparable size, allocation is worth more than
+// volume and the product should ship a per-shape table rather than one number.
+var leanTypeBudgets = map[string]int{
+	"single-session-user":       8,
+	"knowledge-update":          19,
+	"single-session-assistant":  26,
+	"temporal-reasoning":        45,
+	"single-session-preference": 40,
+	"multi-session":             55,
+}
+
+// budgetForItem picks the retrieval budget. SHMEM_BENCH_TYPE_BUDGETS=1 selects
+// the accuracy-calibrated per-type table and =lean the cost-calibrated one;
+// otherwise the caller's flat budget stands.
+//
+// This keys off the benchmark's own question-type label rather than shmem's
+// classifier on purpose: it isolates whether the BUDGET hypothesis holds from
+// whether the classifier assigns the right shape, which are separate questions
+// with separate fixes.
 func budgetForItem(item longMemEvalItem, maxFacts int) int {
-	if os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") != "1" {
+	var table map[string]int
+	switch os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") {
+	case "1":
+		table = typeBudgets
+	case "lean":
+		table = leanTypeBudgets
+	default:
 		return maxFacts
 	}
-	if b, ok := typeBudgets[item.QuestionType]; ok {
+	if b, ok := table[item.QuestionType]; ok {
 		return b
 	}
 	return maxFacts
 }
 
-func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (lmeResult, types.RecallResult) {
-	// For small haystacks, retrieve ALL facts (matching Python behavior)
-	storeLen, _ := memDB.Len()
-	effectiveMax := budgetForItem(item, maxFacts)
-	if storeLen <= 200 && storeLen > effectiveMax {
-		effectiveMax = storeLen
+// budgetMode returns the raw SHMEM_BENCH_TYPE_BUDGETS value, and budgetTable
+// the per-type table it selects (nil when the flat budget stands). Both are
+// recorded in result files so a run's budget policy is readable rather than
+// inferred.
+func budgetMode() string { return os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") }
+
+func budgetTable() map[string]int {
+	switch budgetMode() {
+	case "1":
+		return typeBudgets
+	case "lean":
+		return leanTypeBudgets
 	}
+	return nil
+}
 
-	start := time.Now()
-	recallResult, err := memDB.Recall(item.Question, effectiveMax, 0)
-	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
-
-	if err != nil {
-		return lmeResult{
-			QuestionID:       item.QuestionID,
-			QuestionType:     item.QuestionType,
-			AnswerSessionIDs: item.AnswerSessionIDs,
-			LatencyMs:        latencyMs,
-		}, recallResult
+// describeBudget renders the active budget policy for the preflight log.
+func describeBudget(maxFacts int) string {
+	table := budgetTable()
+	if table == nil {
+		return fmt.Sprintf("flat %d", maxFacts)
 	}
+	keys := make([]string, 0, len(table))
+	for k := range table {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, table[k]))
+	}
+	return fmt.Sprintf("per-type (%s): %s [flat %d for unlisted types]",
+		budgetMode(), strings.Join(parts, ", "), maxFacts)
+}
 
+// sessionRecall is the fraction of the item's answer sessions that at least
+// one of facts came from. Every arm that retrieves reports it this way, so
+// per-question recall stays comparable across arms.
+func sessionRecall(item longMemEvalItem, facts []types.Fact) float64 {
+	r, _ := sessionRecallList(item, facts)
+	return r
+}
+
+func sessionRecallList(item longMemEvalItem, facts []types.Fact) (float64, []string) {
 	// Collect unique session IDs from retrieved facts
 	retrievedSessions := make(map[string]bool)
-	for _, fact := range recallResult.Facts {
+	for _, fact := range facts {
 		if sid, ok := fact.Metadata["session_id"]; ok && sid != "" {
 			retrievedSessions[sid] = true
 		}
@@ -250,6 +315,40 @@ func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (
 		}
 	}
 
+	return recall, retrievedList
+}
+
+func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (lmeResult, types.RecallResult) {
+	// The budget decision lives here, not at the call sites. Every caller of
+	// this function IS "the benchmark's retrieval", so all of them must honour
+	// SHMEM_BENCH_TYPE_BUDGETS; routing it per-site is what let the study run
+	// flat while its result files were labelled per-type, and a fourth call
+	// site would have reintroduced that the moment one was added.
+	budget := budgetForItem(item, maxFacts)
+
+	// For small haystacks, retrieve ALL facts (matching Python behavior)
+	storeLen, _ := memDB.Len()
+	effectiveMax := budget
+	if storeLen <= 200 && storeLen > effectiveMax {
+		effectiveMax = storeLen
+	}
+
+	start := time.Now()
+	recallResult, err := memDB.Recall(item.Question, effectiveMax, 0)
+	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
+
+	if err != nil {
+		return lmeResult{
+			QuestionID:       item.QuestionID,
+			QuestionType:     item.QuestionType,
+			AnswerSessionIDs: item.AnswerSessionIDs,
+			LatencyMs:        latencyMs,
+			Budget:           effectiveMax,
+		}, recallResult
+	}
+
+	recall, retrievedList := sessionRecallList(item, recallResult.Facts)
+
 	return lmeResult{
 		QuestionID:          item.QuestionID,
 		QuestionType:        item.QuestionType,
@@ -258,6 +357,7 @@ func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (
 		Recall:              recall,
 		LatencyMs:           latencyMs,
 		NumFacts:            len(recallResult.Facts),
+		Budget:              effectiveMax,
 	}, recallResult
 }
 
@@ -302,9 +402,34 @@ func mapQuestionType(lmeType string) qa.QuestionType {
 // that used its whole output budget without answering: that is the model's
 // answer, not an outage, so it is scored as an empty answer. Dropping it
 // would shrink the denominator and raise the model's accuracy.
+//
+// runQA carries that contract; answerQuestion is its original three-value
+// shape, kept so callers that do not record traces stay unchanged.
 func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 	lmeType string, questionDate string) (string, float64, error) {
 
+	out, err := runQA(question, facts, qaLLM, lmeType, questionDate)
+	return out.Answer, out.LatencyMs, err
+}
+
+// qaOutcome is everything one QA call produced, including the inputs. The
+// study paths only ever kept the extracted answer, so the prompt the model
+// actually saw was unrecoverable afterwards -- which is the single most
+// useful thing to look at when an answer is wrong.
+type qaOutcome struct {
+	Prompt    string
+	Raw       string
+	Answer    string
+	LatencyMs float64
+	// Note says why Answer is empty when the call did not fail, so a trace
+	// can tell a model that answered nothing from one that was cut off.
+	Note string
+}
+
+// buildQAPrompt assembles the prompt for one question. Extracted because the
+// batch path re-implemented it inline, and two copies of a prompt builder is
+// how two execution paths end up measuring different things.
+func buildQAPrompt(question, lmeType, questionDate string, facts []types.Fact) (string, qa.QuestionType) {
 	questionType := mapQuestionType(lmeType)
 
 	// Format context (matching Python's format_facts_as_context)
@@ -316,24 +441,37 @@ func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 		dateForPrompt = time.Now().Format("2006/01/02")
 	}
 
-	// Build type-specific prompt
-	prompt := qa.BuildPrompt(question, context, questionType, dateForPrompt, true)
+	// concise=true is the benchmark prompt; SHMEM_TEST_STUDY_CHAT_PROMPT=1
+	// asks for the chat path's prompt instead (see chatPromptMode).
+	return qa.BuildPrompt(question, context, questionType, dateForPrompt, !chatPromptMode()), questionType
+}
 
-	// Generate answer
+// qaNoteBudgetExhausted marks an answer left empty because the model spent
+// its whole output budget before answering.
+const qaNoteBudgetExhausted = "output budget exhausted"
+
+// runQA answers one question and reports what it took to do so.
+func runQA(question string, facts []types.Fact, qaLLM llm.LLM,
+	lmeType string, questionDate string) (qaOutcome, error) {
+
+	prompt, questionType := buildQAPrompt(question, lmeType, questionDate, facts)
+
 	start := time.Now()
 	rawResponse, err := qaLLM.Generate(prompt)
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
 
+	out := qaOutcome{Prompt: prompt, Raw: rawResponse, LatencyMs: latencyMs}
 	if errors.Is(err, llm.ErrOutputBudgetExhausted) {
-		return "", latencyMs, nil
+		// Scored as an empty answer, not dropped: see answerQuestion.
+		out.Note = qaNoteBudgetExhausted
+		return out, nil
 	}
 	if err != nil {
-		return "", latencyMs, fmt.Errorf("QA call: %w", err)
+		return out, fmt.Errorf("QA call: %w", err)
 	}
 
-	// Extract answer
-	answer := qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
-	return answer, latencyMs, nil
+	out.Answer = qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
+	return out, nil
 }
 
 // buildJudgePrompt constructs the LLM judge prompt for evaluating answer correctness.
@@ -456,13 +594,31 @@ func parseJudgeResponse(response, generated, groundTruth string) (bool, string) 
 	return false, response[:min(100, len(response))]
 }
 
-// llmJudgeAnswer uses LLM as judge to evaluate answer correctness.
-// Returns (is_correct, explanation, latency_ms).
-func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
-	lmeType string) (bool, string, float64) {
+// judgeOutcome records how a verdict was reached, not just what it was.
+//
+// Source matters as much as Correct: a question resolved by quickJudgeMatch
+// never reached the judge, so attributing its verdict to the judge model
+// would misdescribe the run. The rationale was being computed and discarded
+// by all three study paths.
+type judgeOutcome struct {
+	Correct   bool
+	Prompt    string // empty when quick-matched: no judge call was made
+	Raw       string
+	Rationale string
+	Source    string // "quick_match" | "llm" | "string_fallback"
+	LatencyMs float64
+}
+
+// runJudge evaluates one answer and reports how it decided.
+func runJudge(question, generated, groundTruth string, judgeLLM llm.LLM,
+	lmeType string) judgeOutcome {
 
 	if matched, explanation := quickJudgeMatch(generated, groundTruth); matched {
-		return true, explanation, 0
+		return judgeOutcome{
+			Correct:   true,
+			Rationale: explanation,
+			Source:    "quick_match",
+		}
 	}
 
 	prompt := buildJudgePrompt(question, generated, groundTruth, lmeType)
@@ -472,15 +628,34 @@ func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
 
 	if err != nil {
-		// Fallback to string matching. Callers must count these with
-		// isJudgeFallback and fail the run: string matching cannot score
-		// rubric-style ground truths, so a run full of fallbacks reports a
-		// plausible-looking accuracy that is far too low.
-		return evaluateAnswerStringMatch(generated, groundTruth), judgeFallbackPrefix + " " + err.Error(), latencyMs
+		// Fallback to string matching
+		return judgeOutcome{
+			Correct:   evaluateAnswerStringMatch(generated, groundTruth),
+			Prompt:    prompt,
+			Rationale: judgeFallbackPrefix + " " + err.Error(),
+			Source:    "string_fallback",
+			LatencyMs: latencyMs,
+		}
 	}
 
 	correct, explanation := parseJudgeResponse(response, generated, groundTruth)
-	return correct, explanation, latencyMs
+	return judgeOutcome{
+		Correct:   correct,
+		Prompt:    prompt,
+		Raw:       response,
+		Rationale: explanation,
+		Source:    "llm",
+		LatencyMs: latencyMs,
+	}
+}
+
+// llmJudgeAnswer is the original three-value shape, kept so locomo_test.go and
+// other non-tracing callers stay unchanged.
+func llmJudgeAnswer(question, generated, groundTruth string, judgeLLM llm.LLM,
+	lmeType string) (bool, string, float64) {
+
+	out := runJudge(question, generated, groundTruth, judgeLLM, lmeType)
+	return out.Correct, out.Rationale, out.LatencyMs
 }
 
 const judgeFallbackPrefix = "fallback:"
@@ -627,6 +802,9 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 		t.Skip("LongMemEval dataset not found. Run scripts/fetch-datasets.sh, or set LONGMEMEVAL_PATH.")
 	}
 
+	// Timed from read through digest: this is paid once per test binary, so
+	// it is the floor under every smoke run and worth seeing when it moves.
+	loadStart := time.Now()
 	data, err := os.ReadFile(dataPath)
 	if err != nil {
 		t.Fatalf("Read dataset: %v", err)
@@ -638,13 +816,14 @@ func loadLongMemEval(t *testing.T) []longMemEvalItem {
 	}
 
 	loadedCorpus = describeCorpus(dataPath, data, items)
+	loadTime := time.Since(loadStart)
 
 	typeCounts := make(map[string]int)
 	for _, item := range items {
 		typeCounts[item.QuestionType]++
 	}
 	// The resolved path is logged (logs are local) but never recorded.
-	t.Logf("Corpus: %s  [%s]", loadedCorpus.Name, dataPath)
+	t.Logf("Corpus: %s  [%s]  loaded in %s", loadedCorpus.Name, dataPath, loadTime.Round(time.Millisecond))
 	t.Logf("  sha256     %s", loadedCorpus.Digest)
 	switch {
 	case loadedCorpus.Upstream != "":
@@ -916,6 +1095,7 @@ func saveQAResults(t *testing.T, path, qaModel string, resultsByType map[string]
 	output := map[string]interface{}{
 		"benchmark":    "LongMemEval",
 		"corpus":       loadedCorpus,
+		"prompt_set":   activePromptInfo(),
 		"qa_model":     qaModel,
 		"max_facts":    50,
 		"total_facts":  totalFacts,

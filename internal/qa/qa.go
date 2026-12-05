@@ -115,6 +115,10 @@ func normalizeForPromptMatch(s string) string {
 	return s
 }
 
+// ClassifierRegex is Result.Classifier for the regex question classifier,
+// the only one Ask uses.
+const ClassifierRegex = "regex"
+
 // Result holds the output of a grounded QA query.
 type Result struct {
 	Answer         string
@@ -149,6 +153,16 @@ type Result struct {
 	// part of the evidence says so wherever it is shown.
 	FactsDropped   int
 	FactsExcerpted int
+
+	// Benchmark seams (no behaviour): MaxFacts is the retrieval budget Ask
+	// resolved; Prompt is the exact prompt sent to the LLM (empty when Ask
+	// returned before synthesis); Classifier names what chose QuestionType;
+	// TimeFiltered reports that the facts came from the time-filtered
+	// recall rather than the plain one.
+	MaxFacts     int
+	Prompt       string
+	Classifier   string
+	TimeFiltered bool
 }
 
 // TrimNote is appended to an answer whose evidence was cut to fit the
@@ -369,6 +383,11 @@ type AskOptions struct {
 	// to fit the context budget. For callers that print the answer to the
 	// same terminal: the answer already ends with Result.TrimNote.
 	SkipTrimWarning bool
+
+	// NoTimeFilter skips the time-filtered recall Ask otherwise tries
+	// first when the question carries a time phrase. A measurement seam
+	// for the benchmark's ask arm; the chat path never sets it.
+	NoTimeFilter bool
 }
 
 // Ask answers a question grounded in memory.
@@ -393,6 +412,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	var names func(string) string
 	var meta types.MetaFilter
 	skipTrimWarning := false
+	noTimeFilter := false
 	trustOwner := false
 	var foreignMetadata func(map[string]string) map[string]string
 	if len(opts) > 0 {
@@ -406,6 +426,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		asker = opts[0].Asker
 		meta = opts[0].Meta
 		skipTrimWarning = opts[0].SkipTrimWarning
+		noTimeFilter = opts[0].NoTimeFilter
 	}
 
 	questionType := ClassifyQuestion(question)
@@ -422,6 +443,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// If the time window returns no results, fall back to unfiltered recall
 	// (the time reference was likely narrative, not a wallclock filter).
 	timeFilter := extractTimeFilter(question, now)
+	if noTimeFilter {
+		timeFilter.Since, timeFilter.Before = time.Time{}, time.Time{}
+	}
 
 	// Read-time query-aware relevance: demote low-signal facts (captured tool
 	// outputs, past-answer echoes, harness boilerplate) for this question type
@@ -432,11 +456,13 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	t0 := time.Now()
 	var recallResult types.RecallResult
+	timeFiltered := false
 
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
 		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, timeFilter)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
+			timeFiltered = true
 		}
 	}
 
@@ -445,7 +471,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta})
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
-			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
+			return Result{QuestionType: questionType, RetrievalMs: retrievalMs, MaxFacts: resolvedMaxFacts, Classifier: ClassifierRegex},
 				fmt.Errorf("recall: %w", err2)
 		}
 	}
@@ -495,6 +521,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			RawResponse:  "No relevant memories found.",
 			QuestionType: questionType,
 			RetrievalMs:  retrievalMs,
+			MaxFacts:     resolvedMaxFacts,
+			Classifier:   ClassifierRegex,
+			TimeFiltered: timeFiltered,
 		}, nil
 	}
 
@@ -558,6 +587,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			SynthesisMs:    synthesisMs,
 			FactsDropped:   factsDropped,
 			FactsExcerpted: factsExcerpted,
+			MaxFacts:       resolvedMaxFacts,
+			Prompt:         prompt,
+			Classifier:     ClassifierRegex,
+			TimeFiltered:   timeFiltered,
 		}, fmt.Errorf("synthesis: %w", err)
 	}
 
@@ -585,6 +618,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		SynthesisMs:    synthesisMs,
 		FactsDropped:   factsDropped,
 		FactsExcerpted: factsExcerpted,
+		MaxFacts:       resolvedMaxFacts,
+		Prompt:         prompt,
+		Classifier:     ClassifierRegex,
+		TimeFiltered:   timeFiltered,
 	}
 	if note := result.TrimNote(); note != "" {
 		result.Answer += note

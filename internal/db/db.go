@@ -862,6 +862,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// never makes the cut (see memoryFacts), so the selection walks past
 	// it to keep the result full.
 	var facts []types.Fact
+	var factScores []float64 // aligned with facts; benchmark traces read it
 	var tokensUsed int
 
 	if tokenBudget > 0 {
@@ -903,11 +904,12 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		)
 		for _, s := range selected {
 			facts = append(facts, s.fact)
+			factScores = append(factScores, s.score)
 		}
 		tokensUsed = used
 	} else {
 		// Traditional max_facts selection
-		facts, _, err = db.memoryFacts(rankedList, maxFacts)
+		facts, factScores, err = db.memoryFacts(rankedList, maxFacts)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -919,6 +921,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	return types.RecallResult{
 		Query:       query,
 		Facts:       facts,
+		Scores:      factScores,
 		LLMCalls:    0,
 		TokenBudget: tokenBudget,
 		TokensUsed:  tokensUsed,

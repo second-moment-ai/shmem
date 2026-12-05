@@ -15,6 +15,7 @@ package benchmarks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -61,6 +62,11 @@ type StudyConfig struct {
 	Concurrency  int          `json:"concurrency"`   // default parallel QA+judge workers (0 = 1)
 	OutputDir    string       `json:"output_dir"`
 	Models       []ModelEntry `json:"models"`
+
+	// filter is set from LONGMEMEVAL_ID_FILE, not from the config file.
+	// Unexported so json.Unmarshal leaves it alone; cfg already reaches all
+	// three execution paths, so this needs no signature changes.
+	filter *questionFilter
 }
 
 type ModelEntry struct {
@@ -100,7 +106,34 @@ type StudyModelResult struct {
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
 	ByType          map[string]StudyTypeResult `json:"by_type"`
-	PerQuestion     []StudyQuestionResult      `json:"per_question"`
+	// Arm is "retrieval", "no_context", "full_context" or "ask". Without it a
+	// no-context floor and a retrieval arm are two files holding an accuracy
+	// and nothing that distinguishes them -- the arm lived only in whatever
+	// directory name the operator chose.
+	Arm string `json:"arm"`
+	// BudgetMode is the raw SHMEM_BENCH_TYPE_BUDGETS value ("" when flat) and
+	// BudgetTable the table it selected. Together with the per-question
+	// budgets these make a run's retrieval configuration readable off the
+	// result file instead of inferred from the code that happened to be
+	// checked out when it ran.
+	BudgetMode  string         `json:"budget_mode"`
+	BudgetTable map[string]int `json:"budget_table,omitempty"`
+	// ScoreCombination and TemporalIndex are the store config the arm ran
+	// with (SHMEM_BENCH_FUSION, SHMEM_BENCH_NO_TEMPORAL). ScoreCombination is
+	// recorded verbatim, so "" means the library default: rank fusion when the
+	// embedding index contributes, max otherwise.
+	ScoreCombination string `json:"score_combination"`
+	TemporalIndex    bool   `json:"temporal_index"`
+	// QuestionFilter is set when the run covered an explicit id list rather
+	// than the whole corpus. Absent means a full run; present means this
+	// accuracy describes a subset and must not be ranked against one that
+	// does not carry the same digest.
+	QuestionFilter *filterInfo `json:"question_filter,omitempty"`
+	// PromptSet is the QA prompt text the run used (SHMEM_QA_PROMPT_FILE, or
+	// the compiled defaults). Two runs that differ only here measured
+	// different prompts, and must not be ranked or resumed as one.
+	PromptSet   promptInfo            `json:"prompt_set"`
+	PerQuestion []StudyQuestionResult `json:"per_question"`
 }
 
 type StudyTypeResult struct {
@@ -121,6 +154,16 @@ type StudyQuestionResult struct {
 	// JudgeFallback marks a verdict that came from string matching after a
 	// failed judge call. It is persisted so a resumed run still fails on it.
 	JudgeFallback bool `json:"judge_fallback,omitempty"`
+	// Budget is the retrieval budget this question ran with. Per-question
+	// because a per-type table gives different questions different budgets,
+	// so a single run-level number could not describe the run.
+	Budget int `json:"budget"`
+	// ClassifiedType is the QuestionType qa.ClassifyQuestion chose, recorded
+	// only on the ask arm (the other arms use the gold label, QuestionType,
+	// mapped). Comparing the two reads classifier accuracy off a result file.
+	ClassifiedType string `json:"classified_type,omitempty"`
+	// Classifier names what chose ClassifiedType (ask arm only).
+	Classifier string `json:"classifier,omitempty"`
 }
 
 // shmemOffMode reports whether the harness should bypass retrieval and pass
@@ -155,6 +198,156 @@ func fullContextMode() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
+// askMode reports whether each question should be answered through the
+// production path, qa.Pipeline.Ask, rather than the hand-assembled
+// Recall + FormatContext + BuildPrompt(concise) path the other arms share.
+//
+// Set SHMEM_TEST_STUDY_ASK=1 to enable. The fixed-cap arm is a stable floor:
+// it uses the dataset's gold question type and a flat budget, so it never
+// exercises the question classifier, the per-type budgets, time-window
+// filtering, read-time downweighting, the context budget, or the chat prompt.
+// This arm runs all of those, so the gap between the two is a measured number
+// rather than an assumption.
+func askMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_ASK")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// armMode names the arm a run measured, so a no-context result cannot be
+// read as a retrieval one that happened to find nothing.
+func armMode() string {
+	switch {
+	case shmemOffMode():
+		return "no_context"
+	case fullContextMode():
+		return "full_context"
+	case askMode():
+		return "ask"
+	}
+	return "retrieval"
+}
+
+// checkArmFlags refuses arm combinations that cannot mean anything: the arm
+// switches select what fills the context slot, so two at once would have the
+// run silently pick one. It also refuses the ask arm on the batch path,
+// which submits prebuilt prompts to the Batch API and so cannot run Ask
+// (Ask builds its prompt and calls the model in one step).
+func checkArmFlags(models []ModelEntry) error {
+	var set []string
+	if shmemOffMode() {
+		set = append(set, "SHMEM_TEST_STUDY_NO_CONTEXT")
+	}
+	if fullContextMode() {
+		set = append(set, "SHMEM_TEST_STUDY_FULL_CONTEXT")
+	}
+	if askMode() {
+		set = append(set, "SHMEM_TEST_STUDY_ASK")
+	}
+	if len(set) > 1 {
+		return fmt.Errorf("arm flags are mutually exclusive, but %s are all set", strings.Join(set, ", "))
+	}
+	if askMode() && chronoMode() {
+		return fmt.Errorf("SHMEM_TEST_STUDY_CHRONO reorders the hand-assembled facts; the ask arm's ordering is Ask's own, so the two cannot combine")
+	}
+	if askMode() && chatPromptMode() {
+		return fmt.Errorf("SHMEM_TEST_STUDY_CHAT_PROMPT selects the chat prompt for the hand-assembled arms; the ask arm always uses it, so the switch means nothing there")
+	}
+	if noTimeFilterMode() && !askMode() {
+		return fmt.Errorf("SHMEM_TEST_STUDY_NO_TIME_FILTER skips qa.Pipeline.Ask's time-filtered recall; only the ask arm calls Ask, so set SHMEM_TEST_STUDY_ASK=1 with it")
+	}
+	if askMode() {
+		for _, m := range models {
+			if m.Batch && m.Provider == "anthropic" {
+				return fmt.Errorf("model %s has \"batch\": true, but the ask arm cannot run on the Batch API: "+
+					"qa.Pipeline.Ask builds the prompt and calls the model itself; use \"batch\": false", m.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// describeArm is the preflight's one-line statement of what the run measures.
+func describeArm() string {
+	switch armMode() {
+	case "no_context":
+		return "no_context (empty context slot)"
+	case "full_context":
+		return "full_context (whole haystack in the prompt)"
+	case "ask":
+		return "ask (qa.Pipeline.Ask: classifier, per-type budgets, time windows, chat prompt)"
+	}
+	return "retrieval (fixed-cap: Recall + FormatContext + concise prompt, gold question type)"
+}
+
+// askOutcome is one question answered through qa.Pipeline.Ask.
+type askOutcome struct {
+	QA     qaOutcome
+	Facts  []types.Fact // the facts Ask consulted, in prompt order
+	Recall float64
+	// Budget is the retrieval budget Ask resolved for the classified type.
+	Budget         int
+	ClassifiedType string
+	Classifier     string
+	RetrievalMs    float64
+	// TimeFiltered: Ask answered from its time-filtered recall.
+	TimeFiltered bool
+}
+
+// runAsk answers one question the way `shmem ask` does: a pipeline over the
+// question's prebuilt store, the question date as "now", and maxFacts left
+// unset so the per-type budget routes.
+func runAsk(dbPath string, item longMemEvalItem, qaLLM llm.LLM) (askOutcome, error) {
+	var out askOutcome
+	memDB, err := db.NewMemoryDB(dbPath, llm.NewMockLLM(), benchMemoryConfig())
+	if err != nil {
+		return out, fmt.Errorf("open store: %w", err)
+	}
+	defer memDB.Close()
+	return askWithDB(memDB, item, qaLLM)
+}
+
+func askWithDB(memDB *db.MemoryDB, item longMemEvalItem, qaLLM llm.LLM) (askOutcome, error) {
+	var out askOutcome
+	pipeline, err := qa.NewPipeline(memDB, qaLLM)
+	if err != nil {
+		return out, fmt.Errorf("pipeline: %w", err)
+	}
+	// parseLMEDate already falls back to time.Now() on an empty or
+	// malformed date.
+	now := parseLMEDate(item.QuestionDate)
+
+	res, askErr := pipeline.Ask(item.Question, 0, nil, qa.AskOptions{Now: now, NoTimeFilter: noTimeFilterMode()})
+	out.ClassifiedType = string(res.QuestionType)
+	out.TimeFiltered = res.TimeFiltered
+	out.Classifier = res.Classifier
+	out.Budget = res.MaxFacts
+	out.RetrievalMs = res.RetrievalMs
+	out.QA = qaOutcome{Prompt: res.Prompt, Raw: res.RawResponse, Answer: res.Answer, LatencyMs: res.SynthesisMs}
+
+	// Ask returns ids only, so rebuild the facts from the store for the
+	// trace and the session-set recall. Content is the stored text; Ask may
+	// have sliced an oversized fact down for the prompt, which qa_prompt shows.
+	for _, id := range res.FactIDs {
+		f, err := memDB.Store.Get(types.FactID(id))
+		if err != nil || f == nil {
+			continue
+		}
+		out.Facts = append(out.Facts, *f)
+	}
+	out.Recall = sessionRecall(item, out.Facts)
+
+	if errors.Is(askErr, llm.ErrOutputBudgetExhausted) {
+		// Scored as an empty answer, not dropped: see runQA.
+		out.QA.Answer = ""
+		out.QA.Note = qaNoteBudgetExhausted
+		return out, nil
+	}
+	if askErr != nil {
+		return out, fmt.Errorf("ask: %w", askErr)
+	}
+	return out, nil
+}
+
 // chronoMode reports whether retrieved facts should be sorted by timestamp
 // before they reach the prompt.
 //
@@ -170,6 +363,29 @@ func fullContextMode() bool {
 // Set SHMEM_TEST_STUDY_CHRONO=1 to enable.
 func chronoMode() bool {
 	v := os.Getenv("SHMEM_TEST_STUDY_CHRONO")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// chatPromptMode reports whether the hand-assembled arms should build the
+// prompt the way the chat path does (BuildPrompt concise=false) instead of
+// the benchmark's concise=true. qa.Pipeline.Ask always uses the chat prompt,
+// so this switch isolates that one difference between the ask arm and the
+// fixed-cap arm while keeping the gold question type and the flat budget.
+//
+// Set SHMEM_TEST_STUDY_CHAT_PROMPT=1 to enable.
+func chatPromptMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_CHAT_PROMPT")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// noTimeFilterMode reports whether the ask arm should skip the
+// time-filtered recall qa.Pipeline.Ask tries first when the question
+// carries a time phrase, so every question recalls the plain
+// keyword-ranked set the fixed-cap arm uses. Ask arm only.
+//
+// Set SHMEM_TEST_STUDY_NO_TIME_FILTER=1 to enable.
+func noTimeFilterMode() bool {
+	v := os.Getenv("SHMEM_TEST_STUDY_NO_TIME_FILTER")
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
@@ -220,6 +436,10 @@ func allFactsForItem(item longMemEvalItem) []types.Fact {
 // Selection is deterministic — every arm of an ablation must see the same
 // questions for the comparison to mean anything.
 func stratifiedSample(items []longMemEvalItem, n int) []longMemEvalItem {
+	if n >= len(items) {
+		return items
+	}
+
 	byType := make(map[string][]longMemEvalItem)
 	var order []string
 	for _, it := range items {
@@ -230,20 +450,85 @@ func stratifiedSample(items []longMemEvalItem, n int) []longMemEvalItem {
 	}
 	sort.Strings(order)
 
-	var out []longMemEvalItem
+	// Largest-remainder allocation, so the sample is EXACTLY n.
+	//
+	// Rounding each type independently does not add up: six types each rounded
+	// to nearest, plus a floor of 1 for rare types, returned more than the n
+	// asked for. That matters beyond tidiness -- "I limited the run to 20" was
+	// being used as a stand-in for an explicit id list when deciding whether a
+	// run is small enough to write verbatim traces for, and an unbounded
+	// sample cannot carry that argument.
+	type alloc struct {
+		qt   string
+		size int
+		take int
+		rem  float64
+	}
+	allocs := make([]*alloc, 0, len(order))
+	assigned := 0
 	for _, qt := range order {
-		group := byType[qt]
-		take := int(math.Round(float64(n) * float64(len(group)) / float64(len(items))))
-		if take < 1 {
+		size := len(byType[qt])
+		exact := float64(n) * float64(size) / float64(len(items))
+		take := int(math.Floor(exact))
+		// Keep rare types represented, but only when there is room for one of
+		// each; below that, honouring n wins and the shortfall is reported.
+		if take < 1 && n >= len(order) {
 			take = 1
 		}
-		if take > len(group) {
-			take = len(group)
+		if take > size {
+			take = size
+		}
+		assigned += take
+		allocs = append(allocs, &alloc{qt: qt, size: size, take: take, rem: exact - math.Floor(exact)})
+	}
+
+	// Hand out the leftover to the largest fractional remainders first.
+	for assigned < n {
+		best := -1
+		for i, a := range allocs {
+			if a.take >= a.size {
+				continue
+			}
+			if best == -1 || a.rem > allocs[best].rem {
+				best = i
+			}
+		}
+		if best == -1 {
+			break // every group exhausted
+		}
+		allocs[best].take++
+		allocs[best].rem = -1 // one extra per group per pass, then re-compete
+		assigned++
+	}
+
+	// The >=1 floor can overshoot; take back from the biggest allocations.
+	for assigned > n {
+		best := -1
+		for i, a := range allocs {
+			if a.take <= 1 {
+				continue
+			}
+			if best == -1 || a.take > allocs[best].take {
+				best = i
+			}
+		}
+		if best == -1 {
+			break
+		}
+		allocs[best].take--
+		assigned--
+	}
+
+	out := make([]longMemEvalItem, 0, assigned)
+	for _, a := range allocs {
+		group := byType[a.qt]
+		if a.take == 0 {
+			continue
 		}
 		// Even stride through the group rather than its head, so the sample
 		// isn't biased toward whatever ordering the corpus happens to carry.
-		stride := float64(len(group)) / float64(take)
-		for k := 0; k < take; k++ {
+		stride := float64(len(group)) / float64(a.take)
+		for k := 0; k < a.take; k++ {
 			out = append(out, group[int(float64(k)*stride)])
 		}
 	}
@@ -252,66 +537,12 @@ func stratifiedSample(items []longMemEvalItem, n int) []longMemEvalItem {
 
 // --- Prebuilt DB cache ---
 
+// prebuiltDB is one question's store. buildOrOpenAllDBs, in
+// study_db_cache_test.go, fills these from temp dirs or from the
+// STUDY_DB_CACHE store cache.
 type prebuiltDB struct {
 	DBPath   string
 	NumFacts int
-}
-
-// buildAllDBs creates a MemoryDB for each question (model-independent, uses MockLLM).
-func buildAllDBs(t *testing.T, items []longMemEvalItem) []prebuiltDB {
-	t.Logf("Pre-building %d MemoryDBs...", len(items))
-	start := time.Now()
-
-	result := make([]prebuiltDB, len(items))
-	for i, item := range items {
-		tmpDir := t.TempDir()
-		config := db.DefaultMemoryConfig()
-		config.FullScanThreshold = 10000
-
-		memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), config)
-		if err != nil {
-			t.Fatalf("Create MemoryDB for q%d: %v", i, err)
-		}
-
-		factCount := 0
-		for si, sessionID := range item.HaystackSessionIDs {
-			if si >= len(item.HaystackSessions) || si >= len(item.HaystackDates) {
-				break
-			}
-			session := item.HaystackSessions[si]
-			timestamp := parseLMEDate(item.HaystackDates[si])
-
-			for turnIdx, turn := range session {
-				content := fmt.Sprintf("[%s] %s", turn.Role, turn.Content)
-				source := types.SourceUser
-				if turn.Role == "assistant" {
-					source = types.SourceLLM
-				}
-				metadata := map[string]string{
-					"session_id": sessionID,
-					"turn_idx":   fmt.Sprintf("%d", turnIdx),
-				}
-				if _, err := memDB.Insert(content, source, timestamp, metadata); err != nil {
-					t.Fatalf("Insert q%d: %v", i, err)
-				}
-				factCount++
-			}
-		}
-
-		if err := memDB.Save(); err != nil {
-			t.Fatalf("Save q%d: %v", i, err)
-		}
-		memDB.Close()
-
-		result[i] = prebuiltDB{DBPath: tmpDir, NumFacts: factCount}
-
-		if (i+1)%100 == 0 {
-			t.Logf("  built %d/%d DBs (%.1fs)", i+1, len(items), time.Since(start).Seconds())
-		}
-	}
-
-	t.Logf("  built %d DBs in %.1fs", len(items), time.Since(start).Seconds())
-	return result
 }
 
 // --- Resume support ---
@@ -351,6 +582,26 @@ func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResu
 			path, len(existing.PerQuestion), was, loadedCorpus.Digest, loadedCorpus.Name)
 	}
 
+	// Same rule for the prompt text: resumed answers were produced by the
+	// prompt on disk, so resuming under another one publishes a blend. A file
+	// from before results carried a prompt set can only have used compiled
+	// defaults, so it resumes under the defaults and nothing else.
+	now := activePromptInfo()
+	was := existing.PromptSet.Digest
+	if was == "" && len(now.Overridden) == 0 {
+		was = now.Digest
+	}
+	if was != now.Digest {
+		if was == "" {
+			was = "unrecorded (written before results carried a prompt set)"
+		}
+		t.Fatalf("refusing to resume %s: it holds %d answers produced by different QA prompts\n"+
+			"  on disk: %s\n"+
+			"  now:     %s\n"+
+			"Delete the file to start this arm over, or set SHMEM_QA_PROMPT_FILE to the original prompts.",
+			path, len(existing.PerQuestion), was, now.Digest)
+	}
+
 	results := make(map[string]StudyQuestionResult, len(existing.PerQuestion))
 	for _, q := range existing.PerQuestion {
 		results[q.QuestionID] = q
@@ -371,13 +622,33 @@ func requireAnswers(t *testing.T, name string, results []StudyQuestionResult) {
 // --- Main study test ---
 
 func TestLongMemEvalStudy(t *testing.T) {
-	// A study arm costs real money, so prove the embedder the arm claims is
-	// the one it will use before spending it. shmem degrades to keyword-only
-	// when the embedder cannot load, which would bill a full run for the
-	// keyword arm under another name.
-	requireWorkingEmbedder(t)
-	if os.Getenv("SHMEM_BENCH_TYPE_BUDGETS") == "1" {
-		t.Logf("Retrieval budget: per question type %v", typeBudgets)
+	// First, before any API call: a malformed SHMEM_QA_PROMPT_FILE must stop
+	// the run, not let it measure the compiled defaults under the variant's
+	// name.
+	requirePromptOverrides(t)
+
+	// Arm flags next, also before any spend. The batch check needs the
+	// config and runs again once it is loaded.
+	if err := checkArmFlags(nil); err != nil {
+		t.Fatalf("%v", err)
+	}
+	t.Logf("Arm: %s", describeArm())
+
+	// A study arm costs real money, so prove the retrieval configuration is
+	// the one being claimed BEFORE spending it. A missing API key makes the
+	// embedder nil and shmem falls back to keyword-only, which would quietly
+	// bill a full run for a duplicate of the baseline arm.
+	//
+	// Scoped to the arms that actually retrieve: the no-context and
+	// full-context arms never consult the index, so failing them over an
+	// unavailable embedder blocks a run that could not have been affected
+	// by it.
+	retrieves := !shmemOffMode() && !fullContextMode()
+	if retrieves {
+		requireWorkingEmbedder(t)
+		t.Logf("Score combination: %s", scoreCombinationLabel(benchMemoryConfig().ScoreCombination))
+	} else {
+		t.Logf("Ablation arm does not retrieve; skipping embedder preflight")
 	}
 
 	// Load config
@@ -399,20 +670,53 @@ func TestLongMemEvalStudy(t *testing.T) {
 		t.Fatalf("Parse study config: %v", err)
 	}
 
+	if err := checkArmFlags(cfg.Models); err != nil {
+		t.Fatalf("%v", err)
+	}
+
 	if cfg.MaxFacts <= 0 {
 		cfg.MaxFacts = 50
 	}
+	// Same reasoning as the embedder preflight above: prove the configuration
+	// before spending on it. A run that silently used a flat budget while the
+	// operator believed it was per-type is not detectable after the fact --
+	// which is exactly how the committed per-type numbers became
+	// unreproducible from the code that claimed to produce them.
+	t.Logf("Retrieval budget: %s", describeBudget(cfg.MaxFacts))
 	if cfg.OutputDir == "" {
 		cfg.OutputDir = "results/study"
 	}
 
-	// Create output dir
+	// Load dataset
+	items := loadLongMemEval(t)
+
+	// LONGMEMEVAL_ID_FILE restricts the run to an explicit list of question
+	// ids, one per line. A prompt change needs a tight loop against the
+	// questions it targets plus a control group, and paying for all 500 to see
+	// 30 of them makes iteration cost more than it informs.
+	//
+	// A filtered run is quarantined: its own output dir (so it cannot
+	// overwrite a full arm), resume disabled (so the change being tested is
+	// actually re-measured rather than read back from the previous run), and
+	// the id list stamped into the result file (so 30 questions can never be
+	// ranked against 500).
+	cfg.filter = loadQuestionFilter(t)
+	if cfg.filter != nil {
+		items = cfg.filter.apply(t, items)
+		cfg.OutputDir = requireFilteredOutputDir(t, cfg.OutputDir)
+		t.Logf("Filtered run: writing to %s", cfg.OutputDir)
+	}
+	// Before the DB prebuild below, so a misconfigured trace run fails in a
+	// second rather than after building a store per question.
+	requireTraceIsSafe(t, cfg.filter)
+
+	// Created only now that cfg.OutputDir is final. Creating it earlier left
+	// an empty directory from the config's output_dir behind on every
+	// filtered run -- inside benchmarks/results/, which is committed.
 	if err := os.MkdirAll(cfg.OutputDir, 0755); err != nil {
 		t.Fatalf("Create output dir: %v", err)
 	}
 
-	// Load dataset
-	items := loadLongMemEval(t)
 	if cfg.MaxQuestions > 0 && cfg.MaxQuestions < len(items) {
 		if cfg.Stratified {
 			items = stratifiedSample(items, cfg.MaxQuestions)
@@ -436,7 +740,7 @@ func TestLongMemEvalStudy(t *testing.T) {
 		t.Logf("SHMEM_TEST_STUDY_FULL_CONTEXT=1: skipping DB prebuild (whole transcript goes to the model)")
 		dbs = make([]prebuiltDB, len(items))
 	default:
-		dbs = buildAllDBs(t, items)
+		dbs = buildOrOpenAllDBs(t, items)
 	}
 
 	// Create judge LLM — see the judgeModel constant doc for why.
@@ -465,6 +769,10 @@ func TestLongMemEvalStudy(t *testing.T) {
 // it never wired qa.Pipeline.Classifier. Keeping the benchmark on the
 // fixed-cap path lets us regression-check production wiring against a
 // stable floor (May 2026 Sonnet 4.6 = 89.0%).
+//
+// The ask arm (SHMEM_TEST_STUDY_ASK=1, see askMode) is the complement: it
+// runs qa.Pipeline.Ask itself, so the gap between the floor and the
+// production path is measured rather than assumed.
 //
 // A consequence worth stating plainly, because it was easy to misread:
 // this harness never exercised the memory-relevance classifier, so no
@@ -510,6 +818,16 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		t.Logf("Resuming %s: %d questions already done", model.Name, resumeCount)
 	}
 
+	if cfg.filter != nil {
+		// Resuming a filtered run defeats it. The loop is "change something,
+		// re-ask these ids, compare" -- and a resumed id returns the previous
+		// run's answer, so the change under test is never measured.
+		protectExistingResult(t, outputPath)
+		existingResults = nil
+		resumeCount = 0
+		t.Logf("Question filter active: resume DISABLED, all %d listed questions will be re-asked", len(items))
+	}
+
 	modelStart := time.Now()
 
 	// Batch API path (Anthropic only)
@@ -551,6 +869,11 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		return
 	}
 
+	// Created here, not above the dispatch: the sequential and batch paths
+	// build their own, and announcing the trace directory twice for one run
+	// reads like two runs.
+	tracer, traceCtx := newTraceContext(t, model, cfg, "parallel")
+
 	// --- Parallel path ---
 	t.Logf("Running %s with concurrency=%d", model.Name, concurrency)
 
@@ -561,6 +884,16 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		facts       []types.Fact
 		recall      float64
 		groundTruth string
+		// budget is 0 for the no-context and full-context arms: neither
+		// retrieves, so no budget was applied and recording one would
+		// misdescribe the run.
+		budget int
+		// trace is nil unless tracing is enabled; every method on it is a
+		// no-op on nil, so the paths below need no branches.
+		trace *questionTrace
+		// dbPath is set on the ask arm, whose retrieval happens inside Ask
+		// and so in phase 2 rather than here.
+		dbPath string
 	}
 
 	var work []workItem
@@ -578,6 +911,16 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	if chrono {
 		t.Logf("  SHMEM_TEST_STUDY_CHRONO=1: sorting retrieved facts oldest-first before the prompt")
 	}
+	if chatPromptMode() {
+		t.Logf("  SHMEM_TEST_STUDY_CHAT_PROMPT=1: building the chat prompt (concise=false) instead of the benchmark prompt")
+	}
+	ask := askMode()
+	if ask {
+		t.Logf("  SHMEM_TEST_STUDY_ASK=1: answering through qa.Pipeline.Ask")
+	}
+	if noTimeFilterMode() {
+		t.Logf("  SHMEM_TEST_STUDY_NO_TIME_FILTER=1: Ask skips its time-filtered recall")
+	}
 
 	for i, item := range items {
 		if existing, ok := existingResults[item.QuestionID]; ok {
@@ -585,32 +928,51 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			continue
 		}
 
+		if ask {
+			// Budget unknown until Ask classifies; recordAsk fills it in.
+			work = append(work, workItem{
+				idx:         i,
+				item:        item,
+				groundTruth: item.answerString(),
+				trace:       startTrace(tracer, traceCtx, item, 0),
+				dbPath:      dbs[i].DBPath,
+			})
+			continue
+		}
+
 		if noCtx {
 			// shmem-off baseline: no retrieval at all. Facts is empty, recall is 0.
+			tr := startTrace(tracer, traceCtx, item, 0)
+			tr.recordRetrieval(item, nil, nil, 0, 0)
 			work = append(work, workItem{
 				idx:         i,
 				item:        item,
 				facts:       nil,
 				recall:      0,
 				groundTruth: item.answerString(),
+				trace:       tr,
 			})
 			continue
 		}
 
 		if fullCtx {
+			all := allFactsForItem(item)
+			tr := startTrace(tracer, traceCtx, item, 0)
+			// Synthetic result: the ablation arms never rank, so scores are
+			// nil and readers must treat them as unknown rather than zero.
+			tr.recordRetrieval(item, all, nil, 1, 0)
 			work = append(work, workItem{
 				idx:         i,
 				item:        item,
-				facts:       allFactsForItem(item),
+				facts:       all,
 				recall:      1, // every gold turn is present by construction
 				groundTruth: item.answerString(),
+				trace:       tr,
 			})
 			continue
 		}
 
-		dbConfig := db.DefaultMemoryConfig()
-		dbConfig.FullScanThreshold = 10000
-		memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+		memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), benchMemoryConfig())
 		if err != nil {
 			t.Logf("WARN: skip q%d (load failed: %v)", i, err)
 			continue
@@ -624,12 +986,25 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			retrieved = sortChronologically(retrieved)
 		}
 
+		tr := startTrace(tracer, traceCtx, item, result.Budget)
+		// Scores are aligned to Recall's ORDER. The chrono arm re-sorts the
+		// facts, so after that the alignment is gone and reporting the scores
+		// anyway would attribute each one to the wrong fact -- worse than
+		// reporting none, because it looks authoritative. nil means unknown.
+		traceScores := recallResult.Scores
+		if chrono {
+			traceScores = nil
+		}
+		tr.recordRetrieval(item, retrieved, traceScores, result.Recall, result.LatencyMs)
+
 		work = append(work, workItem{
 			idx:         i,
 			item:        item,
 			facts:       retrieved,
 			recall:      result.Recall,
 			groundTruth: item.answerString(),
+			budget:      result.Budget,
+			trace:       tr,
 		})
 	}
 
@@ -671,12 +1046,27 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			defer func() { <-sem }()
 
 			// QA
-			generated, qaLatency, qaErr := answerQuestion(
-				w.item.Question, w.facts, qaLLM,
-				w.item.QuestionType, w.item.QuestionDate,
-			)
+			var qaOut qaOutcome
+			var qaErr error
+			var classified, classifier string
+			if w.dbPath != "" {
+				var a askOutcome
+				a, qaErr = runAsk(w.dbPath, w.item, qaLLM)
+				w.trace.recordAsk(w.item, a)
+				qaOut, w.recall, w.budget, classified, classifier = a.QA, a.Recall, a.Budget, a.ClassifiedType, a.Classifier
+			} else {
+				qaOut, qaErr = runQA(
+					w.item.Question, w.facts, qaLLM,
+					w.item.QuestionType, w.item.QuestionDate,
+				)
+			}
+			generated, qaLatency := qaOut.Answer, qaOut.LatencyMs
+			w.trace.recordQA(qaOut, qaErr)
 
 			if qaErr != nil {
+				// Write the failed trace too: "the call errored" is itself
+				// worth being able to read back.
+				tracer.write(t, w.trace)
 				// Leave results[i] zero-valued. completedOnly filters on
 				// QuestionID != "", so an unwritten slot is simply absent
 				// from the saved file and resume retries it — which is the
@@ -689,13 +1079,16 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			atomic.StoreInt64(&consecutiveFailures, 0)
 
 			// Judge
-			correct, explanation, judgeLatency := llmJudgeAnswer(
+			judgeOut := runJudge(
 				w.item.Question, generated, w.groundTruth, judgeLLM, w.item.QuestionType,
 			)
-			fallback := isJudgeFallback(explanation)
+			correct, judgeLatency := judgeOut.Correct, judgeOut.LatencyMs
+			fallback := isJudgeFallback(judgeOut.Rationale)
 			if fallback {
-				fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, w.idx, explanation)
+				fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, w.idx, judgeOut.Rationale)
 			}
+			w.trace.recordJudge(judgeOut)
+			tracer.write(t, w.trace)
 
 			results[i] = StudyQuestionResult{
 				QuestionID:      w.item.QuestionID,
@@ -707,6 +1100,9 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				JudgeLatencyMs:  judgeLatency,
 				Recall:          w.recall,
 				JudgeFallback:   fallback,
+				Budget:          w.budget,
+				ClassifiedType:  classified,
+				Classifier:      classifier,
 			}
 
 			done := atomic.AddInt64(&completed, 1)
@@ -745,7 +1141,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				// Incremental save
 				mu.Lock()
 				allSoFar := append(append([]StudyQuestionResult{}, skippedResults...), completedResults...)
-				saveStudyResults(t, outputPath, model, allSoFar, time.Since(modelStart))
+				saveStudyResults(t, outputPath, model, cfg, allSoFar, time.Since(modelStart))
 				mu.Unlock()
 			}
 		}(i, w)
@@ -772,7 +1168,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	allResults := append(skippedResults, completedOnly(results)...)
 
 	// Final save
-	saveStudyResults(t, outputPath, model, allResults, totalTime)
+	saveStudyResults(t, outputPath, model, cfg, allResults, totalTime)
 
 	requireAnswers(t, model.Name, allResults)
 
@@ -834,6 +1230,8 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 	}
 	lastQACall := time.Time{}
 
+	tracer, traceCtx := newTraceContext(t, model, cfg, "sequential")
+
 	for i, item := range items {
 		// Check resume
 		if existing, ok := existingResults[item.QuestionID]; ok {
@@ -843,7 +1241,9 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 		var result lmeResult
 		var recallResult types.RecallResult
-		if noCtx {
+		if askMode() {
+			// Retrieval happens inside Ask, below.
+		} else if noCtx {
 			// shmem-off baseline: no retrieval, no facts.
 			result = lmeResult{
 				QuestionID:       item.QuestionID,
@@ -862,9 +1262,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			recallResult = types.RecallResult{Facts: allFactsForItem(item)}
 		} else {
 			// Load prebuilt DB
-			dbConfig := db.DefaultMemoryConfig()
-			dbConfig.FullScanThreshold = 10000
-			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), benchMemoryConfig())
 			if err != nil {
 				t.Logf("WARN: skip q%d (load failed: %v)", i, err)
 				continue
@@ -877,6 +1275,11 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 		groundTruth := item.answerString()
 
+		tr := startTrace(tracer, traceCtx, item, result.Budget)
+		if !askMode() {
+			tr.recordRetrieval(item, recallResult.Facts, recallResult.Scores, result.Recall, result.LatencyMs)
+		}
+
 		// Rate limit: wait if needed before QA call
 		if minInterval > 0 && !lastQACall.IsZero() {
 			elapsed := time.Since(lastQACall)
@@ -887,12 +1290,26 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 
 		// QA
 		lastQACall = time.Now()
-		generated, qaLatency, qaErr := answerQuestion(
-			item.Question, recallResult.Facts, qaLLM,
-			item.QuestionType, item.QuestionDate,
-		)
+		var qaOut qaOutcome
+		var qaErr error
+		var classified, classifier string
+		if askMode() {
+			var a askOutcome
+			a, qaErr = runAsk(dbs[i].DBPath, item, qaLLM)
+			tr.recordAsk(item, a)
+			qaOut, classified, classifier = a.QA, a.ClassifiedType, a.Classifier
+			result.Recall, result.Budget = a.Recall, a.Budget
+		} else {
+			qaOut, qaErr = runQA(
+				item.Question, recallResult.Facts, qaLLM,
+				item.QuestionType, item.QuestionDate,
+			)
+		}
+		generated, qaLatency := qaOut.Answer, qaOut.LatencyMs
+		tr.recordQA(qaOut, qaErr)
 
 		if qaErr != nil {
+			tracer.write(t, tr)
 			// Do NOT fall through and score this question — see
 			// answerQuestion's doc comment. The question is left absent
 			// from the results file so resume retries it next run.
@@ -908,13 +1325,16 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		consecutiveFailures = 0
 
 		// Judge
-		correct, explanation, judgeLatency := llmJudgeAnswer(
+		judgeOut := runJudge(
 			item.Question, generated, groundTruth, judgeLLM, item.QuestionType,
 		)
-		fallback := isJudgeFallback(explanation)
+		correct, judgeLatency := judgeOut.Correct, judgeOut.LatencyMs
+		fallback := isJudgeFallback(judgeOut.Rationale)
 		if fallback {
-			fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, i, explanation)
+			fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, i, judgeOut.Rationale)
 		}
+		tr.recordJudge(judgeOut)
+		tracer.write(t, tr)
 
 		qr := StudyQuestionResult{
 			QuestionID:      item.QuestionID,
@@ -925,6 +1345,9 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			QALatencyMs:     qaLatency,
 			JudgeLatencyMs:  judgeLatency,
 			Recall:          result.Recall,
+			Budget:          result.Budget,
+			ClassifiedType:  classified,
+			Classifier:      classifier,
 		}
 		allResults = append(allResults, qr)
 
@@ -943,14 +1366,14 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 				time.Since(modelStart).Seconds())
 
 			// Incremental save
-			saveStudyResults(t, outputPath, model, allResults, time.Since(modelStart))
+			saveStudyResults(t, outputPath, model, cfg, allResults, time.Since(modelStart))
 		}
 	}
 
 	totalTime := time.Since(modelStart)
 
 	// Final save
-	saveStudyResults(t, outputPath, model, allResults, totalTime)
+	saveStudyResults(t, outputPath, model, cfg, allResults, totalTime)
 
 	requireAnswers(t, model.Name, allResults)
 
@@ -1002,6 +1425,9 @@ type batchWorkItem struct {
 	recall      float64
 	groundTruth string
 	qaPrompt    string
+	// budget is 0 for the no-context and full-context arms; see workItem.
+	budget int
+	trace  *questionTrace
 }
 
 // runStudyModelBatch runs a model using the Anthropic Batch API (50% cheaper).
@@ -1011,9 +1437,16 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	outputPath string, existingResults map[string]StudyQuestionResult,
 	resumeCount int, modelStart time.Time, apiKey string) {
 
+	if askMode() {
+		// checkArmFlags refuses this before any spend; kept here so the path
+		// itself can never run the wrong arm under the ask label.
+		t.Fatalf("the ask arm cannot run on the Batch API (qa.Pipeline.Ask calls the model itself); set \"batch\": false")
+	}
 	t.Logf("Running %s in BATCH mode (Anthropic Batch API)", model.Name)
 
 	client := anthropic.NewClient(llm.AnthropicClientOptions(apiKey)...)
+
+	tracer, traceCtx := newTraceContext(t, model, cfg, "batch")
 
 	batchStatePath := outputPath + ".batch"
 	state := loadBatchState(batchStatePath)
@@ -1039,6 +1472,9 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 		var facts []types.Fact
 		var recallScore float64
+		var budget int
+		var scores []float64
+		var retrievalMs float64
 
 		if noCtx {
 			facts = nil
@@ -1047,9 +1483,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			facts = allFactsForItem(item)
 			recallScore = 1
 		} else {
-			dbConfig := db.DefaultMemoryConfig()
-			dbConfig.FullScanThreshold = 10000
-			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), dbConfig)
+			memDB, err := db.NewMemoryDB(dbs[i].DBPath, llm.NewMockLLM(), benchMemoryConfig())
 			if err != nil {
 				t.Logf("WARN: skip q%d (load failed: %v)", i, err)
 				continue
@@ -1059,15 +1493,25 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			memDB.Close()
 			facts = recallResult.Facts
 			recallScore = result.Recall
+			budget = result.Budget
+			scores = recallResult.Scores
+			retrievalMs = result.LatencyMs
 		}
 
-		questionType := mapQuestionType(item.QuestionType)
-		factContext := qa.FormatContext(facts, 0)
-		dateForPrompt := item.QuestionDate
-		if dateForPrompt == "" {
-			dateForPrompt = time.Now().Format("2006/01/02")
+		// Shared with the other two paths: this block used to re-implement
+		// buildQAPrompt, and two copies of a prompt builder is how two
+		// execution paths end up measuring subtly different things.
+		prompt, _ := buildQAPrompt(item.Question, item.QuestionType, item.QuestionDate, facts)
+
+		tr := startTrace(tracer, traceCtx, item, budget)
+		tr.recordRetrieval(item, facts, scores, recallScore, retrievalMs)
+		if tr != nil {
+			tr.QAPrompt = prompt
+			// Written now, before the batch is submitted, so a run killed
+			// during the poll loop still leaves the retrieval evidence on
+			// disk. Phase 4 rewrites it with the answer and verdict.
+			tracer.write(t, tr)
 		}
-		prompt := qa.BuildPrompt(item.Question, factContext, questionType, dateForPrompt, true)
 
 		work = append(work, batchWorkItem{
 			idx:         i,
@@ -1076,12 +1520,14 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			recall:      recallScore,
 			groundTruth: item.answerString(),
 			qaPrompt:    prompt,
+			budget:      budget,
+			trace:       tr,
 		})
 	}
 
 	if len(work) == 0 {
 		t.Logf("  All questions already answered, skipping batch")
-		saveStudyResults(t, outputPath, model, skippedResults, time.Since(modelStart))
+		saveStudyResults(t, outputPath, model, cfg, skippedResults, time.Since(modelStart))
 		return
 	}
 
@@ -1133,6 +1579,13 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 
 	// Collect QA results
 	t.Logf("  Streaming QA results...")
+	// Billed token counts, available ONLY on this path. The other two paths
+	// go through llm.LLM.Generate, which returns text and no usage, so their
+	// traces carry estimates and say so.
+	qaUsage := make(map[string][2]int64, len(work))
+	// Answers cut off at max_tokens, so their traces can say so: the other
+	// paths learn this from llm.ErrOutputBudgetExhausted.
+	qaTruncated := make(map[string]bool)
 	stream := client.Messages.Batches.ResultsStreaming(context.Background(), qaBatch.ID, anthropic.MessageBatchResultsParams{})
 	for stream.Next() {
 		entry := stream.Current()
@@ -1141,6 +1594,13 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			// Content[0] is not always the answer — see llm.FirstTextBlock.
 			text := strings.TrimSpace(llm.FirstTextBlock(result.Message.Content))
 			qaAnswers[entry.CustomID] = text
+			qaUsage[entry.CustomID] = [2]int64{
+				result.Message.Usage.InputTokens,
+				result.Message.Usage.OutputTokens,
+			}
+			if result.Message.StopReason == anthropic.StopReasonMaxTokens {
+				qaTruncated[entry.CustomID] = true
+			}
 		} else {
 			t.Logf("  WARN: QA request %s: %s", entry.CustomID, entry.Result.Type)
 		}
@@ -1283,6 +1743,31 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 		answer := qaExtracted[w.item.QuestionID]
 		correct := judgeResults[w.item.QuestionID]
 
+		if w.trace != nil {
+			raw := qaAnswers["qa-"+w.item.QuestionID]
+			out := qaOutcome{
+				Prompt: w.qaPrompt,
+				Raw:    raw,
+				Answer: answer,
+			}
+			if qaTruncated["qa-"+w.item.QuestionID] {
+				out.Note = qaNoteBudgetExhausted
+			}
+			w.trace.recordQA(out, nil)
+			if u, ok := qaUsage["qa-"+w.item.QuestionID]; ok {
+				w.trace.recordBatchUsage(u[0], u[1])
+			}
+			// The batch path judges in bulk, so the per-question rationale
+			// is not recoverable here the way it is on the other two paths;
+			// record the verdict and say where it came from rather than
+			// implying a rationale we do not have.
+			w.trace.recordJudge(judgeOutcome{
+				Correct: correct,
+				Source:  "batch",
+			})
+			tracer.write(t, w.trace)
+		}
+
 		newResults = append(newResults, StudyQuestionResult{
 			QuestionID:      w.item.QuestionID,
 			QuestionType:    w.item.QuestionType,
@@ -1291,13 +1776,14 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			QACorrect:       correct,
 			Recall:          w.recall,
 			JudgeFallback:   judgeFallbacks[w.item.QuestionID],
+			Budget:          w.budget,
 		})
 	}
 
 	allResults := append(skippedResults, newResults...)
 	totalTime := time.Since(modelStart)
 
-	saveStudyResults(t, outputPath, model, allResults, totalTime)
+	saveStudyResults(t, outputPath, model, cfg, allResults, totalTime)
 
 	// Clean up batch state file
 	os.Remove(batchStatePath)
@@ -1355,7 +1841,7 @@ func pollBatch(t *testing.T, client anthropic.Client, batchID, modelName, phase 
 	}
 }
 
-func saveStudyResults(t *testing.T, path string, model ModelEntry,
+func saveStudyResults(t *testing.T, path string, model ModelEntry, cfg StudyConfig,
 	results []StudyQuestionResult, totalTime time.Duration) {
 
 	// Compute aggregates
@@ -1399,18 +1885,34 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry,
 	}
 
 	output := StudyModelResult{
-		ModelName:       model.Name,
-		Provider:        model.Provider,
-		ModelID:         model.Model,
-		Corpus:          loadedCorpus,
-		OverallAccuracy: float64(qaCorrect) / float64(len(results)),
-		AvgQALatencyMs:  totalQALatency / float64(len(results)),
-		TotalTimeS:      totalTime.Seconds(),
-		ByType:          btMap,
-		PerQuestion:     results,
+		ModelName:        model.Name,
+		Provider:         model.Provider,
+		ModelID:          model.Model,
+		Corpus:           loadedCorpus,
+		OverallAccuracy:  float64(qaCorrect) / float64(len(results)),
+		AvgQALatencyMs:   totalQALatency / float64(len(results)),
+		TotalTimeS:       totalTime.Seconds(),
+		ByType:           btMap,
+		Arm:              armMode(),
+		BudgetMode:       budgetMode(),
+		ScoreCombination: benchMemoryConfig().ScoreCombination,
+		TemporalIndex:    benchMemoryConfig().EnableTemporalIndex,
+		BudgetTable:      budgetTable(),
+		QuestionFilter:   cfg.filter.info(),
+		PromptSet:        activePromptInfo(),
+		PerQuestion:      results,
 	}
 
-	data, _ := json.MarshalIndent(output, "", "  ")
+	// Not `data, _ :=`. When every question in a run failed, len(results) is
+	// 0, the accuracy divisions are 0/0 = NaN, and json rejects NaN -- so the
+	// discarded error produced a 0-BYTE result file, which then fails to
+	// parse on the next run's resume. An unwritten file is the correct
+	// outcome there: resume treats it as "nothing done yet" and retries.
+	data, err := json.MarshalIndent(output, "", "  ")
+	if err != nil {
+		t.Logf("WARN: not saving %s: %v (no questions completed?)", path, err)
+		return
+	}
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Logf("WARN: save %s: %v", path, err)
 	}
@@ -1439,6 +1941,9 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 		AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 		TotalTimeS      float64                    `json:"total_time_s"`
 		ByType          map[string]StudyTypeResult `json:"by_type"`
+		QuestionFilter  *filterInfo                `json:"question_filter,omitempty"`
+		Arm             string                     `json:"arm,omitempty"`
+		PromptSet       promptInfo                 `json:"prompt_set"`
 	}
 
 	var comparison []ComparisonEntry
@@ -1467,24 +1972,51 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			AvgQALatencyMs:  result.AvgQALatencyMs,
 			TotalTimeS:      result.TotalTimeS,
 			ByType:          result.ByType,
+			QuestionFilter:  result.QuestionFilter,
+			Arm:             result.Arm,
+			PromptSet:       result.PromptSet,
 		})
 	}
 
 	// One leaderboard, one corpus. A file written before results carried a
 	// corpus has an empty digest, which counts as its own distinct group
 	// rather than matching whatever it sits next to.
+	// The filter digest joins the corpus digest in the key for the same
+	// reason the corpus is there: a 30-question arm and a 500-question arm
+	// are not comparable, and the table sorts by accuracy without saying so.
 	corpora := make(map[string][]string)
 	for _, c := range comparison {
-		corpora[c.Corpus.Digest] = append(corpora[c.Corpus.Digest], c.ModelName)
+		key := comparabilityKey(c.Corpus, c.QuestionFilter, c.Arm, c.PromptSet)
+		corpora[key] = append(corpora[key], c.ModelName)
 	}
 	if len(corpora) > 1 {
-		t.Errorf("%s mixes %d corpora — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
+		t.Errorf("%s mixes %d corpus/filter/arm/prompt groups — these accuracies are not comparable and the table below is meaningless:", cfg.OutputDir, len(corpora))
 		for digest, models := range corpora {
 			label := digest
-			if label == "" {
+			// Parts are appended corpus, filter, arm, prompts, so strip them in
+			// reverse; otherwise a run with an arm but no filter leaves
+			// "+arm:..." glued to the corpus digest.
+			rest, promptPart, hasPrompts := strings.Cut(digest, " +prompts:")
+			rest, armPart, hasArm := strings.Cut(rest, " +arm:")
+			corpusDigest, filterPart, hasFilter := strings.Cut(rest, " +filter:")
+			switch {
+			case corpusDigest == "":
 				label = "unrecorded (written before results carried a corpus)"
-			} else if name := upstreamCorpora[digest]; name != "" {
-				label = name + " " + digest[:12]
+			default:
+				if name := upstreamCorpora[corpusDigest]; name != "" {
+					label = name + " " + corpusDigest[:12]
+				} else {
+					label = corpusDigest
+				}
+			}
+			if hasArm {
+				label += " [" + armPart + " arm]"
+			}
+			if hasFilter {
+				label += " restricted to id list " + filterPart
+			}
+			if hasPrompts {
+				label += " under prompt set " + promptPart
 			}
 			t.Errorf("  %s: %s", label, strings.Join(models, ", "))
 		}
@@ -1511,6 +2043,26 @@ func generateComparison(t *testing.T, cfg StudyConfig) {
 			c.ModelName, c.Provider, c.OverallAccuracy*100, c.AvgQALatencyMs, c.TotalTimeS)
 	}
 	t.Logf("\nComparison saved to %s", compPath)
+}
+
+// comparabilityKey groups results that may share a leaderboard: same corpus,
+// same id list, same arm, same prompt text.
+func comparabilityKey(corpus corpusInfo, filter *filterInfo, arm string, prompts promptInfo) string {
+	key := corpus.Digest
+	if filter != nil {
+		key += " +filter:" + filter.Digest
+	}
+	if arm != "" && arm != "retrieval" {
+		key += " +arm:" + arm
+	}
+	// And the prompt text: same corpus, ids and arm under a different
+	// SHMEM_QA_PROMPT_FILE is a different experiment. Like the arm, the
+	// default is left out of the key, so a file written before results
+	// carried a prompt set groups with a run on the compiled defaults.
+	if d := prompts.Digest; d != "" {
+		key += " +prompts:" + d
+	}
+	return key
 }
 
 // anthropicTemperature returns a temperature param wrapper safe for the

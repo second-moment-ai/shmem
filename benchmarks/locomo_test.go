@@ -113,7 +113,9 @@ func atoi(s string) int {
 	return n
 }
 
-func loadLocomoFacts(conv map[string]interface{}, convIdx int) []types.Fact {
+// loadLocomoFacts turns one conversation into facts, one per turn, each
+// tagged with project (field and metadata).
+func loadLocomoFacts(conv map[string]interface{}, convIdx int, project string) []types.Fact {
 	var facts []types.Fact
 
 	for i := 1; i <= 100; i++ {
@@ -168,12 +170,14 @@ func loadLocomoFacts(conv map[string]interface{}, convIdx int) []types.Fact {
 				Content:   fmt.Sprintf("%s%s: %s", datePrefix, speaker, text),
 				Source:    source,
 				Timestamp: ts,
+				Project:   project,
 				Metadata: map[string]string{
 					"conversation_idx": fmt.Sprintf("%d", convIdx),
 					"session_idx":      fmt.Sprintf("%d", i),
 					"turn_idx":         fmt.Sprintf("%d", turnIdx),
 					"dia_id":           diaID,
 					"speaker":          speaker,
+					"project":          project,
 				},
 			}
 			facts = append(facts, fact)
@@ -378,7 +382,7 @@ func TestLOCOMOBenchmark(t *testing.T) {
 	var allFacts []types.Fact
 	var allQueries []evalQuery
 	for i, conv := range dataset {
-		facts := loadLocomoFacts(conv.Conversation, i)
+		facts := loadLocomoFacts(conv.Conversation, i, locomoProject())
 		queries := loadLocomoQueries(conv.QA)
 		allFacts = append(allFacts, facts...)
 		allQueries = append(allQueries, queries...)
@@ -464,6 +468,23 @@ func TestLOCOMOBenchmark(t *testing.T) {
 
 // --- LoCoMo QA Benchmark (full pipeline with LLM judge) ---
 
+// LOCOMO_ARM values. The retrieval arm is the harness as it has always run;
+// the other two are the BEAM harness's arms, reused so the three benchmarks
+// in the unified harness answer "with shmem versus without" the same way.
+const (
+	locomoArmRetrieval = "retrieval" // memDB.Recall + the benchmark's concise prompt
+	locomoArmAsk       = "ask"       // qa.Pipeline.Ask: the production path
+	locomoArmNone      = "none"      // no store: the shmem prompt with empty context
+	locomoArmFull      = "full"      // no store: the whole conversation in the prompt (fullcontext_test.go)
+)
+
+// locomoProject is the project tag on every LoCoMo fact (field and
+// metadata), so the provenance preamble reads the same on every arm and the
+// tag is an exact selector. LOCOMO_PROJECT overrides it.
+func locomoProject() string {
+	return beamEnv("LOCOMO_PROJECT", "locomo")
+}
+
 // locomoQAResult holds a single QA evaluation result for JSON output.
 type locomoQAResult struct {
 	ConversationIdx int     `json:"conversation_idx"`
@@ -475,15 +496,41 @@ type locomoQAResult struct {
 	Explanation     string  `json:"explanation"`
 	QALatencyMs     float64 `json:"qa_latency_ms"`
 	JudgeLatencyMs  float64 `json:"judge_latency_ms"`
-	NumFacts        int     `json:"num_facts"`
+	NumFacts        int     `json:"num_facts"` // facts in the prompt; same as facts_consulted
+
+	// The per-question record the unified harness emits (see
+	// beamQuestionResult). conversation_id is the conversation's index in
+	// the dataset, the same number conversation_idx carries.
+	Benchmark      string  `json:"benchmark"`
+	Arm            string  `json:"arm"`
+	ConversationID int     `json:"conversation_id"`
+	HaystackFacts  int     `json:"haystack_facts"`
+	FactsConsulted int     `json:"facts_consulted"`
+	Budget         int     `json:"budget"`
+	PromptChars    int     `json:"prompt_chars"`
+	ClassifiedType string  `json:"classified_type,omitempty"`
+	Classifier     string  `json:"classifier,omitempty"`
+	TimeFiltered   bool    `json:"time_filtered"`
+	RetrievalMs    float64 `json:"retrieval_ms"`
+	QANote         string  `json:"qa_note,omitempty"`
+	// full arm only.
+	PromptTokens     int `json:"prompt_tokens,omitempty"`
+	CacheReadTokens  int `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	HistoryTokens    int `json:"history_tokens,omitempty"`
 }
 
 // locomoQAOutput is the JSON output format for benchmark results.
 type locomoQAOutput struct {
 	Benchmark       string                    `json:"benchmark"`
+	Arm             string                    `json:"arm"`
+	Project         string                    `json:"project"`
+	ShmemVersion    string                    `json:"shmem_version"`
 	Provider        string                    `json:"provider"`
 	QAModel         string                    `json:"qa_model"`
+	JudgeProvider   string                    `json:"judge_provider"`
 	JudgeModel      string                    `json:"judge_model"`
+	Embedder        string                    `json:"embedder,omitempty"` // retrieval and ask arms; empty = keyword and temporal indexes only
 	Timestamp       string                    `json:"timestamp"`
 	TotalFacts      int                       `json:"total_facts"`
 	TotalQuestions  int                       `json:"total_questions"`
@@ -500,13 +547,53 @@ type categoryResult struct {
 	Accuracy float64 `json:"accuracy"`
 }
 
+// locomoRetrieval is the retrieval arm's QA step: the facts a flat Recall
+// over the conversation's store returned, formatted into the benchmark's
+// concise prompt. The recall itself ran earlier, serially, and its latency
+// and budget are passed in so the record carries them.
+func locomoRetrieval(qaLLM llm.LLM, question string, facts []types.Fact, budget int, retrievalMs float64, today string) (beamArmOutcome, error) {
+	out := beamArmOutcome{FactsConsulted: len(facts), Budget: budget, RetrievalMs: retrievalMs, Classifier: "regex"}
+	context := qa.FormatContext(facts, 0)
+	qt := qa.ClassifyQuestion(question)
+	prompt := qa.BuildPrompt(question, context, qt, today, true)
+	out.PromptChars = len(prompt)
+	out.ClassifiedType = string(qt)
+	start := time.Now()
+	raw, err := qaLLM.Generate(prompt)
+	out.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
+	out.Raw = raw
+	if err != nil {
+		return out, err
+	}
+	out.Answer = qa.ExtractAnswer(raw, qt)
+	return out, nil
+}
+
 // TestLoCoMoBenchmark runs the full LoCoMo QA benchmark with LLM judge.
+//
+// Arms (LOCOMO_ARM): retrieval (default; memDB.Recall and a hand-built
+// prompt, the harness as it has always run), ask (qa.Pipeline.Ask over the
+// conversation's store, the production path, with the conversation's last
+// timestamp as "now"), none (no store; the same shmem prompt with an empty
+// context, the "without shmem" baseline). Every fact is tagged with the
+// project LOCOMO_PROJECT (default locomo).
 //
 // Usage:
 //
 //	set -a && source .env && set +a
 //	SHMEM_QA_PROVIDER=openrouter SHMEM_QA_MODEL=google/gemini-3.8-flash \
 //	  go test -v -run TestLoCoMoBenchmark -timeout 0 ./benchmarks/
+//
+// Phase-1 invocation (Haiku answers, Sonnet judges, production path):
+//
+//	SHMEM_QA_PROVIDER=anthropic SHMEM_QA_MODEL=claude-haiku-5-5 \
+//	  SHMEM_TEST_JUDGE_MODEL=claude-sonnet-5 LOCOMO_ARM=ask \
+//	  LOCOMO_PATH=... LOCOMO_OUTPUT=... \
+//	  go test -tags sqlite_fts5 -run TestLoCoMoBenchmark -v -timeout 0 ./benchmarks/
+//
+// Other knobs: SHMEM_TEST_JUDGE_PROVIDER (default: the QA provider),
+// LOCOMO_MAX_CONVERSATIONS, LOCOMO_CONCURRENCY, LOCOMO_TPM_LIMIT,
+// LOCOMO_OUTPUT (a file path).
 func TestLoCoMoBenchmark(t *testing.T) {
 	// Skip unless QA provider is configured
 	qaProvider := os.Getenv("SHMEM_QA_PROVIDER")
@@ -529,6 +616,19 @@ func TestLoCoMoBenchmark(t *testing.T) {
 		judgeModel = qaModel
 	}
 
+	arm := beamEnv("LOCOMO_ARM", locomoArmRetrieval)
+	switch arm {
+	case locomoArmRetrieval, locomoArmAsk, locomoArmNone, locomoArmFull:
+	default:
+		t.Fatalf("LOCOMO_ARM must be %s, %s, %s or %s, got %q", locomoArmRetrieval, locomoArmAsk, locomoArmNone, locomoArmFull, arm)
+	}
+	project := locomoProject()
+	// The arms that read a store fail here if a named embedder does not load.
+	embedderID := ""
+	if arm == locomoArmRetrieval || arm == locomoArmAsk {
+		embedderID = embedderRunID(t)
+	}
+
 	// Max conversations (default: all 10)
 	maxConvs := 10
 	if v := os.Getenv("LOCOMO_MAX_CONVERSATIONS"); v != "" {
@@ -541,7 +641,9 @@ func TestLoCoMoBenchmark(t *testing.T) {
 		outputPath = "results/benchmarks/locomo_gemini_flash.json"
 	}
 
+	shmemVersion := shmemVersionString()
 	t.Logf("LoCoMo QA Benchmark")
+	t.Logf("  Arm: %s, project: %s, shmem: %s", arm, project, shmemVersion)
 	t.Logf("  QA provider: %s, model: %s", qaProvider, qaModel)
 	t.Logf("  Judge provider: %s, model: %s", judgeProvider, judgeModel)
 	t.Logf("  Max conversations: %d", maxConvs)
@@ -556,6 +658,18 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create QA LLM: %v", err)
 	}
+	var full *fullContextLLM
+	if arm == locomoArmFull {
+		full, err = newFullContextLLM(qaProvider, qaModel, 2048)
+		if err != nil {
+			t.Fatalf("full arm: %v", err)
+		}
+	}
+	// full arm: one history block per conversation, its token count, and
+	// the gate that writes it to the cache once.
+	convHistory := map[int]string{}
+	convHistoryTokens := map[int]int{}
+	gate := newFullContextGate()
 
 	// Create Judge LLM
 	judgeLLM, err := llm.NewLLM(llm.ProviderConfig{
@@ -622,21 +736,38 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	totalFacts := 0
 	totalStart := time.Now()
 
-	// Collect all work items upfront (recall is fast, do it serially per conversation)
+	// Collect all work items upfront. On the retrieval arm the recall runs
+	// here, serially per conversation, and the store is closed once its
+	// questions are prepared. On the ask arm Ask does its own recall at QA
+	// time, so the conversation's store stays open (one per conversation,
+	// shared by that conversation's parallel questions) until every answer
+	// is in. The none arm builds no store.
 	type workItem struct {
-		idx       int // global question index for ordering
-		convIdx   int
-		query     evalQuery
-		category  int
-		facts     []types.Fact // recalled facts for this question
-		convToday string       // latest date in the conversation
+		idx          int // global question index for ordering
+		convIdx      int
+		query        evalQuery
+		category     int
+		facts        []types.Fact // retrieval arm: recalled facts for this question
+		recallFailed bool         // retrieval arm: Recall returned an error
+		retrievalMs  float64      // retrieval arm: Recall latency
+		budget       int          // retrieval arm: the maxFacts Recall was given
+		haystack     int          // facts in the conversation's store
+		convToday    string       // latest date in the conversation
+		now          time.Time    // the same instant, for Ask
+		memDB        *db.MemoryDB // ask arm: the conversation's open store
 	}
 
 	var work []workItem
+	var openStores []*db.MemoryDB
+	defer func() {
+		for _, s := range openStores {
+			s.Close()
+		}
+	}()
 	globalIdx := 0
 
 	for convIdx, conv := range dataset {
-		facts := loadLocomoFacts(conv.Conversation, convIdx)
+		facts := loadLocomoFacts(conv.Conversation, convIdx, project)
 		queries := loadLocomoQueries(conv.QA)
 		totalFacts += len(facts)
 
@@ -650,48 +781,78 @@ func TestLoCoMoBenchmark(t *testing.T) {
 		convToday := latestTS.Format("2006/01/02")
 
 		// Create per-conversation MemoryDB
-		tmpDir := t.TempDir()
-		config := db.DefaultMemoryConfig()
-		config.FullScanThreshold = 10000
-
-		memDB, err := db.NewMemoryDB(tmpDir, llm.NewMockLLM(), config)
-		if err != nil {
-			t.Fatalf("Create MemoryDB conv %d: %v", convIdx, err)
-		}
-
-		if _, err := memDB.InsertBatch(facts); err != nil {
-			t.Fatalf("Insert conv %d: %v", convIdx, err)
-		}
-
-		storeLen, _ := memDB.Len()
+		var memDB *db.MemoryDB
 		maxFacts := 50
-		if storeLen <= 1000 && storeLen > maxFacts {
-			maxFacts = storeLen
+		if arm == locomoArmFull {
+			convHistory[convIdx] = fullContextHistory(facts)
+			if len(queries) > 0 {
+				n, fits, err := fullContextFits(full, convHistory[convIdx], queries[0].Query, latestTS)
+				if err != nil {
+					t.Fatalf("count history tokens conv %d: %v", convIdx, err)
+				}
+				if !fits {
+					// LoCoMo conversations are far inside the window; a
+					// miscount here is a bug, not a result.
+					t.Fatalf("conv %d history is %d tokens, over the %d window", convIdx, n, fullContextWindow)
+				}
+				convHistoryTokens[convIdx] = n
+				t.Logf("  conv %d: %d facts, history %d tokens", convIdx, len(facts), n)
+			}
+		}
+		if arm == locomoArmRetrieval || arm == locomoArmAsk {
+			tmpDir := t.TempDir()
+			config := db.DefaultMemoryConfig()
+			config.FullScanThreshold = 10000
+
+			memDB, err = db.NewMemoryDB(tmpDir, llm.NewMockLLM(), config)
+			if err != nil {
+				t.Fatalf("Create MemoryDB conv %d: %v", convIdx, err)
+			}
+
+			if _, err := memDB.InsertBatch(facts); err != nil {
+				t.Fatalf("Insert conv %d: %v", convIdx, err)
+			}
+
+			storeLen, _ := memDB.Len()
+			if storeLen <= 1000 && storeLen > maxFacts {
+				maxFacts = storeLen
+			}
 		}
 
-		// Do retrieval serially (fast, CPU-bound, needs memDB)
 		for qIdx, q := range queries {
 			if conv.QA[qIdx].Category == 5 { // skip adversarial
 				continue
 			}
 
-			recallResult, err := memDB.Recall(q.Query, maxFacts, 0)
-			if err != nil {
-				t.Logf("  WARN: recall error conv %d q %d: %v", convIdx, qIdx, err)
-				work = append(work, workItem{
-					idx: globalIdx, convIdx: convIdx, query: q,
-					category: conv.QA[qIdx].Category, convToday: convToday,
-				})
-			} else {
-				work = append(work, workItem{
-					idx: globalIdx, convIdx: convIdx, query: q,
-					category: conv.QA[qIdx].Category, facts: recallResult.Facts,
-					convToday: convToday,
-				})
+			w := workItem{
+				idx: globalIdx, convIdx: convIdx, query: q,
+				category: conv.QA[qIdx].Category, convToday: convToday, now: latestTS,
+				haystack: len(facts), budget: maxFacts,
 			}
+			switch arm {
+			case locomoArmRetrieval:
+				// Do retrieval serially (fast, CPU-bound, needs memDB)
+				t0 := time.Now()
+				recallResult, err := memDB.Recall(q.Query, maxFacts, 0)
+				w.retrievalMs = float64(time.Since(t0).Microseconds()) / 1000.0
+				if err != nil {
+					t.Logf("  WARN: recall error conv %d q %d: %v", convIdx, qIdx, err)
+					w.recallFailed = true
+				} else {
+					w.facts = recallResult.Facts
+				}
+			case locomoArmAsk:
+				w.memDB = memDB
+			}
+			work = append(work, w)
 			globalIdx++
 		}
-		memDB.Close()
+		switch arm {
+		case locomoArmAsk:
+			openStores = append(openStores, memDB)
+		case locomoArmRetrieval:
+			memDB.Close()
+		}
 	}
 
 	t.Logf("  Retrieval complete: %d questions prepared, starting parallel QA+judge...", len(work))
@@ -703,10 +864,19 @@ func TestLoCoMoBenchmark(t *testing.T) {
 		tpmLimit = atoi(v)
 	}
 
-	// Estimate avg tokens per request: facts * ~25 tokens/fact + prompt overhead
+	// Estimate avg tokens per request: facts * ~25 tokens/fact + prompt overhead.
+	// The ask arm recalls at QA time, so its count is the budget Recall would
+	// get, an upper bound; the none arm sends no facts.
 	avgFactsPerReq := 0
 	for _, w := range work {
-		avgFactsPerReq += len(w.facts)
+		switch arm {
+		case locomoArmRetrieval:
+			avgFactsPerReq += len(w.facts)
+		case locomoArmAsk:
+			avgFactsPerReq += w.budget
+		case locomoArmFull:
+			avgFactsPerReq += w.haystack
+		}
 	}
 	avgFactsPerReq /= max(len(work), 1)
 	estTokensPerReq := avgFactsPerReq*25 + 500 // context + prompt + output
@@ -747,34 +917,50 @@ func TestLoCoMoBenchmark(t *testing.T) {
 			sem <- struct{}{}        // acquire
 			defer func() { <-sem }() // release
 
-			if w.facts == nil {
-				results[i] = locomoQAResult{
-					ConversationIdx: w.convIdx,
-					Question:        w.query.Query,
-					Category:        w.query.Category,
-					GroundTruth:     w.query.FullAnswer,
-					GeneratedAnswer: "ERROR: recall failed",
-					Correct:         false,
-				}
+			base := locomoQAResult{
+				ConversationIdx: w.convIdx,
+				Question:        w.query.Query,
+				Category:        w.query.Category,
+				GroundTruth:     w.query.FullAnswer,
+				Benchmark:       "locomo",
+				Arm:             arm,
+				ConversationID:  w.convIdx,
+				HaystackFacts:   w.haystack,
+			}
+
+			if w.recallFailed {
+				base.GeneratedAnswer = "ERROR: recall failed"
+				base.RetrievalMs = w.retrievalMs
+				base.Budget = w.budget
+				results[i] = base
 				atomic.AddInt64(&completed, 1)
 				return
 			}
 
-			// Generate answer
-			context := qa.FormatContext(w.facts, 0)
-			questionType := qa.ClassifyQuestion(w.query.Query)
-			prompt := qa.BuildPrompt(w.query.Query, context, questionType, w.convToday, true)
-
-			qaStart := time.Now()
-			rawResponse, err := qaLLM.Generate(prompt)
-			qaLatency := float64(time.Since(qaStart).Microseconds()) / 1000.0
-
-			var generated string
+			// Generate answer on the selected arm. Ask and the no-context
+			// arm turn an exhausted output budget into an empty answer with
+			// a note; any other QA error is logged and answered "NOT FOUND",
+			// as the retrieval arm has always done, so one bad call does not
+			// end the run.
+			var out beamArmOutcome
+			var err error
+			switch arm {
+			case locomoArmAsk:
+				out, err = beamAsk(w.memDB, qaLLM, w.query.Query, w.now)
+			case locomoArmNone:
+				out, err = beamNoContext(qaLLM, w.query.Query, w.now)
+			case locomoArmFull:
+				gate.run(w.convIdx, func() {
+					out, err = beamFullContext(full, convHistory[w.convIdx], w.haystack, w.query.Query, w.now)
+				})
+			default:
+				out, err = locomoRetrieval(qaLLM, w.query.Query, w.facts, w.budget, w.retrievalMs, w.convToday)
+			}
+			generated := out.Answer
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  [conv %d, q %d] QA error: %v\n", w.convIdx, i, err)
 				generated = "NOT FOUND"
-			} else {
-				generated = qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
+				out.Note = "QA error: " + err.Error()
 			}
 
 			// Judge
@@ -786,18 +972,25 @@ func TestLoCoMoBenchmark(t *testing.T) {
 				atomic.AddInt64(&overallCorrect, 1)
 			}
 
-			results[i] = locomoQAResult{
-				ConversationIdx: w.convIdx,
-				Question:        w.query.Query,
-				Category:        w.query.Category,
-				GroundTruth:     w.query.FullAnswer,
-				GeneratedAnswer: generated,
-				Correct:         correct,
-				Explanation:     explanation,
-				QALatencyMs:     qaLatency,
-				JudgeLatencyMs:  judgeLatency,
-				NumFacts:        len(w.facts),
-			}
+			base.GeneratedAnswer = generated
+			base.Correct = correct
+			base.Explanation = explanation
+			base.QALatencyMs = out.LatencyMs
+			base.JudgeLatencyMs = judgeLatency
+			base.NumFacts = out.FactsConsulted
+			base.FactsConsulted = out.FactsConsulted
+			base.Budget = out.Budget
+			base.PromptChars = out.PromptChars
+			base.ClassifiedType = out.ClassifiedType
+			base.Classifier = out.Classifier
+			base.TimeFiltered = out.TimeFiltered
+			base.RetrievalMs = out.RetrievalMs
+			base.QANote = out.Note
+			base.PromptTokens = out.PromptTokens
+			base.CacheReadTokens = out.CacheReadTokens
+			base.CacheWriteTokens = out.CacheWriteTokens
+			base.HistoryTokens = convHistoryTokens[w.convIdx]
+			results[i] = base
 
 			done := atomic.AddInt64(&completed, 1)
 			if done%20 == 0 {
@@ -853,6 +1046,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 
 	// Print results
 	t.Logf("\n=== LoCoMo QA RESULTS ===")
+	t.Logf("Arm: %s", arm)
 	t.Logf("Provider: %s, Model: %s", qaProvider, qaModel)
 	t.Logf("Total facts: %d, Total questions: %d", totalFacts, len(allResults))
 	t.Logf("Overall accuracy: %.1f%% (%d/%d)",
@@ -895,9 +1089,14 @@ func TestLoCoMoBenchmark(t *testing.T) {
 
 	output := locomoQAOutput{
 		Benchmark:       "LoCoMo",
+		Arm:             arm,
+		Project:         project,
+		ShmemVersion:    shmemVersion,
 		Provider:        qaProvider,
 		QAModel:         qaModel,
+		JudgeProvider:   judgeProvider,
 		JudgeModel:      judgeModel,
+		Embedder:        embedderID,
 		Timestamp:       time.Now().Format(time.RFC3339),
 		TotalFacts:      totalFacts,
 		TotalQuestions:  len(allResults),
@@ -993,4 +1192,159 @@ func TestPerformanceMicro(t *testing.T) {
 
 	n, _ := memDB2.Len()
 	t.Logf("Verified: %d facts loaded", n)
+}
+
+// --- Offline checks (no API key, run in CI) ---
+
+// locomoTinyConversation is one two-session conversation in the shape the
+// dataset's "conversation" object has after json.Unmarshal into
+// map[string]interface{}.
+func locomoTinyConversation() map[string]interface{} {
+	turn := func(speaker, diaID, text string) interface{} {
+		return map[string]interface{}{"speaker": speaker, "dia_id": diaID, "text": text}
+	}
+	return map[string]interface{}{
+		"session_1_date_time": "1:56 pm on 8 May, 2023",
+		"session_1": []interface{}{
+			turn("Caroline", "D1:1", "I adopted a golden retriever puppy named Biscuit last week."),
+			turn("Melanie", "D1:2", "That is wonderful! I have been painting landscapes on weekends."),
+		},
+		"session_2_date_time": "7:10 am on 25 May, 2023",
+		"session_2": []interface{}{
+			turn("Caroline", "D2:1", "Biscuit chewed through my running shoes, so I bought new ones."),
+			turn("Melanie", "D2:2", "Ha! My landscape of the harbour sold at the market on Sunday."),
+		},
+	}
+}
+
+func TestLoCoMoFactsTaggedWithProject(t *testing.T) {
+	facts := loadLocomoFacts(locomoTinyConversation(), 3, "locomo")
+	if len(facts) != 4 {
+		t.Fatalf("got %d facts, want 4", len(facts))
+	}
+	for i, f := range facts {
+		if f.Project != "locomo" {
+			t.Errorf("fact %d Project = %q, want locomo", i, f.Project)
+		}
+		if f.Metadata["project"] != "locomo" {
+			t.Errorf("fact %d Metadata[project] = %q, want locomo", i, f.Metadata["project"])
+		}
+		if f.Metadata["conversation_idx"] != "3" {
+			t.Errorf("fact %d conversation_idx = %q, want 3", i, f.Metadata["conversation_idx"])
+		}
+		if f.Metadata["dia_id"] == "" || f.Metadata["speaker"] == "" || f.Metadata["session_idx"] == "" {
+			t.Errorf("fact %d lost its dataset metadata: %v", i, f.Metadata)
+		}
+	}
+	if got := facts[0].Timestamp.UTC().Format(time.RFC3339); got != "2023-05-08T13:56:00Z" {
+		t.Errorf("fact 0 timestamp %s, want 2023-05-08T13:56:00Z", got)
+	}
+	if !strings.HasPrefix(facts[0].Content, "[08 May 2023] Caroline: ") {
+		t.Errorf("content should carry the date prefix and speaker: %q", facts[0].Content)
+	}
+
+	// The tag follows the project argument, which the harness takes from
+	// LOCOMO_PROJECT.
+	t.Setenv("LOCOMO_PROJECT", "")
+	if got := locomoProject(); got != "locomo" {
+		t.Errorf("locomoProject() = %q, want locomo", got)
+	}
+	t.Setenv("LOCOMO_PROJECT", "locomo-smoke")
+	if got := locomoProject(); got != "locomo-smoke" {
+		t.Errorf("locomoProject() = %q, want locomo-smoke", got)
+	}
+	tagged := loadLocomoFacts(locomoTinyConversation(), 0, locomoProject())
+	if tagged[0].Project != "locomo-smoke" || tagged[0].Metadata["project"] != "locomo-smoke" {
+		t.Errorf("override not applied: Project=%q metadata=%q", tagged[0].Project, tagged[0].Metadata["project"])
+	}
+}
+
+// TestLoCoMoNoneArmPromptOffline runs the none arm against a generating mock:
+// the prompt carries the question and the conversation's "today" but no
+// facts, and the reply is extracted as the answer.
+func TestLoCoMoNoneArmPromptOffline(t *testing.T) {
+	reader := &fixedReader{MockLLM: llm.NewMockLLM(), reply: "Biscuit"}
+	now := time.Date(2023, 5, 25, 7, 13, 0, 0, time.UTC)
+	out, err := beamNoContext(reader, "What is the name of Caroline's puppy?", now)
+	if err != nil {
+		t.Fatalf("none arm: %v", err)
+	}
+	if !strings.Contains(reader.prompt, "What is the name of Caroline's puppy?") {
+		t.Errorf("prompt lacks the question:\n%s", reader.prompt)
+	}
+	if !strings.Contains(reader.prompt, "2023/05/25") {
+		t.Errorf("prompt lacks the conversation's today:\n%s", reader.prompt)
+	}
+	if strings.Contains(reader.prompt, "Biscuit") {
+		t.Errorf("none arm must send no facts, but the prompt mentions the puppy:\n%s", reader.prompt)
+	}
+	if out.FactsConsulted != 0 || out.Budget != 0 || out.TimeFiltered {
+		t.Errorf("none arm consulted facts: %+v", out)
+	}
+	if out.Answer == "" || out.PromptChars != len(reader.prompt) || out.Classifier != "regex" {
+		t.Errorf("unexpected outcome: %+v", out)
+	}
+}
+
+// TestLoCoMoAskArmOffline runs the ask arm against a real store built from
+// the tiny conversation and a generating mock, the way the harness does on
+// LOCOMO_ARM=ask: the store stays open while Ask recalls from it, and the
+// record carries what Ask consulted.
+func TestLoCoMoAskArmOffline(t *testing.T) {
+	t.Setenv("SHMEM_QA_MAX_FACTS", "")
+	t.Setenv("SHMEM_QA_CLASSIFIER", "")
+	facts := loadLocomoFacts(locomoTinyConversation(), 0, "locomo")
+	memDB, err := db.NewMemoryDB(t.TempDir(), llm.NewMockLLM(), benchMemoryConfig())
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer memDB.Close()
+	if _, err := memDB.InsertBatch(facts); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	var latest time.Time
+	for _, f := range facts {
+		if f.Timestamp.After(latest) {
+			latest = f.Timestamp
+		}
+	}
+
+	reader := &fixedReader{MockLLM: llm.NewMockLLM(), reply: "Biscuit"}
+	out, err := beamAsk(memDB, reader, "What is the name of Caroline's puppy?", latest)
+	if err != nil {
+		t.Fatalf("ask arm: %v", err)
+	}
+	if out.FactsConsulted == 0 || out.Budget == 0 {
+		t.Errorf("ask arm consulted no facts: %+v", out)
+	}
+	if !strings.Contains(reader.prompt, "golden retriever puppy named Biscuit") {
+		t.Errorf("prompt lacks the recalled fact:\n%s", reader.prompt)
+	}
+	if !strings.Contains(reader.prompt, "2023/05/25") {
+		t.Errorf("prompt lacks the conversation's today:\n%s", reader.prompt)
+	}
+	if out.Answer != "Biscuit" || out.ClassifiedType == "" || out.PromptChars == 0 {
+		t.Errorf("unexpected outcome: %+v", out)
+	}
+}
+
+// TestLoCoMoRetrievalArmOffline runs the default arm's QA step with a
+// generating mock: the recalled facts go into the concise prompt, and the
+// record carries the recall's budget and latency.
+func TestLoCoMoRetrievalArmOffline(t *testing.T) {
+	facts := loadLocomoFacts(locomoTinyConversation(), 0, "locomo")
+	reader := &fixedReader{MockLLM: llm.NewMockLLM(), reply: "Biscuit"}
+	out, err := locomoRetrieval(reader, "What is the name of Caroline's puppy?", facts[:2], 50, 1.5, "2023/05/25")
+	if err != nil {
+		t.Fatalf("retrieval arm: %v", err)
+	}
+	if out.FactsConsulted != 2 || out.Budget != 50 || out.RetrievalMs != 1.5 || out.Classifier != "regex" {
+		t.Errorf("unexpected outcome: %+v", out)
+	}
+	if !strings.Contains(reader.prompt, "golden retriever puppy named Biscuit") || !strings.Contains(reader.prompt, "2023/05/25") {
+		t.Errorf("prompt lacks the facts or today:\n%s", reader.prompt)
+	}
+	if out.Answer != "Biscuit" || out.PromptChars != len(reader.prompt) {
+		t.Errorf("unexpected outcome: %+v", out)
+	}
 }
