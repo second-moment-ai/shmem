@@ -222,7 +222,7 @@ the unified-memory model permanently destroys the data.`,
 			name := args[0]
 			// An empty name is the default project too. Passed on as a
 			// filter it would mean every project.
-			if name == "" || name == projects.DefaultProject {
+			if projects.IsDefault(name) {
 				return fmt.Errorf("cannot delete the default project")
 			}
 
