@@ -145,9 +145,60 @@ The question is classified into one of five types:
 
 ### 2. Fact retrieval
 
-Multi-index retrieval finds the most relevant facts for the question.
+Multi-index retrieval finds the most relevant facts for the question. A
+question about recent work ("what was the last thing we worked on?") lifts
+newer facts as it does: each match's score is multiplied by
+1 + 2^(−age / 6 hours).
 
-### 3. Context formatting
+### 3. Ranking
+
+Before the fact budget is cut, the facts are ranked again, with no model
+call:
+
+1. **Light reranker.** The top 300 are rescored from three things: their
+   place in the fused ranking, BM25 of the question's words against the
+   fact, and the fact's length as the reader will get it, so a long fact
+   must earn the budget it takes. Facts that matched nothing, which a
+   small store's full scan adds below the matches, keep their places.
+   For a question about recent work, the recency lift is applied again to
+   the rescored order, so the rescoring does not undo it.
+2. **Repeat folding.** Exact repeats captured within 10 minutes of each
+   other fold into one: the same text after case-folding and collapsing
+   whitespace, so punctuation, signs, operators, numbers and word order
+   all count (`err == nil` and `err != nil` stay apart). The newest copy
+   is kept, in the place of the highest-ranked one. The same text further
+   apart in time is an event that happened again, and every copy is kept.
+3. **Identifier links.** The top 20 facts (not counting any that matched
+   nothing in the question) pass part of their score to the
+   facts that share a rare identifier with them: a file path, a commit
+   hash, a pull request number like `#392`, a `snake_case` or `camelCase`
+   name found in at most 20 facts of the store. Facts that answer a
+   question together, such as a change and the review that names the same
+   file, can then enter the budget even when each matches the question
+   weakly. At most 20 facts enter this way, none that repeats a fact
+   already ranked, and the budget does not grow.
+4. The list is cut to the fact budget.
+
+In a retrieval study on labelled questions over real coding-agent stores,
+measured with the others on, the identifier links added 2.5 points of
+essential-fact recall, the recency prior 1.6, the reranker 0.9 on one
+store, and repeat folding 0.2. Each stage has its own setting
+(`SHMEM_QA_RECENCY_PRIOR`, `SHMEM_QA_RERANK`, `SHMEM_QA_IDENT_LINKS`,
+`SHMEM_QA_FOLD_REPEATS`; see
+[Environment](environment.md)), and `off` turns it off.
+
+The reranker and the links read a **ranking index** kept in side tables of
+the store: each fact's identifiers (`fact_idents`), and how many facts
+each word appears in (`term_df`), so no question has to scan the store.
+Every write indexes the facts it adds. A store written before the index
+existed is indexed newest first, a bounded slice at each write and each
+`ask`, or all at once by `shmem admin embed`; until then the reranker and
+the links use what is indexed so far. An identifier found in more than 64
+facts is recorded as common and keeps no per-fact rows. Word counts are
+not reduced when a fact is deleted. The `facts` table itself is unchanged,
+so an older shmem keeps working on the same store.
+
+### 4. Context formatting
 
 Facts are grouped by date and session, with timestamps:
 
@@ -164,11 +215,11 @@ Facts are grouped by date and session, with timestamps:
 
 Sessions are detected automatically: a gap of 30+ minutes between facts starts a new session.
 
-### 4. Answer generation
+### 5. Answer generation
 
 A type-specific prompt is built and sent to the LLM. Temporal questions get chain-of-thought reasoning. Aggregative questions are told to count across sessions. Knowledge-update questions focus on the most recent information.
 
-### 5. Answer extraction
+### 6. Answer extraction
 
 The raw LLM response is parsed to extract a clean answer — stripping chain-of-thought reasoning, removing preambles, and cleaning up formatting.
 

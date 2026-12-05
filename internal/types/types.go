@@ -180,6 +180,10 @@ type RecallResult struct {
 	LLMCalls    int
 	TokenBudget int // 0 means no budget
 	TokensUsed  int
+	// Unmatched holds the facts that no index matched, which full-scan
+	// recall adds below the matches so a small store is ranked whole
+	// (nil when there are none).
+	Unmatched map[FactID]bool
 }
 
 // TokenUtilization returns the fraction of token budget used (0.0-1.0).

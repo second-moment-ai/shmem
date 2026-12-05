@@ -36,7 +36,10 @@ func newEmbedCmd() *cobra.Command {
 		Short: "Download the embedding model and embed facts that have no vector yet",
 		Long: `Builds the embedding index in the foreground: downloads the embedding
 model if it is not on disk yet (potion-retrieval-32M, ~125 MB from
-huggingface.co, once), then embeds every fact that has no vector.
+huggingface.co, once), then embeds every fact that has no vector. It
+first finishes the ranking index (each fact's identifiers and word
+counts, which ask's reranker and identifier links read) for facts
+stored before it existed.
 
 You don't need to run this. Without it, the model downloads in the
 background the first time a recall needs it, and each recall spends up to
@@ -65,9 +68,17 @@ SHMEM_EMBED_MODEL=off turns embeddings off.`,
 	return cmd
 }
 
-// runEmbed fetches the configured embedder's model if needed, then embeds
-// every fact in the store at dbPath that has no vector.
+// runEmbed indexes for ranking the facts that are not yet (see
+// store.FactStore.IndexRanking), fetches the configured embedder's model
+// if needed, then embeds every fact in the store at dbPath that has no
+// vector.
 func runEmbed(w io.Writer, dbPath string) error {
+	// Best effort, as on every write and ask: a ranking-index failure
+	// must not keep the model from downloading or the store from being
+	// embedded.
+	if err := runRankIndex(w, dbPath); err != nil {
+		fmt.Fprintf(w, "Indexing facts for ranking failed (each write and ask retries it): %v\n", err)
+	}
 	cfg := llm.EmbedConfigFromEnv()
 	if cfg.Off {
 		fmt.Fprintf(w, "Embeddings are off (%s); nothing to do.\n", cfg.Reason)
@@ -107,5 +118,27 @@ func runEmbed(w io.Writer, dbPath string) error {
 	have, _ := memDB.Store.CountVectors(memDB.EmbeddingModel())
 	fmt.Fprintf(w, "Embedded %d facts in %s; %d/%d facts have vectors (%s).\n",
 		n, time.Since(start).Round(time.Millisecond), have, facts, cfg.Label())
+	return nil
+}
+
+// runRankIndex indexes every fact of the store at dbPath that the ranking
+// index (identifiers and word statistics) does not cover yet. Each write
+// and ask does part of this; a store that predates the index is otherwise
+// covered over several asks.
+func runRankIndex(w io.Writer, dbPath string) error {
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer memDB.Close()
+	n, err := memDB.Store.RankBacklog()
+	if err != nil || n == 0 {
+		return err
+	}
+	start := time.Now()
+	if _, err := memDB.Store.IndexRanking(0); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", n, time.Since(start).Round(time.Millisecond))
 	return nil
 }
