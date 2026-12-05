@@ -179,7 +179,7 @@ there, so the server entry carries no one developer's identity. For a shared ser
 
 **Embeddings are optional and off by default.** A fresh install runs keyword + temporal retrieval only — that's the intended zero-config setup, not a broken one. Enable the embedding index by setting `SHMEM_EMBED_MODEL` (and `SHMEM_EMBED_PROVIDER` if your QA/LLM provider has no embeddings API, e.g. `anthropic`). The recommended setup is `SHMEM_EMBED_PROVIDER=potion` with `SHMEM_EMBED_MODEL=potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~123 MB resident) are downloaded from Hugging Face on first use and cached under the user cache directory (override with `GO_POTION_HOME`). With the index on, keyword and embedding results are fused by rank (RRF) rather than by raw score. `shmem admin status` reports the index's state on its `Embeds:` line.
 
-**QA pipeline** (`ask_memory`): Classifies the question type (temporal, knowledge-update, multi-session, etc.), retrieves relevant facts, formats them with timestamps and session structure, then generates a grounded answer using a type-specific prompt.
+**QA pipeline** (`ask_memory`): Classifies the question type (temporal, knowledge-update, multi-session, etc.), retrieves relevant facts, cuts each to its most question-relevant 4,000 characters (`SHMEM_QA_SIZE_LIMIT`), formats them with timestamps and session structure, then generates a grounded answer using a type-specific prompt.
 
 ## Configuration
 
