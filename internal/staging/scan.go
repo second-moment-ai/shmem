@@ -1298,11 +1298,16 @@ func standIns(it Item) []string {
 	return out
 }
 
+// unaimedNotePrefix begins every note unaimedWhy writes. A listed item
+// with a chosen target drops such a note (see List).
+const unaimedNotePrefix = "no target: "
+
 // unaimedWhy says why nom has no target, for the item's note: review
 // shows an unaimed draft with nothing to say where it would go, and the
 // person approving it needs to know whether that's the rule or the
 // moment.
 func unaimedWhy(cfg RulesConfig, nom Nomination) string {
+	// Every reason starts with unaimedNotePrefix, which listing reads.
 	const pick = "; pick a target when you approve it"
 	if nom.CrossProject {
 		return "no target: the moment spans more than one project, so no one project's rule aims it" + pick

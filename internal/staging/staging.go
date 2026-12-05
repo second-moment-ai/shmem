@@ -443,6 +443,11 @@ func (d *DB) List(status string) ([]Item, error) {
 		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID, &ship, &it.Form, &hide, &sibs, &it.NarratedWhy, &it.TargetOverride); err != nil {
 			return nil, err
 		}
+		if it.TargetOverride != "" && strings.HasPrefix(it.Note, unaimedNotePrefix) {
+			// The user picked a target, so "no target" no longer holds.
+			// The stored note stays, for when the choice is undone.
+			it.Note = ""
+		}
 		it.Created, _ = time.Parse(time.RFC3339Nano, created)
 		if modified != "" {
 			it.Modified, _ = time.Parse(time.RFC3339Nano, modified)

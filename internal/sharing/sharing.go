@@ -1679,10 +1679,15 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 					if e.Timestamp.Before(since) {
 						continue
 					}
-					out = append(out, LogEntry{
+					le := LogEntry{
 						When: e.Timestamp, Actor: e.ActorUser, Event: event,
 						FactID: e.Selector, Snippet: e.Refs["title"], Private: true,
-					})
+					}
+					if action == shares.ActionNominationRetarget && e.Refs["to"] != "" {
+						// Where it was aimed before and after.
+						le.Target = e.Refs["from"] + " → " + e.Refs["to"]
+					}
+					out = append(out, le)
 				}
 			}
 			ledger.Close()

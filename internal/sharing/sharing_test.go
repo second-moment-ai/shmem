@@ -492,3 +492,25 @@ func TestShareLogSinceAndPerson(t *testing.T) {
 		t.Errorf("since in the future should drop every row, got %d", len(rows))
 	}
 }
+
+// A target change is private history, and its row says where the
+// nomination was aimed before and after.
+func TestShareLogRetargetShowsFromAndTo(t *testing.T) {
+	p, _ := newTestPublisher(t)
+	if _, err := shares.AppendUnder(p.Root, shares.Entry{
+		ActorUser: "dan", Action: shares.ActionNominationRetarget, Unit: shares.UnitFact,
+		Selector: "n-1", Refs: map[string]string{"title": "a moment", "from": "notes", "to": "bob/team"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := p.ShareLog("", time.Time{}, false); len(rows) != 0 {
+		t.Errorf("public log = %+v; a retarget is private", rows)
+	}
+	rows, err := p.ShareLog("", time.Time{}, true)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v, %v; want one", rows, err)
+	}
+	if r := rows[0]; r.Event != "retarget" || r.Target != "notes → bob/team" || !r.Private || r.Snippet != "a moment" {
+		t.Errorf("row = %+v; want a private retarget notes → bob/team", r)
+	}
+}

@@ -401,7 +401,7 @@ func (s *Server) handleStagingRetarget(w http.ResponseWriter, r *http.Request) {
 	}
 	to := strings.TrimSpace(req.To)
 	if to != "" {
-		if err := checkOwnTarget(r, to); err != nil {
+		if err := checkTarget(r, to); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

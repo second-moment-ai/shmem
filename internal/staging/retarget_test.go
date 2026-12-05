@@ -136,13 +136,13 @@ func TestRetargetedNominationSettlesAndDedups(t *testing.T) {
 	ib.Add(Item{ID: "n-2", Title: "other", SourceIDs: []string{"c"}})
 	ib.Close()
 	Retarget(root, "n-2", "notes", "team", "alice", "")
-	ResolveNomination(root, "c", "c", "team")
+	ResolveNomination(root, "c", Placement{FactIDs: []string{"c"}}, "team")
 	ib, _ = Open(root)
 	if it, _ := ib.Get("n-2"); it.Status != StatusStaged {
 		t.Errorf("n-2 = %s after a share to team; aimed at notes, it stays staged", it.Status)
 	}
 	ib.Close()
-	ResolveNomination(root, "c", "c", "notes")
+	ResolveNomination(root, "c", Placement{FactIDs: []string{"c"}}, "notes")
 	ib, _ = Open(root)
 	defer ib.Close()
 	if it, _ := ib.Get("n-2"); it.Status != StatusShared {
@@ -191,5 +191,37 @@ func TestStagingTargetOverrideMigrates(t *testing.T) {
 	conn.QueryRow("PRAGMA user_version").Scan(&v)
 	if v != 4 {
 		t.Errorf("user_version = %d; want 4", v)
+	}
+}
+
+// A nomination noted as unaimed stops saying so once the user picks a
+// target, and says so again when the choice is undone.
+func TestRetargetHidesTheUnaimedNote(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const note = unaimedNotePrefix + `rule "gotchas" names none`
+	ib.Add(Item{ID: "n-1", Title: "unaimed", SourceIDs: []string{"a"}, Note: note})
+	ib.Add(Item{ID: "n-2", Title: "blocked", SourceIDs: []string{"b"}, Note: "auto-share blocked: x"})
+	ib.Close()
+	noteOf := func(id string) string {
+		ib, _ := Open(root)
+		defer ib.Close()
+		it, _ := ib.Get(id)
+		return it.Note
+	}
+	Retarget(root, "n-1", "notes", "team", "alice", "")
+	Retarget(root, "n-2", "notes", "team", "alice", "")
+	if got := noteOf("n-1"); got != "" {
+		t.Errorf("retargeted note = %q; want none", got)
+	}
+	if got := noteOf("n-2"); got != "auto-share blocked: x" {
+		t.Errorf("other note = %q; want kept", got)
+	}
+	Retarget(root, "n-1", "", "team", "alice", "")
+	if got := noteOf("n-1"); got != note {
+		t.Errorf("after undo note = %q; want %q", got, note)
 	}
 }

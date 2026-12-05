@@ -345,8 +345,11 @@ func TestStagingRetarget(t *testing.T) {
 		calls[tool] = args
 		var v any
 		switch tool {
-		case "list_project_counts":
-			v = map[string]any{"counts": map[string]int{"shmem": 4}}
+		case "project_info":
+			if args["name"] == "shmem" {
+				return "Project: shmem\n  facts: 4\n  shared: group=alice/crew perms=r", nil
+			}
+			return "", fmt.Errorf("remotedb: project_info returned error: project %q not found", args["name"])
 		case "retarget_nomination":
 			if args["nomination_id"] == "n-dup" {
 				return "", errors.New(`remotedb: retarget_nomination returned error: these facts are already nominated for shmem as n-9`)
@@ -384,11 +387,11 @@ func TestStagingRetarget(t *testing.T) {
 	if _, called := calls["retarget_nomination"]; called {
 		t.Error("retarget_nomination called for a project that doesn't exist")
 	}
-	delete(calls, "list_project_counts")
+	delete(calls, "project_info")
 	if code, out := post(`{"id":"n-1","to":""}`); code != http.StatusOK || out["to"] != "team" || out["target_override"] != "" {
 		t.Fatalf("clear = %d %v", code, out)
 	}
-	if _, called := calls["list_project_counts"]; called {
+	if _, called := calls["project_info"]; called {
 		t.Error("clearing checked a target")
 	}
 	if code, out := post(`{"id":"n-dup","to":"shmem"}`); code != http.StatusBadGateway || !strings.Contains(out["error"].(string), "already nominated for shmem as n-9") || strings.Contains(out["error"].(string), "remotedb") {

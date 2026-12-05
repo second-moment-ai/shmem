@@ -1431,7 +1431,7 @@
   function nominationHead(it, st, defaultTarget) {
     const aim = nominationAim(it, defaultTarget);
     if (st.shared) {
-      return `<span class="badge-shared">Shared</span> to <strong>${esc(st.shared.to)}</strong> <span class="muted">just now</span>`;
+      return `<span class="badge-shared">Shared</span> to <strong>${esc(st.shared.to)}</strong> <span class="muted">${st.shared.elsewhere ? 'from elsewhere' : 'just now'}</span>`;
     }
     if (st.gone) return '';
     const quiet = st.picker || st.busy;
@@ -1673,7 +1673,25 @@
       const res = await postJSON('/api/staging/retarget', { id: it.id, to: send });
       st.busy = '';
       if (res.error) {
-        st.error = `Couldn't change the target: ${res.error}`;
+        // Decided elsewhere (the CLI or an agent) since this page loaded:
+        // show it as decided, which also takes Undo off its placeholder.
+        const decided = /\bis (shared|discarded), not awaiting review/.exec(res.error);
+        if (decided && decided[1] === 'shared') {
+          st.shared = { to: nominationTo(it, defaultTarget), elsewhere: true };
+          st.notice = 'Already shared from elsewhere, so its target can no longer change.';
+        } else if (decided) {
+          st.gone = 'discarded';
+          const gone = document.createElement('div');
+          gone.className = 'staging-gone muted';
+          gone.dataset.id = it.id;
+          gone.innerHTML = `<code>${esc(it.id)}</code> · “${esc(it.title)}” was discarded elsewhere.`;
+          cardEls.set(it.id, gone);
+          card.replaceWith(gone);
+          layout();
+          return false;
+        } else {
+          st.error = `Couldn't change the target: ${res.error}`;
+        }
         paintNomination(card, it, defaultTarget);
         layout();
         return false;
