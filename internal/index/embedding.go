@@ -302,13 +302,14 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, prog
 	// Vectors a writable store refused earlier are saved first. If it
 	// still refuses, this pass keeps new vectors in memory too.
 	saveFailed := vs.ReadOnly() || !e.flushMemory(vs)
-	missing, err := e.missingIDs(vs, after)
+	missing, heldOff, err := e.missingIDs(vs, after)
 	if err != nil {
 		return false, err
 	}
 	// The watermark moves only past a pass that embedded every fact it
-	// found; an embedder outage leaves them to be found again.
-	incomplete := false
+	// found; an embedder outage leaves them to be found again, and so does
+	// a fact held off for now (see factFailLimit).
+	incomplete := heldOff
 	defer func() {
 		if err == nil && !incomplete && !more {
 			e.mu.Lock()
@@ -337,9 +338,10 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, prog
 		}
 		if release != nil {
 			defer release()
-			if missing, err = e.missingIDs(vs, after); err != nil {
+			if missing, heldOff, err = e.missingIDs(vs, after); err != nil {
 				return false, err
 			}
+			incomplete = incomplete || heldOff
 		}
 	}
 	done := 0
@@ -354,7 +356,7 @@ func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, prog
 			return false, err
 		}
 		fresh, outOfTime, failed := e.embedFacts(facts, deadline)
-		e.noteFailures(failed, time.Now())
+		e.noteResults(fresh, failed, time.Now())
 		if outOfTime {
 			more = true
 		} else if len(fresh) < len(facts) {
@@ -406,18 +408,26 @@ type factFailures struct {
 	last time.Time
 }
 
-// noteFailures counts a failed pass for each fact in failed.
-func (e *EmbeddingIndex) noteFailures(failed []types.FactID, now time.Time) {
+// noteResults counts a failed pass for each fact in failed, and forgets
+// the failures of facts that embedded. A count older than factFailHoldoff
+// starts again, so failures far apart don't add up to a hold-off.
+func (e *EmbeddingIndex) noteResults(fresh map[types.FactID][]float32, failed []types.FactID, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id := range fresh {
+		delete(e.fails, id)
+	}
 	if len(failed) == 0 {
 		return
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.fails == nil {
 		e.fails = map[types.FactID]factFailures{}
 	}
 	for _, id := range failed {
 		f := e.fails[id]
+		if now.Sub(f.last) >= factFailHoldoff {
+			f.n = 0
+		}
 		e.fails[id] = factFailures{n: f.n + 1, last: now}
 	}
 }
@@ -426,10 +436,12 @@ func (e *EmbeddingIndex) noteFailures(failed []types.FactID, now time.Time) {
 // with a vector held in memory (the store would not take it; flushMemory
 // keeps trying) and those held off after failing factFailLimit passes.
 // Leaving both out is what lets each pass reach facts it hasn't tried.
-func (e *EmbeddingIndex) missingIDs(vs VectorStore, after int64) ([]types.FactID, error) {
-	ids, err := vs.MissingVectorIDs(e.model, after)
+// heldOff reports that a fact was left out only for now, so the caller
+// must not move its watermark past it.
+func (e *EmbeddingIndex) missingIDs(vs VectorStore, after int64) (ids []types.FactID, heldOff bool, err error) {
+	ids, err = vs.MissingVectorIDs(e.model, after)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	now := time.Now()
 	e.mu.Lock()
@@ -439,15 +451,15 @@ func (e *EmbeddingIndex) missingIDs(vs VectorStore, after int64) ([]types.FactID
 		if _, inMem := e.mem.pos[id]; inMem {
 			continue
 		}
-		if f, ok := e.fails[id]; ok && f.n >= factFailLimit {
-			if now.Sub(f.last) < factFailHoldoff {
-				continue
-			}
-			delete(e.fails, id) // held off long enough: try it again
+		if f, ok := e.fails[id]; ok && now.Sub(f.last) >= factFailHoldoff {
+			delete(e.fails, id) // held off long enough: try it afresh
+		} else if ok && f.n >= factFailLimit {
+			heldOff = true
+			continue
 		}
 		kept = append(kept, id)
 	}
-	return kept, nil
+	return kept, heldOff, nil
 }
 
 // flushMemory saves the vectors held in memory to the store, which refused
