@@ -2,7 +2,8 @@
 
 **Outside contributions:** please open issues. We don't accept pull requests
 right now; [GOVERNANCE.md](GOVERNANCE.md) explains why and what's most useful
-in an issue.
+in an issue. Everyone taking part in issues and discussions here follows the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 This file describes how the maintainers work, published so you can see how a
 change gets from idea to release. Most changes are written with coding agents;
