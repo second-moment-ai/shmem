@@ -3,6 +3,7 @@ package index
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -68,13 +69,22 @@ type EmbeddingIndex struct {
 	// vector; it moves only past a pass that embedded everything it found.
 	scanRid int64
 	mem     memVectors
+	// fails counts, per fact, the passes in which the embedder failed on
+	// the fact by itself (see factFailLimit).
+	fails map[types.FactID]factFailures
 	// prepared is the store handle prepare last readied; dim is the
 	// embedder's vector size, learned once.
 	prepared VectorStore
 	dim      int
+	// budget bounds how long one BuildFrom or Refresh pass spends
+	// embedding (see SetPassBudget); 0 is no bound.
+	budget time.Duration
 
-	// stale marks a built index whose store was reopened (see Rebind).
+	// stale marks a built index whose store was reopened (see Rebind), or
+	// whose last pass stopped early. retryAt (unix nanos) holds off the
+	// next pass after one that found the model missing (see notReadyBackoff).
 	stale     atomic.Bool
+	retryAt   atomic.Int64
 	refreshMu sync.Mutex
 
 	built     atomic.Bool
@@ -122,6 +132,18 @@ func (e *EmbeddingIndex) SetBuildLock(path string) {
 	e.mu.Unlock()
 }
 
+// SetPassBudget bounds how long one BuildFrom or Refresh pass spends
+// embedding facts that have no vector, so a read never waits on a large
+// backlog: the pass embeds batches until d has passed, and the next pass
+// continues. A budgeted pass also skips embedding when another process
+// holds the build lock (a backfill), rather than waiting for it. 0, the
+// default, embeds the whole backlog in one pass.
+func (e *EmbeddingIndex) SetPassBudget(d time.Duration) {
+	e.mu.Lock()
+	e.budget = d
+	e.mu.Unlock()
+}
+
 // IsBuilt reports whether the index has been hydrated from a fact source.
 func (e *EmbeddingIndex) IsBuilt() bool { return e.built.Load() }
 
@@ -140,12 +162,70 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 			e.Rebuild(facts)
 			return
 		}
-		if err := e.embedMissing(vs); err != nil {
-			warn.Warnf("embedding", "embedding new facts failed, searching what is stored: %v", err)
-		}
+		e.pass(vs)
 		e.built.Store(true)
 	})
 	return e.buildErr
+}
+
+// notReadyBackoff is how long the index waits, after a pass that found the
+// embedder's model missing, before trying again. Without it a model that
+// can't arrive (download off, an HTTP server, an unwritable cache) would
+// cost every read the write lock and a probe.
+const notReadyBackoff = time.Minute
+
+// pass runs one budgeted embedMissing over vs. A pass left unfinished by
+// its budget, by another process's backfill, or by a model that is still
+// downloading marks the index stale, so a later read continues it.
+func (e *EmbeddingIndex) pass(vs VectorStore) {
+	e.mu.RLock()
+	budget := e.budget
+	e.mu.RUnlock()
+	more, err := e.embedMissing(vs, budget, nil)
+	switch {
+	case errors.Is(err, llm.ErrModelNotReady):
+		more = true
+		e.retryAt.Store(time.Now().Add(notReadyBackoff).UnixNano())
+	case err != nil:
+		warn.Warnf("embedding", "embedding new facts failed, searching what is stored: %v", err)
+	}
+	if more {
+		e.stale.Store(true)
+	}
+}
+
+// Backfill embeds every fact that has no vector, in the foreground and
+// without a budget, waiting for any other process's pass to finish first.
+// progress, when non-nil, is called after each batch with the number of
+// facts embedded so far and the number that were missing. Returns how many
+// facts it embedded. Marks the index built.
+func (e *EmbeddingIndex) Backfill(progress func(done, total int)) (int, error) {
+	vs := e.store()
+	if vs == nil {
+		return 0, fmt.Errorf("embedding index has no vector store")
+	}
+	e.mu.Lock()
+	e.scanRid = 0 // look at every fact, not just those after the last pass
+	e.mu.Unlock()
+	var done int
+	_, err := e.embedMissing(vs, 0, func(n, total int) {
+		done = n
+		if progress != nil {
+			progress(n, total)
+		}
+	})
+	e.built.Store(true)
+	return done, err
+}
+
+// Missing returns how many facts have no vector for this index's model.
+func (e *EmbeddingIndex) Missing() (int, error) {
+	vs := e.store()
+	if vs == nil {
+		return 0, nil
+	}
+	ids, err := vs.MissingVectorIDs(e.model, 0)
+	return len(ids), err
 }
 
 // prepare readies vs's vector table for this model, once per store handle.
@@ -187,78 +267,224 @@ func (e *EmbeddingIndex) prepare(vs VectorStore) error {
 	return nil
 }
 
+// budgetBatchSize is the batch size of a budgeted pass. The budget is
+// checked between batches, so a small batch keeps one read from overrunning
+// it by much when the embedder is a slow API.
+const budgetBatchSize = 20
+
 // embedMissing embeds and saves every fact above scanRid that has no vector
 // for this model, a batch at a time, so an interrupted pass keeps what it
-// finished. Vectors the store won't take are kept in memory.
-func (e *EmbeddingIndex) embedMissing(vs VectorStore) (err error) {
+// finished. Vectors the store won't take are kept in memory, and facts
+// already holding one there are not embedded again.
+//
+// With a budget it stops once budget has passed (between batches, and
+// between the per-fact retries of a failed batch), and skips the work when
+// another process holds the build lock; more reports that it stopped early
+// for either reason. progress, when non-nil, is called after each batch.
+func (e *EmbeddingIndex) embedMissing(vs VectorStore, budget time.Duration, progress func(done, total int)) (more bool, err error) {
+	start := time.Now()
+	var deadline time.Time
+	batchSize := embedBatchSize
+	if budget > 0 {
+		deadline = start.Add(budget)
+		batchSize = budgetBatchSize
+	}
 	if err := e.prepare(vs); err != nil {
-		return err
+		return false, err
 	}
 	e.mu.RLock()
 	after, lockPath := e.scanRid, e.lockPath
 	e.mu.RUnlock()
 	top, err := vs.MaxRowID()
 	if err != nil {
-		return err
+		return false, err
 	}
-	missing, err := vs.MissingVectorIDs(e.model, after)
+	// Vectors a writable store refused earlier are saved first. If it
+	// still refuses, this pass keeps new vectors in memory too.
+	saveFailed := vs.ReadOnly() || !e.flushMemory(vs)
+	missing, heldOff, err := e.missingIDs(vs, after)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// The watermark moves only past a pass that embedded every fact it
-	// found; an embedder outage leaves them to be found again.
-	incomplete := false
+	// found; an embedder outage leaves them to be found again, and so does
+	// a fact held off for now (see factFailLimit).
+	incomplete := heldOff
 	defer func() {
-		if err == nil && !incomplete {
+		if err == nil && !incomplete && !more {
 			e.mu.Lock()
 			e.scanRid = max(e.scanRid, top)
 			e.mu.Unlock()
 		}
 	}()
 	if len(missing) == 0 {
-		return nil
+		return false, nil
 	}
 	if lockPath != "" {
 		// Lock only when there is work, then look again: whoever held the
-		// lock may have embedded it. A lock that can't be taken (say, a
-		// read-only store directory) just means no coordination.
-		if release, lerr := lockBuild(lockPath); lerr == nil {
-			defer release()
-			if missing, err = vs.MissingVectorIDs(e.model, after); err != nil {
-				return err
+		// lock may have embedded it. A lock that can't be taken at all
+		// (say, a read-only store directory) just means no coordination.
+		// A budgeted pass doesn't wait for a held one: someone else is
+		// embedding, and a later pass will find what they left.
+		var release func()
+		if budget > 0 {
+			r, held := tryLockBuild(lockPath)
+			if held {
+				return true, nil
 			}
+			release = r
+		} else if r, lerr := lockBuild(lockPath); lerr == nil {
+			release = r
+		}
+		if release != nil {
+			defer release()
+			if missing, heldOff, err = e.missingIDs(vs, after); err != nil {
+				return false, err
+			}
+			incomplete = incomplete || heldOff
 		}
 	}
-	saveFailed := vs.ReadOnly()
-	for i := 0; i < len(missing); i += embedBatchSize {
-		var facts []types.Fact
-		if facts, err = vs.GetMany(missing[i:min(i+embedBatchSize, len(missing))]); err != nil {
-			return err
+	done := 0
+	for i := 0; i < len(missing); i += batchSize {
+		// The first batch always runs, so a slow start can't leave a
+		// budgeted pass making no progress at all.
+		if budget > 0 && i > 0 && time.Now().After(deadline) {
+			return true, nil
 		}
-		fresh := e.embedFacts(facts)
-		if len(fresh) < len(facts) {
+		var facts []types.Fact
+		if facts, err = vs.GetMany(missing[i:min(i+batchSize, len(missing))]); err != nil {
+			return false, err
+		}
+		fresh, outOfTime, failed := e.embedFacts(facts, deadline)
+		e.noteResults(fresh, failed, time.Now())
+		if outOfTime {
+			more = true
+		} else if len(fresh) < len(facts) {
 			incomplete = true
 		}
-		if len(fresh) == 0 {
+		done += len(fresh)
+		if progress != nil {
+			progress(done, len(missing))
+		}
+		if len(fresh) > 0 {
+			if !saveFailed {
+				serr := vs.SaveVectors(e.model, fresh)
+				if serr != nil {
+					warn.Warnf("embedding", "persist new vectors failed (in-memory only this run): %v", serr)
+					saveFailed = true
+				}
+			}
+			if saveFailed {
+				e.mu.Lock()
+				for _, f := range facts {
+					if v, ok := fresh[f.ID]; ok {
+						e.mem.put(f.ID, v, f.Timestamp)
+					}
+				}
+				e.mu.Unlock()
+			}
+		}
+		if outOfTime {
+			return true, nil
+		}
+	}
+	return more, nil
+}
+
+// factFailLimit is how many passes may fail to embed one fact on its own
+// before passes leave it out, for factFailHoldoff. A fact the embedder
+// can't take (too long for its context window) then stops costing every
+// pass a retry, while one that failed on a passing error (a rate limit, a
+// timeout) is tried again later.
+const (
+	factFailLimit   = 3
+	factFailHoldoff = time.Hour
+)
+
+// factFailures is one fact's count of failed passes, and when the last
+// one was.
+type factFailures struct {
+	n    int
+	last time.Time
+}
+
+// noteResults counts a failed pass for each fact in failed, and forgets
+// the failures of facts that embedded. A count older than factFailHoldoff
+// starts again, so failures far apart don't add up to a hold-off.
+func (e *EmbeddingIndex) noteResults(fresh map[types.FactID][]float32, failed []types.FactID, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id := range fresh {
+		delete(e.fails, id)
+	}
+	if len(failed) == 0 {
+		return
+	}
+	if e.fails == nil {
+		e.fails = map[types.FactID]factFailures{}
+	}
+	for _, id := range failed {
+		f := e.fails[id]
+		if now.Sub(f.last) >= factFailHoldoff {
+			f.n = 0
+		}
+		e.fails[id] = factFailures{n: f.n + 1, last: now}
+	}
+}
+
+// missingIDs lists the facts above after with no stored vector, less those
+// with a vector held in memory (the store would not take it; flushMemory
+// keeps trying) and those held off after failing factFailLimit passes.
+// Leaving both out is what lets each pass reach facts it hasn't tried.
+// heldOff reports that a fact was left out only for now, so the caller
+// must not move its watermark past it.
+func (e *EmbeddingIndex) missingIDs(vs VectorStore, after int64) (ids []types.FactID, heldOff bool, err error) {
+	ids, err = vs.MissingVectorIDs(e.model, after)
+	if err != nil {
+		return nil, false, err
+	}
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	kept := ids[:0]
+	for _, id := range ids {
+		if _, inMem := e.mem.pos[id]; inMem {
 			continue
 		}
-		if !saveFailed {
-			serr := vs.SaveVectors(e.model, fresh)
-			if serr == nil {
-				continue
-			}
-			warn.Warnf("embedding", "persist new vectors failed (in-memory only this run): %v", serr)
-			saveFailed = true
+		if f, ok := e.fails[id]; ok && now.Sub(f.last) >= factFailHoldoff {
+			delete(e.fails, id) // held off long enough: try it afresh
+		} else if ok && f.n >= factFailLimit {
+			heldOff = true
+			continue
 		}
-		e.mu.Lock()
-		for _, f := range facts {
-			if v, ok := fresh[f.ID]; ok {
-				e.mem.put(f.ID, v, f.Timestamp)
-			}
-		}
-		e.mu.Unlock()
+		kept = append(kept, id)
 	}
-	return nil
+	return kept, heldOff, nil
+}
+
+// flushMemory saves the vectors held in memory to the store, which refused
+// them earlier, and drops them from memory once saved. It reports whether
+// the store took them (true when there was nothing to save).
+func (e *EmbeddingIndex) flushMemory(vs VectorStore) bool {
+	e.mu.RLock()
+	if len(e.mem.ids) == 0 {
+		e.mu.RUnlock()
+		return true
+	}
+	vecs := make(map[types.FactID][]float32, len(e.mem.ids))
+	for i, id := range e.mem.ids {
+		vecs[id] = e.mem.vecs[i]
+	}
+	e.mu.RUnlock()
+	if err := vs.SaveVectors(e.model, vecs); err != nil {
+		return false
+	}
+	e.mu.Lock()
+	for id := range vecs {
+		e.mem.remove(id)
+	}
+	e.mu.Unlock()
+	return true
 }
 
 // Rebind points a built index at a reopened handle on the same store and
@@ -273,8 +499,12 @@ func (e *EmbeddingIndex) Rebind(vs VectorStore) {
 	e.stale.Store(true)
 }
 
-// NeedsRefresh reports whether Rebind left the index behind its store.
-func (e *EmbeddingIndex) NeedsRefresh() bool { return e.stale.Load() }
+// NeedsRefresh reports whether Rebind, or an unfinished pass, left the
+// index behind its store. After a pass that found the model missing it
+// stays false for notReadyBackoff.
+func (e *EmbeddingIndex) NeedsRefresh() bool {
+	return e.stale.Load() && time.Now().UnixNano() >= e.retryAt.Load()
+}
 
 // Refresh embeds facts added since the last pass. Facts deleted meanwhile
 // need nothing: the store drops their vectors with them.
@@ -284,28 +514,37 @@ func (e *EmbeddingIndex) Refresh() {
 	if !e.stale.Load() {
 		return
 	}
-	if vs := e.store(); vs != nil {
-		if err := e.embedMissing(vs); err != nil {
-			warn.Warnf("embedding", "embedding new facts failed, searching what is stored: %v", err)
-		}
-	}
 	e.stale.Store(false)
+	if vs := e.store(); vs != nil {
+		e.pass(vs)
+	}
 }
 
 // embedFacts embeds facts in batches, truncating each input to
 // MaxEmbedContentBytes. A batch that fails (e.g. one fact still exceeds the
 // model's context window) is retried per-item so a single bad fact can't abort
-// the whole build; items that still fail are skipped and counted. Returns the
-// vectors it successfully produced.
-func (e *EmbeddingIndex) embedFacts(facts []types.Fact) map[types.FactID][]float32 {
-	out := make(map[types.FactID][]float32, len(facts))
-	skipped := 0
-	for i := 0; i < len(facts); i += embedBatchSize {
-		end := i + embedBatchSize
-		if end > len(facts) {
-			end = len(facts)
+// the whole build; items that still fail are skipped, counted, and returned
+// in failed. Returns the vectors it successfully produced.
+//
+// With a non-zero deadline it stops starting embed calls once the deadline
+// has passed, and outOfTime reports that facts were left for a later pass.
+// The first batch and the first per-fact retry always run, so each pass
+// either embeds a fact or counts a failure against one, and a fact that
+// keeps failing is eventually left out (see factFailLimit).
+func (e *EmbeddingIndex) embedFacts(facts []types.Fact, deadline time.Time) (out map[types.FactID][]float32, outOfTime bool, failed []types.FactID) {
+	out = make(map[types.FactID][]float32, len(facts))
+	late := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
+	retries := 0
+	defer func() {
+		if len(failed) > 0 {
+			warn.Warnf("embedding", "%d fact(s) could not be embedded (too long for the embedder, or it failed); still keyword-searchable", len(failed))
 		}
-		batch := facts[i:end]
+	}()
+	for i := 0; i < len(facts); i += embedBatchSize {
+		if i > 0 && late() {
+			return out, true, failed
+		}
+		batch := facts[i:min(i+embedBatchSize, len(facts))]
 		texts := make([]string, len(batch))
 		for j, f := range batch {
 			texts[j] = truncateForEmbed(f.Content)
@@ -318,20 +557,21 @@ func (e *EmbeddingIndex) embedFacts(facts []types.Fact) map[types.FactID][]float
 			continue
 		}
 		// Batch failed — fall back to per-item so one bad fact doesn't lose
-		// the whole batch. Skip items that still fail (over-context outliers).
+		// the whole batch.
 		for _, f := range batch {
+			if retries > 0 && late() {
+				return out, true, failed
+			}
+			retries++
 			one, oerr := e.embedder.Embed([]string{truncateForEmbed(f.Content)})
 			if oerr != nil || len(one) == 0 {
-				skipped++
+				failed = append(failed, f.ID)
 				continue
 			}
 			out[f.ID] = one[0]
 		}
 	}
-	if skipped > 0 {
-		warn.Warnf("embedding", "%d fact(s) skipped (content exceeds embedder context window even after truncation); still keyword-searchable", skipped)
-	}
-	return out
+	return out, false, failed
 }
 
 // truncateForEmbed caps embed input at MaxEmbedContentBytes (see const).
@@ -450,7 +690,7 @@ func (e *EmbeddingIndex) QueryScoped(query string, limit int, since, before time
 // of them fresh, and marks it built. With a store the vectors are saved
 // there; otherwise they are held in memory.
 func (e *EmbeddingIndex) Rebuild(facts []types.Fact) {
-	vectors := e.embedFacts(facts)
+	vectors, _, _ := e.embedFacts(facts, time.Time{})
 	vs := e.store()
 	if vs != nil && !vs.ReadOnly() && vs.SaveVectors(e.model, vectors) == nil {
 		vectors = nil

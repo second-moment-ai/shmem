@@ -1708,11 +1708,13 @@ func temporalIndexStatus(stats db.MemoryStats) string {
 	}
 }
 
-// embeddingIndexStatus renders the embedding index size. Unlike the temporal
-// index there is no lazy-build state — it is either opt-in-enabled or off.
+// embeddingIndexStatus renders the embedding index size, or why it is off.
 func embeddingIndexStatus(stats db.MemoryStats) string {
 	if !stats.EmbeddingIndexEnabled {
-		return "disabled (set SHMEM_EMBED_MODEL to enable)"
+		if cfg := llm.EmbedConfigFromEnv(); cfg.Off {
+			return "disabled (" + cfg.Reason + ")"
+		}
+		return "disabled (check SHMEM_EMBED_MODEL and SHMEM_EMBED_PROVIDER)"
 	}
 	return strconv.Itoa(stats.EmbeddingIndexSize)
 }

@@ -1,0 +1,111 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
+	"github.com/second-moment-ai/shmem/internal/projects"
+)
+
+// EmbedFetchCommand is the detached command a process starts when the
+// embedding model is missing: it downloads the model, then embeds the
+// store's backlog, outside the life of the read that found it missing.
+var EmbedFetchCommand = []string{"admin", "embed", "--background"}
+
+// SpawnEmbedFetch is the CLI's model fetcher (see llm.SetModelFetcher): a
+// detached EmbedFetchCommand, so a short-lived command neither waits on a
+// ~125 MB download nor abandons one halfway.
+func SpawnEmbedFetch(string) {
+	_ = loginflow.SpawnShmem(EmbedFetchCommand...)
+}
+
+// embedFetchTimeout bounds the model download.
+const embedFetchTimeout = 30 * time.Minute
+
+func newEmbedCmd() *cobra.Command {
+	var background bool
+	cmd := &cobra.Command{
+		Use:   "embed",
+		Short: "Download the embedding model and embed facts that have no vector yet",
+		Long: `Builds the embedding index in the foreground: downloads the embedding
+model if it is not on disk yet (potion-retrieval-32M, ~125 MB from
+huggingface.co, once), then embeds every fact that has no vector.
+
+You don't need to run this. Without it, the model downloads in the
+background the first time a recall needs it, and each recall spends up to
+half a second on the backlog, running keyword-only until the model is there. Run it to
+fill the index now, after importing a large history, or on a machine that
+can't download in the background (SHMEM_EMBED_DOWNLOAD=off).
+
+'shmem admin status' shows how much of the store is embedded.
+SHMEM_EMBED_MODEL=off turns embeddings off.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if background {
+				// The detached fetch has no one to report to, and the
+				// process that started it reads a failing exit as "this
+				// binary has no such command" and downloads itself, so a
+				// failed download (offline, say) exits 0. It is retried
+				// later; `shmem admin status` says it hasn't finished.
+				_ = runEmbed(io.Discard, projects.GetActiveDBPath())
+				return nil
+			}
+			return runEmbed(cmd.OutOrStdout(), projects.GetActiveDBPath())
+		},
+	}
+	cmd.Flags().BoolVar(&background, "background", false, "Run quietly, as the detached fetch a recall starts")
+	_ = cmd.Flags().MarkHidden("background")
+	return cmd
+}
+
+// runEmbed fetches the configured embedder's model if needed, then embeds
+// every fact in the store at dbPath that has no vector.
+func runEmbed(w io.Writer, dbPath string) error {
+	cfg := llm.EmbedConfigFromEnv()
+	if cfg.Off {
+		fmt.Fprintf(w, "Embeddings are off (%s); nothing to do.\n", cfg.Reason)
+		return nil
+	}
+	e := llm.EmbedderFromEnv()
+	if e == nil {
+		return fmt.Errorf("embedder %s could not be created", cfg.Label())
+	}
+	if !llm.EmbedderReady(e) {
+		fmt.Fprintf(w, "Downloading the %s model (once; ~125 MB)...\n", cfg.Label())
+		ctx, cancel := context.WithTimeout(context.Background(), embedFetchTimeout)
+		defer cancel()
+		if err := llm.FetchEmbedder(ctx, e); err != nil {
+			return err
+		}
+	}
+
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer memDB.Close()
+
+	start := time.Now()
+	last := time.Now()
+	n, err := memDB.BackfillEmbeddings(func(done, total int) {
+		if time.Since(last) >= 2*time.Second {
+			fmt.Fprintf(w, "  %d/%d embedded\n", done, total)
+			last = time.Now()
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("embed facts: %w", err)
+	}
+	facts, _ := memDB.Len()
+	have, _ := memDB.Store.CountVectors(memDB.EmbeddingModel())
+	fmt.Fprintf(w, "Embedded %d facts in %s; %d/%d facts have vectors (%s).\n",
+		n, time.Since(start).Round(time.Millisecond), have, facts, cfg.Label())
+	return nil
+}

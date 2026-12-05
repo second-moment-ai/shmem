@@ -63,7 +63,7 @@ The trade-offs the old per-project model optimized for (signal-to-noise, predict
 - **Cross-project work** — the most common pain point of the old model — works trivially: a question that started in one repo and continued in another is now one query.
 - **Privacy** moves to a per-fact `scope` column (private vs shared) instead of a per-project boundary. Your personal memories never mix into team views by accident.
 - **Portability** — one file at `~/.shmem/db/facts/shmem.db`. Back it up, sync it, replicate it.
-- **Performance** — the keyword index is a persisted SQLite FTS5 index (maintained at write time); the temporal index is in-memory and fast. The optional dense-embedding index is opt-in via `SHMEM_EMBED_MODEL`.
+- **Performance** — the keyword index is a persisted SQLite FTS5 index (maintained at write time); the temporal index is in-memory and fast. The dense-embedding index is on by default and configured with `SHMEM_EMBED_MODEL` (`off` disables it).
 
 ## First-run expectations
 

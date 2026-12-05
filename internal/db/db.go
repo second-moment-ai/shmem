@@ -4,10 +4,12 @@ package db
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -143,9 +145,48 @@ func DefaultMemoryConfig() MemoryConfig {
 		ScoreCombination:    "", // automatic: see scoreCombination
 		KeywordWeight:       0.4,
 		TemporalWeight:      0.2,
-		SemanticWeight:      0.4,
+		SemanticWeight:      semanticWeightFromEnv(),
 	}
 }
+
+// DefaultSemanticWeight is the embedding index's rank-fusion weight for
+// local potion embeddings (the default embedder), against the keyword
+// index's 0.4. In a retrieval study over labelled questions on coding-agent
+// stores, with potion-retrieval-32M, 0.2 gave the best essential-fact
+// recall and 0.4 scored 2.9 points lower. The weight was tuned on one
+// store; SHMEM_EMBED_WEIGHT overrides it, so a replay can check it on
+// others.
+const DefaultSemanticWeight = 0.2
+
+// ConfiguredSemanticWeight is the weight for an embedder other than potion
+// (ollama, openai). The study measured potion only, so those keep the
+// weight they had before potion became the default.
+const ConfiguredSemanticWeight = 0.4
+
+// semanticWeightFromEnv returns SHMEM_EMBED_WEIGHT when it is a positive
+// number, else the default for the configured embedder.
+func semanticWeightFromEnv() float64 {
+	def := DefaultSemanticWeight
+	if cfg := llm.EmbedConfigFromEnv(); !cfg.Off && !strings.EqualFold(cfg.Provider, llm.DefaultEmbedProvider) {
+		def = ConfiguredSemanticWeight
+	}
+	if v := strings.TrimSpace(os.Getenv("SHMEM_EMBED_WEIGHT")); v != "" {
+		if w, err := strconv.ParseFloat(v, 64); err == nil && w > 0 && !math.IsInf(w, 0) {
+			return w
+		}
+		warn.Warnf("config", "SHMEM_EMBED_WEIGHT=%q is not a positive number; using %g", v, def)
+	}
+	return def
+}
+
+// RecallEmbedBudget bounds how long one recall spends embedding facts that
+// have no vector yet (see index.EmbeddingIndex.SetPassBudget). A store with
+// a large backlog is embedded over several recalls, or at once by
+// BackfillEmbeddings (`shmem admin embed`), rather than stalling one read.
+// Local potion embeds roughly 13,000 facts a second, so this is several
+// thousand facts per recall. A variable so benchmarks, which need every fact
+// embedded before they measure, can set it to 0 (no bound).
+var RecallEmbedBudget = 500 * time.Millisecond
 
 // MemoryStats holds MemoryDB statistics.
 type MemoryStats struct {
@@ -217,10 +258,14 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		db.keywordIndex = newFTSKeywordIndex(factStore, 2.0)
 	}
 
-	// Embedding index is opt-in via SHMEM_EMBED_MODEL. Lazy-built — no cost for write-only processes (hooks):
-	// Insert only embeds once the index is built, and building happens on
-	// first recall, so `shmem add` never loads a model. Measured at 200
-	// inserts: 28.1ms with embedding off, 25.3ms with it on.
+	// Embedding index: on by default (local potion), configured or turned
+	// off by SHMEM_EMBED_MODEL (see llm.EmbedConfigFromEnv). Lazy-built — no
+	// cost for write-only processes (hooks): Insert only embeds once the
+	// index is built, and building happens on first recall, so `shmem add`
+	// never loads a model. Measured at 200 inserts: 28.1ms with embedding
+	// off, 25.3ms with it on. A recall embeds the backlog for at most
+	// RecallEmbedBudget, and a model that is still downloading leaves recall
+	// keyword-only until it arrives.
 	//
 	// The embedder is SHARED, owned by internal/llm, and must not be closed
 	// here. MemoryDB is rebuilt per operation in long-running processes
@@ -232,6 +277,7 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		// corpus on every process start / cache reload.
 		db.embeddingIndex = index.NewPersistentEmbeddingIndex(embedder, factStore)
 		db.embeddingIndex.SetBuildLock(filepath.Join(path, "facts", "embed-build.lock"))
+		db.embeddingIndex.SetPassBudget(RecallEmbedBudget)
 	}
 
 	return db, nil
@@ -1451,6 +1497,29 @@ func (db *MemoryDB) Stats() (MemoryStats, error) {
 		ms.EmbeddingIndexSize = db.embeddingIndex.Len()
 	}
 	return ms, nil
+}
+
+// EmbeddingModel returns the model id the embedding index stores vectors
+// under, "" when the index is off.
+func (db *MemoryDB) EmbeddingModel() string {
+	if db.embeddingIndex == nil {
+		return ""
+	}
+	return db.embeddingIndex.ModelID()
+}
+
+// BackfillEmbeddings embeds every fact that has no vector yet, in the
+// foreground and without the per-recall budget, and returns how many it
+// embedded. The embedder's model must be ready (see llm.FetchEmbedder).
+// progress, when non-nil, is called after each batch. A no-op when the
+// embedding index is off.
+func (db *MemoryDB) BackfillEmbeddings(progress func(done, total int)) (int, error) {
+	if db.embeddingIndex == nil {
+		return 0, nil
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.embeddingIndex.Backfill(progress)
 }
 
 // Len returns the number of facts in the store.

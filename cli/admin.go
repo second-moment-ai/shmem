@@ -18,6 +18,7 @@ func newAdminCmd() *cobra.Command {
 	cmd.AddCommand(
 		newStatusCmd(),
 		newModelsCmd(),
+		newEmbedCmd(),
 		newProjectCmd(),
 		newGroupCmd(),
 		newMigrateOwnerIdentityCmd(),

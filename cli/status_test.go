@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -152,8 +154,9 @@ func TestEmbedStatusLine(t *testing.T) {
 		want                     string
 	}{
 		{
-			name: "off by default",
-			want: "off (opt-in — set SHMEM_EMBED_MODEL to enable the dense-vector index)",
+			name:  "turned off",
+			model: "off",
+			want:  "off (SHMEM_EMBED_MODEL=off)",
 		},
 		{
 			name:  "unreachable on anthropic without override",
@@ -168,7 +171,7 @@ func TestEmbedStatusLine(t *testing.T) {
 		{
 			name:  "nothing embedded yet",
 			model: "status-cold", embedProv: "ollama", vectors: 0, facts: 50, probe: true,
-			want: "on (ollama/status-cold) — 0/50 facts embedded, builds on first recall",
+			want: "on (ollama/status-cold) — 0/50 facts embedded (0%). Each recall embeds more of the rest",
 		},
 		{
 			name:  "failing embedder is broken, not on",
@@ -178,7 +181,7 @@ func TestEmbedStatusLine(t *testing.T) {
 		{
 			name:  "no-probe does not claim the embedder works",
 			model: "status-noprobe", embedProv: "ollama", ollamaFails: true, vectors: 3, facts: 5,
-			want: "on (ollama/status-noprobe) — 3/5 facts embedded; embedder not checked (--no-probe)",
+			want: "on (ollama/status-noprobe) — 3/5 facts embedded (60%); embedder not checked (--no-probe)",
 		},
 		{
 			name:  "embedder that cannot be created",
@@ -235,5 +238,45 @@ func TestProbeEmbedderTimesOut(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("probe took %s, want it bounded by the timeout", elapsed)
+	}
+}
+
+// On by default means a fresh machine has no model yet. Status must say
+// recall is keyword-only until it arrives and how it arrives, without
+// probing (which would wait on the download) and without claiming "on" works.
+func TestEmbedStatusLineDefaultModelNotDownloaded(t *testing.T) {
+	t.Setenv("GO_POTION_HOME", t.TempDir())
+	// CI sets SHMEM_EMBED_DOWNLOAD=off for every job; this test covers both.
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "")
+	cfg := llm.EmbedConfig{Provider: llm.DefaultEmbedProvider, Model: llm.DefaultPotionModel, Default: true}
+
+	// Under go test the default is off, so set what the default resolves
+	// to: EmbedderFromEnv builds the embedder from the environment.
+	t.Setenv("SHMEM_EMBED_MODEL", llm.DefaultPotionModel)
+	t.Setenv("SHMEM_EMBED_PROVIDER", "potion")
+
+	got := embedStatusLineFor(cfg, fakeVectors(0), 10, true)
+	for _, want := range []string{"on (potion/potion-retrieval-32M, default)", "model not downloaded yet", "keyword-only", "shmem admin embed", "0/10 facts embedded"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("embedStatusLineFor() = %q, want it to contain %q", got, want)
+		}
+	}
+
+	if !strings.Contains(got, "downloads in the background on the next recall") {
+		t.Errorf("before any attempt, status should say the download starts on the next recall, got %q", got)
+	}
+
+	// A recent attempt that hasn't produced a model is not "downloads on the
+	// next recall": say it may still be running or have failed.
+	if err := os.WriteFile(filepath.Join(os.Getenv("GO_POTION_HOME"), "RETRIEVAL32M.fetch-attempt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := embedStatusLineFor(cfg, fakeVectors(0), 10, true); !strings.Contains(got, "hasn't finished") || !strings.Contains(got, "30 minutes") {
+		t.Errorf("after a recent attempt, status should say it hasn't finished, got %q", got)
+	}
+
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "off")
+	if got := embedStatusLineFor(cfg, fakeVectors(0), 10, true); !strings.Contains(got, "SHMEM_EMBED_DOWNLOAD") {
+		t.Errorf("with background download off, status should say so, got %q", got)
 	}
 }

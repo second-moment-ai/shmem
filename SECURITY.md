@@ -94,6 +94,14 @@ reporting.
   on `127.0.0.1`, so while you're signed in, another local web server you visit
   can receive that run's session cookie. It is good only until the dashboard
   stops, and never holds the long-lived token.
+- **The embedding model is downloaded unpinned.** With embeddings on (the
+  default), the POTION model files are fetched over HTTPS from
+  `huggingface.co` on first use, without a checksum, and cached under the
+  user cache directory (`GO_POTION_HOME`). They are loaded as data (a tensor
+  file and a tokenizer description), not run as code, so the expected harm
+  of a tampered model is skewed retrieval ranking.
+  `SHMEM_EMBED_DOWNLOAD=off` stops the download; `SHMEM_EMBED_MODEL=off`
+  turns embeddings off.
 - **`SHMEM_OLLAMA_URL` as an SSRF vector.** The value is used directly as an
   HTTP endpoint. It is set by whoever deploys shmem, not by user input.
 - **`caller_user` / `caller_agent` are metadata, not access boundaries.** Within
