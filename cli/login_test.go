@@ -277,6 +277,37 @@ func TestLogin_ServerWithoutSignIn(t *testing.T) {
 	}
 }
 
+// An operator token goes only to an https server (or a loopback one,
+// as in the other tests here); a plain http remote is refused before
+// the token is sent.
+func TestLogin_TokenNeedsHTTPS(t *testing.T) {
+	loginServer(t, nil, nil)
+	err := runLogin(context.Background(), loginOptions{Server: "http://shmem.example.com/mcp", Token: "sk-carol", again: true})
+	if err == nil || !strings.Contains(err.Error(), "must use https") {
+		t.Fatalf("login --token over plain http: err = %v; want an https error", err)
+	}
+	if store, _ := remotes.Load(); len(store.Remotes) != 0 {
+		t.Error("remote saved despite the refusal")
+	}
+}
+
+// --token - reads the token from stdin, keeping it out of argv.
+func TestLogin_TokenFromStdin(t *testing.T) {
+	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
+	cmd := newLoginCmd()
+	cmd.SetIn(strings.NewReader("sk-carol\n"))
+	cmd.SetArgs([]string{"--remote", base + "/mcp", "--token", "-", "--sync", "none"})
+	captureStdout(t, func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("login --token -: %v", err)
+		}
+	})
+	store, _ := remotes.Load()
+	if r, ok := store.DefaultRemote(); !ok || r.Token != "sk-carol" {
+		t.Errorf("saved remote = %+v; want the token read from stdin", r)
+	}
+}
+
 func TestLogin_RejectedTokenIsAnError(t *testing.T) {
 	base := loginServer(t, nil, map[string]keysfile.Entry{"sk-carol": {User: "carol", Root: t.TempDir()}})
 	if err := runLogin(context.Background(), loginOptions{Server: base + "/mcp", Token: "sk-wrong", again: true}); err == nil {
@@ -339,7 +370,10 @@ func TestLogin_RejectedReplacementKeepsOldCredential(t *testing.T) {
 
 func TestLogout_MalformedRemoteURL(t *testing.T) {
 	t.Setenv("SHMEM_ROOT", t.TempDir())
-	if err := remotes.Put(remotes.Remote{Name: "origin", URL: "not-a-url", Token: "tok"}); err != nil {
+	// Written by hand: remotes.Put refuses a URL like this now, but a
+	// file from an older version can still hold one.
+	data := `{"version":1,"default":"origin","remotes":{"origin":{"url":"not-a-url","token":"tok"}}}`
+	if err := os.WriteFile(remotes.Path(), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := runLogout(context.Background()); err != nil {

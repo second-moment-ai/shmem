@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -151,6 +152,19 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), agentCLITimeout)
 	defer cancel()
 
+	// Each call runs in a fresh private directory, removed afterward.
+	// These are agents: they read instructions (AGENTS.md, CLAUDE.md)
+	// from their working directory and the directories above it up to
+	// the nearest repo, so no directory on that path may be one another
+	// user can write, as /tmp is. The user's cache dir isn't, and an
+	// empty .git makes the work dir its own repo root, where the walk
+	// stops.
+	workDir, err := agentWorkDir()
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(workDir)
+
 	var cmd *exec.Cmd
 	var outFile string
 	switch l.Provider {
@@ -172,13 +186,7 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 		}
 		cmd = exec.CommandContext(ctx, "claude", args...)
 	case ProviderCodexCLI:
-		f, err := os.CreateTemp("", "shmem-codex-*.txt")
-		if err != nil {
-			return "", err
-		}
-		outFile = f.Name()
-		f.Close()
-		defer os.Remove(outFile)
+		outFile = filepath.Join(workDir, "reply.txt")
 		args := []string{"exec",
 			"--skip-git-repo-check",
 			"--sandbox", "read-only",
@@ -196,12 +204,11 @@ func (l *AgentCLILLM) call(prompt string, _ bool) (string, error) {
 		}
 		args = append(args, "-")
 		cmd = exec.CommandContext(ctx, "codex", args...)
-		// Codex is an agent with a workspace; give it an empty one.
-		cmd.Dir = os.TempDir()
 	default:
 		return "", fmt.Errorf("unknown agent CLI provider %q", l.Provider)
 	}
 
+	cmd.Dir = workDir
 	cmd.Env = append(os.Environ(), incognitoEnv+"=1")
 	cmd.Stdin = strings.NewReader(prompt)
 	var stdout, stderr bytes.Buffer
@@ -271,4 +278,32 @@ func lastLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, " | ")
+}
+
+// agentWorkDir makes a fresh 0700 directory for one agent-CLI call under
+// the user's cache dir (falling back to ~/.cache), never under the
+// shared temp dir, with an empty .git that ends an agent's upward search
+// for instruction files there.
+func agentWorkDir() (string, error) {
+	base, err := os.UserCacheDir()
+	if err != nil || base == "" {
+		home, herr := os.UserHomeDir()
+		if herr != nil {
+			return "", fmt.Errorf("no private directory for the agent CLI: %w", herr)
+		}
+		base = filepath.Join(home, ".cache")
+	}
+	parent := filepath.Join(base, "shmem", "agent")
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(parent, "call-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }

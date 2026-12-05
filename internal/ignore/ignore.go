@@ -339,11 +339,13 @@ s/sk-or-v1-[a-f0-9]{64}/[REDACTED-OPENROUTER]/g
 # Google / Gemini
 s/AIza[A-Za-z0-9_-]{35}/[REDACTED-GOOGLE]/g
 
-# AWS access key IDs, long-term (AKIA) and temporary (ASIA). The matching
-# secret is high-entropy; matching it safely would catch too many false
-# positives — left to per-project rules
+# AWS access key IDs, long-term (AKIA) and temporary (ASIA)
 s/AKIA[A-Z0-9]{16}/[REDACTED-AWS-KEY-ID]/g
 s/(^|[^A-Za-z0-9_]|\\[nrt])ASIA[A-Z0-9]{16}\b/${1}[REDACTED-AWS-KEY-ID]/g
+
+# AWS secret access keys. A bare one is just 40 base64 characters, so only
+# the ones named as such: credentials files, env vars, and STS JSON output
+s/(?i)((aws_secret_access_key|secretaccesskey)(\\?["'])?\s*[:=]\s*(\\?["'])?)[A-Za-z0-9\/+]{40}/${1}[REDACTED-AWS-SECRET]/g
 
 # GitHub tokens (personal, oauth, user-server, server, refresh) and
 # fine-grained personal access tokens
@@ -352,6 +354,16 @@ s/github_pat_[A-Za-z0-9_]{60,}/[REDACTED-GITHUB]/g
 
 # Slack tokens (bot, user, legacy app, refresh, rotation refresh, app-level)
 s/(xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}/[REDACTED-SLACK]/g
+
+# GitLab personal access tokens
+s/glpat-[A-Za-z0-9_-]{20,}/[REDACTED-GITLAB]/g
+
+# Stripe secret and restricted keys, live and test
+s/(^|[^A-Za-z0-9_]|\\[nrt])[sr]k_(live|test)_[A-Za-z0-9]{20,}/${1}[REDACTED-STRIPE]/g
+
+# Hugging Face and npm access tokens
+s/(^|[^A-Za-z0-9_]|\\[nrt])hf_[A-Za-z0-9]{30,}/${1}[REDACTED-HUGGINGFACE]/g
+s/(^|[^A-Za-z0-9_]|\\[nrt])npm_[A-Za-z0-9]{36,}/${1}[REDACTED-NPM]/g
 
 # Private keys (PEM, OpenSSH, PGP). A complete block goes whole; a block
 # cut off before its END line loses the header and the base64 lines after
@@ -366,6 +378,23 @@ s/sk-[a-z][a-z0-9]+-[a-f0-9]{32}\b/[REDACTED-SHMEM-BEARER]/g
 # Fallback for other providers' sk-<label>-<long token> keys. Runs last, so
 # the named shapes above keep their labels
 s/(^|[^A-Za-z0-9_]|\\[nrt])sk-[a-z0-9]+-[A-Za-z0-9_]{32,}/${1}[REDACTED-API-KEY]/g
+
+# The rules below find a secret by what surrounds it rather than its own
+# shape, so they run after the named ones above and keep those labels.
+
+# JSON Web Tokens (OAuth access and ID tokens): header.payload.signature
+s/eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/[REDACTED-JWT]/g
+
+# Bearer tokens in Authorization headers. The length floor keeps prose
+# like "the bearer of" intact
+s/(?i)(\bbearer\s+)[A-Za-z0-9._~+\/-]{16,}=*/${1}[REDACTED-BEARER]/g
+
+# OAuth token values in JSON, raw or escaped inside a string
+s/(\\?"(refresh_token|access_token)\\?"\s*:\s*\\?")[^"\\]{8,}/${1}[REDACTED-TOKEN]/g
+
+# The password in a URL's userinfo (postgres://user:pass@host); the user
+# and host stay searchable
+s/([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:\/@"']*:)[^\s\/@"']+@/${1}[REDACTED-PASSWORD]@/g
 `
 
 // GlobalPath returns the canonical global .shmemignore location. Honors

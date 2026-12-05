@@ -157,15 +157,7 @@ After that, 'shmem upgrade' handles all future updates automatically.
 			continue // tarball didn't include it
 		}
 		dstPath := filepath.Join(targetDir, bin)
-		// Atomic-ish replace: write .new alongside, rename over.
-		// On Unix the rename succeeds even if the old file is open
-		// (running process holds the old inode; new lookups see new).
-		newPath := dstPath + ".new"
-		if err := copyExecutable(srcPath, newPath); err != nil {
-			return fmt.Errorf("write %s: %w (need sudo? try: sudo shmem upgrade)", newPath, err)
-		}
-		if err := os.Rename(newPath, dstPath); err != nil {
-			_ = os.Remove(newPath)
+		if err := installExecutable(srcPath, dstPath); err != nil {
 			return fmt.Errorf("install %s: %w (need sudo? try: sudo shmem upgrade)", dstPath, err)
 		}
 		fmt.Printf("Installed %s\n", dstPath)
@@ -332,19 +324,39 @@ func extractShmemBinaries(r io.Reader, dir string) error {
 	return nil
 }
 
-func copyExecutable(src, dst string) error {
+// installExecutable replaces dst with a copy of src: written to a new
+// file alongside, then renamed over. On Unix the rename succeeds even if
+// the old file is open (running process holds the old inode; new lookups
+// see new). The new file is created exclusively under a random name, so
+// a symlink or file planted at a predictable path in a shared directory
+// can't redirect the write or lend it its mode.
+func installExecutable(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	out, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".new-*")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
+		os.Remove(tmp)
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
