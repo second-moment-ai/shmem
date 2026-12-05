@@ -132,7 +132,7 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Hold back facts younger than this (default 2m; negative: none)")
 	cmd.Flags().IntVar(&maxFacts, "max-facts", 0, "Stop after about this many facts (0: no limit)")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 0, "Model calls to run at once (default 4)")
-	cmd.Flags().IntVar(&batchChars, "batch-chars", 0, "Characters of records per routing call (default 40000)")
+	cmd.Flags().IntVar(&batchChars, "batch-chars", 0, "Characters of records per routing call (default 16000)")
 	return cmd
 }
 

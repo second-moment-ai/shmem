@@ -320,3 +320,27 @@ func TestParseRouteReplyRejectsProse(t *testing.T) {
 		t.Errorf("reply = %+v, %v", r, err)
 	}
 }
+
+func TestFailedBatchIsSplit(t *testing.T) {
+	st := openStore(t)
+	for i := 0; i < 8; i++ {
+		addFact(t, st, "g"+string(rune('a'+i)), "Use tabs in file "+string(rune('a'+i))+".", types.SourceUser, "s1", t0.Add(time.Duration(i)*time.Minute))
+	}
+	l := &scripted{
+		route: func(p string) string {
+			if strings.Contains(p, "[7]") {
+				return `{"rows":[` // cut off: too many records
+			}
+			return `{"rows":[{"key":"scope:tabs","facts":[0],"notes":"n","exceptions":[]}]}`
+		},
+		merge: func(string) string { return "s" },
+	}
+	m, _ := NewMaintainer(st, l, Options{Settle: -1})
+	stats, err := m.Update(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Failed != 0 || l.routes != 3 {
+		t.Errorf("stats = %+v after %d routing calls, want the batch halved once and both halves routed", stats, l.routes)
+	}
+}

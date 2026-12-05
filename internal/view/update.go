@@ -25,7 +25,7 @@ type Options struct {
 	// progress is batched once rather than a few facts at a time.
 	// Default 2 minutes; negative processes everything.
 	Settle time.Duration
-	// BatchChars caps the records in one routing call. Default 40,000.
+	// BatchChars caps the records in one routing call. Default 16,000.
 	BatchChars int
 	// WindowFacts is how many facts one window reads; the cursor moves
 	// once per window, after everything in it is written. Default 1,000.
@@ -53,7 +53,7 @@ func (o Options) withDefaults() Options {
 		o.Settle = 2 * time.Minute
 	}
 	if o.BatchChars <= 0 {
-		o.BatchChars = 40000
+		o.BatchChars = 16000
 	}
 	if o.WindowFacts <= 0 {
 		o.WindowFacts = 1000
@@ -288,14 +288,7 @@ func (m *Maintainer) route(ctx context.Context, batches []batch, keys map[string
 				results[i] = heuristicRoute(m.LLM, b)
 				return
 			}
-			var err error
-			for attempt := 0; attempt < 2; attempt++ {
-				results[i], err = m.routeBatch(b, keys[b.project])
-				if err == nil {
-					break
-				}
-			}
-			errs[i] = err
+			results[i], errs[i] = m.routeSplitting(b, keys[b.project])
 		}(i, b)
 	}
 	wg.Wait()
@@ -327,6 +320,34 @@ func (m *Maintainer) route(ctx context.Context, batches []batch, keys map[string
 // maxOfferedKeys caps the existing keys listed in a routing prompt.
 const maxOfferedKeys = 120
 
+// minSplit is the smallest batch routeSplitting halves; below it a
+// failed batch is retried once whole.
+const minSplit = 4
+
+// routeSplitting routes a batch, halving it when the reply fails (most
+// often a reply cut off at the output limit by a batch dense with
+// exceptions) and routing each half.
+func (m *Maintainer) routeSplitting(b batch, keys []string) ([]store.ViewUpdate, error) {
+	us, err := m.routeBatch(b, keys)
+	if err == nil {
+		return us, nil
+	}
+	if len(b.records) < minSplit {
+		return m.routeBatch(b, keys)
+	}
+	m.Opt.Log("view: splitting a batch of %d records: %v", len(b.records), err)
+	half := len(b.records) / 2
+	a, err := m.routeSplitting(batch{project: b.project, records: b.records[:half]}, keys)
+	if err != nil {
+		return nil, err
+	}
+	c, err := m.routeSplitting(batch{project: b.project, records: b.records[half:]}, keys)
+	if err != nil {
+		return nil, err
+	}
+	return append(a, c...), nil
+}
+
 // routeBatch asks the model to route one batch.
 func (m *Maintainer) routeBatch(b batch, keys []string) ([]store.ViewUpdate, error) {
 	var recs strings.Builder
@@ -338,11 +359,14 @@ func (m *Maintainer) routeBatch(b batch, keys []string) ([]store.ViewUpdate, err
 	if len(offered) > 0 {
 		list = strings.Join(offered, "\n")
 	}
-	out, err := m.LLM.Generate(fmt.Sprintf(routePrompt, list, recs.String()))
+	c, err := llm.CompleteOrGenerate(m.LLM, fmt.Sprintf(routePrompt, list, recs.String()))
 	if err != nil {
 		return nil, err
 	}
-	reply, err := parseRouteReply(out)
+	if c.Truncated {
+		return nil, fmt.Errorf("view: routing reply cut off at the output limit")
+	}
+	reply, err := parseRouteReply(c.Text)
 	if err != nil {
 		return nil, err
 	}
