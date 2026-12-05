@@ -82,7 +82,7 @@ func ParseSizeLimit(v string) (*SizeLimit, error) {
 	}
 	sl := &SizeLimit{Chars: n, Mode: defaultSizeLimit.Mode, BudgetPct: defaultSizeLimit.BudgetPct}
 	if len(parts) > 1 {
-		switch m := strings.TrimSpace(parts[1]); m {
+		switch m := strings.ToLower(strings.TrimSpace(parts[1])); m {
 		case SizeLimitRelevant, SizeLimitHead, SizeLimitHeadRelevant:
 			sl.Mode = m
 		default:
@@ -142,7 +142,7 @@ func (sl *SizeLimit) cut(question, content string) string {
 	var out string
 	switch sl.Mode {
 	case SizeLimitHead:
-		out = headSlice(content, sl.Chars-len(elision))
+		out = headSlice(content, max(0, sl.Chars-len(elision)))
 	case SizeLimitHeadRelevant:
 		end := snapEnd(content, sl.Chars/4)
 		head := strings.TrimSpace(content[:end])

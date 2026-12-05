@@ -29,6 +29,7 @@ func TestParseSizeLimit(t *testing.T) {
 		{"4000:rel:100", &SizeLimit{Chars: 4000, Mode: SizeLimitRelevant, BudgetPct: 100}, false},
 		{"4000:headrel:150", &SizeLimit{Chars: 4000, Mode: SizeLimitHeadRelevant, BudgetPct: 150}, false},
 		{"4000:rel:200", &SizeLimit{Chars: 4000, Mode: SizeLimitRelevant, BudgetPct: 200}, false},
+		{"4000:HEAD", &SizeLimit{Chars: 4000, Mode: SizeLimitHead, BudgetPct: 200}, false},
 		{"0", nil, true},
 		{"-5", nil, true},
 		{"abc", nil, true},
@@ -259,6 +260,23 @@ func TestSizeLimitCutHonoursSmallLimit(t *testing.T) {
 		}
 		if !strings.HasSuffix(got, elision) {
 			t.Errorf("%s: a capped cut should end with the elision marker: %q", mode, got)
+		}
+	}
+}
+
+// A limit smaller than the elision marker must not panic in any mode, and
+// the cut must still fit the limit and stay valid UTF-8.
+func TestSizeLimitCutTinyLimit(t *testing.T) {
+	content := strings.Repeat("zebracorn deploy héllo ", 50)
+	for n := 1; n <= len(elision)+1; n++ {
+		for _, mode := range []string{SizeLimitRelevant, SizeLimitHead, SizeLimitHeadRelevant} {
+			got := (&SizeLimit{Chars: n, Mode: mode, BudgetPct: 100}).cut("zebracorn deploy", content)
+			if len(got) > n {
+				t.Errorf("%s at %d: kept %d bytes", mode, n, len(got))
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("%s at %d: invalid UTF-8 %q", mode, n, got)
+			}
 		}
 	}
 }
