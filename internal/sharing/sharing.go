@@ -925,7 +925,7 @@ func (p Publisher) shareFilterSet(projectName string) func(types.Fact) (*ignore.
 	cache := map[string]*ignore.Matcher{}
 	return func(f types.Fact) (*ignore.Matcher, error) {
 		src := f.Project
-		if src == "default" || strings.Contains(src, "/") {
+		if projects.IsDefault(src) || strings.Contains(src, "/") {
 			src = ""
 		}
 		if m, ok := cache[src]; ok {

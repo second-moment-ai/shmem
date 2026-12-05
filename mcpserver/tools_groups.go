@@ -183,7 +183,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			// The default project holds everything captured outside a
 			// project, so a single call would open the whole capture
 			// stream to a group. Only named projects are shared.
-			if input.Project == "" || input.Project == projects.DefaultProject {
+			if projects.IsDefault(input.Project) {
 				return nil, nil, fmt.Errorf("the default project can't be shared: it holds everything captured outside a project. Create a project for what you want to share (create_project), then share that")
 			}
 			projectName := input.Project
@@ -218,10 +218,7 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("sharing requires authenticated access")
 			}
-			projectName := input.Project
-			if projectName == "" {
-				projectName = projects.DefaultProject
-			}
+			projectName := projects.DisplayName(input.Project)
 			projectPath, err := existingProjectDir(scope.Root, projectName)
 			if err != nil {
 				return nil, nil, err

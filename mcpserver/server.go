@@ -1637,7 +1637,7 @@ func loadProjectSets(st *store.FactStore, project string, autoScoped bool) proje
 	if autoScoped {
 		ps.spaces = joinedSpaceMembers(st, project)
 	}
-	if project != "default" {
+	if project != projects.DefaultProject {
 		if set, err := st.FactIDsInProjects([]string{project}); err == nil {
 			ps.members = set
 		}

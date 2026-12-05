@@ -30,7 +30,7 @@ const retractionBatch = 500
 // sharedProjectDir resolves a project's config dir in the scope's root
 // ("" when the name is not a plain project name).
 func sharedProjectDir(scope RequestScope, project string) string {
-	if project == "" || project == "default" || projects.ValidateProjectName(project) != nil {
+	if projects.IsDefault(project) || projects.ValidateProjectName(project) != nil {
 		return ""
 	}
 	if scope.Root == "" {

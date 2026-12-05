@@ -104,7 +104,7 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	if request.Params.Name == "distill_facts" && args["project"] == nil {
 		// The server has no current directory: distill this one's
 		// project, as a local distillation did.
-		if cur := projects.GetCurrentProject(); cur != "default" {
+		if cur := projects.GetCurrentProject(); !projects.IsDefault(cur) {
 			args["project"] = cur
 		}
 	}
@@ -131,7 +131,7 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 // other failure, is left for share_project itself to report.
 func ensureRemoteProject(ctx context.Context, conn *remotedb.RemoteMemoryDB, args map[string]any) {
 	name, _ := args["project"].(string)
-	if name == "" || name == projects.DefaultProject || !projects.ProjectExists(name) {
+	if projects.IsDefault(name) || !projects.ProjectExists(name) {
 		return
 	}
 	create := map[string]any{"name": name}
@@ -145,10 +145,7 @@ func ensureRemoteProject(ctx context.Context, conn *remotedb.RemoteMemoryDB, arg
 // relayed call succeeds, as the CLI does after the same calls.
 func mirrorLocally(tool string, args map[string]any) {
 	str := func(k string) string { v, _ := args[k].(string); return v }
-	project := str("project")
-	if project == "" {
-		project = projects.DefaultProject
-	}
+	project := projects.DisplayName(str("project"))
 	switch tool {
 	case "set_sharing":
 		enabled, _ := args["enabled"].(bool)

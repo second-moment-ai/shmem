@@ -194,7 +194,7 @@ func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly projects.Lo
 			continue
 		}
 		project := f.Metadata[UnsyncedProjectKey]
-		if project == "" || project == projects.DefaultProject || localOnly.Has(project) {
+		if projects.IsDefault(project) || localOnly.Has(project) {
 			continue
 		}
 		for _, id := range deleteEventIDs(f) {

@@ -172,7 +172,7 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("requires authenticated access")
 			}
-			if input.Name == "default" {
+			if projects.IsDefault(input.Name) {
 				return nil, nil, fmt.Errorf("cannot delete the default project")
 			}
 			result, err := deleteProjectSrv(scope, input.Name)

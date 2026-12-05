@@ -262,7 +262,7 @@ func runShareDistill(ctx context.Context, f *shareFlags) error {
 	if f.about != "" {
 		args["about"] = f.about
 	}
-	if project := projects.GetCurrentProject(); project != "default" {
+	if project := projects.GetCurrentProject(); !projects.IsDefault(project) {
 		args["project"] = project
 	}
 	if len(targets) == 1 && targets[0] != "" {
