@@ -10,6 +10,10 @@ package benchmarks
 //	                        and BEAM's QA and judge models, and the asked
 //	                        replay's ASKED_READER). No request leaves the
 //	                        process and no key is read.
+//	SHMEM_TEST_STUB_READER_REPLY  The stub reader's reply in place of the
+//	                        fixed one, so a dry run can drive a reader
+//	                        variant whose later calls depend on the first
+//	                        reply (record references, say).
 //	SHMEM_TEST_STUB_LOG     JSONL file; each stubbed call appends one line:
 //	                        the role ("reader" or "judge"), the model that
 //	                        would have answered, the prompt's length in
@@ -56,6 +60,9 @@ type stubLLM struct {
 
 func newStubLLM(role, model string) *stubLLM {
 	reply := stubReaderReply
+	if v := os.Getenv("SHMEM_TEST_STUB_READER_REPLY"); v != "" && role == "reader" {
+		reply = v
+	}
 	if role == "judge" {
 		reply = stubJudgeReply
 	}

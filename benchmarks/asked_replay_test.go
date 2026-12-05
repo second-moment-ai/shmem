@@ -466,13 +466,19 @@ type askedOut struct {
 
 	// ASKED_READER (asked_reader_test.go): the reader, its whole reply, the
 	// one-line cut, the prompt sent and the evidence facts' text.
-	Question       string          `json:"question,omitempty"`
-	Reader         string          `json:"reader,omitempty"`
-	Reply          string          `json:"reply,omitempty"`
-	Answer         string          `json:"answer,omitempty"`
-	Truncated      bool            `json:"truncated,omitempty"`
-	PromptTokens   int             `json:"prompt_tokens,omitempty"`
-	PromptBytes    int             `json:"prompt_bytes,omitempty"`
+	Question     string `json:"question,omitempty"`
+	Reader       string `json:"reader,omitempty"`
+	Reply        string `json:"reply,omitempty"`
+	Answer       string `json:"answer,omitempty"`
+	Truncated    bool   `json:"truncated,omitempty"`
+	PromptTokens int    `json:"prompt_tokens,omitempty"`
+	PromptBytes  int    `json:"prompt_bytes,omitempty"`
+	// CallTokens is the estimated input tokens of each reader call, in
+	// order, when the reader made more than one; PromptTokens is the last.
+	CallTokens []int `json:"call_tokens,omitempty"`
+	// CitedIDs are the facts the reply cites, in the order of its
+	// renumbered markers (Result.Citations), so a citation maps to a fact.
+	CitedIDs       []string        `json:"cited_ids,omitempty"`
 	PromptTemplate string          `json:"prompt_template,omitempty"`
 	PromptFile     string          `json:"prompt_file,omitempty"`
 	EvidenceFacts  []askedFactText `json:"evidence_facts,omitempty"`
