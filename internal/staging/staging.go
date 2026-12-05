@@ -602,6 +602,11 @@ type refreshState struct {
 	// ReReadAfter resumes rows read for their receipt time past this
 	// rowid, when the last window was cut among them.
 	ReReadAfter int64 `json:"reread_after,omitempty"`
+	// Floor is the earliest fact time the backlog's windows read, held
+	// from the window that started it until it clears: each window
+	// records LastEval as now, and a floor recomputed from that would
+	// step past facts of a backlog older than lateGrace.
+	Floor time.Time `json:"floor,omitzero"`
 	// Unreadable counts facts a scan skipped because the model's answer
 	// for their window could not be read; UnreadableAt is the latest.
 	// Every save keeps them (see saveScanState).

@@ -86,6 +86,8 @@ func gatherWindow(root, dbPath string, limit int, project, selfUser string) (fac
 		// A state from before the arrival cursor: resume by fact time,
 		// as that state was written, then record the cursor.
 		floor = st.LastEval
+	case st.Backlog && !st.Floor.IsZero():
+		floor = st.Floor // still draining: keep the floor it started with
 	case !st.LastEval.IsZero():
 		floor = st.LastEval.Add(-lateGrace)
 	}
@@ -125,6 +127,9 @@ func gatherWindow(root, dbPath string, limit int, project, selfUser string) (fac
 			// time, and resume those rows past the cut.
 			next.Seq, next.LastEval, next.ReReadAfter = st.Seq, st.LastEval, cut
 		}
+	}
+	if next.Backlog {
+		next.Floor = floor
 	}
 	return facts, next, nil
 }
