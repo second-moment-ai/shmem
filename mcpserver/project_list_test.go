@@ -202,3 +202,29 @@ func TestListAllProjectsScopedSkipsForeignSpaces(t *testing.T) {
 		t.Errorf("expected alpha with 2 facts, got: %s", result)
 	}
 }
+
+// A scoped listing reads only its own root: another account's projects,
+// and the projects, registry, and local-only marks of the machine the
+// server runs on, never appear in it.
+func TestListAllProjectsScopedStaysInRoot(t *testing.T) {
+	listScopedEnv(t)
+	l := newTestLLM()
+	alice := RequestScope{Root: t.TempDir(), User: "alice", Owner: "alice"}
+	bob := RequestScope{Root: t.TempDir(), User: "bob", Owner: "bob"}
+	addScoped(t, l, alice, "alpha", "the staging bucket lives in us-east-1")
+	addScoped(t, l, bob, "bobsecret", "the payroll export runs on fridays")
+	addScoped(t, l, RequestScope{}, "machinewide", "a fact in the server's own store")
+
+	result, err := ListAllProjects(alice)
+	if err != nil {
+		t.Fatalf("ListAllProjects: %v", err)
+	}
+	if !strings.Contains(result, "alpha (1 facts)") {
+		t.Errorf("expected alpha with 1 fact, got: %s", result)
+	}
+	for _, leak := range []string{"bobsecret", "machinewide", "local-only"} {
+		if strings.Contains(result, leak) {
+			t.Errorf("scoped listing shows %q from outside its root: %s", leak, result)
+		}
+	}
+}

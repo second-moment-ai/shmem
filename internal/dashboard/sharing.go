@@ -480,8 +480,9 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 // group, and the spaces shared with the user that they can write to.
 // Those are the targets checkTarget accepts; a project nobody else can
 // read is left out, since sharing to it would only file the facts there.
-// Only a project with its own config dir can carry grants, so those are
-// the ones asked about.
+// list_projects names every project in the store, and each is asked
+// about with project_info; only one with its own config dir can carry
+// grants, so the rest come back unshared.
 func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
@@ -514,6 +515,11 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 			if shared[i] {
 				own = append(own, name)
 			}
+		}
+		// A budget that ran out leaves the projects not yet asked about
+		// out of the list; say so rather than show a short list as whole.
+		if err := ctx.Err(); err != nil {
+			ownErr = fmt.Sprintf("checked only part of %d projects: %v", len(names), err)
 		}
 	}
 	writable, sharedErr := []string{}, ""
@@ -682,6 +688,8 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 // projectListLine is one project in list_projects' answer:
 // "  <name> (<n> facts)…", optionally marked current with " *". Older
 // multi-user servers answer with the bare "  <name>" (or "  <name> *").
+// A tag with a space in it is skipped: it cannot name a config dir, so it
+// cannot carry grants and is never a share target.
 var projectListLine = regexp.MustCompile(`^  (\S+)(?: \*| \(\d+ facts\).*)?$`)
 
 // parseProjectList reads the project names out of list_projects' answer.
