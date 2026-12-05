@@ -200,6 +200,11 @@ type Experiment struct {
 	// the production prompt.
 	PromptWriter string `json:"prompt_writer,omitempty"`
 
+	// ReaderChecklist has the reader split the question into its parts and
+	// answer each from the records before it writes the final answer; only
+	// the final answer is kept (reader_checklist.go). false is production.
+	ReaderChecklist bool `json:"reader_checklist,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`

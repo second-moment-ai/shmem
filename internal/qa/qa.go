@@ -941,6 +941,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
 	prompt := exp.stripAntiRefusal(BuildCitedPrompt(question, context, target.PromptType, today, exp.concisePrompt()))
+	if exp.readerChecklist() {
+		prompt = withChecklistClause(prompt)
+	}
 	if exp != nil && exp.PromptWriter == PromptWriterReader {
 		if w, werr := llm.CompleteOrGenerate(p.LLM, instructionWriterPrompt(question, today)); werr == nil {
 			if ins := strings.TrimSpace(w.Text); ins != "" {
@@ -955,6 +958,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	t1 := time.Now()
 	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
 	rawResponse := completion.Text
+	if exp.readerChecklist() {
+		rawResponse = checklistFinal(rawResponse)
+	}
 	synthesisMs := float64(time.Since(t1).Microseconds()) / 1000.0
 
 	factIDs := make([]string, 0, len(recallResult.Facts))
