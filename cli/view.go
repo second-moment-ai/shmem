@@ -60,6 +60,7 @@ func newViewUpdateCmd() *cobra.Command {
 		maxFacts    int
 		concurrency int
 		batchChars  int
+		window      int
 	)
 	cmd := &cobra.Command{
 		Use:   "update",
@@ -100,6 +101,7 @@ func newViewUpdateCmd() *cobra.Command {
 				MaxFacts:    maxFacts,
 				Concurrency: concurrency,
 				BatchChars:  batchChars,
+				WindowFacts: window,
 				Flush:       !background && !noFlush,
 				Embedder:    llm.EmbedderFromEnv(),
 			}
@@ -133,6 +135,7 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().IntVar(&maxFacts, "max-facts", 0, "Stop after about this many facts (0: no limit)")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 0, "Model calls to run at once (default 4)")
 	cmd.Flags().IntVar(&batchChars, "batch-chars", 0, "Characters of records per routing call (default 16000)")
+	cmd.Flags().IntVar(&window, "window", 0, "Facts read per window; the cursor moves once per window (default 1000)")
 	return cmd
 }
 

@@ -119,17 +119,20 @@ type batch struct {
 
 // Update reads the facts that arrived since the cursor and folds them
 // into the view.
-func (m *Maintainer) Update(ctx context.Context) (Stats, error) {
-	var st Stats
+func (m *Maintainer) Update(ctx context.Context) (st Stats, err error) {
 	cursor, err := m.Cursor()
 	if err != nil {
 		return st, err
 	}
+	touched := map[[2]string]bool{}
+	defer func() {
+		st.Rows = len(touched)
+		st.Cursor = cursor
+	}()
 	keys, err := m.keysByProject()
 	if err != nil {
 		return st, err
 	}
-	touched := map[[2]string]bool{}
 	cutoff := m.Opt.Now().Add(-m.Opt.Settle)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -191,8 +194,6 @@ func (m *Maintainer) Update(ctx context.Context) (Stats, error) {
 			return st, err
 		}
 	}
-	st.Rows = len(touched)
-	st.Cursor = cursor
 	return st, nil
 }
 
