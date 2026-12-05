@@ -534,6 +534,29 @@ type RecallOptions struct {
 	// nil, so the default retrieval path — and the benchmark/LongMemEval
 	// floor — is byte-for-byte unchanged.
 	CandidatePool int
+
+	// RecencyHalfLife, when positive, lifts newer facts: each candidate's
+	// combined score is multiplied by RecencyLift(age, RecencyHalfLife),
+	// with ages measured from RecencyNow (zero means the time of the
+	// recall). Facts that only the full-scan floor added are not lifted,
+	// so the lift reorders matches without promoting non-matches. The QA
+	// pipeline sets it for questions about recent work.
+	RecencyHalfLife time.Duration
+	RecencyNow      time.Time
+}
+
+// RecencyLift is the factor RecallOptions.RecencyHalfLife multiplies a
+// fact's score by: 1 + 2^(-age/halfLife), so a fact from just now scores
+// double and one a half-life old scores 1.5 times. A negative age (a fact
+// stamped after the question) reads as 0; halfLife <= 0 gives 1.
+func RecencyLift(age, halfLife time.Duration) float64 {
+	if halfLife <= 0 {
+		return 1
+	}
+	if age < 0 {
+		age = 0
+	}
+	return 1 + math.Exp2(-float64(age)/float64(halfLife))
 }
 
 // defaultDownweightPool is the candidate pool queried from the keyword index
@@ -745,6 +768,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// floor has to sit under the smallest score any fusion scheme can
 	// produce, which for RRF is weight/(k+storeLen) and shrinks as the store
 	// grows; a fixed 0.001 would outrank genuine matches in a large store.
+	//
+	// padFloor is the score the floor gave the facts it added, 0 when it
+	// added none.
+	var padFloor float64
 	if fullScan && !fallbackScored && db.keywordIndex != nil {
 		floor := floorScore
 		if combination == "rrf" {
@@ -759,6 +786,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				allResults[fid] = floor
 			}
 		}
+		padFloor = floor
 	}
 
 	// Fallback: if no results but store has facts, try keyword scoring.
@@ -783,14 +811,26 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// (e.g. captured tool outputs / past-answer echoes for a synthesis query)
 	// fall below substantive facts and don't survive the top-N truncation.
 	// Requires the candidate's content, so materialize the pool once here.
-	if recallOpts.Downweight != nil && len(allResults) > 0 {
+	// RecallOptions.RecencyHalfLife lifts newer facts in the same pass.
+	lift := recallOpts.RecencyHalfLife > 0
+	recencyNow := recallOpts.RecencyNow
+	if recencyNow.IsZero() {
+		recencyNow = time.Now()
+	}
+	if (recallOpts.Downweight != nil || lift) && len(allResults) > 0 {
 		ids := make([]types.FactID, 0, len(allResults))
 		for fid := range allResults {
 			ids = append(ids, fid)
 		}
 		if cands, err := db.Store.GetMany(ids); err == nil {
 			for i := range cands {
-				w := recallOpts.Downweight(cands[i])
+				w := 1.0
+				if recallOpts.Downweight != nil {
+					w = recallOpts.Downweight(cands[i])
+				}
+				if lift && allResults[cands[i].ID] > padFloor {
+					w *= RecencyLift(recencyNow.Sub(cands[i].Timestamp), recallOpts.RecencyHalfLife)
+				}
 				if w != 1.0 {
 					allResults[cands[i].ID] *= w
 				}

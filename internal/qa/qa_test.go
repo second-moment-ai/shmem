@@ -587,6 +587,8 @@ func TestResult_TrimNote(t *testing.T) {
 func TestPipeline_TrimmedEvidenceIsMarked(t *testing.T) {
 	// A large output limit shrinks the fact budget to about 2,100 tokens.
 	t.Setenv("SHMEM_QA_MAX_TOKENS", "149948")
+	// The facts differ only in a number, so repeat folding would keep one.
+	t.Setenv(FoldRepeatsEnv, "off")
 	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
 	var facts []types.Fact
 	for i := range 6 {

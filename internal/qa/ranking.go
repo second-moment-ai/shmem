@@ -1,0 +1,157 @@
+package qa
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/warn"
+)
+
+// The model-free ranking stages Ask runs between recall and the reader,
+// each on by default and each turned off (or changed) by its own
+// environment variable. In a retrieval study on labelled questions over
+// real coding-agent stores, measured with the others on, they added
+// essential-fact recall as follows: identifier links +2.5 points, the
+// recency prior +1.6 (on questions about recent work), the reranker +0.9
+// (on one store), repeat folding +0.2. Sending linked facts last changes
+// only the order the reader sees them in.
+const (
+	// RecencyPriorEnv: a half-life ("6h"), or off.
+	RecencyPriorEnv = "SHMEM_QA_RECENCY_PRIOR"
+	// RerankEnv: n:bm25:prior_scale:length (ParseRerank), or off.
+	RerankEnv = "SHMEM_QA_RERANK"
+	// IdentLinksEnv: seeds:max_df:alpha:cap (ParseIdentLinks), or off.
+	IdentLinksEnv = "SHMEM_QA_IDENT_LINKS"
+	// FoldRepeatsEnv: on or off.
+	FoldRepeatsEnv = "SHMEM_QA_FOLD_REPEATS"
+	// LinkedLastEnv: on or off.
+	LinkedLastEnv = "SHMEM_QA_LINKED_LAST"
+)
+
+// settingOff is the value that turns a ranking stage off.
+const settingOff = "off"
+
+// Defaults, at the values the study measured.
+var (
+	defaultRecencyHalfLife = 6 * time.Hour
+	defaultRerank          = Rerank{N: 300, BM25: 0.5, PriorScale: 150, Len: 0.25}
+	defaultIdentLinks      = IdentLinks{Seeds: 20, MaxDF: 20, Alpha: 0.25, Cap: 20}
+)
+
+// Ranking is the set of ranking stages Ask applies; a nil field (or false)
+// is a stage turned off.
+type Ranking struct {
+	// RecencyHalfLife lifts newer facts in recall for a question about
+	// recent work (DetectRecentWork): a fact's score is multiplied by
+	// 1 + 2^(-age/half-life), ages measured from the question's time.
+	// 0 is off.
+	RecencyHalfLife time.Duration
+	Rerank          *Rerank
+	IdentLinks      *IdentLinks
+	// FoldRepeats folds facts that repeat an earlier-ranked fact (see
+	// foldRepeats) before the budget fills.
+	FoldRepeats bool
+	// LinkedLast sends the facts identifier links lifted into the budget
+	// after the facts ranked there on their own (see linkedLast).
+	LinkedLast bool
+}
+
+// rankingFromEnv reads the ranking stages from the environment. An
+// invalid value warns and keeps that stage's default.
+func rankingFromEnv() Ranking {
+	r := Ranking{
+		RecencyHalfLife: defaultRecencyHalfLife,
+		FoldRepeats:     true,
+		LinkedLast:      true,
+	}
+	if v := strings.TrimSpace(os.Getenv(RecencyPriorEnv)); v != "" {
+		if strings.EqualFold(v, settingOff) {
+			r.RecencyHalfLife = 0
+		} else if h, err := time.ParseDuration(v); err == nil && h > 0 {
+			r.RecencyHalfLife = h
+		} else {
+			warn.Warnf("config", "%s=%q is not a positive duration or off; using %s", RecencyPriorEnv, v, defaultRecencyHalfLife)
+		}
+	}
+	rr, err := ParseRerank(os.Getenv(RerankEnv))
+	if err != nil {
+		d := defaultRerank
+		warn.Warnf("config", "%s is invalid (%v); using the default %s", RerankEnv, err, &d)
+		rr = &d
+	}
+	r.Rerank = rr
+	il, err := ParseIdentLinks(os.Getenv(IdentLinksEnv))
+	if err != nil {
+		d := defaultIdentLinks
+		warn.Warnf("config", "%s is invalid (%v); using the default %s", IdentLinksEnv, err, &d)
+		il = &d
+	}
+	r.IdentLinks = il
+	r.FoldRepeats = onOffFromEnv(FoldRepeatsEnv)
+	r.LinkedLast = onOffFromEnv(LinkedLastEnv)
+	return r
+}
+
+// onOffFromEnv reads an on/off setting that defaults to on.
+func onOffFromEnv(name string) bool {
+	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(name))); v {
+	case "", "on":
+		return true
+	case settingOff:
+		return false
+	default:
+		warn.Warnf("config", "%s=%q is not on or off; leaving it on", name, v)
+		return true
+	}
+}
+
+// String gives the settings in the environment variables' syntax, for
+// SHMEM_VERBOSE.
+func (r Ranking) String() string {
+	recency := settingOff
+	if r.RecencyHalfLife > 0 {
+		recency = r.RecencyHalfLife.String()
+	}
+	onOff := func(b bool) string {
+		if b {
+			return "on"
+		}
+		return settingOff
+	}
+	return fmt.Sprintf("recency_prior=%s rerank=%s ident_links=%s fold_repeats=%s linked_last=%s",
+		recency, r.Rerank, r.IdentLinks, onOff(r.FoldRepeats), onOff(r.LinkedLast))
+}
+
+// recentWorkCue is the phrase DetectRecentWork looks for: a question that
+// asks what was done last, rather than about a named topic ("what was the
+// last thing we worked on?"). In the study, wider cues ("worked on",
+// "last thing") caught no recent-work question this one missed.
+var recentWorkCue = regexp.MustCompile(`(?i)\bwhat was the last\b`)
+
+// DetectRecentWork reports whether question asks about the most recent
+// work, the questions the recency prior applies to.
+func DetectRecentWork(question string) bool {
+	return recentWorkCue.MatchString(question)
+}
+
+// parseFields splits an "a:b:c" setting into exactly n numbers.
+func parseFields(v string, n int) ([]float64, error) {
+	parts := strings.Split(v, ":")
+	if len(parts) != n {
+		return nil, fmt.Errorf("want %d colon-separated numbers", n)
+	}
+	out := make([]float64, n)
+	for i, p := range parts {
+		x, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+		if err != nil || x < 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, fmt.Errorf("%q is not a number >= 0", p)
+		}
+		out[i] = x
+	}
+	return out, nil
+}
