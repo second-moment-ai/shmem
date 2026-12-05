@@ -22,10 +22,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/login"
@@ -184,9 +186,19 @@ func (s *Store) List() []Remote {
 // CheckURL refuses a remote URL a token can't safely be sent to: every
 // remote receives a bearer token, so it must be https, except on a
 // loopback host (localhost, 127.0.0.1, ::1) for local development.
+//
+// A server on a private network without TLS is a choice an operator can
+// make knowingly: SHMEM_ALLOW_HTTP_REMOTE=1 lets a token go to plain http
+// anywhere. It is off by default because the token, and every memory
+// synced with it, crosses that connection in the clear.
 func CheckURL(raw string) error {
 	if _, err := login.Origin(raw); err != nil {
-		return fmt.Errorf("%w: %q: a remote receives your token, so its URL must use https (plain http only for localhost, 127.0.0.1 or ::1)", ErrInvalidURL, raw)
+		if os.Getenv("SHMEM_ALLOW_HTTP_REMOTE") == "1" && strings.HasPrefix(strings.ToLower(raw), "http://") {
+			if u, perr := url.Parse(raw); perr == nil && u.Host != "" {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: %q: a remote receives your token, so its URL must use https (plain http only for localhost, 127.0.0.1 or ::1, or anywhere with SHMEM_ALLOW_HTTP_REMOTE=1 on a network you trust)", ErrInvalidURL, raw)
 	}
 	return nil
 }

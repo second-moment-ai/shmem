@@ -67,6 +67,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_CALLER_USER` | Caller user identity (stamped on facts) | — |
 | `SHMEM_CALLER_AGENT` | Caller agent label. Set it per tool (an MCP server's `env` block, a hook's `--caller-agent`), not in `~/.shmem/.env`. When unset, the CLI uses the agent running it or `cli`, and the MCP server uses the client's name from the MCP handshake. | detected |
 | `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports, every caller getting `SHMEM_CALLER_USER`'s identity. Use a one-entry `keys.json` | — |
+| `SHMEM_ALLOW_HTTP_REMOTE` | Set to `1` to let a token go to a plain-http remote that isn't on this machine, such as a server on a private network without TLS. The token, and the memory synced with it, then crosses that network unencrypted | off (https required except on loopback) |
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
 | `SHMEM_INSTALL_URL` | Where the server's empty-account answer tells people to install shmem | `https://shmem.secondmoment.ai/docs/latest/install/` |

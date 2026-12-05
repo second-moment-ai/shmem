@@ -374,6 +374,7 @@ func mustLoad(t *testing.T) *Store {
 // on a loopback host.
 func TestCredentialsOnlyOverHTTPS(t *testing.T) {
 	withRoot(t)
+	t.Setenv("SHMEM_ALLOW_HTTP_REMOTE", "")
 	for _, u := range []string{"http://shmem.example.com/mcp", "http://10.0.0.5:8080/mcp", "ftp://shmem.example.com/mcp"} {
 		if err := Add("plain", u, "tok"); !errors.Is(err, ErrInvalidURL) {
 			t.Errorf("Add(%q): got %v, want ErrInvalidURL", u, err)
@@ -396,5 +397,18 @@ func TestCredentialsOnlyOverHTTPS(t *testing.T) {
 	}
 	if _, err := SetToken("legacy", "new"); !errors.Is(err, ErrInvalidURL) {
 		t.Errorf("SetToken on an http remote: got %v, want ErrInvalidURL", err)
+	}
+}
+
+// An operator on a private network can opt in to plain http knowingly;
+// other schemes stay refused.
+func TestHTTPRemoteOptIn(t *testing.T) {
+	withRoot(t)
+	t.Setenv("SHMEM_ALLOW_HTTP_REMOTE", "1")
+	if err := Add("lan", "http://10.0.0.5:8705/mcp", "tok"); err != nil {
+		t.Errorf("http remote with SHMEM_ALLOW_HTTP_REMOTE=1: %v", err)
+	}
+	if err := Add("ftp", "ftp://shmem.example.com/mcp", "tok"); !errors.Is(err, ErrInvalidURL) {
+		t.Errorf("ftp remote: got %v, want ErrInvalidURL", err)
 	}
 }
