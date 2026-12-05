@@ -229,14 +229,19 @@ func TestBudgetCutAmongReusedRowids(t *testing.T) {
 // share events) is still due: the scan moves the cursor past it. Probing
 // only the user's own facts left an account whose next scanWindow rows
 // were all derived never due again, with its own work stuck behind them.
+// The stall here outlasts lateGrace: draining it must still reach facts
+// stamped before the first drain window's lateGrace floor.
 func TestScanDuePastAWindowOfDerivedRows(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	if err := saveScanState(root, refreshState{LastEval: time.Now().Add(-14 * 24 * time.Hour), ByArrival: true}); err != nil {
+		t.Fatal(err)
+	}
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := time.Now().Add(-time.Hour)
+	at := time.Now().Add(-10 * 24 * time.Hour)
 	for i := 0; i < scanWindow; i++ {
 		meta := map[string]string{"redacted_by": "share"}
 		if i%100 == 0 {
