@@ -430,6 +430,13 @@ func FormatContextNumbered(facts []types.Fact, maxCharsPerFact int, asker []stri
 // capture provenance gets a stamp line: its header carries the stamps and
 // its content moves to the next line. Nobody else's stamps are rendered.
 func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, own ownership, numbered bool) (string, []types.Fact) {
+	return formatContextDated(facts, maxCharsPerFact, asker, names, own, numbered, false)
+}
+
+// formatContextDated is formatContext; with dated set, every record's
+// head carries its date beside its time (Experiment.ReaderLatest), not
+// only the group's date header above it.
+func formatContextDated(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, own ownership, numbered, dated bool) (string, []types.Fact) {
 	if len(facts) == 0 {
 		return "", nil
 	}
@@ -568,6 +575,9 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 			}
 			for _, fact := range sess.facts {
 				ts := fact.Timestamp.Format("15:04")
+				if dated {
+					ts = fact.Timestamp.Format("2006/01/02 15:04")
+				}
 				content := fact.Content
 				if maxCharsPerFact > 0 && len(content) > maxCharsPerFact {
 					content = content[:maxCharsPerFact] + "..."

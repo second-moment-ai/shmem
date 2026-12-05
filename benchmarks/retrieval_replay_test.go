@@ -561,6 +561,10 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.RerankEnv, os.Getenv(qa.RerankEnv))
 		e.Rerank, set = rr, true
 	}
+	if readerLatestFromEnv(t) {
+		t.Logf("%s=1", qa.ReaderLatestEnv)
+		e.ReaderLatest, set = true, true
+	}
 	if !set {
 		return nil, arm
 	}

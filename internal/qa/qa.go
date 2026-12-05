@@ -935,12 +935,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// A teammate's capture provenance never reaches the model.
 	own := newOwnership(asker, trustOwner)
 	recallResult.Facts = fenceForeign(recallResult.Facts, own, foreignMetadata)
-	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true)
+	context, records := formatContextDated(recallResult.Facts, 0, asker, names, own, true, exp.readerLatest())
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
 	prompt := exp.stripAntiRefusal(BuildCitedPrompt(question, context, target.PromptType, today, exp.concisePrompt()))
+	if exp.readerLatest() {
+		prompt = withLatestClause(prompt)
+	}
 	if exp != nil && exp.PromptWriter == PromptWriterReader {
 		if w, werr := llm.CompleteOrGenerate(p.LLM, instructionWriterPrompt(question, today)); werr == nil {
 			if ins := strings.TrimSpace(w.Text); ins != "" {

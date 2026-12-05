@@ -200,6 +200,11 @@ type Experiment struct {
 	// the production prompt.
 	PromptWriter string `json:"prompt_writer,omitempty"`
 
+	// ReaderLatest dates every record in the reader's context and tells
+	// the reader that where records disagree the latest one holds
+	// (reader_latest.go). false is production.
+	ReaderLatest bool `json:"reader_latest,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`
