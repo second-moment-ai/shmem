@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -216,7 +217,7 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 	for i, f := range outgoing {
 		ids[i] = string(f.ID)
 	}
-	snippet := factSnippet(outgoing[0])
+	snippet := ShareTitle(outgoing)
 	eventFact := p.buildEventFact("share", ids)
 
 	grantWarning := ""
@@ -1439,6 +1440,86 @@ func (p Publisher) grantWarningFor(projectName string) string {
 // FactSnippet is factSnippet, for a view built outside a Publisher.
 func FactSnippet(f types.Fact) string { return factSnippet(f) }
 
+// NarrationHeadline splits a narration's first line into the headline
+// it leads with ("# <title>") and the line itself. Only a fact marked
+// narrated is split: elsewhere a leading "# " is the speaker's own text.
+// ok is false when f carries no headline; then body is its content.
+func NarrationHeadline(f types.Fact) (title, body string, ok bool) {
+	if !types.IsNarrated(f) {
+		return "", f.Content, false
+	}
+	rest, found := strings.CutPrefix(f.Content, "# ")
+	if !found {
+		return "", f.Content, false
+	}
+	t, b, found := strings.Cut(rest, "\n")
+	if !found {
+		return "", f.Content, false
+	}
+	return strings.TrimSpace(t), b, true
+}
+
+// WithHeadline is a narration's first line led by its headline, the
+// form NarrationHeadline splits. A reader's title for the share is its
+// earliest fact's first line, so this is how the headline reaches
+// readers in other accounts: as content the share filters and the share
+// check read, not as metadata that would skip them.
+func WithHeadline(title, line string) string {
+	title = strings.Join(strings.Fields(title), " ")
+	if title == "" {
+		return line
+	}
+	return "# " + title + "\n" + line
+}
+
+// ShareTitle is the title of a share of facts, for readers with no
+// headline of their own: the first line of the earliest fact that is
+// not a captured tool call (see IsToolCall), since "[Bash] cd …" says
+// nothing about the moment. A subagent's report is titled by its own
+// first line, not the tag it is wrapped in (see titleLine). When every
+// fact is a call it is the earliest fact's first line. "" when facts is
+// empty: the caller says what a share with nothing left to read looks
+// like.
+func ShareTitle(facts []types.Fact) string {
+	if len(facts) == 0 {
+		return ""
+	}
+	ordered := slices.Clone(facts)
+	slices.SortStableFunc(ordered, func(a, b types.Fact) int { return a.Timestamp.Compare(b.Timestamp) })
+	for _, f := range ordered {
+		if !IsToolCall(f) {
+			if t := titleLine(f); t != "" {
+				return t
+			}
+		}
+	}
+	return factSnippet(ordered[0])
+}
+
+// bareTagRe matches a line that is only a bracketed tag, such as the
+// "[SubagentHandback]" or "[Subagent hand-back]" a report ships under
+// once its wrapping is tidied away (see TidyHandback).
+var bareTagRe = regexp.MustCompile(`^\[[^\]\n]+\]$`)
+
+// titleLine is f's first line as a title: a subagent's report read
+// without its wrapping, and a first line that is only a tag skipped for
+// the next line that says something.
+func titleLine(f types.Fact) string {
+	content := f.Content
+	if tidied, ok := TidyHandback(f); ok {
+		content = tidied
+	}
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	for i, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || (i == 0 && bareTagRe.MatchString(ln)) {
+			continue
+		}
+		return factSnippet(types.Fact{Content: ln})
+	}
+	return factSnippet(f)
+}
+
 // factSnippet renders a short one-line handle for a fact: its first
 // line, truncated.
 func factSnippet(f types.Fact) string {
@@ -1536,11 +1617,20 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 	for _, f := range facts {
 		live[string(f.ID)] = f
 	}
-	snippet := func(id string) string {
-		if f, ok := live[id]; ok {
-			return factSnippet(f)
+	// A share is titled from the facts of it this machine holds: a
+	// reader still syncing may hold some and not others. Only a share
+	// with none of its facts left reads as retracted.
+	snippet := func(ids []string) string {
+		var held []types.Fact
+		for _, id := range ids {
+			if f, ok := live[id]; ok {
+				held = append(held, f)
+			}
 		}
-		return "(retracted)"
+		if len(held) == 0 {
+			return "(retracted)"
+		}
+		return ShareTitle(held)
 	}
 
 	titles := p.nominationTitles()
@@ -1565,7 +1655,7 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 		out = append(out, LogEntry{
 			When: f.Timestamp, Actor: f.Metadata["actor"], Person: f.Person(), Event: f.Metadata["event"],
 			FactID: head, FactIDs: ids, Count: f.Metadata["count"], Target: f.Project,
-			Snippet: snippet(head),
+			Snippet: snippet(ids),
 		})
 		if out[len(out)-1].Snippet != "(retracted)" {
 			// A retracted share keeps no title either: deleting the

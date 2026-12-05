@@ -245,6 +245,11 @@ func TestScanRedactionThatRewritesNarratesOnlyThatFact(t *testing.T) {
 		if !types.IsNarrated(*f) || strings.Contains(f.Content, "this morning") || strings.Contains(f.Content, "Acme") {
 			t.Errorf("first fact's stand-in = %q (narrated %v), want a narrated line without the rewrite or the client", f.Content, types.IsNarrated(*f))
 		}
+		// A redacted span is the speakers' own words: a record narrated
+		// inside it carries no headline.
+		if strings.HasPrefix(f.Content, "# ") {
+			t.Errorf("a record narrated inside a redacted span leads with a headline: %q", f.Content)
+		}
 	}
 }
 
@@ -751,6 +756,17 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	}
 	if f := getFact(t, dbPath, pending[0].ShipIDs[0]); f.Metadata["narration_title"] != "Importer rows" {
 		t.Errorf("first line's title = %q", f.Metadata["narration_title"])
+	}
+	// The first line leads with the headline, the same one the sharer's
+	// own log records (the item's title), so readers in other accounts
+	// see it too; the other lines carry none.
+	if pending[0].Title != "Importer rows" {
+		t.Errorf("item title = %q, want the narration's", pending[0].Title)
+	}
+	for i, want := range []string{"# Importer rows\nUser asked why the importer drops rows.", "Agent raised the batch size; no change.", "Agent kept looking."} {
+		if f := getFact(t, dbPath, pending[0].ShipIDs[i]); f.Content != want {
+			t.Errorf("line %d = %q, want %q", i, f.Content, want)
+		}
 	}
 }
 
