@@ -63,6 +63,7 @@ func newViewUpdateCmd() *cobra.Command {
 		window      int
 		v2          bool
 		v2opt       view.Options
+		redream     int
 	)
 	cmd := &cobra.Command{
 		Use:   "update",
@@ -107,6 +108,9 @@ func newViewUpdateCmd() *cobra.Command {
 				Flush:       !background && !noFlush,
 				Embedder:    llm.EmbedderFromEnv(),
 			}
+			if redream > 0 {
+				v2 = true
+			}
 			if v2 {
 				opt.EpisodeChars, opt.DreamChars, opt.DreamGrowth = v2opt.EpisodeChars, v2opt.DreamChars, v2opt.DreamGrowth
 				opt.RowWords, opt.LessonWords = v2opt.RowWords, v2opt.LessonWords
@@ -127,6 +131,12 @@ func newViewUpdateCmd() *cobra.Command {
 			update := m.Update
 			if v2 {
 				update = m.UpdateV2
+			}
+			if redream > 0 {
+				update = func(ctx context.Context) (view.Stats, error) {
+					n, err := m.Redream(ctx, redream)
+					return view.Stats{Merges: n}, err
+				}
 			}
 			stats, err := update(ctx)
 			if background {
@@ -154,6 +164,7 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().IntVar(&v2opt.DreamChars, "dream-chars", 0, "v2: history characters one rewrite sees; longer histories are folded (default 400000)")
 	cmd.Flags().Float64Var(&v2opt.DreamGrowth, "dream-growth", 0, "v2: rewrite a row when its history grows by this fraction (default 0.5)")
 	cmd.Flags().IntVar(&v2opt.RowWords, "row-words", 0, "v2: words per row (default 350)")
+	cmd.Flags().IntVar(&redream, "redream", 0, "v2: read no facts; rebuild rows and lessons from the existing episodes, replaying this many episodes per step")
 	cmd.Flags().IntVar(&v2opt.LessonWords, "lesson-words", 0, "v2: words in the lesson layer (default 700)")
 	return cmd
 }

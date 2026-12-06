@@ -182,3 +182,33 @@ func TestUpdateV2MergesSynonymKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestRedreamReplaysEpisodes(t *testing.T) {
+	st := openStore(t)
+	seed(t, st)
+	d := &dreamer{}
+	m, err := NewMaintainer(st, d, Options{Settle: -1, Flush: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateV2(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	episodes := len(d.prompts["episode"])
+	d.prompts["dream"] = nil
+	n, err := m.Redream(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.prompts["episode"]) != episodes {
+		t.Fatal("redream read facts")
+	}
+	first := d.prompts["dream"][0]
+	if strings.Contains(first, "digest of s2") {
+		t.Fatalf("the first replay step saw a later episode:\n%s", first)
+	}
+	// Each row is rewritten at one episode, then again at two.
+	if n != 4 {
+		t.Fatalf("rewrites = %d, want 4", n)
+	}
+}

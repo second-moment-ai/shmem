@@ -468,6 +468,12 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 			if kind == "" {
 				kind = "rule"
 			}
+			if last := &eps[len(eps)-1]; !contains(last.Keys, key) {
+				// The session is part of the history of every row it
+				// gave a rule to.
+				last.Keys = append(last.Keys, key)
+				update(key).Sources = append(update(key).Sources, ids...)
+			}
 			u := update(key)
 			u.Exceptions = append(u.Exceptions, store.ViewException{
 				FactID: f.ID, Kind: kind, Who: strings.TrimSpace(x.Who), Text: text,
@@ -515,6 +521,15 @@ func (m *Maintainer) histories() (map[[2]string]*rowHistory, error) {
 		}
 	}
 	for id, h := range out {
+		if m.replayUntil > 0 && len(h.episodes) > 0 {
+			var vis []store.ViewEpisode
+			for _, e := range h.episodes {
+				if m.replaySeen[e.Project+"\x1f"+e.Session] {
+					vis = append(vis, e)
+				}
+			}
+			h.episodes = vis
+		}
 		v, err := m.Store.ViewState(dreamStateName(id[0], id[1]))
 		if err != nil {
 			return nil, err
@@ -689,6 +704,15 @@ func (m *Maintainer) dreamRow(h *rowHistory) error {
 	dl := m.dreamLLM()
 	if !dl.CanGenerate() {
 		return fmt.Errorf("view: the dream model cannot generate")
+	}
+	if m.replayUntil > 0 {
+		var vis []store.ViewException
+		for _, e := range row.Exceptions {
+			if e.Timestamp.Unix() <= m.replayUntil {
+				vis = append(vis, e)
+			}
+		}
+		row.Exceptions = vis
 	}
 	budget := m.Opt.DreamChars
 	exBudget := budget / 4
@@ -1022,4 +1046,64 @@ func (m *Maintainer) consolidateKeys(eps []store.ViewEpisode, updates []store.Vi
 		out = append(out, u)
 	}
 	return eps, out
+}
+
+// Redream rebuilds every row and the lesson layer from the episodes
+// already in the view, without reading facts: it clears the rows' text,
+// then replays the episodes in time order, step at a time, rewriting
+// rows as their history grows, as UpdateV2 would have. Rows whose
+// history ends up longer than DreamChars are folded. It lets one set of
+// episodes be rewritten by different models and budgets.
+func (m *Maintainer) Redream(ctx context.Context, step int) (int, error) {
+	m.Opt = m.Opt.v2Defaults()
+	if step <= 0 {
+		step = 20
+	}
+	eps, err := m.Store.ViewEpisodes("")
+	if err != nil {
+		return 0, err
+	}
+	rows, err := m.Store.ViewRows("")
+	if err != nil {
+		return 0, err
+	}
+	projects := map[string]bool{}
+	for _, r := range rows {
+		projects[r.Project] = true
+		if err := m.Store.SetViewSummary(r.Project, r.Key, "", nil, true); err != nil {
+			return 0, err
+		}
+		if err := m.Store.SetViewState(dreamStateName(r.Project, r.Key), "0"); err != nil {
+			return 0, err
+		}
+	}
+	for p := range projects {
+		if err := m.Store.SetViewState(lessonState+"\x1f"+p, "0"); err != nil {
+			return 0, err
+		}
+	}
+	m.replaySeen = map[string]bool{}
+	defer func() { m.replaySeen, m.replayUntil = nil, 0 }()
+	total := 0
+	for i := 0; i < len(eps); {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		end := min(i+step, len(eps))
+		for _, e := range eps[i:end] {
+			m.replaySeen[e.Project+"\x1f"+e.Session] = true
+			if t := e.Last.Unix(); t > m.replayUntil {
+				m.replayUntil = t
+			}
+		}
+		i = end
+		n, err := m.dreamDue(ctx, false)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		m.Opt.Log("view: replayed %d of %d episodes, %d rewrites", i, len(eps), total)
+	}
+	n, err := m.dreamDue(ctx, true)
+	return total + n, err
 }

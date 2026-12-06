@@ -107,6 +107,11 @@ type Maintainer struct {
 	Store *store.FactStore
 	LLM   llm.LLM
 	Opt   Options
+
+	// Redream's replay: the episodes visible so far, and the newest
+	// fact time among them (unix seconds; 0 when not replaying).
+	replaySeen  map[string]bool
+	replayUntil int64
 }
 
 // NewMaintainer returns a maintainer over st using l, creating the view's
