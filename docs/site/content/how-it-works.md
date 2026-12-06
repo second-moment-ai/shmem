@@ -177,6 +177,14 @@ call:
    file, can then enter the budget even when each matches the question
    weakly. At most 20 facts enter this way, none that repeats a fact
    already ranked, and the budget does not grow.
+
+   With `SHMEM_QA_SESSION_LINKS` set to a span (off by default), each of
+   those top facts also passes the same share to the facts captured in
+   its own session within that many places of it, before or after, in
+   the order they were captured: the steps of one piece of work, say,
+   where only one step names what the question asks about. A fact with
+   no `session_id` has no session links. These count toward the same 20,
+   and a fact linked both ways gets its share once.
 4. The list is cut to the fact budget.
 
 In a retrieval study on labelled questions over real coding-agent stores,
@@ -184,7 +192,7 @@ measured with the others on, the identifier links added 2.5 points of
 essential-fact recall, the recency prior 1.6, the reranker 0.9 on one
 store, and repeat folding 0.2. Each stage has its own setting
 (`SHMEM_QA_RECENCY_PRIOR`, `SHMEM_QA_RERANK`, `SHMEM_QA_IDENT_LINKS`,
-`SHMEM_QA_FOLD_REPEATS`; see
+`SHMEM_QA_SESSION_LINKS`, `SHMEM_QA_FOLD_REPEATS`; see
 [Environment](environment.md)), and `off` turns it off.
 
 The reranker and the links read a **ranking index** kept in side tables of

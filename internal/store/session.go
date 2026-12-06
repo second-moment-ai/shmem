@@ -249,17 +249,8 @@ func factSessionState(db *sql.DB) (schemaMissing, pending bool, err error) {
 // up to window after. ok is false when the fact has no session row, so the
 // caller falls back to time across the store. The caller holds s.mu.
 func (s *FactStore) sessionNeighbors(rid int64, window int) (ids []types.FactID, ok bool, err error) {
-	if s.noFactSession {
-		return nil, false, nil
-	}
-	// Until the backfill finishes, a session's older facts may have no row,
-	// and a same-session answer would silently leave them out.
-	var pending int
-	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM fact_session_backfill)`).Scan(&pending); err != nil {
-		return nil, false, fmt.Errorf("session neighbors: %w", err)
-	}
-	if pending == 1 {
-		return nil, false, nil
+	if ready, err := s.factSessionReady(); err != nil || !ready {
+		return nil, false, err
 	}
 	var session string
 	var ts int64
@@ -270,18 +261,7 @@ func (s *FactStore) sessionNeighbors(rid int64, window int) (ids []types.FactID,
 	if err != nil {
 		return nil, false, fmt.Errorf("session neighbors: %w", err)
 	}
-	rows, err := s.db.Query(`
-		SELECT f.id FROM (
-			SELECT * FROM (
-				SELECT rid, ts_ms FROM fact_session WHERE session = ? AND (ts_ms, rid) < (?, ?)
-				ORDER BY ts_ms DESC, rid DESC LIMIT ?)
-			UNION ALL SELECT ?, ?
-			UNION ALL SELECT * FROM (
-				SELECT rid, ts_ms FROM fact_session WHERE session = ? AND (ts_ms, rid) > (?, ?)
-				ORDER BY ts_ms, rid LIMIT ?)
-		) t JOIN facts f ON f.rowid = t.rid
-		ORDER BY t.ts_ms, t.rid`,
-		session, ts, rid, window, rid, ts, session, ts, rid, window)
+	rows, err := s.db.Query(sessionWindowSQL, session, ts, rid, window, rid, ts, session, ts, rid, window)
 	if err != nil {
 		return nil, false, fmt.Errorf("session neighbors: %w", err)
 	}
@@ -290,4 +270,98 @@ func (s *FactStore) sessionNeighbors(rid int64, window int) (ids []types.FactID,
 		return nil, false, err
 	}
 	return ids, true, nil
+}
+
+// factSessionReady reports whether fact_session can answer for every fact:
+// the table exists and its backfill has finished. Until the backfill
+// finishes, a session's older facts may have no row, and a same-session
+// answer would silently leave them out. The caller holds s.mu.
+func (s *FactStore) factSessionReady() (bool, error) {
+	if s.noFactSession {
+		return false, nil
+	}
+	var pending int
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM fact_session_backfill)`).Scan(&pending); err != nil {
+		return false, fmt.Errorf("session neighbors: %w", err)
+	}
+	return pending == 0, nil
+}
+
+// sessionWindowSQL reads the facts of one session around one of them, in
+// capture order: up to a window before it, the fact itself, and up to a
+// window after. Both sides are range scans of idx_fact_session_order that
+// stop after the window, so the cost does not depend on the session's or
+// the store's size. Arguments: session, ts_ms, rid, window, rid, ts_ms,
+// session, ts_ms, rid, window.
+const sessionWindowSQL = `
+	SELECT f.id FROM (
+		SELECT * FROM (
+			SELECT rid, ts_ms FROM fact_session WHERE session = ? AND (ts_ms, rid) < (?, ?)
+			ORDER BY ts_ms DESC, rid DESC LIMIT ?)
+		UNION ALL SELECT ?, ?
+		UNION ALL SELECT * FROM (
+			SELECT rid, ts_ms FROM fact_session WHERE session = ? AND (ts_ms, rid) > (?, ?)
+			ORDER BY ts_ms, rid LIMIT ?)
+	) t JOIN facts f ON f.rowid = t.rid
+	ORDER BY t.ts_ms, t.rid`
+
+// SessionNeighbors returns, for each of ids that belongs to a session (see
+// migrateFactSession), the facts within span places of it in that
+// session's capture order, the fact itself left out, oldest first. A fact
+// with no session row has no entry, and neither does any fact while the
+// backfill of fact_session is unfinished (see factSessionReady): unlike
+// Neighbors there is no fallback to time across the store. Each fact costs
+// two indexed lookups and two range scans of at most span rows, whatever
+// the store's size.
+func (s *FactStore) SessionNeighbors(ids []types.FactID, span int) (map[types.FactID][]types.FactID, error) {
+	if len(ids) == 0 || span <= 0 {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if ready, err := s.factSessionReady(); err != nil || !ready {
+		return nil, err
+	}
+	row, err := s.db.Prepare(`SELECT s.rid, s.session, s.ts_ms
+		FROM facts f JOIN fact_session s ON s.rid = f.rowid WHERE f.id = ?`)
+	if err != nil {
+		return nil, fmt.Errorf("session neighbors: %w", err)
+	}
+	defer row.Close()
+	win, err := s.db.Prepare(sessionWindowSQL)
+	if err != nil {
+		return nil, fmt.Errorf("session neighbors: %w", err)
+	}
+	defer win.Close()
+	out := make(map[types.FactID][]types.FactID, len(ids))
+	for _, id := range ids {
+		if _, done := out[id]; done {
+			continue
+		}
+		var rid, ts int64
+		var session string
+		switch err := row.QueryRow(string(id)).Scan(&rid, &session, &ts); err {
+		case nil:
+		case sql.ErrNoRows:
+			continue
+		default:
+			return nil, fmt.Errorf("session neighbors: %w", err)
+		}
+		rows, err := win.Query(session, ts, rid, span, rid, ts, session, ts, rid, span)
+		if err != nil {
+			return nil, fmt.Errorf("session neighbors: %w", err)
+		}
+		got, err := scanIDs(rows)
+		if err != nil {
+			return nil, err
+		}
+		near := make([]types.FactID, 0, len(got))
+		for _, n := range got {
+			if n != id {
+				near = append(near, n)
+			}
+		}
+		out[id] = near
+	}
+	return out, nil
 }

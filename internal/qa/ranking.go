@@ -26,6 +26,10 @@ const (
 	RerankEnv = "SHMEM_QA_RERANK"
 	// IdentLinksEnv: seeds:max_df:alpha:cap (ParseIdentLinks), or off.
 	IdentLinksEnv = "SHMEM_QA_IDENT_LINKS"
+	// SessionLinksEnv: the span of the identifier-link stage's
+	// same-session links (ParseSessionSpan), or off. Off when
+	// IdentLinksEnv is.
+	SessionLinksEnv = "SHMEM_QA_SESSION_LINKS"
 	// FoldRepeatsEnv: on or off.
 	FoldRepeatsEnv = "SHMEM_QA_FOLD_REPEATS"
 )
@@ -38,6 +42,7 @@ var (
 	defaultRecencyHalfLife = 6 * time.Hour
 	defaultRerank          = Rerank{N: 300, BM25: 0.5, PriorScale: 150, Len: 0.25}
 	defaultIdentLinks      = IdentLinks{Seeds: 20, MaxDF: 20, Alpha: 0.25, Cap: 20}
+	defaultSessionSpan     = 0
 )
 
 // Ranking is the set of ranking stages Ask applies; a nil field (or false)
@@ -84,6 +89,14 @@ func rankingFromEnv() Ranking {
 		warn.Warnf("config", "%s is invalid (%v); using the default %s", IdentLinksEnv, err, &d)
 		il = &d
 	}
+	if il != nil {
+		span, err := ParseSessionSpan(os.Getenv(SessionLinksEnv))
+		if err != nil {
+			warn.Warnf("config", "%s is invalid (%v); using the default %s", SessionLinksEnv, err, spanString(defaultSessionSpan))
+			span = defaultSessionSpan
+		}
+		il.Span = span
+	}
 	r.IdentLinks = il
 	r.FoldRepeats = onOffFromEnv(FoldRepeatsEnv)
 	return r
@@ -115,8 +128,20 @@ func (r Ranking) String() string {
 		}
 		return settingOff
 	}
-	return fmt.Sprintf("recency_prior=%s rerank=%s ident_links=%s fold_repeats=%s",
-		recency, r.Rerank, r.IdentLinks, onOff(r.FoldRepeats))
+	span := 0
+	if r.IdentLinks != nil {
+		span = r.IdentLinks.Span
+	}
+	return fmt.Sprintf("recency_prior=%s rerank=%s ident_links=%s session_links=%s fold_repeats=%s",
+		recency, r.Rerank, r.IdentLinks, spanString(span), onOff(r.FoldRepeats))
+}
+
+// spanString gives a session span in ParseSessionSpan's syntax.
+func spanString(span int) string {
+	if span <= 0 {
+		return settingOff
+	}
+	return strconv.Itoa(span)
 }
 
 // recentWorkCue is the phrase DetectRecentWork looks for: a question that

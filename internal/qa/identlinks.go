@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/rankterms"
@@ -30,11 +31,21 @@ import (
 // is sorted again. A linked fact may come from outside the ranking; it
 // then has no score of its own and must pass the caller's filter. At most
 // Cap facts from below the cut (or outside the ranking) enter the budget.
+//
+// When Span is above 0, each seed also links to the facts of its own
+// session within Span places of it in the session's capture order
+// (store.SessionNeighbors), on the same terms: the same share of the
+// seed's score, once per seed whichever way a fact is linked, under the
+// same Cap. A seed with no session has no session links.
 type IdentLinks struct {
 	Seeds int     `json:"seeds"`
 	MaxDF int     `json:"max_df"`
 	Alpha float64 `json:"alpha"`
 	Cap   int     `json:"cap"`
+	// Span is how many places on each side of a seed, in its session's
+	// capture order, a fact may sit and be linked; 0 turns session links
+	// off. Set by SHMEM_QA_SESSION_LINKS (ParseSessionSpan).
+	Span int `json:"span,omitempty"`
 }
 
 // linkRankK is the reciprocal-rank constant the link scores use.
@@ -78,6 +89,27 @@ func (l *IdentLinks) String() string {
 	return fmt.Sprintf("%d:%d:%g:%d", l.Seeds, l.MaxDF, l.Alpha, l.Cap)
 }
 
+// maxSessionSpan bounds the session span, so the session lookups per ask
+// stay a small fixed amount of work.
+const maxSessionSpan = 100
+
+// ParseSessionSpan reads the session-link span: a number of places in
+// [1, 100], or "off" (0). An empty string is the default.
+func ParseSessionSpan(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return defaultSessionSpan, nil
+	}
+	if strings.EqualFold(v, settingOff) {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > maxSessionSpan {
+		return 0, fmt.Errorf("session links %q: want a span in [1, %d] or off", v, maxSessionSpan)
+	}
+	return n, nil
+}
+
 // linkPoolPct is how far below the budget, in percent of it, the ranking
 // is kept for links to lift facts from. The study's ranking held a third
 // more facts than the budget at this step.
@@ -95,13 +127,14 @@ func (l *IdentLinks) pool(budget int) int {
 // provides it.
 type identStore interface {
 	IdentFacts(ident string, limit int) (ids []types.FactID, common bool, err error)
+	SessionNeighbors(ids []types.FactID, span int) (map[types.FactID][]types.FactID, error)
 	GetMany(ids []types.FactID) ([]types.Fact, error)
 }
 
 // propagate returns ranked re-ordered after the seeds pass score to the
-// facts that share a rare identifier with them, cut to budget, and the
-// facts that entered the budget from below the cut or from outside the
-// ranking. keep is the caller's filter for facts from outside it. A
+// facts that share a rare identifier with them and (Span above 0) to their
+// session neighbours, cut to budget, and the facts that entered the budget
+// from below the cut or from outside the ranking. keep is the caller's filter for facts from outside it. A
 // lookup that fails links nothing.
 func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool) ([]types.Fact, []types.FactID) {
 	if l == nil || s == nil || len(ranked) == 0 || budget <= 0 {
@@ -121,16 +154,43 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		byID[f.ID] = c
 		order = append(order, c)
 	}
+	nSeeds := min(l.Seeds, len(ranked))
+	// Full-scan padding matched nothing in the question: its identifiers
+	// and its session say nothing about what the question is after.
+	seeds := make([]types.FactID, 0, nSeeds)
+	for _, f := range ranked[:nSeeds] {
+		if !unmatched[f.ID] {
+			seeds = append(seeds, f.ID)
+		}
+	}
+	var near map[types.FactID][]types.FactID
+	if l.Span > 0 && len(seeds) > 0 {
+		near, _ = s.SessionNeighbors(seeds, l.Span)
+	}
+	link := func(id types.FactID, give float64, linked map[types.FactID]bool) {
+		if linked[id] {
+			return
+		}
+		linked[id] = true
+		c, ok := byID[id]
+		if !ok {
+			c = &cand{rank: -1}
+			byID[id] = c
+			order = append(order, c)
+		}
+		c.got += give
+	}
 	hitsFor := map[string][]types.FactID{}
-	for i := 0; i < min(l.Seeds, len(ranked)); i++ {
+	for i := 0; i < nSeeds; i++ {
 		seed := ranked[i]
 		if unmatched[seed.ID] {
-			// Full-scan padding matched nothing in the question: its
-			// identifiers say nothing about what the question is after.
 			continue
 		}
 		give := l.Alpha / (linkRankK + float64(i))
 		linked := map[types.FactID]bool{seed.ID: true}
+		for _, id := range near[seed.ID] {
+			link(id, give, linked)
+		}
 		for _, ident := range rankterms.Identifiers(seed.Content) {
 			hits, ok := hitsFor[ident]
 			if !ok {
@@ -146,17 +206,7 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 				continue
 			}
 			for _, id := range hits {
-				if linked[id] {
-					continue
-				}
-				linked[id] = true
-				c, ok := byID[id]
-				if !ok {
-					c = &cand{rank: -1}
-					byID[id] = c
-					order = append(order, c)
-				}
-				c.got += give
+				link(id, give, linked)
 			}
 		}
 	}

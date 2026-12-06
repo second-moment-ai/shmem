@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -533,5 +534,102 @@ func TestFactSession_IncompleteSchemaRecreatesTriggers(t *testing.T) {
 	addSessionFact(t, s, "a1", "A", 0)
 	if got, want := sessionRows(t, s), []string{"a1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("rows after insert = %v, want %v: the old trigger survived", got, want)
+	}
+}
+
+func sessionNeighborIDs(t *testing.T, s *FactStore, span int, ids ...string) map[string][]string {
+	t.Helper()
+	in := make([]types.FactID, len(ids))
+	for i, id := range ids {
+		in[i] = types.FactID(id)
+	}
+	got, err := s.SessionNeighbors(in, span)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]string{}
+	for id, near := range got {
+		out[string(id)] = []string{}
+		for _, n := range near {
+			out[string(id)] = append(out[string(id)], string(n))
+		}
+	}
+	return out
+}
+
+// SessionNeighbors gives each fact's neighbours within its own session, in
+// capture order, without the fact itself; a fact with no session, or not
+// in the store, has no entry.
+func TestSessionNeighbors(t *testing.T) {
+	s := newTestStore(t)
+	for i, id := range []string{"a1", "b1", "a2", "b2", "a3", "loose", "a4", "a5"} {
+		session := "A"
+		switch id[0] {
+		case 'b':
+			session = "B"
+		case 'l':
+			session = ""
+		}
+		addSessionFact(t, s, id, session, i)
+	}
+	got := sessionNeighborIDs(t, s, 1, "a3", "b1", "loose", "missing", "a3")
+	want := map[string][]string{"a3": {"a2", "a4"}, "b1": {"b2"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("span 1 = %v, want %v", got, want)
+	}
+	if got, want := sessionNeighborIDs(t, s, 2, "a1"), (map[string][]string{"a1": {"a2", "a3"}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("span 2 from the session's first fact = %v, want %v", got, want)
+	}
+	if got := sessionNeighborIDs(t, s, 0, "a3"); len(got) != 0 {
+		t.Errorf("span 0 = %v, want nothing", got)
+	}
+}
+
+// Until the backfill finishes, a session's older facts may have no row, so
+// SessionNeighbors answers nothing rather than a partial session.
+func TestSessionNeighbors_PendingBackfill(t *testing.T) {
+	s := newTestStore(t)
+	addSessionFact(t, s, "a1", "A", 0)
+	addSessionFact(t, s, "a2", "A", 1)
+	if _, err := s.db.Exec(`INSERT INTO fact_session_backfill(done_rid) VALUES (0)`); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionNeighborIDs(t, s, 5, "a1"); len(got) != 0 {
+		t.Errorf("with the backfill pending = %v, want nothing", got)
+	}
+}
+
+// Both lookups SessionNeighbors runs read indexes only: no table scan of
+// facts or fact_session, so the cost per fact does not grow with the store.
+func TestSessionNeighbors_Indexed(t *testing.T) {
+	s := newTestStore(t)
+	for _, c := range []struct {
+		q    string
+		args []any
+	}{
+		{`SELECT s.rid, s.session, s.ts_ms FROM facts f JOIN fact_session s ON s.rid = f.rowid WHERE f.id = ?`, []any{"x"}},
+		{sessionWindowSQL, []any{"S", 1, 1, 5, 1, 1, "S", 1, 1, 5}},
+	} {
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN "+c.q, c.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		for _, d := range plan {
+			for _, table := range []string{"SCAN facts ", "SCAN f ", "SCAN fact_session ", "SCAN s "} {
+				if strings.HasPrefix(d+" ", table) {
+					t.Errorf("plan scans a table: %q in %v", d, plan)
+				}
+			}
+		}
 	}
 }

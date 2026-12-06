@@ -19,7 +19,7 @@ import (
 
 func clearRankingEnv(t *testing.T) {
 	t.Helper()
-	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, FoldRepeatsEnv} {
+	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "")
 	}
 }
@@ -27,25 +27,31 @@ func clearRankingEnv(t *testing.T) {
 func TestRankingDefaultsOnAndOff(t *testing.T) {
 	clearRankingEnv(t)
 	r := rankingFromEnv()
-	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 fold_repeats=on"
+	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 session_links=off fold_repeats=on"
 	if got := r.String(); got != want {
 		t.Errorf("defaults = %q, want %q", got, want)
 	}
-	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, FoldRepeatsEnv} {
+	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "off")
 	}
 	r = rankingFromEnv()
-	want = "recency_prior=off rerank=off ident_links=off fold_repeats=off"
+	want = "recency_prior=off rerank=off ident_links=off session_links=off fold_repeats=off"
 	if got := r.String(); got != want {
 		t.Errorf("all off = %q, want %q", got, want)
 	}
 	t.Setenv(RecencyPriorEnv, "24h")
 	t.Setenv(RerankEnv, "100:1:50:0")
 	t.Setenv(IdentLinksEnv, "10:5:0.5:3")
+	t.Setenv(SessionLinksEnv, "7")
 	r = rankingFromEnv()
 	if r.RecencyHalfLife != 24*time.Hour || *r.Rerank != (Rerank{N: 100, BM25: 1, PriorScale: 50}) ||
-		*r.IdentLinks != (IdentLinks{Seeds: 10, MaxDF: 5, Alpha: 0.5, Cap: 3}) {
+		*r.IdentLinks != (IdentLinks{Seeds: 10, MaxDF: 5, Alpha: 0.5, Cap: 3, Span: 7}) {
 		t.Errorf("overrides = %s", r)
+	}
+	// Session links ride on the identifier-link stage: off with it.
+	t.Setenv(IdentLinksEnv, "off")
+	if r = rankingFromEnv(); r.IdentLinks != nil || !strings.Contains(r.String(), "session_links=off") {
+		t.Errorf("ident links off = %s, want session links off too", r)
 	}
 }
 
@@ -65,14 +71,20 @@ func TestRankingInvalidEnvWarns(t *testing.T) {
 		{IdentLinksEnv, "20:1:0.25:20"},
 		{IdentLinksEnv, "20:20:NaN:20"},
 		{IdentLinksEnv, "20:65:0.25:20"},
+		{SessionLinksEnv, "0"},
+		{SessionLinksEnv, "101"},
+		{SessionLinksEnv, "2.5"},
+		{SessionLinksEnv, "soon"},
 		{FoldRepeatsEnv, "maybe"},
 	} {
 		stderr.Reset()
 		warn.Reset()
 		clearRankingEnv(t)
 		t.Setenv(c.env, c.val)
+		links := defaultIdentLinks
+		links.Span = defaultSessionSpan
 		if got := rankingFromEnv(); got.String() != (Ranking{
-			RecencyHalfLife: defaultRecencyHalfLife, Rerank: &defaultRerank, IdentLinks: &defaultIdentLinks,
+			RecencyHalfLife: defaultRecencyHalfLife, Rerank: &defaultRerank, IdentLinks: &links,
 			FoldRepeats: true,
 		}).String() {
 			t.Errorf("%s=%q: got %s, want the defaults", c.env, c.val, got)
@@ -202,10 +214,39 @@ func TestRerankApply(t *testing.T) {
 }
 
 // fakeIdents is an identStore over facts held in memory, indexed the way
-// the store indexes them.
+// the store indexes them. order is also capture order, for sessions.
 type fakeIdents struct {
 	facts map[types.FactID]types.Fact
 	order []types.FactID
+}
+
+// SessionNeighbors reads session_id from metadata, as fact_session does.
+func (f *fakeIdents) SessionNeighbors(ids []types.FactID, span int) (map[types.FactID][]types.FactID, error) {
+	out := map[types.FactID][]types.FactID{}
+	for _, id := range ids {
+		sess := f.facts[id].Metadata["session_id"]
+		if sess == "" {
+			continue
+		}
+		var in []types.FactID
+		at := -1
+		for _, o := range f.order {
+			if f.facts[o].Metadata["session_id"] == sess {
+				if o == id {
+					at = len(in)
+				}
+				in = append(in, o)
+			}
+		}
+		var near []types.FactID
+		for i := max(0, at-span); i < min(len(in), at+span+1); i++ {
+			if i != at {
+				near = append(near, in[i])
+			}
+		}
+		out[id] = near
+	}
+	return out, nil
 }
 
 func newFakeIdents(fs ...types.Fact) *fakeIdents {
@@ -292,6 +333,165 @@ func TestIdentLinksPropagate(t *testing.T) {
 	// question, so it passes no score along its identifiers.
 	if got, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep); len(entered) != 0 {
 		t.Errorf("a padded seed linked %v in: %v", entered, ids(got))
+	}
+}
+
+func sessFact(id, content, session string) types.Fact {
+	f := fact(id, content)
+	if session != "" {
+		f.Metadata = map[string]string{"session_id": session}
+	}
+	return f
+}
+
+func TestSessionLinksPropagate(t *testing.T) {
+	// Capture order: n1 n2 seed n3 n4 in session S, interleaved with
+	// another session's facts; far is 3 places after the seed.
+	seed := sessFact("seed", "the seed fact", "S")
+	ranked := []types.Fact{seed}
+	for i := range 5 {
+		ranked = append(ranked, fact(fmt.Sprintf("r%d", i), fmt.Sprintf("ranked filler %c", 'a'+i)))
+	}
+	n1 := sessFact("n1", "two before", "S")
+	ranked = append(ranked, n1) // rank 6, below a budget of 6
+	n2 := sessFact("n2", "one before", "S")
+	n3 := sessFact("n3", "one after", "S")
+	hidden := sessFact("hidden", "two after, filtered out", "S")
+	far := sessFact("far", "three after", "S")
+	other := sessFact("other", "another session", "T")
+	capture := []types.Fact{other, n1, n2, other, seed, n3, hidden, other, far}
+	all := append(append([]types.Fact{}, ranked...), n2, n3, hidden, far, other)
+	s := newFakeIdents(all...)
+	s.order = nil
+	seen := map[types.FactID]bool{}
+	for _, f := range append(capture, all...) {
+		if !seen[f.ID] {
+			seen[f.ID] = true
+			s.order = append(s.order, f.ID)
+		}
+	}
+	keep := func(f types.Fact) bool { return f.ID != "hidden" }
+
+	// Span 2 with a strong share: n1 (in the ranking), n2 and n3 (outside
+	// it) enter; hidden is in span but filtered; far and the other
+	// session are out of reach.
+	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5, Span: 2}
+	got, entered := l.propagate(s, ranked, nil, 6, keep)
+	if len(got) != 6 {
+		t.Fatalf("propagate kept %d facts, want the budget of 6", len(got))
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(entered)), []types.FactID{"n1", "n2", "n3"}) {
+		t.Errorf("entered = %v, want n1, n2 and n3", entered)
+	}
+	for _, id := range []string{"hidden", "far", "other"} {
+		if slices.Contains(ids(got), id) {
+			t.Errorf("%s entered: %v", id, ids(got))
+		}
+	}
+
+	// Span 1 reaches only the facts right next to the seed.
+	l1 := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5, Span: 1}
+	if _, entered = l1.propagate(s, ranked, nil, 6, keep); !slices.Equal(slices.Sorted(slices.Values(entered)), []types.FactID{"n2", "n3"}) {
+		t.Errorf("span 1 entered %v, want n2 and n3", entered)
+	}
+	// Cap bounds session entrants as it does identifier ones.
+	lc := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 1, Span: 2}
+	if _, entered = lc.propagate(s, ranked, nil, 6, keep); len(entered) != 1 {
+		t.Errorf("Cap 1 let %d facts in", len(entered))
+	}
+	// Span 0 is off.
+	l0 := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5}
+	if _, entered = l0.propagate(s, ranked, nil, 6, keep); len(entered) != 0 {
+		t.Errorf("span 0 linked %v", entered)
+	}
+	// A padded seed passes nothing along its session either.
+	if _, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep); len(entered) != 0 {
+		t.Errorf("a padded seed linked %v", entered)
+	}
+	// A seed with no session has no session links.
+	bare := append([]types.Fact{fact("seed", "the seed fact")}, ranked[1:]...)
+	s.facts["seed"] = bare[0]
+	if _, entered = l.propagate(s, bare, nil, 6, keep); len(entered) != 0 {
+		t.Errorf("a seed without a session linked %v", entered)
+	}
+	s.facts["seed"] = seed
+
+	// A fact linked both ways by one seed gets the seed's share once: with
+	// a share that lifts a fact over r4 only if counted twice, n1 (rank 6)
+	// stays out.
+	idSeed := sessFact("seed", "see internal/qa/rerank.go", "S")
+	idN1 := sessFact("n1", "two before, also internal/qa/rerank.go", "S")
+	s.facts["seed"], s.facts["n1"] = idSeed, idN1
+	both := slices.Clone(ranked)
+	both[0], both[6] = idSeed, idN1
+	// n1: 1/66 + a/60; r4 (rank 5): 1/65. Once: a = 0.012 falls short;
+	// twice it would pass.
+	lb := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.012, Cap: 5, Span: 2}
+	if got, _ = lb.propagate(s, both, nil, 6, keep); slices.Contains(ids(got), "n1") {
+		t.Errorf("a fact linked by identifier and session was credited twice: %v", ids(got))
+	}
+	lb.Alpha = 0.025
+	if got, _ = lb.propagate(s, both, nil, 6, keep); !slices.Contains(ids(got), "n1") {
+		t.Errorf("a share of 0.025 should lift n1: %v", ids(got))
+	}
+}
+
+// End to end over a real store: a fact from the top fact's session,
+// matching none of the question's words, enters the budget with session
+// links on, and stays out with them off or when the caller's metadata
+// filter excludes it.
+func TestAsk_SessionLinksLift(t *testing.T) {
+	clearRankingEnv(t)
+	t.Setenv(RerankEnv, "off")
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	mk := func(id, content, session, project string, i int) types.Fact {
+		meta := map[string]string{"project": project}
+		if session != "" {
+			meta["session_id"] = session
+		}
+		return types.Fact{ID: types.FactID(id), Content: content, Source: types.SourceLLM, Timestamp: ts.Add(time.Duration(i) * time.Minute), Metadata: meta}
+	}
+	facts := []types.Fact{
+		mk("top", "TOPFACT zebracorn deploy failed, zebracorn deploy", "s1", "p", 10),
+		mk("next", "NEXTFACT the retry loop was the culprit", "s1", "p", 11),
+		mk("x1", "X1FACT zebracorn deploy notes and zebracorn deploy plans", "", "p", 1),
+		mk("x2", "X2FACT zebracorn deploy rollout checklist", "", "p", 2),
+		mk("x3", "X3FACT zebracorn deploy dashboards", "", "p", 3),
+		mk("x4", "X4FACT zebracorn deploy owners list", "", "p", 4),
+		mk("x5", "X5FACT zebracorn deploy calendar for the quarter ahead", "", "p", 5),
+	}
+	q := "why did the zebracorn deploy fail?"
+	markers := []string{"TOPFACT", "NEXTFACT", "X1FACT", "X2FACT", "X3FACT", "X4FACT", "X5FACT"}
+	send := func(t *testing.T, facts []types.Fact, opts AskOptions) []string {
+		t.Helper()
+		p, capture := newTestPipeline(t, facts, "a retry loop")
+		opts.MaxFactsExplicit = true
+		if _, err := p.Ask(q, 6, nil, opts); err != nil {
+			t.Fatal(err)
+		}
+		return promptOrder(capture.lastPrompt, markers...)
+	}
+
+	t.Setenv(SessionLinksEnv, "off")
+	if got := send(t, facts, AskOptions{}); slices.Contains(got, "NEXTFACT") {
+		t.Fatalf("session links off sent %v, want no NEXTFACT", got)
+	}
+	t.Setenv(SessionLinksEnv, "1")
+	if got := send(t, facts, AskOptions{}); !slices.Contains(got, "NEXTFACT") || len(got) != 6 {
+		t.Errorf("session links on sent %v, want NEXTFACT within the budget of 6", got)
+	}
+	// The same fact in another project is not linked into a project-scoped
+	// answer.
+	moved := slices.Clone(facts)
+	moved[1] = mk("next", "NEXTFACT the retry loop was the culprit", "s1", "q", 11)
+	if got := send(t, moved, AskOptions{Meta: types.MetaFilter{"project": {"p"}}}); slices.Contains(got, "NEXTFACT") {
+		t.Errorf("a fact outside the project was linked in: %v", got)
+	}
+	// Without a session the top fact links nothing by session.
+	bare := slices.Clone(facts)
+	bare[0] = mk("top", "TOPFACT zebracorn deploy failed, zebracorn deploy", "", "p", 10)
+	if got := send(t, bare, AskOptions{}); slices.Contains(got, "NEXTFACT") {
+		t.Errorf("a sessionless top fact linked %v", got)
 	}
 }
 
