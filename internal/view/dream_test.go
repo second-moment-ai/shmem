@@ -218,3 +218,10 @@ func TestRedreamReplaysEpisodes(t *testing.T) {
 		t.Fatalf("rewrites = %d, want 5", n)
 	}
 }
+
+func TestEpisodeReplyAcceptsDigestLines(t *testing.T) {
+	r, err := parseEpisodeReply(`{"sessions":[{"session":"s1","digest":["a","b"]}]}`)
+	if err != nil || string(r.Sessions[0].Digest) != "a\nb" {
+		t.Fatalf("%+v %v", r, err)
+	}
+}

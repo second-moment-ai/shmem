@@ -111,7 +111,7 @@ type episodeReply struct {
 		Session    string   `json:"session"`
 		Outcome    string   `json:"outcome"`
 		Keys       []string `json:"keys"`
-		Digest     string   `json:"digest"`
+		Digest     flexText `json:"digest"`
 		Exceptions []struct {
 			Fact int    `json:"fact"`
 			Key  string `json:"key"`
@@ -132,6 +132,23 @@ func parseEpisodeReply(out string) (episodeReply, error) {
 		return r, fmt.Errorf("view: episode reply: %w", err)
 	}
 	return r, nil
+}
+
+// flexText is a string a model may also write as a list of lines.
+type flexText string
+
+func (t *flexText) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*t = flexText(s)
+		return nil
+	}
+	var lines []string
+	if err := json.Unmarshal(b, &lines); err != nil {
+		return err
+	}
+	*t = flexText(strings.Join(lines, "\n"))
+	return nil
 }
 
 // normalizeOutcome maps a model-written outcome to success, failure or "".

@@ -418,7 +418,7 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 		if g == nil && i < len(part) && len(reply.Sessions) == len(part) {
 			g = part[i] // a mangled id, but one reply per session in order
 		}
-		if g == nil || strings.TrimSpace(s.Digest) == "" {
+		if g == nil || strings.TrimSpace(string(s.Digest)) == "" {
 			continue
 		}
 		var ks []string
@@ -429,7 +429,7 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 		}
 		e := store.ViewEpisode{
 			Project: project, Session: g.session, Outcome: normalizeOutcome(s.Outcome),
-			Digest: strings.TrimSpace(s.Digest), Keys: ks, Facts: len(g.recs),
+			Digest: strings.TrimSpace(string(s.Digest)), Keys: ks, Facts: len(g.recs),
 			First: g.recs[0].fact.Timestamp, Last: g.recs[len(g.recs)-1].fact.Timestamp,
 		}
 		if p := prior[g.session]; p != nil {
