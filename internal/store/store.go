@@ -90,6 +90,10 @@ type FactStore struct {
 	// identifiers or word statistics.
 	noRankIndex bool
 
+	// identOverlay caches the identifiers of facts whose fact_idents rows
+	// are not written yet (ident_pending; see ranking.go).
+	identOverlay identOverlay
+
 	// noFactSession records that fact_session or its backfill table is
 	// missing, for the same reason. Neighbour lookups then use time across the store.
 	noFactSession bool

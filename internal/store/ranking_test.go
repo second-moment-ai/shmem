@@ -9,12 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/rankterms"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 var dropRankIndex = []string{
-	`DROP TRIGGER fact_idents_ad`, `DROP TABLE fact_idents`, `DROP TABLE ident_common`,
-	`DROP TABLE term_df`, `DROP TABLE rank_index`,
+	`DROP TRIGGER fact_idents_gone_ad`, `DROP TABLE fact_idents`, `DROP TABLE ident_common`,
+	`DROP TABLE fact_ident_keys`, `DROP TABLE fact_idents_gone`,
+	`DROP TABLE term_df`, `DROP TABLE term_df_pending`, `DROP TABLE rank_index`,
 }
 
 func identIDs(t *testing.T, s *FactStore, ident string) []string {
@@ -368,5 +370,293 @@ func TestRankIndex_IdleWritesNothing(t *testing.T) {
 	addFactAt(t, s, "b", "another note", time.Now())
 	if after := dataVersion(); after == before {
 		t.Error("a write did not bump data_version: the check above proves nothing")
+	}
+}
+
+// A deleted fact's identifier rows are skipped at once and removed by the
+// next indexing transaction, from the fact's key list, with no index on
+// fact_idents by rowid. A new fact that reuses the rowid links only
+// through its own identifiers.
+func TestRankIndex_DeleteClearsRowsByKeyList(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	addFactAt(t, s, "a", "kept_name in the first fact", ts)
+	addFactAt(t, s, "b", "gone_name and kept_name", ts)
+	// A write's identifiers wait in ident_pending; merge them.
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	var rid int64
+	if err := s.db.QueryRow(`SELECT rowid FROM facts WHERE id = 'b'`).Scan(&rid); err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := s.db.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(`SELECT count(*) FROM fact_idents WHERE rid = ?`, rid); n != 2 {
+		t.Fatalf("fact b has %d identifier rows, want 2", n)
+	}
+	if n := count(`SELECT length(hs) / 8 FROM fact_ident_keys WHERE rid = ?`, rid); n != 2 {
+		t.Fatalf("fact b's key list holds %d hashes, want 2", n)
+	}
+	if _, err := s.Delete("b"); err != nil {
+		t.Fatal(err)
+	}
+	// Queued, and skipped before it is cleared.
+	if n := count(`SELECT count(*) FROM fact_idents_gone WHERE rid = ?`, rid); n != 1 {
+		t.Errorf("deleted fact not queued: %d", n)
+	}
+	if got := identIDs(t, s, "kept name"); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("kept_name facts after deleting b = %v, want [a]", got)
+	}
+	// The rowid of the newest fact is free again: a new fact takes it.
+	addFactAt(t, s, "c", "fresh_name only", ts)
+	var ridC int64
+	if err := s.db.QueryRow(`SELECT rowid FROM facts WHERE id = 'c'`).Scan(&ridC); err != nil {
+		t.Fatal(err)
+	}
+	if ridC != rid {
+		t.Logf("rowid not reused (%d, then %d); the reuse half checks nothing", rid, ridC)
+	}
+	if got := identIDs(t, s, "gone name"); len(got) != 0 {
+		t.Errorf("gone_name facts = %v, want none: the deleted fact's rows lead to the new one", got)
+	}
+	if got := identIDs(t, s, "fresh name"); !slices.Equal(got, []string{"c"}) {
+		t.Errorf("fresh_name facts = %v, want [c]", got)
+	}
+	// The write's indexing cleared the queue and the old rows.
+	if n := count(`SELECT count(*) FROM fact_idents_gone`); n != 0 {
+		t.Errorf("%d deletes still queued after a write", n)
+	}
+	if n := count(`SELECT count(*) FROM fact_idents f JOIN ident_common c USING (h)`); n != 0 {
+		t.Errorf("%d rows of common identifiers", n)
+	}
+	if n := count(`SELECT count(*) FROM ident_pending WHERE rid = ?`, ridC); n != 1 {
+		t.Errorf("rowid %d has %d pending identifier rows, want the new fact's", ridC, n)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT count(*) FROM fact_idents WHERE rid = ?`, ridC); n != 1 {
+		t.Errorf("rowid %d has %d identifier rows, want the new fact's 1", ridC, n)
+	}
+	// A fact deleted while its identifiers are still pending is skipped,
+	// and its pending row goes with the next indexing.
+	addFactAt(t, s, "d", "pend_name here", ts)
+	addFactAt(t, s, "e", "pend_name there", ts)
+	if got := identIDs(t, s, "pend name"); !slices.Equal(got, []string{"d", "e"}) {
+		t.Fatalf("pend_name facts = %v, want [d e] from ident_pending", got)
+	}
+	if _, err := s.Delete("d"); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "pend name"); !slices.Equal(got, []string{"e"}) {
+		t.Errorf("pend_name facts after deleting d = %v, want [e]", got)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT count(*) FROM ident_pending`) + count(`SELECT count(*) FROM fact_idents_gone`); n != 0 {
+		t.Errorf("%d pending or queued rows after IndexRanking(0)", n)
+	}
+	if got := identIDs(t, s, "pend name"); !slices.Equal(got, []string{"e"}) {
+		t.Errorf("pend_name facts after the merge = %v, want [e]", got)
+	}
+}
+
+// Pending identifiers count toward IdentRowCap as rows would: the
+// answer is the same before and after they are merged.
+func TestRankIndex_PendingIdentsMatchMerged(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	// Half merged, half pending, then past the cap.
+	for i := range IdentRowCap / 2 {
+		addFactAt(t, s, fmt.Sprintf("m%02d", i), "note on split_name", ts)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	for i := range IdentRowCap / 2 {
+		addFactAt(t, s, fmt.Sprintf("p%02d", i), "note on split_name", ts)
+	}
+	before := identIDs(t, s, "split name")
+	if len(before) != IdentRowCap {
+		t.Fatalf("at the cap: %d facts, want %d", len(before), IdentRowCap)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if after := identIDs(t, s, "split name"); !slices.Equal(before, after) {
+		t.Errorf("merging changed the answer: %v then %v", before, after)
+	}
+	addFactAt(t, s, "over", "note on split_name", ts)
+	if got := identIDs(t, s, "split name"); !slices.Equal(got, []string{"common"}) {
+		t.Errorf("past the cap with one pending: %v, want common", got)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "split name"); !slices.Equal(got, []string{"common"}) {
+		t.Errorf("past the cap after the merge: %v, want common", got)
+	}
+}
+
+// Deletes an older binary makes (it knows nothing of the index; the
+// trigger still queues them) are cleared by the idle upkeep too, and
+// IndexRanking(0) leaves nothing queued or pending.
+func TestRankIndex_UpkeepClearsQueue(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		addFactAt(t, s, fmt.Sprintf("f%d", i), fmt.Sprintf("note on name_%d", i), ts)
+	}
+	if _, err := s.db.Exec(`DELETE FROM facts WHERE id IN ('f1', 'f3')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	var gone, keys, pending, rows int
+	if err := s.db.QueryRow(`SELECT (SELECT count(*) FROM fact_idents_gone), (SELECT count(*) FROM fact_ident_keys),
+		(SELECT value FROM rank_index WHERE name = 'pending'), (SELECT count(*) FROM term_df_pending)`).Scan(&gone, &keys, &pending, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if gone != 0 || keys != 3 || pending != 0 || rows != 0 {
+		t.Errorf("after IndexRanking(0): %d queued, %d key lists, pending %d in %d rows; want 0, 3, 0, 0", gone, keys, pending, rows)
+	}
+	if got := identIDs(t, s, "name 1"); len(got) != 0 {
+		t.Errorf("name_1 facts = %v, want none", got)
+	}
+}
+
+// Small writes add their word counts to term_df_pending; readers see the
+// same counts as if they had gone straight to term_df, and a write that
+// finds more than rankPendingMax pending (no backfiller merging) merges
+// the oldest rankPendingChunk.
+func TestRankIndex_PendingWordCounts(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	const per = rankDirectDF - 1 // small batches
+	batches := rankPendingMax/per + 1
+	pending := func() (n int) {
+		if err := s.db.QueryRow(`SELECT value FROM rank_index WHERE name = 'pending'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for b := range batches {
+		var facts []types.Fact
+		for i := range per {
+			facts = append(facts, types.Fact{
+				ID:      types.FactID(fmt.Sprintf("f%02d-%02d", b, i)),
+				Content: fmt.Sprintf("batch b%d fact %d shared word", b, i), Source: types.SourceLLM, Timestamp: ts,
+			})
+		}
+		if err := s.AddBatch(facts); err != nil {
+			t.Fatal(err)
+		}
+		n := (b + 1) * per
+		st, err := s.TermStats([]string{"shared", fmt.Sprintf("b%d", b), "absent"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Docs != int64(n) || st.DF["shared"] != int64(n) || st.DF[fmt.Sprintf("b%d", b)] != per || st.DF["absent"] != 0 {
+			t.Fatalf("after batch %d: TermStats = %+v, want shared in all %d, b%d in %d", b, st, n, b, per)
+		}
+		if p := pending(); n <= rankPendingMax && p != n {
+			t.Fatalf("after batch %d: pending = %d, want %d", b, p, n)
+		}
+	}
+	// Past rankPendingMax the last write merged the oldest batch rows
+	// holding at least rankPendingChunk facts: here one batch.
+	if p, want := pending(), batches*per-per; p != want {
+		t.Errorf("pending past rankPendingMax = %d, want %d", p, want)
+	}
+	var df int64
+	if err := s.db.QueryRow(`SELECT df FROM term_df WHERE h = ?`, rankterms.WordHash("shared")).Scan(&df); err != nil || df != int64(per) {
+		t.Errorf("term_df for shared = %d (%v), want the %d merged", df, err, per)
+	}
+}
+
+// A store with the first layout of the index (a second index on
+// fact_idents by rowid, no key lists) has it dropped on open and rebuilt
+// by the backfill, counting every fact once.
+func TestRankIndex_MigratesFirstLayout(t *testing.T) {
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	addFactAt(t, s, "a", "edited internal/qa/qa.go", ts)
+	addFactAt(t, s, "b", "read src/qa.go again", ts)
+	// What the first layout looks like, already indexed.
+	for _, stmt := range append(dropRankIndex,
+		`CREATE TABLE fact_idents (h INTEGER NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (h, rid)) WITHOUT ROWID`,
+		`CREATE TABLE ident_common (h INTEGER PRIMARY KEY)`,
+		`CREATE INDEX idx_fact_idents_rid ON fact_idents(rid)`,
+		`CREATE TRIGGER fact_idents_ad AFTER DELETE ON facts BEGIN DELETE FROM fact_idents WHERE rid = old.rowid; END`,
+		`CREATE TABLE term_df (h INTEGER PRIMARY KEY, df INTEGER NOT NULL)`,
+		`CREATE TABLE rank_index (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`,
+		`INSERT INTO fact_idents SELECT 7, rowid FROM facts`,
+		`INSERT INTO term_df VALUES (7, 2)`,
+		`INSERT INTO rank_index VALUES ('high', 2), ('low', 0), ('docs', 2), ('words', 7)`,
+	) {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var legacy int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name IN ('idx_fact_idents_rid', 'fact_idents_ad')`).Scan(&legacy); err != nil || legacy != 0 {
+		t.Errorf("first layout's index and trigger: %d left (%v), want dropped", legacy, err)
+	}
+	if n := backlog(t, s); n != 2 {
+		t.Fatalf("backlog after migrating = %d, want both facts to rebuild", n)
+	}
+	if st, _ := s.TermStats([]string{"qa"}); st.Docs != 0 || st.DF["qa"] != 0 {
+		t.Errorf("TermStats after migrating = %+v, want reset", st)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "qa go"); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("qa.go facts after the rebuild = %v, want [a b]", got)
+	}
+	if st, _ := s.TermStats([]string{"qa"}); st.Docs != 2 || st.DF["qa"] != 2 {
+		t.Errorf("TermStats after the rebuild = %+v, want both facts counted once", st)
+	}
+	if _, err := s.Delete("a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "qa go"); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("qa.go facts after a delete = %v, want [b]", got)
 	}
 }
