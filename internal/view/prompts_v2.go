@@ -19,9 +19,10 @@ KEYS name what a row is about, as kind:name in lowercase with hyphens:
 - scope:<where>     where a rule applies: scope:changelog, scope:commit-messages, scope:python-tests, scope:global
 Reuse an existing key whenever one fits; create one only for a subject no existing key covers. Keep keys broad: a row should gather many sessions over time.
 
-DIGEST: 6 to 15 terse lines for a future agent doing similar work:
+DIGEST: 8 to 20 terse lines for a future agent doing similar work:
 - the request: who asked, in what setting, and what for; quote the request's distinctive opening words so a similar request can be recognized;
-- what the agent did and found, and the deliverable;
+- the sources the agent found decisive (a policy, a message, a spec, a file), and any conflict between sources and how it was resolved;
+- what the agent did, and the final deliverable in enough detail that passing and failing sessions of the same kind can be compared later: the exact values, recipients, sections, names and files it contained, and what it left out;
 - what the requester corrected, rejected, asked for again, or approved, in their words when short;
 - the outcome (a verifier or test result, the requester's acceptance or complaint) and, when the records show it, the decisive reason it passed or failed.
 Generalize routine activity; keep names, paths, commands and versions exactly.
@@ -75,7 +76,7 @@ const rowSections = `Write these sections, as short plain lines under each label
 Recognize: what requests and settings this row covers, in the words such requests use.
 Standing rules: preferences and requirements people stated that a future agent must apply without being told again. Include every rule stated as standing ("going forward", "by default", "always", "for future work"), even if stated once, and turn each correction a requester made into the rule it implies for future work of this kind (asked to add a runnable example for a new API: "new public APIs get a runnable example"), marked "inferred". One line each: the rule, then in brackets whom or where it applies, how many sessions stated or enforced it, and the latest date. When rules conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
 What works: steps, checks and conventions from sessions that succeeded.
-What fails: mistakes and omissions from sessions that failed, and why they failed when the history shows it.
+What fails: mistakes and omissions from sessions that failed, and why they failed when the history shows it. Compare the deliverables of passing and failing sessions of the same request: what did the passing ones contain or do that the failing ones did not, and the reverse? State only differences the digests show.
 Facts: names, paths, commands, versions and current state worth knowing.
 
 - Lessons, not a log: generalize across sessions and give counts. Keep every standing rule; for the other sections, prefer what recurs.
