@@ -561,6 +561,11 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=%s", qa.RerankEnv, os.Getenv(qa.RerankEnv))
 		e.Rerank, set = rr, true
 	}
+	if extractBulletsFromEnv(t) {
+		t.Logf("%s=1", extractBulletsEnv)
+		applyExtractBullets(t, &e)
+		set = true
+	}
 	if !set {
 		return nil, arm
 	}

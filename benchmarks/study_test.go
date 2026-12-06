@@ -168,6 +168,10 @@ type StudyQuestionResult struct {
 	// JudgeFallback marks a verdict that came from string matching after a
 	// failed judge call. It is persisted so a resumed run still fails on it.
 	JudgeFallback bool `json:"judge_fallback,omitempty"`
+	// RawResponse is the reader's whole reply before answer extraction,
+	// recorded only under SHMEM_TEST_LOG_RAW=1 (GeneratedAnswer is the
+	// extracted answer the judge reads).
+	RawResponse string `json:"raw_response,omitempty"`
 }
 
 // shmemOffMode reports whether the harness should bypass retrieval and pass
@@ -1137,6 +1141,9 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				FactIDs:         factIDs,
 				JudgeFallback:   fallback,
 			}
+			if logRawFromEnv() {
+				results[i].RawResponse = qaOut.Raw
+			}
 
 			done := atomic.AddInt64(&completed, 1)
 			if done%10 == 0 {
@@ -1386,6 +1393,9 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			RetrievalArm:    retrievalArmName,
 			FactIDs:         factIDs,
 			JudgeFallback:   fallback,
+		}
+		if logRawFromEnv() {
+			qr.RawResponse = qaOut.Raw
 		}
 		allResults = append(allResults, qr)
 
