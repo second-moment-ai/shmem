@@ -90,7 +90,12 @@ func TestUpdateV2EpisodesDreamsLessons(t *testing.T) {
 	if len(dreams) < 2 {
 		t.Fatalf("dream calls = %d", len(dreams))
 	}
-	last := dreams[len(dreams)-1]
+	var last string
+	for _, p := range dreams {
+		if strings.Contains(p, "keyed task:webapp-maintenance") {
+			last = p
+		}
+	}
 	if !strings.Contains(last, "digest of s1") || !strings.Contains(last, "(failure)") {
 		t.Fatalf("dream prompt lacks history:\n%s", last)
 	}
@@ -207,8 +212,9 @@ func TestRedreamReplaysEpisodes(t *testing.T) {
 	if strings.Contains(first, "digest of s2") {
 		t.Fatalf("the first replay step saw a later episode:\n%s", first)
 	}
-	// Each row is rewritten at one episode, then again at two.
-	if n != 4 {
-		t.Fatalf("rewrites = %d, want 4", n)
+	// The task and project rows are rewritten at one episode, then again
+	// at two; scope:git, which only s1 informs, once.
+	if n != 5 {
+		t.Fatalf("rewrites = %d, want 5", n)
 	}
 }
