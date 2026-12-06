@@ -660,3 +660,41 @@ func TestRankIndex_MigratesFirstLayout(t *testing.T) {
 		t.Errorf("qa.go facts after a delete = %v, want [b]", got)
 	}
 }
+
+// A queued delete whose fact left no identifier rows, pending row or key
+// list (merged with only common identifiers) must still leave the queue:
+// otherwise IndexRanking(0) never finishes and a fact that reuses the
+// rowid stays hidden.
+func TestRankIndex_GoneWithoutKeysClears(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	addFactAt(t, s, "a", "first_name here", ts)
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	// The state the bug left behind: a queued rowid with nothing to clear.
+	if _, err := s.db.Exec(`INSERT INTO fact_idents_gone (rid) VALUES (9999)`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := s.IndexRanking(0); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("IndexRanking(0) did not return with a keyless queued delete")
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM fact_idents_gone`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d deletes still queued", n)
+	}
+}

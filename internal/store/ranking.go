@@ -740,7 +740,11 @@ func clearFactIdents(ctx context.Context, c *sql.Conn, rid int64) error {
 	switch err := c.QueryRowContext(ctx, `SELECT hs FROM fact_ident_keys WHERE rid = ?`, rid).Scan(&hs); err {
 	case nil:
 	case sql.ErrNoRows:
-		return nil
+		// Nothing left to remove, but the queue entry must still go: a
+		// fact merged without kept identifiers has no key list, and a
+		// stale entry would hide a new fact that reuses the rowid.
+		_, err := c.ExecContext(ctx, `DELETE FROM fact_idents_gone WHERE rid = ?`, rid)
+		return err
 	default:
 		return err
 	}
@@ -909,7 +913,9 @@ type identOverlay struct {
 
 // pendingRids returns the rowids of pending facts with identifier hash h,
 // as of ident_ver ver, reloading the copy when it is stale.
-func (o *identOverlay) pendingRids(db *sql.DB, ver, h int64) ([]int64, error) {
+func (o *identOverlay) pendingRids(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, ver, h int64) ([]int64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if !o.loaded || o.ver != ver {
@@ -951,21 +957,28 @@ func (s *FactStore) IdentFacts(ident string, limit int) (ids []types.FactID, com
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	h := rankterms.WordHash(ident)
+	// One read transaction, so a merge committing mid-read is seen once
+	// rather than counted twice toward IdentRowCap.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, false, fmt.Errorf("ident facts: %w", err)
+	}
+	defer tx.Rollback()
 	var isCommon, ver int64
-	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ident_common WHERE h = ?),
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM ident_common WHERE h = ?),
 		(SELECT value FROM rank_index WHERE name = 'ident_ver')`, h).Scan(&isCommon, &ver); err != nil {
 		return nil, false, fmt.Errorf("ident facts: %w", err)
 	}
 	if isCommon != 0 {
 		return nil, true, nil
 	}
-	pend, err := s.identOverlay.pendingRids(s.db, ver, h)
+	pend, err := s.identOverlay.pendingRids(tx, ver, h)
 	if err != nil {
 		return nil, false, fmt.Errorf("ident facts: %w", err)
 	}
 	// Rows of a deleted fact are skipped until they are cleared: its
 	// rowid may already belong to a new fact.
-	rows, err := s.db.Query(`SELECT rid FROM fact_idents WHERE h = ?
+	rows, err := tx.Query(`SELECT rid FROM fact_idents WHERE h = ?
 			AND rid NOT IN (SELECT rid FROM fact_idents_gone)
 		ORDER BY rid LIMIT ?`, h, IdentRowCap+1)
 	if err != nil {
@@ -986,7 +999,7 @@ func (s *FactStore) IdentFacts(ident string, limit int) (ids []types.FactID, com
 	}
 	if len(pend) > 0 {
 		gone := map[int64]bool{}
-		grows, err := s.db.Query(`SELECT rid FROM fact_idents_gone`)
+		grows, err := tx.Query(`SELECT rid FROM fact_idents_gone`)
 		if err != nil {
 			return nil, false, fmt.Errorf("ident facts: %w", err)
 		}
@@ -1020,7 +1033,7 @@ func (s *FactStore) IdentFacts(ident string, limit int) (ids []types.FactID, com
 	for i, r := range rids {
 		args[i] = r
 	}
-	frows, err := s.db.Query(`SELECT id FROM facts WHERE rowid IN (`+placeholders(len(rids))+`) ORDER BY rowid`, args...)
+	frows, err := tx.Query(`SELECT id FROM facts WHERE rowid IN (`+placeholders(len(rids))+`) ORDER BY rowid`, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("ident facts: %w", err)
 	}
