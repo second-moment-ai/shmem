@@ -206,6 +206,12 @@ type Experiment struct {
 	// the draft missed (reader_verify.go). false is production.
 	ReaderVerify bool `json:"reader_verify,omitempty"`
 
+	// ReaderFewshot adds three short invented worked examples to the
+	// reader prompt (both of verify's calls), showing answers that cover
+	// every part of a question with citations (reader_fewshot.go). false
+	// is production.
+	ReaderFewshot bool `json:"reader_fewshot,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`
