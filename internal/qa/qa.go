@@ -936,6 +936,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	own := newOwnership(asker, trustOwner)
 	recallResult.Facts = fenceForeign(recallResult.Facts, own, foreignMetadata)
 	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true)
+	if top := exp.readerRank(); top > 0 {
+		context = withRankBlock(context, recallResult.Facts, records, top)
+	}
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve

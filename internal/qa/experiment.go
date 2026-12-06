@@ -206,6 +206,12 @@ type Experiment struct {
 	// the draft missed (reader_verify.go). false is production.
 	ReaderVerify bool `json:"reader_verify,omitempty"`
 
+	// ReaderRank puts a short block ahead of the reader's context listing
+	// the first ReaderRank records in the retrieval ranking's order, by
+	// reference, date and first line (reader_rank.go). The context itself
+	// is unchanged. 0 is production.
+	ReaderRank int `json:"reader_rank,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`
