@@ -227,7 +227,10 @@ func newViewReadCmd() *cobra.Command {
 }
 
 func newViewListCmd() *cobra.Command {
-	var project string
+	var (
+		project string
+		asJSON  bool
+	)
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the view's rows",
@@ -245,6 +248,11 @@ func newViewListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if asJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(rows)
+			}
 			for _, r := range rows {
 				flag := ""
 				if r.Stale {
@@ -257,6 +265,7 @@ func newViewListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&project, "project", "p", "", "Only this project's rows (default: all)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Print every row, with its text and exceptions, as JSON")
 	return cmd
 }
 
