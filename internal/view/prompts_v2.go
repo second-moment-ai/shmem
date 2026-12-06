@@ -71,12 +71,12 @@ Reply with the updated row only.`
 // rowSections is the shape of a row, shared by dream and fold.
 const rowSections = `Write these sections, as short plain lines under each label, skipping a section with nothing to say:
 Recognize: what requests and settings this row covers, in the words such requests use.
-Standing rules: preferences and requirements people stated that a future agent must apply without being told again. One line each: the rule, then in brackets whom or where it applies, how many sessions stated or enforced it, and the latest date. When rules conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
+Standing rules: preferences and requirements people stated that a future agent must apply without being told again. Include every rule stated as standing ("going forward", "by default", "always", "for future work"), even if stated once, and turn each correction a requester made into the rule it implies for future work of this kind (asked to add a runnable example for a new API: "new public APIs get a runnable example"), marked "inferred". One line each: the rule, then in brackets whom or where it applies, how many sessions stated or enforced it, and the latest date. When rules conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
 What works: steps, checks and conventions from sessions that succeeded.
 What fails: mistakes and omissions from sessions that failed, and why they failed when the history shows it.
 Facts: names, paths, commands, versions and current state worth knowing.
 
-- Lessons, not a log: generalize across sessions, prefer what recurs, and give counts.
+- Lessons, not a log: generalize across sessions and give counts. Keep every standing rule; for the other sections, prefer what recurs.
 - Keep names, paths, commands, versions and short quotes exactly.
 - At most %d words. No heading, no preamble.
 `
@@ -85,7 +85,7 @@ Facts: names, paths, commands, versions and current state worth knowing.
 const lessonPrompt = `Below are the rows of a memory view, each synthesized from past sessions about one subject: a task family, project, person, organization, or scope. Write the view's cross-cutting lessons for a future agent starting ANY task: what recurs across rows or applies beyond the row it was learned on.
 
 Write these sections, as short plain lines under each label:
-Standing preferences: for each person or organization (the user included) whose preferences apply across projects or tasks, their preferences, one per line, each with its scope, how many rows or sessions show it, and the latest date. When preferences conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
+Standing preferences: for each person or organization (the user included) whose preferences apply across projects or tasks, ALL their current preferences, one per line, each with its scope, how many rows or sessions show it, and the latest date, including those stated once as standing instructions and those the rows infer from corrections. A person's preferences often accumulate one per session across many projects: list every one, not only the frequent ones. When preferences conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
 Universal lessons: lessons that held across several task families (what makes work succeed or fail), each with how many families show it.
 
 - Only what the rows support; give counts. Keep names, paths and short quotes exactly.

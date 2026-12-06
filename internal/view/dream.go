@@ -51,7 +51,7 @@ const (
 	defaultDreamChars   = 400000
 	defaultDreamGrowth  = 0.5
 	defaultRowWords     = 350
-	defaultLessonWords  = 700
+	defaultLessonWords  = 900
 )
 
 func (o Options) v2Defaults() Options {
