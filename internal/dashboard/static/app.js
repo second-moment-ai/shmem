@@ -1186,7 +1186,8 @@
 
     app.innerHTML = `
       <div class="section" id="sharing-nominations">
-        <h2 class="sharing-head">Status — share nominations <span class="badge">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
+        <h2 class="sharing-head">Status — share nominations <span class="badge" id="sharing-pending">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
+          <span class="nomination-toolbar" id="nomination-toolbar"></span>
           <button type="button" class="pretty-switch" id="ship-pretty-all" role="switch" aria-checked="false" title="Render every fact's Markdown; off shows the exact text that ships">
             <span class="pretty-switch-label">Pretty-print all</span>
             <span class="pretty-switch-track" aria-hidden="true"><span class="pretty-switch-text pretty-switch-on">on</span><span class="pretty-switch-knob"></span><span class="pretty-switch-text pretty-switch-off">off</span></span>
@@ -1532,11 +1533,10 @@
     cardState.clear();
     items.forEach(it => cardState.set(it.id, prevAim.has(it.id) ? { prev: prevAim.get(it.id) } : {}));
     shareTargets = null; // projects and grants may have changed
+    // The target picker sits in the section's heading, beside Refresh.
+    const toolbar = $('#nomination-toolbar') || container;
+    toolbar.innerHTML = `<label for="nomination-group">Sharing target</label> <select id="nomination-group"></select>`;
     container.innerHTML = `
-      <div class="nomination-toolbar">
-        <label for="nomination-group">Target</label>
-        <select id="nomination-group"></select>
-      </div>
       <div class="nomination-list">${items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
@@ -1559,7 +1559,7 @@
         <div class="staging-actions"></div>
       </div>`).join('')}</div>`;
     const list = $('.nomination-list', container);
-    const select = $('#nomination-group', container);
+    const select = $('#nomination-group', toolbar);
     // Every card's element, kept across layouts so a card moved between
     // groups keeps its open previews; a discarded or forgotten card's is
     // the line that replaced it. Placeholders mark where a moved card was.
@@ -1615,6 +1615,12 @@
       select.innerHTML = `<option value="${ALL_GROUPS}">All targets (${total})</option>` + keys.map(g =>
         `<option value="${esc(g)}">${esc(groupLabel(g))} (${counts.get(g)}${g && g === defaultTarget ? ', default target' : ''})</option>`).join('');
       select.value = shown;
+      // The heading's count follows the picked target.
+      const badge = $('#sharing-pending');
+      if (badge) {
+        badge.textContent = shown === ALL_GROUPS ? `${total} pending`
+          : `${counts.get(shown)} pending in ${groupLabel(shown)} · ${total} in all`;
+      }
 
       const nodes = [];
       for (const g of (shown === ALL_GROUPS ? keys : [shown])) {
