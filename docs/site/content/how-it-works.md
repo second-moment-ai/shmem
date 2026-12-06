@@ -116,7 +116,7 @@ When enabled, it's a dense-vector similarity index that bridges the vocabulary g
 - **Provenance.** Each row keeps the facts it came from. Deleting a fact removes its exceptions and marks the rows it fed stale.
 - **Maintained incrementally, never inside `add`.** After a captured turn, the hook starts `shmem view update --background` (at most every few minutes). It reads facts past its cursor, batches them by session, and routes each batch to keys and pulls out its exceptions with one small-model call. Each exception is checked against its source fact, and one the model paraphrased is marked so. The rest becomes notes, which are merged into the summary once enough are pending.
 - **Compaction.** A chain of incremental merges depends on order and drifts. `shmem view compact` rebuilds summaries from all of a row's notes at once.
-- **Reading.** `shmem view read "<task>"` or the MCP tool `read_view` returns the rows most relevant to a task, exceptions first by relevance.
+- **Reading.** `shmem view read "<task>"` or the MCP tool `read_view` returns what is most relevant to a task. Exceptions are ranked directly, across all rows, by a keyword (BM25) index of their own. When the task names a person or organization that exceptions apply to, theirs come first, then partial matches (a colleague, a namesake), then general ones, then the best rows' summaries, with rules stated for other people last and labeled as such. Broad rows (thousands of facts) are discounted. `--max-lines` and `--max-bytes` bound the output, cutting the least decisive content first.
 
 **Full-scan mode**: Below 10K facts, shmem scores all facts directly rather than using the capped index lookup. This is faster and more accurate for small datasets.
 

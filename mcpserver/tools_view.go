@@ -18,6 +18,10 @@ type ReadViewInput struct {
 	Limit   int    `json:"limit,omitempty" jsonschema:"rows to return (default 5)"`
 }
 
+// readViewMaxBytes bounds read_view's reply, which cuts the least
+// decisive content first.
+const readViewMaxBytes = 24000
+
 // registerReadView adds read_view, the view index's read surface. It is
 // registered only when the view is enabled (SHMEM_VIEW), on a local
 // server.
@@ -41,12 +45,12 @@ func registerReadView(server *mcp.Server, l llm.LLM) {
 				return nil, nil, err
 			}
 			defer release()
-			hits, err := view.Read(memDB.Store, input.Query, view.ReadOptions{Project: input.Project, Limit: input.Limit})
+			res, err := view.Read(memDB.Store, input.Query, view.ReadOptions{Project: input.Project, Limit: input.Limit})
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: view.Format(hits)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: view.Format(res, view.FormatOptions{MaxBytes: readViewMaxBytes})}},
 			}, nil, nil
 		},
 	)

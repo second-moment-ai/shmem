@@ -191,15 +191,15 @@ func TestMergeWaitsForEnoughNotes(t *testing.T) {
 	if l.merges != 0 {
 		t.Errorf("merges = %d, want none below MergeChars without Flush", l.merges)
 	}
-	hits, err := Read(st, "how is the webapp built", ReadOptions{})
+	res, err := Read(st, "how is the webapp built", ReadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hits) == 0 || hits[0].Row.Key != "project:webapp" || len(hits[0].Row.Pending) != 1 {
-		t.Fatalf("hits = %+v, want project:webapp first with its pending note", hits)
+	if len(res.Rows) == 0 || res.Rows[0].Row.Key != "project:webapp" || len(res.Rows[0].Row.Pending) != 1 {
+		t.Fatalf("rows = %+v, want project:webapp first with its pending note", res.Rows)
 	}
-	if !strings.Contains(Format(hits), "Not yet merged:\n- Builds with make build") {
-		t.Errorf("format:\n%s", Format(hits))
+	if out := Format(res, FormatOptions{}); !strings.Contains(out, "Not yet merged:\n- Builds with make build") {
+		t.Errorf("format:\n%s", out)
 	}
 }
 
@@ -274,14 +274,14 @@ func TestReadPrefersMatchingRowsAndExceptions(t *testing.T) {
 	if _, err := m.Update(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := Read(st, "merge this branch into main", ReadOptions{Limit: 1})
+	res, err := Read(st, "merge this branch into main", ReadOptions{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hits) != 1 || hits[0].Row.Key != "scope:git-merges" {
-		t.Fatalf("hits = %+v", hits)
+	if len(res.Rows) != 1 || res.Rows[0].Row.Key != "scope:git-merges" {
+		t.Fatalf("rows = %+v", res.Rows)
 	}
-	out := Format(hits)
+	out := Format(res, FormatOptions{})
 	if !strings.Contains(out, `"never squash commits when merging"`) {
 		t.Errorf("format lacks the exception:\n%s", out)
 	}

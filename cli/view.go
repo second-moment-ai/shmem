@@ -160,6 +160,7 @@ func newViewReadCmd() *cobra.Command {
 		limit   int
 		maxEx   int
 		asJSON  bool
+		fopt    view.FormatOptions
 	)
 	cmd := &cobra.Command{
 		Use:   "read [task or question...]",
@@ -172,22 +173,25 @@ func newViewReadCmd() *cobra.Command {
 				return err
 			}
 			defer memDB.Close()
-			hits, err := view.Read(memDB.Store, strings.Join(args, " "), view.ReadOptions{Project: project, Limit: limit, MaxExceptions: maxEx})
+			res, err := view.Read(memDB.Store, strings.Join(args, " "), view.ReadOptions{Project: project, Limit: limit, MaxExceptions: maxEx})
 			if err != nil {
 				return err
 			}
 			if asJSON {
 				enc := json.NewEncoder(os.Stdout)
 				enc.SetIndent("", "  ")
-				return enc.Encode(hits)
+				return enc.Encode(res)
 			}
-			fmt.Print(view.Format(hits))
+			fmt.Print(view.Format(res, fopt))
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&project, "project", "p", "", "Only this project's rows (default: all)")
 	cmd.Flags().IntVarP(&limit, "limit", "n", 5, "Rows to show")
-	cmd.Flags().IntVar(&maxEx, "max-exceptions", 25, "Exceptions to show per row")
+	cmd.Flags().IntVar(&maxEx, "max-exceptions", 25, "Exceptions to show per group (the requester's, general; others' get a third)")
+	cmd.Flags().IntVar(&fopt.MaxLines, "max-lines", 0, "Cut the output to this many lines, least decisive content first (0: no bound)")
+	cmd.Flags().IntVar(&fopt.MaxBytes, "max-bytes", 0, "Cut the output to this many bytes, least decisive content first (0: no bound)")
+	cmd.Flags().IntVar(&fopt.MaxSummary, "max-summary", 1500, "Clip each row's summary to this many bytes (negative: no clip)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print JSON")
 	return cmd
 }

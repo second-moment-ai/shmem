@@ -18,7 +18,8 @@ import (
 //
 //	view_rows(project, key, summary, stale, merges, updated_at)
 //	view_notes(id, project, key, text, merged, ts)
-//	view_exceptions(id, project, key, fact_id, kind, text, verbatim, ts)
+//	view_exceptions(id, project, key, fact_id, kind, who, text, verbatim, ts)
+//	view_exceptions_fts(text, who, key)  FTS5 over view_exceptions
 //	view_sources(project, key, fact_id, note_id)
 //	view_state(name, value)
 //
@@ -30,6 +31,9 @@ import (
 // keeps the view honest when a fact is deleted: its verbatim exceptions
 // and the notes it fed go with it, and every row it fed is marked stale,
 // so the next compaction rebuilds that row's summary without it.
+//
+// view_exceptions_fts is a keyword index over the exceptions, kept by
+// triggers, so a read can rank exceptions directly, across all rows.
 
 // ViewNote is a piece of a row's summary input awaiting merge: what the
 // router extracted for the row from a batch, and the facts it came from.
@@ -44,6 +48,7 @@ type ViewNote struct {
 // ViewException is one verbatim rule, preference or decision kept on a
 // row and never folded into its summary.
 type ViewException struct {
+	ID     int64 // set on read
 	FactID types.FactID
 	Kind   string // preference, rule, decision
 	Text   string
@@ -136,7 +141,89 @@ func migrateView(db *sql.DB) error {
 			return fmt.Errorf("migrate view: %w", err)
 		}
 	}
+	return migrateViewFTS(db)
+}
+
+// migrateViewFTS adds the exceptions' keyword index. A view built before
+// the index existed is backfilled from its exceptions once, when the
+// index is created; triggers keep it current after that.
+func migrateViewFTS(db *sql.DB) error {
+	var existed int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='view_exceptions_fts'`).Scan(&existed); err != nil {
+		return fmt.Errorf("migrate view fts: %w", err)
+	}
+	stmts := []string{
+		`CREATE VIRTUAL TABLE IF NOT EXISTS view_exceptions_fts USING fts5(
+			text, who, key,
+			content='view_exceptions',
+			content_rowid='id',
+			tokenize='porter unicode61'
+		)`,
+		`CREATE TRIGGER IF NOT EXISTS view_exceptions_fts_ai AFTER INSERT ON view_exceptions BEGIN
+			INSERT INTO view_exceptions_fts(rowid, text, who, key) VALUES (new.id, new.text, new.who, new.key);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS view_exceptions_fts_ad AFTER DELETE ON view_exceptions BEGIN
+			INSERT INTO view_exceptions_fts(view_exceptions_fts, rowid, text, who, key) VALUES ('delete', old.id, old.text, old.who, old.key);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS view_exceptions_fts_au AFTER UPDATE ON view_exceptions BEGIN
+			INSERT INTO view_exceptions_fts(view_exceptions_fts, rowid, text, who, key) VALUES ('delete', old.id, old.text, old.who, old.key);
+			INSERT INTO view_exceptions_fts(rowid, text, who, key) VALUES (new.id, new.text, new.who, new.key);
+		END`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate view fts: %w", err)
+		}
+	}
+	if existed == 0 {
+		if _, err := db.Exec(`INSERT INTO view_exceptions_fts(view_exceptions_fts) VALUES ('rebuild')`); err != nil {
+			return fmt.Errorf("migrate view fts: rebuild: %w", err)
+		}
+	}
 	return nil
+}
+
+// HasViewSearch reports whether the exceptions' keyword index exists.
+func (s *FactStore) HasViewSearch() (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='view_exceptions_fts'`).Scan(&n)
+	return n > 0, err
+}
+
+// SearchViewExceptions ranks exceptions against an FTS5 MATCH expression
+// and returns each match's id with its BM25 score, negated so that
+// higher is better. Text weighs most, then whom the exception applies
+// to, then its row's key. project "" searches every project.
+func (s *FactStore) SearchViewExceptions(match, project string, limit int) (map[int64]float64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	q := `SELECT f.rowid, bm25(view_exceptions_fts, 1.0, 0.8, 0.4) AS score FROM view_exceptions_fts f`
+	args := []any{match}
+	if project != "" {
+		q += ` JOIN view_exceptions e ON e.id = f.rowid WHERE view_exceptions_fts MATCH ? AND e.project = ?`
+		args = append(args, project)
+	} else {
+		q += ` WHERE view_exceptions_fts MATCH ?`
+	}
+	q += ` ORDER BY score LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search view exceptions: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]float64{}
+	for rows.Next() {
+		var id int64
+		var score float64
+		if err := rows.Scan(&id, &score); err != nil {
+			return nil, err
+		}
+		out[id] = -score
+	}
+	return out, rows.Err()
 }
 
 // EnsureView creates the view index's tables if they don't exist.
@@ -335,7 +422,7 @@ func (s *FactStore) ViewRows(project string) ([]ViewRow, error) {
 		return nil, err
 	}
 
-	q = `SELECT project, key, fact_id, kind, who, text, verbatim, ts FROM view_exceptions`
+	q = `SELECT id, project, key, fact_id, kind, who, text, verbatim, ts FROM view_exceptions`
 	if project != "" {
 		q += ` WHERE project = ?`
 	}
@@ -348,7 +435,7 @@ func (s *FactStore) ViewRows(project string) ([]ViewRow, error) {
 	for erows.Next() {
 		var p, k, id, ts string
 		var e ViewException
-		if err := erows.Scan(&p, &k, &id, &e.Kind, &e.Who, &e.Text, &e.Verbatim, &ts); err != nil {
+		if err := erows.Scan(&e.ID, &p, &k, &id, &e.Kind, &e.Who, &e.Text, &e.Verbatim, &ts); err != nil {
 			return nil, err
 		}
 		e.FactID = types.FactID(id)
@@ -402,6 +489,7 @@ func (s *FactStore) ResetView() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, t := range []string{"view_rows", "view_notes", "view_exceptions", "view_sources", "view_state"} {
+		// Deleting view_exceptions empties view_exceptions_fts through its trigger.
 		if _, err := s.db.Exec(`DELETE FROM ` + t); err != nil {
 			if strings.Contains(err.Error(), "no such table") {
 				continue
