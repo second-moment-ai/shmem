@@ -15,14 +15,14 @@ import (
 	"github.com/second-moment-ai/shmem/internal/warn"
 )
 
-// The idle backfill indexes the ranking index's backlog (see ranking.go)
-// while nothing else uses the store, so no ask or write waits on it.
-// Long-running processes start it (StartRankBackfill: the MCP server and
-// the dashboard through db.Cache, the gateway receiver); short-lived
-// ones (hooks, CLI commands) never do.
+// The idle backfill indexes the ranking index's backlog (see ranking.go),
+// and merges term_df_pending, while nothing else uses the store, so asks
+// and writes seldom wait on it. Long-running processes start it
+// (StartRankBackfill: the MCP server and the dashboard through db.Cache,
+// the gateway receiver); short-lived ones (hooks, CLI commands) never do.
 //
-// It works one small batch at a time, in its own short transaction on its
-// own handle, and only when the store has been idle for RankIndexIdleGap:
+// It works one batch at a time, in its own short transaction on its own
+// handle, and only when the store has been quiet for RankIndexIdleGap:
 //
 //   - in this process, no FactStore of the same directory has had an
 //     operation in that time (storeMutex records them), and none is in
@@ -32,23 +32,34 @@ import (
 //     lock: when one is held it skips and backs off instead of queueing
 //     ahead of the holder (tryImmediateTx).
 //
-// So a foreground write waits for at most one batch, and a foreground
-// read, which in WAL mode a writer does not block, not at all. Between
-// batches it rests at least RankIndexIdleRest, and three times as long as
-// the batch took, so a process blocked behind it soon finds the lock free.
-// It sleeps for RankIndexIdlePoll when the backlog is empty, and wakes
-// early when a write in this process leaves one.
+// How much it does depends on how long the store has been quiet. While
+// writes are recent (quiet for less than RankIndexIdleLong) a batch aims
+// to take RankIndexBusyBatch and the backfill keeps to RankIndexBusyShare
+// of the time, so a write that arrives mid-batch is rare and waits only
+// milliseconds. Once the store has been quiet for RankIndexIdleLong a
+// batch aims at RankIndexIdleBatch, large enough to index facts at close
+// to the rate of shmem admin embed, and the backfill takes
+// RankIndexIdleShare of the time. Writes that never leave a gap would
+// stop it altogether, so after RankIndexMaxWait without a batch it runs a
+// small one anyway. A foreground read, which in WAL mode a writer does
+// not block, never waits.
+//
+// Each batch's size adapts to the time per fact its kind of batch took
+// last. After each batch the backfill checkpoints the WAL itself, so the
+// next short-lived writer's close does not copy the backfill's pages. It
+// sleeps for RankIndexIdlePoll when there is nothing to do, and wakes
+// early when a write in this process leaves a backlog.
 
-// RankIndexIdleGap is how long the store must have been idle before the
-// backfill runs a batch; RankIndexIdleBatch is how long a batch aims to
-// take (its size adapts to the time per fact); RankIndexIdleRest is the
-// shortest rest between batches; RankIndexIdlePoll is how often it looks
-// for a new backlog when there is none. Package variables so tests and
+// The backfill's timings (see above). Package variables so tests and
 // benchmarks can set them.
 var (
-	RankIndexIdleGap   = 2 * time.Second
-	RankIndexIdleBatch = 25 * time.Millisecond
-	RankIndexIdleRest  = 75 * time.Millisecond
+	RankIndexIdleGap   = 200 * time.Millisecond
+	RankIndexIdleLong  = 2 * time.Second
+	RankIndexBusyBatch = 5 * time.Millisecond
+	RankIndexIdleBatch = 100 * time.Millisecond
+	RankIndexBusyShare = 0.05
+	RankIndexIdleShare = 0.5
+	RankIndexMaxWait   = time.Second
 	RankIndexIdlePoll  = time.Minute
 )
 
@@ -140,7 +151,7 @@ func StartRankBackfill(dir string) (stop func()) {
 		a.bf = &rankBackfill{
 			dir: dir, act: a,
 			stop: make(chan struct{}), done: make(chan struct{}),
-			size: rankIndexMinBatch, lastSeq: -1,
+			lastSeq: -1,
 		}
 		go a.bf.run()
 	}
@@ -169,10 +180,11 @@ type rankBackfill struct {
 	act        *storeActivity
 	stop, done chan struct{}
 
-	st       *FactStore // its own handle, opened on first use
-	size     int        // facts in the next batch
-	lastSeq  int64      // newest arrival seen, -1 before the first look
-	seqSince time.Time  // when lastSeq was first seen
+	st       *FactStore       // its own handle, opened on first use
+	lastSeq  int64            // newest arrival seen, -1 before the first look
+	seqSince time.Time        // when lastSeq was first seen
+	lastRun  time.Time        // when the last batch ended
+	perFact  [2]time.Duration // time per fact of the last busy and idle batch
 	warned   bool
 }
 
@@ -204,12 +216,32 @@ func (b *rankBackfill) run() {
 	}
 }
 
-// step runs at most one batch, if the store is idle and has a backlog,
-// and returns how long to wait before the next step.
-func (b *rankBackfill) step() time.Duration {
-	if q := b.act.quietFor(rankClock()); q < RankIndexIdleGap {
-		return RankIndexIdleGap - q
+// batchSize is how many facts the next batch should index to take about
+// target, from the time per fact the last batch of its kind took. With
+// no measurement yet, a busy batch starts at one fact and an idle one at
+// the smallest that adds its words to term_df directly.
+func (b *rankBackfill) batchSize(idle bool, target time.Duration) int {
+	k := 0
+	if idle {
+		k = 1
 	}
+	if b.perFact[k] <= 0 {
+		if idle {
+			return rankDirectDF
+		}
+		return 1
+	}
+	return max(1, min(rankIndexBatch, int(target/b.perFact[k])))
+}
+
+// step runs at most one batch, if the store has been quiet long enough
+// and there is work, and returns how long to wait before the next step.
+func (b *rankBackfill) step() time.Duration {
+	if b.act.inUse.Load() > 0 {
+		return RankIndexIdleGap
+	}
+	now := rankClock()
+	quiet := b.act.quietFor(now)
 	if b.st == nil {
 		st, err := Open(b.dir)
 		if err != nil {
@@ -222,35 +254,57 @@ func (b *rankBackfill) step() time.Duration {
 			return backfillDone
 		}
 		b.st = st
+		b.lastRun = now
 	}
-	// Another process writing: wait until it too has been quiet for the
-	// gap.
+	// Another process writing counts as use too.
 	var seq int64
 	if err := b.st.db.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM fact_arrivals`).Scan(&seq); err != nil {
 		b.warn(err)
 		return RankIndexIdlePoll
 	}
-	now := rankClock()
 	if seq != b.lastSeq {
 		b.lastSeq, b.seqSince = seq, now
-		return RankIndexIdleGap
 	}
-	if q := now.Sub(b.seqSince); q < RankIndexIdleGap {
-		return RankIndexIdleGap - q
+	quiet = min(quiet, now.Sub(b.seqSince))
+	sinceRun := now.Sub(b.lastRun)
+	if quiet < RankIndexIdleGap && sinceRun < RankIndexMaxWait {
+		return min(RankIndexIdleGap-quiet, RankIndexMaxWait-sinceRun)
 	}
 	high, low, err := b.st.rankPending()
 	if err != nil {
 		b.warn(err)
 		return RankIndexIdlePoll
 	}
-	if !high && !low {
+	w, err := b.st.rankChores()
+	if err != nil {
+		b.warn(err)
+		return RankIndexIdlePoll
+	}
+	idle := quiet >= RankIndexIdleLong
+	// term_df_pending is merged when it is large, or the store idle: a
+	// merge of a few facts rewrites a page per word, as a write would
+	// have.
+	chores := w.pending >= rankPendingMerge || (idle && w.pending > 0) || (w.gone && !high && !low)
+	if !high && !low && !chores {
+		if w.pending > 0 {
+			return min(RankIndexIdlePoll, RankIndexIdleLong-quiet)
+		}
 		return RankIndexIdlePoll
 	}
 	if b.act.inUse.Load() > 0 {
 		return RankIndexIdleGap
 	}
 	start := time.Now()
-	n, err := b.st.indexRankBatch(high, b.size, true)
+	n := 0
+	if chores {
+		err = b.st.rankChoreStep(true)
+	} else {
+		target := RankIndexBusyBatch
+		if idle {
+			target = RankIndexIdleBatch
+		}
+		n, err = b.st.indexRankBatch(high, b.batchSize(idle, target), true)
+	}
 	took := time.Since(start)
 	if err != nil {
 		if isBusy(err) {
@@ -260,10 +314,22 @@ func (b *rankBackfill) step() time.Duration {
 		return RankIndexIdlePoll
 	}
 	if n > 0 {
-		perFact := max(took/time.Duration(n), time.Microsecond)
-		b.size = max(1, min(rankIndexBatch, int(RankIndexIdleBatch/perFact)))
+		k := 0
+		if idle {
+			k = 1
+		}
+		b.perFact[k] = max(took/time.Duration(n), time.Microsecond)
 	}
-	return max(RankIndexIdleRest, 3*took)
+	// Copy this batch's pages into the database now, rather than leave
+	// them to the next process that closes the store.
+	b.st.db.Exec("PRAGMA wal_checkpoint(PASSIVE)")
+	took = time.Since(start)
+	b.lastRun = rankClock()
+	share := RankIndexBusyShare
+	if idle {
+		share = RankIndexIdleShare
+	}
+	return max(time.Millisecond, time.Duration(float64(took)*(1/share-1)))
 }
 
 // warn reports the backfill's first failure; it keeps retrying quietly.

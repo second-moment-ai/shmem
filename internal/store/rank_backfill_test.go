@@ -3,19 +3,23 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-// setBackfillTimes sets the backfill's package variables for one test.
-func setBackfillTimes(t *testing.T, gap, batch, rest, poll time.Duration) {
+// setBackfillTimes sets the backfill's package variables for one test:
+// the quiet gap, the quiet time that makes batches large, the busy and
+// idle batch targets, the longest wait without a batch, and the poll.
+func setBackfillTimes(t *testing.T, gap, long, busy, idle, maxWait, poll time.Duration) {
 	t.Helper()
-	saved := []time.Duration{RankIndexIdleGap, RankIndexIdleBatch, RankIndexIdleRest, RankIndexIdlePoll}
-	RankIndexIdleGap, RankIndexIdleBatch, RankIndexIdleRest, RankIndexIdlePoll = gap, batch, rest, poll
+	saved := []time.Duration{RankIndexIdleGap, RankIndexIdleLong, RankIndexBusyBatch, RankIndexIdleBatch, RankIndexMaxWait, RankIndexIdlePoll}
+	RankIndexIdleGap, RankIndexIdleLong, RankIndexBusyBatch, RankIndexIdleBatch, RankIndexMaxWait, RankIndexIdlePoll = gap, long, busy, idle, maxWait, poll
 	t.Cleanup(func() {
-		RankIndexIdleGap, RankIndexIdleBatch, RankIndexIdleRest, RankIndexIdlePoll = saved[0], saved[1], saved[2], saved[3]
+		RankIndexIdleGap, RankIndexIdleLong, RankIndexBusyBatch, RankIndexIdleBatch, RankIndexMaxWait, RankIndexIdlePoll = saved[0], saved[1], saved[2], saved[3], saved[4], saved[5]
 	})
 }
 
@@ -32,7 +36,7 @@ func fakeClock(t *testing.T) func(time.Duration) {
 // newTestBackfill returns a backfill for dir that the test steps by hand.
 func newTestBackfill(t *testing.T, dir string) *rankBackfill {
 	t.Helper()
-	b := &rankBackfill{dir: dir, act: activityFor(dir), size: rankIndexMinBatch, lastSeq: -1}
+	b := &rankBackfill{dir: dir, act: activityFor(dir), lastSeq: -1}
 	t.Cleanup(func() {
 		if b.st != nil {
 			b.st.Close()
@@ -44,7 +48,7 @@ func newTestBackfill(t *testing.T, dir string) *rankBackfill {
 // The backfill of a long-running process indexes a store that predates
 // the index to the end while nothing else uses it, then stops cleanly.
 func TestRankBackfill_IndexesOlderStoreWhenIdle(t *testing.T) {
-	setBackfillTimes(t, 5*time.Millisecond, 25*time.Millisecond, time.Millisecond, 10*time.Millisecond)
+	setBackfillTimes(t, 5*time.Millisecond, 20*time.Millisecond, 5*time.Millisecond, 25*time.Millisecond, time.Second, 10*time.Millisecond)
 	const old = 2*rankIndexBatch + 7
 	dir := olderStore(t, old)
 	s, err := Open(dir)
@@ -82,13 +86,14 @@ func TestRankBackfill_IndexesOlderStoreWhenIdle(t *testing.T) {
 	}
 }
 
-// The backfill runs only once the store has been idle in this process for
-// the gap, one batch per step, sized to the batch target, so a foreground
-// operation waits for at most one batch.
+// The backfill runs only once the store has been quiet in this process
+// for the gap, one batch per step: small while use is recent, large once
+// the store has been quiet for longer, so a foreground operation waits
+// for at most one batch.
 func TestRankBackfill_YieldsToThisProcess(t *testing.T) {
-	setBackfillTimes(t, time.Second, time.Hour, 10*time.Millisecond, time.Minute)
+	setBackfillTimes(t, time.Second, 10*time.Second, time.Nanosecond, time.Nanosecond, time.Hour, time.Minute)
 	advance := fakeClock(t)
-	const old = 100
+	const old = 200
 	dir := olderStore(t, old)
 	s, err := Open(dir)
 	if err != nil {
@@ -104,7 +109,7 @@ func TestRankBackfill_YieldsToThisProcess(t *testing.T) {
 	// An operation in progress, however long ago it started, holds it off.
 	s.mu.RLock()
 	advance(time.Hour)
-	if d := b.step(); d != time.Second {
+	if d := b.step(); d != RankIndexIdleGap {
 		t.Errorf("step during an operation waits %s, want the gap", d)
 	}
 	s.mu.RUnlock()
@@ -112,31 +117,30 @@ func TestRankBackfill_YieldsToThisProcess(t *testing.T) {
 		t.Fatalf("backlog = %d after steps while busy, want %d untouched", n, old)
 	}
 
+	// Quiet for the gap but not for long: a small batch (one fact, with
+	// no measurement yet) and a long rest.
 	advance(time.Second)
-	// The first idle look notes the newest arrival and waits a gap for
-	// other processes' writes.
-	if d := b.step(); d != time.Second {
-		t.Errorf("first idle step waits %s, want the gap", d)
+	d := b.step()
+	if n := backlog(t, s); n != old-1 {
+		t.Fatalf("backlog after a busy step = %d, want %d: one fact", n, old-1)
 	}
-	advance(time.Second)
-	// With a tiny batch target, the next batch is sized down to one fact
-	// from the time the first took per fact.
-	RankIndexIdleBatch = time.Nanosecond
-	if d := b.step(); d < RankIndexIdleRest {
-		t.Errorf("step after a batch rests %s, want at least %s", d, RankIndexIdleRest)
+	if want := time.Duration(float64(time.Millisecond) * (1/RankIndexBusyShare - 1)); d < want/1000 {
+		t.Errorf("rest after a busy batch = %s, want about %.0f times the batch", d, 1/RankIndexBusyShare-1)
 	}
-	if n := backlog(t, s); n != old-rankIndexMinBatch {
-		t.Fatalf("backlog after one idle step = %d, want %d: one first batch", n, old-rankIndexMinBatch)
-	}
-	if b.size != 1 {
-		t.Errorf("batch size after a tiny target = %d, want 1", b.size)
-	}
-	advance(time.Second) // the backlog read above was a use of the store
+	// Quiet for long: the busy batch's word counts are merged first,
+	// then a large batch runs.
+	advance(10 * time.Second)
 	b.step()
-	if n := backlog(t, s); n != old-rankIndexMinBatch-1 {
-		t.Errorf("backlog after a second step = %d, want %d: one fact", n, old-rankIndexMinBatch-1)
+	var pending int
+	if err := s.db.QueryRow(`SELECT value FROM rank_index WHERE name = 'pending'`).Scan(&pending); err != nil || pending != 0 {
+		t.Errorf("pending after an idle step = %d (%v), want merged", pending, err)
 	}
-	// A foreground write resets the idle clock.
+	advance(10 * time.Second)
+	b.step()
+	if n := backlog(t, s); n != old-1-rankDirectDF {
+		t.Errorf("backlog after an idle step = %d, want %d: a large first batch", n, old-1-rankDirectDF)
+	}
+	// A foreground write resets the quiet clock.
 	addFactAt(t, s, "new", "a new note", time.Now())
 	before := backlog(t, s)
 	if d := b.step(); d <= 0 || d > time.Second {
@@ -147,10 +151,102 @@ func TestRankBackfill_YieldsToThisProcess(t *testing.T) {
 	}
 }
 
+// Writes that never leave a quiet gap do not stop the backfill: after
+// RankIndexMaxWait without a batch it runs a small one anyway.
+func TestRankBackfill_ProgressUnderConstantWrites(t *testing.T) {
+	setBackfillTimes(t, time.Second, 10*time.Second, time.Nanosecond, time.Nanosecond, 3*time.Second, time.Minute)
+	advance := fakeClock(t)
+	const old = 100
+	dir := olderStore(t, old)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	b := newTestBackfill(t, dir)
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	batches := 0
+	for i := range 40 {
+		// A write every half gap, from this process and another.
+		addFactAt(t, s, fmt.Sprintf("w%02d", i), "a write", ts)
+		advance(RankIndexIdleGap / 2)
+		before := backlog(t, s)
+		d := b.step()
+		if d <= 0 || d > RankIndexMaxWait {
+			t.Fatalf("step %d waits %s, want at most RankIndexMaxWait", i, d)
+		}
+		if n := backlog(t, s); n < before {
+			batches++
+		}
+	}
+	// 40 steps half a gap apart span 20 gaps (20 s): a batch every 3 s.
+	if batches < 5 || batches > 7 {
+		t.Errorf("%d batches in 20 s of constant writes, want one per RankIndexMaxWait (6)", batches)
+	}
+}
+
+// Writes leave their word counts in term_df_pending; the backfill merges
+// them into term_df once the store is idle, and the counts readers see
+// do not change.
+func TestRankBackfill_MergesPendingWhenIdle(t *testing.T) {
+	setBackfillTimes(t, time.Second, 10*time.Second, time.Hour, time.Hour, time.Hour, time.Minute)
+	advance := fakeClock(t)
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		addFactAt(t, s, fmt.Sprintf("f%d", i), fmt.Sprintf("note %d about merging words", i), ts)
+	}
+	pending := func() (n int64) {
+		if err := s.db.QueryRow(`SELECT value FROM rank_index WHERE name = 'pending'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if p := pending(); p != 5 {
+		t.Fatalf("pending after 5 one-fact writes = %d, want 5", p)
+	}
+	before, err := s.TermStats([]string{"merging", "note", "absent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.DF["merging"] != 5 || before.Docs != 5 {
+		t.Fatalf("TermStats before the merge = %+v, want merging in 5 of 5", before)
+	}
+	b := newTestBackfill(t, dir)
+	advance(time.Hour)
+	b.step() // notes the newest arrival
+	advance(time.Second)
+	b.step() // quiet, but not for long: leaves a small pending set
+	if p := pending(); p != 5 {
+		t.Errorf("pending after a busy step = %d, want 5 left for an idle one", p)
+	}
+	advance(10 * time.Second)
+	b.step()
+	if p := pending(); p != 0 {
+		t.Errorf("pending after an idle step = %d, want merged", p)
+	}
+	var rows int
+	if err := s.db.QueryRow(`SELECT count(*) FROM term_df_pending`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("term_df_pending holds %d rows (%v), want none", rows, err)
+	}
+	after, err := s.TermStats([]string{"merging", "note", "absent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(before.DF, after.DF) || before.Docs != after.Docs || before.AvgWords != after.AvgWords {
+		t.Errorf("TermStats changed across the merge: %+v then %+v", before, after)
+	}
+}
+
 // Across processes the backfill neither waits for another connection's
 // write lock nor runs while another process is writing.
 func TestRankBackfill_YieldsToOtherProcesses(t *testing.T) {
-	setBackfillTimes(t, time.Second, 25*time.Millisecond, 10*time.Millisecond, time.Minute)
+	setBackfillTimes(t, time.Second, 10*time.Second, 25*time.Millisecond, 25*time.Millisecond, time.Hour, time.Minute)
 	advance := fakeClock(t)
 	const old = 50
 	dir := olderStore(t, old)
@@ -224,7 +320,7 @@ func TestRankBackfill_ReadOnlyStoreEnds(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores file permissions")
 	}
-	setBackfillTimes(t, time.Millisecond, 25*time.Millisecond, time.Millisecond, time.Minute)
+	setBackfillTimes(t, time.Millisecond, time.Second, 25*time.Millisecond, 25*time.Millisecond, time.Hour, time.Minute)
 	dir := makeReadOnlyStore(t, func(st *FactStore) {
 		addFactAt(t, st, "a", "a note", time.Now())
 	})
