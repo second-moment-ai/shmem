@@ -190,15 +190,23 @@ store, and repeat folding 0.2. Each stage has its own setting
 The reranker and the links read a **ranking index** kept in side tables of
 the store: each fact's identifiers (`fact_idents`), and how many facts
 each word appears in (`term_df`), so no question has to scan the store.
-Every write indexes the facts it adds, within 100 ms. Whatever is left
-(a store written before the index existed, a large import, facts an older
-shmem wrote) is indexed in the background by the long-running processes,
-the MCP server, the dashboard, and `shmem gateway serve`, only while the
-store is idle: once nothing has used it for 2 seconds, in batches of
-about 25 ms, newest facts first, stepping aside whenever this or another
-process needs to write. `shmem admin embed` indexes it all at once. An
-`ask` never indexes: until the backlog is done, the reranker and the
-links use what is indexed so far. An identifier found in more than 64
+Every write indexes the facts it adds, within 100 ms. Because a fact's
+identifiers and words land all over those tables, a write appends them
+to two small pending tables instead (`ident_pending`, `term_df_pending`),
+which costs a page or two, and they are moved into the main tables
+hundreds of facts at a time; questions read the pending part too, so
+they see exactly what they would if every write had gone straight in.
+Whatever a write leaves (a store written before the index existed, a
+large import, facts an older shmem wrote) is indexed in the background by
+the long-running processes, the MCP server, the dashboard, and
+`shmem gateway serve`, newest facts first, and they also move the pending
+part in. They work only once nothing has used the store for 200 ms, in
+batches of about 5 ms while writes are recent, and of about 100 ms once
+the store has been quiet for 2 seconds; a stream of writes that never
+pauses still lets a small batch through every second. They never wait
+for another process's write lock. `shmem admin embed` indexes it all at
+once. An `ask` never indexes: until the backlog is done, the reranker and
+the links use what is indexed so far. An identifier found in more than 64
 facts is recorded as common and keeps no per-fact rows. Word counts are
 not reduced when a fact is deleted. The `facts` table itself is unchanged,
 so an older shmem keeps working on the same store.
