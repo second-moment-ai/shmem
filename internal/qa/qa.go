@@ -401,7 +401,8 @@ type AskOptions struct {
 //     to the budget; for a self-question, put a sample of the asker's own
 //     facts first
 //  7. Cut each fact to the size limit, then fit the context budget, and
-//     format facts as structured context
+//     format facts as structured context, in the reader order
+//     (SHMEM_QA_READER_ORDER; by date unless set)
 //  8. Build type-specific prompt
 //  9. Call LLM for synthesis
 //  10. Extract answer from LLM response
@@ -442,8 +443,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// The model-free ranking stages (see Ranking): each on by default and
 	// turned off by its own setting.
 	ranking := rankingFromEnv()
+	readerOrder := readerOrderFromEnv()
 	if os.Getenv(envVerbose) != "" {
-		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d size_limit=%s %s\n", questionType, resolvedMaxFacts, sizeLimit, ranking)
+		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d size_limit=%s %s reader_order=%s\n", questionType, resolvedMaxFacts, sizeLimit, ranking, readerOrder)
 	}
 	// The links keep a third more of the ranking than the budget to lift
 	// facts from, and the reranker rescores the top N, so recall returns
@@ -549,13 +551,23 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if ranking.FoldRepeats {
 		recallResult.Facts = foldRepeats(recallResult.Facts)
 	}
+	// preRank and linked feed the rank-linked-last reader order: each
+	// fact's place before the links, and the facts the links brought in.
+	var preRank map[types.FactID]int
+	var linked []types.FactID
 	if ranking.IdentLinks != nil {
 		var win store.TimeWindow
 		if usedWindow {
 			win = store.TimeWindow{Since: timeFilter.Since, Before: timeFilter.Before}
 		}
+		if readerOrder == ReaderOrderRankLinkedLast {
+			preRank = make(map[types.FactID]int, len(recallResult.Facts))
+			for i, f := range recallResult.Facts {
+				preRank[f.ID] = i
+			}
+		}
 		linkKeep := outsideKeep(keep, win, recallResult.Facts, ranking.FoldRepeats)
-		recallResult.Facts, _ = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, recallResult.Unmatched, resolvedMaxFacts, linkKeep)
+		recallResult.Facts, linked = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, recallResult.Unmatched, resolvedMaxFacts, linkKeep)
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, resolvedMaxFacts)
 	retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
@@ -628,7 +640,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// A teammate's capture provenance never reaches the model.
 	own := newOwnership(asker, trustOwner)
 	recallResult.Facts = fenceForeign(recallResult.Facts, own, foreignMetadata)
-	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true)
+	var lay layout
+	recallResult.Facts, lay = layoutFor(readerOrder, recallResult.Facts, preRank, linked)
+	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true, lay)
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve

@@ -226,6 +226,11 @@ type sessionGroup struct {
 	person    string
 	machine   string
 	facts     []types.Fact
+	// first is the input position of the group's first fact, and tail
+	// marks a group of layout.tail facts; both are read by the rank
+	// layout only.
+	first int
+	tail  bool
 }
 
 // labelMachines reports whether groups should name the machine they were
@@ -419,7 +424,7 @@ func FormatContextFor(facts []types.Fact, maxCharsPerFact int, asker []string) s
 // person's name by account ("" when unknown), and labels use it in place of
 // the account.
 func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) string {
-	context, _ := formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), false)
+	context, _ := formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), false, layout{})
 	return context
 }
 
@@ -429,13 +434,14 @@ func FormatContextNamed(facts []types.Fact, maxCharsPerFact int, asker []string,
 // they are labeled: records[n-1] is record ⟦n⟧. Labels follow the rendered
 // order (by date, then session), not the order facts were passed in.
 func FormatContextNumbered(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string) (context string, records []types.Fact) {
-	return formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), true)
+	return formatContext(facts, maxCharsPerFact, asker, names, newOwnership(asker, false), true, layout{})
 }
 
 // formatContext renders facts as context. An own fact (per own) with
 // capture provenance gets a stamp line: its header carries the stamps and
 // its content moves to the next line. Nobody else's stamps are rendered.
-func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, own ownership, numbered bool) (string, []types.Fact) {
+// lay orders the groups (see layout); its zero value is by date.
+func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, names func(string) string, own ownership, numbered bool, lay layout) (string, []types.Fact) {
 	if len(facts) == 0 {
 		return "", nil
 	}
@@ -446,7 +452,7 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 	dateMap := make(map[string]*[]sessionGroup)
 	var dateOrder []string
 
-	for _, fact := range facts {
+	for pos, fact := range facts {
 		dateKey := fact.Timestamp.Format("2006/01/02")
 
 		// Get or create session list for this date
@@ -470,25 +476,29 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 			machine = fact.Machine()
 		}
 
+		// A tail fact never shares a group with the others, so the tail
+		// can follow every other group.
+		tail := lay.tail[fact.ID]
+
 		sid := ""
 		if fact.Metadata != nil {
 			sid = fact.Metadata["session_id"]
 		}
 		if sid == "" {
-			sid = assignSession(fact, *sessions, person, machine)
+			sid = assignSession(fact, *sessions, person, machine, tail)
 		}
 
 		// Find or create session
 		found := false
 		for i := range *sessions {
-			if (*sessions)[i].sessionID == sid && (*sessions)[i].person == person && (*sessions)[i].machine == machine {
+			if (*sessions)[i].sessionID == sid && (*sessions)[i].person == person && (*sessions)[i].machine == machine && (*sessions)[i].tail == tail {
 				(*sessions)[i].facts = append((*sessions)[i].facts, fact)
 				found = true
 				break
 			}
 		}
 		if !found {
-			*sessions = append(*sessions, sessionGroup{sessionID: sid, person: person, machine: machine, facts: []types.Fact{fact}})
+			*sessions = append(*sessions, sessionGroup{sessionID: sid, person: person, machine: machine, facts: []types.Fact{fact}, first: pos, tail: tail})
 		}
 	}
 
@@ -527,6 +537,9 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 	if peoplePreamble != "" {
 		parts = append(parts, peoplePreamble, "")
 	}
+	if lay.rank {
+		parts = append(parts, rankOrderNote, "")
+	}
 	if machines {
 		parts = append(parts, `(These memories come from more than one machine. A group labeled "on <machine>" was written on that machine; an unlabeled group doesn't say where it was written.)`, "")
 	}
@@ -538,17 +551,53 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 		}
 	}
 
-	for _, dateKey := range dateOrder {
-		parts = append(parts, fmt.Sprintf("=== %s ===", dateKey))
-		sessions := *dateMap[dateKey]
-
-		// Sort sessions by first fact timestamp
-		sort.Slice(sessions, func(i, j int) bool {
-			return sessions[i].facts[0].Timestamp.Before(sessions[j].facts[0].Timestamp)
+	// sections are the runs of groups rendered together: one per date,
+	// under a date line, in the date layout; one run of every group in
+	// ranking order, each group dated in its header, in the rank layout.
+	type section struct {
+		date     string
+		sessions []sessionGroup
+	}
+	var sections []section
+	if lay.rank {
+		var all []sessionGroup
+		for _, dateKey := range dateOrder {
+			all = append(all, *dateMap[dateKey]...)
+		}
+		sort.SliceStable(all, func(i, j int) bool {
+			if all[i].tail != all[j].tail {
+				return !all[i].tail
+			}
+			return all[i].first < all[j].first
 		})
+		sections = []section{{sessions: all}}
+	} else {
+		for _, dateKey := range dateOrder {
+			sessions := *dateMap[dateKey]
+			// Sort sessions by first fact timestamp
+			sort.Slice(sessions, func(i, j int) bool {
+				return sessions[i].facts[0].Timestamp.Before(sessions[j].facts[0].Timestamp)
+			})
+			sections = append(sections, section{date: dateKey, sessions: sessions})
+		}
+	}
 
-		for _, sess := range sessions {
+	for _, sec := range sections {
+		if !lay.rank {
+			parts = append(parts, fmt.Sprintf("=== %s ===", sec.date))
+		}
+
+		for _, sess := range sec.sessions {
 			startTime := sess.facts[0].Timestamp.Format("15:04")
+			label := groupLabel + " " + startTime
+			if lay.rank {
+				date := sess.facts[0].Timestamp.Format("2006/01/02")
+				if provenance {
+					label = "Records from " + date + " " + startTime
+				} else {
+					label = "Conversation on " + date + " at " + startTime
+				}
+			}
 			// caller_agent identifies the speaker in a conversation, which
 			// is useful. On an ingested corpus it identifies whoever ran the
 			// import — "claude-code" on every single row — and reads as
@@ -568,9 +617,9 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 				tags = append(tags, "on "+sess.machine)
 			}
 			if len(tags) > 0 {
-				parts = append(parts, fmt.Sprintf("--- %s %s (%s) ---", groupLabel, startTime, strings.Join(tags, ", ")))
+				parts = append(parts, fmt.Sprintf("--- %s (%s) ---", label, strings.Join(tags, ", ")))
 			} else {
-				parts = append(parts, fmt.Sprintf("--- %s %s ---", groupLabel, startTime))
+				parts = append(parts, fmt.Sprintf("--- %s ---", label))
 			}
 			for _, fact := range sess.facts {
 				ts := fact.Timestamp.Format("15:04")
@@ -618,13 +667,14 @@ func formatContext(facts []types.Fact, maxCharsPerFact int, asker []string, name
 	return strings.Join(parts, "\n"), records
 }
 
-// assignSession assigns a fact to an existing session of the same person and
-// machine based on timestamp proximity, or generates a new auto-session ID.
-func assignSession(fact types.Fact, sessions []sessionGroup, person, machine string) string {
+// assignSession assigns a fact to an existing session of the same person,
+// machine and tail flag based on timestamp proximity, or generates a new
+// auto-session ID.
+func assignSession(fact types.Fact, sessions []sessionGroup, person, machine string, tail bool) string {
 	// Walk sessions in reverse order
 	for i := len(sessions) - 1; i >= 0; i-- {
 		sess := sessions[i]
-		if sess.person != person || sess.machine != machine {
+		if sess.person != person || sess.machine != machine || sess.tail != tail {
 			continue
 		}
 		if len(sess.facts) > 0 {
